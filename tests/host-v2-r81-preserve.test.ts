@@ -1,12 +1,8 @@
 // R81a preliminary proof: executable pinned-v1 S7 and a TEST-ONLY Core keepOnly projection.
 // This does not install or certify v2 policy-view marking, floor pricing, or R81b/c.
 import assert from "node:assert/strict"
-import { after, test } from "node:test"
-import { execFileSync } from "node:child_process"
-import { registerHooks } from "node:module"
-import { dirname, relative, resolve } from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
-import ts from "typescript"
+import { test } from "node:test"
+import { pinnedV1, type PinnedV1Engine as Engine } from "./instruments/icm3-pinned-v1"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, decodeRow, facts } from "../.c0/packages/core/test/acf/context/suite"
 import type { StoredRow } from "../.c0/packages/plugin/src/promise/acf-context"
@@ -25,97 +21,12 @@ import * as retainedOverflow from "../lib/messages/overflow-protection"
 import * as retainedSiblings from "../lib/messages/certified-closure-valuation"
 import * as retainedEpoch from "./ordinary-epoch-fixture"
 
-const V1_PIN = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const logger: any = { debug() {}, info() {}, warn() {}, error() {}, forSession: () => logger }
-type Engine = Record<string, any>
 const retained: Engine = Object.assign(
     {}, retainedState, retainedConfig, retainedRefs, retainedQueue, retainedBind,
     retainedCompression, retainedRender, retainedCompress, retainedOrdinary,
     retainedOverflow, retainedSiblings, retainedEpoch,
 )
-
-/** No checkout/export, filesystem source substitution, generated prompts, or dependencies.
- * Each oracle module executes the exact pinned Git blob, transpiled only to erase TS.
- * The one excluded surface is tool-description text; it supplies no policy/bind/render value.
- */
-let oracle: Promise<Engine> | undefined
-function pinnedV1(): Promise<Engine> {
-    return oracle ??= (async () => {
-        assert.equal(process.env.ICM_TEST_XDG_ISOLATED, "1", "xdg-isolate preload required")
-        const blobs = new Map<string, string | null>()
-        const blob = (name: string): string | null => {
-            assert.ok(
-                /^(lib\/|tests\/ordinary-epoch-fixture\.ts$)/.test(name) &&
-                    !name.split("/").some((part) => part === ".." || part.startsWith(".env")),
-                `oracle source outside the admitted pinned modules: ${name}`,
-            )
-            if (!blobs.has(name)) {
-                try {
-                    blobs.set(name, execFileSync("git", ["show", `${V1_PIN}:${name}`], {
-                        cwd: ROOT, encoding: "utf8", stdio: "pipe", maxBuffer: 8 * 1024 * 1024,
-                    }))
-                } catch {
-                    blobs.set(name, null)
-                }
-            }
-            return blobs.get(name)!
-        }
-        const tagged = (name: string) => {
-            const url = pathToFileURL(resolve(ROOT, name))
-            url.searchParams.set("r81-v1", V1_PIN)
-            return url.href
-        }
-        const isPinned = (url?: string) => url?.includes(`r81-v1=${V1_PIN}`) === true
-        const nameOf = (url: string) => relative(ROOT, fileURLToPath(url)).replaceAll("\\", "/")
-        const hook = registerHooks({
-            resolve(specifier, context, next) {
-                if (isPinned(specifier)) return { url: specifier, shortCircuit: true }
-                if (!isPinned(context.parentURL)) return next(specifier, context)
-                if (!specifier.startsWith("."))
-                    return next(specifier, { ...context, parentURL: import.meta.url })
-                const name = nameOf(new URL(specifier, context.parentURL).href)
-                const candidates = /\.tsx?$/.test(name) ? [name]
-                    : name.endsWith(".js") ? [name.replace(/\.js$/, ".ts"), name]
-                    : [`${name}.ts`, `${name}/index.ts`]
-                // `git show rev:directory` succeeds with a tree listing, not executable source.
-                for (const candidate of candidates)
-                    if (blob(candidate) !== null) return { url: tagged(candidate), shortCircuit: true }
-                throw new Error(`unresolved pinned-v1 import: ${name}`)
-            },
-            load(url, context, next) {
-                if (!isPinned(url)) return next(url, context)
-                const name = nameOf(url)
-                const source = name === "lib/prompts/index.ts"
-                    ? 'export const loadPrompt = () => ""'
-                    : blob(name)
-                assert.notEqual(source, null, `missing pinned module: ${name}`)
-                return {
-                    format: "module", shortCircuit: true,
-                    source: ts.transpileModule(source!, {
-                        fileName: name,
-                        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
-                    }).outputText,
-                }
-            },
-        })
-        after(() => hook.deregister())
-        const modules = await Promise.all([
-            "lib/state/state.ts", "lib/config.ts", "lib/message-ids.ts",
-            "lib/state/staged-queue.ts", "lib/state/bind.ts",
-            "lib/state/current-compression.ts", "lib/messages/apply-management.ts",
-            "lib/tools/compress.ts", "lib/state/ordinary-accounting.ts",
-            "lib/messages/overflow-protection.ts", "lib/messages/certified-closure-valuation.ts",
-            "tests/ordinary-epoch-fixture.ts",
-        ].map((name) => import(tagged(name))))
-        // These must be real Git-loaded functions, not the retained module graph in disguise.
-        const result: Engine = Object.assign({}, ...modules)
-        assert.notEqual(result.createCompressTool, retained.createCompressTool)
-        assert.notEqual(result.bindPreparedQueue, retained.bindPreparedQueue)
-        assert.notEqual(result.applyManagement, retained.applyManagement)
-        return result
-    })()
-}
 
 const mid = (name: string) => `msg_r81_${name}` as StoredRow["message"]["id"]
 const model = { providerID: "test", id: "model" }

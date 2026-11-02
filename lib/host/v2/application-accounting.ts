@@ -4,7 +4,8 @@ import type { Logger } from "../../logger"
 import type { OverflowTokenCounter } from "../../token-utils"
 import { applyManagement } from "../../messages/apply-management"
 import { stripIcmMessageIdTags, generateStableId } from "../../messages/utils"
-import { cloneStateForValuation, priceDetailedProjectionView, viewSideOf, type ViewSidePartition } from "../../tools/projection-queue-valuation"
+import { cloneStateForValuation, priceDetailedProjectionView, isProjectionValuationFailure, viewSideOf, type ViewSidePartition, type ProjectionPartMask } from "../../tools/projection-queue-valuation"
+import { tryCountBatch } from "../../messages/overflow-currency"
 import { anchorPartSide } from "../../state/utils"
 import { emptyRemoval, type ScopedRemovalAccounting } from "../../accounting/removal-guard"
 import { TOOL_RESULT_OVERHEAD } from "../../messages/overflow-protection"
@@ -15,7 +16,7 @@ import type { Reading } from "./owner-contract"
 import { isNativelyCompacted } from "../../shared-utils"
 import { guardRemovalApplication } from "../../accounting/removal-guard"
 import { composeReadingDelta } from "./restoration-pricing"
-import { readRecordHistory, readPolicyRecordGraph, policyRecords } from "./records/read"
+import { readRecordHistory, readPolicyRecordGraph, policyRecords, selectWithholdingHeads } from "./records/read"
 import { loadContextRuntime } from "./capability"
 import type { PolicyBasis } from "./policy-view"
 
@@ -44,7 +45,7 @@ export function renderApplicationViews(
             ...config.tools.settings, appliedCallPlaceholders: false,
         } } }, messages, { overflowCounter: input.counter })
         const byID = new Map(messages.map((message) => [message.info.id, message]))
-        for (const entry of input.basis.policyGraph.withholding) {
+        for (const entry of selectWithholdingHeads(input.basis.policyGraph.withholding)) {
             const record = entry.record
             if (entry.masked || entry.retired || record?.kind !== "replace") continue
             const message = byID.get(record.target.messageID)
@@ -94,8 +95,8 @@ export function applicationPartition(messages: WithParts[], reading?: Pick<Readi
 
 /** The v1 pricer is the definition of body/media/reasoning/message mass. Add its
  * exported tool framing term for an actually present local tool, not shell text. */
-export function applicationPrice(state: SessionState, messages: WithParts[], counter: OverflowTokenCounter, partition: ViewSidePartition) {
-    const detail = priceDetailedProjectionView(state, messages, counter, partition, "after"), total = detail.totals
+export function applicationPrice(state: SessionState, messages: WithParts[], counter: OverflowTokenCounter, partition: ViewSidePartition, mask?: ProjectionPartMask) {
+    const detail = priceDetailedProjectionView(state, messages, counter, partition, "after", undefined, mask), total = detail.totals
     for (const message of messages) {
         for (const part of message.parts) if (part.type === "tool" && !(part.state as any).metadata?.icmCounted) {
             const side = (message.info.id === partition.anchorMessageId ? anchorPartSide(message, part) : null) ?? viewSideOf(message.info.id, partition)
@@ -118,15 +119,30 @@ export function applicationRemoval(before: ReturnType<typeof applicationPrice>, 
 /** One pricer/guard/composition for execute, floor, correction and currency repair. */
 export function priceApplicationChange(state: SessionState, beforeMessages: WithParts[], afterMessages: WithParts[],
     counter: OverflowTokenCounter, partition: ViewSidePartition, restore: (messages: WithParts[]) => number,
-    base: number | null, saved?: { before?: { pre: number; post: number }; restorationBefore: number }) {
-    const measured = saved?.before ? null : applicationPrice(state, beforeMessages, counter, partition)
-    const before = saved?.before ?? measured!, after = applicationPrice(state, afterMessages, counter, partition)
+    base: number | null, saved?: { restorationBefore: number; retryUnchanged?: () => boolean }) {
+    const price = (messages: WithParts[], mask?: ProjectionPartMask) => applicationPrice(state, messages, counter, partition, mask)
+    let before: ReturnType<typeof applicationPrice>, after: typeof before
+    try { before = price(beforeMessages); after = price(afterMessages) }
+    catch (error) {
+        if (!isProjectionValuationFailure(error) || base === null || !Number.isFinite(base) || !saved?.retryUnchanged?.()) throw error
+        // Equal failed PRE bodies cancel in the delta; POST remains absolute for guards/HOLD.
+        const commonPre = new Set<string>(), failed = new Set<string>()
+        const identity = (key: string, side: string, kind: string) => JSON.stringify([key, side, kind])
+        const check = () => { if (!saved.retryUnchanged!()) throw error }
+        price(beforeMessages, (key, side, kind) => { check(); if (side === "pre") commonPre.add(identity(key, side, kind)); return true })
+        price(afterMessages, (key, side, kind, texts) => {
+            check()
+            const id = identity(key, side, kind)
+            if (commonPre.has(id) && !tryCountBatch(counter, [...texts]).ok) failed.add(id)
+            return true
+        })
+        if (!failed.size) throw error
+        const mask: ProjectionPartMask = (key, side, kind) => { check(); return failed.has(identity(key, side, kind)) }
+        before = price(beforeMessages, mask); after = price(afterMessages, mask); check()
+    }
     const restoreBefore = saved?.restorationBefore ?? restore(beforeMessages)
     const raw = { total: before.pre + before.post - after.pre - after.post, pre: before.pre - after.pre, post: before.post - after.post }
-    const removal = measured ? applicationRemoval(measured, after) : {
-        pre: { removed: { ordinary: before.pre, framing: 0, reasoning: 0 }, added: after.pre },
-        post: { removed: { ordinary: before.post, framing: 0, reasoning: 0 }, added: after.post },
-    }
+    const removal = applicationRemoval(before, after)
     const guard = guardRemovalApplication((base === null ? before.pre : Math.max(0, base)) + restoreBefore, before.post, removal)
     const delta = composeReadingDelta({ ...raw, pre: guard.preDelta }, beforeMessages, afterMessages, restore, restoreBefore)
     return { before, after, restoreBefore, removal, guard, delta: { ...delta, raw } }
@@ -140,8 +156,9 @@ export async function applicationBasisAt(basis: PolicyBasis, revision: number, h
     }))
     const masked = new Set(records.filter((entry) => !entry.retired).flatMap((entry) => entry.supersedes))
     const view = { ...basis.view, records: records.map((entry) => ({ ...entry, masked: masked.has(entry.id) })) }
-    const history = readRecordHistory(view, basis.mapped, highWater)
-    const policyGraph = readPolicyRecordGraph(view, basis.mapped, highWater, policyRecords(view, await loadContextRuntime()))
+    const applicable = policyRecords(view, await loadContextRuntime())
+    const history = readRecordHistory(view, basis.mapped, highWater, applicable)
+    const policyGraph = readPolicyRecordGraph(view, basis.mapped, highWater, applicable)
     return { ...basis, view, history, policyGraph }
 }
 

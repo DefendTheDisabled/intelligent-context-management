@@ -531,6 +531,8 @@ export function priceViewInProjectionCurrency(
     ).totals
 }
 
+export type ProjectionPartMask = (key: string, side: "pre" | "post", kind: keyof RemovalComponents, texts: readonly string[]) => boolean
+
 export function priceDetailedProjectionView(
     viewState: SessionState,
     viewMessages: WithParts[],
@@ -538,6 +540,7 @@ export function priceDetailedProjectionView(
     partition: ViewSidePartition,
     view: "before" | "after",
     requestModel = selectReplayedRequestModel(viewMessages, viewState.requestContext?.servingModel),
+    mask?: ProjectionPartMask,
 ): {
     totals: ScopedViewTotals
     entries: Map<string, { side: "pre" | "post"; kind: keyof RemovalComponents; tokens: number }>
@@ -598,10 +601,6 @@ export function priceDetailedProjectionView(
             // exactly as it was before this rule existed.
             const partSide: keyof ScopedViewTotals =
                 (atAnchor ? anchorPartSide(msg, part) : null) ?? side
-            const tokens =
-                priceInP(counter, contribution.texts, `a part of the ${view}-view`) +
-                contribution.mediaTokens
-            totals[partSide] += tokens
             const converted =
                 msg.info.role === "assistant" &&
                 requestModel !== null &&
@@ -616,6 +615,11 @@ export function priceDetailedProjectionView(
                 contribution.texts,
                 contribution.mediaTokens,
             ])
+            if (mask?.(key, partSide, kind, contribution.texts)) continue
+            const tokens =
+                priceInP(counter, contribution.texts, `a part of the ${view}-view`) +
+                contribution.mediaTokens
+            totals[partSide] += tokens
             entries.set(key, { side: partSide, kind, tokens })
         }
     }

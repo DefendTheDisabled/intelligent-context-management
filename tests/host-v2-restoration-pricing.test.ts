@@ -72,7 +72,8 @@ function appliedView(): AppliedCallAccountingView {
 }
 test("T-077 pricer: restore then unpriced identical rehide charges actual still-present PH, not full desired input", () => {
     const authority = facts(), inputs = appliedView()
-    const restore = restorationPricer({ facts: authority, inputs, reading, counter, covered: new Set(["author"]), pending: [] })
+    const restore = (messages: WithParts[]) => restorationPricer({ facts: authority,
+        inputs: priceAppliedInputs(authority, inputs, reading, counter), reading, counter, covered: new Set(["author"]), pending: [] })(messages)
     assert.equal(restore([tool({ text: "PH" })]), 0)
     assert.equal(restore([tool({ text: "a".repeat(100) })]), 98)
     // hasDelta alone is not proof; wrong counter cannot update the assumed input.
@@ -88,10 +89,10 @@ test("T-077 pricer: restore then unpriced identical rehide charges actual still-
 
 test("T-077 pricer: reading scope advances head; intentional whole-row/input overlap survives", () => {
     const inputs = appliedView()
-    const restore = restorationPricer({ facts: facts(), inputs, reading: { ...reading, revision: 4 }, counter,
+    const restore = restorationPricer({ facts: facts(), inputs: priceAppliedInputs(facts(), inputs, { ...reading, revision: 4 }, counter), reading: { ...reading, revision: 4 }, counter,
         covered: new Set(["author"]), pending: [] })
     assert.equal(restore([tool({ text: "a".repeat(100) })]), 98)
-    const overlap = restorationPricer({ facts: facts(), inputs, reading, counter, covered: new Set(["author"]), pending: [
+    const overlap = restorationPricer({ facts: facts(), inputs: priceAppliedInputs(facts(), inputs, reading, counter), reading, counter, covered: new Set(["author"]), pending: [
         { revision: 2, targets: [{ messageID: "author", field: "row" }], carriers: [] },
     ] })
     assert.equal(overlap([tool({ text: "a".repeat(100) })]), counter.countBatch(extractToolContent(tool({ text: "a".repeat(100) }).parts[0])) + 98)
@@ -171,7 +172,9 @@ test("T-RET item restoration includes input, media/framing; failed credits never
     assert.equal(restore([tool({ text: "input" }, "output")]), counter.countBatch(['{"text":"input"}', "output"]) + 65)
     const broken = { ...counter, count: () => { throw new Error("counter unavailable") }, countBatch: () => { throw new Error("counter unavailable") } }
     const input = appliedView()
-    const pricer = restorationPricer({ facts: facts(), counter: broken, inputs: input, covered: new Set(["author"]), pending: [] })
+    const authority = facts()
+    const pricer = restorationPricer({ facts: authority, counter: broken,
+        inputs: priceAppliedInputs(authority, input, undefined, broken), covered: new Set(["author"]), pending: [] })
     const full = { text: "a".repeat(100) }
     assert.equal(pricer([tool(full)]), Buffer.byteLength(JSON.stringify(full)))
 })

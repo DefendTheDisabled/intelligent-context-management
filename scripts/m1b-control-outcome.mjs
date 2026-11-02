@@ -14,3 +14,15 @@ export function controlOutcome(status, text) {
         ? "killed"
         : "invalid"
 }
+
+/** A matching header or a passed suite is not a passing assertion case. */
+export function matchedPassingTest(text, pattern) {
+    const wanted = new RegExp(pattern)
+    return [...text.replaceAll("\r\n", "\n").matchAll(
+        /^( *)ok \d+ - ([^\n]+)\n\1  ---\n([\s\S]*?)^\1  \.\.\.$/gm,
+    )].some(([, indent, name, body]) =>
+        !/ # (?:SKIP|TODO)\b/i.test(name) &&
+        new RegExp(`^${indent}  type: ['"]?test['"]?$`, "m").test(body) &&
+        wanted.test(name),
+    )
+}

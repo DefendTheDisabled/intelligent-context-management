@@ -163,6 +163,15 @@ test("T-ACC context phase write: explained revision changes neither credit nor c
         view: async () => { throw new Error("state-only write was not explained") },
         readings: async () => { throw new Error("unexpected re-derivation") },
     }, value, facts(3), () => {})
+    await ensureAccountingFacts({
+        view: async () => { throw new Error("the sent load was incorrectly advanced to the state-only head") },
+        readings: async () => { throw new Error("unexpected re-derivation") },
+    }, value, facts(2), () => {})
+    assert.equal(value.accounting.presentationRevision, 2)
+    await assert.rejects(ensureAccountingFacts({
+        view: async () => { throw new Error("older presentation needs refresh") },
+        readings: async () => [],
+    }, value, facts(1), () => {}), /older presentation needs refresh/)
 })
 
 test("T-ACC pending facts: queries are read-only; explicit pruning guards a reading regression", () => {

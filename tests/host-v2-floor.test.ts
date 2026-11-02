@@ -7,34 +7,41 @@ import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
 import { defaultConfig } from "../lib/config"
 import { createSessionState } from "../lib/state/state"
 import { stageOperation } from "../lib/state/staged-queue"
-import { authoredAt } from "../lib/host/v2/records/read"
+import { authoredAt, readRecordHistory } from "../lib/host/v2/records/read"
+import { mapRows, type StoredRow } from "../lib/host/v2/evidence"
 import { createIcmV2Accounting } from "../lib/host/v2/accounting"
 import { createIcmV2Floor, floorNeed } from "../lib/host/v2/floor"
 import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
 import type { OwnerHooks, Reading, ContextDomain } from "../lib/host/v2/owner-contract"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
-import { decodeAccountingDelta, creditAfterReading } from "../lib/host/v2/accounting-facts"
+import { decodeAccountingDelta, creditAfterReading, readingCount, type AccountingDelta } from "../lib/host/v2/accounting-facts"
 import { decodeIcmV2State } from "../lib/host/v2/state"
 import { setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
-import { buildOverflowReplacementNotice } from "../lib/messages/overflow-protection"
-import { overflowCounterForKind } from "../lib/token-utils"
+import { buildOverflowReplacementNotice, presentedPartContribution } from "../lib/messages/overflow-protection"
+import { overflowCounterForKind, type OverflowTokenCounter } from "../lib/token-utils"
 import { prepareStagedQueue, prepareDegradedCommitCandidate, valueQueueApplication, installStagedQueue } from "../lib/state/staged-queue"
 import { bindPreparedQueue, toolCallBoundaryFromKey } from "../lib/state/bind"
 import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection"
 import { cloneStateForValuation } from "../lib/tools/projection-queue-valuation"
-import { projectPostInstallState } from "../lib/tools/execute"
-import { measureMessageTokensFor } from "../lib/tools/compress"
+import { createExecuteTool, projectPostInstallState } from "../lib/tools/execute"
+import { createCompressTool, measureMessageTokensFor } from "../lib/tools/compress"
 import { capturePreApplyEvidence } from "../lib/state/reset-eligibility"
 import { commitFinishedGraph } from "../lib/host/v2/records/compile"
-import { armPostManagementBaseline } from "../lib/state/post-management-baseline"
+import { armPostManagementBaseline, estimatePostAnchorGrowth } from "../lib/state/post-management-baseline"
 import { effectiveAccumulationAnchor } from "../lib/state/persistence"
 import { loadIcmV2State } from "../lib/host/v2/loaded-state"
 import { restorePolicyHistory } from "../lib/host/v2/lifecycle"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
-import { commitIcmV2StateRebased } from "../lib/host/v2/state-commit"
+import { commitIcmV2State, commitIcmV2StateRebased } from "../lib/host/v2/state-commit"
+import { commitLabelTemplate, icmLabelTemplate } from "../lib/host/v2/labels"
 import { observeStateOnlyAccountingCommit } from "../lib/host/v2/accounting-facts"
-import { applicationPrice, applicationPartition } from "../lib/host/v2/application-accounting"
+import { applicationPrice, applicationPartition, priceApplicationChange } from "../lib/host/v2/application-accounting"
+import { recordsToolBridge, type RecordApplicationValued } from "../lib/host/v2/records/tool-bridge"
+import type { ManageToolContext } from "../lib/tools/types"
+import type { SessionState } from "../lib/state/types"
+import { observeTestReadingRequest } from "./ordinary-epoch-fixture"
+import { evaluateExitCondition } from "../lib/state/phase-transitions"
 
 const id = (name: string) => `msg_floor_${name}` as Reading["assistantMessageID"]
 const usage = (n = 10000) => ({ input: n - 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } })
@@ -50,7 +57,7 @@ const config = () => { const c = structuredClone(defaultConfig); c.compactionAut
     c.contextAwareness.overflowProtection.maxWithheldOutputs = 16; return c }
 type FloorInput = Parameters<OwnerHooks["floor"]>[0]
 
-async function setup(options: { body?: string; spare?: string; extra?: unknown[]; now?: () => number; noReading?: boolean } = {}) {
+async function setup(options: { body?: string; spare?: string; extra?: unknown[]; now?: () => number; noReading?: boolean; noNext?: boolean } = {}) {
     const logs: { message: string; data: any }[] = [], logger: any = { info(message: string, data: any) { logs.push({ message, data }) },
         debug(message: string, data: any) { logs.push({ message, data }) }, warn() {}, error() {} }
     const body = options.body ?? "source material ".repeat(500), spare = options.spare ?? "recoverable spare ".repeat(700)
@@ -58,7 +65,7 @@ async function setup(options: { body?: string; spare?: string; extra?: unknown[]
     const core = createFake([raw(1, "body", [tool("call_body", body)]), raw(2, "spare", [tool("call_spare", spare), ...options.extra ?? []]),
         raw(3, "stage", [tool("call_stage", "queued", "extract-distill", { state: { status: "completed", input, content: [{ type: "text", text: "queued" }] } })]),
         raw(4, "reading", [{ type: "text", text: "answer" }], { tokens: usage() }),
-        raw(5, "next", [], { time: { created: 500 } })], { sessionID: SESSION, budgets: { floor: 2000, preRender: 2000, prepared: 2000 } })
+        ...options.noNext ? [] : [raw(5, "next", [], { time: { created: 500 } })]], { sessionID: SESSION, budgets: { floor: 2000, preRender: 2000, prepared: 2000 } })
     await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true }); await core.drive.enroll(facts())
     const slot = createIcmV2SessionState() as RecordsSession
     slot.policy = createSessionState(); slot.policy.sessionId = SESSION; slot.policy.agentName = "build"
@@ -158,16 +165,103 @@ test("real v1 T0 + withholding: proved adoption clears its queue snapshot before
     assert.ok(t.logs.some((entry) => entry.message === "Overflow queue-execution applied"))
 })
 
+for (const withWithholding of [false, true]) test(`R47 autonomous accepted queue is not successful agent use (${withWithholding ? "with WH" : "queue only"})`, async () => {
+    const t = await setup(withWithholding ? {} : { spare: "" }), op = await t.stage(), live = t.slot.policy!
+    // Per-step tool detection/history is a C5 consumer precondition. The queue,
+    // valuation, Core acceptance and publication below are actual implementations.
+    live.lastStepHadManagementTool = true; live.lastManagementSucceeded = true
+    const outcome = await t.core.drive.floor(await t.inputFor())
+    assert.equal(outcome.floor.accepted, "commit", JSON.stringify(t.logs))
+    const stored = await t.core.domain.view(SESSION, { presented: false, bodies: true })
+    assert.equal(stored.records.some((entry) => (entry.meta as any)?.kind === "withholding"), withWithholding)
+    assert.equal(live.lastManagementSucceeded, true, "planning and Core acceptance do not publish into live policy")
+    await t.project()
+    assert.ok(t.floor.facts(SESSION)!.revisions.length)
+    assert.equal(live.stagedOps.includes(op), false, "own-ID/author/delta proof consumes the accepted operation before notice composition")
+    assert.equal(live.lastManagementSucceeded, false, "autonomous publication must not invent successful agent tool use")
+    assert.equal(live.lastStepHadManagementTool, true, "the publisher does not rewrite per-step detection")
+    const input = { thresholdPct: 1, managementPhaseThreshold: 85, turnBoundaryExit: false,
+        turnBoundaryGeneration: null, turnBoundaryVoluntary: false, managementActivityGeneration: 0,
+        lastStepHadManagementTool: true, lastManagementSucceeded: live.lastManagementSucceeded,
+        stepsSinceManagement: 5, sunsetTurns: 6, cliManagementOccurred: false, executeCompleted: false, stagedOpsEmpty: false }
+    assert.equal(evaluateExitCondition(input).newStepsSinceManagement, 5)
+    assert.equal(evaluateExitCondition({ ...input, lastManagementSucceeded: true }).newStepsSinceManagement, 0,
+        "genuine successful agent use remains a distinct reset control")
+    assert.equal(evaluateExitCondition({ ...input, lastStepHadManagementTool: false }).exitTier, 3)
+})
+
+test("A2 growth-heavy actual tier zero increases residual withholding need instead of clamping away growth", async (ctx) => {
+    const spare = "recoverable spare ".repeat(70)
+    const t = await setup({ body: "source ".repeat(200), spare })
+    t.c.tools.settings.appliedCallPlaceholders = false
+    t.c.contextAwareness.overflowProtection.safetyMargin = 0
+    t.c.contextAwareness.overflowProtection.operationalRoom = 500
+    t.core.drive.append(raw(6, "second_spare", [tool("call_second_spare", spare)]))
+    await t.project("growth_request")
+    const before = t.accounting.getFrame(SESSION)!, op = await t.stage("GROWTH ".repeat(330))
+    const quotes = new Map<string, AccountingDelta>()
+    const floor = createIcmV2Floor({ ...t.accounting, valueFloorApplication: (input, observe, current) =>
+        t.accounting.valueFloorApplication(input, (after) => {
+            if (after.delta.counter) quotes.set(after.delta.counter, after.delta)
+            observe?.(after)
+        }, current), context: t.core.domain, getSlot: () => t.slot, config: t.c,
+        logger: { debug() {}, info() {} } as any })
+    const input = { ...await t.inputFor("late", before.figure), tailSeq: 6 }
+    const need = floorNeed(input, t.c, t.f().capacity.input)!
+    assert.equal(need, 500)
+    const offered = await floor.floor(input)
+    assert.ok(offered.commit, JSON.stringify(t.logs))
+    const queue = quotes.get(before.counter.kind)
+    assert.ok(queue?.raw && queue.raw.total < -500, "the actual v1-bound queue grows in the recovery currency")
+    const required = need - queue.raw.total
+    const withheld = offered.commit.records.filter((record) => (record.meta as any)?.kind === "withholding")
+    assert.equal(withheld.length, 2, "one candidate covers the unadjusted need, but not need plus actual queue growth")
+    assert.deepEqual(new Set(withheld.map((record) => record.kind === "replace" && record.target.callID)),
+        new Set(["call_spare", "call_second_spare"]))
+    for (const record of withheld) {
+        assert.ok(record.kind === "replace" && record.field === "tool.output")
+        const part = before.view.messages.flatMap((message) => message.parts)
+            .find((part) => part.type === "tool" && part.callID === record.target.callID)
+        assert.ok(part?.type === "tool" && part.state.status === "completed")
+        const suffix = (part.state.metadata as any)?.icmFloorSuffix ?? ""
+        const saved = before.counter.count(part.state.output) - before.counter.count(record.value + suffix)
+        assert.ok(saved >= need && saved < required, "each real replacement discriminates the residual-need calculation")
+    }
+    const combined = decodeAccountingDelta(offered.commit.delta, before.counter.kind)!
+    assert.ok(combined.raw!.total >= need)
+    assert.equal(decodeIcmV2State(offered.commit.state).stats.totalManageTokens, 0, "growth and withholding earn no management credit")
+    const accepted = await t.core.domain.commit(SESSION, { ...offered.commit, author: { kind: "preparation" } })
+    assert.ok(accepted.ok)
+    const final = await t.project("growth_after")
+    const after = t.accounting.getFrame(SESSION)!
+    const mass = (view: typeof before.view) => {
+        const priced = applicationPrice(t.slot.policy!, view.messages, before.counter, applicationPartition(view.messages))
+        return priced.pre + priced.post
+    }
+    const visibleRelief = mass(before.view) - mass(after.view)
+    assert.equal(visibleRelief, combined.raw!.total, "actual Core readback relief agrees in the SAME recovery currency")
+    assert.ok(visibleRelief >= need)
+    // Measured P becomes ordinary E under the accepted v1 HOLD; unlike the
+    // same-currency mass comparison above, these two figure numbers cannot be subtracted.
+    assert.notEqual(after.counter.kind, before.counter.kind)
+    ctx.diagnostic(`growth-heavy selection: P=${before.counter.kind}, queue=${queue.raw.total}, need=${need}, actual relief=${visibleRelief}; final HOLD counter=${after.counter.kind}, figure=${final.result.figure}; no cross-currency figure inequality`)
+    assert.equal(t.slot.policy!.stagedOps.includes(op), false, "actual acceptance proof consumes this snapshot before the next composition")
+})
+
 for (const budget of [false, true]) test(`R67 actual planner ${budget ? "over" : "within"} budget: first floor request inputs`, async () => {
     let over = false
     const t = await setup({ now: () => over ? 101 : 0 }), op = await t.stage("large staging text ".repeat(400))
     const select = t.accounting.select
+    const firstInputs: number[] = []
     const floor = createIcmV2Floor({ ...t.accounting, select: (session, input) => { const result = select(session, input); if (budget) over = true; return result },
+        valueFloorApplication: (input, observe, current) => { firstInputs.push(input.afterInputs.length)
+            return t.accounting.valueFloorApplication(input, observe, current) },
         context: t.core.domain, getSlot: () => t.slot, config: t.c, logger: { debug() {}, info() {} } as any, now: () => over ? 101 : 0 })
     const start = performance.now(), batch = await floor.floor(await t.inputFor()), elapsed = performance.now() - start
     assert.ok(batch.commit, JSON.stringify(t.logs))
     const hides = batch.commit.records.filter((r) => (r.meta as any)?.kind === "applied-call")
     assert.equal(hides.length > 0, !budget)
+    assert.equal(firstInputs[0] > 0, !budget, "the first valuation already uses the actual budget-retained input overlay")
     const original = (await t.shown()).request.messages.find((m) => m.id === id("stage"))!
     assert.ok(JSON.stringify(original).includes("large staging text"))
     const accepted = await t.core.domain.commit(SESSION, { ...batch.commit, author: { kind: "preparation" } })
@@ -222,6 +316,21 @@ test("post-await new staging survives the matching original operation clear", as
     assert.equal(t.slot.policy!.composedPlan.valid, false, "the old preview is not authority for the remaining new staging")
 })
 
+test("prepared clearing acknowledges exact captured objects, not a same-scalar replacement", async () => {
+    const t = await setup(), original = await t.stage(), outcome = await t.core.drive.floor(await t.inputFor())
+    assert.equal(outcome.floor.accepted, "commit")
+    const replacement = { ...original, origins: new Map(original.origins) }
+    assert.notEqual(replacement, original)
+    assert.deepEqual(replacement, original)
+    // A consumer replaces its transient operation object before receipt delivery.
+    // Its same sequence/target does not acknowledge the captured original object.
+    t.slot.policy!.stagedOps = [replacement]
+    await t.settle(outcome)
+    assert.deepEqual(t.slot.policy!.stagedOps, [replacement])
+    assert.equal(t.slot.policy!.stagedOps[0], replacement)
+    assert.equal(t.slot.policy!.composedPlan.valid, false)
+})
+
 test("CB4 slow or unknown fresh-read cost never performs a blind read; withholding continues", async () => {
     for (const cost of [null, 1000]) {
         const t = await setup(), op = await t.stage(); t.slot.queueBasis = null; t.slot.lastPolicyReadMs = cost
@@ -235,6 +344,42 @@ test("CB4 slow or unknown fresh-read cost never performs a blind read; withholdi
         assert.equal(result.commit.records.every((r) => (r.meta as any)?.kind === "withholding"), true)
         assert.equal(t.slot.policy!.stagedOps[0], op)
     }
+})
+
+test("CB4 a genuinely stale member makes tier zero retain the WHOLE queue while withholding continues", async () => {
+    const t = await setup(), first = await t.stage("first"), second = await t.stage("second", "call_spare")
+    const spare = t.core.drive.snapshot().rows.find((row) => row.message.id === id("spare"))!.message as any
+    // A changed stored tool identity invalidates only the second staged target.
+    // This is the fake storage-change contract, not native mutation qualification.
+    spare.content[0].id = "call_spare_replaced"
+    t.slot.queueBasis = null; t.slot.lastPolicyReadMs = 1
+    await t.project("partial_queue")
+    const result = await t.floor.floor(await t.inputFor())
+    assert.ok(result.commit)
+    assert.ok(result.commit.records.length > 0)
+    assert.equal(result.commit.records.every((record) => (record.meta as any)?.kind === "withholding"), true)
+    assert.deepEqual(t.slot.policy!.stagedOps, [first, second])
+    assert.equal(decodeIcmV2State(result.commit.state).stats.totalManageTokens, 0)
+})
+
+test("CB4 omitted valuation currency cannot be replaced by its before-application quote", async () => {
+    const t = await setup(), op = await t.stage(), recovery = t.accounting.getFrame(SESSION)!.counter.kind
+    const ordinary = activeOrdinaryCounter(t.slot.policy!).profileId
+    assert.notEqual(ordinary, recovery, "the missing recovery observation is independent of the primary E observation")
+    let omitted = 0, retained = 0
+    const floor = createIcmV2Floor({ ...t.accounting, valueFloorApplication: (input, observe, current) =>
+        t.accounting.valueFloorApplication(input, (after) => {
+            if (after.delta.counter === recovery) omitted++
+            else { retained++; observe?.(after) }
+        }, current), context: t.core.domain, getSlot: () => t.slot, config: t.c,
+        logger: { debug() {}, info() {} } as any })
+    const result = await floor.floor(await t.inputFor())
+    assert.ok(omitted > 0 && retained > 0)
+    assert.ok(result.commit?.records.length)
+    assert.equal(result.commit.records.every((record) => (record.meta as any)?.kind === "withholding"), true,
+        "no tier-zero effect is offered from a partially published valuation")
+    assert.equal(t.slot.policy!.stagedOps[0], op)
+    assert.equal(decodeIcmV2State(result.commit.state).stats.totalManageTokens, 0)
 })
 
 test("no-base/no-counts and missing frame return no batch; counts-only uses a token quote, never bytes", async () => {
@@ -298,14 +443,18 @@ test("409 live adoption: 10000 − actual T0 1000 − actual withholding 500 = 8
     const find = (accept: (text: string) => boolean) => { for (let n = 1; n < 3000; n++) { const text = " x".repeat(n); if (accept(text)) return text } throw new Error("token fixture unavailable") }
     const body = find((text) => counter.countBatch(["{}", text]) - counter.countBatch(["{}", replacement]) === 1000)
     const recovery = overflowCounterForKind("bytelen")!
-    const spare = find((text) => counter.count(text) - counter.count(buildOverflowReplacementNotice("call_spare", {
-        tool: "read", tier: "rerun-safe", estimatedTokens: recovery.count(text) })) === 500)
+    const spare = find((text) => counter.countBatch(["{}", text]) - counter.countBatch(["{}", buildOverflowReplacementNotice("call_spare", {
+        tool: "read", tier: "rerun-safe", estimatedTokens: recovery.count(text) })]) === 500)
     const t = await setup({ body, spare }); await t.stage(replacement)
+    const projectedCounter = t.accounting.getFrame(SESSION)!.counter.kind
     const outcome = await t.core.drive.floor(await t.inputFor())
     assert.equal(outcome.floor.accepted, "commit")
     const final = await t.settle(outcome)
     const actual = await t.core.domain.view(SESSION, { presented: false })
     assert.equal(decodeAccountingDelta(actual.commits.at(-1)!.delta)!.raw!.total, 1500)
+    assert.equal(decodeAccountingDelta(actual.commits.at(-1)!.delta)!.management!.total, 1000,
+        "the actual T0+WH producer stores management E before composing the 500 WH")
+    assert.notEqual(projectedCounter, decodeAccountingDelta(actual.commits.at(-1)!.delta)!.counter)
     assert.equal(final.result.figure, 8500)
     assert.equal(t.slot.policy!.stats.totalManageTokens, 1000, "withholding adds no management lifetime credit")
     assert.equal(t.floor.facts(SESSION)!.figure, 8500)
@@ -405,7 +554,7 @@ test("C9 real stage/commit/install then floor install saves token anchors across
     const core: ContextDomain = { ...t.core.domain, commit: (session, value) => { batch = value; return t.core.domain.commit(session, value) } }
     const accepted = await commitFinishedGraph(core, SESSION, t.slot, current.basis,
         { graph: projected.outputAuthority, regions: projected.manage.regionRevisions, state: valued.state, delta: valued.delta },
-        { kind: "tool-call", messageID: id("execute"), callID: "call_execute" }, { revalue: (view) => t.accounting.revalue(SESSION, view) })
+        { kind: "tool-call", messageID: id("execute"), callID: "call_execute" }, { revalue: (view, revision) => t.accounting.revalue(SESSION, view, revision) })
     assert.ok(accepted.result.ok); if (!accepted.result.ok) return
     t.accounting.observeCommit(SESSION, batch, accepted.result, 7); t.accounting.applied(SESSION, undefined, accepted.result.revision)
     installStagedQueue(live, ready, bound, valued.effects)
@@ -502,6 +651,70 @@ test("whole-delta receipt proof refuses same IDs and amount with altered scope s
     assert.equal(t.slot.policy!.stagedOps[0], op)
 })
 
+test("receipt proof rejects a real same-cardinality transaction with different birth IDs", async () => {
+    const t = await setup(), op = await t.stage(), offered = await t.floor.floor(await t.inputFor())
+    assert.ok(offered.commit?.records.length)
+    const actual = { ...offered.commit, records: offered.commit.records.map((record, index) =>
+        index === 0 ? { ...record, id: `${record.id}-different` } : record) }
+    const accepted = await t.core.domain.commit(SESSION, { ...actual, author: { kind: "preparation" } })
+    assert.ok(accepted.ok); if (!accepted.ok) return
+    const view = await t.core.domain.view(SESSION, { presented: false })
+    assert.equal(view.records.filter((r) => r.createdSeq === accepted.revision).length, offered.commit.records.length)
+    await t.floor.preRender({ ...t.f(), revision: accepted.revision })
+    assert.equal(t.floor.facts(SESSION), undefined)
+    assert.equal(t.slot.policy!.stagedOps[0], op)
+})
+
+test("receipt proof binds births to the accepted revision, not a later state-only delta lookalike", async () => {
+    const t = await setup(), offered = await t.floor.floor(await t.inputFor())
+    assert.ok(offered.commit)
+    const accepted = await t.core.domain.commit(SESSION, { ...offered.commit, author: { kind: "preparation" } })
+    assert.ok(accepted.ok); if (!accepted.ok) return
+    const later = await t.core.domain.commit(SESSION, { base: accepted.revision, author: { kind: "preparation" },
+        records: [], delta: offered.commit.delta })
+    assert.ok(later.ok); if (!later.ok) return
+    await t.floor.preRender({ ...t.f(), revision: later.revision })
+    assert.deepEqual(t.floor.facts(SESSION)!.revisions, [accepted.revision])
+    assert.deepEqual(new Set(t.floor.facts(SESSION)!.recordIDs), new Set(offered.commit.records.map((r) => r.id)))
+})
+
+test("receipt proof rejects an operator with matching tail, birth IDs and whole delta", async () => {
+    // Core can prepare the next request before its assistant row exists.
+    const t = await setup({ noNext: true }), op = await t.stage(), input = await t.inputFor()
+    const offered = await t.floor.floor(input)
+    assert.ok(offered.commit)
+    const accepted = await t.core.domain.commit(SESSION, { ...offered.commit, author: { kind: "operator" } })
+    assert.ok(accepted.ok); if (!accepted.ok) return
+    const view = await t.core.domain.view(SESSION, { presented: false })
+    assert.equal(view.commits.at(-1)!.authorSeq, input.tailSeq, "tail equality is a positive witness, not the refusal cause")
+    assert.deepEqual(view.commits.at(-1)!.delta, offered.commit.delta)
+    await t.floor.preRender({ ...t.f(), revision: accepted.revision })
+    assert.equal(t.floor.facts(SESSION), undefined)
+    assert.equal(t.slot.policy!.stagedOps[0], op)
+})
+
+for (const reported of ["wrong-mode", "fallback", "none", "absent"] as const)
+test(`own-ID proof consumes an accepted tier-zero queue independently of a ${reported} report`, async () => {
+    const t = await setup(), op = await t.stage(), outcome = await t.core.drive.floor(await t.inputFor())
+    assert.equal(outcome.floor.accepted, "commit")
+    const sent = await t.project()
+    assert.ok(t.floor.facts(SESSION)!.recordIDs.length > 0, "actual commit was independently proved and adopted")
+    assert.equal(t.slot.policy!.stagedOps.includes(op), false, "own records/author/delta, not prepared.floor, acknowledge this snapshot")
+    const report = reported === "wrong-mode" ? { mode: "prepare" as const, accepted: "commit" as const } :
+        reported === "absent" ? undefined : { mode: "late" as const, accepted: reported }
+    if (reported === "absent") {
+        // The fake fills an omitted drive argument from its cached floor outcome.
+        // Strip only that carrier at the owner boundary for this consumer-contract
+        // negative; this is not a claim that native Core omits its outcome.
+        await t.core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true, hooks: { ...t.hooks,
+            prepared: async (input) => { const { floor: _floor, ...without } = input
+                await t.floor.prepared(without); await t.accounting.prepared(without) } } })
+    }
+    await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("next"), attempt: 0, revision: t.f().revision,
+        boundary: t.f().model, request: sent.request, floor: report })
+    assert.equal(t.slot.policy!.stagedOps.includes(op), false, "a later diagnostic report cannot resurrect an already-proved operation")
+})
+
 test("retire-only receipt uses fresh owner stamps; repeated dead roots are not a new witness", async () => {
     const t = await setup(), graph = structuredClone(t.slot.policy!.outputAuthority)
     const head = await t.core.domain.commit(SESSION, { base: t.f().revision, author: { kind: "operator" }, records: [{
@@ -525,6 +738,33 @@ test("retire-only receipt uses fresh owner stamps; repeated dead roots are not a
     assert.ok(repeat.ok); if (!repeat.ok) return
     await t.floor.preRender({ ...t.f(), revision: repeat.revision })
     assert.equal(t.floor.facts(SESSION), undefined)
+})
+
+for (const wrong of ["reason", "revision"] as const)
+test(`retire-only receipt rejects a wrong ${wrong} at an otherwise matching acceptance`, async () => {
+    const t = await setup(), graph = structuredClone(t.slot.policy!.outputAuthority)
+    const head = await t.core.domain.commit(SESSION, { base: t.f().revision, author: { kind: "operator" }, records: [{
+        id: "stamp-root", kind: "replace", field: "tool.output", target: { messageID: id("body"), callID: "call_body" }, value: "own product",
+    }] })
+    assert.ok(head.ok); if (!head.ok) return
+    const batch = { base: head.revision, records: [], retire: ["stamp-root"], delta: { counter: "stamp-proof", total: 0, pre: 0, post: 0 } }
+    t.slot.floor = { offers: [{ mode: "late", base: head.revision, tail: 4, assistantMessageID: id("next"), attempt: 0, ops: [],
+        batches: [{ name: "commit", batch, freshRetire: ["stamp-root"], stats: {}, products: { graph, regions: {} } }] }] }
+    const accepted = await t.core.domain.commit(SESSION, { ...batch, author: { kind: "preparation" } })
+    assert.ok(accepted.ok); if (!accepted.ok) return
+    const actual = await t.core.domain.view(SESSION, { presented: false })
+    assert.equal(actual.records[0].retired?.reason, "owner"); assert.equal(actual.records[0].retired?.rev, accepted.revision)
+    // Deliberately wrong typed readback evidence; not a claim that Core produced
+    // this alteration. All other transaction witnesses remain the real ones.
+    const floor = createIcmV2Floor({ ...t.accounting, context: { ...t.core.domain, view: async (...args) => {
+        const view = await t.core.domain.view(...args)
+        return { ...view, records: view.records.map((record) => record.id === "stamp-root" ? { ...record,
+            retired: { ...record.retired!, reason: wrong === "reason" ? "closure" as const : record.retired!.reason,
+                rev: wrong === "revision" ? accepted.revision - 1 : record.retired!.rev } } : record) }
+    } }, getSlot: () => t.slot, config: t.c, logger: { debug() {}, info() {} } as any })
+    await floor.preRender({ ...t.f(), revision: accepted.revision })
+    assert.equal(floor.facts(SESSION), undefined)
+    assert.equal(t.slot.floor.offers[0].batches[0].accepted, undefined)
 })
 
 test("birth still proves a subsequently retired accepted record, but cannot reinstall its obsolete graph/HOLD", async () => {
@@ -646,7 +886,7 @@ for (const active of [false, true]) test(`F1 withholding entry saves the actual 
     for (let n = 1; n < 3000; n++) {
         const text = " x".repeat(n), notice = buildOverflowReplacementNotice("call_body", {
             tool: "read", tier: "rerun-safe", estimatedTokens: Buffer.byteLength(text) })
-        if (LEGACY_BODY_COUNTER.count(text) - LEGACY_BODY_COUNTER.count(notice) === 1000) { body = text; break }
+        if (LEGACY_BODY_COUNTER.countBatch(["{}", text]) - LEGACY_BODY_COUNTER.countBatch(["{}", notice]) === 1000) { body = text; break }
     }
     assert.ok(body)
     const t = await setup({ body, spare: "small" }), live = t.slot.policy!
@@ -716,9 +956,12 @@ for (const p of [10000, 0]) test(`F4 disabled overflow performs no floor work fo
     const t = await setup(); const op = await t.stage()
     t.c.contextAwareness.overflowProtection.enabled = false
     let calls = 0
-    const unexpected = async () => { calls++; throw new Error("disabled floor entered I/O or valuation") }
-    const floor = createIcmV2Floor({ ...t.accounting, quote: unexpected, tokenQuote: unexpected, readBasis: unexpected,
-        context: { ...t.core.domain, view: unexpected }, getSlot: () => t.slot, config: t.c, logger: { debug() {}, info() {} } as any })
+    const floor = createIcmV2Floor({ ...t.accounting,
+        quote: async (...args) => { calls++; return t.accounting.quote(...args) },
+        tokenQuote: async (...args) => { calls++; return t.accounting.tokenQuote(...args) },
+        readBasis: async (...args) => { calls++; return t.accounting.readBasis(...args) },
+        context: { ...t.core.domain, view: async (...args) => { calls++; return t.core.domain.view(...args) } },
+        getSlot: () => t.slot, config: t.c, logger: { debug() {}, info() {} } as any })
     const before = structuredClone(t.slot.ownerState), graph = t.slot.policy!.outputAuthority, history = t.slot.floor
     assert.deepEqual(await floor.floor(await t.inputFor("late", p, p ? undefined : { input: 210000, limit: 200000, unit: "tokens" })), {})
     assert.equal(calls, 0)
@@ -853,7 +1096,7 @@ test("F3A held prepared receipt cannot clear a successor offer at the SAME known
     assert.equal(successor[0].batches.some((batch) => batch.accepted !== undefined), false)
 })
 
-test("NORMALIZED accepted A repairs changed model-visible mass, not the distinguishable last-valued alternative B", async () => {
+async function normalizedAcceptedFixture() {
     const t = await setup(), goal = id("predicate_goal"), summary = "small selected summary A"
     t.core.drive.append({ seq: 6, message: decodeRow({ id: goal, type: "user", text: "important source goal ".repeat(1500), time: { created: 600 } }) })
     t.core.drive.append(raw(7, "compress_stage", [tool("call_compress", "staged", "compress", { state: { status: "completed",
@@ -894,12 +1137,81 @@ test("NORMALIZED accepted A repairs changed model-visible mass, not the distingu
     const stored = t.core.drive.snapshot().rows.find((row) => row.message.id === goal)!
     Object.assign(stored.message, { metadata: { source: "goal", goalID: "predicate-drift" } })
     const accepted = await t.core.domain.commit(SESSION, { ...offered.commit!, author: { kind: "preparation" } })
-    assert.ok(accepted.ok && accepted.normalized?.length); if (!accepted.ok) return
+    assert.ok(accepted.ok && accepted.normalized?.length)
+    if (!accepted.ok) throw new Error("normalization fixture was not accepted")
+    const storedView = await t.core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
+    const rawRows = await t.core.domain.bodies(SESSION, undefined, { presented: false }) as unknown as readonly StoredRow[]
+    const mapped = mapRows(SESSION, rawRows, storedView.rows)
+    return { t, goal, summary, counter, op, a, b, floor, before, offered, omit, accepted, storedView, rawRows, mapped }
+}
+
+function assertNormalizedReaderPartition(fixture: Awaited<ReturnType<typeof normalizedAcceptedFixture>>) {
+    const { goal, omit, storedView, rawRows, mapped } = fixture
+    const decoded = readRecordHistory(storedView, mapped).graph.records.find((record) => record.kind === "exact-compress")!
+    assert.ok(decoded.kind === "exact-compress")
+    if (decoded.kind !== "exact-compress") return
+    assert.deepEqual(decoded.removableMessageIds, [])
+    assert.deepEqual(decoded.retainedMessageIds, [goal])
+    assert.deepEqual(decoded.selectedSourceMessageIds, [goal])
+    assert.deepEqual(decoded.omittedMessageIds, [])
+    // Reader-contract negatives, not claims that Core accepted these altered views.
+    const currentKeeperOnly = { ...storedView, commits: storedView.commits.map((commit) => ({ ...commit, normalized: [] })) }
+    assert.doesNotThrow(() => readRecordHistory(currentKeeperOnly, mapped), "Core's current keep-only fact also proves the mandate without a receipt")
+    const withoutCurrentKeeper = { ...storedView, rows: storedView.rows.map((row) => row.id === goal ? { ...row, keepOnly: false } : row) }
+    const remap = (view: typeof storedView) => mapRows(SESSION, rawRows, view.rows)
+    assert.doesNotThrow(() => readRecordHistory(withoutCurrentKeeper, remap(withoutCurrentKeeper)), "the durable receipt survives goal-newness changes")
+    const explicitOnly = { ...withoutCurrentKeeper, commits: storedView.commits.map((commit) => ({ ...commit, normalized: [] })) }
+    const missingO = (error: any) => error?.detail?.includes("missing from omittedMessageIds") === true
+    assert.throws(() => readRecordHistory(explicitOnly, remap(explicitOnly)), missingO, "explicit keep alone proves no mandate")
+    const wrongRevision = { ...withoutCurrentKeeper, commits: storedView.commits.map((commit) => ({ ...commit, revision: commit.revision + 100 })) }
+    assert.throws(() => readRecordHistory(wrongRevision, remap(wrongRevision)), missingO)
+    const wrongRecord = { ...withoutCurrentKeeper, commits: storedView.commits.map((commit) => ({ ...commit,
+        normalized: commit.normalized?.map((item) => ({ ...item, record: "another-omit" })) })) }
+    assert.throws(() => readRecordHistory(wrongRecord, remap(wrongRecord)), missingO)
+    const wrongUnit = { ...storedView, records: storedView.records.map((entry) => entry.id === omit.id ? { ...entry, unit: "other-unit" } : entry) }
+    assert.throws(() => readRecordHistory(wrongUnit, mapped), missingO)
+    const wrongCoverage = { ...storedView, records: storedView.records.map((entry) => entry.id === omit.id ?
+        { ...entry, record: { ...omit, intervals: [{ lo: 1, hi: 1 }] } } : entry) }
+    assert.throws(() => readRecordHistory(wrongCoverage, mapped), missingO, "a keeper outside this unit's omission coverage cannot be intersected out of D")
+    const activeO = { ...storedView, records: storedView.records.map((entry) => entry.id === omit.id ? { ...entry, targets: [goal] } : entry) }
+    const intersects = readRecordHistory(activeO, mapped).graph.records.find((record) => record.kind === "exact-compress")!
+    assert.ok(intersects.kind === "exact-compress" && intersects.removableMessageIds.includes(goal) && !intersects.retainedMessageIds.includes(goal),
+        "a Core mandate never subtracts D while active O still targets it")
+    const oldO = { ...storedView.records.find((entry) => entry.id === omit.id)!, id: "prior-active-O", unit: undefined,
+        targets: [goal], record: { ...omit, id: "prior-active-O", unit: undefined } }
+    assert.throws(() => readRecordHistory({ ...storedView, records: [...storedView.records, oldO] }, mapped), missingO,
+        "a prior active omission cannot be intersected away to make D valid")
+    assert.doesNotThrow(() => readRecordHistory({ ...storedView, records: [...storedView.records, oldO] }, mapped, 0, storedView.records),
+        "the historical reader uses Core's applicable population for the separate active-O check")
+}
+
+test("R81 reader Core-mandated keep safety net is narrow and preserves historical D/O refusals", async () => {
+    assertNormalizedReaderPartition(await normalizedAcceptedFixture())
+})
+
+test("NORMALIZED accepted A repairs changed model-visible mass, not the distinguishable last-valued alternative B", async () => {
+    const fixture = await normalizedAcceptedFixture()
+    assertNormalizedReaderPartition(fixture)
+    const { t, goal, summary, counter, op, floor, before, offered, accepted, storedView } = fixture
+    const revalued = await t.accounting.revalue(SESSION, storedView, accepted.revision)
+    assert.equal(decodeAccountingDelta(revalued.delta, counter.profileId)!.raw!.total, -30)
+    assert.equal(decodeAccountingDelta(revalued.delta, before.counter.kind)!.raw!.total, -84)
+    assert.equal(revalued.state.stats.totalManageTokens, 0, "revision A, not last-valued B, supplies the correction")
     const actual = await t.shown()
     assert.ok(actual.request.messages.some((message) => message.id === goal), "the newly keep-only selected row survives")
     assert.ok(JSON.stringify(actual.request.messages).includes(summary), "the carrier is still added: this is not a semantic-no-op packet")
-    const commits = (await t.core.domain.view(SESSION, { presented: false })).commits.length
+    const repairBasis = await t.core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
     await floor.preRender({ ...t.f(), revision: accepted.revision })
+    const repaired = await t.core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
+    const repairs = repaired.commits.filter((commit) => (commit.delta as any)?.correctsRevision === accepted.revision)
+    assert.equal(repairs.length, 1, "R81 writes exactly one atomic state-plus-delta correction before the second projection")
+    assert.equal(repaired.commits.length, repairBasis.commits.length + 1)
+    assert.deepEqual(repaired.records, repairBasis.records, "normalization repair adds, retires and supersedes no presentation record")
+    assert.deepEqual(repaired.template, repairBasis.template, "normalization repair does not change the label template")
+    const repairedState = decodeIcmV2State(repaired.state)
+    assert.equal(repairedState.stats.totalManageTokens, 0)
+    assert.equal(repairedState.accumulationAnchor, 7030)
+    assert.ok(repairedState.normalizationsAdoptedThrough >= accepted.revision)
     await t.accounting.preRender({ ...t.f(), revision: accepted.revision })
     await t.accounting.project({ ...t.f(), revision: accepted.revision, assistantMessageID: id("normalized_final"), attempt: 0, ...actual })
     const after = t.accounting.getFrame(SESSION)!
@@ -908,8 +1220,17 @@ test("NORMALIZED accepted A repairs changed model-visible mass, not the distingu
     const actualE = mass(before.view, ordinary) - mass(after.view, ordinary)
     const actualP = mass(before.view, before.counter) - mass(after.view, before.counter)
     assert.ok(actualE < 0 && actualP < 0, "the normalized A grows by its real summary, rather than removing the selected goal")
-    assert.equal((await t.core.domain.view(SESSION, { presented: false })).commits.length, commits, "the rerender never writes Core")
-    const coldBefore = restorePolicyHistory(decodeIcmV2State((await t.core.domain.view(SESSION, { presented: false })).state), SESSION)
+    assert.equal(t.slot.policy!.contextAwareness.lastTokenCount, 10030, "the ordinary E count includes the actual 30-unit growth")
+    assert.equal(t.slot.policy!.accumulationAnchor, 7030)
+    assert.equal(t.slot.policy!.accumulationCounter, 3000, "repair preserves work already accumulated")
+    const coldLoaded = await loadIcmV2State(t.core.domain, SESSION, repaired)
+    const coldBefore = restorePolicyHistory(coldLoaded.state, SESSION)
+    assert.equal(coldBefore.stats.totalManageTokens, 0)
+    assert.equal(coldBefore.accumulationAnchor, 7030, "a cold restart retains the corrected effective token anchor")
+    await floor.preRender({ ...t.f(), revision: accepted.revision })
+    await t.accounting.preRender({ ...t.f(), revision: accepted.revision })
+    assert.equal((await t.core.domain.view(SESSION, { presented: false })).commits.length, repaired.commits.length,
+        "repeat observation does not debit statistics again or write a duplicate correction")
     await t.core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true, hooks: { ...t.hooks,
         prepared: async (input) => { await floor.prepared(input); await t.accounting.prepared(input) } } })
     await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("normalized_final"), attempt: 0, revision: accepted.revision,
@@ -924,4 +1245,620 @@ test("NORMALIZED accepted A repairs changed model-visible mass, not the distingu
     assert.equal(decodeIcmV2State(final.state).stats.totalManageTokens, 0)
     assert.equal(decodeAccountingDelta((correction.delta as any).value, ordinary.kind)!.raw!.total, actualE)
     assert.equal(decodeAccountingDelta((correction.delta as any).value, before.counter.kind)!.raw!.total, actualP)
+    const nextSeq = Math.max(...t.core.drive.snapshot().rows.map((row) => row.seq)) + 1
+    t.core.drive.append(raw(nextSeq, "normalization_cover", [{ type: "text", text: "covered corrected presentation" }]))
+    await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("normalization_cover"), attempt: 0,
+        revision: final.revision, boundary: t.f().model, request: (await t.shown()).request })
+    t.core.drive.reading({ assistantMessageID: id("normalization_cover"), tokens: usage(10030) })
+    const covering = (await t.core.domain.readings(SESSION, {})).find((reading) => reading.assistantMessageID === id("normalization_cover"))!
+    assert.equal(covering.revision, final.revision)
+    const coveredFacts = { ...t.f(), revision: final.revision, reading: covering }
+    await floor.preRender(coveredFacts); await t.accounting.preRender(coveredFacts)
+    await t.accounting.project({ ...coveredFacts, assistantMessageID: id("after_normalization_cover"), attempt: 0, ...await t.shown() })
+    assert.equal(t.slot.policy!.contextAwareness.lastTokenCount, 10030)
+    assert.equal(t.slot.policy!.stats.totalManageTokens, 0)
+    assert.equal((await t.core.domain.view(SESSION, { presented: false })).commits.length, final.commits.length,
+        "a first covering bound reading neither recreates the old credit nor repeats its correction")
+})
+
+for (const tier0 of [false, true]) for (const restored of [false, true])
+test(`3B actual floor whole-tool pricing: ${tier0 ? "T0+WH" : "WH-only"}, ${restored ? "retired output" : "no restoration"}`, async (ctx) => {
+    const t = await setup({ body: tier0 ? "managed material ".repeat(40) : "tiny", spare: "probe", now: () => 0 })
+    t.c.tools.settings.appliedCallPlaceholders = false
+    t.c.contextAwareness.overflowProtection.safetyMargin = 0
+    t.c.contextAwareness.overflowProtection.operationalRoom = 500
+    // A real incumbent route selection, not a fixture character counter wearing
+    // a tokenizer's kind. The accepted ordinary epoch remains legacy-claude2.
+    Object.assign(t.f(), { model: { ...t.f().model, id: "claude-floor-unqualified" } })
+    await t.project("whole_probe")
+    const initial = t.accounting.getFrame(SESSION)!, ordinary = activeOrdinaryCounter(t.slot.policy!)
+    assert.equal(ordinary.profileId, "legacy-claude2")
+    assert.equal(initial.counter.kind, "claude2x1.35")
+    const e: OverflowTokenCounter = { kind: ordinary.profileId, count: (text) => ordinary.count(text), countBatch: (texts) => ordinary.countBatch(texts) }
+    const counters = [e, initial.counter], input = { filePath: "fixture.txt", offset: 7 }, inputText = JSON.stringify(input)
+    const sparePart = (view: typeof initial.view) => view.messages.flatMap((message) => message.parts)
+        .find((part) => part.type === "tool" && part.callID === "call_spare") as any
+    const suffix = sparePart(initial.view).state.metadata.icmFloorSuffix as string
+    // setup.shown() does not lower Core's label plan. Keep its no-label boundary
+    // stable rather than manufacturing an alleged native label render here.
+    assert.equal(suffix, "")
+    // Bounded search in the INSTALLED counters; no floor calls in the search.
+    // The JSON input remains nonempty and identical on both sides of the seam.
+    const prefixes = ["", " ", "\n", "  ", "source", "[", "\t"], endings = ["", " ", "\n"]
+    let fixture: { body: string; notice: string; margins: { kind: string; field: number; whole: number;
+        oldField: number; newField: number; oldWhole: number; newWhole: number }[] } | undefined, searched = 0
+    search: for (const prefix of prefixes) for (const ending of endings) {
+        const body = prefix + "recoverable output ".repeat(250) + ending
+        const notice = buildOverflowReplacementNotice("call_spare", { tool: "read", tier: "rerun-safe", estimatedTokens: initial.counter.count(body) })
+        const margins = counters.map((counter) => {
+            const oldField = counter.count(body + suffix), newField = counter.count(notice + suffix)
+            const oldWhole = counter.countBatch([inputText, body + suffix]), newWhole = counter.countBatch([inputText, notice + suffix])
+            return { kind: counter.kind, field: oldField - newField, whole: oldWhole - newWhole, oldField, newField, oldWhole, newWhole }
+        })
+        searched++
+        if (margins.some((margin) => margin.field !== margin.whole)) { fixture = { body, notice, margins }; break search }
+    }
+    assert.ok(fixture, `no nonadditive margin found in ${searched}/${prefixes.length * endings.length} installed-counter fixtures; not a universal identity proof`)
+    // Set the actual stored producer row BEFORE capturing the canonical request;
+    // neither that request nor its counting view is patched for valuation.
+    const stored = t.core.drive.snapshot().rows.find((row) => row.message.id === id("spare"))!
+    Object.assign(stored.message, raw(2, "spare", [tool("call_spare", fixture.body, "read", { state: { status: "completed", input,
+        content: [{ type: "text", text: fixture.body }] } })]).message)
+    if (restored) {
+        const head = await t.core.domain.commit(SESSION, { base: t.f().revision, author: { kind: "preparation" }, records: [{
+            id: "whole_priced_head", kind: "replace", field: "tool.output", target: { messageID: id("spare"), callID: "call_spare" }, value: "measured head",
+        }] })
+        assert.ok(head.ok); if (!head.ok) throw new Error("restoration head was not accepted")
+        await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
+            revision: head.revision, boundary: t.f().model, request: (await t.shown()).request })
+        Object.assign(t.f(), { reading: (await t.core.domain.readings(SESSION, {})).find((reading) => reading.assistantMessageID === id("reading"))! })
+        await t.core.drive.retire(["whole_priced_head"])
+    }
+    await t.project("whole_before")
+    if (tier0) await t.stage("short")
+    const before = t.accounting.getFrame(SESSION)!, cut = before.reading!
+    const canonical = structuredClone(before.request.messages), counted = structuredClone(before.view.messages)
+    type Quote = NonNullable<Awaited<ReturnType<typeof t.accounting.quote>>>
+    const quotes = new Map<string, { counter: OverflowTokenCounter; quote: Quote; base: number }>(), t0 = new Map<string, Quote>()
+    const floor = createIcmV2Floor({ ...t.accounting, quote: async (slot, counter, remaining, current) => {
+        const quote = await t.accounting.quote(slot, counter, remaining, current)
+        if (quote) quotes.set(counter.kind, { counter, quote,
+            base: readingCount(cut) - creditAfterReading(t.slot.accounting!, cut, counter.kind).pre })
+        return quote
+    }, valueFloorApplication: (value, observe, current) => t.accounting.valueFloorApplication(value, (after) => {
+        t0.set(after.delta.counter!, after); observe?.(after)
+    }, current), context: t.core.domain, getSlot: () => t.slot, config: t.c, now: () => 0,
+        logger: { debug() {}, info() {} } as any })
+    const floorInput = await t.inputFor("late", before.figure)
+    assert.equal(floorNeed(floorInput, t.c, t.f().capacity.input), 500)
+    const offered = await floor.floor(floorInput)
+    assert.ok(offered.commit)
+    assert.deepEqual(before.request.messages, canonical, "floor planning never mutates the canonical request")
+    assert.deepEqual(before.view.messages, counted, "floor planning never mutates the retained counting view")
+    const records = offered.commit.records, withholding = records.filter((record) => (record.meta as any)?.kind === "withholding")
+    assert.equal(withholding.length, 1)
+    assert.ok(withholding[0].kind === "replace" && withholding[0].field === "tool.output")
+    assert.equal(withholding[0].target.callID, "call_spare")
+    assert.equal(withholding[0].value, fixture.notice)
+    assert.equal(records.some((record) => (record.meta as any)?.kind === "tool"), tier0, "actual v1 T0 compiler participation")
+    assert.equal(records.some((record) => (record.meta as any)?.kind === "applied-call"), false, "PH planning is off")
+    assert.equal(t0.size, tier0 ? 2 : 0)
+    const accepted = await t.core.domain.commit(SESSION, { ...offered.commit, author: { kind: "preparation" } })
+    assert.ok(accepted.ok)
+    const view = await t.core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
+    assert.deepEqual(view.commits.at(-1)!.delta, offered.commit.delta, "compare the actual stored delta, not only the offered quote")
+    await t.project("whole_after")
+    const after = t.accounting.getFrame(SESSION)!, actual = sparePart(after.view)
+    assert.deepEqual(actual.state.input, input)
+    assert.equal(actual.state.output, fixture.notice + suffix, "presented Core readback retains the same actual suffix exactly once")
+    const results = [...quotes.values()].map(({ counter, quote, base }) => {
+        const restore = tier0 ? t0.get(counter.kind)!.restoration : quote.restoration
+        const partition = applicationPartition(before.view.messages, cut, after.view.messages)
+        const priced = priceApplicationChange(t.slot.policy!, before.view.messages, after.view.messages, counter, partition, restore, base)
+        const delta = decodeAccountingDelta(view.commits.at(-1)!.delta, counter.kind)!
+        assert.ok(delta.raw)
+        assert.equal(delta.raw.total, (t0.get(counter.kind)?.delta.raw?.total ?? 0) + fixture.margins.find((margin) => margin.kind === counter.kind)!.whole,
+            "stored RAW includes the independently counted complete input/output contribution, not a correlated pricer-only oracle")
+        assert.equal(priced.guard.degraded, false, "the discrepancy is not an exhausted-base clamp")
+        assert.deepEqual(delta.restoration, priced.delta.restoration, "identical actual restoration domain and clamps")
+        if (restored) assert.ok(priced.delta.restoration!.before > priced.delta.restoration!.after && priced.delta.restoration!.after > 0,
+            "the actual content-change retirement supplies nonzero R72 operands on both sides")
+        else assert.deepEqual(delta.restoration, { before: 0, after: 0 }, "the no-retirement control has no restoration")
+        if (tier0) {
+            const management = priceApplicationChange(t.slot.policy!, before.view.messages, t0.get(counter.kind)!.view.messages,
+                counter, applicationPartition(before.view.messages, cut, t0.get(counter.kind)!.view.messages), restore, base)
+            assert.deepEqual(t0.get(counter.kind)!.delta.raw, management.delta.raw, "the actual T0 observation agrees with the whole-view pricer")
+            if (counter.kind === e.kind) assert.equal(delta.management!.total, management.delta.raw.total, "WH adds no management credit")
+        }
+        return { counter: counter.kind, raw: delta.raw, wholeRaw: priced.delta.raw,
+            reading: { pre: delta.pre, post: delta.post }, wholeReading: { pre: priced.delta.pre, post: priced.delta.post },
+            restoration: priced.delta.restoration, before: { pre: priced.before.pre, post: priced.before.post },
+            after: { pre: priced.after.pre, post: priced.after.post }, t0: t0.get(counter.kind)?.delta.raw }
+    })
+    assert.equal(results.length, 2, "both selected E and P counters reached the actual floor")
+    ctx.diagnostic(JSON.stringify({ searched, prefix: fixture.body.slice(0, fixture.body.indexOf("recoverable")), ending: fixture.body.slice(-2),
+        input, suffix, notice: fixture.notice, margins: fixture.margins, cut, results, finalCounter: after.counter.kind, finalFigure: after.figure }))
+    assert.deepEqual(results.map(({ counter, raw, reading }) => ({ counter, raw, reading })),
+        results.map(({ counter, wholeRaw, wholeReading }) => ({ counter, raw: wholeRaw, reading: wholeReading })),
+        "actual accepted floor RAW and R72 deltas must equal shared whole-tool pricing in each SAME counter")
+})
+
+// Shared public tools/accounting/Core path. Mixed cases classify real goal rows
+// at creation; only the drift case changes metadata after compilation.
+type PublicCommit = Parameters<ContextDomain["commit"]>[1]
+type PublicResult = Awaited<ReturnType<ContextDomain["commit"]>>
+type PublicCommitObserver = (batch: PublicCommit, next: () => Promise<PublicResult>, context: ContextDomain, entry: RecordsSession) => Promise<PublicResult>
+async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" | "ordinary" | "old-goal", observe?: PublicCommitObserver) {
+    // No unused empty "next" row: explicit valuation includes missing raw rows,
+    // whereas shown() omits an empty row. This fixture supplies its own executor.
+    const t = await setup({ noNext: true }), state = t.slot.policy!, goal = id("public_goal")
+    const goalSeq = mixed ? 7 : 6, stageSeq = mixed ? 10 : 7, readingSeq = mixed ? 11 : 8, executeSeq = mixed ? 12 : 9
+    const goalKept = mixed === "kept", range = mixed ? [id("mixed_left"), goal, id("mixed_right")] : [goal]
+    t.c.manageNotification = "off"; t.c.protectedUserMessages = false
+    t.c.contextAwareness.stepProtection = 0; t.c.stepProtection.enabled = false
+    t.c.tools.settings.appliedCallPlaceholders = false
+    const logger: any = { info(message: string, data: any) { t.logs.push({ message, data }) },
+        debug(message: string, data: any) { t.logs.push({ message, data }) },
+        warn(message: string, data: any) { t.logs.push({ message, data }) }, error() {}, forSession: () => logger }
+    const calls: { input: PublicCommit; result: PublicResult }[] = []
+    const revalues: { revision: number; value?: Awaited<ReturnType<typeof t.accounting.revalue>>; error?: string }[] = []
+    let valued: RecordApplicationValued | undefined
+    const domain: ContextDomain = { ...t.core.domain, commit: async (session, batch) => {
+        const carrier = batch.records.find((record) => record.kind === "carrier" && (record.meta as any)?.kind === "exact-compress")
+        const omit = batch.records.find((record) => record.kind === "omit")
+        if (carrier && omit?.kind === "omit") {
+            assert.equal(batch.author.kind, "tool-call")
+            assert.ok(omit.intervals.some(({ lo, hi }) => lo <= 6 && hi >= 6))
+            assert.equal(omit.keep?.includes(goal), goalKept, "compiler keep agrees with the actual Core classification")
+            if (drift) Object.assign(t.core.drive.snapshot().rows.find((row) => row.message.id === goal)!.message,
+                { metadata: { source: "goal", goalID: "predicate-drift" } })
+        }
+        const next = () => t.core.domain.commit(session, batch)
+        const result = observe ? await observe(batch, next, domain, t.slot) : await next()
+        calls.push({ input: structuredClone(batch), result: structuredClone(result) })
+        return result
+    } }
+    const bridge = recordsToolBridge(domain, () => t.slot, t.c, logger, {
+        select: t.accounting.select,
+        valueApplication: async (input) => {
+            const result = await t.accounting.valueApplication(input)
+            valued = structuredClone(result)
+            return result
+        },
+        revalue: async (session, view, revision) => {
+            const call: typeof revalues[number] = { revision }; revalues.push(call)
+            try { const result = await t.accounting.revalue(session, view, revision); call.value = structuredClone(result); return result }
+            catch (error) { call.error = String(error); throw error }
+        },
+        applied: (session, plan, revision, restoration) => t.accounting.applied(session, plan, revision, restoration),
+    })
+    const context: ManageToolContext = { client: { session: {
+        messages: async () => { throw new Error("public normalization unexpectedly used SDK messages") }, prompt: async () => {},
+    }, tui: { showToast: async () => {} } } as any, getState: () => state, logger, config: t.c, workingDirectory: "", ...bridge }
+    const toolContext = (name: string, callID: string) => ({ sessionID: SESSION, messageID: id(name), callID,
+        agent: "build", directory: "", worktree: "", abort: new AbortController().signal, metadata() {}, ask: async () => {} }) as any
+    const identity = { providerId: t.f().model.providerID, modelId: t.f().model.id, apiModelId: t.f().apiModelID }
+    assert.deepEqual(identity, { providerId: "test", modelId: "model", apiModelId: "model" })
+    await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
+        revision: t.f().revision, boundary: t.f().model, request: (await t.shown()).request })
+    await t.project()
+    const metadata = { source: "goal", goalID: "mixed-preservation" }
+    if (mixed) {
+        t.core.drive.append({ seq: 5, message: decodeRow({ id: id("mixed_kickoff"), type: "user", text: "goal kickoff outside range", metadata, time: { created: 500 } }) })
+        t.core.drive.append(raw(6, "mixed_left", [tool("call_mixed_left", "ordinary left source ".repeat(100))]))
+    }
+    const goalRow = decodeRow({ id: goal, type: "user", text: "important source goal ".repeat(1500), time: { created: goalSeq * 100 },
+        ...(mixed && mixed !== "ordinary" ? { metadata } : {}) })
+    const goalBefore = structuredClone(goalRow)
+    t.core.drive.append({ seq: goalSeq, message: goalRow })
+    if (mixed) t.core.drive.append(raw(8, "mixed_right", [tool("call_mixed_right", "ordinary right source ".repeat(100))]))
+    if (mixed === "old-goal") t.core.drive.append({ seq: 9, message: decodeRow({ id: id("mixed_newer"), type: "user",
+        text: "newer goal outside range", metadata, time: { created: 900 } }) })
+    state.contextAwareness.managementPhaseActive = true
+    const current = await bridge.readPolicyView(SESSION), startRef = state.messageRefs.byRawId.get(range[0]), endRef = state.messageRefs.byRawId.get(range.at(-1)!)
+    assert.ok(startRef && endRef); assert.equal(current.basis.view.rows.find((row) => row.id === goal)!.keepOnly, goalKept)
+    const unpromoted = !state.allPromoted && state.promotedCallIds.size === 0
+    const args = { topic: "Goal predicate normalization", content: { startId: startRef, endId: endRef, summary: "small selected public summary A" } }
+    const storedArgs = structuredClone(args)
+    const authoredStage = raw(stageSeq, "public_stage", [tool("call_public_compress", "queued", "compress", {
+        state: { status: "completed", input: storedArgs, content: [{ type: "text", text: "queued" }] },
+    })]), stageBefore = structuredClone(authoredStage.message)
+    t.core.drive.append(authoredStage)
+    await observeTestReadingRequest(state, id("public_stage"), identity)
+    const stageReport = await createCompressTool(context).execute(args, toolContext("public_stage", "call_public_compress"))
+    assert.match(String(stageReport), /Queued compress/)
+    assert.equal(state.stagedOps.length, 1); assert.equal(calls.length, 0)
+    const op = state.stagedOps[0]
+    assert.ok(op.tool === "compress"); if (op.tool !== "compress") throw new Error("public compress did not stage")
+    assert.deepEqual(op.manageableMessageIds, range.filter((row) => !goalKept || row !== goal))
+    assert.equal(op.authoredKey?.messageId, id("public_stage")); assert.equal(op.authoredKey?.callId, "call_public_compress")
+    const staged = structuredClone(op)
+    assert.equal(state.stats.totalManageTokens, 0)
+    t.core.drive.append(raw(readingSeq, "public_reading", [{ type: "text", text: "answer" }]))
+    await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("public_reading"), attempt: 0,
+        revision: t.f().revision, boundary: t.f().model, request: (await t.shown()).request })
+    t.core.drive.reading({ assistantMessageID: id("public_reading"), tokens: usage() })
+    const reading = (await t.core.domain.readings(SESSION, {})).find((row) => row.assistantMessageID === id("public_reading"))!
+    assert.equal(reading.revision, t.f().revision)
+    Object.assign(t.f(), { reading })
+    const sent = await t.project("public_execute")
+    await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("public_execute"), attempt: 0,
+        revision: t.f().revision, boundary: t.f().model, request: sent.request })
+    t.core.drive.append(raw(executeSeq, "public_execute", [tool("call_public_execute", "", "execute-management", {
+        state: { status: "running", input: {}, metadata: {} }, time: { created: executeSeq * 100 },
+    })], { time: { created: executeSeq * 100 } }))
+    await observeTestReadingRequest(state, id("public_execute"), identity)
+    await t.project("public_execute")
+    const before = t.accounting.getFrame(SESSION)!, ordinary = activeOrdinaryCounter(state)
+    state.contextAwareness.managementPhaseActive = true
+    state.accumulationAnchor = 7000; state.accumulationCounter = 3000; state.accumulationNeedsDerive = false
+    let report: unknown, refusal: unknown
+    try { report = await createExecuteTool(context).execute({}, toolContext("public_execute", "call_public_execute")) }
+    catch (error) { refusal = error }
+    // No live reader, preRender or reconcile may hide what the LAST install left.
+    const live = { graph: structuredClone(state.outputAuthority), stats: structuredClone(state.stats),
+        count: state.contextAwareness.lastTokenCount, baseline: structuredClone(state.contextAwareness.postManagementBaseline),
+        anchor: state.accumulationAnchor, effectiveAnchor: effectiveAccumulationAnchor(state), work: state.accumulationCounter,
+        queued: state.stagedOps.length, succeeded: state.lastManagementSucceeded }
+    const stored = await t.core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
+    const saved = decodeIcmV2State(stored.state)
+    const stageRow = t.core.drive.snapshot().rows.find((row) => row.message.id === id("public_stage"))!.message
+    assert.deepEqual(stageRow, stageBefore, "public invocation body, input and identity remain exactly as stored")
+    assert.ok(stageRow.type === "assistant" && stageRow.content[0].type === "tool")
+    if (stageRow.type === "assistant" && stageRow.content[0].type === "tool") assert.deepEqual(stageRow.content[0].state.input, storedArgs)
+    const goalAfter = structuredClone(t.core.drive.snapshot().rows.find((row) => row.message.id === goal)!.message)
+    assert.deepEqual(goalAfter, { ...goalBefore, ...(drift ? { metadata: { source: "goal", goalID: "predicate-drift" } } : {}) },
+        "normalization changed no source body, identity, time or authored input")
+    return { t, state, goal, before, ordinary, reading, calls, revalues, valued, live, stored, saved, report, refusal,
+        staged, goalBefore, goalKept, range, args, current, unpromoted }
+}
+
+const publicPartition = (graph: SessionState["outputAuthority"]) => {
+    const record = graph.records.find((record) => record.kind === "exact-compress")
+    assert.ok(record?.kind === "exact-compress"); if (record?.kind !== "exact-compress") throw new Error("public exact record missing")
+    return { selected: record.selectedSourceMessageIds, removable: record.removableMessageIds,
+        retained: record.retainedMessageIds, omitted: record.omittedMessageIds }
+}
+
+for (const drift of [false, true])
+test(`PUBLIC explicit execute ${drift ? "normalized X + successful Y survives LAST live install" : "no-drift twin installs the actual public application"}`, async (ctx) => {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    try {
+        const f = await publicExecuteNormalizationFixture(drift), { t, goal, calls, revalues, live, stored, saved, before, reading } = f
+        const trace = () => JSON.stringify({ refusal: String(f.refusal), calls, revalues, logs: t.logs })
+        assert.equal(f.refusal, undefined, trace()); assert.equal(typeof f.report, "string", trace())
+        assert.ok(f.valued, "the real application accounting kernel returned")
+        assert.ok(f.valued.effects.credit > 0, "original selection has substantial genuine positive credit")
+        const x = calls.find((call) => call.input.records.some((record) => record.kind === "omit"))
+        assert.ok(x?.result.ok, trace()); if (!x?.result.ok) throw new Error("public X did not apply")
+        const acceptedRevision = x.result.revision
+        const omit = x.input.records.find((record) => record.kind === "omit")!
+        assert.ok(omit.kind === "omit")
+        const effective = stored.records.find((record) => record.id === omit.id)!
+        const y = calls.find((call) => (call.input.delta as any)?.correctsRevision === acceptedRevision)
+        // These gates are outside compile's post-acceptance catch. Success text
+        // alone does not establish that revalue or the state-only Y succeeded.
+        if (drift) {
+            assert.ok(x.result.normalized?.some((item) => item.record === omit.id && item.kept.includes(goal)), trace())
+            assert.equal(effective.targets.includes(goal), false)
+            assert.equal(revalues.length, 1, trace()); assert.equal(revalues[0].revision, x.result.revision)
+            assert.equal(revalues[0].error, undefined, trace()); assert.ok(revalues[0].value, trace())
+            assert.ok(y?.result.ok, `real normalized X applied, but Y failed or was absent: ${trace()}`)
+            assert.deepEqual(y.input.records, []); assert.deepEqual(stored.state, y.input.state)
+            assert.equal(calls.length, 2); assert.equal(saved.stats.totalManageTokens, 0)
+            assert.ok(saved.normalizationsAdoptedThrough >= x.result.revision)
+        } else {
+            assert.equal(x.result.normalized?.length ?? 0, 0); assert.equal(effective.targets.includes(goal), true)
+            assert.equal(revalues.length, 0); assert.equal(y, undefined); assert.equal(calls.length, 1)
+            assert.deepEqual(stored.state, x.input.state)
+        }
+        assert.equal(t.slot.latestViewRevision, stored.revision)
+        assert.equal(live.queued, 0); assert.equal(live.succeeded, true)
+        const actual = await t.shown(), cold = createIcmV2SessionState() as RecordsSession
+        const loaded = await loadIcmV2State(t.core.domain, SESSION, stored)
+        cold.ownerState = loaded.state; cold.policy = restorePolicyHistory(loaded.state, SESSION)
+        const coldAnchor = cold.policy.accumulationAnchor
+        const logger = { debug() {}, info() {}, warn() {} } as any
+        await readPolicyView(t.core.domain, SESSION, cold, t.c, logger)
+        const coldAccounting = createIcmV2Accounting({ context: t.core.domain, getSlot: () => cold, config: t.c, logger })
+        const facts = { ...t.f(), revision: stored.revision }
+        await coldAccounting.preRender(facts)
+        await coldAccounting.project({ ...facts, assistantMessageID: id("public_cold"), attempt: 0, ...actual })
+        const after = coldAccounting.getFrame(SESSION)!, e: OverflowTokenCounter = { kind: f.ordinary.profileId,
+            count: (text) => f.ordinary.count(text), countBatch: (texts) => f.ordinary.countBatch(texts) }
+        const masses = [e, before.counter].map((counter) => {
+            const mass = (messages: typeof before.view.messages) => { const n = applicationPrice(cold.policy!, messages, counter, applicationPartition(messages)); return n.pre + n.post }
+            const delta = decodeAccountingDelta(drift ? (y!.input.delta as any).value : x.input.delta, counter.kind)!
+            assert.ok(delta?.raw)
+            const actualDelta = mass(before.view.messages) - mass(after.view.messages)
+            assert.equal(delta.raw.total, actualDelta, `actual accepted presentation, SAME ${counter.kind} counter`)
+            return { counter: counter.kind, actualDelta, recorded: delta.raw.total }
+        })
+        const delta = decodeAccountingDelta(drift ? (y!.input.delta as any).value : x.input.delta, e.kind)!
+        assert.deepEqual(delta.restoration, { before: 0, after: 0 })
+        const growth = estimatePostAnchorGrowth(cold.policy!, after.view.messages, { active: true, baselineCount: 0, baselineUsagePct: 0,
+            overflowReasoningCarry: 0, anchorMessageId: reading.assistantMessageID, anchorCreatedAt: 800 }, new Set(), e, true, after.view.anchorIndex)
+        const count = readingCount(reading) - delta.pre + growth
+        const expectedPartition = { selected: [goal], removable: drift ? [] : [goal], retained: drift ? [goal] : [], omitted: drift ? [] : [goal] }
+        assert.deepEqual(publicPartition(cold.policy!.outputAuthority), expectedPartition)
+        assert.equal(coldAnchor, saved.accumulationAnchor, "cold copies Y/X's anchor; this does not prove normalization repaired that anchor")
+        assert.equal(actual.request.messages.some((message) => message.id === goal), drift)
+        const witness = { drift, x: x.result.revision, y: y?.result.ok ? y.result.revision : null, masses,
+            originalCredit: f.valued.effects.credit, savedStats: saved.stats.totalManageTokens, liveStats: live.stats.totalManageTokens,
+            livePartition: publicPartition(live.graph), actualPartition: expectedPartition,
+            liveCount: live.count, expectedOrdinary: count, liveBaseline: live.baseline, savedAnchor: saved.accumulationAnchor,
+            coldAnchor, liveAnchor: live.anchor, effectiveAnchor: live.effectiveAnchor, work: live.work }
+        ctx.diagnostic(JSON.stringify(witness))
+        assert.deepEqual({ partition: publicPartition(live.graph), stats: live.stats, count: live.count,
+            baselineCount: live.baseline?.baselineCount, baselineAnchor: live.baseline?.anchorMessageId },
+        { partition: expectedPartition, stats: saved.stats, count, baselineCount: count, baselineAnchor: id("public_execute") },
+        "successful durable X/Y must survive the LAST public execute install, including ordinary occupancy/HOLD")
+    } finally { restore() }
+})
+
+for (const allUnpriceable of [false, true])
+test(`3B counter failure isolation: ${allUnpriceable ? "all unpriceable returns no batch" : "skip unpriceable A and recover with B"}`, async (ctx) => {
+    const aBody = "A retained output ".repeat(400), bBody = "B recoverable output ".repeat(500)
+    const t = await setup({ body: aBody, spare: bBody, now: () => 0 })
+    t.c.tools.settings.appliedCallPlaceholders = false
+    t.c.contextAwareness.overflowProtection.safetyMargin = 0; t.c.contextAwareness.overflowProtection.operationalRoom = 500
+    const aInput = { fault: "ICM_UNPRICEABLE_A_JOINT" }, bInput = { fault: "ICM_COUNTABLE_B_JOINT" }
+    for (const [seq, name, call, body, input] of [[1, "body", "call_body", aBody, aInput], [2, "spare", "call_spare", bBody, bInput]] as const)
+        Object.assign(t.core.drive.snapshot().rows.find((row) => row.message.id === id(name))!.message,
+            raw(seq, name, [tool(call, body, "read", { state: { status: "completed", input, content: [{ type: "text", text: body }] } })]).message)
+    await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
+        revision: t.f().revision, boundary: t.f().model, request: (await t.shown()).request })
+    t.core.drive.reading({ assistantMessageID: id("reading"), tokens: usage(100000) })
+    Object.assign(t.f(), { reading: (await t.core.domain.readings(SESSION, {})).find((reading) => reading.assistantMessageID === id("reading"))! })
+    await t.project("failure_isolation")
+    const before = t.accounting.getFrame(SESSION)!, source = before.counter, failedCalls: string[] = []
+    assert.equal(before.reading!.revision, t.f().revision); assert.equal(t.slot.policy!.stagedOps.length, 0)
+    assert.equal(before.restoration(before.view.messages), 0)
+    const mass = applicationPrice(t.slot.policy!, before.view.messages, source, applicationPartition(before.view.messages))
+    assert.ok(readingCount(before.reading!) > mass.pre + mass.post, "ample bound base excludes an exhausted-debit confound")
+    const canonical = structuredClone(before.request.messages), counted = structuredClone(before.view.messages)
+    // Typed counting-failure contract, not a claim about a native OOM producer.
+    // Keep the actual selected counter and every nonfault price unchanged.
+    const counter: OverflowTokenCounter = { ...source, count: (text) => source.count(text), countBatch: (texts) => {
+        const call = texts.length === 2 && texts.some((text) => text.includes(aInput.fault)) && texts.includes(aBody) ? "call_body" :
+            allUnpriceable && texts.length === 2 && texts.some((text) => text.includes(bInput.fault)) && texts.includes(bBody) ? "call_spare" : undefined
+        if (call) { failedCalls.push(call); throw new Error(`unpriceable joint contribution: ${call}`) }
+        return source.countBatch(texts)
+    } }
+    assert.equal(counter.count(aBody), source.count(aBody), "standalone output remains priceable")
+    const notice = buildOverflowReplacementNotice("call_spare", { tool: "read", tier: "rerun-safe", estimatedTokens: source.count(bBody) })
+    const bRelief = source.countBatch([JSON.stringify(bInput), bBody]) - source.countBatch([JSON.stringify(bInput), notice])
+    assert.ok(bRelief > 500, "B alone is ample in the actual recovery counter")
+    if (!allUnpriceable) assert.equal(counter.countBatch([JSON.stringify(bInput), bBody]), source.countBatch([JSON.stringify(bInput), bBody]))
+    const data = { ...t.accounting.request(t.slot)!, counter } // stable request/source identity across current() checks
+    const floor = createIcmV2Floor({ ...t.accounting, request: () => data, context: t.core.domain, getSlot: () => t.slot,
+        config: t.c, now: () => 0, logger: { debug() {}, info() {} } as any })
+    const input = await t.inputFor("late", before.figure)
+    assert.equal(floorNeed(input, t.c, t.f().capacity.input), 500)
+    let offered: Awaited<ReturnType<typeof floor.floor>> | undefined
+    await assert.doesNotReject(async () => {
+        try { offered = await floor.floor(input) }
+        finally {
+            ctx.diagnostic(JSON.stringify({ counter: source.kind, allUnpriceable, failedCalls, bRelief, need: 500, reading: before.reading,
+                records: offered?.commit?.records.map((record) => record.id) }))
+            assert.ok(failedCalls.length > 0, "the actual floor reached the injected joint-count failure")
+            assert.deepEqual(before.request.messages, canonical, "fault handling does not mutate canonical input")
+            assert.deepEqual(before.view.messages, counted, "fault handling does not mutate counting input")
+        }
+    }, "an unpriceable candidate must not reject recovery of another countable candidate")
+    if (allUnpriceable) { assert.deepEqual(offered, {}); return }
+    assert.ok(offered?.commit); assert.equal(offered.commit.records.length, 1)
+    const replacement = offered.commit.records[0]
+    assert.ok(replacement.kind === "replace" && replacement.field === "tool.output")
+    assert.equal(replacement.target.callID, "call_spare"); assert.equal(replacement.value, notice)
+    assert.equal((replacement.meta as any).kind, "withholding")
+    const delta = decodeAccountingDelta(offered.commit.delta, source.kind)!
+    assert.equal(delta.raw!.total, bRelief, "only countable B earns relief; unchanged A earns none")
+    assert.deepEqual(delta.restoration, { before: 0, after: 0 })
+    const accepted = await t.core.domain.commit(SESSION, { ...offered.commit, author: { kind: "preparation" } })
+    assert.ok(accepted.ok)
+    const rows = await t.core.domain.bodies(SESSION, [id("body"), id("spare")], { presented: true, boundary: t.f().model })
+    for (const [index, expectedInput, expectedBody] of [[0, aInput, aBody], [1, bInput, notice]] as const) {
+        const row = rows[index]; assert.ok(row.type === "assistant" && row.content[0].type === "tool")
+        if (row.type !== "assistant" || row.content[0].type !== "tool" || row.content[0].state.status !== "completed") throw new Error("completed readback missing")
+        assert.deepEqual(row.content[0].state.input, expectedInput)
+        assert.deepEqual(row.content[0].state.content, [{ type: "text", text: expectedBody }])
+    }
+})
+
+for (const variant of ["equal-pre", "no-base", "infinite-base", "not-enabled", "expired-before", "expired-during", "expired-after-price", "post", "changed-body"] as const)
+test(`3B retry identity/budget contract: ${variant}`, async (ctx) => {
+    const aBody = "UNPRICEABLE_SHARED_PRE " + "original ".repeat(40)
+    const t = await setup({ body: aBody, spare: "countable B ".repeat(100) }), frame = t.accounting.getFrame(SESSION)!
+    const before = structuredClone(frame.view.messages)
+    if (variant === "post") before.push(before.splice(before.findIndex((message) => message.info.id === id("body")), 1)[0])
+    const after = structuredClone(before), a = after.flatMap((message) => message.parts).find((part) => part.type === "tool" && part.callID === "call_body")!
+    const b = after.flatMap((message) => message.parts).find((part) => part.type === "tool" && part.callID === "call_spare")!
+    assert.ok(a.type === "tool" && a.state.status === "completed" && b.type === "tool" && b.state.status === "completed")
+    if (variant === "changed-body") a.state.output += "changed"
+    b.state.output = "small counted replacement"
+    let answerCounts = 0, budgetLive = true
+    const snapshots = structuredClone({ before, after }), counter: OverflowTokenCounter = { ...frame.counter,
+        count: (text) => {
+            if (variant === "expired-after-price" && text === "answer" && ++answerCounts === 2) budgetLive = false
+            return frame.counter.count(text)
+        },
+        countBatch: (texts) => {
+            if (texts.some((text) => text.startsWith("UNPRICEABLE_SHARED_PRE "))) throw new Error("declared joint-count failure")
+            if (variant === "expired-after-price" && texts.length === 1 && texts[0] === "answer" && ++answerCounts === 2) budgetLive = false
+            return frame.counter.countBatch(texts)
+        } }
+    const partition = applicationPartition(before, frame.reading, after)
+    let checks = 0
+    const retry = variant === "not-enabled" ? undefined : () => {
+        checks++
+        return budgetLive && variant !== "expired-before" && (variant !== "expired-during" || checks < 4)
+    }
+    const run = () => priceApplicationChange(t.slot.policy!, before, after, counter, partition, () => 0,
+        variant === "no-base" ? null : variant === "infinite-base" ? Infinity : 100000,
+        { restorationBefore: 0, retryUnchanged: retry })
+    if (variant === "equal-pre") {
+        const actual = run(), expected = priceApplicationChange(t.slot.policy!, before, after, frame.counter, partition, () => 0, 100000)
+        const originalA = before.flatMap((message) => message.parts).find((part) => part.type === "tool" && part.callID === "call_body")!
+        const contribution = presentedPartContribution(originalA as any)!
+        const canceled = frame.counter.countBatch(contribution.texts) + contribution.mediaTokens
+        assert.ok(canceled > 0)
+        assert.equal(actual.before.pre, expected.before.pre - canceled, "retain countable PRE operands; only the failed contribution is residualized")
+        assert.equal(actual.after.pre, expected.after.pre - canceled)
+        assert.deepEqual(actual.delta, expected.delta)
+        assert.deepEqual(actual.removal, expected.removal)
+        assert.equal(actual.before.post, expected.before.post, "absolute post operand is never canceled")
+        assert.equal(actual.guard.preDelta, expected.guard.preDelta)
+    } else {
+        try { assert.throws(run, (error: any) => error?.name === "ProjectionValuationError", "only identical failed PRE mass with a finite base and live budget may cancel") }
+        finally { if (variant === "expired-after-price") ctx.diagnostic(JSON.stringify({ answerCounts, budgetLive })) }
+    }
+    if (variant === "expired-before") assert.equal(checks, 1)
+    if (variant === "expired-during") assert.ok(checks >= 4)
+    if (variant === "expired-after-price") assert.equal(answerCounts, 2, "POST answer is priced on both retry sides, not the PRE census; the second count expires after its mask admission")
+    assert.deepEqual({ before, after }, snapshots)
+})
+
+for (const variant of ["kept", "ordinary", "old-goal"] as const)
+test(`S7 PUBLIC mixed Core preservation: ${variant}`, async (ctx) => {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    try {
+        const f = await publicExecuteNormalizationFixture(false, variant), { t, goal, staged, stored, goalKept, range } = f
+        assert.equal(f.refusal, undefined, String(f.refusal)); assert.equal(typeof f.report, "string")
+        assert.equal(t.c.protectedUserMessages, false); assert.equal(t.c.contextAwareness.stepProtection, 0)
+        assert.equal(t.c.stepProtection.enabled, false); assert.equal(t.c.tools.settings.appliedCallPlaceholders, false)
+        assert.equal(f.unpromoted, true, "Core retention does not require promotion")
+        assert.equal(f.current.basis.view.rows.find((row) => row.id === goal)!.keepOnly, goalKept)
+        const removed = range.filter((row) => !goalKept || row !== goal)
+        assert.deepEqual(staged.manageableMessageIds, removed)
+        assert.deepEqual(staged.manageableToolIds, ["call_mixed_left", "call_mixed_right"])
+        const mappedGoal = f.current.basis.mapped.messages.find((message) => message.info.id === goal)!
+        assert.equal(mappedGoal.parts.some((part) => part.type === "tool"), false, "a genuine Core goal row has no representable tool outputs")
+        assert.deepEqual(staged.outputAuthorityEvidence, { messagePreserveIds: [], externalBases: [] })
+        assert.deepEqual(staged.preserveCallIds, []); assert.deepEqual(staged.preserveRefLabels ?? [], [])
+        assert.equal(Object.hasOwn(f.args, "preserve"), false)
+        assert.equal(staged.authoredKey?.messageId, id("public_stage")); assert.equal(staged.authoredKey?.callId, "call_public_compress")
+        const rawRows = await t.core.domain.bodies(SESSION, undefined, { presented: false }) as unknown as readonly StoredRow[]
+        const mapped = mapRows(SESSION, rawRows, stored.rows), graph = readRecordHistory(stored, mapped).graph
+        assert.deepEqual(staged.authoredKey, authoredAt(mapped, 10, "call_public_compress"))
+        assert.deepEqual(publicPartition(graph), { selected: removed, removable: removed, retained: [], omitted: removed })
+        assert.deepEqual(publicPartition(f.live.graph), publicPartition(graph))
+        const exact = graph.records.find((record) => record.kind === "exact-compress")!
+        assert.ok(exact.kind === "exact-compress"); if (exact.kind !== "exact-compress") throw new Error("mixed exact record missing")
+        assert.deepEqual(exact.preserveEvidence, [], "NoAuthoredContractLeak: Core retention is not authored preserve evidence")
+        assert.equal(f.calls.length, 1); assert.equal(f.revalues.length, 0)
+        const x = f.calls[0]
+        assert.ok(x.result.ok); if (!x.result.ok) throw new Error("mixed public commit refused")
+        assert.equal(x.result.normalized?.length ?? 0, 0, "the compiler already knows the Core-mandated keep")
+        assert.deepEqual(x.input.author, { kind: "tool-call", messageID: id("public_execute"), callID: "call_public_execute" })
+        const carrier = x.input.records.find((record) => record.kind === "carrier")!
+        assert.ok(carrier.kind === "carrier")
+        assert.deepEqual((carrier.meta as any).direct, goalKept ? [[6, 6], [8, 8]] : [[6, 8]])
+        assert.deepEqual((carrier.meta as any).preserve, [])
+        assert.equal((carrier.meta as any).authored.seq, 10)
+        const omits = stored.records.filter((record) => record.kind === "omit")
+        assert.deepEqual(omits.flatMap((record) => record.targets), removed)
+        const presented = await t.core.domain.view(SESSION, { presented: true, boundary: t.f().model })
+        const bodies = await t.core.domain.bodies(SESSION, undefined, { presented: true, boundary: t.f().model })
+        assert.equal(presented.rows.some((row) => row.id === id("mixed_left") || row.id === id("mixed_right")), false)
+        assert.ok(presented.rows.some((row) => row.id === `ctx_${carrier.id}`), "the replacement block is actually presented")
+        if (goalKept) {
+            assert.equal(presented.rows.find((row) => row.id === goal)!.seq, 7)
+            assert.deepEqual(bodies.find((row) => row.id === goal), f.goalBefore, "the goal remains unchanged at its original Core position")
+        } else assert.equal(presented.rows.some((row) => row.id === goal), false)
+        if (variant === "old-goal") {
+            assert.deepEqual((f.goalBefore as any).metadata, (bodies.find((row) => row.id === id("mixed_newer")) as any).metadata)
+            assert.ok(f.current.basis.view.rows.find((row) => row.id === id("mixed_newer"))!.keepOnly)
+            assert.ok(f.current.basis.view.rows.find((row) => row.id === id("mixed_kickoff"))!.keepOnly)
+        }
+        assert.equal(f.live.queued, 0); assert.equal(f.live.succeeded, true)
+        ctx.diagnostic(JSON.stringify({ variant, actualKeepOnly: goalKept, x: x.result.revision, normalized: x.result.normalized,
+            stagedRemovals: removed, compiledD: (carrier.meta as any).direct, actualPartition: publicPartition(graph), NoAuthoredContractLeak: true }))
+    } finally { restore() }
+})
+
+for (const writer of ["state-only", "label-template"] as const) for (const held of [false, true])
+test(`R81 PUBLIC later-writer ordering: ${writer}, ${held ? "pending correction" : "completed correction control"}`, async (ctx) => {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    let releaseY!: () => void, releaseOther!: () => void
+    const yGate = new Promise<void>((resolve) => { releaseY = resolve }), otherGate = new Promise<void>((resolve) => { releaseOther = resolve })
+    let atY!: (value: { context: ContextDomain; entry: RecordsSession; batch: PublicCommit }) => void
+    const reached = new Promise<Parameters<typeof atY>[0]>((resolve) => { atY = resolve })
+    let repairAccepted = false, probeActive = false
+    const entries: { pending: boolean; batch: PublicCommit; result?: PublicResult }[] = []
+    const events: string[] = []
+    const observe: PublicCommitObserver = async (batch, next, context, entry) => {
+        if (typeof (batch.delta as any)?.correctsRevision === "number") {
+            events.push("Y entered after real revalue"); atY({ context, entry, batch }); await yGate
+            const result = await next() // the original real correction packet/result
+            repairAccepted = result.ok; events.push(result.ok ? "Y accepted" : "Y refused"); releaseOther()
+            return result
+        }
+        if (probeActive && batch.records.length === 0) {
+            const observation = { pending: !repairAccepted, batch: structuredClone(batch), result: undefined as PublicResult | undefined }
+            entries.push(observation); events.push(`other Core entry: pending=${observation.pending}`)
+            // Instrumentation holds AFTER entry, not an ICM ordering safeguard.
+            // Let Y win the real CAS so this probe cannot hide successful repair.
+            if (observation.pending) await otherGate
+            observation.result = await next(); return observation.result
+        }
+        return next()
+    }
+    let run: ReturnType<typeof publicExecuteNormalizationFixture> | undefined
+    let writing: Promise<{ result: PublicResult | null } | { error: string }> | undefined
+    try {
+        run = publicExecuteNormalizationFixture(true, undefined, observe)
+        const target = await Promise.race([reached, run.then((f) => {
+            assert.fail(`public pipeline ended before the real Y boundary: ${JSON.stringify({ calls: f.calls, revalues: f.revalues, refusal: String(f.refusal) })}`)
+        })])
+        let finished: Awaited<typeof run> | undefined
+        if (!held) { releaseY(); finished = await run }
+        const view = await target.context.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
+        const entry = target.entry // the real public pipeline's already-loaded, writer-normalized entry
+        assert.equal(entry.ownerState.writerSessionID, SESSION, "real pipeline supplied normalized writer identity")
+        const labels = { ...icmLabelTemplate(defaultConfig), emit: view.template?.emit !== true }
+        assert.notDeepEqual(labels, view.template, "label probe cannot take the unchanged-template no-op")
+        const changedState = { ...entry.ownerState, resetCount: entry.ownerState.resetCount + 1 }
+        probeActive = true
+        const invoke = () => writer === "state-only"
+            ? commitIcmV2State(target.context, SESSION, { base: view.revision, author: { kind: "preparation" }, state: changedState })
+            : commitLabelTemplate(target.context, SESSION, view, labels, entry)
+        writing = invoke().then((result) => ({ result }), (error) => ({ error: String(error) }))
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        const entriesAfterOneTurn = entries.length
+        releaseY(); finished ??= await run
+        const outcome = await writing
+        // OUTSIDE execute's internal catch: establish X/revalue/Y success before
+        // interpreting any other writer observation as an ordering failure.
+        assert.equal(finished.refusal, undefined)
+        const x = finished.calls.find((call) => call.input.records.some((record) => record.kind === "omit"))!
+        assert.ok(x?.result.ok); if (!x?.result.ok) throw new Error("real normalized X missing")
+        const revision = x.result.revision, y = finished.calls.find((call) => (call.input.delta as any)?.correctsRevision === revision)
+        assert.ok(x.result.normalized?.length)
+        assert.equal(finished.revalues.length, 1); assert.equal(finished.revalues[0].revision, revision)
+        assert.equal(finished.revalues[0].error, undefined); assert.ok(finished.revalues[0].value)
+        assert.ok(y?.result.ok); if (!y?.result.ok) throw new Error("real correction Y was not accepted")
+        assert.deepEqual(y.input.records, []); assert.equal(y.result.revision, 11)
+        assert.deepEqual(finished.stored.state, y.input.state)
+        assert.equal(decodeIcmV2State(y.input.state).stats.totalManageTokens, 0)
+        assert.equal(view.revision, held ? revision : y.result.revision)
+        if (!held) {
+            assert.ok(entriesAfterOneTurn > 0, "the SAME helper/observer path reaches Core within the control's event-loop turn")
+            assert.ok("result" in outcome && outcome.result?.ok, JSON.stringify(outcome))
+            const after = await target.context.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
+            assert.ok(after.revision > y.result.revision)
+            if (writer === "state-only") assert.equal(decodeIcmV2State(after.state).resetCount, changedState.resetCount)
+            else assert.deepEqual(after.template, labels)
+        }
+        ctx.diagnostic(JSON.stringify({ writer, held, x: revision, y: y.result.revision, base: view.revision, entriesAfterOneTurn,
+            events, entries: entries.map((entry) => ({ pending: entry.pending, base: entry.batch.base, result: entry.result,
+                stats: decodeIcmV2State(entry.batch.state).stats.totalManageTokens,
+                adoptedThrough: decodeIcmV2State(entry.batch.state).normalizationsAdoptedThrough })), outcome }))
+        assert.equal(entries.some((entry) => entry.pending), false,
+            "a later ICM state/template writer must complete normalization or decline BEFORE sending its Core write")
+    } finally {
+        releaseY(); releaseOther()
+        await Promise.allSettled([run, writing].filter((pending) => pending !== undefined))
+        restore()
+    }
 })

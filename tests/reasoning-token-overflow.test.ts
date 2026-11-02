@@ -803,13 +803,17 @@ describe("§8 provider-accurate overflow projection", () => {
             const notice = buildOverflowReplacementNotice("call-read", {
                 tool: "grep", tier: "rerun-safe", estimatedTokens: outputTokens,
             })
-            const netSaved = o200kEncode(output + suffix).length - o200kEncode(notice + suffix).length
+            const input = JSON.stringify({ path: "evidence.ts" })
+            const joinedBefore = [input, output + suffix].join(" ")
+            const joinedAfter = [input, notice + suffix].join(" ")
+            const netSaved = o200kEncode(joinedBefore).length - o200kEncode(joinedAfter).length
+            assert.notEqual(netSaved, o200kEncode(output + suffix).length - o200kEncode(notice + suffix).length,
+                "this seam distinguishes whole-tool valuation from field-local subtraction")
             // R58/R70: P is independently re-projected, not the v1 writer's scalar
             // projectedBefore - netSaved. Joined batch seams need not be additive.
             // This source row has one final-step tool, a 44K reading, no missing R,
             // and no later rows: price the actual input + labelled result once,
             // with the retained 4/message and 65/tool framing, no header/stand-ins.
-            const input = JSON.stringify({ path: "evidence.ts" })
             const expectedBefore = 44_000 + o200kEncode([input, output + suffix].join(" ")).length + 4 + 65
             const expectedAfter = 44_000 + o200kEncode([input, notice + suffix].join(" ")).length + 4 + 65
             assert.equal(before.projection.figure, expectedBefore, "the source-derived joined-counter expectation matches before recovery")
@@ -830,7 +834,7 @@ describe("§8 provider-accurate overflow projection", () => {
             const commit = h.core.drive.snapshot().commits.find((commit) => commit.revision === proof.revisions[0])!
             const delta = decodeAccountingDelta(commit.delta, frame.counter.kind)!
             assert.equal(delta.total, netSaved, "actual label-bearing recovery uses P's counter on both sides")
-            const mixedSaved = countTokens(output + suffix) - countTokens(notice + suffix)
+            const mixedSaved = countTokens(joinedBefore) - countTokens(joinedAfter)
             t.diagnostic(JSON.stringify({ before: before.projection.figure, after: after.projection.figure,
                 counter: frame.counter.kind, outputTokens, netSaved, mixedSaved, expectedBefore, expectedAfter, delta,
                 beforeComponents: frame.projection!.components,

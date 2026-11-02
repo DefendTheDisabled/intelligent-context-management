@@ -38,40 +38,7 @@ import { setHostToolBinding, V1_HOST_BINDING, V2_HOST_BINDING } from "../lib/hos
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
 import { createIcmV2Floor } from "../lib/host/v2/floor"
-
-const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
-const id = (name: string) => `msg_${name}` as Reading["assistantMessageID"]
-const usage = (input = 9999, reasoning = 0) => ({ input, output: 1, reasoning, cache: { read: 0, write: 0 } })
-const canonical = (role: string, name: string | undefined, content: any[]): Message => ({ role, id: name, content } as Message)
-const request = (messages: Message[], header = "header"): LLMRequest => ({ messages,
-    system: [{ type: "text", text: header }], tools: [] } as unknown as LLMRequest)
-const native = (seq: number, name: string, content: unknown[] = [], extra: object = {}) => ({ seq,
-    message: decodeRow({ id: id(name), type: "assistant", agent: "build", model: { providerID: "test", id: "model" },
-        content, time: { created: seq * 100, completed: seq * 100 + 1 }, ...extra }) })
-async function setup(extra: object = {}, body = "body", toolInput: object = { path: "a" }, additionalTools: readonly unknown[] = [], name = "read") {
-    const raw = [native(1, "body", [{ type: "tool", id: "call_body", name,
-        state: { status: "completed", input: toolInput, content: [{ type: "text", text: body }] },
-        time: { created: 100, completed: 101 } }, ...additionalTools]),
-        native(2, "reading", [{ type: "text", text: "answer" }], { tokens: usage(), ...extra })]
-    const fake = createFake(raw, { sessionID: SESSION })
-    await fake.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
-    await fake.drive.enroll(facts())
-    const revision = (await fake.domain.view(SESSION, { presented: false })).revision
-    const slot = createIcmV2SessionState() as RecordsSession
-    slot.policy = createSessionState(); slot.policy.sessionId = SESSION; slot.policy.agentName = "build"
-    const config = structuredClone(defaultConfig); config.compactionAuto = false
-    const accounting = createIcmV2Accounting({ context: fake.domain, getSlot: () => slot, config, logger })
-    const reading: Reading = { assistantMessageID: id("reading"), seq: 2, revision, tokens: usage() }
-    const f: PreRenderFacts = { ...facts(revision), reading, capacity: { ...facts().capacity, auto: false } }
-    await accounting.preRender(f)
-    const a = canonical("assistant", id("body"), [{ type: "tool-call", id: "call_body", name, input: toolInput }])
-    const b = canonical("tool", undefined, [{ type: "tool-result", id: "call_body", name, result: { type: "text", value: body } }])
-    const r = canonical("assistant", id("reading"), [{ type: "text", text: "answer" }])
-    const sources: Sources = new Map([[a, { row: id("body"), item: 0 }], [b, { row: id("body"), item: 0 }], [r, { row: id("reading") }]])
-    const project = (messages: Message[], source: Sources = sources, overrides: object = {}) => accounting.project({ ...f,
-        assistantMessageID: id("next"), attempt: 0, request: request(messages), sources: source, ...overrides })
-    return { accounting, fake, slot, config, f, reading, a, b, r, sources, project }
-}
+import { setup, logger, id, usage, canonical, request, native } from "./instruments/icm3-accounting-fixture"
 
 test("T-ACC kernel: D includes all headers; only the actual suffix grows, with v1 framing", async () => {
     const t = await setup()
@@ -281,6 +248,29 @@ test("T-ACC adapter: row+call identity, nearest unsourced, raw IDs and nonlocal 
     assert.equal([...nonlocal.addresses.values()].some((a) => a.addressable), false)
 })
 
+test("T-FLOOR direct address proof rejects attachments, either hosted half, and a call missing its source", () => {
+    const make = (callHosted = false, resultHosted = false, attached = false, callSource = true) => {
+        const call = canonical("assistant", "local-row", [{ type: "tool-call", id: "local-call", name: "read", input: {}, providerExecuted: callHosted }])
+        const result = canonical("tool", undefined, [{ type: "tool-result", id: "local-call", name: "read", providerExecuted: resultHosted,
+            result: attached ? { type: "content", value: [{ type: "text", text: "recoverable text" },
+                { type: "file", mime: "image/png", name: "fixture.png", uri: "https://fixture.invalid/image.png" }] } :
+                { type: "text", value: "recoverable text" } }])
+        const sources: Sources = new Map([[result, { row: "local-row" as any, item: 0 }]])
+        if (callSource) (sources as Map<Message, any>).set(call, { row: "local-row" })
+        return canonicalCountingView(request([call, result]), undefined, policyAnchor, sources)
+    }
+    assert.equal(make().addresses.get("local-row#0")!.addressable, true, "the otherwise identical completed local pair is addressable")
+    const attached = make(false, false, true), part = attached.messages[0].parts.find((part) => part.type === "tool")!
+    assert.ok(part.type === "tool" && part.state.status === "completed" && part.state.attachments?.length === 1)
+    assert.equal(attached.addresses.get("local-row#0")!.addressable, false)
+    // Final hook representations may retain the hosted flag on only one half.
+    // These are adapter contract fixtures, not claims of a native converter run.
+    for (const [callHosted, resultHosted] of [[true, true], [true, false], [false, true]])
+        assert.equal(make(callHosted, resultHosted).addresses.get("local-row#0")!.addressable, false)
+    assert.equal(make(false, false, false, false).addresses.get("local-row#0")!.addressable, false,
+        "a surviving result source cannot authorize a co-tenant-cloned call without its own identity witness")
+})
+
 test("T-ACC adapter: shell counted form, pure notice and actual Core label exactly once", () => {
     const text = 'The following shell command was executed by the user:\n<shell id="sh1" state="completed" command="echo hi">\nRAW\n</shell>'
     const row = { id: "shell-result", type: "synthetic", text, metadata: { source: "shell", shellID: "sh1", state: "completed" } }
@@ -399,7 +389,7 @@ test("T-RET accepted ordinary HOLD absorbs its own restoration once, not later r
     let batch!: Parameters<ContextDomain["commit"]>[1]
     const result = await commitFinishedGraph({ ...t.fake.domain, commit: (session, value) => { batch = value; return t.fake.domain.commit(session, value) } },
         SESSION, t.slot, input.basis, { ...input.finished, state: valued.state, delta: valued.delta }, { kind: "operator" },
-        { revalue: (view) => t.accounting.revalue(SESSION, view) })
+        { revalue: (view, revision) => t.accounting.revalue(SESSION, view, revision) })
     assert.ok(result.result.ok); if (!result.result.ok) return
     t.accounting.observeCommit(SESSION, batch, result.result, 2)
     t.accounting.applied(SESSION, undefined, result.result.revision)
@@ -931,6 +921,8 @@ test("T-FLOOR E!=P emits complete per-counter observations; withholding composes
     const valued = await t.accounting.valueFloorApplication(input, (after) => { observations.set(after.delta.counter, after) })
     assert.deepEqual([...observations.keys()], [e.kind, p.kind])
     const primary = decodeAccountingDelta(valued.delta, e.kind)!, alternate = decodeAccountingDelta(valued.delta, p.kind)!
+    assert.deepEqual(primary.management, { total: primary.raw!.total, epoch: valued.state.stats.counterEpoch ?? null })
+    assert.equal(alternate.management, undefined, "P is not the management statistics basis")
     assert.notEqual(primary.total, alternate.total)
     assert.equal(decodeAccountingDelta(valued.delta)!.counter, e.kind)
     for (const counter of [e, p]) {
@@ -1085,7 +1077,7 @@ test("T-C9 zero -> grow -> accepted removal -> grow -> restart saves v1's effect
     const core: ContextDomain = { ...t.fake.domain, commit: async (session, input) => { batch = input; writes++; return t.fake.domain.commit(session, input) } }
     const committed = await commitFinishedGraph(core, SESSION, t.slot, input.basis,
         { ...input.finished, state: valued.state, delta: valued.delta }, { kind: "operator" },
-        { revalue: (view) => t.accounting.revalue(SESSION, view) })
+        { revalue: (view, revision) => t.accounting.revalue(SESSION, view, revision) })
     assert.ok(committed.result.ok); if (!committed.result.ok) return
     assert.equal(writes, 1, "the application's K8 is atomic; no companion/no-op state write")
     assert.equal(decodeIcmV2State(batch.state).accumulationAnchor, effectiveAccumulationAnchor(v1))
@@ -1163,7 +1155,7 @@ for (const model of [{ providerID: "anthropic", id: "claude-opus-5" }, { provide
         const valued = await grand.accounting.valueApplication(input)
         const committed = await commitFinishedGraph(grand.core.domain, grand.sessionID, grand.slot, input.basis,
             { ...input.finished, state: valued.state, delta: valued.delta }, { kind: "operator" },
-            { revalue: (view) => grand.accounting.revalue(grand.sessionID, view) })
+            { revalue: (view, revision) => grand.accounting.revalue(grand.sessionID, view, revision) })
         assert.ok(committed.result.ok); if (!committed.result.ok) return
         const fresh = await grand.core.domain.view(grand.sessionID, { presented: false, bodies: true, boundary: grand.f.model })
         await grand.accounting.reconcile(grand.sessionID, fresh, reading)
