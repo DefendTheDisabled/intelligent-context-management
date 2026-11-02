@@ -18,7 +18,9 @@ import { guardRemovalApplication } from "../../accounting/removal-guard"
 import { composeReadingDelta } from "./restoration-pricing"
 import { readRecordHistory, readPolicyRecordGraph, policyRecords, selectWithholdingHeads } from "./records/read"
 import { loadContextRuntime } from "./capability"
-import type { PolicyBasis } from "./policy-view"
+import { applyFrozen, placeCoreCarriers, type PolicyBasis } from "./policy-view"
+import { forkRegionCensus } from "./fork-regions"
+import { deriveCurrentCompressionSnapshot } from "../../state/current-compression"
 
 /** Real v1 presentation on invocation-local clones; CP-077 overlays are the
  * bridge's ACTUAL beforeInputs/afterInputs, never a speculative qualification. */
@@ -44,6 +46,11 @@ export function renderApplicationViews(
         applyManagement(state, logger, { ...config, tools: { ...config.tools, settings: {
             ...config.tools.settings, appliedCallPlaceholders: false,
         } } }, messages, { overflowCounter: input.counter })
+        placeCoreCarriers(messages, input.basis.view,
+            deriveCurrentCompressionSnapshot(state, input.basis.mapped.messages).view.activeBlocks,
+            input.basis.policyGraph.carriers)
+        const foreign = forkRegionCensus(input.basis.view, undefined, input.basis.mapped).orphaned
+        applyFrozen(input.basis.view.records.filter((entry) => foreign.has(entry.id)), messages)
         const byID = new Map(messages.map((message) => [message.info.id, message]))
         for (const entry of selectWithholdingHeads(input.basis.policyGraph.withholding)) {
             const record = entry.record
@@ -89,7 +96,14 @@ export function applicationPartition(messages: WithParts[], reading?: Pick<Readi
     const index = reading ? messages.findIndex((message) => message.info.id === reading.assistantMessageID) : -1
     const pre = new Set(index < 0 ? [] : messages.slice(0, index + 1).map((message) => message.info.id))
     const summaries = new Set([...pre].map((id) => generateStableId("msg_icm_summary", id)))
-    for (const message of [...messages, ...products]) if (pre.has((message.info as any).icmAnchorID)) summaries.add(message.info.id)
+    const existing = new Set(messages.map((message) => message.info.id))
+    for (const message of [...messages, ...products]) {
+        const anchor = (message.info as any).icmAnchorID
+        // An existing product has an actual before-view position. Only a new
+        // product needs its logical anchor to establish the reading side.
+        if (anchor !== undefined && (existing.has(message.info.id) ? pre.has(message.info.id) : pre.has(anchor)))
+            summaries.add(message.info.id)
+    }
     return { preAnchorMessageIds: pre, preAnchorSummaryCarrierIds: summaries, anchorMessageId: index < 0 ? null : reading!.assistantMessageID }
 }
 
@@ -157,8 +171,11 @@ export async function applicationBasisAt(basis: PolicyBasis, revision: number, h
     const masked = new Set(records.filter((entry) => !entry.retired).flatMap((entry) => entry.supersedes))
     const view = { ...basis.view, records: records.map((entry) => ({ ...entry, masked: masked.has(entry.id) })) }
     const applicable = policyRecords(view, await loadContextRuntime())
-    const history = readRecordHistory(view, basis.mapped, highWater, applicable)
-    const policyGraph = readPolicyRecordGraph(view, basis.mapped, highWater, applicable)
+    const foreign = forkRegionCensus(view, undefined, basis.mapped).orphaned
+    const readable = { ...view, records: view.records.filter((entry) => !foreign.has(entry.id)) }
+    const owned = applicable.filter((entry) => !foreign.has(entry.id))
+    const history = readRecordHistory(readable, basis.mapped, highWater, owned)
+    const policyGraph = readPolicyRecordGraph(readable, basis.mapped, highWater, owned)
     return { ...basis, view, history, policyGraph }
 }
 

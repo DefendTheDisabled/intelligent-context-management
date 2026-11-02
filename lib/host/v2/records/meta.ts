@@ -75,7 +75,7 @@ export const RecordMeta = z
             .enum(["prune", "extract-distill", "legacy-question", "legacy-edit", "legacy-write"])
             .optional(),
         region: z
-            .object({ seq, tag: z.enum(["task_result", "task_error"]) })
+            .object({ seq, tag: z.enum(["task_result", "task_error"]), launchSeq: seq.optional() })
             .strict()
             .optional(),
         origin: z.literal("shell-result").optional(),

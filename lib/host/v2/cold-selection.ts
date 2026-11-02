@@ -18,10 +18,11 @@ import { applyPolicyHistory, resetCompactedPolicy, restorePolicyHistory } from "
 import { readPolicyRecordGraph, readRecordHistory, policyRecords } from "./records/read"
 import { CorePreInstallRefusal } from "./records/errors"
 import type { AppliedCallSelection, SelectAppliedCalls } from "./applied-call-policy"
-import type { ContextDomain, PreRenderFacts } from "./owner-contract"
+import type { ContextDomain, PreRenderFacts, View } from "./owner-contract"
 import type { IcmV2OwnerSession } from "./owner"
 import { observeReadingCurrency } from "../../state/reading-provenance"
 import { isAtOrBeforeAnchor } from "../../state/post-management-baseline"
+import { forkRegionCensus } from "./fork-regions"
 
 /** Controlled missing/obsolete preparation evidence, never a successful empty selection. */
 export class IcmV2RestoreSelectionRefusal extends CorePreInstallRefusal {
@@ -37,6 +38,7 @@ type Options = {
     logger: Logger
     ordinaryCounters: OrdinaryCounterRegistry
     getSlot: (id: Session.ID) => IcmV2OwnerSession | undefined
+    prepareRecords?: (facts: PreRenderFacts, view: View, current: () => void) => Promise<View>
 }
 const tuple = (facts: PreRenderFacts) => JSON.stringify([facts.agent, facts.model.providerID, facts.model.id, facts.apiModelID])
 const noJournal = () => ({ changes: [], postReadingOutputGrowth: 0, postReadingRegionGrowth: 0,
@@ -53,9 +55,9 @@ function selection(state: NonNullable<IcmV2OwnerSession["policy"]>): AppliedCall
 /** No owner, publication, getter alias, writer, phase clock or retained raw material. The
  * local state is a read-model for the SAME public M1b and v1 kernels the real owner uses. */
 async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerSession | undefined,
-    current: () => void): Promise<AppliedCallSelection> {
+    current: () => void, preparedView?: View): Promise<AppliedCallSelection> {
     const { context, config, logger } = options
-    const latest = await context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
+    const latest = preparedView ?? await context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
     current()
     if (latest.released) throw new IcmV2RestoreSelectionRefusal("ICM restore selection belongs to a released session")
     const loaded = await loadIcmV2State(context, facts.sessionID, latest)
@@ -121,10 +123,12 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
         const bodies = await context.bodies(facts.sessionID, undefined, { presented: false })
         current()
         const mapped = mapRows(facts.sessionID, bodies as unknown as readonly StoredRow[], view.rows, loaded.state.importedCompanions)
+        const foreign = forkRegionCensus(view, warm?.forkRegionLaunches, mapped).orphaned
+        const readable = foreign.size ? { ...view, records: view.records.filter((entry) => !foreign.has(entry.id)) } : view
         // Historical decoding and the population projection remain M1b's; no new codec.
-        readRecordHistory(view, mapped, loaded.state.blockLabelHighWater)
-        const graph = readPolicyRecordGraph(view, mapped, loaded.state.blockLabelHighWater,
-            policyRecords(view, await loadContextRuntime()))
+        readRecordHistory(readable, mapped, loaded.state.blockLabelHighWater)
+        const graph = readPolicyRecordGraph(readable, mapped, loaded.state.blockLabelHighWater,
+            policyRecords(view, await loadContextRuntime()).filter((entry) => !foreign.has(entry.id)))
         current()
         state.outputAuthority = graph.graph
         state.manage.regionRevisions = graph.regions
@@ -175,19 +179,29 @@ export function createIcmV2RestoreSelection(options: Options) {
     }
     return {
         prepare(facts: PreRenderFacts): Promise<void> {
-            if (options.config.tools.settings.appliedCallPlaceholders === false) return Promise.resolve()
+            const enabled = options.config.tools.settings.appliedCallPlaceholders !== false
+            const slot = options.getSlot(facts.sessionID)
+            const needsRecordCheck = !!options.prepareRecords && (!slot?.accounting || !!slot.accounting.fork)
+            if (!enabled && !needsRecordCheck) return Promise.resolve()
             if (closed) return Promise.reject(new IcmV2RestoreSelectionRefusal("ICM restore selection activation is closed"))
             const old = pending.get(facts.sessionID)
             if (old?.facts === facts && old.job) return old.job
             const next: Prepared = { facts }
             pending.set(facts.sessionID, next)
-            const slot = options.getSlot(facts.sessionID)
             const current = () => {
                 if (closed || pending.get(facts.sessionID) !== next || options.getSlot(facts.sessionID) !== slot)
                     throw new IcmV2RestoreSelectionRefusal("ICM restore selection was superseded or its lifecycle entry changed")
             }
             next.job = (async () => {
-                const value = await quiet(facts, slot) ?? await derive(options, facts, slot, current)
+                let prepared: View | undefined
+                if (needsRecordCheck) {
+                    prepared = await options.context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
+                    current()
+                    prepared = await options.prepareRecords!(facts, prepared, current)
+                    current()
+                }
+                if (!enabled) return
+                const value = await quiet(facts, slot) ?? await derive(options, facts, slot, current, prepared)
                 current()
                 next.value = value
             })()

@@ -21,7 +21,7 @@ import type { SelectAppliedCalls } from "./applied-call-policy"
 import { canonicalCountingView, policyAnchor } from "./canonical-counting"
 import { mapRows, type StoredRow } from "./evidence"
 import { loadContextRuntime } from "./capability"
-import { loadIcmV2State } from "./loaded-state"
+import { admitIcmV2Reading, loadIcmV2State } from "./loaded-state"
 import type { IcmV2OwnerSession } from "./owner"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, View } from "./owner-contract"
 import { readPolicyView } from "./policy-view"
@@ -34,6 +34,9 @@ import { createIcmV2RestoreSelection } from "./cold-selection"
 import { RecordMeta } from "./records/meta"
 import { CoreRecordReadRefusal } from "./records/errors"
 import { createIcmV2ResetDelivery } from "./reset-delivery"
+import { forkRegionCensus, retireForkRegions } from "./fork-regions"
+import { refreshAccountingFacts, observeAccountingTemplate } from "./accounting-facts"
+import { restoreRetirementFacts } from "./restoration-facts"
 
 export { IcmV2RestoreSelectionRefusal } from "./cold-selection"
 
@@ -128,8 +131,10 @@ async function operationSurvives(
     const loaded = await loadIcmV2State(context, sessionID, view)
     const raw = await context.bodies(sessionID, undefined, { presented: false })
     const mapped = mapRows(sessionID, raw as unknown as readonly StoredRow[], view.rows, loaded.state.importedCompanions)
-    const graph = readPolicyRecordGraph(view, mapped, loaded.state.blockLabelHighWater,
-        policyRecords(view, await loadContextRuntime()))
+    const foreign = forkRegionCensus(view, undefined, mapped).orphaned
+    const graph = readPolicyRecordGraph({ ...view, records: view.records.filter((entry) => !foreign.has(entry.id)) },
+        mapped, loaded.state.blockLabelHighWater,
+        policyRecords(view, await loadContextRuntime()).filter((entry) => !foreign.has(entry.id)))
     const snapshot = deriveCurrentCompressionSnapshot({ outputAuthority: graph.graph }, mapped.messages)
     const author = operation.authoredKey
     if (author && !mapped.messages.some((message) => message.info.id === author.messageId &&
@@ -190,7 +195,25 @@ export function createIcmV2DriverServices(options: {
     const getState = (id: string) => getSlot(id).policy!
     const kernel = createIcmV2Accounting({ context, getSlot, config, logger })
     const resetDelivery = createIcmV2ResetDelivery({ context, config, logger })
-    const restoreSelection = createIcmV2RestoreSelection({ ...options })
+    const restoreSelection = createIcmV2RestoreSelection({ ...options,
+        async prepareRecords(facts, view, current) {
+            if (!view.fork) return view
+            const slot = options.getSlot(facts.sessionID)
+            const result = await retireForkRegions(context, facts, view, slot?.forkRegionLaunches ?? new Map(), logger, current)
+            current()
+            if (slot) slot.forkRegionLaunches = result.launches
+            if (slot?.accounting && result.view.revision > slot.accounting.expectedRevision) {
+                const old = slot.accounting
+                refreshAccountingFacts(slot, result.view)
+                slot.accounting!.reasoning = old.reasoning
+                slot.accounting!.template = old.template
+                observeAccountingTemplate(slot.accounting!, result.view.template, result.view.revision, result.view.state)
+                await restoreRetirementFacts(slot.accounting!, result.view, admitIcmV2Reading(result.view, facts.reading))
+                current()
+            }
+            return result.view
+        },
+    })
     const select: SelectAppliedCalls = (id, input) => input.kind === "preparation"
         ? restoreSelection.select(id, input) : kernel.select(id, input)
     const applied: IcmV2Accounting["applied"] = (...args) => {

@@ -13,6 +13,10 @@ import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import { readPolicyView, type PolicyBasis } from "../lib/host/v2/policy-view"
 import type { ShellResultSpan } from "../lib/host/v2/shell-rows"
 import { CoreRecordReadRefusal } from "../lib/host/v2/records/errors"
+import { FORK_REGION_RESTORATION, isForkRegionRestoration } from "../lib/host/v2/fork-regions"
+import { pendingRestorations } from "../lib/host/v2/restoration-facts"
+import { restorationPricer } from "../lib/host/v2/restoration-pricing"
+import { renderApplicationViews } from "../lib/host/v2/application-accounting"
 
 /**
  * CP-040 §5.2/§5.4/§5.5 (lane B4) — the v6 durable region graph.
@@ -590,10 +594,10 @@ describe("CP-040 §5.5 — current region record copy and reconstruction", () =>
     // RETIRE_H: supplied partIDMap/copiedCallIDs and the publisher's closed v6 sidecar literal
     // (old cases 2/3/5) are v1 custody implementations. Their M obligations remain:
     // missing correlation must not strand the child or keep an unsupported managed body.
-    // The green refusal diagnostic is not that availability gate; actual first-preparation
-    // recovery is tested separately as a normal owed assertion. The retained codec below is
+    // R83's read-only foreign projection and first-preparation repair are separate
+    // guarantees. The retained codec below is
     // component evidence only; M3 historical-region conversion/report is separate again.
-    async function regionScene(managed = true) {
+    async function regionScene(managed = true, versions = 1) {
         const h = await createA3Fixture({ carrier: "allow",
             model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
             change(config) {
@@ -615,16 +619,19 @@ describe("CP-040 §5.5 — current region record copy and reconstruction", () =>
             await h.prepare("msg_v6_stage")
             const original = await h.services.toolBridge.readPolicyView(h.sid)
             assert.equal(classifyAsyncCallbacks(original.rawMessages).get(callback)?.kind, "classified")
-            if (managed) {
+            for (let version = 0; managed && version < versions; version++) {
+                const suffix = version ? `_${version}` : ""
+                const stage = `msg_v6_stage${suffix}`, stageCall = `call_v6_stage${suffix}`
+                if (version) await h.prepare(stage)
                 const ref = h.state().messageRefs.byRawId.get(callback)
                 assert.ok(ref, "actual Core labels must admit the callback message")
-                const args = { targets: [{ id: `${ref}-task_result`, distillation: "distilled body" }] }
-                await h.complete("msg_v6_stage", undefined, [tool("call_v6_stage", "staged", "extract-distill", args)])
+                const args = { targets: [{ id: `${ref}-task_result`, distillation: `distilled body${suffix}` }] }
+                await h.complete(stage, undefined, [tool(stageCall, "staged", "extract-distill", args)])
                 assert.match(await createDistillTool(h.toolContext).execute(args,
-                    h.invocation("msg_v6_stage", "call_v6_stage")), /^Queued extract-distill/)
-                await h.execute("_v6")
-                await h.complete("msg_execute_v6", undefined, [tool("call_execute_v6", "applied", "execute-management", {})])
-                await h.prepare("msg_v6_after")
+                    h.invocation(stage, stageCall)), /^Queued extract-distill/)
+                await h.execute(`_v6${suffix}`)
+                await h.complete(`msg_execute_v6${suffix}`, undefined, [tool(`call_execute_v6${suffix}`, "applied", "execute-management", {})])
+                await h.prepare(`msg_v6_after${suffix}`)
                 assert.equal(Object.keys(h.state().manage.regionRevisions).length, 1, "real staging/execution authored the region")
             }
             const presented = (await h.core.domain.bodies(h.sid, [callback as any], { presented: true, boundary: "latest" }))[0]
@@ -719,7 +726,7 @@ describe("CP-040 §5.5 — current region record copy and reconstruction", () =>
         } finally { await h.close() }
     })
 
-    it("diagnostic: an unpaired copied record stays presented while the reader installs no partial graph", async (t) => {
+    it("R83 foreign projection: an unpaired copied product stays Core-visible without owned region authority", async (t) => {
         const { h, callback, launch, rawText, managedText } = await regionScene()
         try {
             // Core does not copy an unfinished assistant. This is actual row selection,
@@ -740,20 +747,30 @@ describe("CP-040 §5.5 — current region record copy and reconstruction", () =>
             assert.equal(shown.text, managedText, "actual Core presentation still applies the frozen product")
             assert.notEqual(shown.text, rawText)
             t.diagnostic(JSON.stringify({ record: record.id, raw: rawText, presented: shown.text }))
-            await assert.rejects(readPolicyView(core.domain, sessionID, entry, h.config, h.toolContext.logger),
-                (error: unknown) => error instanceof CoreRecordReadRefusal && error.recordID === record.id && /no longer classifies/.test(error.detail))
+            const read = await readPolicyView(core.domain, sessionID, entry, h.config, h.toolContext.logger)
             assert.deepEqual(entry.policy!.manage.regionEvidence, {})
-            assert.deepEqual(entry.policy!.manage.regionRevisions, {}, "no partial graph was installed")
-            assert.equal(entry.latestViewRevision, null)
+            assert.deepEqual(entry.policy!.manage.regionRevisions, {}, "no region is manageable without its launch")
+            assert.equal(read.messages.find((message) => message.info.id ===
+                fork.event.rows.find(([source]) => source === callback)![1])?.parts
+                .filter((part) => part.type === "text").map((part) => part.text).join(""), managedText)
+            assert.equal(entry.latestViewRevision, (await core.domain.view(sessionID, { presented: false })).revision)
+            const valued = renderApplicationViews({ basis: read.basis, counter: { kind: "chars", count: (text: string) => text.length,
+                countBatch: (texts: string[]) => texts.join(" ").length }, finished: { graph: read.basis.policyGraph.graph,
+                regions: read.basis.policyGraph.regions, state: entry.ownerState }, beforeInputs: [], afterInputs: [],
+                effects: {} as any }, entry.policy!, h.config, h.toolContext.logger)
+            for (const messages of [valued.before, valued.after]) assert.equal(messages.find((message) =>
+                message.info.id === fork.event.rows.find(([source]) => source === callback)![1])?.parts
+                .filter((part) => part.type === "text").map((part) => part.text).join(""), managedText,
+                "application valuation also sees the actual frozen product, not raw callback bytes")
             const stillShown = (await core.domain.bodies(sessionID, [fork.event.rows.find(([source]) => source === callback)![1]],
                 { presented: true, boundary: "latest" }))[0]
             assert.equal(stillShown.type === "synthetic" && stillShown.text, managedText,
-                "reader refusal did not repair or retire the actual Core presentation")
+                "a read-only foreign projection does not repair or retire Core presentation")
             assert.deepEqual(await h.core.domain.view(h.sid, { presented: false, bodies: true, boundary: "latest" }), parent)
         } finally { await h.close() }
     })
 
-    it("OWED: first cold child preparation recovers an unpaired callback as raw without an orphan", async (t) => {
+    it("R83 first cold child preparation retires the orphan and presents raw before owner installation", async (t) => {
         const { h, callback, launch, rawText, managedText } = await regionScene()
         let child: Awaited<ReturnType<typeof createA3Fixture>> | undefined
         try {
@@ -797,10 +814,220 @@ describe("CP-040 §5.5 — current region record copy and reconstruction", () =>
                 stats: entry?.ownerState.stats ?? null }
             t.diagnostic(JSON.stringify({ copiedRecord: copied.id, before: managedText, after: observed }))
             // Collect facts before this normal gate: present-source diagnostics and parent/raw
-            // safety remain observable even though today's first child preparation is unavailable.
+            // safety remain observable independently of successful child enrollment.
             assert.deepEqual(observed, { preparationError: null, status: "active", validOwner: true, callback: rawText,
                 liveRegionProducts: 0, policyRegionRevisions: 0, stats: (before.state as any).blob.stats })
         } finally { await child?.close(); await h.close() }
+    })
+
+    async function orphanChild(suffix: string, existing?: Awaited<ReturnType<typeof regionScene>>, placeholders = true) {
+        const scene = existing ?? await regionScene()
+        scene.h.core.drive.reopen(scene.launch as Parameters<typeof scene.h.core.drive.reopen>[0])
+        const sessionID = `ses_v6_orphan_${suffix}` as typeof scene.h.sid
+        const fork = scene.h.core.drive.fork({ sessionID, eventID: `evt_v6_orphan_${suffix}`,
+            through: scene.h.core.drive.snapshot().clock })
+        const callbackID = fork.event.rows.find(([source]) => source === scene.callback)![1]
+        const child = await createA3Fixture({ sessionID, snapshot: structuredClone(fork.snapshot), carrier: "allow",
+            model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+            change(config) { config.contextAwareness.thresholds.managementPhase = 1
+                config.contextAwareness.accumulationInterval.optimize = 10000000
+                config.tools.settings.appliedCallPlaceholders = placeholders } })
+        // This fixture-owned object's writable method is the fault-injection seam;
+        // keep the public commit signature rather than weakening callback types.
+        const commitTarget = child.context as { commit: typeof child.context.commit }
+        return { ...scene, child, commitTarget, callbackID, fork,
+            close: async () => { await child.close(); await scene.h.close() } }
+    }
+
+    it("R83 non-stale refusal still enrolls with a frozen foreign product, then retries on the next load", async () => {
+        const scene = await orphanChild("refusal")
+        try {
+            const { child, callbackID, rawText, managedText } = scene
+            const commit = child.context.commit, attempts: any[] = []
+            scene.commitTarget.commit = async (session, input) => {
+                if (isForkRegionRestoration(input.delta)) {
+                    attempts.push(input)
+                    if (attempts.length === 1) return { ok: false, rejected: [{ code: "schema" }] }
+                }
+                return commit(session, input)
+            }
+            await child.prepare("msg_v6_refused_first")
+            assert.equal(attempts.length, 1, "a refusal is not retried in the same preparation")
+            assert.ok(child.entry().policy)
+            assert.deepEqual(child.state().manage.regionRevisions, {})
+            assert.deepEqual(child.state().manage.regionEvidence, {})
+            const read = await readPolicyView(child.context, child.sid, child.entry(), child.config, child.toolContext.logger)
+            assert.equal(read.messages.find((message) => message.info.id === callbackID)?.parts
+                .filter((part) => part.type === "text").map((part) => part.text).join(""), managedText)
+            assert.ok(child.logs.some((entry) => entry.level === "debug" && /frozen foreign product/.test(entry.message)))
+            await child.prepare("msg_v6_refused_second")
+            assert.equal(attempts.length, 2)
+            const shown = await child.core.domain.bodies(child.sid, [callbackID], { presented: true, boundary: "latest" })
+            assert.equal(shown[0].type === "synthetic" && shown[0].text, rawText)
+            const count = attempts.length
+            await child.prepare("msg_v6_refused_third")
+            assert.equal(attempts.length, count, "retired records are not retired again")
+        } finally { await scene.close() }
+    })
+
+    it("R83 stale-base gets exactly one fresh rebase before child installation", async () => {
+        const scene = await orphanChild("stale")
+        try {
+            const { child, callbackID, rawText } = scene
+            const commit = child.context.commit, bases: number[] = []
+            scene.commitTarget.commit = async (session, input) => {
+                if (isForkRegionRestoration(input.delta)) {
+                    bases.push(input.base)
+                    if (bases.length === 1) {
+                        const concurrent = await child.core.domain.commit(session, {
+                            base: input.base, author: { kind: "preparation" }, records: [],
+                        })
+                        assert.ok(concurrent.ok)
+                    }
+                }
+                return commit(session, input)
+            }
+            await child.prepare("msg_v6_stale_first")
+            assert.equal(bases.length, 2)
+            assert.ok(bases[1] > bases[0])
+            const shown = await child.core.domain.bodies(child.sid, [callbackID], { presented: true, boundary: "latest" })
+            assert.equal(shown[0].type === "synthetic" && shown[0].text, rawText)
+            assert.ok(child.entry().policy)
+        } finally { await scene.close() }
+    })
+
+    it("R83 a fork of a refused child self-heals without its parent's transient metadata", async () => {
+        const scene = await orphanChild("fork_again")
+        let grandchild: Awaited<ReturnType<typeof createA3Fixture>> | undefined
+        try {
+            const { child, callbackID, rawText } = scene
+            const commit = child.context.commit
+            scene.commitTarget.commit = async (session, input) => isForkRegionRestoration(input.delta)
+                ? { ok: false, rejected: [{ code: "schema" }] } : commit(session, input)
+            await child.prepare("msg_v6_frozen_parent")
+            const sessionID = "ses_v6_orphan_grandchild" as typeof child.sid
+            const next = child.core.drive.fork({ sessionID, eventID: "evt_v6_orphan_grandchild",
+                through: child.core.drive.snapshot().clock })
+            const target = next.event.rows.find(([source]) => source === callbackID)![1]
+            grandchild = await createA3Fixture({ sessionID, snapshot: structuredClone(next.snapshot), carrier: "allow",
+                model: { providerID: "openai", id: "gpt-6.1-sol" } as any })
+            await grandchild.prepare("msg_v6_grandchild_first")
+            const shown = await grandchild.core.domain.bodies(sessionID, [target], { presented: true, boundary: "latest" })
+            assert.equal(shown[0].type === "synthetic" && shown[0].text, rawText)
+            assert.ok(grandchild.entry().policy)
+            assert.deepEqual(grandchild.state().manage.regionRevisions, {})
+        } finally { await grandchild?.close(); await scene.close() }
+    })
+
+    it("R83 exhausted stale rebase still enrolls frozen and retries at the next preparation", async () => {
+        const scene = await orphanChild("twice_stale")
+        try {
+            const { child, callbackID, managedText, rawText } = scene
+            const commit = child.context.commit
+            let race = true, attempts = 0
+            scene.commitTarget.commit = async (session, input) => {
+                if (isForkRegionRestoration(input.delta)) {
+                    attempts++
+                    if (race) assert.ok((await child.core.domain.commit(session, {
+                        base: input.base, author: { kind: "preparation" }, records: [],
+                    })).ok)
+                }
+                return commit(session, input)
+            }
+            await child.prepare("msg_v6_twice_stale_first")
+            assert.equal(attempts, 2, "R62 permits one rebase, not a retry loop")
+            assert.ok(child.entry().policy)
+            assert.deepEqual(child.state().manage.regionEvidence, {})
+            const frozen = await child.core.domain.bodies(child.sid, [callbackID], { presented: true, boundary: "latest" })
+            assert.equal(frozen[0].type === "synthetic" && frozen[0].text, managedText)
+            race = false
+            await child.prepare("msg_v6_twice_stale_second")
+            assert.equal(attempts, 3)
+            const restored = await child.core.domain.bodies(child.sid, [callbackID], { presented: true, boundary: "latest" })
+            assert.equal(restored[0].type === "synthetic" && restored[0].text, rawText)
+        } finally { await scene.close() }
+    })
+
+    it("R83 recovery also runs when CP077 placeholders are disabled", async () => {
+        const scene = await orphanChild("placeholders_off", undefined, false)
+        try {
+            const { child, callbackID, rawText } = scene
+            await child.prepare("msg_v6_placeholders_off_first")
+            assert.ok(child.entry().policy)
+            assert.equal(child.commits.filter((input) => isForkRegionRestoration(input.delta)).length, 1)
+            const shown = await child.core.domain.bodies(child.sid, [callbackID], { presented: true, boundary: "latest" })
+            assert.equal(shown[0].type === "synthetic" && shown[0].text, rawText)
+        } finally { await scene.close() }
+    })
+
+    it("R83 owner restoration is R56 growth until an actual bound child reading includes its revision", async () => {
+        const scene = await orphanChild("accounting")
+        try {
+            const { child, callbackID } = scene
+            const commit = child.context.commit
+            let refuse = true
+            scene.commitTarget.commit = async (session, input) => isForkRegionRestoration(input.delta) && refuse
+                ? { ok: false, rejected: [{ code: "schema" }] } : commit(session, input)
+            await child.prepare("msg_v6_bound_before")
+            await child.complete("msg_v6_bound_before", 10000)
+            const before = await child.reading()
+            assert.ok(before?.revision !== undefined && before.seq > child.core.drive.snapshot().fork!.through)
+            refuse = false
+            await child.prepare("msg_v6_bound_after")
+            const authority = child.entry().accounting!, pending = pendingRestorations(authority, before)
+            assert.equal(pending.length, 1)
+            assert.deepEqual(pending[0].targets, [{ messageID: callbackID, field: "text" }])
+            assert.ok(pending[0].revision > before.revision)
+            const frame = child.services.accounting.getFrame(child.sid)!
+            const text = frame.view.messages.find((message) => message.info.id === callbackID)?.parts
+                .find((part) => part.type === "text")?.text
+            assert.ok(text)
+            assert.equal(text, scene.rawText, "the restored Core source field excludes its separately appended label part")
+            const debt = restorationPricer({ facts: authority, pending, reading: before, counter: frame.counter, covered: null })(frame.view.messages)
+            assert.equal(debt, frame.counter.count(text))
+            assert.ok(debt > 0)
+            await child.complete("msg_v6_bound_after", 10000)
+            const included = await child.reading()
+            assert.ok(included?.revision !== undefined && included.revision >= pending[0].revision)
+            await child.prepare("msg_v6_bound_included")
+            assert.deepEqual(pendingRestorations(child.entry().accounting!, included), [])
+            assert.ok(child.commits.some((input) => input.delta === FORK_REGION_RESTORATION))
+        } finally { await scene.close() }
+    })
+
+    it("R83 retires masked region predecessors and withholding together, so no older product unmasks", async () => {
+        const parent = await regionScene(true, 2)
+        let scene: Awaited<ReturnType<typeof orphanChild>> | undefined
+        try {
+            const before = await parent.h.core.domain.view(parent.h.sid, { presented: false, bodies: true, boundary: "latest" })
+            const regions = before.records.filter((entry) => (entry.meta as any)?.kind === "region" && !entry.retired)
+            assert.equal(regions.length, 2, "both products were authored by actual distill/execute")
+            assert.ok(regions.some((entry) => entry.masked), "the fixture contains a genuinely masked predecessor")
+            // Declared Core withholding input (not a floor-selector witness). Its
+            // old metadata shape exercises compatibility and the independent lifetime.
+            const held = await parent.h.core.domain.commit(parent.h.sid, { base: before.revision,
+                author: { kind: "preparation" }, records: [{ id: "v6_older_withholding", kind: "replace", field: "text",
+                    target: { messageID: parent.callback as any }, value: parent.rawText.replace("original region body", "withheld body"),
+                    recoverable: true, meta: { v: 2, kind: "withholding", tier: "storage-only", withheldTokens: 20, counter: "chars" } }],
+                supersede: [{ by: "v6_older_withholding", ids: regions.map((entry) => entry.id) }] })
+            assert.ok(held.ok, JSON.stringify(held))
+            scene = await orphanChild("all_siblings", parent)
+            const source = structuredClone(await parent.h.core.domain.view(parent.h.sid, { presented: false, bodies: true, boundary: "latest" }))
+            const { child, callbackID, rawText } = scene
+            const copied = await child.core.domain.view(child.sid, { presented: false, bodies: true, boundary: "latest" })
+            const ids = copied.records.filter((entry) => !entry.retired &&
+                ["region", "withholding"].includes(String((entry.meta as any)?.kind))).map((entry) => entry.id)
+            assert.equal(ids.length, 3)
+            await child.prepare("msg_v6_siblings_first")
+            const writes = child.commits.filter((input) => isForkRegionRestoration(input.delta))
+            assert.equal(writes.length, 1)
+            assert.deepEqual(new Set(writes[0].retire), new Set(ids))
+            const after = await child.core.domain.view(child.sid, { presented: false, bodies: true, boundary: "latest" })
+            assert.ok(ids.every((id) => after.records.find((entry) => entry.id === id)?.retired))
+            const shown = await child.core.domain.bodies(child.sid, [callbackID], { presented: true, boundary: "latest" })
+            assert.equal(shown[0].type === "synthetic" && shown[0].text, rawText)
+            assert.deepEqual(await parent.h.core.domain.view(parent.h.sid, { presented: false, bodies: true, boundary: "latest" }), source)
+        } finally { if (scene) await scene.close(); else await parent.h.close() }
     })
 
     it("a source with no region records reconstructs the explicit empty pair", async () => {

@@ -12,6 +12,8 @@ import { createIcmV2Accounting } from "../lib/host/v2/accounting"
 import { mapRows, type StoredRow } from "../lib/host/v2/evidence"
 import type { PreRenderFacts } from "../lib/host/v2/owner-contract"
 import { readPolicyView } from "../lib/host/v2/policy-view"
+import { generateStableId } from "../lib/messages/utils"
+import { applicationPartition, renderApplicationViews } from "../lib/host/v2/application-accounting"
 
 const APPROVED_V1 = "C:/ai-work/DTD/context-management/intelligent-context-management"
 const ANCHOR = id("legacy_control")
@@ -129,6 +131,36 @@ test("Legacy cold domain: pinned v1 normalizes and retains a legacy record, then
     }
 })
 
+test("R82 premise: pinned v1 renders the same block at the next real message when no separate Core control row exists", async () => {
+    const oracle = await pinned(), sid = `${SID}_next_real`, raw = v1Raw(sid, false)
+    assert.equal(raw.some((message) => message.info.id === ANCHOR), false)
+    const nextReal = raw[1].info.id
+    assert.equal(nextReal, id("reading"))
+    const legacy = {
+        persistedVersion: 6, agentName: "build", isSubAgent: false,
+        stats: { manageTokenCounter: 0, totalManageTokens: 0 },
+        manage: { toolIds: [], origins: {}, revisions: {}, regionRevisions: {}, regionEvidence: {} },
+        compressionOmissionAuthority: "journal", extractDistillReplacements: {},
+        compressSummaries: [{ blockId: 1, anchorMessageId: nextReal, summary: SUMMARY }],
+        compressJournal: [], legacyCompressedMessageIds: [], nextCompressBlockId: 2,
+    }
+    const envelope = new oracle.transaction.CandidateSidecarTransaction(Buffer.from(JSON.stringify(legacy)), raw)
+        .snapshot().candidate
+    assert.equal(envelope.graph.records[0].anchorMessageId, nextReal)
+    const path = await save(oracle, sid, envelope, raw), bytes = await readFile(path)
+    const admitted = await cold(oracle, sid, raw)
+    assert.deepEqual(admitted.state.outputAuthority, envelope.graph)
+    const result = render(oracle, admitted.state, admitted.config, raw)
+    assert.deepEqual([...result.snapshot.suppressedBlockIds], [])
+    assert.deepEqual([...result.snapshot.view.activeBlocks.keys()], [1])
+    assert.equal(result.text.includes(SUMMARY), true)
+    assert.equal(result.messages.findIndex((message: any) => message.parts.some((part: any) =>
+        part.type === "text" && part.text.includes(SUMMARY))) + 1,
+        result.messages.findIndex((message: any) => message.info.id === nextReal),
+        "the unchanged v1 renderer places the product immediately before the real anchor")
+    assert.deepEqual(await readFile(path), bytes)
+})
+
 type Services = Awaited<ReturnType<typeof harness>>
 type LegacyWitness = {
     h: Services; oracle: Awaited<ReturnType<typeof pinned>>; sid: PreRenderFacts["sessionID"]
@@ -138,15 +170,16 @@ type LegacyWitness = {
 }
 
 /** One file-local fixture for the positive domain witness and its separate parity obligation. */
-async function coreLegacyDomain(inspect: (witness: LegacyWitness) => void | Promise<void>) {
+async function coreLegacyDomain(inspect: (witness: LegacyWitness) => void | Promise<void>, controlAtTail = false) {
     const oracle = await pinned()
     // The shell class/status/output vocabulary is the decoded public Core fixture used by
     // host-v2-shell-hold. No shell is run: this is a settled native command CONTROL row.
-    const control = row(2, "legacy_control", "shell", { shellID: "sh_legacy_control", command: "echo historical",
+    const control = row(controlAtTail ? 4 : 2, "legacy_control", "shell", { shellID: "sh_legacy_control", command: "echo historical",
         status: "exited", exit: 0, metadata: { background: true }, time: { created: 200, completed: 201 },
         output: { output: "", cursor: 0, size: 0, truncated: false } })
-    const rows = [row(1, "goal", "user", { text: "Investigate the evidence" }), control,
-        row(3, "reading", "assistant", { content: [{ type: "text", text: "findings" }], tokens: usage() })]
+    const goal = row(1, "goal", "user", { text: "Investigate the evidence" })
+    const reading = row(3, "reading", "assistant", { content: [{ type: "text", text: "findings" }], tokens: usage() })
+    const rows = controlAtTail ? [goal, reading, control] : [goal, control, reading]
     const h = await harness((config) => { config.tools.settings.appliedCallPlaceholders = true }, { rows })
     try {
         const initial = await h.prepare(), sid = initial.sessionID
@@ -161,6 +194,8 @@ async function coreLegacyDomain(inspect: (witness: LegacyWitness) => void | Prom
         const rawBytes = JSON.stringify(raw)
         const mapped = mapRows(sid, raw as unknown as StoredRow[], view.rows)
         assert.ok(raw.some((message) => message.id === ANCHOR), "Core retains the physical anchor row")
+        assert.equal(view.rows.find((row) => row.id === ANCHOR)?.keepOnly, false,
+            "mapping absence is not the keepOnly flag: a background shell is also a converter-only control")
         assert.equal(mapped.messages.some((message) => message.info.id === ANCHOR), false,
             "the known native control class has no WithParts identity")
         assert.deepEqual(mapped.messages.map((message) => message.info.id), v1Raw(sid, false).map((message) => message.info.id))
@@ -170,7 +205,9 @@ async function coreLegacyDomain(inspect: (witness: LegacyWitness) => void | Prom
         const policy = await readPolicyView(h.context, sid, h.owner.sessions.get(sid)!, h.config, h.logger)
         assert.equal(policy.basis.policyGraph.graph.records.length, 1)
         assert.equal(policy.basis.policyGraph.graph.records[0].kind, "legacy-compress")
-        assert.deepEqual([...policy.snapshot.suppressedBlockIds], [1])
+        assert.deepEqual([...policy.snapshot.suppressedBlockIds], [])
+        assert.equal(policy.basis.policyGraph.graph.records[0].anchorMessageId, id("reading"),
+            "the physical control has a real logical anchor, as the exact readback does")
         const graph = structuredClone(policy.basis.policyGraph.graph)
 
         // Check the EXACT Native-read record, including its real provenance/integrity,
@@ -180,14 +217,14 @@ async function coreLegacyDomain(inspect: (witness: LegacyWitness) => void | Prom
         seed.agentName = "build"
         const envelope = oracle.persistence.snapshotPersistedSessionState(seed, undefined, logger)
         envelope.graph = graph
-        const path = await save(oracle, seed.sessionId, envelope, v1Raw(seed.sessionId, true))
+        const path = await save(oracle, seed.sessionId, envelope, v1Raw(seed.sessionId, false))
         const bytes = await readFile(path)
         const admitted = await cold(oracle, seed.sessionId, v1Raw(seed.sessionId, false))
         assert.deepEqual(admitted.state.outputAuthority, graph)
         const expected = render(oracle, admitted.state, admitted.config, v1Raw(seed.sessionId, false))
-        assert.deepEqual([...expected.snapshot.suppressedBlockIds], [1])
-        assert.deepEqual(admitted.state.pendingUnrenderableBlockIds, [1])
-        assert.equal(expected.text.includes(SUMMARY), false)
+        assert.deepEqual([...expected.snapshot.suppressedBlockIds], [])
+        assert.deepEqual(admitted.state.pendingUnrenderableBlockIds, [])
+        assert.equal(expected.text.includes(SUMMARY), true)
         assert.deepEqual(await readFile(path), bytes)
 
         h.services.forget(sid)
@@ -197,11 +234,11 @@ async function coreLegacyDomain(inspect: (witness: LegacyWitness) => void | Prom
         h.clearCalls()
         await h.services.prepareRestoreSelection(f)
         const selected = h.services.select(sid, { kind: "preparation", facts: f })
-        assert.deepEqual([...selected.suppressed], [1], "actual same-facts cold selection matches pinned v1's certified suppression")
+        assert.deepEqual([...selected.suppressed], [], "actual same-facts cold selection matches pinned v1's logical presence")
         assert.equal(h.commits.length, commits, "cold selection neither retires nor hides nor writes K8")
         assert.equal(h.owner.sessions.has(sid), false)
         assert.throws(() => h.services.getState(sid), /lifecycle policy unavailable/)
-        assert.equal(h.calls.allBodies, 1, "the nonempty graph needs one full raw read, not an extra proof/render read")
+        assert.equal(h.calls.allBodies, 1, "the product graph needs one full raw read, not an extra proof/render read")
         assert.equal(JSON.stringify(await h.core.domain.bodies(sid, undefined, { presented: false })), rawBytes)
         const kept = await h.core.domain.view(sid, { presented: false, bodies: true, boundary: model })
         assert.ok(kept.records.some((record) => record.id === "legacy_control_carrier" && !record.retired && !record.masked))
@@ -216,14 +253,14 @@ async function coreLegacyDomain(inspect: (witness: LegacyWitness) => void | Prom
     } finally { await h.close() }
 }
 
-test("Legacy cold domain: v1 admits the exact certified Core control-anchor graph and the real cold selector derives nonempty suppression", async (t) => {
+test("Legacy cold domain: v1 admits the certified logical graph and the real cold selector retains Core's product", async (t) => {
     await coreLegacyDomain(({ shown, selected }) => {
         t.diagnostic(JSON.stringify({ corePresentedSummary: shown.rows.some((row) =>
             "text" in row.message && row.message.text === SUMMARY), icmPolicySuppressed: [...selected.suppressed] }))
     })
 })
 
-test("Legacy canonical parity: certified suppressed block 1 and ctx_legacy_control_carrier have the same canonical product presence", async (t) => {
+async function canonicalParity(t: { diagnostic(message: string): void }, controlAtTail = false) {
     await coreLegacyDomain(async (w) => {
         const { h, oracle, sid, graph } = w
         const before = JSON.stringify(h.core.drive.snapshot()), commits = h.commits.length
@@ -234,17 +271,19 @@ test("Legacy canonical parity: certified suppressed block 1 and ctx_legacy_contr
         assert.deepEqual(view.population, w.view.population)
         const mapped = mapRows(sid, raw as unknown as StoredRow[], view.rows)
 
-        // Same exact graph/current mapped raw/model/population as the Core presentation.
-        // Save with a present historic anchor; expected current presence is derived below.
+        // The same conversation has no separate v1 control row. Its certified
+        // logical anchor is the real reading; the physical Core row stays untouched.
         const seed = oracle.factory.createSessionState()
         seed.sessionId = sid
         seed.agentName = "build"
         const envelope = oracle.persistence.snapshotPersistedSessionState(seed, undefined, logger)
         envelope.graph = graph
-        const path = await save(oracle, sid, envelope, v1Raw(sid, true)), bytes = await readFile(path)
-        const admitted = await cold(oracle, sid, mapped.messages)
+        const path = await save(oracle, sid, envelope, v1Raw(sid, false)), bytes = await readFile(path)
+        const v1Messages = v1Raw(sid, false)
+        assert.deepEqual(mapped.messages.map((message) => message.info.id), v1Messages.map((message) => message.info.id))
+        const admitted = await cold(oracle, sid, v1Messages)
         assert.deepEqual(admitted.state.outputAuthority, graph)
-        const expected = render(oracle, admitted.state, admitted.config, mapped.messages)
+        const expected = render(oracle, admitted.state, admitted.config, v1Messages)
 
         const shown = h.core.drive.present({}, model), host = loadA3HostConversion()
         assert.equal(host.evidence.hostPin, A3_HOST_PIN)
@@ -262,6 +301,29 @@ test("Legacy canonical parity: certified suppressed block 1 and ctx_legacy_contr
             "the actual host converter drops the native shell control, not its synthetic carrier")
         const v1Present = expected.snapshot.view.activeBlocks.has(product.v1Block)
         assert.equal(expected.text.includes(SUMMARY), v1Present, "pinned rendered body agrees with its certified active-product set")
+        const policy = await readPolicyView(h.context, sid, h.owner.sessions.get(sid)!, h.config, h.logger)
+        const block = graph.records[0]
+        assert.ok("anchorMessageId" in block)
+        const logical = block.anchorMessageId
+        const summaryID = generateStableId("msg_icm_summary", logical)
+        const icmProduct = policy.messages.find((message) => message.info.id === summaryID)
+        assert.equal(icmProduct?.parts.find((part) => part.type === "text")?.text, SUMMARY,
+            "ICM presents the exact same product body as Core")
+        assert.deepEqual(policy.messages.map((message) => message.info.id === summaryID ? product.canonical : message.info.id),
+            canonical.messages.map((message) => canonical.sources.get(message)?.row),
+            "ICM's complete row order equals the qualified Core presentation, including a terminal control")
+        const counter = { kind: "chars", count: (text: string) => text.length,
+            countBatch: (texts: readonly string[]) => texts.reduce((sum, text) => sum + text.length, 0) }
+        const valued = renderApplicationViews({ basis: policy.basis, counter,
+            finished: { graph: policy.basis.policyGraph.graph, regions: policy.basis.policyGraph.regions,
+                state: h.owner.sessions.get(sid)!.ownerState }, beforeInputs: [], afterInputs: [], effects: {} as any },
+            h.owner.sessions.get(sid)!.policy!, h.config, h.logger)
+        for (const messages of [valued.before, valued.after]) assert.deepEqual(messages.map((message) => message.info.id),
+            canonical.messages.map((message) => canonical.sources.get(message)?.row),
+            "application valuation uses the same physical carrier placement as Core and policy")
+        const partition = applicationPartition(valued.before, { assistantMessageID: id("reading") as any }, valued.after)
+        assert.equal(partition.preAnchorSummaryCarrierIds.has(product.canonical), !controlAtTail,
+            "an existing product after the reading is growth even when its logical anchor is the reading")
 
         assert.deepEqual(await readFile(path), bytes)
         assert.deepEqual(await readFile(w.path), w.bytes)
@@ -270,6 +332,14 @@ test("Legacy canonical parity: certified suppressed block 1 and ctx_legacy_contr
         t.diagnostic(JSON.stringify({ product, model, population: view.population, hostPin: host.evidence.hostPin,
             v1Present, canonicalPresent }))
         assert.equal(canonicalPresent, v1Present,
-            "CP-ctx-074 §2.6 canonical product-presence parity: v1 block 1 ↔ ctx_legacy_control_carrier")
-    })
+             "CP-ctx-074 §2.6 canonical product-presence parity: v1 block 1 ↔ ctx_legacy_control_carrier")
+    }, controlAtTail)
+}
+
+test("Legacy canonical parity: ICM's logical control anchor presents the same block and order as Core", async (t) => {
+    await canonicalParity(t)
+})
+
+test("Legacy canonical parity: a terminal Core control retains its product at the physical tail", async (t) => {
+    await canonicalParity(t, true)
 })

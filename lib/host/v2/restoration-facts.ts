@@ -2,6 +2,7 @@ import type { View, Reading, LifecycleEvent } from "./owner-contract"
 import type { AccountingFacts, AccountingSlot } from "./accounting-facts"
 import { assertAccountingReading, refreshAccountingFacts } from "./accounting-facts"
 import { loadContextRuntime } from "./capability"
+import { isForkRegionRestoration } from "./fork-regions"
 
 export interface RestoredTarget {
     readonly messageID: string
@@ -16,6 +17,9 @@ export interface RetirementRestoration {
 }
 type Entry = View["records"][number]
 type Runtime = Awaited<ReturnType<typeof loadContextRuntime>>
+const restoring = (view: View, entry: Entry) => entry.retired?.reason === "content-changed" ||
+    (!!entry.retired && ["owner", "closure"].includes(entry.retired.reason) &&
+        view.commits.some((commit) => commit.revision === entry.retired!.rev && isForkRegionRestoration(commit.delta)))
 
 /** Structural masks precede the population gate, exactly as in Core. The shared
  * lineage/applies functions retain inherited-unit semantics across compaction. */
@@ -54,8 +58,8 @@ export async function retirementRestoration(
             throw new Error(`ICM retirement needs the typed record selector: ${entry.id}`)
     const runtime = await loadContextRuntime()
     const actual = active(view.records, view, runtime)
-    const before = active(view.records.map((entry) => changed.has(entry.id) &&
-        entry.retired?.reason === "content-changed" ? { ...entry, retired: undefined } : entry), view, runtime)
+    const before = active(view.records.map((entry) => changed.has(entry.id) && restoring(view, entry)
+        ? { ...entry, retired: undefined } : entry), view, runtime)
     const hiddenBefore = new Set(before.filter((entry) => entry.kind === "omit").flatMap((entry) => entry.targets))
     const hiddenAfter = new Set(actual.filter((entry) => entry.kind === "omit").flatMap((entry) => entry.targets))
     const targets = new Map<string, RestoredTarget>()
@@ -96,7 +100,8 @@ export function pendingRestorations(
 }
 
 /** Cold restart/reconcile re-derives candidates from Core's durable stamps. Older
- * owner/closure retirements stay dead; only content-changed stamps after the bound
+ * owner/closure retirements stay dead except R-83's explicit restoration commit;
+ * restoring stamps after the bound
  * reading can represent unseen restoration. No extra store or per-step write. */
 export async function restoreRetirementFacts(
     facts: AccountingFacts, view: View, reading: Reading | undefined,
@@ -115,7 +120,7 @@ async function deriveRetirementFacts(
     const revisions = new Map<number, string[]>()
     for (const entry of view.records) {
         const stamp = entry.retired
-        if (knownRetired.has(entry.id) || stamp?.reason !== "content-changed" ||
+        if (knownRetired.has(entry.id) || !stamp || !restoring(view, entry) ||
             (reading?.revision !== undefined && stamp.rev <= reading.revision)) continue
         const ids = revisions.get(stamp.rev) ?? []
         ids.push(entry.id)

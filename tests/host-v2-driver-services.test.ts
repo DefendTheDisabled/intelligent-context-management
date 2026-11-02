@@ -499,12 +499,18 @@ test("Phase B R77: consumed/population graphs match the warm selector; suppressi
     }
 })
 
-test("Phase B R77: feature-off preparation does no selection read; obsolete async facts and defects are not successful fallbacks", async () => {
+test("Phase B R77/R83: feature-off checks cold provenance once, not raw selection; obsolete facts never succeed", async () => {
     const h = await harness()
     try {
         h.clearCalls()
         await h.services.prepareRestoreSelection(facts())
-        assert.deepEqual(h.calls, { view: 0, allBodies: 0, targetedBodies: 0, readings: 0 })
+        assert.deepEqual(h.calls, { view: 1, allBodies: 0, targetedBodies: 0, readings: 0 },
+            "R83 must first learn whether the cold session is a fork, even with CP077 off")
+        await h.prepare()
+        h.clearCalls()
+        await h.services.prepareRestoreSelection({ ...facts(), revision: h.core.drive.snapshot().revision })
+        assert.deepEqual(h.calls, { view: 0, allBodies: 0, targetedBodies: 0, readings: 0 },
+            "an ordinary warm non-fork still adds no selection or provenance read")
         const config = deepCloneConfig(h.config)
         config.tools.settings.appliedCallPlaceholders = true
         let unblock!: () => void, entered!: () => void, first = true

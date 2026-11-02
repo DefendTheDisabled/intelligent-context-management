@@ -1,0 +1,99 @@
+import type { MappedRows } from "./evidence"
+import { mapRows, type StoredRow } from "./evidence"
+import { nativeCallbackSpan } from "./async"
+import { asyncLaunchOf } from "../tool-binding"
+import { RecordMeta } from "./records/meta"
+import { CoreRecordReadRefusal } from "./records/errors"
+import type { CoreView } from "./records/types"
+import type { ContextDomain, PreRenderFacts, View } from "./owner-contract"
+import type { Logger } from "../../logger"
+
+/** Only source coordinates: false is a non-region, null a proved absent launch. */
+export type ForkRegionLaunch = number | null | false
+export const FORK_REGION_RESTORATION = Object.freeze({ icm: 3, restoration: "fork-orphan-regions" })
+export const isForkRegionRestoration = (value: unknown): boolean =>
+    !!value && typeof value === "object" && (value as any).icm === 3 &&
+    (value as any).restoration === "fork-orphan-regions"
+
+/** One fork-only record census. New records carry the launch seq; old records can
+ * establish the same coordinate from a caller's current raw read. No body is retained. */
+export function forkRegionCensus(view: CoreView, known: ReadonlyMap<string, ForkRegionLaunch> = new Map(), mapped?: MappedRows) {
+    const launches = new Map<string, ForkRegionLaunch>(), orphaned = new Set<string>()
+    if (!view.fork) return { launches, orphaned, unknown: false }
+    const rows = new Map(view.rows.map((row) => [row.id as string, row]))
+    const assistants = new Set(view.rows.filter((row) => row.type === "assistant").map((row) => row.seq))
+    let rawLaunches: Array<{ seq: number; notificationID?: string; childID?: string }> | undefined
+    const sourceLaunch = (id: string): ForkRegionLaunch | undefined => {
+        const message = mapped?.messages.find((message) => message.info.id === id)
+        const source = message?.host?.row, part = message?.parts[0]
+        if (!source || message!.parts.length !== 1 || part?.type !== "text" ||
+            !nativeCallbackSpan(source, part.text)) return false
+        rawLaunches ??= mapped!.messages.flatMap((message) => message.parts.flatMap((part) => {
+            if (part.type !== "tool" || message.host?.row.type !== "assistant") return []
+            const launch = asyncLaunchOf({ type: "tool", id: part.callID, name: part.tool, state: part.state })
+            const seq = rows.get(message.info.id)?.seq
+            return launch && seq !== undefined ? [{ ...launch, seq }] : []
+        }))
+        const callbackSeq = rows.get(id)!.seq
+        const candidates = rawLaunches.filter((launch) => launch.seq < callbackSeq &&
+            (launch.notificationID === id || launch.childID === source.metadata?.childID))
+        return candidates.length === 0 ? null : candidates.length === 1 ? candidates[0].seq : undefined
+    }
+    let unknown = false
+    for (const entry of view.records) {
+        if (entry.retired || entry.kind !== "replace" ||
+            !["region", "withholding"].includes(String((entry.meta as any)?.kind))) continue
+        const parsed = RecordMeta.safeParse(entry.meta)
+        if (!parsed.success) throw new CoreRecordReadRefusal(entry.id, entry.kind, parsed.error)
+        const meta = parsed.data, target = entry.targets[0], row = target && rows.get(target)
+        if (!row) continue // Core owns target lifetime; a missing callback is not an orphan launch.
+        let launch: ForkRegionLaunch | undefined = meta.region?.launchSeq ?? known.get(entry.id)
+        if (launch === undefined && row.type !== "synthetic") launch = false
+        if (launch === undefined && mapped) launch = sourceLaunch(target)
+        if (launch === undefined) { unknown = true; continue }
+        launches.set(entry.id, launch)
+        if (launch === null || (typeof launch === "number" && !assistants.has(launch))) orphaned.add(entry.id)
+    }
+    return { launches, orphaned, unknown }
+}
+
+/** R-83/R-62: retire every live sibling, including masks/withholding, together.
+ * Refusal leaves Core's presentation standing; readers expose it as foreign, not owned. */
+export async function retireForkRegions(core: ContextDomain, facts: PreRenderFacts, initial: View,
+    known: ReadonlyMap<string, ForkRegionLaunch>, logger: Logger, current: () => void) {
+    let view = initial
+    for (let attempt = 0; attempt < 2; attempt++) {
+        let census = forkRegionCensus(view, known)
+        if (census.unknown) {
+            // Compatibility for prototypes written before launchSeq existed. This
+            // exceptional read is not a cross-request raw/history cache.
+            const raw = await core.bodies(facts.sessionID, undefined, { presented: false })
+            current()
+            census = forkRegionCensus(view, known, mapRows(facts.sessionID, raw as unknown as StoredRow[], view.rows))
+        }
+        if (!census.orphaned.size) return { view, launches: census.launches, committed: false }
+        const result = await core.commit(facts.sessionID, { base: view.revision, author: { kind: "preparation" },
+            records: [], retire: [...census.orphaned], delta: FORK_REGION_RESTORATION })
+        current()
+        if (result.ok) {
+            const fresh = await core.view(facts.sessionID, { presented: false, bodies: true, boundary: facts.model })
+            current()
+            return { view: fresh, launches: census.launches, committed: true }
+        }
+        if (attempt === 0 && result.rejected.length && result.rejected.every((item) => item.code === "stale-base")) {
+            view = await core.view(facts.sessionID, { presented: false, bodies: true, boundary: facts.model })
+            current()
+            continue
+        }
+        logger.forSession(facts.sessionID).debug("Fork orphan region retirement refused; presenting frozen foreign product and retrying next preparation", {
+            records: [...census.orphaned], rejected: result.rejected,
+        })
+        // A final stale refusal can leave our base behind the competing commit.
+        // Enroll from current facts without another retirement attempt, rather
+        // than passing an obsolete base into the cold selector's revision gate.
+        const fresh = await core.view(facts.sessionID, { presented: false, bodies: true, boundary: facts.model })
+        current()
+        return { view: fresh, launches: census.launches, committed: false }
+    }
+    throw new Error("ICM fork region retirement exhausted its single rebase")
+}

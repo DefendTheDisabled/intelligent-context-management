@@ -329,6 +329,17 @@ function decodeRecordFacts(
         return row.info.id
     }
     const rowIndexBySeq = new Map(view.rows.map((row, index) => [row.seq, index]))
+    // R-82: a live physical carrier target is present even when the v1-shaped
+    // mapper omits its control row. Reuse a real logical row, never fabricate one.
+    // A terminal control uses the last real row; policy presentation restores the
+    // carrier's physical placement after the unchanged v1 renderer has run.
+    const logicalAnchors = new Map<string, string>()
+    let nextLogical = mapped.messages.at(-1)?.info.id
+    for (let index = view.rows.length - 1; index >= 0; index--) {
+        const row = view.rows[index], message = mapped.bySeq.get(row.seq)
+        if (message) nextLogical = message.info.id
+        logicalAnchors.set(row.id, nextLogical ?? row.id)
+    }
     const edges = (entry: CoreRecordView) =>
         entry.supersedes.flatMap((id) => {
             const predecessor = built.get(id)
@@ -396,7 +407,7 @@ function decodeRecordFacts(
                         isSummaryCompaction(start) &&
                         omitsByUnit.get(entry.id)?.has(start.info.id)
                             ? start.info.id
-                            : record.anchor,
+                            : logicalAnchors.get(record.anchor) ?? record.anchor,
                     storedSummary: record.text,
                     consumedBlocks,
                     commit,
@@ -412,14 +423,14 @@ function decodeRecordFacts(
                     const value: CandidateCompressionRecord = {
                         ...common,
                         kind: "legacy-compress",
-                        // A summary-only projection keeps Core's physical carrier placement.
-                        anchorMessageId: record.anchor,
+                        // Legacy and exact projections share the same logical presence.
+                        anchorMessageId: common.anchorMessageId,
                         commit: { kind: "legacy-unanchored" },
                         originProof: {
                             kind: "legacy-migration",
                             originMigrationFingerprint: computeOriginMigrationFingerprint({
                                 legacyBlockId: common.createdBlockId,
-                                anchorMessageId: record.anchor,
+                                anchorMessageId: common.anchorMessageId,
                                 storedSummary: record.text,
                                 legacyFloorEvidence: [],
                             }),

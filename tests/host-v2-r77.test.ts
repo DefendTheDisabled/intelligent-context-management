@@ -43,7 +43,7 @@ async function fixture(blockReader = false, retiredAtStart = false) {
     assert.equal((await core.domain.commit(SESSION, { base: view.revision,
         author: { kind: "tool-call", messageID: mid("execute"), callID: "call_EXECUTE" }, records: [{
             id: "product", kind: "replace", field: "tool.output", target: { messageID: mid("body"), callID: "call_body123" }, value: product,
-            meta: { v: 1, kind: "tool", source: "extract-distill", form: "extract-distill", authored: { seq: 3, callId: "call_STAGE123" } },
+            meta: { v: 2, kind: "tool", source: "extract-distill", form: "extract-distill", authored: { seq: 3, callId: "call_STAGE123" } },
         }] })).ok, true)
     const config = deepCloneConfig(defaultConfig)
     config.snapshots = "off"

@@ -139,16 +139,15 @@ test("compiler summary-hide/control-anchor: population alone keeps the hide; ret
             const projected = readPolicyRecordGraph(after, mapped, slot.ownerState.blockLabelHighWater, policyRecords(after, runtime))
             assert.equal(projected.graph.records.length, 1)
             assert.equal(projected.graph.records[0].kind, "legacy-compress")
-            assert.equal((projected.graph.records[0] as any).anchorMessageId, id("control"))
+            assert.equal((projected.graph.records[0] as any).anchorMessageId, id("body"))
             assert.deepEqual([...deriveCurrentCompressionSnapshot({ outputAuthority: projected.graph }, mapped.messages).suppressedBlockIds],
-                [(carrier.meta as { blockId: number }).blockId],
-                "the actual policy-only renderer suppresses the block, but cannot establish the factory's historical prerequisite")
+                [], "R82 retains logical presence in a legacy projection too; historical certification is separate")
             cold.invalidate(SESSION)
             await assert.rejects(() => cold.prepare(facts(after.revision)), (error: unknown) =>
                 error instanceof CoreRecordReadRefusal &&
                 String(error.detail).includes("removable message msg_checkpoint is missing from omittedMessageIds"),
             "retiring the directly selected summary hide fails historical certification, not successful nonempty suppression")
         } finally { cold.dispose() }
-        t.diagnostic("Population-only: selected carrier + selected summary hide => exact graph, empty suppression. Hide-only owner retirement: legacy policy projection + real kernel suppression, but cold historical refusal; not a factory positive.")
+        t.diagnostic("Population-only and hide-only projections both retain logical presence under R82. Hide-only owner retirement still fails the separate historical D/O certification.")
     } finally { await h.close(); setHostToolBinding(V1_HOST_BINDING) }
 })
