@@ -3,11 +3,23 @@ import assert from "node:assert/strict"
 import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
 import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js"
 import {
-    applyOverflowProtection,
     projectOverflow,
     buildOverflowReplacementNotice,
     findLastTokenizedAssistantIndex,
+    collectCandidates,
+    selectCandidates,
+    resolveStepOverflowCounter,
 } from "../lib/messages/overflow-protection.js"
+import { buildManagementActiveView } from "../lib/messages/target-classification.js"
+import { classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
+import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
+import { O200K_BODY_COUNTER_DESCRIPTOR } from "../lib/accounting/o200k-body-counter.js"
+import { decodeAccountingDelta } from "../lib/host/v2/accounting-facts.js"
+import {
+    createA3Fixture,
+    tool as v2Tool,
+    usage as v2Usage,
+} from "./host-v2-a3-phaseb-fixture.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
 import { syncToolCache } from "../lib/state/tool-cache.js"
 import { stageOperation, applyStagedQueue } from "../lib/state/staged-queue.js"
@@ -163,6 +175,30 @@ function toolPart(callID: string, tool: string, output: string): any {
 // A fixed-width numeric/tabular body: Claude-2 UNDER-counts this vs o200k (SAMS context-management:733).
 const tabular = (rows: number) =>
     Array.from({ length: rows }, () => "12345 67890 11111 22222 33333").join("\n")
+
+// R47: only the retired request writer's integration duties use this thin wrapper.
+// A3 runs the actual M2a/service factory and C0 presentation, with the existing
+// fe23 git-show conversion seam. Scheduling/usage are fixture inputs, NOT Native
+// runner or provider evidence. Pure counter/arm/HOLD/reach tests stay direct below.
+function createOverflowFixture() {
+    return createA3Fixture({
+        model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+        carrier: "refuse",
+        initialTotal: 40_000,
+        change(config) {
+            config.contextAwareness.thresholds.managementPhase = 0
+            config.contextAwareness.accumulationInterval.optimize = 150_000
+            Object.assign(config.contextAwareness.overflowProtection, {
+                safetyMargin: 2_000,
+                operationalRoom: 4_000,
+                deprioritizeBelowTokens: 100,
+                // A3's two seed reads are not this test's candidate. The new
+                // grep result remains a genuine rerun-safe, addressable output.
+                excludedTools: ["read"],
+            })
+        },
+    })
+}
 
 // Armed sticky baseline (post-arm condition) carrying R_prev.
 function armed(
@@ -673,26 +709,49 @@ describe("§2.7 preflightOverflowAccounting carry (overflow-only mode)", () => {
 })
 
 // ============================================================================
-// §2.4 — transient writeback zeroing (additional-6)
+// §2.4 / R47 — replace the H-only inclusive-writeback assumption, keep M's
+// disjoint reasoning, exactly-once reprojection and genuine recovery duties.
 // ============================================================================
-describe("§2.4 overflow transient writeback zeroes the carry", () => {
-    it("additional-6: after applyOverflowProtection writes the inclusive count, a re-projection can't re-add reasoning", () => {
-        const state = makeOverflowState(40_000, 50_000)
-        state.contextAwareness.overflowReasoningCarry = 6_000
-        const msgs = [
-            userMessage("u1"),
-            assistant("A1", 200, { input: 39_000, output: 1_000 }, [
-                toolPart("call-read", "read", "overflow output ".repeat(8_000)),
-            ]),
-        ]
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
-        assert.equal(result.triggered, true)
-        // §2.4: the written lastTokenCount already contains reasoning → carry zeroed.
-        assert.equal(
-            state.contextAwareness.overflowReasoningCarry,
-            0,
-            "carry zeroed after the writeback",
-        )
+describe("§2.4 overflow keeps reasoning disjoint from ordinary D", () => {
+    it("additional-6: real accepted floor and reprojection count missing reasoning exactly once, without inclusive-D writeback", async (t) => {
+        const h = await createOverflowFixture()
+        try {
+            await h.prepare("msg_reasoning")
+            await h.complete("msg_reasoning", undefined, [
+                { type: "reasoning", text: "", native: { reasoningEncryptedContent: "fixture-encrypted-reasoning" } },
+                v2Tool("call-read", "overflow output ".repeat(8_000), "grep"),
+            ], { tokens: v2Usage(40_000, 6_000) })
+            h.window(50_000)
+            const before = await h.prepare("msg_reasoning_floor")
+            const frame = h.services.accounting.getFrame(h.sid)!
+            assert.equal(before.projection.overTrigger, true)
+            assert.equal(h.state().contextAwareness.lastTokenCount, 40_000, "ordinary D excludes R")
+            assert.ok(before.request.messages.some((message) => message.content.some((part) =>
+                part.type === "reasoning" && part.providerMetadata?.openai?.reasoningEncryptedContent === "fixture-encrypted-reasoning")),
+                "the actual pinned converter replays the source row's native encrypted reasoning")
+            assert.equal(frame.projection!.components.reasoningCarry, 6_000)
+            assert.equal(h.services.floorFacts(h.sid), undefined, "no acceptance proof before the floor")
+            await h.floor(before)
+            const after = await h.prepare("msg_reasoning_floor")
+            const proof = h.services.floorFacts(h.sid)!
+            assert.ok(proof?.recordIDs.length, "own-ID/author/delta proof, not prepared.floor")
+            const records = h.core.drive.snapshot().entries.filter((entry) => proof.recordIDs.includes(entry.record.id))
+            assert.ok(records.some((entry) => entry.record.kind === "replace" &&
+                entry.record.target.messageID === "msg_reasoning" && entry.record.target.callID === "call-read"))
+            const carried = h.services.accounting.getFrame(h.sid)!
+            const repeated = await h.prepare("msg_reasoning_floor", 1)
+            t.diagnostic(JSON.stringify({ before: before.projection.figure, after: after.projection.figure,
+                D: h.state().contextAwareness.lastTokenCount, carry: carried.projection!.components.reasoningCarry,
+                repeated: repeated.projection.figure, components: carried.projection!.components,
+                baseline: h.state().contextAwareness.postManagementBaseline, reading: carried.reading,
+                proof: proof.recordIDs }))
+            assert.equal(after.projection.figure, Object.values(carried.projection!.components).reduce((sum, n) => sum + n, 0))
+            assert.equal(carried.projection!.components.futureIcmInjection, 0, "R70: actual presentation, no v1 stand-in")
+            assert.equal(carried.projection!.components.messageIdTags, 0)
+            assert.equal(repeated.projection.figure, after.projection.figure, "no second reasoning charge on retry")
+            assert.ok(Number.isFinite(repeated.projection.figure))
+            assert.equal(carried.projection!.components.reasoningCarry, 6_000, "the same missing R is not added twice by HOLD")
+        } finally { await h.close() }
     })
 })
 
@@ -719,66 +778,77 @@ describe("§8 provider-accurate overflow projection", () => {
         )
     })
 
-    it("T2: projection AND recovery share the o200k currency (outputTokens + noticeTokens + netSaved + projectedAfter); mixed currency mis-stops", () => {
-        const state = makeOverflowState(44_000, 50_000)
+    it("T2: actual projection, withholding metadata and accepted recovery share the selected o200k currency", async (t) => {
         const output = tabular(500)
-        const msgs = [
-            userMessage("u1", "gpt-5.6"),
-            assistant("a1", 200, { input: 29_000, output: 1_000 }, [
-                toolPart("call-read", "read", output),
-            ]),
-        ]
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
-        assert.equal(result.triggered, true)
-        assert.equal(
-            state.overflowWithheldCallIds.has("call-read"),
-            true,
-            "the GPT tabular read is withheld",
-        )
-
-        // Reconstruct BOTH sides in o200k exactly as collectCandidates does.
-        const outputTokens = o200kEncode(output).length
-        const notice = buildOverflowReplacementNotice("call-read", {
-            tool: "read",
-            tier: "rerun-safe",
-            estimatedTokens: outputTokens,
-        })
-        const noticeTokens = o200kEncode(notice).length
-        const netSaved = Math.max(0, outputTokens - noticeTokens)
-
-        // (a) candidate outputTokens = o200k
-        assert.equal(
-            state.overflowWithheldOutputs.get("call-read")!.estimatedTokens,
-            outputTokens,
-            "outputTokens = o200k",
-        )
-        // (b) noticeTokens are o200k too, so (c) projectedAfter = projectedBefore − o200k netSaved (unit-consistent)
-        assert.equal(
-            result.projectedAfter,
-            Math.max(0, result.projectedBefore - netSaved),
-            "projectedAfter = projectedBefore − o200k(output)−o200k(notice) (both sides same currency)",
-        )
-
-        // NEGATIVE CONTROL: a mixed tokenizer (o200k projection, Claude-2 recovery) computes a
-        // DIFFERENT netSaved for tabular content → a different projectedAfter → it mis-stops.
-        const claude2NetSaved = Math.max(0, countTokens(output) - countTokens(notice))
-        assert.notEqual(
-            claude2NetSaved,
-            netSaved,
-            "o200k and Claude-2 disagree on netSaved for tabular",
-        )
-        assert.notEqual(
-            Math.max(0, result.projectedBefore - claude2NetSaved),
-            result.projectedAfter,
-            "a mixed currency (Claude-2 recovery under an o200k projection) mis-stops",
-        )
+        const h = await createOverflowFixture()
+        try {
+            await h.prepare("msg_tabular")
+            await h.complete("msg_tabular", 44_000, [v2Tool("call-read", output, "grep")])
+            h.window(50_000)
+            const before = await h.prepare("msg_tabular_floor")
+            const frame = h.services.accounting.getFrame(h.sid)!
+            assert.equal(before.projection.overTrigger, true)
+            assert.equal(frame.counter.kind, O200K_BODY_COUNTER_DESCRIPTOR.profileId)
+            const address = frame.view.addresses.get("msg_tabular#0")!
+            assert.equal(address.addressable, true)
+            assert.equal(frame.canWithhold("msg_tabular#0"), true)
+            const original = frame.view.messages.flatMap((message) => message.parts)
+                .find((part: any) => part.type === "tool" && part.callID === "call-read") as any
+            const suffix = original.state.metadata.icmFloorSuffix
+            assert.ok(suffix.length > 0, "the actual Core label participates in before/after pricing")
+            assert.equal(frame.view.anchorIndex, frame.view.messages.length - 1, "no unrelated suffix growth in this witness")
+            assert.deepEqual(original.state.input, { path: "evidence.ts" })
+            assert.equal(original.state.output, output + suffix)
+            const outputTokens = o200kEncode(output).length
+            const notice = buildOverflowReplacementNotice("call-read", {
+                tool: "grep", tier: "rerun-safe", estimatedTokens: outputTokens,
+            })
+            const netSaved = o200kEncode(output + suffix).length - o200kEncode(notice + suffix).length
+            // R58/R70: P is independently re-projected, not the v1 writer's scalar
+            // projectedBefore - netSaved. Joined batch seams need not be additive.
+            // This source row has one final-step tool, a 44K reading, no missing R,
+            // and no later rows: price the actual input + labelled result once,
+            // with the retained 4/message and 65/tool framing, no header/stand-ins.
+            const input = JSON.stringify({ path: "evidence.ts" })
+            const expectedBefore = 44_000 + o200kEncode([input, output + suffix].join(" ")).length + 4 + 65
+            const expectedAfter = 44_000 + o200kEncode([input, notice + suffix].join(" ")).length + 4 + 65
+            assert.equal(before.projection.figure, expectedBefore, "the source-derived joined-counter expectation matches before recovery")
+            await h.floor(before)
+            const after = await h.prepare("msg_tabular_floor")
+            const proof = h.services.floorFacts(h.sid)!
+            assert.ok(proof?.recordIDs.length, "actual acceptance requires ICM's own record proof")
+            const entries = h.core.drive.snapshot().entries.filter((entry) => proof.recordIDs.includes(entry.record.id))
+            const withheld = entries.filter((entry) => (entry.record.meta as any)?.kind === "withholding")
+            assert.equal(withheld.length, 1, "the fixture has exactly one eligible output")
+            const record = withheld[0].record
+            assert.equal(record.kind, "replace")
+            if (record.kind !== "replace") throw new Error("expected the genuine withholding record")
+            assert.deepEqual(record.target, { messageID: "msg_tabular", callID: "call-read" })
+            assert.equal(record.value, notice)
+            assert.equal((record.meta as any).withheldTokens, outputTokens)
+            assert.equal((record.meta as any).counter, frame.counter.kind)
+            const commit = h.core.drive.snapshot().commits.find((commit) => commit.revision === proof.revisions[0])!
+            const delta = decodeAccountingDelta(commit.delta, frame.counter.kind)!
+            assert.equal(delta.total, netSaved, "actual label-bearing recovery uses P's counter on both sides")
+            const mixedSaved = countTokens(output + suffix) - countTokens(notice + suffix)
+            t.diagnostic(JSON.stringify({ before: before.projection.figure, after: after.projection.figure,
+                counter: frame.counter.kind, outputTokens, netSaved, mixedSaved, expectedBefore, expectedAfter, delta,
+                beforeComponents: frame.projection!.components,
+                afterComponents: h.services.accounting.getFrame(h.sid)!.projection!.components,
+                baseline: h.state().contextAwareness.postManagementBaseline, normalization: commit.normalized }))
+            assert.notEqual(mixedSaved, netSaved, "a Claude-2 recovery amount is not interchangeable with P")
+            assert.notEqual(before.projection.figure - mixedSaved, after.projection.figure,
+                "mixed-currency relief predicts the wrong remaining projection")
+            assert.equal(after.projection.figure, expectedAfter,
+                "the authoritative second projection prices the same input + actual labelled notice exactly once")
+        } finally { await h.close() }
     })
 
-    it("T5: varying the overflow counter (GPT / Claude / present-unknown) leaves the SHARED surfaces byte-identical (blast radius = overflow only)", () => {
+    it("T5 kernel-only: varying the overflow resolver leaves this fixed legacy ordinary epoch's shared surfaces unchanged", () => {
         // Identical content + tokens; only the user-message MODEL differs → only the overflow
-        // counter selection changes. The shared surfaces (D / displayPct / accumulation via
-        // updateContextUsage; toolParameters.tokenCount via syncToolCache) call the unchanged
-        // Claude-2 countTokens/estimateTokensBatch, so they must be byte-identical.
+        // resolver changes in THIS unqualified direct fixture. No registry preparation or
+        // corroborated model/API observation takes place. A real v2 ordinary BODY profile
+        // can differ by model; this is not a blanket cross-model D/cache equality claim.
         const build = (modelID?: string) => {
             const state = makeState(0, 1_000_000)
             state.contextAwareness.lastTokenCount = 40_000
@@ -838,24 +908,57 @@ describe("§8 provider-accurate overflow projection", () => {
         )
     })
 
-    it("T7: both entry paths (standalone projectOverflow + applyOverflowProtection) resolve the identical counter", () => {
-        const cfg = makeConfig()
-        const forProject = makeOverflowState(40_000, 50_000)
-        const forApply = makeOverflowState(40_000, 50_000)
-        const msgs = () => [
-            userMessage("u1", "gpt-5.6"),
-            assistant("a1", 200, { input: 39_000, output: 1_000 }, [
-                toolPart("call-read", "read", tabular(400)),
-            ]),
-        ]
-        const projection = projectOverflow(forProject, cfg, msgs(), new Set<string>()) // no counter arg → resolves internally
-        const result = applyOverflowProtection(forApply, noopLogger, cfg, msgs(), new Set<string>())
-        assert.ok(projection)
-        assert.equal(
-            result.projectedBefore,
-            projection!.projected,
-            "identical projection ⇒ identical counter",
-        )
+    it("T5 v2 producer: selected ordinary BODY profile governs D/cadence; independently published N/P includes reasoning", async () => {
+        const h = await createOverflowFixture()
+        try {
+            await h.prepare("msg_shared")
+            const counterBefore = h.state().accumulationCounter
+            await h.complete("msg_shared", undefined, [
+                { type: "reasoning", text: "", native: { reasoningEncryptedContent: "fixture-shared-reasoning" } },
+                v2Tool("call-shared", tabular(100), "grep"),
+            ],
+                { tokens: v2Usage(45_000, 12_000) })
+            const prepared = await h.prepare("msg_shared_next")
+            const state = h.state(), frame = h.services.accounting.getFrame(h.sid)!
+            assert.equal(activeOrdinaryCounter(state).profileId, O200K_BODY_COUNTER_DESCRIPTOR.profileId)
+            assert.equal(activeOrdinaryCounter(state).count(tabular(100)), o200kEncode(tabular(100)).length)
+            assert.equal(state.contextAwareness.lastTokenCount, 45_000, "D is the reasoning-exclusive provider reading")
+            assert.equal(state.accumulationCounter - counterBefore, 5_000, "cadence adds only the D delta, not 12K reasoning")
+            assert.equal(frame.projection!.components.reasoningCarry, 12_000)
+            assert.equal(state.nextRequestEstimate!.count, prepared.projection.figure)
+            assert.ok(prepared.projection.figure > 45_000 + 12_000, "current N/P also prices actual post-reading bodies")
+        } finally { await h.close() }
+    })
+
+    it("T7: standalone resolution, both M2a kernel uses and actual floor metadata select one counter", async () => {
+        const h = await createOverflowFixture()
+        try {
+            await h.prepare("msg_counter")
+            await h.complete("msg_counter", 40_000, [v2Tool("call-counter", tabular(400), "grep")])
+            h.window(45_000)
+            const before = await h.prepare("msg_counter_floor")
+            const frame = h.services.accounting.getFrame(h.sid)!
+            assert.equal(frame.counter.kind, O200K_BODY_COUNTER_DESCRIPTOR.profileId)
+            assert.equal(resolveStepOverflowCounter(h.state(), h.config, frame.view.messages).kind, frame.counter.kind)
+            // Counter-resolution property only: no invented transaction/base overlays.
+            // R70 removes stand-ins; M2a separately owns actual template-change charges.
+            const options = { actualPresentation: true, anchorIndex: frame.view.anchorIndex }
+            const standalone = projectOverflow(h.state(), h.config, frame.view.messages, new Set(), undefined, options)!
+            const explicit = projectOverflow(h.state(), h.config, frame.view.messages, new Set(), frame.counter, options)!
+            assert.equal(standalone.projected, explicit.projected)
+            assert.equal(await h.services.accounting.policyFigure(h.sid, before.request as any), before.projection.figure,
+                "R58: policy and transport agree over this SAME canonical request")
+            assert.equal(before.projection.overTrigger, true)
+            await h.floor(before)
+            await h.prepare("msg_counter_floor")
+            const proof = h.services.floorFacts(h.sid)!
+            assert.ok(proof?.recordIDs.length)
+            const entries = h.core.drive.snapshot().entries.filter((entry) => proof.recordIDs.includes(entry.record.id))
+            const withheld = entries.filter((entry) => (entry.record.meta as any)?.kind === "withholding")
+            assert.equal(withheld.length, 1)
+            assert.equal((withheld[0].record.meta as any).counter, frame.counter.kind,
+                "actual floor recovery shares the projection's bound counter")
+        } finally { await h.close() }
     })
 })
 
@@ -886,7 +989,7 @@ describe("hasTokenizedAssistantUsage / getAssistantReasoningTokens", () => {
 // S2 audit-hardening: carry accumulation, reasoning-only anchors, staged queue,
 // reach-floor provider differential, encode-throw fallback
 // ============================================================================
-describe("carry accumulation across re-arm / overflow writeback (C8, Test 11)", () => {
+describe("carry accumulation across re-arm / zero-carry baseline (C8, Test 11)", () => {
     const cfg = () => makeConfig()
 
     it("C8: repeated management before RELEASE accumulates the carry (arm₂ = R_prev + R_anchor₁)", () => {
@@ -919,9 +1022,11 @@ describe("carry accumulation across re-arm / overflow writeback (C8, Test 11)", 
         )
     })
 
-    it("Test 11: overflow writeback zeroes the carry → arm→HOLD reads it as 0 (no NaN), projection finite", () => {
+    it("Test 11: a zero-carry baseline → arm→HOLD adds only anchor reasoning (no NaN), projection finite", () => {
         const state = makeState(760_000, 1_000_000)
-        state.contextAwareness.overflowReasoningCarry = 0 // §2.4 post-overflow-writeback state
+        // M's valid zero-carry arm/HOLD kernel. R47 retires only H's claim that
+        // a request writer MUST produce this zero; actual floor carry is tested above.
+        state.contextAwareness.overflowReasoningCarry = 0
         const msgs = [
             userMessage(),
             assistant("A1", 1_000, { input: 758_000, output: 1_000, reasoning: 4_000 }),
@@ -931,7 +1036,7 @@ describe("carry accumulation across re-arm / overflow writeback (C8, Test 11)", 
         assert.equal(
             state.contextAwareness.postManagementBaseline!.overflowReasoningCarry,
             0,
-            "arm captured the zeroed carry",
+            "arm captured the zero carry",
         )
         // next-step HOLD reads baseline.overflowReasoningCarry (=0) → 0 + R_anchor, no NaN
         updateContextUsage(state, cfg(), noopLogger, msgs, new Set<string>(), false)
@@ -1055,42 +1160,42 @@ describe("§8 provider-differential reach floor + encode-throw fallback", () => 
     ]
 
     it("o200k shifts the reach floor vs Claude-2 (older read reachable under Claude-2, out of reach under o200k); tier logic preserved", () => {
-        // Present-unknown / absent → Claude-2-currency reach → the older read is within reach and withheld.
+        // R47 retains the reach/candidate kernel directly, not a replacement request writer.
+        // ABSENT model → Claude-2; a present unknown model still means bytelen.
         const claudeState = makeOverflowState(48_000, 50_000)
-        const claudeResult = applyOverflowProtection(
-            claudeState,
-            noopLogger,
-            reachCfg(),
-            reachMsgs(undefined),
-            new Set<string>(),
+        const claudeMsgs = reachMsgs(undefined)
+        const candidates = (state: any, messages: any[], modelID?: string) => collectCandidates(
+            state, reachCfg(), messages, new Set<string>(),
+            () => buildManagementActiveView(state, messages, ["call-old-read"]),
+            () => classifyAsyncCallbacks(messages), resolveOverflowTokenCounter({ modelId: modelID }),
         )
-        assert.equal(claudeResult.triggered, true)
+        const claudeProjection = projectOverflow(claudeState, reachCfg(), claudeMsgs, new Set())!
+        assert.ok(claudeProjection.projected > 48_000)
+        const claudeCandidates = candidates(claudeState, claudeMsgs)
+        assert.equal(claudeCandidates.length, 1, "positive candidate population, not an empty selector")
+        const older = claudeCandidates[0]
+        assert.equal(older.kind, "tool-output")
+        if (older.kind !== "tool-output") throw new Error("expected the genuine older tool output")
+        assert.equal(older.callID, "call-old-read", "Claude-2 reach floor reaches the older read")
         assert.equal(
-            claudeState.overflowWithheldCallIds.has("call-old-read"),
-            true,
-            "Claude-2 reach floor reaches the older read",
-        )
-        assert.equal(
-            claudeState.overflowWithheldOutputs.get("call-old-read")?.tier,
+            older.tier,
             "rerun-safe",
             "tier classification unchanged",
         )
+        assert.deepEqual(selectCandidates(claudeCandidates,
+            claudeProjection.projected - claudeProjection.recoveryTarget,
+            reachCfg().contextAwareness.overflowProtection), [older], "the reachable older read is selected for recovery")
 
         // GPT → o200k-currency reach is consumed faster → the older read falls OUT of reach.
         const gptState = makeOverflowState(48_000, 50_000)
-        const gptResult = applyOverflowProtection(
-            gptState,
-            noopLogger,
-            reachCfg(),
-            reachMsgs("gpt-5.6"),
-            new Set<string>(),
-        )
-        assert.equal(gptResult.triggered, true)
-        assert.equal(
-            gptState.overflowWithheldCallIds.has("call-old-read"),
-            false,
-            "o200k reach floor stops short of the older read",
-        )
+        const gptMsgs = reachMsgs("gpt-5.6")
+        const gptProjection = projectOverflow(gptState, reachCfg(), gptMsgs, new Set())!
+        assert.ok(gptProjection.projected > 48_000)
+        const gptCandidates = candidates(gptState, gptMsgs, "gpt-5.6")
+        assert.deepEqual(gptCandidates, [], "o200k reach floor stops short of the older read")
+        assert.deepEqual(selectCandidates(gptCandidates,
+            gptProjection.projected - gptProjection.recoveryTarget,
+            reachCfg().contextAwareness.overflowProtection), [], "the same older read cannot be selected outside reach")
     })
 
     /**

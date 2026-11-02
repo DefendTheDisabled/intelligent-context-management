@@ -5,6 +5,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { hostSessionClient } from "./host-session-fixture.js"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { SESSION, facts } from "../.c0/packages/core/test/acf/context/suite"
+import type { A3Fixture } from "./host-v2-a3-phaseb-fixture"
 
 const TEST_ROOT = mkdtempSync(join(tmpdir(), "icm-agent-overrides-"))
 const TEST_CONFIG_HOME = join(TEST_ROOT, "xdg-config")
@@ -20,11 +23,15 @@ let stateUtilsApi: typeof import("../lib/state/utils.js")
 let persistenceApi: typeof import("../lib/state/persistence.js")
 let hooksApi: typeof import("../lib/hooks.js")
 let injectApi: typeof import("../lib/messages/inject.js")
-let overflowApi: typeof import("../lib/messages/overflow-protection.js")
 let initManagementApi: typeof import("../lib/commands/init-management.js")
 let enrollmentApi: typeof import("../lib/enrollment.js")
-let forkApi: typeof import("../lib/fork.js")
-let compressionJournalApi: typeof import("../lib/state/compress-journal.js")
+let harness: typeof import("./host-v2-services-fixture")["harness"]
+let createA3Fixture: typeof import("./host-v2-a3-phaseb-fixture")["createA3Fixture"]
+let tool: typeof import("./host-v2-a3-phaseb-fixture")["tool"]
+let createIcmV2Owner: typeof import("../lib/host/v2/owner")["createIcmV2Owner"]
+let createIcmV2DriverServices: typeof import("../lib/host/v2/driver-services")["createIcmV2DriverServices"]
+let decodeIcmV2State: typeof import("../lib/host/v2/state")["decodeIcmV2State"]
+const model = facts().model
 
 const noopLogger: any = {
     forSession() {
@@ -69,11 +76,15 @@ before(async () => {
     persistenceApi = await import("../lib/state/persistence.js")
     hooksApi = await import("../lib/hooks.js")
     injectApi = await import("../lib/messages/inject.js")
-    overflowApi = await import("../lib/messages/overflow-protection.js")
     initManagementApi = await import("../lib/commands/init-management.js")
     enrollmentApi = await import("../lib/enrollment.js")
-    forkApi = await import("../lib/fork.js")
-    compressionJournalApi = await import("../lib/state/compress-journal.js")
+    // config.ts captures GLOBAL_CONFIG_DIR at evaluation. Native fixtures transitively
+    // import it too, so load them only AFTER this suite's isolated config home is set.
+    ;({ harness } = await import("./host-v2-services-fixture"))
+    ;({ createA3Fixture, tool } = await import("./host-v2-a3-phaseb-fixture"))
+    ;({ createIcmV2Owner } = await import("../lib/host/v2/owner"))
+    ;({ createIcmV2DriverServices } = await import("../lib/host/v2/driver-services"))
+    ;({ decodeIcmV2State } = await import("../lib/host/v2/state"))
 })
 
 after(() => {
@@ -113,6 +124,36 @@ function assistantUsage(id: string, total: number): any[] {
             parts: [],
         },
     ]
+}
+
+/** Drive the real C0 floor and its receipt consumer; never supply N, a transaction or a delta.
+ * Input/usage and scheduling are fixtures, not provider or Native-runner qualification. */
+async function recoverAgentOverflow(h: A3Fixture, name: string) {
+    h.append({ id: `${name}_read`, type: "assistant", agent: "build",
+        model: { providerID: "openai", id: "gpt-6.1-sol" }, finish: "tool-calls",
+        time: { created: 10000, completed: 10001 },
+        content: [tool(`${name}_call`, "overflow output ".repeat(8000))] })
+    const before = await h.prepare(name, 0, { finish: false })
+    assert.equal(before.projection.overTrigger, true, "actual final request crosses the transport trigger")
+    const outcome = await h.floor(before)
+    assert.equal(outcome.floor.accepted, "commit", JSON.stringify(outcome))
+    await h.prepare(name, 0, { promote: false })
+    assert.ok(h.services.floorFacts(h.sid)?.acceptedReceipts.length, "the actual Core receipt was consumed")
+    assert.equal(h.state().overflowWithheldOutputs.has(`${name}_call`), true)
+    assert.equal(h.state().lastManagementSucceeded, false, "autonomous recovery is not agent-tool success")
+    return h.state().nextRequestEstimate!.count
+}
+
+/** Observations only: both amounts come from the actual current accounting frame/state. */
+function criticalFacts(h: A3Fixture) {
+    const state = h.state(), ca = state.contextAwareness, frame = h.services.accounting.getFrame(h.sid)
+    const usable = ca.usableCapacity!
+    const percent = (count: number | null | undefined) => count == null ? null : Math.round(100 * count / usable)
+    return { D: ca.lastTokenCount, N: state.nextRequestEstimate?.count ?? null,
+        transport: frame?.figure ?? null, P: frame?.counter.kind ?? null, usable,
+        reading: frame?.reading?.assistantMessageID ?? null,
+        ordinaryPct: percent(ca.lastTokenCount), currentPct: percent(state.nextRequestEstimate?.count),
+        critical: ca.criticalActive, phaseReason: state.phaseReason }
 }
 
 function configText(value: string | Record<string, unknown>): string {
@@ -927,7 +968,7 @@ describe("CP-039 policy resolution and lifecycle", () => {
         )
         const enrolled = state.enrolledContextAwareness
         const snapshot = persistenceApi.snapshotPersistedSessionState(state)
-        assert.equal(Object.hasOwn(snapshot, "enrolledContextAwareness"), false)
+        assert.equal(Object.hasOwn(snapshot.session, "enrolledContextAwareness"), false)
 
         stateUtilsApi.resetOnCompaction(state)
         assert.strictEqual(state.enrolledContextAwareness, enrolled)
@@ -935,70 +976,54 @@ describe("CP-039 policy resolution and lifecycle", () => {
         assert.equal(state.enrolledContextAwareness, undefined)
     })
 
-    it("lets a fork target derive its own authoritative policy on chat enrollment", async () => {
-        const source = makeManagedState("source-agent")
-        source.sessionId = "fork-source"
-        const sourceConfig = freshConfig()
-        sourceConfig.contextAwareness.agentOverrides = {
-            "source-agent": { mode: "cyclic" },
-        }
-        source.enrolledContextAwareness = configApi.resolveEnrolledContextAwarenessPolicy(
-            sourceConfig.contextAwareness,
-            "source-agent",
-        )
-        const sourceSnapshot = await forkApi.snapshotSourceState(
-            "fork-source",
-            new Map([["fork-source", source]]),
-            noopLogger,
-            [],
-        )
-        assert.ok(sourceSnapshot)
-        const remapped = forkApi.remapCurrentForkedState(
-            sourceSnapshot,
-            [],
-            {
-                sourceSessionID: "fork-source",
-                targetSessionID: "fork-target",
-                messageIDMap: {},
-                partIDMap: {},
-                copiedCallIDs: [],
-            },
-            [],
-        )
-        assert.equal(Object.hasOwn(remapped, "enrolledContextAwareness"), false)
-        assert.equal(
-            await persistenceApi.savePersistedSessionState("fork-target", remapped, noopLogger, { raw: [] }),
-            true,
-        )
-
-        const targetConfig = freshConfig()
-        targetConfig.contextAwareness.agentOverrides = {
-            "target-agent": { mode: "optimize", thresholds: { critical: 87 } },
-        }
-        const sessions = new Map<string, any>()
-        const handler = enrollmentApi.createChatMessageEnrollmentHandler(
-            hostSessionClient([]),
-            sessions,
-            noopLogger,
-            targetConfig.contextAwareness,
-            [],
-        )
-        await handler(
-            {
-                sessionID: "fork-target",
-                agent: "target-agent",
-                model: { modelID: "target-model" },
-            },
-            { message: { agent: "target-agent", model: { modelID: "target-model" } } },
-        )
-
-        const target = sessions.get("fork-target")
-        assert.ok(target)
-        assert.equal(target.agentName, "target-agent")
-        assert.equal(target.modelId, "target-model")
-        assert.equal(target.enrolledContextAwareness.configuredMode, "optimize")
-        assert.equal(target.enrolledContextAwareness.thresholds.critical, 87)
-        assert.notStrictEqual(target.enrolledContextAwareness, source.enrolledContextAwareness)
+    it("lets a fork target derive its own authoritative policy on current native enrollment", async () => {
+        // PORT_M: current target identity chooses policy. RETIRE_H: v1 source-snapshot,
+        // sidecar publication and chat.message custody are not the v2 fork producer.
+        const h = await harness((config) => {
+            config.contextAwareness.agentOverrides = { build: { mode: "cyclic" } }
+        })
+        try {
+            await h.prepare()
+            const source = h.owner.sessions.get(SESSION)!.policy!
+            assert.equal(source.enrolledContextAwareness?.configuredMode, "cyclic")
+            const parent = structuredClone(await h.core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" }))
+            const sessionID = "ses_cp039_fork_target" as typeof SESSION
+            const fork = h.core.drive.fork({ sessionID, eventID: "evt_cp039_policy", through: 3 })
+            assert.equal(Object.hasOwn(decodeIcmV2State(fork.snapshot.state), "enrolledContextAwareness"), false)
+            const targetConfig = configApi.deepCloneConfig(h.config)
+            targetConfig.contextAwareness.agentOverrides = {
+                "target-agent": { mode: "optimize", thresholds: { critical: 87 } },
+            }
+            // Each load has genuinely empty owner/reader/accounting stores, not restored v1 memory.
+            for (const delivered of [true, false]) {
+                const core = createFake([], { sessionID, snapshot: structuredClone(fork.snapshot) })
+                let owner!: ReturnType<typeof createIcmV2Owner>
+                const services = createIcmV2DriverServices({ context: core.domain, config: targetConfig,
+                    logger: h.logger, ordinaryCounters: h.ordinaryCounters,
+                    getSlot: (sid) => owner.sessions.get(sid), applied() {}, queueDropped() {} })
+                owner = createIcmV2Owner({ context: core.domain }, { config: targetConfig, reader: services.reader,
+                    isSubagent: async () => false, enrollmentReady: () => true,
+                    hooks: { preRender: services.preRender, project: services.accounting.project,
+                        floor: services.floor.floor, prepared: services.accounting.prepared },
+                    invalidatePlaceholders: services.invalidateSelection, queueDropped: services.queueDropped, log() {}, warn() {} })
+                const registration = await owner.register()
+                try {
+                    if (delivered) await core.drive.lifecycle(fork.event)
+                    const view = await core.domain.view(sessionID, { presented: false, boundary: "latest" })
+                    await core.drive.preRender({ ...facts(view.revision, sessionID), agent: "target-agent" as any,
+                        model, apiModelID: model.id })
+                    assert.equal(core.drive.status(), "active")
+                    const target = owner.sessions.get(sessionID)!.policy!
+                    assert.equal(target.agentName, "target-agent")
+                    assert.equal(target.modelId, model.id)
+                    assert.equal(target.enrolledContextAwareness?.configuredMode, "optimize")
+                    assert.equal(target.enrolledContextAwareness?.thresholds.critical, 87)
+                    assert.notStrictEqual(target.enrolledContextAwareness, source.enrolledContextAwareness)
+                } finally { await registration.dispose(); services.dispose() }
+            }
+            assert.deepEqual(await h.core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" }), parent)
+            assert.equal(source.enrolledContextAwareness?.configuredMode, "cyclic")
+        } finally { await h.close() }
     })
 
     it("cold recovery pins the first model for precedence and stores policy before use", async () => {
@@ -1159,168 +1184,63 @@ describe("CP-039 policy resolution and lifecycle", () => {
 
 describe("CP-039 true consumers and diagnostics", () => {
     it("keeps one distinctive enrolled policy across all five true consumers", async () => {
-        const config = freshConfig()
-        config.compactionAuto = false
-        config.contextAwareness.thresholds = { advisory: 0, managementPhase: 90, critical: 96 }
-        config.contextAwareness.agentOverrides = {
-            worker: {
-                mode: "optimize",
-                thresholds: { advisory: 5, managementPhase: 50, critical: 70 },
-                accumulationInterval: { cyclic: 7, optimize: 10_000 },
-            },
-        }
-        config.contextAwareness.overflowProtection = {
-            enabled: true,
-            safetyMargin: 2_000,
-            operationalRoom: 4_000,
-            deprioritizeBelowTokens: 100,
-            maxWithheldOutputs: 16,
-            reRunSafeTools: ["read", "grep", "glob", "list"],
-            excludedTools: [],
-        }
+        // PORT_M: policy identity across prompt, accumulation, capacity presentation,
+        // autonomous recovery and CLI. RETIRE_H: applyOverflowProtection's v1 writer and
+        // its hand-edited transaction base; actual Core usage/projection supplies all amounts.
+        const h = await createA3Fixture({ carrier: "allow", initialTotal: 100,
+            model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+            change(config) {
+                config.contextAwareness.mode = "cyclic"
+                config.contextAwareness.thresholds = { advisory: 0, managementPhase: 90, critical: 96 }
+                config.contextAwareness.agentOverrides = { build: { mode: "optimize",
+                    thresholds: { advisory: 5, managementPhase: 50, critical: 70 },
+                    accumulationInterval: { cyclic: 7, optimize: 10000 } } }
+                config.contextAwareness.accumulationInterval.compact = 250000
+                config.contextAwareness.overflowProtection.safetyMargin = 2000
+                config.contextAwareness.overflowProtection.operationalRoom = 4000
+            } })
+        try {
+            const state = h.state(), enrolled = state.enrolledContextAwareness!
+            assert.deepEqual(enrolled.thresholds, { advisory: 5, managementPhase: 50, critical: 70 })
+            assert.deepEqual(enrolled.accumulationInterval, { cyclic: 7, optimize: 10000, compact: 250000 })
+            const first = await h.prepare("msg_five_below")
+            assert.equal(state.resolvedMode, "optimize")
+            assert.ok(first.event.system.some((part) => part.type === "text" && part.text.includes("Assessment-Checkpoint Protocol")))
+            await h.complete("msg_five_below", 5100)
+            await h.prepare("msg_five_count")
+            assert.equal(state.assessmentCheckpointActive, false, "5K work is below the enrolled 10K interval, not the fixture's global 3K")
+            await h.complete("msg_five_count", 10100)
+            await h.prepare("msg_five_capacity")
+            assert.equal(state.assessmentCheckpointActive, true)
+            assert.strictEqual(state.enrolledContextAwareness, enrolled)
 
-        const sessions = new Map<string, any>()
-        const enrollmentHandler = enrollmentApi.createChatMessageEnrollmentHandler(
-            hostSessionClient([]),
-            sessions,
-            noopLogger,
-            config.contextAwareness,
-            [],
-        )
-        await enrollmentHandler(
-            { sessionID: "five-consumers", agent: "worker", model: { modelID: "model" } },
-            { message: { agent: "worker", model: { modelID: "model" } } },
-        )
-        const state = sessions.get("five-consumers")
-        assert.ok(state)
-        const enrolled = state.enrolledContextAwareness
-        assert.deepEqual(enrolled.thresholds, {
-            advisory: 5,
-            managementPhase: 50,
-            critical: 70,
-        })
-        assert.deepEqual(enrolled.accumulationInterval, {
-            cyclic: 7,
-            optimize: 10_000,
-            compact: 250_000,
-        })
+            h.window(50000)
+            await h.complete("msg_five_capacity", 30000)
+            const capacity = await h.prepare("msg_five_reading")
+            assert.equal(state.phaseReason, "capacity-threshold")
+            assert.equal(state.contextAwareness.managementPhaseShown, true)
+            assert.ok(capacity.tail.some((text) => text.includes("MANAGEMENT PHASE")))
+            assert.strictEqual(state.enrolledContextAwareness, enrolled)
 
-        const systemHandler = hooksApi.createSystemPromptHandler(sessions, noopLogger, config, hostSessionClient([]))
-        await systemHandler(
-            {
-                sessionID: "five-consumers",
-                model: legacyObservedModel({
-                    modelID: "later",
-                    limit: { context: 50_000, input: 50_000, output: 4_000 },
-                }),
-            },
-            { system: ["base"] },
-        )
-        assert.equal(state.resolvedMode, "optimize")
-        assert.strictEqual(state.enrolledContextAwareness, enrolled)
+            await h.complete("msg_five_reading", 40000)
+            const figure = await recoverAgentOverflow(h, "msg_five_floor")
+            const pct = Math.round(100 * figure / state.contextAwareness.usableCapacity!)
+            assert.ok(pct >= enrolled.thresholds.critical && pct < h.config.contextAwareness.thresholds.critical,
+                `rounded ${pct}% must reach the enrolled critical threshold, not the global one`)
+            assert.equal(state.contextAwareness.criticalActive, true)
+            assert.equal(state.phaseReason, "capacity-threshold", "a nested floor does not rename capacity ownership")
+            assert.strictEqual(state.enrolledContextAwareness, enrolled)
 
-        hooksApi.updateContextUsage(
-            state,
-            config,
-            noopLogger,
-            assistantUsage("five-a1", 100),
-            new Set<string>(),
-            false,
-        )
-        hooksApi.updateContextUsage(
-            state,
-            config,
-            noopLogger,
-            assistantUsage("five-a2", 10_100),
-            new Set<string>(),
-            false,
-        )
-        assert.equal(state.assessmentCheckpointActive, true)
-        assert.strictEqual(state.enrolledContextAwareness, enrolled)
-
-        state.contextAwareness.lastTokenCount = 30_000
-        state.contextAwareness.lastUsagePct = 60
-        const injectionMessages: any[] = [
-            {
-                info: {
-                    id: "five-u1",
-                    sessionID: "five-consumers",
-                    role: "user",
-                    time: { created: Date.now() },
-                },
-                parts: [{ type: "text", text: "continue" }],
-            },
-        ]
-        injectApi.insertManagementContext(state, config, noopLogger, injectionMessages)
-        assert.equal(state.contextAwareness.managementPhaseShown, true)
-        assert.strictEqual(state.enrolledContextAwareness, enrolled)
-
-        state.contextAwareness.lastTokenCount = 40_000
-        state.contextAwareness.lastUsagePct = 80
-        // CP-ctx-058 L5b-ii — the overflow consumer below projects from the TRANSACTION'S base,
-        // which `updateContextUsage` bound above from this fixture's (small) real counts. Seeding
-        // only the shared scalar no longer reaches the projection, so `triggered` would be false
-        // for a reason with nothing to do with the enrolled policy this case is about. Production
-        // keeps the two in step; the fixture does the same rather than assert against a divergence
-        // production cannot produce.
-        const fiveTx = state.overflowBoundEffects?.transaction
-        if (fiveTx) fiveTx.base = 40_000
-        const overflowMessages: any[] = [
-            {
-                info: {
-                    id: "five-u2",
-                    sessionID: "five-consumers",
-                    role: "user",
-                    time: { created: Date.now() },
-                },
-                parts: [{ type: "text", text: "continue" }],
-            },
-            {
-                info: {
-                    id: "five-a3",
-                    sessionID: "five-consumers",
-                    role: "assistant",
-                    time: { created: Date.now() },
-                },
-                parts: [
-                    {
-                        type: "tool",
-                        callID: "call-five-read",
-                        tool: "read",
-                        state: {
-                            status: "completed",
-                            input: { path: "/tmp/five" },
-                            output: "overflow output ".repeat(8_000),
-                        },
-                    },
-                ],
-            },
-        ]
-        const overflow = overflowApi.applyOverflowProtection(
-            state,
-            noopLogger,
-            config,
-            overflowMessages,
-            new Set<string>(),
-        )
-        assert.equal(overflow.triggered, true)
-        assert.equal(state.contextAwareness.criticalActive, true)
-        assert.strictEqual(state.enrolledContextAwareness, enrolled)
-
-        state.contextAwareness.managementPhaseActive = false
-        state.phaseReason = null
-        state.initManagementUsedThisEpoch = true
-        state.accumulationCounter = 0
-        const init = await initManagementApi.handleInitManagement({
-            state,
-            config,
-            logger: noopLogger,
-            sessionId: "five-consumers",
-            client: {},
-            messages: [],
-        })
-        assert.match(init.message, /~10\.0K additional tokens/)
-        assert.strictEqual(state.enrolledContextAwareness, enrolled)
+            // CLI refusal-kernel preconditions, not a claimed phase-close or persisted command.
+            state.contextAwareness.managementPhaseActive = false
+            state.phaseReason = null
+            state.initManagementUsedThisEpoch = true
+            state.accumulationCounter = 0
+            const init = await initManagementApi.handleInitManagement({ state, config: h.config,
+                logger: h.toolContext.logger, sessionId: h.sid, client: {}, messages: [] })
+            assert.match(init.message, /~10\.0K additional tokens/)
+            assert.strictEqual(state.enrolledContextAwareness, enrolled)
+        } finally { await h.close() }
     })
 
     it("uses the enrolled accumulation interval in updateContextUsage", () => {
@@ -1381,64 +1301,76 @@ describe("CP-039 true consumers and diagnostics", () => {
         assert.equal(state.enrolledContextAwareness?.thresholds.managementPhase, 50)
     })
 
-    it("uses the enrolled critical threshold only for overflow's post-withholding recomputation", () => {
-        const config = freshConfig()
-        config.contextAwareness.thresholds = { advisory: 0, managementPhase: 90, critical: 96 }
-        config.contextAwareness.agentOverrides = {
-            worker: { thresholds: { managementPhase: 60, critical: 70 } },
-        }
-        config.contextAwareness.overflowProtection = {
-            enabled: true,
-            safetyMargin: 2_000,
-            operationalRoom: 4_000,
-            deprioritizeBelowTokens: 100,
-            maxWithheldOutputs: 16,
-            reRunSafeTools: ["read", "grep", "glob", "list"],
-            excludedTools: [],
-        }
-        const state = makeManagedState("worker")
-        state.contextAwareness.activated = true
-        state.modelContextLimit = 50_000
-        state.modelInputLimit = 50_000
-        state.contextAwareness.usableCapacity = 50_000
-        state.contextAwareness.lastTokenCount = 40_000
-        state.contextAwareness.lastUsagePct = 80
-        const messages: any[] = [
-            {
-                info: { id: "u1", sessionID: "s", role: "user", time: { created: Date.now() } },
-                parts: [{ type: "text", text: "go" }],
-            },
-            {
-                info: {
-                    id: "a1",
-                    sessionID: "s",
-                    role: "assistant",
-                    time: { created: Date.now() },
-                },
-                parts: [
-                    {
-                        type: "tool",
-                        callID: "call-read",
-                        tool: "read",
-                        state: {
-                            status: "completed",
-                            input: { path: "/tmp/file" },
-                            output: "overflow output ".repeat(8_000),
-                        },
-                    },
-                ],
-            },
-        ]
-        const result = overflowApi.applyOverflowProtection(
-            state,
-            noopLogger,
-            config,
-            messages,
-            new Set<string>(),
-        )
-        assert.equal(result.triggered, true)
-        assert.equal(state.contextAwareness.criticalActive, true)
-        assert.equal(state.enrolledContextAwareness?.thresholds.critical, 70)
+    it("retains the enrolled critical threshold through actual recovery (no transition claim)", async () => {
+        const h = await createA3Fixture({ carrier: "allow", initialTotal: 40000,
+            model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+            change(config) {
+                config.contextAwareness.thresholds = { advisory: 0, managementPhase: 90, critical: 96 }
+                config.contextAwareness.agentOverrides = { build: { thresholds: { managementPhase: 60, critical: 70 } } }
+                config.contextAwareness.overflowProtection.safetyMargin = 2000
+                config.contextAwareness.overflowProtection.operationalRoom = 4000
+            } })
+        try {
+            h.window(50000)
+            const figure = await recoverAgentOverflow(h, "msg_override_floor")
+            const pct = Math.round(100 * figure / h.state().contextAwareness.usableCapacity!)
+            assert.ok(pct >= 70 && pct < h.config.contextAwareness.thresholds.critical,
+                `rounded ${pct}% must distinguish the enrolled 70% threshold from the global 96%`)
+            assert.equal(h.state().contextAwareness.criticalActive, true)
+            assert.equal(h.state().enrolledContextAwareness?.thresholds.critical, 70)
+            assert.equal(h.state().phaseReason, "capacity-threshold")
+        } finally { await h.close() }
+    })
+
+    it("OWED: actual withholding clears critical after recovery below the enrolled threshold", async (t) => {
+        const h = await createA3Fixture({ carrier: "allow",
+            model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+            change(config) {
+                config.contextAwareness.thresholds = { advisory: 0, managementPhase: 90, critical: 96 }
+                config.contextAwareness.agentOverrides = { build: { thresholds: { managementPhase: 60, critical: 70 } } }
+                config.contextAwareness.accumulationInterval.optimize = 10000000
+                config.contextAwareness.overflowProtection.safetyMargin = 14000
+                config.contextAwareness.overflowProtection.operationalRoom = 4000
+            } })
+        try {
+            // This completed output precedes a genuinely prepared/recorded usage reading.
+            // The isolated safety margin moves the real transport trigger below the 40K
+            // reading; no extra unremovable growth obscures the below-critical contrast.
+            const output = "capacity evidence ".repeat(10000)
+            h.append({ id: "msg_critical_evidence", type: "assistant", agent: "build",
+                model: { providerID: "openai", id: "gpt-6.1-sol" }, finish: "tool-calls",
+                time: { created: 1000, completed: 1001 }, content: [tool("call_critical_evidence", output)] })
+            await h.prepare("msg_critical_count")
+            await h.complete("msg_critical_count", 40000)
+            h.window(50000)
+            const step = await h.prepare("msg_critical_recovery", 0, { finish: false })
+            const before = criticalFacts(h)
+            assert.equal(before.D, 40000, "actual bound provider usage, not a supplied current figure")
+            assert.equal(before.usable, 50000)
+            assert.equal(before.ordinaryPct, 80)
+            assert.ok(before.currentPct !== null && before.currentPct >= 70 && before.currentPct < 96,
+                "the actual rounded figure also reaches enrolled critical, not global critical")
+            assert.equal(before.critical, true, "the ordinary phase consumer really entered critical before withholding")
+            assert.equal(before.phaseReason, "capacity-threshold")
+            assert.equal(step.projection.overTrigger, true)
+            assert.equal(h.state().stagedOps.length, 0, "this is actual output recovery, not a fabricated queue application")
+            const outcome = await h.floor(step)
+            assert.equal(outcome.floor.accepted, "commit", JSON.stringify(outcome))
+            await h.prepare("msg_critical_recovery", 0, { promote: false })
+            const after = criticalFacts(h), receipts = h.services.floorFacts(h.sid)!.acceptedReceipts
+            t.diagnostic(JSON.stringify({ before, after, receipts: receipts.map((receipt) => ({ revision: receipt.revision, recordIDs: receipt.recordIDs })) }))
+            assert.ok(receipts.length > 0, "the actual accepted floor was consumed")
+            assert.equal(h.state().overflowWithheldOutputs.has("call_critical_evidence"), true)
+            assert.equal(after.P, before.P)
+            assert.equal(after.reading, before.reading, "no later provider usage can explain the changed figure")
+            assert.equal(after.N, after.transport)
+            assert.ok(after.ordinaryPct !== null && after.ordinaryPct < 70 && after.currentPct !== null && after.currentPct < 70,
+                `both actual governing candidates must be below critical: ${JSON.stringify({ before, after })}`)
+            assert.equal(h.state().lastManagementSucceeded, false)
+            // Normal owed gate: v1 recomputes the flag after withholding. No flag, count,
+            // transaction, N or expected outcome is changed to accommodate the current source.
+            assert.equal(after.critical, false, `accepted recovery must change true -> false: ${JSON.stringify({ before, after })}`)
+        } finally { await h.close() }
     })
 
     it("uses exact interval-zero truth wording and preserves the nonzero wording", async () => {

@@ -6,14 +6,21 @@ import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 import { tmpdir } from "os"
 import { historicalV6Snapshot } from "./output-authority-fixtures.js"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
+import { createDistillTool } from "../lib/tools/distill"
+import { createIcmV2SessionState } from "../lib/host/v2/session-state"
+import { readPolicyView, type PolicyBasis } from "../lib/host/v2/policy-view"
+import type { ShellResultSpan } from "../lib/host/v2/shell-rows"
+import { CoreRecordReadRefusal } from "../lib/host/v2/records/errors"
 
 /**
  * CP-040 §5.2/§5.4/§5.5 (lane B4) — the v6 durable region graph.
  *
- * SCOPE. The graph's write/read/validate/fork behaviour, and the version cascade the bump
- * finally makes testable. Journal fixtures below are constructed DIRECTLY — which isolates
- * decode, validation and fork from the authoring path, so a failure here names the persistence
- * layer rather than the compiler.
+ * SCOPE. Historical v5/v6 admission, current serialization, graph validation and witness
+ * reconciliation are retained component tests. Their directly constructed journals isolate
+ * those kernels from authoring. The fork section separately executes current tool authoring,
+ * C0 record copy and the real reader; it is not a v1 custody runtime or an M3 converter test.
  *
  * TWO CLAIMS CORRECTED 2026-08-27 (wave-end audit, S-4); both described a mid-lane build and
  * read as current.
@@ -41,7 +48,6 @@ let restoreFromPersistence: any
 let snapshotPersistedSessionState: any
 let validatePersistedV4: any
 let PersistedStateError: any
-let remapForkedState: any
 let asyncRegionKey: any
 let classifyAsyncCallbacks: any
 let reconcileRestoredRegionEvidence: any
@@ -69,7 +75,6 @@ before(async () => {
     ;({ createSessionState, restoreFromPersistence } = await import("../lib/state/state.js"))
     ;({ validatePersistedV4, PersistedStateError, REGION_STATE_VERSION, V4_CONVERSION_VERSION } =
         await import("../lib/state/migration.js"))
-    ;({ remapForkedState } = await import("../lib/fork.js"))
     ;({ asyncRegionKey, classifyAsyncCallbacks, reconcileRestoredRegionEvidence } = await import(
         "../lib/messages/async-task-return.js"
     ))
@@ -149,21 +154,6 @@ function evidenceFromClassifier(messages: any[], messageId: string, partId: stri
     }
 }
 
-/**
- * The AUTHORING message — the assistant step carrying the prune/extract-distill call that wrote
- * the revision. Distinct from the callback message on purpose: a `tool-call` commit boundary and
- * an `authoredKey` both resolve against a TOOL part, so pointing them at the callback's synthetic
- * text part fails closed. An earlier draft of this file did exactly that, and the fork test
- * caught it — the evidence carried while the journal silently did not.
- */
-const authoringMessage = (messageId: string, partId: string, callId: string, sessionID = PARENT): any => ({
-    info: { id: messageId, role: "assistant", sessionID, time: { created: 1_756_000_200_000 } },
-    parts: [
-        { id: nextId("prt_"), type: "step-start" },
-        { id: partId, type: "tool", tool: "extract-distill", callID: callId, state: { status: "completed" } },
-    ],
-})
-
 const revision = (callId: string, messageId: string, partId: string): any => ({
     representation: { kind: "extract-distill", text: "distilled body" },
     commit: { kind: "tool-call", messageId, partId, callId },
@@ -178,7 +168,7 @@ const revision = (callId: string, messageId: string, partId: string): any => ({
     source: "extract-distill",
 })
 
-/** A well-formed current-version sidecar, into which each case injects its own defect. */
+/** A historical v6 sidecar, into which each case injects its own defect. */
 function v6Sidecar(over: Record<string, unknown> = {}): any {
     return {
         manage: { toolIds: [], messageIds: [], regionRevisions: {}, regionEvidence: {} },
@@ -593,119 +583,237 @@ describe("CP-040 §5.2 — a v6 graph is strict", () => {
 })
 
 // =============================================================================================
-// FORK — §5.5: the witness is re-derived in the child, never remapped
+// FORK — §5.5 meaning, through the current Core record producer and real reader
 // =============================================================================================
-describe("CP-040 §5.5 — forking the region graph", () => {
-    function forkScenario(opts: { copySourceTask?: boolean; mapPart?: boolean } = {}) {
-        const copySourceTask = opts.copySourceTask ?? true
-        const mapPart = opts.mapPart ?? true
-
-        const srcMessageId = nextId("msg_srccb")
-        const srcPartId = nextId("prt_srccb")
-        const childMessageId = nextId("msg_tgtcb")
-        const childPartId = nextId("prt_tgtcb")
-        const callId = nextId("toolu_")
-
-        // The authoring call is a SEPARATE occurrence from the managed region, and both halves
-        // must exist in the child or the revision cannot be replayed there.
-        const srcAuthorMessageId = nextId("msg_srcauth")
-        const srcAuthorPartId = nextId("prt_srcauth")
-        const childAuthorMessageId = nextId("msg_tgtauth")
-        const childAuthorPartId = nextId("prt_tgtauth")
-        const authorCallId = nextId("toolu_auth")
-
-        const sourceMessages = [taskStartMessage(callId), callbackMessage(srcMessageId, srcPartId)]
-        const { key, record } = evidenceFromClassifier(sourceMessages, srcMessageId, srcPartId)
-
-        const targetMessages = [
-            taskStartMessage(callId),
-            callbackMessage(childMessageId, childPartId),
-            authoringMessage(childAuthorMessageId, childAuthorPartId, authorCallId),
-        ]
-
-        const source: any = {
-            manage: {
-                toolIds: [],
-                messageIds: [],
-                origins: {},
-                regionEvidence: { [key]: record },
-                regionRevisions: {
-                    [key]: [revision(authorCallId, srcAuthorMessageId, srcAuthorPartId)],
-                },
-            },
-            compressSummaries: [],
-            compressJournal: [],
-            legacyCompressedMessageIds: [],
-            stats: { manageTokenCounter: 0, totalManageTokens: 0 },
-            persistedVersion: REGION_STATE_VERSION,
-            lastUpdated: new Date().toISOString(),
-        }
-        const input: any = {
-            sourceSessionID: PARENT,
-            targetSessionID: PARENT,
-            messageIDMap: {
-                [srcMessageId]: childMessageId,
-                [srcAuthorMessageId]: childAuthorMessageId,
-            },
-            partIDMap: {
-                ...(mapPart ? { [srcPartId]: childPartId } : {}),
-                [srcAuthorPartId]: childAuthorPartId,
-            },
-            copiedCallIDs: copySourceTask ? [callId] : [],
-        }
-        return { source, input, targetMessages, childMessageId, childPartId, sourceKey: key }
+describe("CP-040 §5.5 — current region record copy and reconstruction", () => {
+    // PORT_M: recomputed child keys/witnesses, revision authorship, no orphan, empty stores.
+    // RETIRE_H: supplied partIDMap/copiedCallIDs and the publisher's closed v6 sidecar literal
+    // (old cases 2/3/5) are v1 custody implementations. Their M obligations remain:
+    // missing correlation must not strand the child or keep an unsupported managed body.
+    // The green refusal diagnostic is not that availability gate; actual first-preparation
+    // recovery is tested separately as a normal owed assertion. The retained codec below is
+    // component evidence only; M3 historical-region conversion/report is separate again.
+    async function regionScene(managed = true) {
+        const h = await createA3Fixture({ carrier: "allow",
+            model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+            change(config) {
+                config.contextAwareness.thresholds.managementPhase = 1
+                config.contextAwareness.accumulationInterval.optimize = 10000000
+            } })
+        try {
+            const child = "ses_v6_native_worker", callback = "msg_v6_callback", launch = "msg_v6_launch"
+            const rawText = `<subagent sessionID="${child}" state="completed" description="region work">\noriginal region body\n</subagent>`
+            const start = h.append({ id: launch, type: "assistant", agent: "build",
+                model: { providerID: "openai", id: "gpt-6.1-sol" }, finish: "tool-calls",
+                time: { created: 1000, completed: 1001 },
+                content: [{ ...tool("call_v6_launch", "Async task started", "subagent", { description: "region work", prompt: "research" }),
+                    state: { status: "completed", input: { description: "region work", prompt: "research" },
+                        content: [{ type: "text", text: "Async task started" }],
+                        metadata: { status: "running", sessionID: child, notificationID: callback } } }] })
+            h.append({ id: callback, type: "synthetic", text: rawText, description: "region work",
+                metadata: { source: "subagent", childID: child, state: "completed" } })
+            await h.prepare("msg_v6_stage")
+            const original = await h.services.toolBridge.readPolicyView(h.sid)
+            assert.equal(classifyAsyncCallbacks(original.rawMessages).get(callback)?.kind, "classified")
+            if (managed) {
+                const ref = h.state().messageRefs.byRawId.get(callback)
+                assert.ok(ref, "actual Core labels must admit the callback message")
+                const args = { targets: [{ id: `${ref}-task_result`, distillation: "distilled body" }] }
+                await h.complete("msg_v6_stage", undefined, [tool("call_v6_stage", "staged", "extract-distill", args)])
+                assert.match(await createDistillTool(h.toolContext).execute(args,
+                    h.invocation("msg_v6_stage", "call_v6_stage")), /^Queued extract-distill/)
+                await h.execute("_v6")
+                await h.complete("msg_execute_v6", undefined, [tool("call_execute_v6", "applied", "execute-management", {})])
+                await h.prepare("msg_v6_after")
+                assert.equal(Object.keys(h.state().manage.regionRevisions).length, 1, "real staging/execution authored the region")
+            }
+            const presented = (await h.core.domain.bodies(h.sid, [callback as any], { presented: true, boundary: "latest" }))[0]
+            assert.ok(presented.type === "synthetic")
+            if (managed) {
+                assert.match(presented.text, /\[extract-distill output\]\n\nDistilled:\ndistilled body/)
+                assert.notEqual(presented.text, rawText, "the positive parent really presents its authored product")
+            } else assert.equal(presented.text, rawText)
+            return { h, callback, launch, start, rawText, managedText: presented.text }
+        } catch (error) { await h.close(); throw error }
+    }
+    function readerState(sessionID: string) {
+        const entry = createIcmV2SessionState<PolicyBasis, ShellResultSpan>()
+        entry.policy = createSessionState()
+        entry.policy!.sessionId = sessionID
+        return entry
     }
 
-    it("carries a region whose callback survived — under a RECOMPUTED key", () => {
-        const s = forkScenario()
-        const forked = remapForkedState(s.source, s.input, s.targetMessages)
-
-        const keys = Object.keys(forked.manage.regionEvidence)
-        assert.equal(keys.length, 1, "the surviving region must be carried")
-        assert.notEqual(keys[0], s.sourceKey, "the key must be RECOMPUTED, never copied")
-        assert.equal(forked.manage.regionEvidence[keys[0]].target.parentMessageId, s.childMessageId)
-        assert.equal(forked.manage.regionEvidence[keys[0]].target.partId, s.childPartId)
-
-        // THE WITNESS IS THE CHILD'S OWN, not the parent's remapped copy.
-        assert.equal(forked.manage.regionEvidence[keys[0]].witness.parentMessageId, s.childMessageId)
-        assert.equal(forked.manage.regionEvidence[keys[0]].witness.partId, s.childPartId)
-        assert.equal(asyncRegionKey(forked.manage.regionEvidence[keys[0]].target), keys[0])
-
-        // The journal travels with it, re-keyed to match.
-        assert.equal(forked.manage.regionRevisions[keys[0]].length, 1)
+    it("carries an actually authored region under the child's recomputed key, warm and cold", async () => {
+        const { h, callback, rawText } = await regionScene()
+        try {
+            const sourceKey = Object.keys(h.state().manage.regionEvidence)[0]
+            const authored = Object.values(h.state().manage.regionRevisions)[0][0]
+            assert.deepEqual(authored.representation, { kind: "extract-distill", text: "[extract-distill output]\n\nDistilled:\ndistilled body" },
+                "distill.ts's real formatter, not the unwrapped author input")
+            const parent = structuredClone(await h.core.domain.view(h.sid, { presented: false, bodies: true, boundary: "latest" }))
+            const sessionID = "ses_v6_region_fork" as typeof h.sid
+            const fork = h.core.drive.fork({ sessionID, eventID: "evt_v6_region", through: h.core.drive.snapshot().clock })
+            const childID = fork.event.rows.find(([source]) => source === callback)![1]
+            const authorID = fork.event.rows.find(([source]) => source === "msg_v6_stage")![1]
+            const executorID = fork.event.rows.find(([source]) => source === "msg_execute_v6")![1]
+            const core = createFake([], { sessionID, snapshot: fork.snapshot })
+            const warmEntry = readerState(sessionID)
+            let expected: unknown
+            for (const entry of [warmEntry, warmEntry, readerState(sessionID)]) {
+                const read = await readPolicyView(core.domain, sessionID, entry, h.config, h.toolContext.logger)
+                const evidence = entry.policy!.manage.regionEvidence, revisions = entry.policy!.manage.regionRevisions
+                const keys = Object.keys(evidence)
+                assert.equal(keys.length, 1)
+                assert.notEqual(keys[0], sourceKey)
+                const record = evidence[keys[0] as keyof typeof evidence]
+                assert.equal(record.target.parentMessageId, childID)
+                assert.equal(record.target.partId, `${childID}#0`)
+                assert.equal(asyncRegionKey(record.target), keys[0])
+                const classification = classifyAsyncCallbacks(read.rawMessages).get(childID)
+                assert.equal(classification?.kind, "classified")
+                assert.ok(classification?.kind === "classified")
+                assert.deepEqual(record.witness, classification.witness, "fresh child raw, not a remapped proof")
+                assert.equal(record.witness.parentSessionId, sessionID)
+                assert.equal(record.sourceDescription, "")
+                const journal = revisions[keys[0] as keyof typeof revisions]
+                assert.equal(journal.length, 1)
+                assert.deepEqual(journal[0].representation, authored.representation)
+                assert.equal(journal[0].authoredKey?.messageId, authorID)
+                assert.equal(journal[0].commit.kind, "tool-call")
+                assert.equal((journal[0].commit as { messageId: string }).messageId, executorID)
+                const graph = { evidence, revisions }
+                if (expected) assert.deepEqual(graph, expected)
+                // Old case 5's literal completeness is not Native custody. This checks only
+                // the retained serializer/loader over a genuinely reconstructed graph.
+                if (!expected) {
+                    const serialized = snapshotPersistedSessionState(entry.policy)
+                    assert.deepEqual(serialized.session.manage.regionEvidence, evidence)
+                    assert.deepEqual(serialized.session.manage.regionRevisions, revisions)
+                    await fs.writeFile(join(ICM_DIR, `${sessionID}.json`), JSON.stringify(serialized), "utf-8")
+                    const decoded = createSessionState()
+                    assert.ok(await restoreFromPersistence(decoded, sessionID, noopLogger, read.rawMessages))
+                    assert.equal(decoded.persistedStateUnreadable, null)
+                    assert.deepEqual({ evidence: decoded.manage.regionEvidence, revisions: decoded.manage.regionRevisions }, graph)
+                }
+                expected = structuredClone(graph)
+            }
+            const raw = await core.domain.bodies(sessionID, [childID], { presented: false })
+            assert.equal(raw[0].type === "synthetic" && raw[0].text, rawText)
+            assert.deepEqual(await h.core.domain.view(h.sid, { presented: false, bodies: true, boundary: "latest" }), parent)
+        } finally { await h.close() }
     })
 
-    it("drops a region whose part was not copied — expected prefix absence", () => {
-        const s = forkScenario({ mapPart: false })
-        const forked = remapForkedState(s.source, s.input, s.targetMessages)
-        assert.deepEqual(forked.manage.regionEvidence, {})
-        assert.deepEqual(forked.manage.regionRevisions, {}, "an orphaned journal entry must not survive")
+    it("a real prefix without the callback carries no orphaned region revision", async () => {
+        const { h, callback, start } = await regionScene()
+        try {
+            const parent = structuredClone(await h.core.domain.view(h.sid, { presented: false, bodies: true, boundary: "latest" }))
+            const sessionID = "ses_v6_absent_callback" as typeof h.sid
+            const fork = h.core.drive.fork({ sessionID, eventID: "evt_v6_absent", through: start.seq })
+            assert.equal(fork.event.rows.some(([source]) => source === callback), false)
+            const core = createFake([], { sessionID, snapshot: fork.snapshot }), entry = readerState(sessionID)
+            await readPolicyView(core.domain, sessionID, entry, h.config, h.toolContext.logger)
+            assert.deepEqual(entry.policy!.manage.regionEvidence, {})
+            assert.deepEqual(entry.policy!.manage.regionRevisions, {})
+            assert.equal((await core.domain.view(sessionID, { presented: false })).records.length, 0)
+            assert.deepEqual(await h.core.domain.view(h.sid, { presented: false, bodies: true, boundary: "latest" }), parent)
+        } finally { await h.close() }
     })
 
-    it("drops a region whose correlating Task start was not copied", () => {
-        // §5.5 states this is CORRECT behaviour, not migration loss: the child shows the raw
-        // callback rather than a body whose provenance points outside its own transcript.
-        const s = forkScenario({ copySourceTask: false })
-        const forked = remapForkedState(s.source, s.input, s.targetMessages)
-        assert.deepEqual(forked.manage.regionEvidence, {})
+    it("diagnostic: an unpaired copied record stays presented while the reader installs no partial graph", async (t) => {
+        const { h, callback, launch, rawText, managedText } = await regionScene()
+        try {
+            // Core does not copy an unfinished assistant. This is actual row selection,
+            // not withdrawal of copiedCallIDs while leaving the launch in target raw.
+            h.core.drive.reopen(launch as Parameters<typeof h.core.drive.reopen>[0])
+            const parent = structuredClone(await h.core.domain.view(h.sid, { presented: false, bodies: true, boundary: "latest" }))
+            const sessionID = "ses_v6_unpaired_callback" as typeof h.sid
+            const fork = h.core.drive.fork({ sessionID, eventID: "evt_v6_unpaired", through: h.core.drive.snapshot().clock })
+            assert.equal(fork.event.rows.some(([source]) => source === launch), false)
+            assert.equal(fork.event.rows.some(([source]) => source === callback), true)
+            const core = createFake([], { sessionID, snapshot: fork.snapshot }), entry = readerState(sessionID)
+            const record = (await core.domain.view(sessionID, { presented: false })).records.find((record) => (record.meta as any)?.kind === "region")
+            assert.ok(record,
+                "the refusal must see an actual copied record, not an empty graph")
+            const shown = (await core.domain.bodies(sessionID, [fork.event.rows.find(([source]) => source === callback)![1]],
+                { presented: true, boundary: "latest" }))[0]
+            assert.ok(shown.type === "synthetic")
+            assert.equal(shown.text, managedText, "actual Core presentation still applies the frozen product")
+            assert.notEqual(shown.text, rawText)
+            t.diagnostic(JSON.stringify({ record: record.id, raw: rawText, presented: shown.text }))
+            await assert.rejects(readPolicyView(core.domain, sessionID, entry, h.config, h.toolContext.logger),
+                (error: unknown) => error instanceof CoreRecordReadRefusal && error.recordID === record.id && /no longer classifies/.test(error.detail))
+            assert.deepEqual(entry.policy!.manage.regionEvidence, {})
+            assert.deepEqual(entry.policy!.manage.regionRevisions, {}, "no partial graph was installed")
+            assert.equal(entry.latestViewRevision, null)
+            const stillShown = (await core.domain.bodies(sessionID, [fork.event.rows.find(([source]) => source === callback)![1]],
+                { presented: true, boundary: "latest" }))[0]
+            assert.equal(stillShown.type === "synthetic" && stillShown.text, managedText,
+                "reader refusal did not repair or retire the actual Core presentation")
+            assert.deepEqual(await h.core.domain.view(h.sid, { presented: false, bodies: true, boundary: "latest" }), parent)
+        } finally { await h.close() }
     })
 
-    it("carries the empty pair without cost when the source holds no regions", () => {
-        const s = forkScenario()
-        s.source.manage.regionEvidence = {}
-        s.source.manage.regionRevisions = {}
-        const forked = remapForkedState(s.source, s.input, s.targetMessages)
-        assert.deepEqual(forked.manage.regionEvidence, {})
-        assert.deepEqual(forked.manage.regionRevisions, {})
-        // The fields must be PRESENT, not absent: v6 requires them, and a fork that omits them
-        // writes a file its own validator would refuse.
-        assert.ok("regionEvidence" in forked.manage && "regionRevisions" in forked.manage)
+    it("OWED: first cold child preparation recovers an unpaired callback as raw without an orphan", async (t) => {
+        const { h, callback, launch, rawText, managedText } = await regionScene()
+        let child: Awaited<ReturnType<typeof createA3Fixture>> | undefined
+        try {
+            h.core.drive.reopen(launch as Parameters<typeof h.core.drive.reopen>[0])
+            const parent = structuredClone(await h.core.domain.view(h.sid, { presented: false, bodies: true, boundary: "latest" }))
+            const sessionID = "ses_v6_owed_cold" as typeof h.sid
+            const fork = h.core.drive.fork({ sessionID, eventID: "evt_v6_owed_cold", through: h.core.drive.snapshot().clock })
+            const childID = fork.event.rows.find(([source]) => source === callback)![1]
+            assert.equal(fork.event.rows.some(([source]) => source === launch), false)
+            // Public snapshot/session options construct the actual assembly and a fresh counter
+            // registry. Its first preparation/lifecycle may repair; a direct reader is NOT asked to.
+            child = await createA3Fixture({ carrier: "allow", sessionID, snapshot: structuredClone(fork.snapshot),
+                model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+                change(config) { config.contextAwareness.thresholds.managementPhase = 1
+                    config.contextAwareness.accumulationInterval.optimize = 10000000 } })
+            assert.notEqual(child.services, h.services)
+            assert.equal(child.runtime.owner.sessions.size, 0, "the child starts with no policy/reader/accounting entry")
+            const before = await child.core.domain.view(sessionID, { presented: false, boundary: "latest" })
+            const copied = before.records.find((record) => (record.meta as any)?.kind === "region")
+            assert.ok(copied, "the real parent application was copied, not manually seeded")
+            const presentedBefore = await child.core.domain.bodies(sessionID, undefined, { presented: true, boundary: "latest" })
+            const callbackBefore = presentedBefore.find((row) => row.id === childID)!
+            assert.equal(callbackBefore.type === "synthetic" && callbackBefore.text, managedText)
+            const unaffected = presentedBefore.filter((row) => row.id !== childID)
+            let preparationError: string | null = null
+            try { await child.prepare("msg_v6_owed_first") }
+            catch (error) { preparationError = error instanceof Error ? error.message : String(error) }
+            const after = await child.core.domain.view(sessionID, { presented: false, boundary: "latest" })
+            const presentedAfter = await child.core.domain.bodies(sessionID, undefined, { presented: true, boundary: "latest" })
+            const callbackAfter = presentedAfter.find((row) => row.id === childID)!
+            const raw = (await child.core.domain.bodies(sessionID, [childID], { presented: false }))[0]
+            assert.equal(raw.type === "synthetic" && raw.text, rawText, "repair must never rewrite callback raw")
+            assert.deepEqual(presentedAfter.filter((row) => row.id !== childID), unaffected, "unrelated presented bodies remain unchanged")
+            assert.deepEqual(await h.core.domain.view(h.sid, { presented: false, bodies: true, boundary: "latest" }), parent,
+                "even a failed child preparation cannot mutate the parent")
+            const entry = child.runtime.owner.sessions.get(sessionID)
+            const observed = { preparationError, status: child.core.drive.status(), validOwner: !!entry?.policy && !entry.released,
+                callback: callbackAfter.type === "synthetic" ? callbackAfter.text : null,
+                liveRegionProducts: after.records.filter((record) => (record.meta as any)?.kind === "region" && !record.retired && !record.masked).length,
+                policyRegionRevisions: entry?.policy ? Object.keys(entry.policy.manage.regionRevisions).length : null,
+                stats: entry?.ownerState.stats ?? null }
+            t.diagnostic(JSON.stringify({ copiedRecord: copied.id, before: managedText, after: observed }))
+            // Collect facts before this normal gate: present-source diagnostics and parent/raw
+            // safety remain observable even though today's first child preparation is unavailable.
+            assert.deepEqual(observed, { preparationError: null, status: "active", validOwner: true, callback: rawText,
+                liveRegionProducts: 0, policyRegionRevisions: 0, stats: (before.state as any).blob.stats })
+        } finally { await child?.close(); await h.close() }
     })
 
-    it("a forked v6 literal still validates — the closed-literal completeness check", () => {
-        const s = forkScenario()
-        const forked = remapForkedState(s.source, s.input, s.targetMessages)
-        validatePersistedV4(forked, PERSISTED_VERSION, "ses_forked", "f.json")
+    it("a source with no region records reconstructs the explicit empty pair", async () => {
+        const { h } = await regionScene(false)
+        try {
+            const sessionID = "ses_v6_empty_regions" as typeof h.sid
+            const fork = h.core.drive.fork({ sessionID, eventID: "evt_v6_empty", through: h.core.drive.snapshot().clock })
+            const core = createFake([], { sessionID, snapshot: fork.snapshot }), entry = readerState(sessionID)
+            await readPolicyView(core.domain, sessionID, entry, h.config, h.toolContext.logger)
+            assert.deepEqual(entry.policy!.manage.regionEvidence, {})
+            assert.deepEqual(entry.policy!.manage.regionRevisions, {})
+            assert.ok(Object.hasOwn(entry.policy!.manage, "regionEvidence") && Object.hasOwn(entry.policy!.manage, "regionRevisions"))
+        } finally { await h.close() }
     })
 })
 
