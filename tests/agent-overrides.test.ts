@@ -1322,7 +1322,7 @@ describe("CP-039 true consumers and diagnostics", () => {
         } finally { await h.close() }
     })
 
-    it("OWED: actual withholding clears critical after recovery below the enrolled threshold", async (t) => {
+    it("actual withholding clears critical after recovery below the enrolled threshold", async (t) => {
         const h = await createA3Fixture({ carrier: "allow",
             model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
             change(config) {

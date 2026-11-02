@@ -7,6 +7,24 @@ import { recordPhaseZeroings } from "../../state/accumulation-zeroing"
 import { reconcilePhaseOnFigure } from "../../messages/sync"
 import { enterCapacityPhaseOnFigure } from "../../hooks"
 
+/** v1's post-withholding severity only, not another phase/cadence reconciliation. */
+export function refreshIcmV2CriticalOnOverflowFigure(
+    state: SessionState,
+    config: PluginConfig,
+    logger: Logger,
+    figure: number | null | undefined,
+    effectiveBoundary: number | null,
+) {
+    if (figure == null) return
+    const policy = ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness,
+        (message, details) => logger.warn(message, details))
+    if (policy && policy.thresholds.critical > 0) {
+        const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit ?? effectiveBoundary ?? Infinity
+        state.contextAwareness.criticalActive =
+            Math.round((figure / usable) * 100) >= policy.thresholds.critical
+    }
+}
+
 /** M2a installs its current transform-time figure and accumulation arithmetic in
  * the existing v1 fields. This is the unchanged phase kernel's mechanical applier,
  * not a second counter. The context driver calls it once per new response row. */

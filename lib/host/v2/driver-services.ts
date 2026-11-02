@@ -25,7 +25,7 @@ import { loadIcmV2State } from "./loaded-state"
 import type { IcmV2OwnerSession } from "./owner"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, View } from "./owner-contract"
 import { readPolicyView } from "./policy-view"
-import { reconcileIcmV2Phases } from "./phases"
+import { reconcileIcmV2Phases, refreshIcmV2CriticalOnOverflowFigure } from "./phases"
 import { policyRecords, readPolicyRecordGraph } from "./records/read"
 import { recordsToolBridge } from "./records/tool-bridge"
 import type { IcmV2ContextEvent, IcmV2PolicyRender } from "./request-driver"
@@ -244,6 +244,12 @@ export function createIcmV2DriverServices(options: {
                 messages: event.messages, system: event.system, tools: event.tools,
             } as unknown as LLMRequest)
             if (getSlot(event.sessionID) !== entry) throw new Error("ICM post-floor figure was superseded")
+        }
+        if (policy.overflowEventThisStep) {
+            // v1's post-withholding severity refresh, after own-record acceptance proof.
+            // N/P governs this disclosure only: do not write it over D or spend a policy step.
+            refreshIcmV2CriticalOnOverflowFigure(policy, config, log, renderFigure,
+                getEffectiveInputBoundary(policy, { ...config, compactionAuto: facts.capacity.auto }))
         }
         const contextMessages = canonicalCountingView({ messages: event.messages }, facts.reading, policyAnchor, undefined,
             { sessionID: event.sessionID, model: policy.replayedRequestModel ?? undefined }).messages
