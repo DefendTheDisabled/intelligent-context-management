@@ -1,6 +1,5 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import { isNativelyCompacted } from "../lib/shared-utils.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { computeReconciliation } from "../lib/messages/sync.js"
@@ -8,7 +7,7 @@ import { stepChronology, countSteps } from "../lib/state/utils.js"
 import { estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
 import { syncToolCache } from "../lib/state/tool-cache.js"
 import { buildToolIdList } from "../lib/messages/utils.js"
-import { applyOverflowProtection, projectOverflow } from "../lib/messages/overflow-protection.js"
+import { projectOverflow } from "../lib/messages/overflow-protection.js"
 import { analyzeTokens } from "../lib/commands/context.js"
 import { applyManagement, deriveCurrentCompressionSnapshot } from "../lib/messages/apply-management.js"
 import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation.js"
@@ -260,11 +259,11 @@ describe("FAMILY tool cache/tool-ID list — syncToolCache, buildToolIdList", ()
 })
 
 // ============================================================================
-// Family 4: overflow preflight AND final overflow — projectOverflow (dual-call-site, §4.5)
+// Family 4: retained projection kernel — omitted-message input discrimination (§4.5)
 // ============================================================================
 
-describe("FAMILY overflow preflight AND final overflow — projectOverflow", () => {
-    it("projectOverflow — the SAME function consumed by preflight (boundary 1) and, via applyOverflowProtection, by final overflow (boundary 4) — charges a journal-omitted message only when it is absent from the supplied set", () => {
+describe("FAMILY retained projection kernel — projectOverflow", () => {
+    it("the retained projectOverflow kernel charges a journal-omitted message only when it is absent from the supplied set", () => {
         const state: any = createSessionState()
         state.lastCompaction = 500
         state.modelContextLimit = 1_000_000
@@ -283,6 +282,8 @@ describe("FAMILY overflow preflight AND final overflow — projectOverflow", () 
         const correct = projectOverflow(state, cfg, messages, new Set(["journalOnly"]))
 
         assert.ok(wrong && correct, "precondition: overflow protection is enabled; both projections resolve")
+        assert.ok(wrong.components.postReadingGrowth > correct.components.postReadingGrowth,
+            "omitted BODY growth must differ independently of message-ID or framing allowances")
         assert.ok(
             wrong!.projected > correct!.projected,
             "omitting journalOnly from the supplied set (wrong predicate class) inflates the " +
@@ -651,7 +652,7 @@ describe("FAMILY target-classification (native-only) — buildAsyncRegionContext
 // (CP-ctx-051 §4.4 points 3-5)
 // ============================================================================
 
-describe("BOUNDARY-ORDER CONTROL — boundary 1 vs boundary 4 across an overflow-preflight queue mutation", () => {
+describe("COMPONENT freshness — immutable pre-queue versus post-queue authority", () => {
     const AUTHORED_KEY = {
         messageOrdinal: 1,
         messageCreatedAt: 200,
@@ -711,7 +712,7 @@ describe("BOUNDARY-ORDER CONTROL — boundary 1 vs boundary 4 across an overflow
         return cfg
     }
 
-    it("a boundary-1 snapshot taken BEFORE the preflight's queue application does not see the record the preflight installs; a fresh snapshot taken AFTER it does — and final overflow's own result differs between the two sets", () => {
+    it("the retained projection distinguishes an immutable pre-queue omission set from fresh post-queue authority", () => {
         const state: any = createSessionState()
         state.sessionId = "ses_boundary"
         state.modelContextLimit = 200_000
@@ -771,49 +772,29 @@ describe("BOUNDARY-ORDER CONTROL — boundary 1 vs boundary 4 across an overflow
                 "mutation) would silently omit nothing here.",
         )
 
-        // Close the loop on the named requirement: final overflow's own result must differ
-        // between the stale boundary-1 set and the fresh boundary-4 set.
-        const withStaleBoundary1Set = applyOverflowProtection(
+        // Component obligation: the real projection consumer must discriminate the two
+        // authority inputs. The retired v1 request writer is not needed to exercise it.
+        const withStaleBoundary1Set = projectOverflow(
             state,
-            noopLogger(),
             cfg,
             messages,
             boundary1.view.omittedMessageIds,
         )
-        const withFreshBoundary4Set = applyOverflowProtection(
+        const withFreshBoundary4Set = projectOverflow(
             state,
-            noopLogger(),
             cfg,
             messages,
             boundary4.view.omittedMessageIds,
         )
-        assert.notDeepEqual(
-            withStaleBoundary1Set,
-            withFreshBoundary4Set,
-            "final overflow's own result must differ between the stale boundary-1 set and the " +
-                "fresh boundary-4 set; production wires it to the latter " +
-                "(hooks.ts: final applyOverflowProtection receives `renderSnapshot.view." +
-                "omittedMessageIds`, from applyManagement's own fresh boundary-4 derivation, " +
-                "never the earlier preAccountingOmissions the preflight used) precisely so this " +
-                "divergence can never reach it. MUTATION THAT KILLS THIS TEST: hooks.ts passing " +
-                "the boundary-1 set (or any snapshot computed before the queue mutation) to the " +
-                "final applyOverflowProtection call instead of applyManagement's fresh return value.",
-        )
+        assert.ok(withStaleBoundary1Set && withFreshBoundary4Set, "both real projection calls resolve")
+        assert.ok(withStaleBoundary1Set.projected > withFreshBoundary4Set.projected,
+            `fresh authority must lower the actual projected count, not merely change metadata: ` +
+                `${withStaleBoundary1Set.projected} versus ${withFreshBoundary4Set.projected}`)
     })
 
-    it("the transform wires final overflow to the fresh boundary-4 snapshot, not boundary 1", () => {
-        const hooks = readFileSync(new URL("../lib/hooks.ts", import.meta.url), "utf8")
-        const finalOverflowCall = hooks.slice(
-            hooks.lastIndexOf("const overflowResult = applyOverflowProtection("),
-            hooks.indexOf("if (overflowResult.warning)", hooks.lastIndexOf("const overflowResult")),
-        )
-
-        assert.match(finalOverflowCall, /renderSnapshot\.view\.omittedMessageIds/)
-        assert.doesNotMatch(
-            finalOverflowCall,
-            /preAccountingOmissions/,
-            "MUTATION THAT KILLS THIS TEST: reusing boundary 1 after overflow preflight may have " +
-                "installed new compression authority",
-        )
-    })
+    // RETIRE_H: the source-order scan of the deleted v1 transform is no longer a
+    // producer contract. Native freshness is exercised through the actual factory in
+    // host-v2-driver-services.test.ts (every management render reads fresh once) and
+    // host-v2-post-floor.test.ts (accepted own-record proof before the fresh render).
+    // No source/import-graph guard or compatibility writer replaces that old scan.
 })
