@@ -42,7 +42,8 @@ assert.ok(Array.isArray(cases) && cases.length > 0)
 assert.equal(new Set(cases.map((item) => item.id)).size, cases.length)
 for (const item of cases) {
     assert.match(item.id, /^[A-Za-z0-9_-]+$/)
-    assert.ok((item.file.startsWith("lib/") || item.file === "server.ts") && !item.file.split("/").includes(".."))
+    assert.ok((item.file.startsWith("lib/") || item.file === "server.ts" ||
+        item.file === "testing/icm3-a6/walk-driver.ts") && !item.file.split("/").includes(".."))
     assert.ok(typeof item.from === "string" && item.from.length > 0)
     assert.ok(typeof item.to === "string")
     assert.ok(Array.isArray(item.tests) && item.tests.length > 0)
@@ -145,6 +146,7 @@ for (const path of [
     "tests",
     ".c0",
     "scripts",
+    "testing/icm3-a6/walk-driver.ts",
     "server.ts",
     "tui.ts",
     "rpc.ts",

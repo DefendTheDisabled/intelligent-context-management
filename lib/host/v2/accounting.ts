@@ -43,7 +43,6 @@ import type { AppliedCallPlan } from "./applied-calls"
 import type { AppliedCallRestore } from "./applied-call-restorations"
 import { accumulationAnchorFor, type IcmV2State } from "./state"
 import type { ProviderReadingSelection } from "../../messages/sync"
-import { hostToolIs } from "../tool-binding"
 import { stableCanonicalJson } from "../../state/fingerprints"
 
 type Cut = Pick<Reading, "assistantMessageID" | "revision">
@@ -406,11 +405,12 @@ export function createIcmV2Accounting(options: {
         prep.frame = { ...data, ...result,
             view,
             classify: async () => {
-                const ids = [...new Set(input.request.messages.filter((message) => message.content.some((part) =>
-                    (part.type === "tool-call" && hostToolIs(part.name, "task")) ||
-                    (part.type === "text" && part.text.startsWith("<subagent "))))
-                    .flatMap((message) => { const id = input.sources.get(message)?.row ?? message.id; return id ? [id as SessionMessage.ID] : [] }))]
-                const raw = ids.length ? await context.bodies(input.sessionID, ids, { presented: false }) : []
+                const callback = input.request.messages.some((message) => message.content.some((part) =>
+                    part.type === "text" && part.text.startsWith("<subagent ")))
+                // Only a callback floor needs this pull. Pair over complete raw history:
+                // an omitted launch and an already-consumed hidden callback still govern
+                // one-to-one correlation. The final request governs candidate membership.
+                const raw = callback ? await context.bodies(input.sessionID, undefined, { presented: false }) : []
                 const evidence = new Map<string, WithParts>(raw.flatMap((row) => {
                     const mapped = mapRow(input.sessionID, row as StoredRow)
                     if (mapped) mapped.host = { row: { id: row.id, type: row.type, metadata: row.metadata,
@@ -420,10 +420,7 @@ export function createIcmV2Accounting(options: {
                 // Admission and its hash belong to raw source evidence, not Core's added
                 // label part. Verify the CURRENT source part separately; raw provenance
                 // cannot certify an in-place co-tenant edit or a managed representation.
-                const outcomes = new Map(classifyAsyncCallbacks(correlation.flatMap((message) => {
-                    const source = evidence.get(message.info.id)
-                    return source ? [source] : []
-                })))
+                const outcomes = new Map(classifyAsyncCallbacks([...evidence.values()]))
                 const { stripIcmMessageIdTags } = await import("../../messages/utils")
                 const clean = slot.accounting?.template?.template ? stripIcmMessageIdTags : (text: string) => text
                 const shown = new Map(correlation.map((message) => [message.info.id, message]))

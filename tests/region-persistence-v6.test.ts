@@ -851,7 +851,8 @@ describe("CP-040 §5.5 — current region record copy and reconstruction", () =>
                 }
                 return commit(session, input)
             }
-            await child.prepare("msg_v6_refused_first")
+            await assert.doesNotReject(() => child.prepare("msg_v6_refused_first"),
+                "a non-stale retirement refusal cannot refuse enrollment")
             assert.equal(attempts.length, 1, "a refusal is not retried in the same preparation")
             assert.ok(child.entry().policy)
             assert.deepEqual(child.state().manage.regionRevisions, {})

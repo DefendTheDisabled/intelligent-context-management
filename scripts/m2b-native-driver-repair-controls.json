@@ -110,8 +110,8 @@
     {
         "id": "native-repair-admission-uses-raw-evidence",
         "file": "lib/host/v2/accounting.ts",
-        "from": "return source ? [source] : []",
-        "to": "return source ? [{ ...message, host: source.host }] : []",
+        "from": "const outcomes = new Map(classifyAsyncCallbacks([...evidence.values()]))",
+        "to": "const outcomes = new Map(classifyAsyncCallbacks(correlation.map((message) => ({ ...message, host: evidence.get(message.info.id)?.host }))))",
         "tests": ["tests/host-v2-native-driver-repair.test.ts"],
         "pattern": "^Native repair: actual converted Core-labelled callback reaches the floor without weakening raw source admission$",
         "expect": "killed"

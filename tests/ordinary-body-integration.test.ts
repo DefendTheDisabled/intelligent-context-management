@@ -49,7 +49,7 @@ import { applyQueueOnOverflowPreflight, preflightOverflowAccounting, updateConte
 import { handleSweepCommand } from "../lib/commands/sweep.js"
 import { estimateTokensBatch } from "../lib/token-utils.js"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
-import { applyOverflowProtection, projectOverflow } from "../lib/messages/overflow-protection.js"
+import { projectOverflow } from "../lib/messages/overflow-protection.js"
 import { addCompressedBlockHeader } from "../lib/tools/compress-utils.js"
 import { calculateToolTokenReductions } from "../lib/token-utils.js"
 import {
@@ -711,10 +711,11 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
 
 describe("CP-ctx-053 Phase C — overflow ordinary base", () => {
     for (const ordinaryCount of [400_000, 410_000]) {
-        for (const consumer of ["projectOverflow", "applyOverflowProtection"]) {
+        // RETIRE_H: the second consumer was the removed v1 request writer. Keep both
+        // base polarities in the retained projector; Core floor acceptance has its own suite.
             // CP-ctx-058 L5a/L6b — SUPERSEDED DUTY, named per §6 gate 2.
             //
-            // L5a: this case asserted `${consumer} uses L after real HOLD` — a modern derived base
+            // L5a: this case asserted the consumer uses L after real HOLD — a modern derived base
             // taken from the legacy Claude-2 twin. §5.2's rows retire that: every row keeps the
             // ORDINARY-derived value as the base and denominates the local terms in P.
             //
@@ -730,7 +731,7 @@ describe("CP-ctx-053 Phase C — overflow ordinary base", () => {
             // 406,000; 410,000 + 3,034 crosses it). They still discriminate a projection keyed on
             // the actual base from one keyed on a constant, and still exercise the gate in both
             // directions. Collapsing to a single base would leave the gate tested one way only.
-            it(`${consumer} uses the ordinary base after real HOLD (M=${ordinaryCount})`, async () => {
+            it(`projectOverflow uses the ordinary base after real HOLD (M=${ordinaryCount})`, async () => {
                 const { registry: counters } = await registry()
                 const state = acceptedState(counters)
                 const config = testConfig()
@@ -761,44 +762,21 @@ describe("CP-ctx-053 Phase C — overflow ordinary base", () => {
                 assert.equal(state.overflowBoundEffects.transaction?.base, ordinaryCount)
                 const expected = ordinaryCount + 24 + 3_000 + 10
 
-                if (consumer === "projectOverflow") {
-                    const projection = projectOverflow(state, config, [anchor], new Set())
-                    assert.ok(projection)
-                    assert.deepEqual(projection.components, {
-                        baseTokens: ordinaryCount,
-                        reasoningCarry: 24,
-                        postReadingGrowth: 0,
-                        imageMediaTokens: 0,
-                        providerToolOverhead: 0,
-                        futureIcmInjection: 3_000,
-                        messageIdTags: 10,
-                    })
-                    assert.equal(projection.projected, expected)
-                } else {
-                    // CP-ctx-058 L6b — the "overflow does not disturb the sticky baseline" duty is
-                    // RE-HOMED, not dropped: it was read off the twin's paired copy
-                    // (`ordinaryCounterpart.baseline`), and moves to the surviving baseline the
-                    // arming writer actually maintains. Freshness itself is §5.5 row 4's preserved
-                    // property and is untouched by this landing.
-                    const baseline = structuredClone(state.contextAwareness.postManagementBaseline)
-                    const result = applyOverflowProtection(state, noopLogger, config, [anchor], new Set())
-                    assert.equal(result.projectedBefore, expected)
-                    assert.equal(result.projectedAfter, expected)
-                    assert.equal(result.triggerThreshold, 406_000)
-                    // The gate moves with the base: 400,000 + 3,034 stays under the 406,000
-                    // trigger, 410,000 + 3,034 crosses it. Keyed on `ordinaryCount` because the
-                    // base IS the ordinary count — a projection keyed on a constant fails one of
-                    // these two rows whichever constant it picked.
-                    assert.equal(result.triggered, ordinaryCount === 410_000)
-                    assert.equal(result.withheldCount, 0)
-                    assert.deepEqual(state.contextAwareness.postManagementBaseline, baseline)
-                    if (result.triggered) {
-                        assert.equal(state.contextAwareness.lastTokenCount, expected)
-                        assert.equal(state.contextAwareness.overflowReasoningCarry, 0)
-                    }
-                }
+                const projection = projectOverflow(state, config, [anchor], new Set())
+                assert.ok(projection)
+                assert.deepEqual(projection.components, {
+                    baseTokens: ordinaryCount,
+                    reasoningCarry: 24,
+                    postReadingGrowth: 0,
+                    imageMediaTokens: 0,
+                    providerToolOverhead: 0,
+                    futureIcmInjection: 3_000,
+                    messageIdTags: 10,
+                })
+                assert.equal(projection.projected, expected)
+                assert.equal(projection.triggerThreshold, 406_000)
+                assert.equal(projection.projected > projection.triggerThreshold, ordinaryCount === 410_000)
             })
-        }
     }
 
     it("projects the bound-real execute writer's V3 count before any overflow-common rebase", async () => {
@@ -841,9 +819,6 @@ describe("CP-ctx-053 Phase C — overflow ordinary base", () => {
         assert.equal(projected.contextAwareness.lastTokenCount, v3Count)
         assert.equal(projection.components.baseTokens, v3Count)
         assert.notEqual(projection.components.baseTokens, 80_000)
-        const result = applyOverflowProtection(projected, noopLogger, testConfig(), execution.messages, new Set())
-        assert.equal(result.projectedBefore, projection.projected)
-        assert.equal(result.triggered, false)
     })
 
     it("keeps measured/common-O origins and legacy/no-epoch counts on their incumbent base", async () => {
@@ -873,9 +848,6 @@ describe("CP-ctx-053 Phase C — overflow ordinary base", () => {
             assert.ok(projection, origin)
             assert.equal(projection.components.baseTokens, 80_000, origin)
             assert.equal(projection.projected, 83_010, origin)
-            const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
-            assert.equal(result.projectedBefore, 83_010, origin)
-            assert.equal(result.triggered, false, origin)
         }
     })
 
@@ -911,7 +883,7 @@ describe("CP-ctx-053 Phase C — overflow ordinary base", () => {
      * vector (a malformed `contextCountBasis` against a set `lastTokenCount`, say), claim 2
      * deserves a home again.
      */
-    it("projects purely from the ordinary base and runs the floor without mutating its inputs", async () => {
+    it("projects purely from the ordinary base without mutating its inputs", async () => {
         const { registry: counters } = await registry()
         const state = acceptedState(counters)
         state.modelInputLimit = 10_000
@@ -929,10 +901,8 @@ describe("CP-ctx-053 Phase C — overflow ordinary base", () => {
         assert.deepEqual({ ...state, ordinaryCounters: null }, before)
         assert.deepEqual(messages, beforeMessages)
 
-        // 2 — the acting consumer runs the floor.
-        const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
-        assert.equal(result.triggered, true)
-        assert.ok(result.withheldCount > 0)
+        // RETIRE_H: the removed actor's application tail. Actual Core floor refusal,
+        // fallback, acceptance and readback are exercised by host-v2-floor.
     })
 
     // CP-ctx-058 L5a — SUPERSEDED DUTY: the charges were added to L. §5.2 makes the base M, so the
@@ -960,9 +930,6 @@ describe("CP-ctx-053 Phase C — overflow ordinary base", () => {
                 messageIdTags: 10,
             })
             assert.equal(projection.projected, 403_023 + charge)
-            const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
-            assert.equal(result.projectedBefore, 403_023 + charge)
-            assert.equal(result.triggered, false)
         }
     })
 })
@@ -1172,35 +1139,9 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         }
     })
 
-    // CP-ctx-058 L6b — SUPERSEDED DUTY: "common O/O" asserted that an overflow write set the
-    // ordinary and legacy counts EQUAL, which is a claim about two currencies and retires with the
-    // second one. The other half of the title is the half that survives, and it is the more
-    // valuable half: an actual overflow write must NOT disturb a valid post-management baseline.
-    // Re-homed from the counterpart's mirror onto the real baseline the arming writer owns.
-    it("retains the valid baseline branch across an actual overflow write", async () => {
-        const { registry: counters } = await registry()
-        const state = acceptedState(counters)
-        state.modelInputLimit = 1_000_000
-        const anchor = assistant(state, "a1", 100)
-        armPostManagementBaseline(state, [anchor], 70_000, 7)
-        const baseline = { ...state.contextAwareness.postManagementBaseline! }
-        setContextCount(state, {
-            count: 999_000,
-            usagePct: 100,
-            provenance: "measured",
-            basis: { kind: "establish" },
-        })
-        const messages = queueMessages(state)
-        const outcome = applyOverflowProtection(
-            state,
-            noopLogger,
-            testConfig(),
-            messages,
-            new Set(),
-        )
-        assert.equal(outcome.triggered, true)
-        assert.deepEqual(state.contextAwareness.postManagementBaseline, baseline)
-    })
+    // RETIRE_H: v1 actor writeback preserving its sticky baseline. Retained baseline
+    // arm/HOLD/release/reset cases above remain; current accepted applications,
+    // restoration and restart have host-v2-accounting-kernel/HOLD and host-v2-floor/C9.
 
     it("prices a direct sweep in the selected counter and rebases on raw input", async () => {
         const { registry: counters } = await registry()

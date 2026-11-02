@@ -1,6 +1,34 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { spawnSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
+import { writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { controlOutcome, matchedPassingTest } from "../scripts/m1b-control-outcome.mjs"
+
+test("control preflight admits only the exact R84 asset and rejects its confusable backup before copying", () => {
+    const root = fileURLToPath(new URL("../", import.meta.url))
+    const item = { id: "r84-admission", file: "testing/icm3-a6/walk-driver.ts",
+        from: "function compareRestartHistory(", to: "function alteredRestartHistory(",
+        tests: ["tests/host-v2-a6-pr05.test.ts"], pattern: "^PR05 predicate", expect: "killed" }
+    for (const positive of [true, false]) {
+        const spec = path.join(tmpdir(), `icm-preflight-${randomUUID()}.json`)
+        writeFileSync(spec, JSON.stringify([{ ...item, file: item.file + (positive ? "" : ".backup") }]))
+        const result = spawnSync(process.execPath, ["scripts/m1b-guard-controls.mjs", "--m2b", "--preflight", spec],
+            { cwd: root, encoding: "utf8", timeout: 30000 })
+        assert.ifError(result.error)
+        if (positive) {
+            assert.equal(result.status, 0, result.stderr)
+            assert.match(result.stdout, /1 exact physical sites verified/)
+        } else {
+            assert.notEqual(result.status, 0)
+            assert.match(result.stderr, /AssertionError/)
+            assert.doesNotMatch(result.stderr, /ENOENT/, "reject before opening a confusable path")
+        }
+    }
+})
 
 test("physical-control classifier distinguishes a named assertion from quoted child module errors", () => {
     const tap = (code: string, message: string) => `TAP version 13

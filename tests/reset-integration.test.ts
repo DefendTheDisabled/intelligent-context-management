@@ -20,7 +20,6 @@ import { establishTestOrdinaryEpoch, establishTestAcceptedReading, TEST_ORDINARY
 let createSessionState: any
 let stageOperation: any
 let applyQueueOnOverflowPreflight: any
-let applyOverflowProtection: any
 let insertManagementContext: any
 let buildOverflowDirectiveText: any
 let createExecuteTool: any
@@ -41,7 +40,7 @@ before(async () => {
     ;({ applyQueueOnOverflowPreflight, renderIcmSystemPrompt } = await import(
         "../lib/hooks.js"
     ))
-    ;({ applyOverflowProtection, buildOverflowDirectiveText } = await import(
+    ;({ buildOverflowDirectiveText } = await import(
         "../lib/messages/overflow-protection.js"
     ))
     ;({ insertManagementContext } = await import(

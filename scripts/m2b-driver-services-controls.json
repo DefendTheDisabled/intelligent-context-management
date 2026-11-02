@@ -92,8 +92,8 @@
     {
         "id": "ds-no-last-request-warm-counter-shortcut",
         "file": "lib/host/v2/cold-selection.ts",
-        "from": "const value = await quiet(facts, slot) ?? await derive(options, facts, slot, current)",
-        "to": "const value = slot?.policy ? selection(slot.policy) : await derive(options, facts, slot, current)",
+        "from": "const value = await quiet(facts, slot) ?? await derive(options, facts, slot, current, prepared)",
+        "to": "const value = slot?.policy ? selection(slot.policy) : await derive(options, facts, slot, current, prepared)",
         "tests": ["tests/host-v2-driver-services.test.ts"],
         "pattern": "^Phase B R77: a warm counter switch derives from current facts without mutating the live kernel early$",
         "expect": "killed"
@@ -101,8 +101,8 @@
     {
         "id": "ds-quiet-warm-zero-extra-core-io",
         "file": "lib/host/v2/cold-selection.ts",
-        "from": "const value = await quiet(facts, slot) ?? await derive(options, facts, slot, current)",
-        "to": "const value = await derive(options, facts, slot, current)",
+        "from": "const value = await quiet(facts, slot) ?? await derive(options, facts, slot, current, prepared)",
+        "to": "const value = await derive(options, facts, slot, current, prepared)",
         "tests": ["tests/host-v2-driver-services.test.ts"],
         "pattern": "^Phase B R77: enabled quiet warm preparations add no Core IO, while facts and invalidation remain qualified$",
         "expect": "killed"
@@ -119,8 +119,8 @@
     {
         "id": "ds-feature-off-skips-selection-io",
         "file": "lib/host/v2/cold-selection.ts",
-        "from": "if (options.config.tools.settings.appliedCallPlaceholders === false) return Promise.resolve()",
-        "to": "if (false) return Promise.resolve()",
+        "from": "if (!enabled) return",
+        "to": "if (!enabled) { await options.context.bodies(facts.sessionID, undefined, { presented: false }); return }",
         "tests": ["tests/host-v2-driver-services.test.ts"],
         "pattern": "^Phase B R77: feature-off preparation does no selection read; obsolete async facts and defects are not successful fallbacks$",
         "expect": "killed"
@@ -146,8 +146,8 @@
     {
         "id": "ds-policy-certification-is-not-historical-decoding",
         "file": "lib/host/v2/cold-selection.ts",
-        "from": "const graph = readPolicyRecordGraph(view, mapped, loaded.state.blockLabelHighWater,\n            policyRecords(view, await loadContextRuntime()))",
-        "to": "const graph = readRecordHistory(view, mapped, loaded.state.blockLabelHighWater)",
+        "from": "const graph = readPolicyRecordGraph(readable, mapped, loaded.state.blockLabelHighWater,\n            policyRecords(view, await loadContextRuntime()).filter((entry) => !foreign.has(entry.id)))",
+        "to": "const graph = readRecordHistory(readable, mapped, loaded.state.blockLabelHighWater)",
         "tests": ["tests/host-v2-driver-services.test.ts"],
         "pattern": "^Phase B R77: consumed/population graphs match the warm selector; suppression failures never become empty cold success$",
         "expect": "killed"
@@ -173,8 +173,8 @@
     {
         "id": "ds-unknown-defects-never-become-legacy-success",
         "file": "lib/host/v2/cold-selection.ts",
-        "from": "const value = await quiet(facts, slot) ?? await derive(options, facts, slot, current)",
-        "to": "const value = await (async () => { try { return await quiet(facts, slot) ?? await derive(options, facts, slot, current) } catch (error) { if (error instanceof CorePreInstallRefusal) throw error; const counter = options.ordinaryCounters.legacy; return { counter: { kind: counter.profileId, count: (text: string) => counter.count(text), countBatch: (texts: readonly string[]) => counter.countBatch(texts) }, suppressed: new Set<number>() } } })()",
+        "from": "const value = await quiet(facts, slot) ?? await derive(options, facts, slot, current, prepared)",
+        "to": "const value = await (async () => { try { return await quiet(facts, slot) ?? await derive(options, facts, slot, current, prepared) } catch (error) { if (error instanceof CorePreInstallRefusal) throw error; const counter = options.ordinaryCounters.legacy; return { counter: { kind: counter.profileId, count: (text: string) => counter.count(text), countBatch: (texts: readonly string[]) => counter.countBatch(texts) }, suppressed: new Set<number>() } } })()",
         "tests": ["tests/host-v2-driver-services.test.ts"],
         "pattern": "^Phase B R77: feature-off preparation does no selection read; obsolete async facts and defects are not successful fallbacks$",
         "expect": "killed"

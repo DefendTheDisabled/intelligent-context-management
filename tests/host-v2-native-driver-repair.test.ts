@@ -49,6 +49,9 @@ it("Native repair: first-use effective protection is session-routed and quiet re
         assert.deepEqual(routes.filter((entry) => entry.message === "Protection (effective)"),
             [{ sessionID: h.sid, message: "Protection (effective)" }])
         assert.equal(h.state().protectionConfigLogged, true)
+        const io = { ...h.calls }
+        assert.deepEqual([...(await h.services.accounting.getFrame(h.sid)!.classify())], [])
+        assert.deepEqual(h.calls, io, "without a presented callback, floor correlation does no Core IO")
     } finally { await h.close() }
 })
 
@@ -95,8 +98,9 @@ it("Native repair: actual converted Core-labelled callback reaches the floor wit
         assert.equal(verdict.value.bodyStart, callbackPrefix.length)
         assert.equal(verdict.value.bodyEnd, counted.parts[0].text.length - callbackSuffix.length, "the Core label is not callback body")
         assert.notEqual(verdict.value.bodyEnd, text.length - callbackSuffix.length, "raw offsets really are stale after the actual Core echo edit")
-        assert.equal(h.calls.bodies, io.bodies + 1, "reuse exactly the existing targeted launch/callback read")
-        assert.equal(h.calls.allBodies, io.allBodies)
+        assert.equal(h.calls.bodies, io.bodies + 1, "one invocation-local raw correlation pull")
+        assert.equal(h.calls.allBodies, io.allBodies + 1,
+            "hidden launches and consumed callbacks require the complete raw claim population, not only shown IDs")
         assert.equal(h.calls.view, io.view)
         assert.equal(h.calls.readings, io.readings)
         assert.equal(JSON.stringify(step.request), bytes)

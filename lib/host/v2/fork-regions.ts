@@ -1,7 +1,6 @@
 import type { MappedRows } from "./evidence"
 import { mapRows, type StoredRow } from "./evidence"
-import { nativeCallbackSpan } from "./async"
-import { asyncLaunchOf } from "../tool-binding"
+import { classifyV2Callbacks, nativeCallbackSpan } from "./async"
 import { RecordMeta } from "./records/meta"
 import { CoreRecordReadRefusal } from "./records/errors"
 import type { CoreView } from "./records/types"
@@ -22,22 +21,33 @@ export function forkRegionCensus(view: CoreView, known: ReadonlyMap<string, Fork
     if (!view.fork) return { launches, orphaned, unknown: false }
     const rows = new Map(view.rows.map((row) => [row.id as string, row]))
     const assistants = new Set(view.rows.filter((row) => row.type === "assistant").map((row) => row.seq))
-    let rawLaunches: Array<{ seq: number; notificationID?: string; childID?: string }> | undefined
+    let raw: {
+        messages: Map<string, MappedRows["messages"][number]>
+        outcomes: ReturnType<typeof classifyV2Callbacks>
+        unpaired: Map<string, number>
+        launchSeqs: Map<string, number>
+    } | undefined
     const sourceLaunch = (id: string): ForkRegionLaunch | undefined => {
-        const message = mapped?.messages.find((message) => message.info.id === id)
+        if (!raw) {
+            const unpaired = new Map<string, number>()
+            raw = {
+                messages: new Map(mapped!.messages.map((message) => [message.info.id, message])),
+                outcomes: classifyV2Callbacks(mapped!.messages, (id, count) => unpaired.set(id, count)),
+                unpaired,
+                launchSeqs: new Map(mapped!.messages.flatMap((message) => {
+                    const seq = rows.get(message.info.id)?.seq
+                    return seq === undefined ? [] : message.parts.flatMap((part) =>
+                        part.type === "tool" ? [[part.callID, seq] as const] : [])
+                })),
+            }
+        }
+        const message = raw.messages.get(id)
         const source = message?.host?.row, part = message?.parts[0]
         if (!source || message!.parts.length !== 1 || part?.type !== "text" ||
             !nativeCallbackSpan(source, part.text)) return false
-        rawLaunches ??= mapped!.messages.flatMap((message) => message.parts.flatMap((part) => {
-            if (part.type !== "tool" || message.host?.row.type !== "assistant") return []
-            const launch = asyncLaunchOf({ type: "tool", id: part.callID, name: part.tool, state: part.state })
-            const seq = rows.get(message.info.id)?.seq
-            return launch && seq !== undefined ? [{ ...launch, seq }] : []
-        }))
-        const callbackSeq = rows.get(id)!.seq
-        const candidates = rawLaunches.filter((launch) => launch.seq < callbackSeq &&
-            (launch.notificationID === id || launch.childID === source.metadata?.childID))
-        return candidates.length === 0 ? null : candidates.length === 1 ? candidates[0].seq : undefined
+        const outcome = raw.outcomes.get(id)
+        return outcome?.kind === "classified" ? raw.launchSeqs.get(outcome.witness.sourceTaskCallId) :
+            raw.unpaired.get(id) === 0 ? null : undefined
     }
     let unknown = false
     for (const entry of view.records) {

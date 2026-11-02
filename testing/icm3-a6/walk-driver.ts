@@ -1,5 +1,5 @@
 // Author: Associate-GPT 2026-11-01T12:52-06:00
-// Edited by: Associate-GPT 2026-11-01T20:44-06:00 — Required failure witness and strict PR05 byte evidence with explicit fe23 comparability boundary; statically checked, unrun.
+// Edited by: Partner-GPT 2026-11-02T04:25-06:00 — R84 PR05 compares restart history/system bytes and excludes request-only content; Native remains unrun.
 // Native HTTP/SSE + deferred provider control adapted from cp083/integrate.
 // No product imports, private handlers, fabricated refs/IPC coordinates or model
 // polling. These are explicit mechanical fixtures, not agent-judgment tests.
@@ -21,6 +21,7 @@ assert.equal(input.database, path.join(input.root, "a6-private.db"))
 assert.equal(input.database, process.env.OPENCODE_DB)
 assert.equal(input.server, process.env.A6_CORE_ORIGIN); assert.equal(input.provider, process.env.A6_PROVIDER_ORIGIN)
 const captures = path.join(input.root, "captures"), marker = (story: string) => `A6:${input.run}:${story}`
+const promptFor = (story: string) => marker(story) + " Controlled native fixture; act only through the advertised tools."
 const auth = { authorization: "Basic " + Buffer.from(`opencode:${input.password}`).toString("base64") }
 const admin = { "x-a6-run": input.run }
 const stateFile = path.join(captures, "walk-state.json")
@@ -166,7 +167,7 @@ async function create(agent: string, model = "allow", parentID?: string) {
 }
 async function begin(sid: string, story: string, model = "allow"): Promise<Held> {
     const id = await arm(story, model)
-    await api("POST", `/api/session/${sid}/prompt`, { text: marker(story) + " Controlled native fixture; act only through the advertised tools." })
+    await api("POST", `/api/session/${sid}/prompt`, { text: promptFor(story) })
     return next(id, sid, story, model)
 }
 async function send(h: Held, plan: Plan): Promise<Held> {
@@ -217,6 +218,37 @@ function dataFile(file: string, sentinel: string, lines: number, width = 96) {
 function exactPrefix(before: any, after: any): boolean {
     const old = before.messages ?? [], current = after.messages ?? []
     return old.length > 0 && current.length >= old.length && JSON.stringify(old) === JSON.stringify(current.slice(0, old.length))
+}
+/** R84's existing canonical Native-message byte domain, not whole HTTP-body replay.
+ * History/system objects retain every field and string byte. Only the NEW controlled
+ * prompt may carry Core's known single message-label footer (labels.ts's template). */
+function compareRestartHistory(before: any, after: any, prompt: string) {
+    const prior = before?.messages, current = after?.messages
+    if (!Array.isArray(prior) || !prior.length || !Array.isArray(current) || !prompt)
+        return { established: false, reason: "Missing captured Native message arrays or controlled resume prompt" }
+    const text = (message: any) => typeof message.content === "string" ? message.content :
+        Array.isArray(message.content) ? message.content.filter((part: any) =>
+            part?.type === "text" && typeof part.text === "string").map((part: any) => part.text).join("") : ""
+    const candidates = current.flatMap((message: any, index: number) =>
+        message.role === "user" && text(message).startsWith(prompt) ? [index] : [])
+    if (candidates.length !== 1)
+        return { established: false, reason: "No unique controlled resume message", candidates: candidates.length }
+    const index = candidates[0], message = current[index], suffix = text(message).slice(prompt.length)
+    const textOnly = typeof message.content === "string" || (Array.isArray(message.content) &&
+        message.content.every((part: any) => part?.type === "text" && typeof part.text === "string"))
+    const historyBefore = Buffer.from(JSON.stringify(prior), "utf8")
+    const historyAfter = Buffer.from(JSON.stringify(current.slice(0, index)), "utf8")
+    const systems = (body: any, messages: any[]) => Buffer.from(JSON.stringify([
+        Object.hasOwn(body, "system"), body.system,
+        messages.filter((message) => message.role === "system" || message.role === "developer"),
+    ]), "utf8")
+    const systemBefore = systems(before, prior), systemAfter = systems(after, current)
+    return { established: true, historyEqual: historyBefore.equals(historyAfter), systemEqual: systemBefore.equals(systemAfter),
+        noRequestOnly: textOnly && index === current.length - 1 &&
+            (suffix === "" || /^\n<icm-id>msg\d{4,}<\/icm-id>$/.test(suffix)),
+        historyMessages: { before: prior.length, after: index },
+        historyBytes: { before: historyBefore.length, after: historyAfter.length },
+        systemBytes: { before: systemBefore.length, after: systemAfter.length } }
 }
 function prefixGate(before: Held, after: Held, label: string) {
     const bad = structuredClone(after.body)
@@ -551,16 +583,23 @@ async function pr05After(main: any, h: Held) {
         const oldRows = new Set(before.rows.map((r: any) => r.id)), rows = await pages(h.sid)
         const addedRows = rows.filter((r: any) => !oldRows.has(r.id)).map((r: any) => ({ id: r.id, type: r.type }))
         const comparison = compareProviderBytes(before.entry, h.entry)
-        const detail = { id: "PR05", verdict: "NOT_ESTABLISHED", comparison,
+        const history = compareRestartHistory(main.preRestartBody, h.body, promptFor("resume"))
+        const refuse = before.policy.established === true && policy.established === true
+        const qualifiers = { sameSession: before.sid === h.sid,
+            sameServingModel: before.entry.arm.model === h.entry.arm.model && main.preRestartBody?.model === h.body.model,
+            addedRows }
+        const comparable = refuse && qualifiers.sameSession && qualifiers.sameServingModel && history.established
+        const verdict = !comparable ? "NOT_ESTABLISHED" :
+            history.historyEqual && history.systemEqual && history.noRequestOnly ? "PASS" : "FAIL"
+        const detail = { id: "PR05", verdict, comparison, history,
             beforePolicy: before.policy, afterPolicy: policy, observedRefuseBoth: before.policy.established === true && policy.established === true,
-            qualifiers: { sameSession: before.sid === h.sid, sameServingModel: before.entry.arm.model === h.entry.arm.model,
-                sameLogicalRequest: false, sourceEstablishedComparable: false, addedRows,
-                reason: "The existing afterRestart begin() POSTs a NEW resume prompt; this pair is diagnostic only, regardless of byteEqual." },
-            sourceBoundary: "fe23 same-ID prompt reconciliation only wakes force=false (session.ts156–182; inbox.ts126–189; run-coordinator.ts193–203); runner/llm.ts89–93 returns without a model request when no input remains. interrupt?resume=true only wakes pending input (execution.ts186–190). Managed restart recovery instead adds a synthetic restart notice (execution/restart.ts99–104); ordinary serve has no lifecycle restart sweep (server/process.ts109–113).",
-            scope: "Exact raw-body byte comparison is retained, but neither equal bytes nor historical-prefix/C0C14 evidence establishes the missing same-request preparation. No producer, payload, clock, IDs or whitespace was changed." }
+            qualifiers: { ...qualifiers, sourceEstablishedComparable: comparable, newPromptExpected: true },
+            sourceBoundary: "Director R84: the public new resume prompt is intentional. Its preceding history and system must match; no request-only tail or extra content in that prompt is permitted.",
+            scope: "Canonical Native OpenAI-compatible message/system bytes, retaining all history fields, IDs and string whitespace. Full raw HTTP-body Buffer.equals remains a provenance diagnostic, not an identical-request obligation. No history/system text is stripped or patched; no Claude cache/thinking claim." }
         dump("pr05-byte-comparison.json", detail); observations.push(detail)
-        clauseVerdicts.push({ id: "PR05", verdict: "NOT_ESTABLISHED" })
-        required("PR05", "NOT_ESTABLISHED", "No source-supported SAME-request reprepare in the current ordinary-serve restart handshake; see pr05-byte-comparison.json", detail)
+        clauseVerdicts.push({ id: "PR05", verdict })
+        if (verdict !== "PASS") required("PR05", verdict,
+            "Refuse restart history/system/no-request-only evidence did not qualify; see pr05-byte-comparison.json", detail)
     } catch (error) {
         required("PR05", "NOT_ESTABLISHED", "Refuse-route raw-byte/comparability evidence unavailable", String(error))
         clauseVerdicts.push({ id: "PR05", verdict: "NOT_ESTABLISHED" })
@@ -841,7 +880,7 @@ try {
         } catch (error) { required("R77", "NOT_ESTABLISHED", "Restoration assessment unavailable", String(error)) }
     }
     if (input.phase === "after-restart" && !clauseVerdicts.some((c) => c.id === "failureVisibility")) required("failureVisibility", "NOT_ESTABLISHED", "Isolated failure clause was not reached")
-    if (input.phase === "after-restart" && !clauseVerdicts.some((c) => c.id === "PR05")) required("PR05", "NOT_ESTABLISHED", "Refuse SAME-request byte evidence was not reached")
+    if (input.phase === "after-restart" && !clauseVerdicts.some((c) => c.id === "PR05")) required("PR05", "NOT_ESTABLISHED", "Refuse restart history/system/no-request-only evidence was not reached")
     for (const row of requiredOutstanding) if (!clauseVerdicts.some((c) => c.id === row.id)) clauseVerdicts.push({ id: row.id, verdict: row.status })
     const outcome = verdictOf(!failure && gates.length > 0 && gates.every((g) => g.ok), requiredOutstanding)
     dump(`walk-${input.phase}.json`, { phase: input.phase, run: input.run, pid: process.pid, coreCommit: input.coreCommit,
