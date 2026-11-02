@@ -2,8 +2,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Message } from "@opencode/ai/effect"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
-import { SESSION, facts } from "../.c0/packages/core/test/acf/context/suite"
-import { id, row, model, request, usage } from "./host-v2-services-fixture"
+import { SESSION, facts, fixtureRows, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { id, row, model, request, usage, harness } from "./host-v2-services-fixture"
 import { deepCloneConfig, defaultConfig } from "../lib/config"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
@@ -16,15 +16,14 @@ import { evaluateResetEligibility, resolveManagementCapabilities } from "../lib/
 import type { ContextDomain } from "../lib/host/v2/owner-contract"
 import type { IcmV2ContextEvent } from "../lib/host/v2/request-driver"
 
-/** EVIDENCE, NOT POLICY ACCEPTANCE. CP036 §8.3's child-local prerequisite and
- * CP074's general K8-copy account still need director reconciliation. This test
- * reports either result after the FIRST actual factory context policy; it does
- * not make inherited true desirable or encode desired false as an unexplained red.
+/** User1100 adopts CP036 §8.3's child-local prerequisite alongside CP074/R50.
+ * Assert the adopted rule after the FIRST actual factory context policy, not
+ * merely restorePolicyHistory. This is functional C0 evidence, not port acceptance.
  * K8 seeds are schema-valid fixture preconditions, NOT evidence that an application
  * earned them. C0 public transactions/fork/lifecycle + production assembly/services;
  * no native runner, historical import graph, private Core API or token/clock repair.
  */
-test("fork reset evidence: first factory context observations, restart and own-writer controls (not acceptance)", async (t) => {
+test("fork reset policy: first factory context clears inherited evidence; restart and own history survive", async (t) => {
     const config = deepCloneConfig(defaultConfig)
     config.compactionAuto = false
     config.snapshots = "off"
@@ -53,6 +52,7 @@ test("fork reset evidence: first factory context observations, restart and own-w
             assert.ok(core, `no C0 backend for ${sessionID}`)
             return core
         }
+        const writes: Array<{ sessionID: typeof SESSION; state: boolean }> = []
         const context: ContextDomain = {
             register: async (input) => {
                 registered = input
@@ -62,7 +62,10 @@ test("fork reset evidence: first factory context observations, restart and own-w
             view: (sid, options) => coreFor(sid).domain.view(sid, options),
             bodies: (sid, ids, options) => coreFor(sid).domain.bodies(sid, ids, options),
             readings: (sid, options) => coreFor(sid).domain.readings(sid, options),
-            commit: (sid, input) => coreFor(sid).domain.commit(sid, input),
+            commit: (sid, input) => {
+                writes.push({ sessionID: sid, state: input.state !== undefined })
+                return coreFor(sid).domain.commit(sid, input)
+            },
             release: (sid) => coreFor(sid).domain.release(sid),
             reenroll: (sid) => coreFor(sid).domain.reenroll(sid),
         }
@@ -95,7 +98,7 @@ test("fork reset evidence: first factory context observations, restart and own-w
             },
         })
         assert.ok(runtime)
-        return { runtime, captures,
+        return { runtime, captures, writes,
             add: async (sid: typeof SESSION, core: Core) => {
                 cores.set(sid, core); handles.push(await core.domain.register(registered))
             },
@@ -155,8 +158,8 @@ test("fork reset evidence: first factory context observations, restart and own-w
         assert.equal(policy.cooldownPending, false)
         assert.equal(policy.stagedOps.length, 0)
         const eligibility = evaluateResetEligibility(policy, config, capabilities)
-        // Mechanism-only: with all other gates controlled, the ACTUAL evidence bit
-        // governs eligibility. Either child result is reported, not accepted policy.
+        // The shared predicate follows the actual context's evidence. The distinct
+        // adopted child policy is asserted below, not inferred from this tautology.
         assert.deepEqual(eligibility, policy.capacityManagementOccurred
             ? { eligible: true } : { eligible: false, code: "capacity-management-required" })
         const text = JSON.stringify(event.tail)
@@ -178,12 +181,23 @@ test("fork reset evidence: first factory context observations, restart and own-w
     const forkSnapshot = structuredClone(fork.snapshot)
     assert.equal(decodeIcmV2State(forkSnapshot.state).capacityManagementOccurred, true,
         "the typed Core fork actually copied the precondition; otherwise inheritance is vacuous")
+    assert.equal(decodeIcmV2State(forkSnapshot.state).resetNoticeShown, true)
     const child = createFake([], { sessionID: childID, snapshot: structuredClone(forkSnapshot), budgets })
     await warm.add(childID, child)
     await child.drive.lifecycle(fork.event)
     assert.ok(warm.runtime.owner.sessions.get(childID)?.policy, "typed lifecycle must publish the actual child")
     const warmFirst = await observe(warm, child, childID, "warm_child_first_context")
+    assert.equal(warmFirst.evidence, false, "User1100/CP036: the warm child has earned no local reset prerequisite")
+    assert.equal(warmFirst.latch, false)
+    assert.deepEqual(warmFirst.eligibility, { eligible: false, code: "capacity-management-required" })
     assert.equal(warmFirst.count, parentFirst.count, "diagnostic resetCount may copy independently of authority")
+    assert.equal(warmFirst.availabilityNotice, false)
+    assert.ok(warm.writes.some((write) => write.sessionID === SESSION && write.state),
+        "the write observer sees the parent's real initial policy/anchor write")
+    assert.equal(warm.writes.filter((write) => write.sessionID === childID && write.state).length, 0,
+        "a quiet fork clamp alone adds no K8 event write")
+    assert.deepEqual((await child.domain.view(childID, { presented: false, boundary: "latest" })).state, forkSnapshot.state,
+        "raw K8 stays copied until a real writer; current policy authority is normalized, not the copied flags")
 
     // Fresh owner/driver/accounting stores: one same-SID restart (NO fork), and
     // a cold child from the original public fork snapshot, without a delivered event.
@@ -192,12 +206,49 @@ test("fork reset evidence: first factory context observations, restart and own-w
     const coldChild = createFake([], { sessionID: childID, snapshot: structuredClone(forkSnapshot), budgets })
     const cold = await attach(new Map([[SESSION, restarted], [childID, coldChild]]))
     t.after(() => cold.runtime.dispose())
+    assert.equal(cold.runtime.owner.sessions.has(childID), false, "the cold child starts with no owner entry")
     const restartFirst = await observe(cold, restarted, SESSION, "restart_first_context")
     assert.equal(restartFirst.evidence, true, "ordinary same-session restart preserves its own evidence")
     assert.equal(restartFirst.latch, true, "ordinary same-session restart preserves the presentation latch")
     assert.equal(restartFirst.count, parentFirst.count)
     const coldFirst = await observe(cold, coldChild, childID, "cold_child_first_context")
+    assert.equal(coldFirst.evidence, false, "User1100/CP036: a missed fork callback cannot inherit reset eligibility")
+    assert.equal(coldFirst.latch, false)
+    assert.deepEqual(coldFirst.eligibility, { eligible: false, code: "capacity-management-required" })
     assert.equal(coldFirst.count, parentFirst.count)
+    assert.equal(coldFirst.availabilityNotice, false)
+    assert.equal(cold.writes.filter((write) => write.sessionID === childID && write.state).length, 0)
+    assert.deepEqual((await coldChild.domain.view(childID, { presented: false, boundary: "latest" })).state, forkSnapshot.state)
+
+    // The first REAL ordinary write must carry the normalized flags forward.
+    // An actually bound own C0 response reading drives the existing ordinary
+    // anchor event; no phase clock, interval or token anchor is manually changed.
+    const growthBase = await coldChild.domain.view(childID, { presented: false, boundary: "latest" })
+    const growthSeq = Math.max(...growthBase.rows.map((item) => item.seq)) + 1
+    coldChild.drive.append(row(growthSeq,
+        "child_actual_growth", "user", { text: "additional actual work ".repeat(200) }))
+    const ownUsage = { ...usage(), input: 10099 }
+    coldChild.drive.append(row(growthSeq + 1, "child_earned_reading", "assistant",
+        { content: [{ type: "text", text: "own response" }], tokens: ownUsage }))
+    await coldChild.drive.prepared({ sessionID: childID, assistantMessageID: id("child_earned_reading"), attempt: 0,
+        revision: growthBase.revision, boundary: model, request: request([]) })
+    coldChild.drive.reading({ assistantMessageID: id("child_earned_reading"), tokens: ownUsage })
+    const afterFirstWrite = await observe(cold, coldChild, childID, "child_first_policy_write")
+    const firstStored = decodeIcmV2State((await coldChild.domain.view(childID,
+        { presented: false, boundary: "latest" })).state)
+    t.diagnostic(JSON.stringify({ firstOrdinaryWrite: afterFirstWrite,
+        stored: { writer: firstStored.writerSessionID, evidence: firstStored.capacityManagementOccurred,
+            latch: firstStored.resetNoticeShown, epoch: firstStored.checkpointEpoch },
+        writes: cold.writes.filter((write) => write.sessionID === childID && write.state).length }))
+    assert.ok(cold.writes.some((write) => write.sessionID === childID && write.state),
+        "an actual ordinary event must cause a real policy write, or this is not a first-writer witness")
+    assert.equal(firstStored.writerSessionID, childID)
+    assert.equal(firstStored.resetCount, parentFirst.count, "the ordinary writer keeps the copied diagnostic non-authorizing")
+    assert.equal(firstStored.capacityManagementOccurred, false, "the first writer cannot launder parent evidence into child authority")
+    assert.equal(firstStored.resetNoticeShown, false, "the first writer cannot revive the parent's notice latch")
+    assert.equal(afterFirstWrite.evidence, false)
+    assert.equal(afterFirstWrite.latch, false)
+    assert.equal(afterFirstWrite.count, parentFirst.count)
 
     // Confusable negative through the SAME warm reconcile/context path: all other
     // eligibility gates remain open, but an own-session history seed lacks evidence.
@@ -213,7 +264,7 @@ test("fork reset evidence: first factory context observations, restart and own-w
     assert.deepEqual(noEvidence.eligibility, { eligible: false, code: "capacity-management-required" })
 
     // A separate normalized OWN-session precondition, not a claimed application
-    // producer. A future fork-only repair must not repeatedly erase later own K8
+    // producer. The fork-only repair must not repeatedly erase later own K8
     // history merely because Core's durable fork metadata remains on the view.
     const ownView = await coldChild.domain.view(childID, { presented: false, boundary: "latest" })
     const own = { ...decodeIcmV2State(ownView.state), writerSessionID: childID,
@@ -228,9 +279,95 @@ test("fork reset evidence: first factory context observations, restart and own-w
     assert.equal(ownLater.count, 4)
     assert.deepEqual(await parent.domain.view(SESSION, { presented: false, boundary: "latest" }), parentView,
         "child fork, lifecycle, first context and own-history controls never mutate the original parent")
-    t.diagnostic(JSON.stringify({ scope: "C0 mechanism evidence, not CP036/CP074 policy acceptance",
+    t.diagnostic(JSON.stringify({ scope: "User1100/CP036 adopted child policy on C0, not whole-port acceptance",
         preconditions: "normalized K8 seeds, not an observed application producer; no compaction",
         parentFirst, warmFirst, restartFirst, coldFirst, noEvidence, ownLater,
-        sourceHypothesis: { warm: warmFirst.evidence ? "survives first context" : "refuted by first context",
-            cold: coldFirst.evidence ? "survives first context" : "refuted by first context" }, logs }))
+        quietChildK8Writes: warm.writes.filter((write) => write.sessionID === childID && write.state).length,
+        logs }))
+})
+
+// Direct normalizer boundary cases: schema-valid K8 seeds, but every population,
+// fork horizon and seq-0 status comes from public C0 rows/drive/snapshot/view.
+// These do not claim an actual reset command or capacity-application producer.
+const normalizationCases: Array<{
+    name: string
+    kind: "own" | "immediate" | "multi-hop" | "transfer"
+    marker: number | null
+    completedAt?: number
+    runningZero?: boolean
+    append?: number
+    reset: boolean
+    normalized: number | null
+}> = [
+    { name: "own processed marker", kind: "own", marker: 20, completedAt: 20, reset: false, normalized: 20 },
+    { name: "own later processed marker", kind: "own", marker: 100, completedAt: 20, reset: false, normalized: 100 },
+    { name: "own vanished compaction", kind: "own", marker: 100, reset: false, normalized: 100 },
+    { name: "own newer compaction", kind: "own", marker: 20, completedAt: 50, reset: true, normalized: 50 },
+    { name: "immediate no compaction", kind: "immediate", marker: 100, reset: false, normalized: null },
+    { name: "immediate covered compaction", kind: "immediate", marker: 100, completedAt: 20, reset: false, normalized: 20 },
+    { name: "immediate unprocessed marker", kind: "immediate", marker: null, completedAt: 20, reset: true, normalized: 20 },
+    { name: "immediate newer than horizon", kind: "immediate", marker: 100, append: 20, reset: true, normalized: 20 },
+    { name: "multi-hop no compaction", kind: "multi-hop", marker: 100, reset: false, normalized: null },
+    { name: "multi-hop conservative reset", kind: "multi-hop", marker: 100, completedAt: 20, reset: true, normalized: 20 },
+    { name: "non-fork foreign transfer", kind: "transfer", marker: 100, reset: false, normalized: null },
+    { name: "non-fork foreign compaction", kind: "transfer", marker: 100, completedAt: 20, reset: true, normalized: 20 },
+    { name: "seq-zero completed proof", kind: "own", marker: null, completedAt: 0, reset: true, normalized: 0 },
+    { name: "seq-zero running negative", kind: "own", marker: null, runningZero: true, reset: false, normalized: null },
+]
+for (const scenario of normalizationCases) test(`fork reset normalization: ${scenario.name}`, async () => {
+    const compaction = (seq: number, completed: boolean) => {
+        const source = fixtureRows().find((item) => item.message.id === (completed ? "msg_compaction" : "msg_compacting"))!
+        return { seq, message: decodeRow({ ...source.message, id: id(`fork_compaction_${seq}`),
+            time: { ...source.message.time, created: seq } }) }
+    }
+    const h = await harness()
+    try {
+        if (scenario.completedAt !== undefined) h.core.drive.append(compaction(scenario.completedAt, true))
+        if (scenario.runningZero) h.core.drive.append(compaction(0, false))
+        const seed = { ...createIcmV2State(), writerSessionID: SESSION, activated: true,
+            checkpointEpoch: 7, managementCycleCount: 9, resetCount: 3, blockLabelHighWater: 42,
+            capacityManagementOccurred: true, resetNoticeShown: true, initManagementUsedThisEpoch: true,
+            accumulationAnchor: 4321, compactionProcessedSeq: scenario.marker,
+            stats: { manageTokenCounter: 17, totalManageTokens: 81 } }
+        const base = await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })
+        const seeded = await h.core.domain.commit(SESSION, { base: base.revision, author: { kind: "operator" },
+            records: [], state: encodeIcmV2State(seed) })
+        assert.equal(seeded.ok, true, JSON.stringify(seeded))
+        let core = h.core, sessionID = SESSION
+        const through = scenario.completedAt ?? 3
+        if (scenario.kind === "immediate" || scenario.kind === "multi-hop") {
+            sessionID = "ses_reset_normalization_child" as typeof SESSION
+            const fork = core.drive.fork({ sessionID, eventID: "evt_reset_normalization_child", through })
+            core = createFake([], { sessionID, snapshot: fork.snapshot })
+            if (scenario.kind === "multi-hop") {
+                sessionID = "ses_reset_normalization_grandchild" as typeof SESSION
+                const next = core.drive.fork({ sessionID, eventID: "evt_reset_normalization_grandchild", through })
+                core = createFake([], { sessionID, snapshot: next.snapshot })
+            }
+        } else if (scenario.kind === "transfer") {
+            sessionID = "ses_reset_normalization_transfer" as typeof SESSION
+            core = createFake([], { sessionID, snapshot: h.core.drive.snapshot() })
+        }
+        if (scenario.append !== undefined) core.drive.append(compaction(scenario.append, true))
+        const view = await core.domain.view(sessionID, { presented: false, boundary: "latest" })
+        const frozen = structuredClone(view)
+        const forked = scenario.kind === "immediate" || scenario.kind === "multi-hop"
+        assert.equal(!!view.fork, forked, "the public drive, not a hand-authored view, supplies fork provenance")
+        let bodies = 0
+        const loaded = await loadIcmV2State({ bodies: async (...args) => {
+            bodies++
+            assert.deepEqual(args[1], [id("fork_compaction_0")], "only seq-0 proof may read a body")
+            return core.domain.bodies(...args)
+        } }, sessionID, view)
+        assert.equal(loaded.resetOwed, scenario.reset, "R50 marker/horizon verdict stays independent of the fork clamp")
+        assert.deepEqual(loaded.state, { ...seed, writerSessionID: sessionID,
+            compactionProcessedSeq: scenario.normalized,
+            capacityManagementOccurred: !(forked || scenario.reset), resetNoticeShown: !(forked || scenario.reset),
+            initManagementUsedThisEpoch: !scenario.reset, accumulationAnchor: scenario.reset ? null : 4321 },
+            "only the two fork flags clear without an owed compaction; epoch, diagnostic, stats and anchor survive")
+        assert.equal(bodies, scenario.completedAt === 0 || scenario.runningZero ? 1 : 0)
+        assert.deepEqual(view, frozen, "normalization never mutates its raw view or copied K8 blob")
+        assert.deepEqual(await core.domain.view(sessionID, { presented: false, boundary: "latest" }), frozen,
+            "normalization performs no Core state/record write")
+    } finally { await h.close() }
 })

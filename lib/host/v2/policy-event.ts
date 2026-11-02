@@ -53,14 +53,16 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger) {
             return false
         }
         const stored = view.state ? decodeIcmV2State(view.state) : createIcmV2State()
-        // Consume M1c's memory normalization; an ordinary writer does not
-        // re-interpret an inherited marker or claim it applied a compaction.
+        // Consume the load-normalized marker and reset evidence/latch; an ordinary
+        // writer does not re-interpret a fork/compaction or claim it applied a reset.
         const fresh =
             stored.writerSessionID === sessionID
                 ? stored
                 : {
                       ...stored,
                       compactionProcessedSeq: before.compactionProcessedSeq,
+                      capacityManagementOccurred: before.capacityManagementOccurred,
+                      resetNoticeShown: before.resetNoticeShown,
                       writerSessionID: sessionID,
                   }
         const apply = (state: IcmV2State) => {

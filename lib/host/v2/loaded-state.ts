@@ -82,6 +82,14 @@ export async function loadIcmV2State(
         state.accumulationAnchor = null
         state.compactionProcessedSeq = latest
     }
+    // User1100 adopts CP-036 §8.3: a fresh fork inherits no child-local reset
+    // evidence or notice history; resetCount stays a non-authorizing diagnostic.
+    // Check provenance BEFORE the writer stamp. This is not R-50's compaction
+    // reset: its marker/horizon rule above and every other policy slot stay intact.
+    if (view.fork && state.writerSessionID !== sessionID) {
+        state.capacityManagementOccurred = false
+        state.resetNoticeShown = false
+    }
     // Memory is ready for a compiler batch as its first real write. When no reset
     // is owed this alone causes NO commit: stored provenance remains until a write.
     state.writerSessionID = sessionID

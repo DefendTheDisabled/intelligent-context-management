@@ -1,0 +1,137 @@
+[
+    {
+        "id": "fork-reset-requires-fork-fact",
+        "file": "lib/host/v2/loaded-state.ts",
+        "from": "if (view.fork && state.writerSessionID !== sessionID) {",
+        "to": "if (state.writerSessionID !== sessionID) {",
+        "tests": ["tests/host-v2-fork-reset-evidence.test.ts"],
+        "pattern": "^fork reset normalization: non-fork foreign transfer$",
+        "expect": "killed"
+    },
+    {
+        "id": "fork-reset-preserves-later-own-writer",
+        "file": "lib/host/v2/loaded-state.ts",
+        "from": "if (view.fork && state.writerSessionID !== sessionID) {",
+        "to": "if (view.fork) {",
+        "tests": ["tests/host-v2-fork-reset-evidence.test.ts"],
+        "pattern": "^fork reset policy:",
+        "expect": "killed"
+    },
+    {
+        "id": "fork-reset-clears-capacity-evidence",
+        "file": "lib/host/v2/loaded-state.ts",
+        "from": "if (view.fork && state.writerSessionID !== sessionID) {\n        state.capacityManagementOccurred = false",
+        "to": "if (view.fork && state.writerSessionID !== sessionID) {\n        state.capacityManagementOccurred = true",
+        "tests": ["tests/host-v2-fork-reset-evidence.test.ts"],
+        "pattern": "^fork reset policy:",
+        "expect": "killed"
+    },
+    {
+        "id": "fork-reset-clears-notice-latch",
+        "file": "lib/host/v2/loaded-state.ts",
+        "from": "if (view.fork && state.writerSessionID !== sessionID) {\n        state.capacityManagementOccurred = false\n        state.resetNoticeShown = false",
+        "to": "if (view.fork && state.writerSessionID !== sessionID) {\n        state.capacityManagementOccurred = false\n        state.resetNoticeShown = true",
+        "tests": ["tests/host-v2-fork-reset-evidence.test.ts"],
+        "pattern": "^fork reset policy:",
+        "expect": "killed"
+    },
+    {
+        "id": "fork-reset-checks-origin-before-stamp",
+        "file": "lib/host/v2/loaded-state.ts",
+        "from": "if (view.fork && state.writerSessionID !== sessionID) {",
+        "to": "state.writerSessionID = sessionID\n    if (view.fork && state.writerSessionID !== sessionID) {",
+        "tests": ["tests/host-v2-fork-reset-evidence.test.ts"],
+        "pattern": "^fork reset policy:",
+        "expect": "killed"
+    },
+    {
+        "id": "fork-reset-keeps-diagnostic-count",
+        "file": "lib/host/v2/loaded-state.ts",
+        "from": "if (view.fork && state.writerSessionID !== sessionID) {",
+        "to": "if (view.fork && state.writerSessionID !== sessionID) {\n        state.resetCount = 0",
+        "tests": ["tests/host-v2-fork-reset-evidence.test.ts"],
+        "pattern": "^fork reset policy:",
+        "expect": "killed"
+    },
+    {
+        "id": "fork-reset-is-not-an-anchor-reset",
+        "file": "lib/host/v2/loaded-state.ts",
+        "from": "if (view.fork && state.writerSessionID !== sessionID) {",
+        "to": "if (view.fork && state.writerSessionID !== sessionID) {\n        state.accumulationAnchor = null",
+        "tests": ["tests/host-v2-fork-reset-evidence.test.ts"],
+        "pattern": "^fork reset normalization: immediate no compaction$",
+        "expect": "killed"
+    },
+    {
+        "id": "fork-reset-is-not-an-epoch-reset",
+        "file": "lib/host/v2/loaded-state.ts",
+        "from": "if (view.fork && state.writerSessionID !== sessionID) {",
+        "to": "if (view.fork && state.writerSessionID !== sessionID) {\n        state.checkpointEpoch = 0",
+        "tests": ["tests/host-v2-fork-reset-evidence.test.ts"],
+        "pattern": "^fork reset normalization: immediate no compaction$",
+        "expect": "killed"
+    },
+    {
+        "id": "fork-reset-r50-keeps-horizon-clamp",
+        "file": "lib/host/v2/loaded-state.ts",
+        "from": "latest > Math.min(old, horizon)",
+        "to": "latest > old",
+        "tests": ["tests/host-v2-fork-reset-evidence.test.ts"],
+        "pattern": "^fork reset normalization: immediate newer than horizon$",
+        "expect": "killed"
+    },
+    {
+        "id": "fork-reset-r50-keeps-processed-marker",
+        "file": "lib/host/v2/loaded-state.ts",
+        "from": "latest > Math.min(old, horizon)",
+        "to": "latest > horizon",
+        "tests": ["tests/host-v2-fork-reset-evidence.test.ts"],
+        "pattern": "^fork reset normalization: immediate unprocessed marker$",
+        "expect": "killed"
+    },
+    {
+        "id": "fork-reset-r50-owned-equality-is-not-new",
+        "file": "lib/host/v2/loaded-state.ts",
+        "from": "resetOwed = latest !== null && latest > old",
+        "to": "resetOwed = latest !== null && latest >= old",
+        "tests": ["tests/host-v2-fork-reset-evidence.test.ts"],
+        "pattern": "^fork reset normalization: own processed marker$",
+        "expect": "killed"
+    },
+    {
+        "id": "fork-reset-r50-seq-zero-needs-completion",
+        "file": "lib/host/v2/loaded-state.ts",
+        "from": "if (body.status !== \"completed\") latest = null",
+        "to": "if (false) latest = null",
+        "tests": ["tests/host-v2-fork-reset-evidence.test.ts"],
+        "pattern": "^fork reset normalization: seq-zero running negative$",
+        "expect": "killed"
+    },
+    {
+        "id": "fork-reset-equivalent-operand-order",
+        "file": "lib/host/v2/loaded-state.ts",
+        "from": "if (view.fork && state.writerSessionID !== sessionID) {",
+        "to": "if (state.writerSessionID !== sessionID && view.fork) {",
+        "tests": ["tests/host-v2-fork-reset-evidence.test.ts"],
+        "pattern": "^fork reset (policy|normalization):",
+        "expect": "survived"
+    },
+    {
+        "id": "fork-reset-first-writer-carries-normalized-evidence",
+        "file": "lib/host/v2/policy-event.ts",
+        "from": "capacityManagementOccurred: before.capacityManagementOccurred,",
+        "to": "capacityManagementOccurred: stored.capacityManagementOccurred,",
+        "tests": ["tests/host-v2-fork-reset-evidence.test.ts"],
+        "pattern": "^fork reset policy:",
+        "expect": "killed"
+    },
+    {
+        "id": "fork-reset-first-writer-carries-normalized-latch",
+        "file": "lib/host/v2/policy-event.ts",
+        "from": "resetNoticeShown: before.resetNoticeShown,",
+        "to": "resetNoticeShown: stored.resetNoticeShown,",
+        "tests": ["tests/host-v2-fork-reset-evidence.test.ts"],
+        "pattern": "^fork reset policy:",
+        "expect": "killed"
+    }
+]
