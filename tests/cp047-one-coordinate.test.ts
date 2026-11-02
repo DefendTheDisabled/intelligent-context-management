@@ -27,6 +27,8 @@
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { harness as nativeHarness } from "./host-v2-services-fixture"
+import { SESSION as NATIVE_SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import { readFileSync } from "node:fs"
 import { createSessionState, resetSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
@@ -40,7 +42,7 @@ import {
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { positionPct } from "../lib/commands/enumerate.js"
 import { handlePromote } from "../lib/commands/promote.js"
-import { createChatMessageTransformHandler } from "../lib/hooks.js"
+import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 const SES = "ses_test"
@@ -750,24 +752,29 @@ describe("CP-ctx-047 §3.6 — the transform captures it (production path)", () 
      * advanced. This is the difference between a guard and a guard that cannot fire — and it is
      * why the bump is sited at the top of the transform rather than beside the capture.
      */
-    it("a transform that aborts before injection leaves the previous coordinate stale", async () => {
-        const state = transformState()
-        const handler = createChatMessageTransformHandler(
-            transformClient(),
-            new Map([[T_SES, state]]),
-            transformLogger(),
-            transformConfig(),
-        )
-        await handler({}, { messages: transformConversation() })
+    it("a native capture failure before injection leaves the previous coordinate stale", async () => {
+        // R47: the sidecar throw is retired. The actual v2 driver contains a Core
+        // read failure; the coordinate consumer must still reject the prior order.
+        const h = await nativeHarness()
+        try {
+        await h.prepare()
+        await h.driver.context(h.event("coordinate-warm"))
+        const state = h.services.getState(NATIVE_SESSION)
+        state.contextAwareness.managementPhaseActive = true
+        state.managementPhaseActiveLastStep = true
+        state.contextAwareness.managementPhaseShown = true
+        await h.driver.context(h.event("coordinate-good"))
         const first = state.presentationCoordinate
         assert.ok(currentPresentationCoordinate(state), "FIXTURE GUARD: captured on the good run")
 
-        state.persistedStateUnreadable = "persisted session state was refused"
-        await assert.rejects(
-            handler({}, { messages: transformConversation() }),
-            /refused/,
-            "FIXTURE GUARD: the abort path actually aborted",
-        )
+        let failures = 0
+        Object.defineProperty(h.context, "view", {
+            value: async () => { failures++; throw new Error("injected Core read refusal") },
+            configurable: true,
+        })
+        await h.driver.context(h.event("coordinate-failed"))
+        assert.ok(failures > 0, "FIXTURE GUARD: the actual Core read failed")
+        assert.ok(h.logs.includes("ICM row capture failed; row consumed"), "the actual driver contained the failure")
 
         assert.equal(
             state.presentationCoordinate,
@@ -779,5 +786,6 @@ describe("CP-ctx-047 §3.6 — the transform captures it (production path)", () 
             null,
             "and it is refused — a transform ran that this order does not describe",
         )
+        } finally { await h.close() }
     })
 })

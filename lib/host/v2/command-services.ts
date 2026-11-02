@@ -1,0 +1,203 @@
+import type { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
+import type { PluginConfig } from "../../config"
+import type { Logger } from "../../logger"
+import type { IcmIpcServerOptions, IpcPayload, IcmNativeCommandAuthority } from "../../ipc-server"
+import type { ToolCallBoundary } from "../../state/types"
+import { v2ToolRow } from "../tool-binding"
+import type { Activation } from "./activation"
+import type { ContextDomain, View } from "./owner-contract"
+import type { IcmV2OwnerSession } from "./owner"
+import { readPolicyView } from "./policy-view"
+import { loadIcmV2State } from "./loaded-state"
+import { commitIcmV2StateRebased } from "./state-commit"
+import type { IcmV2State } from "./state"
+import { MISSING_INVOKER_MESSAGE } from "./shell"
+
+type Proof = {
+    source: "tool" | "session"
+    messageID: string
+    seq: number
+    callID?: string
+    invoker?: ToolCallBoundary
+}
+const unresolved =
+    "ICM could not authorize this command: the invoking shell tool call could not be resolved in this session."
+
+/** C-15's existing IPC adapter, not another command grammar or raw-history ledger. */
+export function createIcmV2CommandServices(options: {
+    context: ContextDomain
+    getSlot(sessionID: Session.ID): IcmV2OwnerSession | undefined
+    config: PluginConfig
+    logger: Logger
+    activation: Pick<Activation, "closed">
+    /** Bounded session-shell arrival check; injected only to avoid wall-clock tests. */
+    now?: () => number
+    sleep?: (milliseconds: number) => Promise<void>
+}): NonNullable<IcmIpcServerOptions["native"]> {
+    const { context, config, logger, activation } = options
+    const now = options.now ?? Date.now
+    const sleep = options.sleep ?? ((ms) => new Promise<void>((done) => setTimeout(done, ms)))
+    const slotFor = (id: string) => {
+        if (activation.closed) throw new Error("ICM activation is closed")
+        const slot = options.getSlot(id as Session.ID)
+        if (!slot?.policy || slot.released)
+            throw new Error("ICM has no runtime state for this session.")
+        return slot
+    }
+    const prove = async (payload: IpcPayload, expected?: Proof, view?: View): Promise<Proof> => {
+        const id = payload.sessionId as Session.ID
+        if (!payload.messageID || !payload.shellSource) throw new Error(unresolved)
+        if (payload.shellSource === "tool" && !payload.invokerCallId)
+            throw new Error(MISSING_INVOKER_MESSAGE)
+        if (payload.shellSource === "session" && payload.invokerCallId) throw new Error(unresolved)
+        const deadline = now() + (payload.shellSource === "session" && !expected ? 2000 : 0)
+        let rows
+        do {
+            slotFor(id)
+            rows = await context.bodies(id, [payload.messageID as SessionMessage.ID], {
+                presented: false,
+            })
+            if (rows.length || now() >= deadline) break
+            await sleep(50)
+        } while (true)
+        if (rows.length !== 1 || rows[0].id !== payload.messageID) throw new Error(unresolved)
+        const row = rows[0]
+        view ??= await context.view(id, { presented: false, boundary: "latest" })
+        if (view.owner !== "icm" || view.released) throw new Error(unresolved)
+        const metadata = view.rows.find((item) => item.id === row.id)
+        if (!metadata || (expected && metadata.seq !== expected.seq)) throw new Error(unresolved)
+        if (payload.shellSource === "session") {
+            if (row.type !== "shell" || metadata.type !== "shell") throw new Error(unresolved)
+            return { source: "session", messageID: row.id, seq: metadata.seq }
+        }
+        if (row.type !== "assistant") throw new Error(unresolved)
+        const matches = row.content.flatMap((item, ordinal) =>
+            item.type === "tool" && item.id === payload.invokerCallId ? [{ item, ordinal }] : [],
+        )
+        if (
+            matches.length !== 1 ||
+            v2ToolRow(matches[0].item.name).kind !== "shell" ||
+            matches[0].item.executed
+        )
+            throw new Error(unresolved)
+        const invoker: ToolCallBoundary = {
+            kind: "tool-call",
+            messageId: row.id,
+            partId: `${row.id}#${matches[0].ordinal}`,
+            callId: payload.invokerCallId!,
+        }
+        return {
+            source: "tool",
+            messageID: row.id,
+            seq: metadata.seq,
+            callID: payload.invokerCallId,
+            invoker,
+        }
+    }
+    return {
+        getState(id) {
+            if (activation.closed) return undefined
+            const entry = options.getSlot(id as Session.ID)
+            return entry?.released ? undefined : (entry?.policy ?? undefined)
+        },
+        async readMessages(id) {
+            const entry = slotFor(id)
+            const view = await readPolicyView(
+                context,
+                id as Session.ID,
+                entry,
+                config,
+                logger.forSession(id),
+                "latest",
+            )
+            if (slotFor(id) !== entry) throw new Error("ICM policy entry was replaced")
+            return view.rawMessages
+        },
+        async authorize(payload): Promise<IcmNativeCommandAuthority> {
+            const proof = await prove(payload)
+            return {
+                invoker: proof.invoker,
+                async persistCandidate(command, candidate) {
+                    const id = payload.sessionId as Session.ID
+                    const entry = slotFor(id),
+                        policy = entry.policy!
+                    const epoch = policy.checkpointEpoch
+                    const used = policy.initManagementUsedThisEpoch
+                    const cycles = policy.contextAwareness.managementCycleCount
+                    const phase = policy.contextAwareness.managementPhaseActive
+                    const applied = policy.phaseHadManagementTool
+                    const awareness = candidate.session.contextAwareness as
+                        | { activated?: boolean; managementCycleCount?: number }
+                        | undefined
+                    if (!awareness || typeof awareness.activated !== "boolean") return false
+                    const delta = command === "reset" && phase && applied ? 1 : 0
+                    const current = () =>
+                        slotFor(id) === entry &&
+                        entry.policy === policy &&
+                        policy.checkpointEpoch === epoch &&
+                        policy.initManagementUsedThisEpoch === used &&
+                        policy.contextAwareness.managementCycleCount === cycles &&
+                        policy.contextAwareness.managementPhaseActive === phase &&
+                        policy.phaseHadManagementTool === applied
+                    const compose = async (view: View, state: IcmV2State) => {
+                        if (!current() || state.checkpointEpoch !== epoch) return null
+                        await prove(payload, proof, view)
+                        if (!current()) return null
+                        // Preserve fresh stats, anchor, template facts, import provenance and marker.
+                        // The command owns ONLY these history slots; live phase/grants stay transient.
+                        return command === "init-management"
+                            ? {
+                                  ...state,
+                                  activated: state.activated || awareness.activated!,
+                                  initManagementUsedThisEpoch: true,
+                                  initControlRecord: {
+                                      source: proof.source,
+                                      messageID: proof.messageID,
+                                      seq: proof.seq,
+                                      ...(proof.callID ? { callID: proof.callID } : {}),
+                                      epoch,
+                                      used,
+                                  },
+                              }
+                            : {
+                                  ...state,
+                                  managementCycleCount: state.managementCycleCount + delta,
+                                  initControlRecord: null,
+                              }
+                    }
+                    const view = await context.view(id, { presented: false, boundary: "latest" })
+                    if (view.owner !== "icm" || view.released) return false
+                    const loaded = await loadIcmV2State(context, id, view)
+                    if (loaded.resetOwed || loaded.normalizations.length) return false // lifecycle/settlement owns the owed repair
+                    const state = await compose(view, loaded.state)
+                    if (!state) return false
+                    const result = await commitIcmV2StateRebased(context, id, {
+                        base: view.revision,
+                        author:
+                            proof.source === "tool"
+                                ? {
+                                      kind: "tool-call",
+                                      messageID: proof.messageID as SessionMessage.ID,
+                                      callID: proof.callID!,
+                                  }
+                                : { kind: "operator" },
+                        state,
+                        rebase: ({ view, state }) => compose(view, state),
+                    })
+                    if (result.status !== "committed") return false
+                    if ((entry.latestViewRevision ?? -1) <= result.revision) {
+                        entry.ownerState = result.state
+                        entry.latestViewRevision = result.revision
+                    }
+                    logger.forSession(id).debug("Commit accepted", {
+                        revision: result.revision,
+                        authorKind: proof.source === "tool" ? "tool-call" : "operator",
+                        records: 0,
+                    })
+                    return true
+                },
+            }
+        },
+    }
+}

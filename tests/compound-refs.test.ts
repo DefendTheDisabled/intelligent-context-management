@@ -19,7 +19,7 @@ import {
     CALL_ID_FRAGMENT_MIN_LENGTH,
 } from "../lib/ref-grammar.js"
 import { EXPOSED_ASYNC_REGION_TAGS } from "../lib/messages/async-task-return.js"
-import { assignMessageRefs } from "../lib/message-ids.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
 
 // ================================================================
 // D-11 — the fragment RULE: one mint, one tolerant resolver

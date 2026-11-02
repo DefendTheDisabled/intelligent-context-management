@@ -7,6 +7,7 @@ import { stableCanonicalJson } from "../../state/fingerprints"
 import { encodeIcmV2StateForSession, assertIcmReady } from "./state-commit"
 import { decodeIcmV2State, type IcmV2State } from "./state"
 import type { IcmV2SessionState } from "./session-state"
+import { observeAccountingTemplate } from "./accounting-facts"
 
 /** Core owns numbering, placement and presentation stripping. ICM supplies only
  * its grammar and configuration. In particular deny disables emission, not stripping. */
@@ -61,7 +62,7 @@ export async function commitLabelTemplate(
     sessionID: Session.ID,
     view: View,
     labels: LabelTemplate,
-    entry: Pick<IcmV2SessionState, "ownerState" | "latestViewRevision" | "labelEnrollmentPending">,
+    entry: Pick<IcmV2SessionState, "ownerState" | "latestViewRevision" | "labelEnrollmentPending"> & Partial<Pick<IcmV2SessionState, "accounting">>,
 ): Promise<CommitResult | null> {
     assertIcmReady(context, sessionID, entry)
     if (sameLabelTemplate(view.template, labels) && !entry.labelEnrollmentPending) return null
@@ -75,11 +76,20 @@ export async function commitLabelTemplate(
         state,
     })
     if (result.ok) {
+        assertIcmReady(context, sessionID, entry)
         entry.labelEnrollmentPending = false
         // A late response must not roll a newer local K-8 observation backward.
         if ((entry.latestViewRevision ?? view.revision) <= result.revision) {
             entry.ownerState = decodeIcmV2State(state)
             entry.latestViewRevision = result.revision
+        }
+        if (entry.accounting?.expectedRevision === view.revision) {
+            // This receipt explains the head and its label change, not an application
+            // delta or a guessed author position. The sent load keeps its old revision.
+            entry.accounting.recordRevision ??= entry.accounting.presentationRevision ?? entry.accounting.expectedRevision
+            entry.accounting.expectedRevision = result.revision
+            entry.accounting.presentationRevision = result.revision
+            observeAccountingTemplate(entry.accounting, labels, view.revision, state)
         }
     }
     return result

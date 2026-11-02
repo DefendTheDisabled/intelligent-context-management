@@ -1,0 +1,11 @@
+[
+    {
+        "id": "r82-core-applicable-legacy-anchor-is-logically-present",
+        "file": "lib/host/v2/records/read.ts",
+        "from": ": logicalAnchors.get(record.anchor) ?? record.anchor,",
+        "to": ": record.anchor,",
+        "tests": ["tests/host-v2-cold-legacy-domain.test.ts"],
+        "pattern": "^Legacy canonical parity: ICM's logical control anchor presents the same block and order as Core$",
+        "expect": "killed"
+    }
+]

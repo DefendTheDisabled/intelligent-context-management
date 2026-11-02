@@ -2,6 +2,7 @@ import type { View, Reading, LifecycleEvent } from "./owner-contract"
 import type { AccountingFacts, AccountingSlot } from "./accounting-facts"
 import { assertAccountingReading, refreshAccountingFacts } from "./accounting-facts"
 import { loadContextRuntime } from "./capability"
+import { isForkRegionRestoration } from "./fork-regions"
 
 export interface RestoredTarget {
     readonly messageID: string
@@ -16,6 +17,11 @@ export interface RetirementRestoration {
 }
 type Entry = View["records"][number]
 type Runtime = Awaited<ReturnType<typeof loadContextRuntime>>
+const restorationRevisions = (view: View): ReadonlySet<number> => new Set(view.commits
+    .filter((commit) => isForkRegionRestoration(commit.delta)).map((commit) => commit.revision))
+const restoring = (entry: Entry, revisions: ReadonlySet<number>) => entry.retired?.reason === "content-changed" ||
+    (!!entry.retired && ["owner", "closure"].includes(entry.retired.reason) &&
+        revisions.has(entry.retired.rev))
 
 /** Structural masks precede the population gate, exactly as in Core. The shared
  * lineage/applies functions retain inherited-unit semantics across compaction. */
@@ -42,9 +48,11 @@ const targetKey = (target: RestoredTarget) =>
  * stamp cannot manufacture an exposure. */
 export async function retirementRestoration(
     view: View, ids: readonly string[], previousRetired: ReadonlySet<string>,
+    revisions?: ReadonlySet<number>,
 ): Promise<RetirementRestoration | null> {
     const changed = new Set(ids.filter((id) => !previousRetired.has(id)))
     if (!changed.size) return null
+    const restoringRevisions = revisions ?? restorationRevisions(view)
     // C0's metadata-only view omits typed selectors. Reading the same view with
     // bodies:true includes our product records, not raw session bodies. Refuse
     // incomplete evidence instead of silently losing a restoration charge.
@@ -54,8 +62,8 @@ export async function retirementRestoration(
             throw new Error(`ICM retirement needs the typed record selector: ${entry.id}`)
     const runtime = await loadContextRuntime()
     const actual = active(view.records, view, runtime)
-    const before = active(view.records.map((entry) => changed.has(entry.id) &&
-        entry.retired?.reason === "content-changed" ? { ...entry, retired: undefined } : entry), view, runtime)
+    const before = active(view.records.map((entry) => changed.has(entry.id) && restoring(entry, restoringRevisions)
+        ? { ...entry, retired: undefined } : entry), view, runtime)
     const hiddenBefore = new Set(before.filter((entry) => entry.kind === "omit").flatMap((entry) => entry.targets))
     const hiddenAfter = new Set(actual.filter((entry) => entry.kind === "omit").flatMap((entry) => entry.targets))
     const targets = new Map<string, RestoredTarget>()
@@ -96,7 +104,8 @@ export function pendingRestorations(
 }
 
 /** Cold restart/reconcile re-derives candidates from Core's durable stamps. Older
- * owner/closure retirements stay dead; only content-changed stamps after the bound
+ * owner/closure retirements stay dead except R-83's explicit restoration commit;
+ * restoring stamps after the bound
  * reading can represent unseen restoration. No extra store or per-step write. */
 export async function restoreRetirementFacts(
     facts: AccountingFacts, view: View, reading: Reading | undefined,
@@ -112,10 +121,10 @@ export async function restoreRetirementFacts(
 async function deriveRetirementFacts(
     view: View, reading: Reading | undefined, knownRetired: ReadonlySet<string>,
 ): Promise<RetirementRestoration[]> {
-    const revisions = new Map<number, string[]>()
+    const revisions = new Map<number, string[]>(), restoringRevisions = restorationRevisions(view)
     for (const entry of view.records) {
         const stamp = entry.retired
-        if (knownRetired.has(entry.id) || stamp?.reason !== "content-changed" ||
+        if (knownRetired.has(entry.id) || !stamp || !restoring(entry, restoringRevisions) ||
             (reading?.revision !== undefined && stamp.rev <= reading.revision)) continue
         const ids = revisions.get(stamp.rev) ?? []
         ids.push(entry.id)
@@ -126,7 +135,7 @@ async function deriveRetirementFacts(
         const future = view.records.filter((entry) => entry.createdSeq <= revision).map((entry) =>
             !knownRetired.has(entry.id) && entry.retired && entry.retired.rev > revision && entry.retired.reason !== "released"
                 ? { ...entry, retired: undefined } : entry)
-        const restored = await retirementRestoration({ ...view, records: future }, ids, knownRetired)
+        const restored = await retirementRestoration({ ...view, records: future }, ids, knownRetired, restoringRevisions)
         if (restored) result.push(restored)
     }
     return result

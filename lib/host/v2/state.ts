@@ -40,7 +40,12 @@ export const IcmV2StateSchema = z
         initControlRecord: initControl.nullable(),
         /** Largest issued block label; allocation and lifecycle writes land in C-8/C-9. */
         blockLabelHighWater: ordinal,
-        /** R41: effective TOKEN anchor, never a row seq. null is unestablished. */
+        /** R41 token anchor (CP-ctx-074 §2.14): v1's effective anchor, `max(0, figure - counter)`
+         * as the zeroing that wrote it saw them, in the governing policy figure's own currency,
+         * exact and unrounded. A restart rebuilds the counter against it (`resumeAccumulation`).
+         * `null` is unestablished: nothing was anchored yet, or a compaction reset cleared it
+         * before any figure existed (R-50), so the next governing figure seeds it. Never a row
+         * position, and never derived from one. */
         accumulationAnchor: z.number().finite().nonnegative().nullable().default(null),
         /** Last policy-reset compaction, in the writing session's sequence space. */
         compactionProcessedSeq: ordinal.nullable().default(null),
@@ -107,19 +112,42 @@ export function decodeIcmV2State(value: unknown): IcmV2State {
     return IcmV2StateSchema.parse(envelope.blob)
 }
 
-/** Bounded port from M2b 38c458f4; same v1 effectiveAccumulationAnchor save rule.
- * Pending resume derivation retains its stored anchor, not an unrebuilt count. */
+/** The kernel fields a K-8 anchor is written from; a `SessionState` satisfies it structurally. */
 export interface IcmV2AccumulationFacts {
     readonly accumulationAnchor: number | undefined
     readonly accumulationCounter: number
     readonly accumulationNeedsDerive: boolean
     readonly accumulationAnchorNeedsReset: boolean
 }
-export function accumulationAnchorFor(kernel: IcmV2AccumulationFacts, figure: number | null): number | null {
+
+/** The `accumulationAnchor` a zeroing writes: v1's `effectiveAccumulationAnchor`
+ * (state/persistence.ts) over an explicit `figure`, the governing policy figure in the currency the
+ * kernel counts in (`null`: none known yet). Floored at 0 as v1 floors it, never rounded. `null`
+ * when the kernel holds no anchor. A pending in-process re-anchor is NOT a save-side gate: v1
+ * saves the effective anchor even immediately after reset settlement. While a restart rebuild
+ * is pending the restored anchor is rewritten unchanged. */
+export function accumulationAnchorFor(
+    kernel: IcmV2AccumulationFacts,
+    figure: number | null,
+): number | null {
     if (kernel.accumulationAnchor === undefined) return null
     if (kernel.accumulationNeedsDerive || figure === null) return kernel.accumulationAnchor
     return Math.max(0, figure - kernel.accumulationCounter)
 }
-export function resumeAccumulation(anchor: number | null, figure: number): { counter: number; anchor: number } {
-    return { counter: anchor === null ? 0 : Math.max(0, figure - anchor), anchor: anchor ?? figure }
+
+/** What the first governing `figure` after a restart makes of a stored anchor: v1's resume rebuild,
+ * `max(0, figure - anchor)`, with CP-ctx-068's approximate and capped residuals. A `null` anchor
+ * seeds at the figure with counter 0 (v1's deferred re-anchor and session-start seed). */
+export function resumeAccumulation(
+    anchor: number | null,
+    figure: number,
+): { counter: number; anchor: number } {
+    return anchor === null
+        ? { counter: 0, anchor: figure }
+        : { counter: Math.max(0, figure - anchor), anchor }
 }
+
+// C-9's state-only writer is state-commit.ts; callers own event timing.
+// TODO(Phase B): the governing figure is bound by M2a's kernel; the two helpers above take it
+// explicitly and nothing here reads one. A cold restore only maps the stored anchor (lifecycle.ts).
+// No file I/O, per-step writes, phases, queue, grants, population or record bodies here.

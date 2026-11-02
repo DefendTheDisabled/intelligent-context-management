@@ -1,0 +1,7 @@
+[
+  { "id":"xr5-real-return-serialization", "file":"lib/host/v2/request-driver.ts", "from":"floorReturn: JSON.stringify(trace)", "to":"floorReturn: trace", "tests":["tests/host-v2-request-driver.test.ts"], "pattern":"M2b XR5", "expect":"killed" },
+  { "id":"xr5-real-prepared-serialization", "file":"lib/host/v2/request-driver.ts", "from":"ownFloorReturns: JSON.stringify(ownFloorReturns)", "to":"ownFloorReturns", "tests":["tests/host-v2-request-driver.test.ts"], "pattern":"M2b XR5", "expect":"killed" },
+  { "id":"xr5-real-core-floor-serialization", "file":"lib/host/v2/request-driver.ts", "from":"floor: input.floor && JSON.stringify(input.floor)", "to":"floor: input.floor", "tests":["tests/host-v2-request-driver.test.ts"], "pattern":"M2b XR5", "expect":"killed" },
+  { "id":"rp-deferred-replan-io-recheck", "file":"lib/host/v2/applied-calls.ts", "from":"(phase === \"optional\" || candidates(state.deferred.records, state.deferred.supersede).length)", "to":"(true)", "tests":["tests/host-v2-restoration-observation.test.ts"], "pattern":"R77 restoreFirst skips new-hide-only", "expect":"killed" },
+  { "id":"rp-watermark-getter-monotone", "file":"lib/host/v2/applied-calls.ts", "from":"currentSlot.latestViewRevision ?? revision", "to":"revision", "tests":["tests/host-v2-applied-calls.test.ts"], "pattern":"M2b CP077 lifetime: an accepted", "expect":"killed" }
+]

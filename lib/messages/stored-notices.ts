@@ -1,6 +1,6 @@
 import type { SessionState } from "../state/types"
 import type { Logger } from "../logger"
-import type { NoticeStoreResult } from "../request-context"
+import { preparationNoticeKey, type NoticeStoreResult } from "../request-context"
 
 let everyStepWarningShown = false
 
@@ -34,7 +34,7 @@ export function composeStoredNotice(
     if (!text) return undefined
     return {
         text,
-        key: state.requestContext.responseID ? `prep:${state.requestContext.responseID}` : null,
+        key: preparationNoticeKey(state.requestContext),
         shown,
     }
 }

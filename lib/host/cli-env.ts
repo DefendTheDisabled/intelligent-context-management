@@ -10,16 +10,23 @@ export const CLI_HOST: CliHost =
 /**
  * v1: ICM's own `shell.env` injection supplies both names.
  * v2: this utility reads the host's session and S3 tool-call IDs; empty means absent.
- * TODO(C-15): R-11/R-12 add ICM_MESSAGE_ID and ICM_SHELL_SOURCE from the tool/session
- * source union, with enrollment gating. No shell hook is registered by M1a.
+ * The user ! shell has no native tool callback: only an explicit session source
+ * may use the session coordinate injected by ICM's source-gated hook.
  */
 export function cliIdentity(
     env: NodeJS.ProcessEnv,
     host: CliHost = CLI_HOST,
-): { sessionID?: string; callID?: string } {
+): { sessionID?: string; callID?: string; messageID?: string; shellSource?: "tool" | "session" } {
     if (host === "v1") return { sessionID: env.ICM_SESSION_ID, callID: env.ICM_CALL_ID }
+    const source = env.ICM_SHELL_SOURCE
+    const shellSource = source === "tool" || source === "session" ? source : undefined
+    const sessionID = shellSource === "session" ? env.ICM_SESSION_ID : env.OPENCODE_SESSION_ID
+    const mismatch =
+        shellSource === "tool" && env.ICM_SESSION_ID && env.ICM_SESSION_ID !== sessionID
     return {
-        sessionID: env.OPENCODE_SESSION_ID || undefined,
+        sessionID: mismatch ? undefined : sessionID || undefined,
         callID: env.OPENCODE_TOOL_CALL_ID || undefined,
+        ...(env.ICM_MESSAGE_ID ? { messageID: env.ICM_MESSAGE_ID } : {}),
+        ...(shellSource ? { shellSource } : {}),
     }
 }

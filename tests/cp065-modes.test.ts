@@ -26,12 +26,13 @@ import {
 import { getCurrentParams } from "../lib/token-utils"
 import { getLastUserMessage } from "../lib/shared-utils"
 import {
-    createChatMessageTransformHandler,
     createSystemPromptHandler,
     enterCapacityPhaseOnFigure,
     hydrateCurrentModelLimits,
     updateContextUsage,
 } from "../lib/hooks"
+import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
+import { assignMessageRefs } from "./message-refs-fixture"
 import {
     buildOverflowDirectiveText,
     resolveOverflowCounterIdentity,
@@ -1369,6 +1370,7 @@ describe("CP065 §5.4/5.5 — manual entry and compact close", () => {
                     workingDirectory: "",
                     getState: () => state,
                 }
+                assignMessageRefs(state, history)
                 const stage = createCompressTool(context as any).execute(
                     {
                         topic: "race control",

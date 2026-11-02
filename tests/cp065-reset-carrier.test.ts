@@ -22,8 +22,9 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createTestSessionState, establishExactOwningCurrency } from "./ordinary-epoch-fixture.js"
 import { withLegacyProtection } from "./legacy-protection-fixture.js"
-import { createChatMessageTransformHandler, updateContextUsage } from "../lib/hooks.js"
-import { assignMessageRefs } from "../lib/message-ids.js"
+import { updateContextUsage } from "../lib/hooks.js"
+import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
+import { assignMessageRefs } from "./message-refs-fixture.js"
 import { createPruneTool } from "../lib/tools/prune.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
 import { createIcmIpcServer } from "../lib/ipc-server.js"
@@ -457,6 +458,9 @@ async function settledReset(
     if (init) await enterInitManagement(state, config, logger)
     const stored = await startReset(state, config, logger)
     const full = (): any[] => [...turn0(), ...(init ? turnA() : []), ...turnB([resetPart(stored)])]
+    // Explicit retained-kernel setup for lifetime-policy cases, not a claim that
+    // the removed v1 host installs this step. Native normal delivery is tested below.
+    checkResetFirstPresentation(state, config, logger, full())
     await prepare(state, config, full(), logger, { purpose: "prompt" })
     assert.equal(logged(logger, "Reset protocol presented").length, 1, "precondition: presented")
     assert.equal(state.resetActive, true, "precondition: the reset stands")
@@ -777,31 +781,30 @@ describe("CP-ctx-065 §6 — the presentation verdict", () => {
     })
 })
 
-describe("CP-ctx-065 §6 — first presentation through the real transform", () => {
+describe("CP-ctx-065 §6 — retained failure policy and actual Native first presentation", () => {
     for (const mode of ["optimize", "cyclic", "compact"]) {
         it(`SETTLED (${mode}): the result with the method is in the view - reset stays active and nothing is disclosed`, async () => {
-            const config = transformConfig(mode)
-            const logger = captureLogger()
-            const state = sessionState()
-            const stored = await startReset(state, config, logger)
+            // R47: real Native producer, shell result, policy and first presentation.
+            // This normal path does not settle the separate late-co-tenant ordering question.
+            const { nativeResetScene } = await import("./native-reset-scene-fixture")
+            const { texts } = await import("./host-v2-a3-phaseb-fixture")
+            const f = await nativeResetScene(mode as any, RESET_CALL)
+            try {
+            const { h, state, stored } = f
             assert.equal(occurrences(stored, HEADING), 1, "the method rides the call's result")
 
-            const text = await prepare(
-                state,
-                config,
-                view([resetPart(stored)]),
-                logger,
-                modeInput(mode),
-            )
+            const current = await h.prepare("msg_reset_scene_first")
+            const text = [...texts(current.event.tail ?? []), ...[...h.inbox.values()].map((item) => item.text)].join("\n")
 
             // The transform reads `resolvedMode ?? configuredMode`; without H4 only compact resolves
             // here (the system-prompt handler resolves the others).
             assert.equal(
-                state.resolvedMode ?? state.enrolledContextAwareness.configuredMode,
+                state.resolvedMode ?? state.enrolledContextAwareness?.configuredMode,
                 mode,
                 "precondition: the mode under test is the effective mode",
             )
-            assert.equal(logged(logger, "Reset protocol presented").length, 1)
+            assert.equal(h.logs.filter((entry) => entry.message === "Reset protocol presented").length, 1)
+            assert.ok(state.resetCarrier, "the actual presented reset keeps its invoker witness")
             assert.equal(state.resetCarrier.presentationPending, false, "the check is consumed")
             assert.equal(state.resetCarrier.invoker.callId, RESET_CALL, "QF-4 keeps watching it")
             assert.equal(state.resetActive, true)
@@ -810,6 +813,7 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
             assert.equal(state.phaseReason, "in-session-reset")
             assert.ok(!text.includes(NOT_PRESENTED))
             assert.ok(!text.includes(HEADING), "ICM's notices do not repeat the method")
+            } finally { await f.h.close() }
         })
 
         it(`PRE-HOOK FAILURE (${mode}): Bash failed before the hook - the elevation ends with §8.6's disclosure and the phase closes as it would without reset`, async () => {
@@ -827,13 +831,12 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
             const cycleBefore = state.contextAwareness.managementCycleCount
             const resetCountBefore = state.resetCount
 
-            const text = await prepare(
-                state,
-                config,
-                view([reliefPart(), resetPart(null)]),
-                logger,
-                modeInput(mode),
-            )
+            const messages = view([reliefPart(), resetPart(null)])
+            // R47: this is the retained FAILURE-POLICY component, not a recreated
+            // host transformer. Native normal delivery is independently exercised
+            // above; this direct decision does not accept late co-tenant ordering.
+            checkResetFirstPresentation(state, config, logger, messages)
+            const text = await prepare(state, config, messages, logger, modeInput(mode))
 
             // The transform reads `resolvedMode ?? configuredMode`; without H4 only compact resolves
             // here (the system-prompt handler resolves the others).
@@ -884,6 +887,8 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
             error: { name: "APIError", data: { message: "overloaded" } },
         })
 
+        // Retained response-suppression policy; no Native final-order acceptance.
+        checkResetFirstPresentation(state, config, logger, messages)
         const text = await prepare(state, config, messages, logger)
 
         const ended = logged(logger, "Reset elevation ended - protocol not presented")
@@ -903,6 +908,7 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
             error: { name: "MessageAbortedError", data: { message: "aborted" } },
         })
 
+        checkResetFirstPresentation(state, config, logger, messages)
         const text = await prepare(state, config, messages, logger)
 
         assert.equal(logged(logger, "Reset protocol presented").length, 1)
@@ -1034,6 +1040,9 @@ describe("CP-ctx-065 §6 — an elevation that ends inside a phase reset did not
         })
         const failed = (): any[] => [...turn0(), ...turnA(), ...turnB([resetPart(null)])]
 
+        // Direct retarget/discard policy; Native command/capture is independently
+        // exercised by the normal three-mode scene above and the Native CLI case.
+        checkResetFirstPresentation(state, config, logger, failed())
         const text = await prepare(state, config, failed(), logger, { purpose: "prompt" })
 
         const ended = logged(logger, "Reset elevation ended - protocol not presented")
@@ -1179,11 +1188,9 @@ describe("CP-038 QF-4's reset row — cleanup that removes reset's initiating ca
         const withoutPart = [...turn0(), ...turnB([textPart("a-001", "the call was cut")])]
         const gone = [...turn0(), ...nextPrompt()]
         const narrowed = [...compactionPair(B - 100), ...gone]
-        const rebuilt = (deleted: string[]): any => ({
-            kind: "rebuilt",
-            rebuild: { deleted, droppedRefs: 0, rekeyedRefs: 0 },
-        })
-        const skipped: any = { kind: "skipped", reason: "not-corroborated", suspected: 3 }
+        // R47: the same evidence predicate consumes explicit host facts, never a numbering result.
+        const rebuilt = (deleted: string[]) => ({ deletedMessageIds: deleted })
+        const skipped = { partialView: true }
 
         assert.equal(resetInvokerEvidence(invoker, withCall, undefined, undefined), "survives")
         // A later call reusing the ID elsewhere does not unsettle the recorded boundary.

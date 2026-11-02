@@ -12,12 +12,53 @@ import {
     PreserveApplicationError,
     stageOperation,
 } from "../lib/state/staged-queue.js"
-import { applyOverflowProtection, projectOverflow } from "../lib/messages/overflow-protection.js"
+import { projectOverflow } from "../lib/messages/overflow-protection.js"
 import { withBoundEffects } from "../lib/tools/execute.js"
-import { applyQueueOnOverflowPreflight, createChatMessageTransformHandler } from "../lib/hooks.js"
+import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
+import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
 import { COMMIT_BOUNDARY_UNRESOLVED, COMMIT_DEGRADED_USER_WARNING } from "../lib/state/bind.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import type { SessionState } from "../lib/state/types.js"
+
+/** Real Core rejection/acceptance, not v1's unbound-apply/operator-drain route.
+ * Legacy imported/degraded-unit disclosure remains an M3 obligation. */
+async function nativeRejectedFloor(mode: "commit" | "both") {
+    const h = await createA3Fixture({ carrier: "allow", floorFault: mode,
+        model: { providerID: "openai", id: "gpt-6.1-sol" } as any })
+    try {
+        await h.prepare("msg_degrade_warm")
+        const state = h.state()
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = true
+        state.contextAwareness.managementPhaseShown = true
+        state.managementPhaseActiveLastStep = true
+        state.phaseReason = "optimization-checkpoint"
+        await h.stage("Evidence retained as a compact summary.")
+        const queue = [...state.stagedOps]
+        await h.complete("msg_degrade_large", undefined,
+            [tool("call_recovery", "recoverable output ".repeat(40000))])
+        h.window(40000)
+        const before = await h.prepare("msg_degrade_floor", 0, { finish: false })
+        assert.equal(before.projection.overTrigger, true)
+        const graph = structuredClone(state.outputAuthority)
+        const outcome = await h.floor(before)
+        const after = await h.prepare("msg_degrade_floor", 0, { promote: false, finish: false })
+        assert.equal(state.stagedOps.length, queue.length)
+        queue.forEach((op, index) => assert.equal(state.stagedOps[index], op,
+            "rejected primary application never consumes the actual Native plan"))
+        assert.deepEqual(state.outputAuthority, graph, "no rejected synthesis is installed")
+        assert.equal(state.pendingDegradeWarnings, 0, "atomic refusal is not a degraded apply")
+        if (mode === "commit") {
+            assert.equal(outcome.floor.accepted, "fallback", JSON.stringify(outcome))
+            assert.ok(state.overflowWithheldCallIds.has("call_recovery"))
+            assert.ok(after.projection.figure < before.projection.figure)
+            assert.ok(after.projection.figure <= 40000, "actual accepted fallback recovers sendability")
+        } else {
+            assert.equal(outcome.floor.accepted, "none", JSON.stringify(outcome))
+            assert.equal(state.overflowWithheldCallIds.size, 0, "rejected fallback is not adopted either")
+        }
+    } finally { await h.close() }
+}
 
 /**
  * CP-038 degrade observability — audit findings F-5, F-6, F-7.
@@ -207,7 +248,7 @@ function seededWithCompress(withAuthoredKey: boolean): SessionState {
 }
 
 describe("F-7: the compile-invalid entrance carries the single-homed degrade signature", () => {
-    it("CP-ctx-054 A-T12: stale preserve retains the queue and actual withholding recovers capacity", () => {
+    it("CP-ctx-054 A-T12: stale preserve retains the queue and actual withholding recovers capacity", async () => {
         const state = seededWithCompress(true)
         state.contextAwareness.managementPhaseActive = true
         state.contextAwareness.lastTokenCount = 190_000
@@ -288,16 +329,10 @@ describe("F-7: the compile-invalid entrance carries the single-homed degrade sig
         assert.match(failure.fields.error.message, /preserve target preserved-ref/)
         assert.equal(state.pendingDegradeWarnings, 0, "refusal is not a degraded apply")
 
-        // Same fallback sequence as the transform, not a log-only claim of recovery.
-        const recovery = applyOverflowProtection(state, logger, config, raw, new Set())
-        assert.equal(recovery.triggered, true)
-        assert.ok(recovery.withheldCount > 0)
-        assert.ok(state.overflowWithheldCallIds.has("call-recovery"))
-        assert.ok(recovery.projectedAfter < recovery.projectedBefore)
-        assert.ok(
-            recovery.projectedAfter <= recovery.effectiveBoundary,
-            "synthetic request is sendable under the actual projection",
-        )
+        // R47: refusal atomicity above remains the real kernel case. The Native
+        // equivalent below independently proves rejected primary -> ACCEPTED
+        // withholding -> proof/adoption, including its own queue identities.
+        await nativeRejectedFloor("commit")
         assert.deepEqual(state.stagedOps, queue, "withholding does not consume the rejected plan")
     })
 
@@ -402,77 +437,15 @@ describe("F-6: a degrade reaches the operator; a CB-4 decline does not", () => {
     })
 })
 
-describe("F-6: the transform drains pending degrades into the operator channel", () => {
-    function transformFixture(pending: number) {
-        const state = createSessionState()
-        state.sessionId = "ses_drain"
-        state.contextAwareness.activated = true
-        state.modelContextLimit = 1_000_000
-        state.contextAwareness.usableCapacity = 1_000_000
-        state.contextAwareness.lastTokenCount = 100_000
-        state.pendingDegradeWarnings = pending
-
-        const prompts: any[] = []
-        const client: any = {
-            session: {
-                prompt: async (payload: any) => {
-                    prompts.push(payload)
-                },
-            },
-        }
-        const handler = createChatMessageTransformHandler(
-            client,
-            new Map([["ses_drain", state]]),
-            capturingLogger().logger,
-            makeConfig(),
-        )
-        const transcript: any[] = [
-            {
-                info: {
-                    id: "u1",
-                    sessionID: "ses_drain",
-                    role: "user",
-                    time: { created: 100 },
-                    // CP-040 DR-1 fixture faithfulness: the turn selector now asks
-                    // `isIcmTurnBoundaryMessage`, which requires sessionID + agent + a NESTED
-                    // model. Without them this message is not a turn boundary, the transform
-                    // short-circuits, and the drain these cases assert never runs.
-                    //
-                    // A duplicate FLAT providerID/modelID pair was carried here briefly and is
-                    // now dropped: OpenCode nests them on a user message, and nothing on the
-                    // user path reads the flat form — the only flat reads in `lib/` are
-                    // `sync.ts:657-658`, on ASSISTANT info, where the flat shape is real.
-                    agent: "build",
-                    model: { providerID: "anthropic", modelID: "claude" },
-                },
-                parts: [{ type: "text", text: "go" }],
-            },
-        ]
-        return { state, prompts, run: () => handler({}, { messages: transcript }) }
-    }
-
-    const degradeText = (prompts: any[]): any[] =>
-        prompts.filter((p) =>
-            JSON.stringify(p ?? "").includes("applied without exact journal records"),
-        )
-
-    it("drains N events to ONE warning and resets the counter", async () => {
-        // One warning however many events: the consequence is a session-level property,
-        // identical every time, so repeating it would add noise and no information.
-        const { state, prompts, run } = transformFixture(2)
-        await run()
-        assert.equal(degradeText(prompts).length, 1)
-        assert.equal(state.pendingDegradeWarnings, 0, "drained, so it does not repeat next step")
-        assert.ok(
-            COMMIT_DEGRADED_USER_WARNING.includes("not exact-undoable"),
-            "the text states the consequence the operator can act on",
-        )
+describe("R47 replacement for F-6's v1 unbound-apply warning publisher", () => {
+    // Native applies through atomic Core receipts; rejection is not an unbound
+    // success. These concrete replacements do NOT dispose of M3's disclosure of
+    // imported legacy-grade units or the direct kernel degrade tests above/below.
+    it("Native rejected primary: accepted fallback retains the plan without a degraded apply", async () => {
+        await nativeRejectedFloor("commit")
     })
-
-    it("NEGATIVE CONTROL: with nothing pending, no warning is emitted", async () => {
-        const { prompts, run } = transformFixture(0)
-        await run()
-        assert.equal(degradeText(prompts).length, 0)
+    it("Native negative control: two rejected batches install neither synthesis nor withholding", async () => {
+        await nativeRejectedFloor("both")
     })
 })
 

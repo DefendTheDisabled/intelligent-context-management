@@ -18,7 +18,11 @@ import { guardRemovalApplication } from "../../accounting/removal-guard"
 import { composeReadingDelta } from "./restoration-pricing"
 import { readRecordHistory, readPolicyRecordGraph, policyRecords, selectWithholdingHeads } from "./records/read"
 import { loadContextRuntime } from "./capability"
-import { applyFrozen, type PolicyBasis } from "./policy-view"
+import { applyFrozen, placeCoreCarriers, type PolicyBasis } from "./policy-view"
+import { forkRegionCensus } from "./fork-regions"
+import { deriveCurrentCompressionSnapshot } from "../../state/current-compression"
+import { asyncRegionKey, classifyAsyncCallbacks } from "../../messages/async-task-return"
+import { storedWithholdingRegion } from "./withholding"
 
 /** Real v1 presentation on invocation-local clones; CP-077 overlays are the
  * bridge's ACTUAL beforeInputs/afterInputs, never a speculative qualification. */
@@ -29,6 +33,32 @@ export function renderApplicationViews(
         const state = cloneStateForValuation(policy)
         state.outputAuthority = after ? structuredClone(input.finished.graph) : structuredClone(input.basis.policyGraph.graph)
         state.manage.regionRevisions = structuredClone(after ? input.finished.regions : input.basis.policyGraph.regions)
+        const retired = new Set(after ? input.finished.withholding?.retire : [])
+        if (retired.size) {
+            const outcomes = classifyAsyncCallbacks(input.basis.mapped.messages)
+            for (const entry of input.basis.view.records) {
+                const record = entry.record
+                if (!retired.has(entry.id) || record?.kind !== "replace") continue
+                const callID = record.field === "tool.output" ? record.target.callID : input.basis.mapped.shells.get(record.target.messageID)?.callID
+                if (callID) { state.overflowWithheldCallIds.delete(callID); state.overflowWithheldOutputs.delete(callID) }
+                else {
+                    const outcome = outcomes.get(record.target.messageID)
+                    if (outcome?.kind === "classified") {
+                        const key = asyncRegionKey({ kind: "async-task-return-region", parentMessageId: record.target.messageID,
+                            partId: outcome.witness.partId, region: outcome.value.regionTag })
+                        state.overflowWithheldRegionKeys.delete(key); state.overflowWithheldRegions.delete(key)
+                    }
+                }
+            }
+            for (const record of input.finished.withholding?.records ?? []) {
+                const stored = storedWithholdingRegion({ record, meta: record.meta }, policy.sessionId!, input.basis.view.fork)
+                if (!stored) continue
+                const region = stored.current
+                const key = asyncRegionKey({ kind: "async-task-return-region", parentMessageId: region.parentMessageId,
+                    partId: region.partId, region: region.region === "task_error" ? "task_error" : "task_result" })
+                state.overflowWithheldRegionKeys.add(key); state.overflowWithheldRegions.set(key, region)
+            }
+        }
         const messages = structuredClone(input.basis.mapped.messages)
         for (const message of messages) {
             message.parts = message.parts.filter((part) => part.type !== "reasoning" || !message.host?.row.reasoningDropped)
@@ -44,8 +74,15 @@ export function renderApplicationViews(
         applyManagement(state, logger, { ...config, tools: { ...config.tools, settings: {
             ...config.tools.settings, appliedCallPlaceholders: false,
         } } }, messages, { overflowCounter: input.counter })
+        placeCoreCarriers(messages, input.basis.view,
+            deriveCurrentCompressionSnapshot(state, input.basis.mapped.messages).view.activeBlocks,
+            input.basis.policyGraph.carriers)
+        const foreign = forkRegionCensus(input.basis.view, undefined, input.basis.mapped).orphaned
         // Accepted record presentation is independent of v1's proposed registry clearing.
-        applyFrozen(selectWithholdingHeads(input.basis.policyGraph.withholding), messages)
+        applyFrozen([...selectWithholdingHeads(input.basis.policyGraph.withholding.filter((entry) => !retired.has(entry.id))),
+            ...input.basis.view.records.filter((entry) => foreign.has(entry.id) && !retired.has(entry.id))]
+            .sort((a, b) => a.createdSeq - b.createdSeq), messages)
+        if (after) applyFrozen((input.finished.withholding?.records ?? []).map((record) => ({ record })), messages)
         applyFrozen((after ? input.afterInputs : input.beforeInputs).map((record) => ({ record })), messages)
         const byID = new Map(messages.map((message) => [message.info.id, message]))
         // V1 stable carrier IDs become their existing Core identities. New products
@@ -69,7 +106,14 @@ export function applicationPartition(messages: WithParts[], reading?: Pick<Readi
     const index = reading ? messages.findIndex((message) => message.info.id === reading.assistantMessageID) : -1
     const pre = new Set(index < 0 ? [] : messages.slice(0, index + 1).map((message) => message.info.id))
     const summaries = new Set([...pre].map((id) => generateStableId("msg_icm_summary", id)))
-    for (const message of [...messages, ...products]) if (pre.has((message.info as any).icmAnchorID)) summaries.add(message.info.id)
+    const existing = new Set(messages.map((message) => message.info.id))
+    for (const message of [...messages, ...products]) {
+        const anchor = (message.info as any).icmAnchorID
+        // An existing product has an actual before-view position. Only a new
+        // product needs its logical anchor to establish the reading side.
+        if (anchor !== undefined && (existing.has(message.info.id) ? pre.has(message.info.id) : pre.has(anchor)))
+            summaries.add(message.info.id)
+    }
     return { preAnchorMessageIds: pre, preAnchorSummaryCarrierIds: summaries, anchorMessageId: index < 0 ? null : reading!.assistantMessageID }
 }
 
@@ -138,16 +182,22 @@ export async function applicationBasisAt(basis: PolicyBasis, revision: number, h
     const masked = new Set(records.filter((entry) => !entry.retired).flatMap((entry) => entry.supersedes))
     const view = { ...basis.view, records: records.map((entry) => ({ ...entry, masked: masked.has(entry.id) })) }
     const applicable = policyRecords(view, await loadContextRuntime())
-    const history = readRecordHistory(view, basis.mapped, highWater, applicable)
-    const policyGraph = readPolicyRecordGraph(view, basis.mapped, highWater, applicable)
+    const foreign = forkRegionCensus(view, undefined, basis.mapped).orphaned
+    const readable = { ...view, records: view.records.filter((entry) => !foreign.has(entry.id)) }
+    const owned = applicable.filter((entry) => !foreign.has(entry.id))
+    const history = readRecordHistory(readable, basis.mapped, highWater, owned)
+    const policyGraph = readPolicyRecordGraph(readable, basis.mapped, highWater, owned)
     return { ...basis, view, history, policyGraph }
 }
 
 /** Apply only the ICM counterfactual to the original final request adapter. This
  * retains each surviving candidate's genuine address/canonical coordinates and
  * hook additions. It is not a second Core render or a prediction of co-tenants. */
-export function applicationCountingView(frame: AccountingRequestData | undefined, before: WithParts[], after: WithParts[], force = false): CountingView {
-    if (!frame?.view) return { messages: after, anchorIndex: -1, addresses: new Map(), canonicalIndices: new Map() }
+export function applicationCountingView(frame: AccountingRequestData | undefined, before: WithParts[], after: WithParts[], force = false, reading?: Pick<Reading, "assistantMessageID">): CountingView {
+    if (!frame?.view) return { messages: after, anchorIndex: reading ? after.findIndex((message) =>
+        message.info.id === reading.assistantMessageID && message.parts.some((part) =>
+            part.type === "tool" || part.type === "text" && part.text.trim().length > 0)) : -1,
+        addresses: new Map(), canonicalIndices: new Map() }
     const old = new Map(before.map((message) => [message.info.id, message])), next = new Map(after.map((message) => [message.info.id, message]))
     const messages = structuredClone(frame.view.messages).flatMap((message) => {
         const previous = old.get(message.info.id), successor = next.get(message.info.id)

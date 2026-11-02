@@ -34,6 +34,7 @@ export function nativeCallbackSpan(row: NonNullable<WithParts["host"]>["row"], t
 /** v2's stored producer/correlation facts, not a new admission policy. Always run over raw. */
 export function classifyV2Callbacks(
     messages: readonly WithParts[],
+    observeUnpaired?: (messageID: string, candidates: number) => void,
 ): AsyncCallbackClassificationMap {
     const outcomes = new Map<string, AsyncTaskReturnClassificationResult>()
     type Launch = {
@@ -101,6 +102,8 @@ export function classifyV2Callbacks(
               ? fallback.get(callback.childID)
               : undefined
         if (candidates?.size !== 1) {
+            // R83 needs absence versus ambiguity, not a second pairing algorithm.
+            observeUnpaired?.(row.id, candidates?.size ?? 0)
             reject("unpaired-none-or-ambiguous")
             continue
         }

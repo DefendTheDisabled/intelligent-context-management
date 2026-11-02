@@ -37,7 +37,7 @@
  */
 
 import { createHash } from "node:crypto"
-import { classifyV2Callbacks } from "../host/v2/async"
+import { classifyV2Callbacks, nativeCallbackSpan } from "../host/v2/async"
 import type { TextPart } from "@opencode-ai/sdk/v2"
 import type { WithParts } from "../state"
 import { stableCanonicalJson } from "../state/fingerprints"
@@ -51,6 +51,7 @@ import type {
     RawMessageIndex,
 } from "../state/types"
 import { REMOVED_TOOL_OUTPUT_REPLACEMENT, commitSurvives } from "./active-representation"
+import { stripIcmMessageIdTags } from "./utils"
 
 /* ------------------------------------------------------------------------------------------ *
  * Envelope grammar — read off the render path, never grepped.
@@ -211,7 +212,20 @@ export const matchCallbackEnvelope = (
     text: string,
     childSessionId: string,
     state: AsyncCallbackState,
+    row?: NonNullable<WithParts["host"]>["row"],
 ): { bodyStart: number; bodyEnd: number } | null => {
+    // Native input adaptation requires explicit raw-row evidence and agreement with
+    // the classified episode. The three-argument legacy grammar is unchanged.
+    if (row?.type === "synthetic" && row.metadata?.source === "subagent") {
+        if (row.metadata.state !== state || (row.metadata.childID !== undefined && row.metadata.childID !== childSessionId))
+            return null
+        // Core cleans source text, including the header, but keeps raw description metadata.
+        return nativeCallbackSpan({
+            ...row,
+            description: typeof row.description === "string" ? stripIcmMessageIdTags(row.description) : row.description,
+            metadata: { ...row.metadata, childID: childSessionId },
+        }, text)
+    }
     const prefix = callbackEnvelopePrefix(childSessionId, state)
     const suffix = callbackEnvelopeSuffix(state)
     if (text.length < prefix.length + suffix.length) return null

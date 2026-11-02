@@ -20,7 +20,7 @@
  */
 import { describe, it, after } from "node:test"
 import assert from "node:assert/strict"
-import { createChatMessageTransformHandler } from "../lib/hooks.js"
+import { createA3Fixture, texts } from "./host-v2-a3-phaseb-fixture"
 import { createSessionState } from "../lib/state/state.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { rm } from "node:fs/promises"
@@ -229,41 +229,43 @@ async function runTransform(
     opts: { managementActive?: boolean; checkpoint?: boolean; topologyAtCheckpoint?: boolean } = {},
 ): Promise<{
     messages: any[]
+    tailCount: number
     text: string
     state: any
 }> {
-    const s = managementState()
-    if (opts.managementActive === false) {
-        s.contextAwareness.managementPhaseActive = false
-    }
-    if (opts.checkpoint) {
-        // The REAL checkpoint state rather than a flag read straight back: `sync.ts:449` carries
-        // `assessmentCheckpointActive` forward and skips the firing block precisely BECAUSE it is
-        // already open, so a seeded checkpoint survives the transform's own phase recomputation.
-        // The fixture guard below asserts it did - otherwise "no topology" could hold because the
-        // checkpoint closed, which has nothing to do with the gate under test.
-        s.contextAwareness.managementPhaseActive = false
-        s.contextAwareness.managementPhaseShown = false
-        s.assessmentCheckpointActive = true
-    }
-    const handler = createChatMessageTransformHandler(
-        clientWith(1_000_000),
-        new Map([[SES, s]]),
-        captureLogger(),
-        config({ topologyAtCheckpoint: opts.topologyAtCheckpoint }),
-    )
-    const messages = conversation()
-    await handler({}, { messages })
-    return { messages, text: emittedText(messages), state: s }
+    // R47 map: all eight old host-join assertions below now execute the actual
+    // assembly/services/C0-to-canonical-to-ALLOW-tail path. Checkpoints fire from
+    // real bound reading growth, not a hand-supplied topology or phase verdict.
+    const h = await createA3Fixture({ carrier: "allow", change(cfg) {
+        cfg.contextAwareness.topologyAtCheckpoint = opts.topologyAtCheckpoint ?? false
+        cfg.contextAwareness.accumulationInterval.optimize = 1000
+        cfg.tools.settings.protectedTools = ["task", "write", "edit", "question"]
+    } })
+    try {
+        await h.prepare("msg_join_warm")
+        const s = h.state()
+        if (opts.checkpoint) {
+            await h.prepare("msg_join_growth")
+            await h.complete("msg_join_growth", 12000)
+        } else if (opts.managementActive !== false) {
+            s.contextAwareness.activated = true
+            s.contextAwareness.managementPhaseActive = true
+            s.managementPhaseActiveLastStep = true
+            s.phaseReason = "optimization-checkpoint"
+        }
+        const actual = await h.prepare("msg_join_current")
+        return { messages: [...actual.event.messages, ...actual.event.tail!],
+            tailCount: actual.event.tail!.length, text: texts(actual.event.tail!).join("\n"), state: s }
+    } finally { await h.close() }
 }
 
 describe("CP-ctx-047 seam 3 - hooks.ts joins the adapter to the carrier", () => {
     it("FIXTURE GUARD: the transform actually ran and injected something", async () => {
-        const { messages, text } = await runTransform()
+        const { tailCount, text } = await runTransform()
         // Without this the two assertions below could both pass on a transform that did nothing:
         // a handler that returned early at the sessions-Map gate emits no carrier at all, and
         // "no topology" would then be true for a reason that has nothing to do with the join.
-        assert.ok(messages.length > 3, "transform appended no synthetic message - it never ran")
+        assert.ok(tailCount > 0, "actual driver appended no tail - it never ran")
         assert.ok(text.includes("MANAGEMENT PHASE"), "no phase indicator - the carrier is absent")
     })
 
@@ -297,14 +299,14 @@ describe("CP-ctx-047 seam 3 - hooks.ts joins the adapter to the carrier", () => 
  */
 describe("CP-ctx-047 U-5 - topologyAtCheckpoint makes the checkpoint variant reachable", () => {
     it("FIXTURE GUARD: the checkpoint survives the transform and a carrier is emitted", async () => {
-        const { messages, state } = await runTransform({ checkpoint: true, topologyAtCheckpoint: true })
+        const { tailCount, state } = await runTransform({ checkpoint: true, topologyAtCheckpoint: true })
         assert.equal(
             state.assessmentCheckpointActive,
             true,
             "the checkpoint closed during the transform - every assertion below would be true for the wrong reason",
         )
         assert.equal(state.contextAwareness.managementPhaseActive, false, "not a checkpoint at all")
-        assert.ok(messages.length > 3, "transform appended nothing - it never ran")
+        assert.ok(tailCount > 0, "actual driver appended nothing - it never ran")
     })
 
     it("DEFAULT OFF: a checkpoint renders no topology", async () => {

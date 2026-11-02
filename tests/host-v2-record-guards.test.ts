@@ -861,7 +861,7 @@ test("bridge normalization contract: failed correction or missing accepted effec
         // products are covered by the public real-valuer regression, not this boundary stub.
         await assert.rejects(() => bridge.commitPolicyGraph(bridgeInput(h, finished)), (error: any) =>
             !(error instanceof CorePreInstallRefusal) && /durable but normalization is unsettled/.test(error.message))
-        assert.equal(commits, 2)
+        assert.equal(commits, mode === "reject" ? 3 : 2, "only a pure stale Y receives the common writer's one retry")
         const saved = await h.core.domain.view(SESSION, { presented: false, bodies: true })
         assert.equal(saved.records.length, 2, "the original omit and carrier remain applied")
         assert.equal(saved.commits.length, mode === "accept" ? 2 : 1)

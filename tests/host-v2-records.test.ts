@@ -164,6 +164,72 @@ async function setup(rows: CoreRow[], labels = false) {
     await core.drive.enroll(facts())
     return core
 }
+test("M2b warm read: an overtaken policy read cannot lower the revision or install an older graph", async () => {
+    const core = await setup(sourceRows())
+    const entry = slot()
+    entry.ownerState.writerSessionID = SESSION
+    const graph = entry.policy!.outputAuthority
+    const newer = { ...entry.ownerState, checkpointEpoch: 17, blockLabelHighWater: 43 }
+    let revision = -1
+    const wrapped: RecordCore = {
+        ...core.domain,
+        view: async (session, options) => {
+            const view = await core.domain.view(session, options)
+            revision = view.revision + 1
+            entry.latestViewRevision = revision
+            entry.ownerState = newer
+            return view
+        },
+    }
+    await assert.rejects(
+        readPolicyView(wrapped, SESSION, entry, config(), logger),
+        CorePreInstallRefusal,
+    )
+    assert.equal(entry.latestViewRevision, revision)
+    assert.equal(entry.ownerState, newer)
+    assert.equal(entry.policy!.outputAuthority, graph)
+})
+test("M2b warm read: an equal-revision policy read still publishes its fresh graph", async () => {
+    const core = await setup(sourceRows())
+    const entry = slot()
+    entry.ownerState.writerSessionID = SESSION
+    entry.latestViewRevision = (await core.domain.view(SESSION, { presented: false })).revision
+    let read!: Awaited<ReturnType<typeof readPolicyView>>
+    await assert.doesNotReject(async () => {
+        read = await readPolicyView(core.domain, SESSION, entry, config(), logger)
+    })
+    assert.equal(entry.latestViewRevision, read.basis.revision)
+    assert.ok(entry.policy!.messageRefs.byRawId.has(id("goal")))
+    assert.ok(read.messages.some((message) => message.info.id === id("body")))
+})
+test("M2b warm read: installing K8 syncs unmoved kernel history while preserving unstored stats", async () => {
+    const core = await setup(sourceRows())
+    const entry = slot()
+    entry.ownerState.writerSessionID = SESSION
+    entry.policy!.stats = { manageTokenCounter: 3, totalManageTokens: 4 }
+    const view = await core.domain.view(SESSION, { presented: false })
+    const state = {
+        ...entry.ownerState,
+        checkpointEpoch: 9,
+        resetCount: 5,
+        stats: { manageTokenCounter: 33, totalManageTokens: 44 },
+    }
+    assert.equal(
+        (
+            await core.domain.commit(SESSION, {
+                base: view.revision,
+                author: { kind: "preparation" },
+                records: [],
+                state: encodeIcmV2State(state),
+            })
+        ).ok,
+        true,
+    )
+    await readPolicyView(core.domain, SESSION, entry, config(), logger)
+    assert.equal(entry.policy!.checkpointEpoch, 9)
+    assert.equal(entry.policy!.resetCount, 5)
+    assert.deepEqual(entry.policy!.stats, { manageTokenCounter: 3, totalManageTokens: 4 })
+})
 const sourceRows = () => [
     row(1, "goal", "user", { text: "goal" }),
     row(2, "body", "assistant", {

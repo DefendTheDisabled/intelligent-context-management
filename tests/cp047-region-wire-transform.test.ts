@@ -25,7 +25,8 @@ import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 import { rm } from "node:fs/promises"
 
-import { createChatMessageTransformHandler } from "../lib/hooks.js"
+import { createA3Fixture, tool, texts } from "./host-v2-a3-phaseb-fixture"
+import { readPolicyView } from "../lib/host/v2/policy-view"
 import { createSessionState } from "../lib/state/state.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 
@@ -267,17 +268,32 @@ function emittedText(messages: any[]): string {
 }
 
 async function runTransform(): Promise<{ text: string; state: any }> {
-    const limit = 1_000_000
-    const s = managementState(limit)
-    const messages = conversation()
-    const handler = createChatMessageTransformHandler(
-        clientWith(limit, messages),
-        new Map([[SES, s]]),
-        noopLogger,
-        config(),
-    )
-    await handler({}, { messages })
-    return { text: emittedText(messages), state: s }
+    // R47 S2 replacement: actual native subagent launch/callback metadata is
+    // classified and materialized by the services themselves. No test supplies
+    // regionActive; the original figure-vs-partial assertions below test its wire.
+    const h = await createA3Fixture({ carrier: "allow", change(cfg) {
+        cfg.tools.settings.protectedTools = ["task"]
+    } })
+    try {
+        await h.prepare("msg_region_warm")
+        const launch = tool("call_region", "Child started", "subagent", { description: "Region evidence" })
+        ;(launch.state as any).metadata = { status: "running", sessionID: CHILD, notificationID: "msg_callback" }
+        await h.complete("msg_launch", undefined, [launch])
+        h.append({ id: "msg_callback", type: "synthetic", description: "Region evidence",
+            metadata: { source: "subagent", childID: CHILD, state: "completed" },
+            text: `<subagent sessionID="${CHILD}" state="completed" description="Region evidence">\n${"region evidence ".repeat(300)}\n</subagent>` })
+        const s = h.state()
+        s.contextAwareness.activated = true
+        s.contextAwareness.managementPhaseActive = true
+        s.managementPhaseActiveLastStep = true
+        s.phaseReason = "optimization-checkpoint"
+        const actual = await h.prepare("msg_region_render")
+        const read = await readPolicyView(h.context, h.sid, h.entry(), h.config, noopLogger)
+        assert.ok(s.observationSpine?.kind === "available", JSON.stringify(s.observationSpine))
+        assert.ok(s.observationSpine.occurrences.some((occurrence: any) => occurrence.kind === "region"),
+            `actual native correlation must publish a region, not an unrelated tool figure: ${JSON.stringify({ classification: [...read.classifications], spine: s.observationSpine })}`)
+        return { text: texts(actual.event.tail!).join("\n"), state: s }
+    } finally { await h.close() }
 }
 
 function topologyOf(text: string): string {

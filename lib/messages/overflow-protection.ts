@@ -1,4 +1,3 @@
-import { buildManagementActiveView } from "./target-classification"
 import { capacityThresholdHolds, resolveCapacityThreshold } from "../compact-threshold"
 import type { ServingModel } from "../request-context"
 import { effectiveDelivery } from "../request-context"
@@ -9,7 +8,6 @@ import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import type { ActiveOutput, ActiveRepresentationTable, CanonicalToolPart } from "../state/types"
 import { REMOVAL_GUARD_QUALIFIER } from "../accounting/removal-guard"
 import {
-    ensureEnrolledContextAwarenessPolicy,
     resolveReachBackstopPct,
     type PluginConfig,
 } from "../config"
@@ -25,20 +23,16 @@ import type {
     OverflowWithheldRegionEntry,
     QueueCurrencyIdentity,
     RawMessageIndex,
-    RequestPresentationOperation,
     SessionState,
     WithParts,
 } from "../state"
-import { setContextCount } from "../state"
 // `currentLegacyPathCount` is NO LONGER IMPORTED: CP-ctx-058 L5a removed this module's only call,
 // in `getProjectionBase`. The predicate itself survives for the consumers L6 owns (`execute.ts`'s
 // explicit path, `sweep.ts`'s detached base) — it left the projection, not the codebase.
-import { applyRequestPresentation } from "./request-presentation"
 import { TASK_FOLD_LINE } from "./task-fold-line"
 import {
     asyncRegionKey,
     asyncRegionTargetFor,
-    classifyAsyncCallbacks,
     isClassifiedAsyncCallback,
     type AsyncCallbackClassificationMap,
 } from "./async-task-return"
@@ -57,8 +51,6 @@ import {
     degradedTokens,
     recordDegradation,
     recordDroppedCandidate,
-    projectionWritebackBasis,
-    recordProjectionWriteback,
     resolveTransactionCounter,
     tryCount,
     tryCountBatch,
@@ -80,6 +72,7 @@ import {
     type OverflowTokenCounter,
 } from "../token-utils"
 import { markPersistPending } from "../state/persistence"
+import { recordAccumulationZeroing } from "../state/accumulation-zeroing"
 import { hostToolView as storedHostToolView, configuredTool, semanticToolInList } from "../host/tool-binding"
 
 export const TOOL_RESULT_OVERHEAD = 65
@@ -916,10 +909,17 @@ export function buildOverflowDirectiveText(
     // and the agent reads them in one place. The marker is the only carrier available:
     // `completeAppliedReset` cleared `resetActive` before this builder ever runs.
     const stored = delivery === "refuse"
+    const stagedRemainder = state.stagedOps.length
+    const remainderNow = stagedRemainder
+        ? `${stagedRemainder} operation${stagedRemainder === 1 ? " remains" : "s remain"} staged.`
+        : "nothing remains staged."
+    const remainderThen = stagedRemainder
+        ? `leaving ${stagedRemainder} operation${stagedRemainder === 1 ? "" : "s"} staged.`
+        : "leaving nothing staged."
     const queueAppliedLine = queueApplied
         ? stored
-            ? `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first, leaving nothing staged.${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continued from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
-            : `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first; nothing remains staged.${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
+            ? `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first, ${remainderThen}${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continued from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
+            : `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first; ${remainderNow}${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
         : ""
     const opening = hasWithheld
         ? "ICM withheld the output(s) below after its preflight projection crossed the safety buffer; each call ran and its full output is saved in your harness's session storage:"
@@ -974,7 +974,7 @@ export function buildOverflowDirectiveText(
         usable > 0 &&
         capacityThresholdHolds(capacity, lastProjection.projectedTokens, usable) === false
     const taskFoldLine =
-        toolsLicensed && !config.tools.compress.protectedTools.includes("task")
+        toolsLicensed && !semanticToolInList(config.tools.compress.protectedTools, "task")
             ? TASK_FOLD_LINE
             : ""
     const recoverLine = hasWithheld
@@ -1012,461 +1012,6 @@ ${headroomLine}${stored ? " All of this is as of that request; base what you do 
 ${actionLines}
 
 ${closingLine}`
-}
-
-/**
- * CP-040 §4.7 — WHY THIS TAKES TWO VIEWS OF THE CONVERSATION.
- *
- * `messages` is the POST-management array the provider will actually receive; every byte this
- * function writes lands there. `preManagementClassifications` is the PRE-management CORRELATION
- * VERDICT — the finished output of `classifyAsyncCallbacks`, not a view of the conversation.
- *
- * A callback classifies only when its notification-owning Task-start stub is in the scanned
- * array (`buildRawBackgroundTaskIndex`). `applyManagement` runs immediately before this function
- * and folds compressed messages out of `messages` in place, so a compress covering the stub's
- * message removes the correlation source from the presented view while the callback body stays
- * in it. Classifying the presented array then reports `not-classified` for a callback that is
- * still being sent — a RENDERED-VIEW FACT MASQUERADING AS A CORRELATION FACT, in the words lane
- * B5 already used when it split these same two views for the canonical region writer
- * (`apply-management.ts`). B7b landed the withholding walks outside that split; this parameter
- * closes them into it, so one rule governs every region consumer.
- *
- * A VERDICT, NOT AN ARRAY — and that is the whole repair over Revision 20. Revision 20 passed a
- * PRE-MANAGEMENT SNAPSHOT here, obtained as `[...output.messages]`. A shallow array copy
- * preserves message MEMBERSHIP but not part CONTENT: it shares part objects with `messages`, so
- * `applyManagement`'s in-place mutators wrote straight through it. An ordinary prune of the
- * Task-start stub's own tool OUTPUT therefore still broke correlation — `finalized` reads
- * `state.output.startsWith(taskStartStubPrefix(...))` — and `task` is not among the
- * `question | edit | write` tools `removeManagedToolOutputs` skips, so that is a reachable
- * operation and not a corner. Passing the FINISHED classification instead removes the aliasing
- * question rather than answering it: a map of already-decided verdicts cannot be written through,
- * whatever a future mutator learns to touch. The alternative — copying deeply enough to survive
- * mutation — would have to stay deep enough forever, which is the same defect with a longer fuse.
- *
- * THE SPLIT IS ASYMMETRIC ON PURPOSE, and the asymmetry is what keeps the clear conditions
- * intact. PRESENCE is judged over `messages` — both walks iterate it — so a callback whose own
- * message was folded is absent, never enters `seen`, and the trailing sweep still clears its
- * withholding. Only the classification MAP comes from before management. Widening presence too
- * would strand withholding for a body that is no longer in the request at all.
- *
- * OMITTING IT IS A DOCUMENTED DEGRADATION rather than a convenience: the fallback classifies
- * `messages`, the post-management array, and `buildRawBackgroundTaskIndex` states the cost —
- * "where a caller can only supply the presented view, an absent notification owner yields
- * `not-classified` — fail-closed". A caller with no pre-management verdict (a standalone
- * projection, a test that never manages) gets exactly that. The production transform computes one
- * and passes it.
- *
- * The production transform also supplies `resolveUnwithheldActive` from the same post-queue
- * render snapshot. It materializes ignoring withholding over ORIGINAL raw identities and the
- * certified compression view, sharing that snapshot's prefix-hash memo. The presented array
- * still controls presence, token projection and writes. Standalone callers without this resolver
- * derive from their supplied messages; that fallback is not proof that a rendered array is raw.
- * A queue install precedes the render snapshot in hooks; a later graph install invalidates its
- * resolver. This is synchronous snapshot reuse, never a cross-request cache.
- *
- * THE FALLBACK IS LAZY AND MEMOISED, which preserves a cost property the candidate walk's own
- * comment records: classification is "paid only when `task` can actually be withheld, and only
- * inside candidacy, which runs only after the projection has already crossed the trigger." A
- * caller that supplies the verdict pays nothing here; a caller that does not pays at most once,
- * where today's code could classify twice in one call.
- */
-export function applyOverflowProtection(
-    state: SessionState,
-    logger: Logger,
-    config: PluginConfig,
-    messages: WithParts[],
-    compressionOmittedMessageIds: ReadonlySet<string>,
-    preManagementClassifications?: AsyncCallbackClassificationMap,
-    resolveUnwithheldActive?: () => ActiveRepresentationTable,
-    declare?: import("../request-context").PresentationDeclare,
-    presentation: { counter?: OverflowTokenCounter; appliedCallSurvivalSource?: RawMessageIndex } = {},
-): OverflowProtectionResult {
-    state.overflowEventThisStep = false
-    state.nextRequestEstimate = null
-    let active: ActiveRepresentationTable | undefined
-    const resolveActive = (): ActiveRepresentationTable => active ??= resolveUnwithheldActive?.() ?? buildManagementActiveView(state, messages,
-        messages.flatMap((message) => message.parts.flatMap((part) => part.type === "tool" ? [part.callID] : [])), new Set())
-    // One resolver, threaded to both region walks. Returns the caller's pre-management verdict
-    // when there is one; otherwise classifies the presented array ONCE, on first demand.
-    let fallback: AsyncCallbackClassificationMap | undefined
-    const resolveClassifications = (): AsyncCallbackClassificationMap =>
-        preManagementClassifications ?? (fallback ??= classifyAsyncCallbacks(messages))
-    reapplyWithheldNotices(
-        state,
-        logger,
-        messages,
-        compressionOmittedMessageIds,
-        resolveClassifications,
-        resolveActive,
-        declare,
-    )
-
-    const cfg = getOverflowConfig(config)
-    // §8: thread ONE provider-accurate counter through the projection (side a), the recovery
-    // estimate (side b), and the reach floor (scan depth) — all in the same tokenizer currency
-    // so `projectedAfter = projectedBefore − netSaved` stays unit-consistent.
-    //
-    // C-4: taken from the identity the step BOUND, not re-scanned here. This function runs
-    // after `applyManagement` has rebuilt `messages` in place, so a local scan reads a
-    // different array than the one the growth charge in `getProjectionBase` was denominated
-    // against — the defect that made "resolved once per step" false.
-    const counter = presentation.counter ?? resolveStepOverflowCounter(state, config, messages)
-    const appliedCallOffCharge = computeAppliedCallFeatureOffCharge(state, config, messages,
-        compressionOmittedMessageIds, counter, presentation.appliedCallSurvivalSource)
-    const baseTokens = getProjectionBase(state, appliedCallOffCharge)
-    const projection = projectOverflow(
-        state,
-        config,
-        messages,
-        compressionOmittedMessageIds,
-        counter,
-        { survivalSource: presentation.appliedCallSurvivalSource, offCharge: appliedCallOffCharge },
-    )
-    if (projection === null) {
-        return emptyResult(baseTokens ?? 0, getEffectiveInputBoundary(state, config) ?? 0)
-    }
-    const {
-        projected: projectedBefore,
-        triggerThreshold,
-        recoveryTarget,
-        effectiveBoundary,
-    } = projection
-    const nextRequestCount = (projected: number) => Math.max(0,
-        projected - projection.components.futureIcmInjection - projection.components.messageIdTags)
-    const retainNextRequestEstimate = (projected: number): void => {
-        const transaction = boundProjectionTransaction(state)
-        state.nextRequestEstimate = {
-            count: nextRequestCount(projected),
-            currency: transaction?.currency.identity ?? counter.kind,
-            // An unbound standalone call can size the context, but proves no E/P agreement.
-            requiresPValuation: transaction?.requiresPValuation ?? true,
-            imageMediaTokens: projection.components.imageMediaTokens,
-        }
-    }
-
-    if (
-        !state.overflowMarginConfigWarned &&
-        (cfg.safetyMargin >= effectiveBoundary ||
-            cfg.safetyMargin + cfg.operationalRoom >= effectiveBoundary)
-    ) {
-        state.overflowMarginConfigWarned = true
-        logger.debug(
-            "[ICM] Overflow protection margin config exceeds effective boundary; thresholds are clamped",
-            {
-                effectiveBoundary,
-                safetyMargin: cfg.safetyMargin,
-                operationalRoom: cfg.operationalRoom,
-            },
-        )
-    }
-
-    logger.debug("Overflow projection", {
-        projected: projectedBefore,
-        triggerThreshold,
-        recoveryTarget,
-        effectiveBoundary,
-        // §8: the resolved overflow tokenizer (o200k / claude2x<factor> / bytelen / claude2), so the
-        // tokenizer choice is log-verifiable in feat-verify.
-        overflowTokenizer: counter.kind,
-        // CP-038 §9.3/§9.4 bound effects from the pre-accounting transition. `growthCharge`
-        // is already folded into components.baseTokens; logged separately so the base stays
-        // decomposable. `fullProjectionRequired` records that reconciliation had NO usable
-        // provider reading this step — the transition's conclusion, which is authoritative
-        // over a re-scan here (PA-1) because `applyManagement` rebuilds the message array
-        // between the two (apply-management.ts:107-111, :320-321).
-        boundGrowthCharge: state.overflowBoundEffects?.growthCharge ?? 0,
-        appliedCallOffCharge,
-        boundFullProjectionRequired: state.overflowBoundEffects?.fullProjectionRequired ?? false,
-        // CP-ctx-058 §5.3 step 2 / §5.4 "Identity and limits" — the bound transaction, and any
-        // degradation it accumulated. The label reports a mixed/degraded CALCULATION; it never
-        // rewrites an epoch and never claims the unchanged provider base was bytes, which is why
-        // `boundProjectionProfile` (the original P) is logged BESIDE the degraded status rather
-        // than replaced by it. "No number from X is reported solely as Y."
-        boundProjectionProfile: state.overflowBoundEffects?.transaction?.currency.profile?.profileId ?? null,
-        boundProjectionOrigin: state.overflowBoundEffects?.transaction?.origin ?? null,
-        boundProjectionScope: state.overflowBoundEffects?.transaction?.countedScope ?? null,
-        ...(degradationLogFields(state.overflowBoundEffects?.transaction?.degradation) ?? {}),
-        nextRequestEstimate: nextRequestCount(projectedBefore),
-        // Flat fields survive Logger's large-object elision.
-        ...projection.components,
-    })
-
-    if (projectedBefore <= triggerThreshold) {
-        if (state.overflowQueueAppliedThisStep) {
-            const outcome: OverflowOutcome =
-                projectedBefore <= recoveryTarget ? "full-success" : "partial-success"
-            state.lastOverflowProjection = {
-                projectedTokens: projectedBefore,
-                triggerThreshold,
-                recoveryTarget,
-                effectiveBoundary,
-                withheldTokens: 0,
-                withheldCount: 0,
-                eligibleCount: 0,
-                withholdingCapped: false,
-                headroomAfter: effectiveBoundary - projectedBefore,
-                outcome,
-            }
-            state.overflowEventThisStep = true
-        }
-        retainNextRequestEstimate(projectedBefore)
-        return {
-            triggered: false,
-            withheldCount: 0,
-            projectedBefore,
-            projectedAfter: projectedBefore,
-            triggerThreshold,
-            recoveryTarget,
-            effectiveBoundary,
-            warnings: [],
-        }
-    }
-
-    const candidates = collectCandidates(
-        state,
-        config,
-        messages,
-        compressionOmittedMessageIds,
-        resolveActive,
-        resolveClassifications,
-        counter,
-    )
-    const selected = selectCandidates(candidates, projectedBefore - recoveryTarget, cfg)
-    if (selected.length === 0) {
-        const projectedWithoutImageMedia = projectedBefore - projection.components.imageMediaTokens
-        if (
-            !state.overflowQueueAppliedThisStep &&
-            projection.components.imageMediaTokens > 0 &&
-            projectedWithoutImageMedia <= triggerThreshold
-        ) {
-            logger.debug(
-                "Overflow trigger suppressed — image heuristic was the sole threshold-crossing component",
-                {
-                    projected: projectedBefore,
-                    projectedWithoutImageMedia,
-                    imageMediaTokens: projection.components.imageMediaTokens,
-                    triggerThreshold,
-                    effectiveBoundary,
-                },
-            )
-            retainNextRequestEstimate(projectedBefore)
-            return {
-                triggered: false,
-                withheldCount: 0,
-                projectedBefore,
-                projectedAfter: projectedBefore,
-                triggerThreshold,
-                recoveryTarget,
-                effectiveBoundary,
-                warnings: [],
-            }
-        }
-        const outcome =
-            projectedBefore <= effectiveBoundary ? "partial-success" : "prevention-failed"
-        const warnings = buildOverflowWarnings(outcome)
-        state.lastOverflowProjection = {
-            projectedTokens: projectedBefore,
-            triggerThreshold,
-            recoveryTarget,
-            effectiveBoundary,
-            withheldTokens: 0,
-            withheldCount: 0,
-            eligibleCount: candidates.length,
-            withholdingCapped: false,
-            headroomAfter: effectiveBoundary - projectedBefore,
-            outcome,
-        }
-        state.overflowEventThisStep = true
-        // §5.2 row 5 — this value came from overflow, not from the ordinary epoch. MOVED ABOVE the
-        // write for the same reason as the withholding exit: the retained basis reads `origin` off
-        // the transaction, so recording it first keeps this call the single authority for the word.
-        recordProjectionWriteback(boundProjectionTransaction(state))
-        setContextCount(state, {
-            count: projectedBefore,
-            usagePct: Math.round((projectedBefore / getDisplayCeiling(state)) * 100),
-            provenance: "derived",
-            // CP-ctx-058 §5.3 step 6 / EP-D-ii — read BEFORE the carry is zeroed below. This is
-            // the triggered no-candidate exit: nothing was withheld, so the projection stands as
-            // written and its consumed reasoning is exactly the carry it folded in.
-            basis: projectionWritebackBasis(
-                boundProjectionTransaction(state),
-                state.contextAwareness.overflowReasoningCarry,
-                state.ordinaryCounterEpoch,
-                coveredPartsForView(state, messages, compressionOmittedMessageIds, counter),
-            ),
-        })
-        logTransactionDegradation(state, logger)
-        // CP-ICM-reasoning-token-overflow-accounting (§2.4): the written count already contains
-        // reasoning (projected = D + reasoningCarry + ...), so zero the carry to stop a re-projection
-        // double-adding it. The next genuine API reading reconstructs D and R normally.
-        state.contextAwareness.overflowReasoningCarry = 0
-        if (!state.contextAwareness.managementPhaseActive) {
-            enterOverflowPhase(state, projectedBefore, logger)
-        }
-        logger.warn(
-            "Overflow projection exceeded recovery target but no withholdable outputs were available",
-            {
-                projected: projectedBefore,
-                triggerThreshold,
-                recoveryTarget,
-                effectiveBoundary,
-                candidates: candidates.length,
-                warnings: warnings.map((w) => w.kind),
-            },
-        )
-        retainNextRequestEstimate(projectedBefore)
-        return {
-            triggered: true,
-            withheldCount: 0,
-            projectedBefore,
-            projectedAfter: projectedBefore,
-            triggerThreshold,
-            recoveryTarget,
-            effectiveBoundary,
-            outcome,
-            warnings,
-        }
-    }
-
-    let netSaved = 0
-    let withheldTokens = 0
-    // CP-038 §4.16: selection, accounting and the withholding record stay here; the notice
-    // bytes are written by `request-presentation.ts` once the whole selection is staged.
-    const withholdingOperations: RequestPresentationOperation[] = []
-    for (const c of selected) {
-        // CP-040 §4.7 — the async-region arm. It writes `c.replacementText` VERBATIM, the exact
-        // complete-part string candidacy measured `netSaved` against, so the accounting and the
-        // bytes cannot disagree. Recomposing the notice here would reintroduce that gap.
-        if (c.kind === "async-region") {
-            withholdingOperations.push({
-                kind: "replace-async-region-part-text",
-                messageId: c.entry.parentMessageId,
-                partId: c.entry.partId,
-                text: c.replacementText,
-                reason: "overflow-withheld",
-            })
-            state.overflowWithheldRegionKeys.add(c.regionKey)
-            state.overflowWithheldRegions.set(c.regionKey, c.entry)
-            netSaved += c.netSaved
-            withheldTokens += c.outputTokens
-            logger.info("Overflow withholding applied", {
-                messageId: c.entry.parentMessageId,
-                partId: c.entry.partId,
-                tool: ASYNC_REGION_LOGICAL_TOOL,
-                tier: c.tier,
-                region: c.entry.region,
-                est: c.outputTokens,
-                netSaved: c.netSaved,
-            })
-            continue
-        }
-        const entry: OverflowWithheldEntry = {
-            tool: c.tool,
-            tier: c.tier,
-            estimatedTokens: c.outputTokens,
-        }
-        withholdingOperations.push({
-            kind: "replace-tool-output",
-            callID: c.callID,
-            text: buildOverflowReplacementNotice(c.callID, entry),
-            reason: "overflow-withheld",
-        })
-        state.overflowWithheldCallIds.add(c.callID)
-        state.overflowWithheldOutputs.set(c.callID, entry)
-        netSaved += c.netSaved
-        withheldTokens += c.outputTokens
-        logger.info("Overflow withholding applied", {
-            callID: c.callID,
-            tool: c.tool,
-            tier: c.tier,
-            est: c.outputTokens,
-            netSaved: c.netSaved,
-        })
-    }
-    applyRequestPresentation(messages, { operations: withholdingOperations }, logger, declare)
-
-    const projectedAfter = Math.max(0, projectedBefore - netSaved)
-    const withholdingCapped =
-        selected.length >= cfg.maxWithheldOutputs &&
-        candidates.length > selected.length &&
-        projectedAfter > recoveryTarget
-    const outcome: OverflowOutcome =
-        projectedAfter <= recoveryTarget
-            ? "full-success"
-            : projectedAfter <= effectiveBoundary
-              ? "partial-success"
-              : "prevention-failed"
-    const warnings = buildOverflowWarnings(outcome)
-    state.lastOverflowProjection = {
-        projectedTokens: projectedAfter,
-        triggerThreshold,
-        recoveryTarget,
-        effectiveBoundary,
-        withheldTokens,
-        withheldCount: selected.length,
-        eligibleCount: candidates.length,
-        withholdingCapped,
-        headroomAfter: effectiveBoundary - projectedAfter,
-        outcome,
-    }
-    state.overflowEventThisStep = true
-    // §5.2 row 5 — this value came from overflow, not from the ordinary epoch. MOVED ABOVE the
-    // write: the retained basis below reads `origin` off the transaction, so recording it first
-    // keeps this call the single authority for that word rather than having the basis builder
-    // spell it a second time and drift.
-    recordProjectionWriteback(boundProjectionTransaction(state))
-    // Intentional transient for this step's downstream injection: updateContextUsage
-    // self-corrects next step from the genuine post-withholding API reading (no sticky baseline).
-    setContextCount(state, {
-        count: projectedAfter,
-        usagePct: Math.round((projectedAfter / getDisplayCeiling(state)) * 100),
-        provenance: "derived",
-        // CP-ctx-058 §5.3 step 6 / EP-D-ii — the retained half of row 5.
-        //
-        // ⚠ THE CARRY IS READ HERE, BEFORE THE LINE BELOW ZEROES IT. The amount consumed is what
-        // lets a successor prove reasoning was consumed exactly ONCE; read after the zeroing it is
-        // unrecoverable, and a recorded `0` would be indistinguishable from "there was none".
-        basis: projectionWritebackBasis(
-            boundProjectionTransaction(state),
-            state.contextAwareness.overflowReasoningCarry,
-            state.ordinaryCounterEpoch,
-            coveredPartsForView(state, messages, compressionOmittedMessageIds, counter),
-        ),
-    })
-    logTransactionDegradation(state, logger)
-    // CP-ICM-reasoning-token-overflow-accounting (§2.4): projectedAfter already contains reasoning
-    // (it derives from the inclusive projectedBefore), so zero the carry — a re-projection this step
-    // must not add it twice. Next genuine API reading reconstructs D and R.
-    state.contextAwareness.overflowReasoningCarry = 0
-    const enrolledPolicy = ensureEnrolledContextAwarenessPolicy(
-        state,
-        config.contextAwareness,
-        (message, details) => logger.warn(message, details),
-    )
-    if (enrolledPolicy && enrolledPolicy.thresholds.critical > 0) {
-        const usable =
-            state.contextAwareness.usableCapacity ?? state.modelContextLimit ?? effectiveBoundary
-        state.contextAwareness.criticalActive =
-            Math.round((projectedAfter / usable) * 100) >= enrolledPolicy.thresholds.critical
-    }
-    markPersistPending(state, "overflow-withholding")
-
-    if (!state.contextAwareness.managementPhaseActive) {
-        enterOverflowPhase(state, projectedAfter, logger)
-    }
-
-    retainNextRequestEstimate(projectedAfter)
-    return {
-        triggered: true,
-        withheldCount: selected.length,
-        projectedBefore,
-        projectedAfter,
-        triggerThreshold,
-        recoveryTarget,
-        effectiveBoundary,
-        outcome,
-        warnings,
-    }
 }
 
 /** R6: price only restored author input, never the whole already-measured view. */
@@ -1590,6 +1135,8 @@ export function enterOverflowPhase(state: SessionState, projectedAfter: number |
         state.accumulationNeedsDerive = false // CP-ctx-068 R2: a known re-zeroing cancels a pending rebuild
     }
     state.initManagementUsedThisEpoch = false
+    // R41 Phase A: recorded in the state this entry mutates (a local candidate is not a publication).
+    recordAccumulationZeroing(state, "capacity-entry")
     logger.info("Overflow phase entered", {
         projectedTokens: projectedAfter,
         cycleCount: state.contextAwareness.managementCycleCount,
@@ -1637,239 +1184,6 @@ export function settleObsoleteWithholding(
         state.overflowWithheldOutputs.delete(callID)
         markPersistPending(state, "overflow-withholding-cleared")
     }
-}
-
-function reapplyWithheldNotices(
-    state: SessionState,
-    logger: Logger,
-    messages: WithParts[],
-    compressionOmittedMessageIds: ReadonlySet<string>,
-    resolveClassifications: () => AsyncCallbackClassificationMap,
-    resolveActive: () => ActiveRepresentationTable,
-    declare?: import("../request-context").PresentationDeclare,
-): void {
-    const hasOutputs = state.overflowWithheldOutputs.size > 0
-    const hasRegions = state.overflowWithheldRegionKeys.size > 0
-    if (!hasOutputs && !hasRegions) return
-    // CP-038 §4.16: the walk decides WHICH withheld outputs still hold and clears the state of
-    // those that no longer do; the notice bytes themselves are written by
-    // `request-presentation.ts`. §6.2 classes these as an in-place model-view overlay — durable
-    // because they are re-derived byte-identically every transform, not because anything stored
-    // them — so the staging must not disturb the per-step reapplication.
-    const operations: RequestPresentationOperation[] = []
-    // CP-040 §4.7 — the region sibling gets its OWN walk rather than an arm inside the CallID
-    // loop below. It keys on messages while that one keys on tool parts, and it needs a
-    // classification pass the CallID path must not be made to pay for; separating them keeps the
-    // existing arm semantics-equivalent and keeps the classification behind `hasRegions`.
-    if (hasRegions)
-        collectRegionReapplyOperations(
-            state,
-            messages,
-            compressionOmittedMessageIds,
-            resolveClassifications,
-            operations,
-        )
-    if (hasOutputs)
-        collectToolOutputReapplyOperations(
-            state,
-            messages,
-            compressionOmittedMessageIds,
-            operations,
-            resolveActive(),
-        )
-    applyRequestPresentation(messages, { operations }, logger, declare)
-}
-
-function collectToolOutputReapplyOperations(
-    state: SessionState,
-    messages: WithParts[],
-    compressionOmittedMessageIds: ReadonlySet<string>,
-    operations: RequestPresentationOperation[],
-    active: ActiveRepresentationTable,
-): void {
-    const seen = new Set<string>()
-    for (const msg of messages) {
-        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
-        for (const part of msg.parts ?? []) {
-            const p = part as any
-            if (p.type !== "tool" || p.state?.status !== "completed" || !p.callID) continue
-            seen.add(p.callID)
-            if (isCompactedToolPart(p)) {
-                const clearedCallId = state.overflowWithheldCallIds.delete(p.callID)
-                const clearedMetadata = state.overflowWithheldOutputs.delete(p.callID)
-                if (clearedCallId || clearedMetadata) {
-                    markPersistPending(state, "overflow-withholding-cleared")
-                }
-                continue
-            }
-            const form = active.get(p.callID)
-            if (!form || !candidateOverflowRecoverable(form)) {
-                state.overflowWithheldCallIds.delete(p.callID)
-                state.overflowWithheldOutputs.delete(p.callID)
-                markPersistPending(state, "overflow-withholding-cleared")
-                continue
-            }
-            const output = resolveOverflowPresentedToolOutput(state, p.callID, form)
-            if (output === null) continue
-            operations.push({
-                kind: "replace-tool-output",
-                callID: p.callID,
-                text: output,
-                reason: "overflow-withheld",
-            })
-        }
-    }
-    // The caller applies the combined plan once, after both walks. Moving the application out is
-    // observationally identical: this trailing sweep touches only ICM state, never `messages`.
-    for (const callID of state.overflowWithheldCallIds) {
-        if (seen.has(callID)) continue
-        state.overflowWithheldCallIds.delete(callID)
-        state.overflowWithheldOutputs.delete(callID)
-        markPersistPending(state, "overflow-withholding-cleared")
-    }
-}
-
-/**
- * CP-040 §4.7 — the region half of the reapply/clear walk.
- *
- * WHY A NOTICE MUST BE REBUILT EVERY STEP RATHER THAN STORED. Withholding is an in-place
- * model-view overlay: OpenCode rebuilds the request from SQLite each transform, so the callback
- * part arrives RAW every time and the notice has to be re-composed over it. The canonical writer
- * stands down for exactly these keys — `materializeActiveAsyncRegion` reports `bodyless` for a
- * withheld region — so the raw bytes are what this walk finds, and this walk owns them.
- *
- * THE ENVELOPE IS TAKEN FROM THE LIVE BYTES, not reconstructed from `callbackEnvelopePrefix`.
- * Slicing at the classifier's own `bodyStart`/`bodyEnd` means the surviving `<task id=… state=…>`
- * header and closing tags are the host's actual bytes rather than ICM's idea of them, so a
- * template ICM has not seen cannot silently be rewritten into one it has.
- *
- * IDEMPOTENT WITHIN A PROCESS. Run twice on one array, the second pass classifies text that
- * already carries the notice, derives offsets around it, and substitutes the identical string.
- * Nothing accumulates, and no visited-set is needed to say so.
- *
- * FOUR CLEAR CONDITIONS. Three mirror the CallID sibling's: the region became ordinarily managed
- * (a durable journal entry — management wins over withholding), its message went away or stopped
- * classifying (the trailing sweep), or its parent was natively compacted (the native-only
- * skip, which keeps the key out of `seen` and so routes it to that same sweep). The fourth has no
- * CallID sibling because a withheld tool output stores no locator to disagree with: the stored
- * recovery locator must match the freshly derived witness, or the region is cleared rather than
- * trusted (see the gate below).
- *
- * PRESENCE FROM `messages`, CORRELATION FROM THE PRE-MANAGEMENT VERDICT. The second clear
- * condition above says "went away OR stopped classifying", and those two used to be
- * indistinguishable here because a single array answered both questions. It cannot: a compress
- * that folds the correlated Task-start stub takes the correlation source out of the presented
- * view while leaving the callback body in the request, and an ordinary prune of that stub's own
- * tool output does the same to its bytes — so the walk read a rendered-view fact as a correlation
- * fact and swept a still-sent body's withholding away. `applyOverflowProtection`'s docblock
- * states the split and why the verdict is passed rather than a snapshot; here the consequence is
- * the invariant to preserve: this loop iterates `messages` (presence), and ONLY the
- * classification map is resolved from before management. Deriving presence from that map instead
- * would put a folded callback's key into `seen` and strand withholding for a body the provider no
- * longer receives.
- */
-function collectRegionReapplyOperations(
-    state: SessionState,
-    messages: WithParts[],
-    compressionOmittedMessageIds: ReadonlySet<string>,
-    resolveClassifications: () => AsyncCallbackClassificationMap,
-    operations: RequestPresentationOperation[],
-): void {
-    const classifications = resolveClassifications()
-    const seen = new Set<string>()
-    for (const msg of messages) {
-        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
-        const outcome = classifications.get(msg.info.id)
-        if (!isClassifiedAsyncCallback(outcome)) continue
-        const target = asyncRegionTargetFor({
-            parentMessageId: outcome.witness.parentMessageId,
-            partId: outcome.witness.partId,
-            region: outcome.value.regionTag,
-        })
-        if (!target) continue
-        const regionKey = asyncRegionKey(target)
-        if (!state.overflowWithheldRegionKeys.has(regionKey)) continue
-        seen.add(regionKey)
-
-        if ((state.manage.regionRevisions[regionKey]?.length ?? 0) > 0) {
-            clearWithheldRegion(state, regionKey)
-            continue
-        }
-
-        const entry = state.overflowWithheldRegions.get(regionKey)
-        // FRESH CLASSIFICATION IS THE AUTHORITY; THE STORED LOCATOR IS CHECKED AGAINST IT.
-        //
-        // This is the one region path that used to trust a persisted copy. `regionEvidenceMatches`
-        // already states the rule for the durable graph — "re-derive the witness from fresh raw …
-        // and compare BOTH against the stored evidence. A mismatch quarantines that region — it
-        // never selects a different target and never silently trusts the stored copy" — and B7b's
-        // withholding half was landed outside it.
-        //
-        // WHY IT MATTERS RATHER THAN BEING BELT-AND-BRACES. The lookup key above is derived from
-        // FRESH classification, and the entry is then fetched by that key; the bytes sliced below
-        // come from the FRESH part. But the operation was emitted against `entry.parentMessageId`
-        // / `entry.partId`. A stored entry whose own locator disagrees with its key would
-        // therefore aim the notice at a different message and part — the raw callback stays
-        // rendered while some other part is overwritten. Decode validation now refuses such a
-        // sidecar (`migration.ts#validateRegionWithholdingShape`), so this closes the same hole on
-        // the live path, where a fork, a future writer, or an in-process bug could open it without
-        // passing through decode.
-        //
-        // FAIL-CLOSED DIRECTION: clear, do not repair. A withheld region that clears renders RAW —
-        // the agent sees more than transport last hid and the next projection re-fires overflow,
-        // which is recoverable. Preferring the stored copy is not.
-        //
-        // "RECOVERABLE" IS SCOPED TO THIS CAUSE, and the scope is the correction. It holds
-        // BECAUSE fresh classification succeeded: the witness exists, so `regionCandidateFor`
-        // can re-select this region on the very next projection and the clear costs one step.
-        // It does NOT generalize to a clear caused by classification being UNAVAILABLE — there
-        // the same absent source blinds candidacy too, so the raw body re-enters the request
-        // with no lever able to take it back. That cause is now prevented upstream rather than
-        // absorbed here (see this function's docblock and `applyOverflowProtection`'s), which is
-        // why this sentence can stay: it is a claim about the locator gate it sits beside.
-        const locatorAgrees =
-            !!entry &&
-            entry.parentSessionId === outcome.witness.parentSessionId &&
-            entry.parentMessageId === outcome.witness.parentMessageId &&
-            entry.partId === outcome.witness.partId &&
-            entry.region === outcome.value.regionTag &&
-            entry.childSessionId === outcome.witness.childSessionId
-        if (!locatorAgrees) {
-            clearWithheldRegion(state, regionKey)
-            continue
-        }
-        const part = (msg.parts ?? []).find(
-            (candidate) => (candidate as any)?.id === outcome.witness.partId,
-        ) as any
-        if (!part || part.type !== "text" || typeof part.text !== "string") continue
-        const partText: string = part.text
-        const { bodyStart, bodyEnd } = outcome.value
-        if (bodyStart < 0 || bodyEnd < bodyStart || bodyEnd > partText.length) continue
-
-        operations.push({
-            kind: "replace-async-region-part-text",
-            // The FRESH locator, not the stored one. They are proven equal by the gate above;
-            // taking them from classification makes the authority visible at the use site, so a
-            // future edit that loosens the gate cannot silently reintroduce the divergence.
-            messageId: outcome.witness.parentMessageId,
-            partId: outcome.witness.partId,
-            text:
-                partText.slice(0, bodyStart) +
-                buildOverflowRegionReplacementNotice(entry) +
-                partText.slice(bodyEnd),
-            reason: "overflow-withheld",
-        })
-    }
-    for (const regionKey of state.overflowWithheldRegionKeys) {
-        if (seen.has(regionKey)) continue
-        clearWithheldRegion(state, regionKey)
-    }
-}
-
-function clearWithheldRegion(state: SessionState, regionKey: string): void {
-    const clearedKey = state.overflowWithheldRegionKeys.delete(regionKey)
-    const clearedMetadata = state.overflowWithheldRegions.delete(regionKey)
-    if (clearedKey || clearedMetadata) markPersistPending(state, "overflow-withholding-cleared")
 }
 
 /**

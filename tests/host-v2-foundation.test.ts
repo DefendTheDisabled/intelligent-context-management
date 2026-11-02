@@ -334,7 +334,7 @@ test("K-8 round trip includes companion proof, control and epoch totals, with no
         capacityManagementOccurred: true,
         initManagementUsedThisEpoch: true,
         blockLabelHighWater: 9,
-        accumulationAnchor: 15,
+        accumulationAnchor: 1234.5,
         initControlRecord: {
             messageID: "msg_control",
             seq: 21,
@@ -369,6 +369,8 @@ test("K-8 round trip includes companion proof, control and epoch totals, with no
         { ...createIcmV2State(), importedCompanions: [3, 2] },
         { ...createIcmV2State(), importedCompanions: [-1] },
         { ...createIcmV2State(), checkpointEpoch: 0.5 },
+        { ...createIcmV2State(), accumulationAnchor: Infinity },
+        { ...createIcmV2State(), accumulationAnchor: -1 },
         { ...createIcmV2State(), stats: { manageTokenCounter: Infinity, totalManageTokens: 0 } },
     ])
         assert.throws(() => decodeIcmV2State({ version: 1, blob }))

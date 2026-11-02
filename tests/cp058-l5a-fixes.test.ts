@@ -28,18 +28,19 @@ import {
     applyQueueOnOverflowPreflight,
 } from "../lib/hooks.js"
 import { productionFixture } from "./cp054-production-fixture.js"
+import { overflowSelectionFixture } from "./overflow-selection-fixture.js"
 import {
     projectionBindInputsFor,
     valueStagedQueueInProjectionCurrency,
 } from "../lib/tools/projection-queue-valuation.js"
 import {
-    applyOverflowProtection,
     projectOverflow,
     resolveStepOverflowCounter,
 } from "../lib/messages/overflow-protection.js"
 import {
     buildOverflowProjectionTransaction,
     degradedStatusFor,
+    degradationLogFields,
     resolveTransactionCounter,
 } from "../lib/messages/overflow-currency.js"
 import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
@@ -496,9 +497,7 @@ describe("CP-058 L5a fixes B2 — restoration and suppression failures degrade, 
         assert.doesNotThrow(() =>
             updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false),
         )
-        assert.doesNotThrow(() =>
-            applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set()),
-        )
+        // R47 retires the v1 writer, not this ordinary-path count-failure guard.
     })
 
     /**
@@ -590,13 +589,10 @@ describe("CP-058 L5a fixes B3 — failure and declared fallback are different th
         assert.ok(tx)
         assert.ok(tx.currency.profile, "P WAS selected — this is a failure case, not a declared fallback")
 
-        let result: any
-        assert.doesNotThrow(() => {
-            result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
-        }, "the writeback records degradation instead of throwing")
+        const result = overflowSelectionFixture(state, testConfig(), messages)
         // Nothing may be credited from bytes.
-        assert.equal(state.overflowWithheldCallIds.has("m1-call"), false)
-        assert.equal(result.withheldCount, 0)
+        assert.equal(result.candidates.length, 0)
+        assert.equal(result.netSaved, 0)
         const degradation = state.overflowBoundEffects.transaction?.degradation
         assert.ok(degradation, "the unavailable engine is recorded")
         assert.equal(degradation.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
@@ -627,18 +623,9 @@ describe("CP-058 L5a fixes B3 — failure and declared fallback are different th
 // ================================================================================================
 
 describe("CP-058 L5a fixes — should-fix set", () => {
-    it("an O writeback sets the transaction origin the row requires", async () => {
-        // PROBE, as observed: origin still read `ordinary-epoch` after O was written.
-        const { registry: counters } = await registry()
-        const state = measuredState(counters, OPUS, OPUS)
-        state.modelInputLimit = 10_000
-        const anchor = assistant(state, "a1", 100, 400_000)
-        const messages = [anchor, toolMessage(state, "m1", 200, "recoverable ".repeat(2_000))]
-        updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
-        const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
-        assert.equal(result.triggered, true)
-        assert.equal(state.overflowBoundEffects.transaction?.origin, "overflow-projection")
-    })
+    // RETIRE_H: the v1 actor's O writeback. The retained metadata constructor and
+    // continuation contract live in cp058-l5b-ii-retained-provenance; Core floor
+    // commits/receipts live in host-v2-floor. Neither is this removed actor.
 
     it("a guarded early return does not carry YESTERDAY's transaction as if bound today", async () => {
         // PROBE, as observed: `hooks.ts:1112` clears only `counter`, so a transform that binds
@@ -659,7 +646,7 @@ describe("CP-058 L5a fixes — should-fix set", () => {
         )
     })
 
-    it("the projection log carries the degradation list in ONE record", async () => {
+    it("the degradation payload includes failures discovered by actual candidacy", async () => {
         // PROBE, as observed: dropped-candidate and reach-fallback details arise AFTER the
         // projection log and were absent from it, so the diagnostic could not be read.
         const { registry: counters } = await registry(failingPrimitive)
@@ -672,12 +659,13 @@ describe("CP-058 L5a fixes — should-fix set", () => {
             toolMessage(state, "m2", 300, "recoverable ".repeat(2_000)),
         ]
         updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
-        const { logger, records } = collectingLogger()
-        applyOverflowProtection(state, logger, testConfig(), messages, new Set())
-        const summary = records.filter((r) => r.message === "Overflow transaction degradation")
-        assert.equal(summary.length, 1, "exactly one degradation record per transaction")
-        assert.ok(summary[0]!.fields.droppedCandidates.includes("m1-call"))
-        assert.equal(summary[0]!.fields.degradedFromProfileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
+        const selected = overflowSelectionFixture(state, testConfig(), messages)
+        assert.ok(selected.selected.some((candidate) => candidate.kind === "tool-output" && candidate.callID === "m2-call"))
+        const fields = degradationLogFields(state.overflowBoundEffects.transaction?.degradation)
+        assert.ok(fields)
+        assert.ok((fields.droppedCandidates as string[]).includes("m1-call"))
+        assert.equal(fields.degradedFromProfileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
+        // RETIRE_H: exactly-one log emission was owned by the retired v1 actor.
     })
 
     // CP-ctx-058 L5a fixes 3 — SUPERSEDED TITLE AND DUTY. This said overflow arithmetic marks

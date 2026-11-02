@@ -34,6 +34,7 @@ import type { FinishedGraph } from "./records/compile"
 import type { PolicyBasis, RecordsSession } from "./policy-view"
 import type { OwnerHooks } from "./owner-contract"
 import type { SelectAppliedCalls } from "./applied-call-policy"
+import { createRestorationObservation } from "./restoration-observation"
 import {
     prepareAppliedCallRestore,
     acceptedAppliedCallRestore,
@@ -49,6 +50,7 @@ export type {
 } from "./applied-call-restorations"
 
 type InputRecord = Extract<CoreRecord, { field: "tool.input" }>
+type RestoreSlot = RecordsSession | (() => RecordsSession | undefined)
 const equal = (a: unknown, b: unknown) => stableCanonicalJson(a) === stableCanonicalJson(b)
 const recordKey = (record: InputRecord) => `${record.target.messageID}\0${record.target.callID}`
 const isApplied = (entry: CoreRecordView): boolean =>
@@ -331,10 +333,13 @@ interface Work {
     completed: number
     blocked: number
     counter?: string
+    suppressed?: Set<number>
     checkHistory: boolean
     restorePending: boolean
     seeded: boolean
     fallback: Set<string>
+    /** Same-facts pass mark; restorePending distinguishes exhaustion. No bodies/plans. */
+    mandatory?: { facts: Parameters<OwnerHooks["preRender"]>[0]; generation: number }
     ready?: { generation: number; base: number; plan: AppliedCallPlan }
     deferred?: {
         base: number
@@ -359,6 +364,7 @@ export function createAppliedCallReconciler(options: {
 }) {
     const work = new Map<Session.ID, Work>(),
         now = options.now ?? (() => performance.now())
+    const observation = createRestorationObservation({ now, log: options.log })
     const get = (id: Session.ID) => {
         let current = work.get(id)
         if (!current) {
@@ -400,9 +406,55 @@ export function createAppliedCallReconciler(options: {
         !result.ok &&
         result.rejected.length > 0 &&
         result.rejected.every((item) => item.code === "stale-base")
-    const commit = async (id: Session.ID, state: Work, view: CoreView, batch: CoreCommit) => {
+    const commit = async (
+        id: Session.ID,
+        state: Work,
+        view: CoreView,
+        batch: CoreCommit,
+        run: ReturnType<typeof observation.begin>,
+        cause: string,
+        restoringOnly: boolean,
+    ) => {
         assertIcmReady(options.core, id)
-        const inputs = await prepareAppliedCallRestore(options.core, id, view, batch)
+        if (restoringOnly && batch.base !== view.revision)
+            return {
+                ok: false as const,
+                rejected: [{ code: "stale-base" as const }],
+                batch: undefined,
+            }
+        const heads = new Set<string>(),
+            upkeep = new Set<string>()
+        const inputs = await prepareAppliedCallRestore(
+            options.core,
+            id,
+            view,
+            batch,
+            (target, required, unchanged) => {
+                if (required) heads.add(target.recordID)
+                else heads.delete(target.recordID)
+                if (unchanged) upkeep.add(unchanged)
+                observation.target(run, target, required, cause)
+            },
+        )
+        if (restoringOnly) {
+            const keys = new Set(inputs.map((input) => `${input.messageID}\0${input.callID}`))
+            const records = batch.records.filter(
+                (record) =>
+                    record.kind === "replace" &&
+                    record.field === "tool.input" &&
+                    (keys.has(recordKey(record)) || upkeep.has(record.id)),
+            )
+            const kept = new Set(records.map((record) => record.id))
+            batch = {
+                ...batch,
+                records,
+                supersede: batch.supersede?.filter((edge) => kept.has(edge.by)),
+            }
+            if (!records.length && !batch.retire?.length)
+                return { ok: true as const, revision: view.revision, batch: undefined }
+        }
+        if (work.get(id) !== state || options.active?.() === false)
+            throw new Error("ICM applied-call work ended before commit")
         assertIcmReady(options.core, id)
         const result = await options.core.commit(id, batch)
         if (!result.ok) {
@@ -420,6 +472,7 @@ export function createAppliedCallReconciler(options: {
                 })
         } else {
             const fact = acceptedAppliedCallRestore(result.revision, inputs, batch)
+            observation.accepted(run, result.revision, inputs, heads)
             if (fact)
                 try {
                     options.restored(id, fact)
@@ -430,7 +483,7 @@ export function createAppliedCallReconciler(options: {
                     })
                 }
         }
-        return result
+        return { ...result, batch }
     }
     // A failed count may recover between the job and this preparation, before
     // these new records have entered the outstanding fallback set. Never install
@@ -488,7 +541,7 @@ export function createAppliedCallReconciler(options: {
         }
         return { records: kept, waiting }
     }
-    return {
+    const reconciler = {
         invalidate(
             sessionID: Session.ID,
             reason:
@@ -501,12 +554,20 @@ export function createAppliedCallReconciler(options: {
         ) {
             const state = get(sessionID)
             raise(state)
+            // Revert/reconcile can revive older heads, including character fallbacks.
+            state.seeded = false
             state.checkHistory ||= reason === "retired" || reason === "reconcile"
             state.deferred = undefined
         },
         forget(sessionID: Session.ID) {
             work.delete(sessionID)
+            observation.forget(sessionID)
         },
+        dispose() {
+            work.clear()
+            observation.dispose()
+        },
+        observePrepared: observation.prepared,
         /** Called only after an application was accepted (or a prepared floor accepted tier 0). */
         applied(
             sessionID: Session.ID,
@@ -536,34 +597,86 @@ export function createAppliedCallReconciler(options: {
                 blocked: state.blocked === state.generation,
             }
         },
-        async preRender(
+        async run(
             facts: Parameters<OwnerHooks["preRender"]>[0],
-            slot: RecordsSession,
+            slot: RestoreSlot | undefined,
+            phase: "restoring" | "optional",
+            run: ReturnType<typeof observation.begin>,
+            state: Work,
         ): Promise<void> {
-            if (options.active?.() === false) return
+            if (options.active?.() === false || work.get(facts.sessionID) !== state) return
             const id = facts.sessionID,
-                state = get(id),
-                { counter, suppressed } = options.select(id, { kind: "preparation", facts })
-            const changed = state.counter !== undefined && state.counter !== counter.kind
+                selected = enabled(options.config)
+                    ? options.select(id, { kind: "preparation", facts })
+                    : undefined,
+                counter = selected?.counter,
+                suppressed = selected?.suppressed
+            const changed = state.counter !== undefined && state.counter !== counter?.kind
+            const suppressionChanged =
+                !!suppressed &&
+                !!state.suppressed &&
+                (suppressed.size !== state.suppressed.size ||
+                    [...suppressed].some((id) => !state.suppressed!.has(id)))
+            if (suppressed) state.suppressed = new Set(suppressed)
+            if (suppressionChanged) {
+                raise(state)
+                state.deferred = undefined
+                state.checkHistory = true
+            }
             if (changed) {
                 raise(state)
                 state.deferred = undefined
                 state.restorePending = true
             }
-            state.counter = counter.kind
+            state.counter = counter?.kind
             if (state.blocked === state.generation) return
+            const sameMandatory =
+                state.mandatory?.facts === facts && state.mandatory.generation === state.generation
+            if (phase === "optional" && state.restorePending && sameMandatory) return
+            const skipMandatory = phase === "optional" && sameMandatory
+            let mandatoryGeneration = state.generation
+            const raiseHere = () => {
+                // Our accepted writes advance this pass; an external invalidation
+                // must leave the mark stale so the late phase checks again.
+                if (mandatoryGeneration === state.generation) mandatoryGeneration++
+                raise(state)
+            }
+            const checked = () => {
+                if (mandatoryGeneration === state.generation)
+                    state.mandatory = { facts, generation: mandatoryGeneration }
+            }
+            const candidates = (
+                records: readonly InputRecord[],
+                edges: AppliedCallPlan["supersede"] = [],
+            ) =>
+                phase === "restoring"
+                    ? records.filter((record) => edges.some((edge) => edge.by === record.id))
+                    : records
+            const write = (before: CoreView, batch: CoreCommit, cause: string) =>
+                commit(id, state, before, batch, run, cause, phase === "restoring")
             let view: CoreView | undefined
             const read = async (bodies = false): Promise<CoreView> => {
-                if (!view || (bodies && view.records.some((entry) => !entry.record)))
+                if (!view || (bodies && view.records.some((entry) => !entry.record))) {
                     view = await options.core.view(id, {
                         presented: false,
                         ...(bodies ? { bodies: true } : {}),
                     })
+                    observation.reconcile(run, view)
+                }
                 return view
             }
             const accepted = (batch: CoreCommit, revision: number) => {
-                slot.latestViewRevision = revision
+                const currentSlot = typeof slot === "function" ? slot() : slot
+                if (currentSlot)
+                    currentSlot.latestViewRevision = Math.max(
+                        currentSlot.latestViewRevision ?? revision,
+                        revision,
+                    )
                 view = undefined // Never pair old records with a new revision.
+                if (phase === "restoring" && (state.ready || state.deferred)) {
+                    raiseHere()
+                    state.deferred = undefined // Never rebase the remaining optional values.
+                }
                 for (const key of [
                     ...(batch.retire ?? []),
                     ...(batch.supersede ?? []).flatMap((edge) => edge.ids),
@@ -577,6 +690,7 @@ export function createAppliedCallReconciler(options: {
             // Other defects are visible, do not abort peer work, and cannot loop.
             const restore = async (
                 build: (current: CoreView) => Promise<Omit<CoreCommit, "base" | "author">>,
+                cause: string,
             ) => {
                 for (let attempt = 0; attempt < 2; attempt++) {
                     const changes = await build(await read())
@@ -587,10 +701,12 @@ export function createAppliedCallReconciler(options: {
                         base: before.revision,
                         author: { kind: "preparation" },
                     }
-                    const result = await commit(id, state, before, batch)
+                    const result = await write(before, batch, cause)
                     if (result.ok) {
-                        accepted(batch, result.revision)
-                        if (batch.retire?.length) raise(state)
+                        if (result.batch) {
+                            accepted(result.batch, result.revision)
+                            if (result.batch.retire?.length) raiseHere()
+                        }
                         return true
                     }
                     if (!stale(result)) return false
@@ -600,6 +716,7 @@ export function createAppliedCallReconciler(options: {
                     sessionID: id,
                 })
                 state.restorePending = true
+                checked() // Do not repeat this exhausted attempt in the unchanged late phase.
                 return false
             }
             try {
@@ -612,37 +729,54 @@ export function createAppliedCallReconciler(options: {
                     state.ready ||
                     state.deferred
                 ) {
-                    const present = (await read()).records.filter(isApplied)
-                    for (const recordID of state.fallback)
-                        if (!present.some((entry) => entry.id === recordID && !entry.masked))
-                            state.fallback.delete(recordID)
-                    if (!state.seeded) {
-                        for (const entry of present)
-                            if (
-                                !entry.masked &&
-                                (entry.meta as IcmRecordMeta).basis === "character"
-                            )
-                                state.fallback.add(entry.id)
-                        state.seeded = true
+                    const observedGeneration = state.generation
+                    if (!skipMandatory) {
+                        const present = (await read()).records.filter(isApplied)
+                        for (const recordID of state.fallback)
+                            if (!present.some((entry) => entry.id === recordID && !entry.masked))
+                                state.fallback.delete(recordID)
+                        if (!state.seeded) {
+                            for (const entry of present)
+                                if (
+                                    !entry.masked &&
+                                    (entry.meta as IcmRecordMeta).basis === "character"
+                                )
+                                    state.fallback.add(entry.id)
+                            state.seeded = state.generation === observedGeneration
+                        }
                     }
                     // FIRST: metadata-only mandatory sets. Optional evidence cannot
                     // obstruct feature-off or counter-change restoration.
                     if (
-                        !(await restore(async (current) => ({
-                            records: [],
-                            retire: current.records
-                                .filter(
-                                    (entry) =>
-                                        isApplied(entry) &&
-                                        (!enabled(options.config) ||
-                                            (entry.meta as IcmRecordMeta).counter !== counter.kind),
-                                )
-                                .map((entry) => entry.id),
-                        })))
+                        !skipMandatory &&
+                        !(await restore(
+                            async (current) => ({
+                                records: [],
+                                retire: current.records
+                                    .filter(
+                                        (entry) =>
+                                            isApplied(entry) &&
+                                            (!enabled(options.config) ||
+                                                (entry.meta as IcmRecordMeta).counter !==
+                                                    counter?.kind),
+                                    )
+                                    .map((entry) => entry.id),
+                            }),
+                            enabled(options.config) ? "counter-change" : "feature-off",
+                        ))
                     )
                         return
                     state.restorePending = false
-                    if (state.checkHistory && enabled(options.config)) {
+                    if (!counter || !suppressed) {
+                        state.checkHistory = false
+                        checked()
+                        state.completed = state.generation
+                        return
+                    }
+                    if (!skipMandatory && state.checkHistory && enabled(options.config)) {
+                        const cause = suppressionChanged
+                            ? "suppression-change"
+                            : "product-retirement"
                         if (
                             !(await restore(async () => {
                                 const metadata = await read()
@@ -735,6 +869,13 @@ export function createAppliedCallReconciler(options: {
                                             ))
                                     )
                                         keys.add(recordKey(record))
+                                    else
+                                        observation.target(
+                                            run,
+                                            { recordID: entry.id, ...record.target },
+                                            false,
+                                            cause,
+                                        )
                                 }
                                 return {
                                     records: [],
@@ -746,12 +887,12 @@ export function createAppliedCallReconciler(options: {
                                         )
                                         .map((entry) => entry.id),
                                 }
-                            }))
+                            }, cause))
                         )
                             return
                     }
-                    state.checkHistory = false
-                    if (state.fallback.size) {
+                    if (mandatoryGeneration === state.generation) state.checkHistory = false
+                    if (!skipMandatory && state.fallback.size) {
                         if (
                             !(await restore(async () => {
                                 const full = await read(true),
@@ -860,18 +1001,22 @@ export function createAppliedCallReconciler(options: {
                                                 retire.add(old.id)
                                     }
                                 return { records, supersede, retire: [...retire] }
-                            }))
+                            }, "counter-recovery"))
                         )
                             return
                     }
-                    if (state.deferred && enabled(options.config)) {
+                    if (state.deferred && enabled(options.config) &&
+                        (phase === "optional" || candidates(state.deferred.records, state.deferred.supersede).length)) {
                         const deferred = state.deferred
-                        state.deferred = undefined
-                        const rows = await options.core.bodies(
-                            id,
-                            [...new Set(deferred.records.map((record) => record.target.messageID))],
-                            { presented: false },
-                        )
+                        if (phase === "optional") state.deferred = undefined
+                        const restoring = candidates(deferred.records, deferred.supersede)
+                        const rows = restoring.length
+                            ? await options.core.bodies(
+                                  id,
+                                  [...new Set(restoring.map((record) => record.target.messageID))],
+                                  { presented: false },
+                              )
+                            : []
                         // A preparation retry may still be inside the executing row. The
                         // generation already raised by applied() owns its later settled retry.
                         if (
@@ -880,7 +1025,7 @@ export function createAppliedCallReconciler(options: {
                                     row.type === "assistant" && row.time.completed === undefined,
                             )
                         ) {
-                            const current = await currentFallbacks(id, deferred.records, counter)
+                            const current = await currentFallbacks(id, restoring, counter)
                             const kept = new Set(current.records.map((record) => record.id))
                             let batch: CoreCommit = {
                                 base: deferred.base,
@@ -888,9 +1033,15 @@ export function createAppliedCallReconciler(options: {
                                 records: current.records,
                                 supersede: deferred.supersede?.filter((edge) => kept.has(edge.by)),
                             }
-                            let result = batch.records.length
-                                ? await commit(id, state, await read(), batch)
-                                : { ok: true as const, revision: (await read()).revision }
+                            let result =
+                                batch.records.length ||
+                                (phase === "restoring" && batch.base !== (await read()).revision)
+                                    ? await write(await read(), batch, "deferred-reconcile")
+                                    : {
+                                          ok: true as const,
+                                          revision: (await read()).revision,
+                                          batch: undefined,
+                                      }
                             if (stale(result)) {
                                 view = undefined
                                 const fresh = await read(true)
@@ -898,7 +1049,16 @@ export function createAppliedCallReconciler(options: {
                                     options.core,
                                     id,
                                     fresh,
-                                    new Set(deferred.records.map(recordKey)),
+                                    new Set(
+                                        fresh.records
+                                            .filter((entry) => isApplied(entry) && !entry.masked)
+                                            .map((entry) => recordKey(entry.record as InputRecord))
+                                            .filter((key) =>
+                                                deferred.records.some(
+                                                    (record) => recordKey(record) === key,
+                                                ),
+                                            ),
+                                    ),
                                 )
                                 const plan = planAppliedCalls(
                                     evidence,
@@ -915,27 +1075,38 @@ export function createAppliedCallReconciler(options: {
                                     supersede: plan.supersede,
                                 }
                                 if (batch.records.length || batch.retire?.length)
-                                    result = await commit(id, state, fresh, batch)
+                                    result = await write(fresh, batch, "deferred-reconcile")
                             }
-                            if (result.ok) {
-                                accepted(batch, result.revision)
+                            if (result.ok && result.batch) accepted(result.batch, result.revision)
+                            if (stale(result) && phase === "restoring") {
+                                state.restorePending = true
+                                checked()
+                                return
                             }
                             if (state.blocked === state.generation) return
                         }
                     }
                     // A ready batch is always CAS-bound to its own read. No rebasing old values.
                     const ready = state.ready
-                    if (ready && ready.generation === state.generation) {
-                        state.ready = undefined
+                    if (ready && ready.generation === state.generation &&
+                        (phase === "optional" || ready.plan.retire.length ||
+                            candidates([...ready.plan.records, ...ready.plan.deferred],
+                                [...ready.plan.supersede, ...(ready.plan.deferredSupersede ?? [])]).length)) {
+                        if (phase === "optional") state.ready = undefined
+                        const edges = [
+                            ...ready.plan.supersede,
+                            ...(ready.plan.deferredSupersede ?? []),
+                        ]
+                        const deferredCandidates = candidates(ready.plan.deferred, edges)
                         // Core settles an abandoned assistant at the next Step.Started.
                         // Reuse the already-computed decision at this preparation so the
                         // first preRender after that settlement lands it, without a third request.
-                        const raw = ready.plan.deferred.length
+                        const raw = deferredCandidates.length
                             ? await options.core.bodies(
                                   id,
                                   [
                                       ...new Set(
-                                          ready.plan.deferred.map(
+                                          deferredCandidates.map(
                                               (record) => record.target.messageID,
                                           ),
                                       ),
@@ -952,19 +1123,23 @@ export function createAppliedCallReconciler(options: {
                                 )
                                 .map((row) => row.id),
                         )
-                        const deferred = ready.plan.deferred.filter((record) =>
+                        const deferred = deferredCandidates.filter((record) =>
                             settled.has(record.target.messageID),
                         )
                         const current = await currentFallbacks(
                             id,
-                            [...ready.plan.records, ...deferred],
+                            [...candidates(ready.plan.records, edges), ...deferred],
                             counter,
                         )
                         const waiting = ready.plan.waiting - deferred.length + current.waiting
                         const records = current.records,
                             kept = new Set(records.map((record) => record.id))
-                        if (!records.length && !ready.plan.retire.length) {
-                            if (!waiting) state.completed = ready.generation
+                        if (
+                            !records.length &&
+                            !ready.plan.retire.length &&
+                            (phase === "optional" || ready.base === (await read()).revision)
+                        ) {
+                            if (!waiting && phase === "optional") state.completed = ready.generation
                         } else {
                             const batch: CoreCommit = {
                                 base: ready.base,
@@ -976,25 +1151,58 @@ export function createAppliedCallReconciler(options: {
                                     ...(ready.plan.deferredSupersede ?? []),
                                 ].filter((edge) => kept.has(edge.by)),
                             }
-                            const result = await commit(id, state, await read(), batch)
-                            if (result.ok) {
-                                accepted(batch, result.revision)
-                                if (!waiting) state.completed = ready.generation
+                            const result = await write(await read(), batch, "ready-reconcile")
+                            if (result.ok && result.batch) {
+                                accepted(result.batch, result.revision)
+                                if (!waiting && phase === "optional")
+                                    state.completed = ready.generation
+                            } else if (stale(result) && phase === "restoring") {
+                                if (
+                                    !(await restore(async () => {
+                                        const fresh = await read(true)
+                                        const calls = new Set(
+                                            fresh.records
+                                                .filter(
+                                                    (entry) => isApplied(entry) && !entry.masked,
+                                                )
+                                                .map((entry) =>
+                                                    recordKey(entry.record as InputRecord),
+                                                ),
+                                        )
+                                        const plan = planAppliedCalls(
+                                            await readEvidence(options.core, id, fresh, calls),
+                                            options.config,
+                                            counter,
+                                            { kind: "preparation" },
+                                            suppressed,
+                                            state.fallback,
+                                        )
+                                        return {
+                                            records: plan.records,
+                                            retire: plan.retire,
+                                            supersede: plan.supersede,
+                                        }
+                                    }, "ready-reconcile"))
+                                )
+                                    return
                             }
                         }
                     }
+                    if (!skipMandatory) checked()
                 }
             } catch (error) {
                 if (error instanceof IcmV2ReadinessDeclined) return
+                if (work.get(id) !== state || options.active?.() === false) return
                 defect(id, state, "ICM applied-call preparation failed; existing input remains", {
                     error: String(error),
                 })
                 return
             }
-            if (!enabled(options.config)) {
+            if (!counter || !suppressed) {
                 state.completed = state.generation
                 return
             }
+            if (phase === "restoring") return
             if (
                 state.job ||
                 state.completed >= state.generation ||
@@ -1035,6 +1243,41 @@ export function createAppliedCallReconciler(options: {
                 })
             state.job = job
             options.track(job)
+        },
+    }
+    const prepareRestore = (
+        facts: Parameters<OwnerHooks["preRender"]>[0],
+        slot?: RestoreSlot,
+        cold = !work.has(facts.sessionID),
+    ) => {
+        if (options.active?.() === false) return async () => {}
+        const run = observation.begin(facts.sessionID, cold),
+            state = get(facts.sessionID)
+        return () => reconciler.run(facts, slot, "restoring", run, state)
+    }
+    const restoreFirst = (facts: Parameters<OwnerHooks["preRender"]>[0], slot?: RestoreSlot) =>
+        prepareRestore(facts, slot)()
+    const afterRestore = (facts: Parameters<OwnerHooks["preRender"]>[0], slot: RecordsSession) => {
+        const state = work.get(facts.sessionID)
+        return state
+            ? reconciler.run(
+                  facts,
+                  slot,
+                  "optional",
+                  observation.begin(facts.sessionID, false),
+                  state,
+              )
+            : Promise.resolve()
+    }
+    const { run: _run, ...api } = reconciler
+    return {
+        ...api,
+        prepareRestore,
+        restoreFirst,
+        afterRestore,
+        async preRender(facts: Parameters<OwnerHooks["preRender"]>[0], slot: RecordsSession) {
+            await restoreFirst(facts, slot)
+            await afterRestore(facts, slot)
         },
     }
 }

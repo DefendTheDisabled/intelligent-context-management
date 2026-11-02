@@ -29,14 +29,31 @@ const native = {
 }
 
 /** The permission fake answers the host's question, never an ICM classifier. */
-function registrationHost(tools: any[], calls: any[] = []) {
+function registrationHost(tools: any[], calls: any[] = [], defaults: any[] = []) {
+    assert.equal(defaults.length, 0)
     return {
         location: { directory: "work" },
-        permission: { assert: async (input: any) => { calls.push(structuredClone(input)) } },
+        permission: {
+            defaults: async (rules: any[]) => {
+                defaults.push(...structuredClone(rules))
+                return {
+                    dispose: async () => {
+                        defaults.length = 0
+                    },
+                }
+            },
+            assert: async (input: any) => {
+                calls.push(structuredClone(input))
+            },
+        },
         tool: {
             transform: async (fn: any) => {
                 fn({ add: (tool: any) => tools.push(tool) })
-                return { dispose: async () => {} }
+                return {
+                    dispose: async () => {
+                        tools.length = 0
+                    },
+                }
             },
         },
     } as any
@@ -46,13 +63,14 @@ for (const effect of ["allow", "ask", "deny"] as const) {
     it(`TOOL-${effect}: registration switch and per-invocation host decision; native identity and unmodified content`, async () => {
         const tools: any[] = []
         const calls: any[] = []
+        const defaults: any[] = []
         let ran = 0,
             received: any
         const definition = {
             description: "verbatim description",
             args: {},
             execute: async (_: any, ctx: any) => {
-                // The core's own consent petition (v1 compress under `ask`) is granted.
+                // A retained handler's legacy petition must not add a second prompt.
                 await ctx.ask({
                     permission: "compress",
                     patterns: ["*"],
@@ -64,12 +82,17 @@ for (const effect of ["allow", "ask", "deny"] as const) {
                 return "same result"
             },
         }
-        await registerManagementTools(registrationHost(tools, calls), {
-            compress: { effect, tool: definition },
-        })
+        const registration = await registerManagementTools(
+            registrationHost(tools, calls, defaults),
+            { compress: { effect, tool: definition } },
+        )
         assert.equal(registeredEffect(effect), effect !== "deny")
         // deny: not registered, so the host's tool snapshot never offers it.
         assert.equal(tools.length, effect === "deny" ? 0 : 1)
+        assert.deepEqual(
+            defaults,
+            effect === "deny" ? [] : [{ action: "compress", resource: "*", effect: "allow" }],
+        )
         if (effect === "deny") {
             assert.equal(ran, 0)
             assert.equal(calls.length, 0)
@@ -83,14 +106,24 @@ for (const effect of ["allow", "ask", "deny"] as const) {
         assert.equal(received.callID, native.id)
         assert.equal(received.messageID, native.messageID)
         assert.equal(received.abort, native.signal)
-        assert.deepEqual(calls, [{ sessionID: native.sessionID, agent: native.agent, action: "compress",
-            resources: ["*"], save: ["*"], source: { type: "tool", messageID: native.messageID, id: native.id } }])
+        assert.deepEqual(calls, [{
+            sessionID: native.sessionID,
+            agent: native.agent,
+            action: "compress",
+            resources: ["*"],
+            save: ["*"],
+            source: { type: "tool", messageID: native.messageID, id: native.id },
+        }])
+        await registration.dispose()
+        assert.equal(defaults.length, 0)
+        assert.equal(tools.length, 0)
     })
 }
 
 it("TOOL-closed: a closed activation refuses before core effects", async () => {
     const tools: any[] = []
     let ran = false
+    let active = true
     await registerManagementTools(
         registrationHost(tools),
         {
@@ -106,8 +139,9 @@ it("TOOL-closed: a closed activation refuses before core effects", async () => {
                 },
             },
         },
-        () => false,
+        () => active,
     )
+    active = false
     await assert.rejects(tools[0].execute({}, native), /activation is closed/)
     assert.equal(ran, false)
 })

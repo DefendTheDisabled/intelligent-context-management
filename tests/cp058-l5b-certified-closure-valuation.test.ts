@@ -8,10 +8,8 @@ import {
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
-import {
-    applyOverflowProtection,
-    resolveQueueCurrencyIdentity,
-} from "../lib/messages/overflow-protection.js"
+import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection.js"
+import { nativeWithheldSibling } from "./native-withheld-sibling-fixture.js"
 import { classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
 import {
     createCertifiedSiblingValuer,
@@ -235,39 +233,17 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
 
     describe("withholding-aware presentation (D2b)", () => {
         it("prices an already-withheld sibling at its NOTICE, not its hidden raw body", async () => {
-            const f = await fixture()
-            setBody(f, "bodyBB", LARGE_BODY)
-            f.state.modelContextLimit = f.state.modelInputLimit = 50_000
-            f.state.contextAwareness.usableCapacity = 50_000
-            setContextCount(f.state, {
-                count: 49_999,
-                usagePct: 100,
-                provenance: "measured",
-                basis: { kind: "establish" },
-            })
-
-            // The REAL overflow producer selects and withholds — no hand-seeded registry.
-            const first = structuredClone(f.raw) as WithParts[]
-            const snap = applyManagement(f.state, f.logger, f.config, first)
-            applyOverflowProtection(
-                f.state,
-                f.logger,
-                f.config,
-                first,
-                snap.view.omittedMessageIds,
-                classifyAsyncCallbacks(f.raw),
-                snap.resolveUnwithheldActive,
-            )
+            // R47: actual Core floor acceptance -> proof/read -> real public compress.
+            // The certifier and valuer below remain the original production functions.
+            const f = await nativeWithheldSibling(LARGE_BODY)
+            try {
             assert.equal(
                 f.state.overflowWithheldCallIds.has("bodyBB"),
                 true,
                 "fixture: the actual overflow producer withheld bodyBB",
             )
 
-            f.ready()
-            const staged: any = await f.compress([f.outputRef("keepAA")], "P", "P")
-            assert.ok(!staged?.isError, "fixture: compress staged")
-            const op: any = f.state.stagedOps.at(-1)
+            const op: any = f.op
             const derived = await certifyFor(f, op)
             assert.deepEqual(
                 await siblingsOf(f, op),
@@ -288,6 +264,7 @@ describe("CP-ctx-058 §5.3 step 4 — certified-closure sibling valuation", () =
             // And it is genuinely valued rather than skipped: the notice still costs more than
             // the stub that replaces it, so the term is a real, non-zero saving.
             assert.ok(value > 0, `the notice is still larger than the induced stub, got ${value}`)
+            } finally { await f.close() }
         })
     })
 

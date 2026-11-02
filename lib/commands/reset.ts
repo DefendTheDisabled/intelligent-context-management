@@ -41,7 +41,7 @@ import {
     resolveManagementCapabilities,
     type ResetIneligibilityCode,
 } from "../state/reset-eligibility"
-import { markPersistPending } from "../state/persistence"
+import { markPersistPending, snapshotPersistedSessionState } from "../state/persistence"
 
 export interface ResetContext {
     client: any
@@ -57,6 +57,10 @@ export interface ResetContext {
      * first-presentation check.
      */
     invoker?: ToolCallBoundary
+    /** Native entry persists irreducible history before this handler installs transients. */
+    persistCandidate?: (
+        candidate: ReturnType<typeof snapshotPersistedSessionState>,
+    ) => Promise<boolean>
 }
 
 /**
@@ -119,6 +123,23 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
         return { success: false, message }
     }
 
+    if (ctx.persistCandidate) {
+        const candidate = snapshotPersistedSessionState(state)
+        const awareness = candidate.session.contextAwareness
+        if (!awareness || typeof awareness !== "object" || Array.isArray(awareness))
+            throw new Error("reset snapshot lacks serialized context awareness")
+        candidate.session.contextAwareness = {
+            ...awareness,
+            managementCycleCount:
+                state.contextAwareness.managementCycleCount +
+                (state.contextAwareness.managementPhaseActive && state.phaseHadManagementTool
+                    ? 1
+                    : 0),
+        }
+        if (!(await ctx.persistCandidate(candidate)))
+            throw new Error("ICM reset control candidate could not be persisted")
+    }
+
     // === STATE TRANSITION (§5.1) ===
     // The predicate has already guaranteed the queue is empty, so nothing below can destroy
     // agent-authored work. `handleReset` runs inside the caller's exclusive mutation lane
@@ -131,7 +152,7 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // WORK/assessment entry, or an active phase with no successful apply, settles nothing.
     if (state.contextAwareness.managementPhaseActive && state.phaseHadManagementTool) {
         state.contextAwareness.managementCycleCount++
-        markPersistPending(state, "reset-entry-cycle-settlement")
+        if (!ctx.persistCandidate) markPersistPending(state, "reset-entry-cycle-settlement")
         logger.info("Reset settled one earned cycle credit before retargeting", {
             managementCycleCount: state.contextAwareness.managementCycleCount,
         })
@@ -244,6 +265,7 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
         ? { invoker, appended: false, presentationPending: true, retargetedPhase }
         : null
     state.resetEndThisPreparation = null
+    if (ctx.persistCandidate) state.initControlRecord = null
 
     // §5.1 item 8 — touch nothing else: `activated`, evidence, latch, `resetCount`,
     // accumulation state, and the journals/floor/high-water are all unchanged at entry.

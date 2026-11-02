@@ -43,6 +43,9 @@ export interface RequestContext {
     sessionID?: string
     /** The response record being prepared (H4). */
     responseID?: string
+    /** Internal v2 composition key for a post-floor suffix. Never a response/clock identity,
+     * never read from host input; ordinary v1 preparations keep prep:<responseID>. */
+    noticeKey?: string
     /** The model serving THIS request, including a content-filter fallback (§4.8). */
     servingModel?: ServingModel
     /** Absent when the host supplied no policy (an older host). */
@@ -115,6 +118,10 @@ export function readTransformInput(input: unknown): RequestContext {
  */
 export const effectiveDelivery = (ctx: RequestContext): RequestOnlyPolicy =>
     ctx.requestOnly === "refuse" ? "refuse" : "allow"
+
+/** Both the composer and its deferred shown callbacks must capture the SAME key. */
+export const preparationNoticeKey = (ctx: RequestContext): string | null =>
+    ctx.responseID ? ctx.noticeKey ?? `prep:${ctx.responseID}` : null
 
 /** Whether this request's host supplied a delivery policy at all (a host carrying H4). */
 export const hostSuppliesPolicy = (ctx: RequestContext): boolean => ctx.requestOnly !== undefined

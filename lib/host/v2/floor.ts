@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { planWithholdingRecovery, withholdingLocatorDigest } from "./withholding"
 import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
 import type { SessionState, StagedOperation } from "../../state/types"
@@ -10,8 +11,10 @@ import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
 import { projectPostInstallState } from "../../tools/execute"
 import { measureMessageTokensFor } from "../../tools/compress"
 import { createCertifiedSiblingValuer } from "../../messages/certified-closure-valuation"
-import { capturePreApplyEvidence } from "../../state/reset-eligibility"
-import { collectCandidates, selectCandidates, buildOverflowReplacementNotice, resolveQueueCurrencyIdentity, type OverflowCandidate } from "../../messages/overflow-protection"
+import { capturePreApplyEvidence, qualifiesForCapacityEvidence, qualifiesForResetCompletion, postApplyThresholdPct, type PreApplyEvidenceCapture } from "../../state/reset-eligibility"
+import { completeAppliedReset } from "../../state/phase-lifecycle"
+import { markPersistPending } from "../../state/persistence"
+import { collectCandidates, selectCandidates, buildOverflowReplacementNotice, resolveQueueCurrencyIdentity, enterOverflowPhase, type OverflowCandidate } from "../../messages/overflow-protection"
 import { classifyAsyncCallbacks } from "../../messages/async-task-return"
 import { buildManagementActiveView } from "../../messages/target-classification"
 import { stableCanonicalJson } from "../../state/fingerprints"
@@ -27,7 +30,7 @@ import type { CoreRecord } from "./records/types"
 import { ICM_RECORD_META_VERSION } from "./records/meta"
 import { creditAfterReading, decodeAccountingDelta, readingCount, sameAccountingPresentation, type AccountingDelta } from "./accounting-facts"
 import { applicationPartition, applicationPrice, priceApplicationChange } from "./application-accounting"
-import { encodeIcmV2StateForSession, assertIcmReady, beginIcmApplication, commitIcmV2State, type IcmV2Application } from "./state-commit"
+import { encodeIcmV2StateForSession, assertIcmReady, beginIcmApplication, settleIcmV2Normalization, icmApplication } from "./state-commit"
 import { decodeIcmV2State } from "./state"
 
 type Input = Parameters<OwnerHooks["floor"]>[0]
@@ -40,7 +43,11 @@ interface OfferedBatch {
     installation?: AccountingInstallation
     products?: Pick<FinishedGraph, "graph" | "regions">
     stats: Record<string, number>
+    census?: FloorSelectionCensus
     plan?: AppliedCallPlan
+    queueApplied?: NonNullable<SessionState["overflowQueueAppliedThisStep"]>
+    evidence?: PreApplyEvidenceCapture
+    queuePostTokens?: number | null
     accepted?: number
 }
 interface Offer {
@@ -52,6 +59,11 @@ interface Offer {
     ops: readonly StagedOperation[]
     batches: OfferedBatch[]
 }
+export interface FloorSelectionCensus {
+    readonly eligibleCount: number
+    readonly selectedCount: number
+    readonly withholdingCapped: boolean
+}
 export interface FloorFacts {
     readonly revisions: readonly number[]
     readonly recordIDs: readonly string[]
@@ -59,6 +71,19 @@ export interface FloorFacts {
     readonly figure?: number
     readonly assistantMessageID?: string
     readonly attempt?: number
+    /** Bounded late + prepare receipts, written ONLY after the own-ID/author/delta proof. */
+    readonly acceptedReceipts: readonly FloorReceipt[]
+}
+export interface FloorReceipt {
+    readonly mode: Input["mode"]
+    readonly assistantMessageID: string
+    readonly attempt: number
+    readonly revision: number
+    readonly recordIDs: readonly string[]
+    readonly retiredIDs: readonly string[]
+    readonly tier0Applied: boolean
+    readonly queueApplied?: NonNullable<SessionState["overflowQueueAppliedThisStep"]>
+    readonly census?: FloorSelectionCensus
 }
 /** At most late + its new preparation. Only own products and numeric receipts survive floor(). */
 export interface FloorState { offers: Offer[]; facts?: FloorFacts }
@@ -119,7 +144,9 @@ function replacement(candidate: OverflowCandidate, view: CountingView, counter: 
     return { candidate: { ...candidate, netSaved }, text, record: { id: `icm_floor_${randomUUID()}`, kind: "replace",
         ...(candidate.kind === "async-region" || counted ? { field: "text" as const, target: { messageID: address.row as any } } :
             { field: "tool.output" as const, target: { messageID: address.row as any, callID: address.callID! } }),
-        value, recoverable: true, meta: { v: ICM_RECORD_META_VERSION, kind: "withholding", tier: candidate.tier, withheldTokens: candidate.outputTokens, counter: counter.kind } } }
+        value, recoverable: true, meta: { v: ICM_RECORD_META_VERSION, kind: "withholding", tier: candidate.tier, withheldTokens: candidate.outputTokens, counter: counter.kind,
+            ...(candidate.kind === "async-region" ? { withholdingLocator: withholdingLocatorDigest({ ...candidate.entry,
+                parentSessionId: state.sessionId!, parentMessageId: address.row, partId: `${address.row}#0` }) } : {}) } } }
 }
 function replaceIn(view: CountingView, replacements: readonly Pick<Replacement, "candidate" | "text">[]): CountingView {
     const after = cloneView(view)
@@ -193,6 +220,7 @@ export function createIcmV2Floor(options: Accounting & {
         let basis: PolicyBasis | null = null, projected = cloneStateForValuation(live), finished: FinishedGraph | undefined
         let plan: AppliedCallPlan | undefined, compiled: ReturnType<typeof compileRecordChange> | undefined
         let valued: Awaited<ReturnType<Accounting["valueFloorApplication"]>> | undefined
+        let evidence: PreApplyEvidenceCapture | undefined
         let afterQuotes = quotes
         if (ops.length) try {
             basis = slot.queueBasis ?? await options.readBasis(slot, remaining(), current)
@@ -209,9 +237,11 @@ export function createIcmV2Floor(options: Accounting & {
                 commitBoundary: boundary, ...valuation, path: "overflow-preflight", logger })
             if (!bound) throw new Error("ICM floor queue cannot bind whole")
             const ready = prepareDegradedCommitCandidate(local, prepared, bound), effects = valueQueueApplication(ready, bound, valuation, logger)
-            projected = projectPostInstallState(local, ready, bound, Date.now(), capturePreApplyEvidence(local, config.contextAwareness.thresholds.managementPhase, "overflow"), config, messages, effects)
+            evidence = capturePreApplyEvidence(local, config.contextAwareness.thresholds.managementPhase, "overflow")
+            projected = projectPostInstallState(local, ready, bound, Date.now(), evidence, config, messages, effects)
             finished = { graph: projected.outputAuthority, regions: projected.manage.regionRevisions, state: { ...slot.ownerState,
                 stats: { ...projected.stats }, blockLabelHighWater: Math.max(slot.ownerState.blockLabelHighWater, projected.outputAuthority.nextCompressBlockId - 1) } }
+            finished = { ...finished, withholding: planWithholdingRecovery(basis, finished, live, config, logger) }
             plan = planApplicationAppliedCalls(basis, finished, config, selection.counter, { kind: "preparation" }, selection.suppressed)
             if (clock() - start > 100) plan = deferred(plan)
             const beforeInputs = activeInputs(basis), value = token?.valueApplication ?? options.valueFloorApplication
@@ -255,7 +285,13 @@ export function createIcmV2Floor(options: Accounting & {
             const afterFigure = scopes.get(recovery.kind)!.figure
             const relief = !tier0 ? 0 : unknown ? initial?.raw?.total ?? initial?.total ?? 0 :
                 data.figure !== undefined && afterFigure !== undefined ? data.figure - afterFigure : 0
-            const selected = selectCandidates(replacements.map((r) => r.candidate), Math.max(0, need - relief), config.contextAwareness.overflowProtection)
+            const selectionNeed = Math.max(0, need - relief)
+            const selected = selectCandidates(replacements.map((r) => r.candidate), selectionNeed, config.contextAwareness.overflowProtection)
+            // v1's cap predicate over THIS branch's actual selector input/output. Unmet
+            // recovery is selected relief < residual need; no new pricing or candidate walk.
+            const census: FloorSelectionCensus = { eligibleCount: replacements.length, selectedCount: selected.length,
+                withholdingCapped: selected.length > 0 && selected.length >= config.contextAwareness.overflowProtection.maxWithheldOutputs &&
+                    replacements.length > selected.length && selected.reduce((total, candidate) => total + candidate.netSaved, 0) < selectionNeed }
             const chosen = replacements.filter((r) => selected.includes(r.candidate)), after = replaceIn(view, chosen)
             if (!tier0 && !chosen.length) return
             const composed = counters.map((counter) => composition(local, quotes.get(counter.kind)!, scopes.get(counter.kind)!, after,
@@ -270,9 +306,12 @@ export function createIcmV2Floor(options: Accounting & {
                 state: encodeIcmV2StateForSession(input.sessionID, own.state), delta }
             const stats = tier0 ? Object.fromEntries(Object.entries(own.state.stats).flatMap(([key, value]) =>
                 typeof value === "number" && typeof (beforeStats as any)[key] === "number" ? [[key, value - (beforeStats as any)[key]]] : [])) : {}
-            return { name: tier0 || !compiled ? "commit" : "fallback", batch, installation: own.installation, stats,
+            return { name: tier0 || !compiled ? "commit" : "fallback", batch, installation: own.installation, stats, census,
                 freshRetire: (batch.retire ?? []).filter((id) => !basis?.view.records.find((r) => r.id === id)?.retired),
-                ...(tier0 ? { products: { graph: finished!.graph, regions: finished!.regions }, plan } : {}) }
+                ...(tier0 ? { products: { graph: finished!.graph, regions: finished!.regions }, plan,
+                    evidence, queuePostTokens: valued!.effects.removalGuard?.count ?? projected.contextAwareness.lastTokenCount,
+                    queueApplied: { opCount: ops.length, totalDelta: valued!.effects.totalDelta,
+                        guardedRemoval: !!valued!.effects.removalGuard?.withheldCredit, completedReset: false } } : {}) }
         }
         const commit = build(!!compiled), fallback = compiled ? build(false) : undefined
         const batches = [commit, fallback].filter((batch): batch is OfferedBatch => !!batch)
@@ -287,11 +326,19 @@ export function createIcmV2Floor(options: Accounting & {
     }
     const observe = async (sessionID: string, revision: number) => {
         const slot = getSlot(sessionID), s = state(slot), offers = s.offers
-        assertIcmReady(options.context, sessionID, slot)
         const head = () => Math.max(slot.latestViewRevision ?? 0, slot.accounting?.expectedRevision ?? 0)
         const guard = (known: number) => () => getSlot(sessionID) === slot && (options.state ? state(slot) : slot.floor) === s && s.offers === offers && head() === known
         const known = head(), pending = offers.filter((o) => o.base < revision && o.batches.every((b) => b.accepted === undefined))
-        if (!pending.length) return guard(known)
+        if (!pending.length) { assertIcmReady(options.context, sessionID, slot); return guard(known) }
+        // A previously observed OWN acceptance can prove normalization absent. Otherwise
+        // reserve before reading its receipt: Core may stop waiting without cancelling us.
+        const knownClean = slot.accounting && slot.accounting.expectedRevision >= revision && pending.every((offer) =>
+            offer.batches.some((batch) => [...slot.accounting!.commits.values()].some((commit) =>
+                commit.revision > offer.base && commit.revision <= revision && !commit.deltaStale &&
+                commit.authorSeq === offer.tail && equal(commit.delta, batch.batch.delta))))
+        const operation = knownClean && !icmApplication(slot) ? undefined : beginIcmApplication(options.context, sessionID, slot, true)
+        let unsettled = false
+        try {
         const cached = options.metadata?.(slot)
         const view = cached && cached.revision >= Math.max(revision, known) ? cached : await options.context.view(sessionID as any, { presented: false, since: Math.min(...pending.map((o) => o.base)) })
         if (!guard(known)() || view.revision < known) return
@@ -306,36 +353,46 @@ export function createIcmV2Floor(options: Accounting & {
         })))
         for (const match of matches.sort((a, b) => a.commit.revision - b.commit.revision)) {
             if (matches.filter((other) => other.commit.revision === match.commit.revision).length !== 1) continue
-            const { batch, commit } = match, live = policy(slot)
-            let actual: Awaited<ReturnType<Accounting["revalue"]>> | undefined, repaired: Awaited<ReturnType<ContextDomain["commit"]>> | undefined
-            let operation: IcmV2Application | undefined
+            const { offer, batch, commit } = match, live = policy(slot)
+            let settlement: Awaited<ReturnType<typeof settleIcmV2Normalization<Awaited<ReturnType<Accounting["revalue"]>>>>> | undefined
+            let actual: Awaited<ReturnType<Accounting["revalue"]>> | undefined
             if (commit.normalized?.length) {
-                operation = beginIcmApplication(options.context, sessionID, slot)
+                if (!operation) throw new Error("ICM normalization contradicted an accepted clean receipt")
+                unsettled = true
                 if (view.records.some((r) => r.createdSeq > commit.revision || (r.retired?.rev ?? 0) > commit.revision))
                     throw new Error("ICM normalized floor has newer presentation; installation requires reconciliation")
-                actual = await options.revalue(sessionID, view, commit.revision)
-                operation.check(); if (!guard(known)()) { operation.finish(); return }
-                const delta = { correctsRevision: commit.revision, value: actual.delta }
-                repaired = await commitIcmV2State(options.context, sessionID as any, { base: view.revision,
-                    author: { kind: "preparation" }, state: actual.state, delta }, operation)
-                if (!repaired.ok) throw new Error("ICM accepted floor remains unsettled: correction CAS rejected")
-                operation.check(); if (!guard(known)()) { operation.finish(); return }
+                settlement = await settleIcmV2Normalization(options.context, sessionID as any, {
+                    view, revision: commit.revision, author: { kind: "preparation" }, operation,
+                    revalue: (basis, accepted) => options.revalue(sessionID, basis, accepted),
+                })
+                actual = settlement.value
+                operation.check(); if (!guard(known)()) return
+                unsettled = false
             }
             batch.accepted = commit.revision
             const installable = (!!actual || !commit.deltaStale) && !view.records.some((record) => record.createdSeq > commit.revision || (record.retired?.rev ?? 0) > commit.revision)
             options.observeCommit(sessionID, { ...batch.batch, author: { kind: "preparation" } }, { ok: true, revision: commit.revision,
                 normalized: commit.normalized, closure: view.records.filter((r) => r.retired?.reason === "closure" && r.retired.rev === commit.revision).map((r) => r.id) }, commit.authorSeq,
                  new Map(batch.batch.records.flatMap((r) => r.kind === "carrier" ? [[r.id, view.records.find((v) => v.id === r.id)?.anchorSeq!]] : [])))
-            if (actual && repaired?.ok) {
-                options.observeCommit(sessionID, { base: view.revision, records: [], author: { kind: "preparation" },
+            if (actual && settlement) {
+                if (settlement.receipt) options.observeCommit(sessionID, { base: settlement.base, records: [], author: { kind: "preparation" },
                     state: encodeIcmV2StateForSession(sessionID as any, actual.state), delta: { correctsRevision: commit.revision, value: actual.delta } },
-                repaired, commit.authorSeq)
-                slot.latestViewRevision = repaired.revision
+                settlement.receipt, commit.authorSeq)
+                slot.latestViewRevision = settlement.head
             }
             if (batch.products) {
                 slot.queueBasis = null; live.queueApplicationGeneration++; live.managementAppliedSinceNotice = true
                 live.phaseHadManagementTool = true; live.turnHasUnresolvedManagementRetry = false
-                live.lastManagementSucceeded = false // Autonomous recovery is not successful agent tool use.
+                // This is transport recovery, not an agent tool's successful result.
+                live.lastManagementSucceeded = false
+                // Own receipt proof, not Core's late-only outcome report. Object identity keeps
+                // operations staged during any await out of this accepted snapshot's clear.
+                const remove = new Set(offer.ops)
+                live.stagedOps = live.stagedOps.filter((op) => !remove.has(op)); rebuildStagedPrimaryTargets(live)
+                if (!live.stagedOps.length) restComposedPlan(live)
+                else storeComposedPlan(live, { valid: false, displaySummaries: [], errors: [{ code: "floor-targets-changed",
+                    message: "Rebuild the staged plan against current history before applying it." }] })
+                logger.info("Overflow queue-execution applied", { opCount: remove.size, revision: commit.revision })
                 if (installable && actual?.effects.acceptedProducts) {
                     Object.assign(live, actual.effects.acceptedProducts); live.stats = structuredClone(actual.state.stats)
                 } else if (installable) { live.outputAuthority = batch.products.graph; live.manage.regionRevisions = batch.products.regions
@@ -343,30 +400,46 @@ export function createIcmV2Floor(options: Accounting & {
             }
             options.applied(sessionID as any, batch.plan, commit.revision)
             options.adoptFloor(sessionID, installable ? actual?.effects.acceptedInstallation ?? batch.installation : undefined, actual?.delta ?? commit.delta, commit.revision)
+            if (batch.products) {
+                live.contextAwareness.lastManagementTimestamp = Date.now()
+                if (batch.evidence && qualifiesForCapacityEvidence(batch.evidence, offer.ops.length)) live.capacityManagementOccurred = true
+                // Only reset settlement can close at this boundary. Ordinary overflow application
+                // never arms execute's auto-close latch. A newly staged tail defers settlement.
+                const completesReset = !!batch.evidence && installable && live.resetActive && !live.stagedOps.length &&
+                    qualifiesForResetCompletion(batch.evidence, offer.ops.length,
+                        postApplyThresholdPct(live, batch.queuePostTokens ?? null), batch.queuePostTokens)
+                if (completesReset) {
+                    completeAppliedReset(live, Date.now())
+                    if (batch.batch.records.some((record) => (record.meta as any)?.kind === "withholding"))
+                        enterOverflowPhase(live, live.contextAwareness.lastTokenCount, logger)
+                }
+                if (batch.queueApplied) batch.queueApplied = { ...batch.queueApplied, completedReset: completesReset }
+                markPersistPending(live, "overflow-queue-apply")
+            }
+            live.overflowEventThisStep = true
+            live.overflowQueueAppliedThisStep = batch.queueApplied
             if (view.state) { const stored = actual?.state ?? decodeIcmV2State(view.state); if (stored.writerSessionID === sessionID) slot.ownerState = stored }
             s.facts = { revisions: [...s.facts?.revisions ?? [], commit.revision], recordIDs: [...s.facts?.recordIDs ?? [], ...batch.batch.records.map((r) => r.id)],
-                retiredIDs: [...s.facts?.retiredIDs ?? [], ...batch.batch.retire ?? []] }
-            operation?.finish()
+                retiredIDs: [...s.facts?.retiredIDs ?? [], ...batch.batch.retire ?? []],
+                acceptedReceipts: [...s.facts?.acceptedReceipts ?? [], { mode: offer.mode, assistantMessageID: offer.assistantMessageID,
+                    attempt: offer.attempt, revision: commit.revision, recordIDs: batch.batch.records.map((r) => r.id),
+                    retiredIDs: [...batch.batch.retire ?? []], tier0Applied: !!batch.products, queueApplied: batch.queueApplied,
+                    census: batch.census }].slice(-2) }
         }
         slot.latestViewRevision = Math.max(slot.latestViewRevision ?? 0, view.revision)
         return guard(head())
+        } finally {
+            if (operation) {
+                if (unsettled && getSlot(sessionID) === slot && !slot.released) operation.suspend()
+                else operation.finish()
+            }
+        }
     }
     const preRender: OwnerHooks["preRender"] = async (facts) => { await observe(facts.sessionID, facts.revision) }
     const prepared: OwnerHooks["prepared"] = async (input) => {
         const current = await observe(input.sessionID, input.revision)
         if (!current?.()) return
-        const slot = getSlot(input.sessionID), s = state(slot), report = input.floor
-        const accepted = s.offers.filter((offer) => offer.mode === report?.mode).flatMap((offer) => offer.batches.filter((batch) =>
-            report?.accepted === "commit" && batch.name === "commit" && batch.products && batch.accepted !== undefined && batch.accepted <= input.revision).map((batch) => ({ offer, batch })))
-        if (accepted.length === 1) {
-            const remove = new Set(accepted[0].offer.ops), live = policy(slot)
-            live.stagedOps = live.stagedOps.filter((op) => !remove.has(op)); rebuildStagedPrimaryTargets(live)
-            if (!live.stagedOps.length) restComposedPlan(live)
-            else storeComposedPlan(live, { valid: false, displaySummaries: [], errors: [{ code: "floor-targets-changed",
-                message: "Rebuild the staged plan against current history before applying it." }] })
-            slot.queueBasis = null
-            logger.info("Overflow queue-execution applied", { opCount: remove.size, revision: accepted[0].batch.accepted })
-        }
+        const slot = getSlot(input.sessionID), s = state(slot)
         const frame = options.getFrame(input.sessionID)
         if (s.facts && frame?.assistantMessageID === input.assistantMessageID && frame.attempt === input.attempt && frame.revision === input.revision)
             s.facts = { ...s.facts, figure: frame.figure, assistantMessageID: frame.assistantMessageID, attempt: frame.attempt }

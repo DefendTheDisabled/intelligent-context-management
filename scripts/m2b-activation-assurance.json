@@ -1,0 +1,86 @@
+{
+    "scope": "CP-ctx-074 native activation and C-15 command integration; in-process native-shaped domains, no native venue or provider",
+    "tests": [
+        {
+            "file": "tests/host-v2-activation.test.ts",
+            "positive": "one real owner registration; lifecycle policy; actual server setup emits CLI/bin coordinates projected against scripts/v2/build.ts's flat layout; configuration-derived permission defaults start empty and are installed before tools; IPC init commits before live phase",
+            "negative": "old lib/cli.js and parent-bin coordinates; missing/incompatible API; missing K-13 method; default/tool installation failure; denied registration; native IPC with no reporter refuses log-sweep with zero instrumented maintenance IO",
+            "doesNotEstablish": "physical packet inventory, native CLI process, public native host-log sink (absent at fe23; unimplemented C-18), provider-bound bytes, full packet, real accounts, native A6 or scale"
+        },
+        {
+            "file": "tests/host-v2-native-commands.test.ts",
+            "positive": "actual init/reset handler ordering; tool/session invoker source and seq; single CAS rebase preserves newer stats; exact source-gated environment and v2 CLI coordinates",
+            "negative": "missing or forged call/message; wrong source row; plugin bash treated as non-native; absent session-shell row bounded to two seconds; Core author refusal; no inherited token or identity; no v1-default behavior change",
+            "doesNotEstablish": "live session-shell scheduling, independently serialized lifecycle/command races, full C-15 operator surface or release packaging"
+        },
+        {
+            "file": "tests/host-v2-tool-permission.test.ts",
+            "positive": "actual producer populates initially empty defaults; simulated fe23 Q-AG order retains named/per-agent/session choice; legacy ask maps to allow; composed unload removes defaults and tools",
+            "negative": "without registration wildcard deny hides tools; named and per-agent/session denies or asks still reach the host's assertion; cleanup attempts both resources when one rejects",
+            "doesNotEstablish": "real Core discovery/execution matrix or actual user permission dialog; no production rule evaluator added"
+        }
+    ],
+    "physicalInventory": {
+        "file": "scripts/m2b-activation-controls.json",
+        "runner": "scripts/m1b-guard-controls.mjs",
+        "status": "Authored mutation array. Expected outcomes are predictions, not observed kills or survivors. This artifact author performs only source preflight and optional unmodified test selection; parent owns frozen-copy mutation execution.",
+        "preflightArguments": ["--m2b", "--preflight", "scripts/m2b-activation-controls.json"],
+        "sourceMatching": "Every FROM must have one exact current-source site, with the runner's LF/CRLF normalization. No occurrence selectors or relaxed regular-expression source replacements.",
+        "killRule": "scripts/m1b-control-outcome.mjs accepts a kill only when every non-aggregate TAP failure diagnostic is ERR_ASSERTION. Compiler, module-load, timeout and other invalid failures are not kills.",
+        "baselineRule": "Each selected unmodified baseline must exit zero, execute at least one passing case and publish a root TAP Subtest matching the pattern. The scaffold pattern intentionally selects the named root suite, not only an indented SHELL child that the runner cannot recognize.",
+        "groups": [
+            {
+                "target": "server.ts",
+                "purpose": "Actual setup's flat CLI and adjacent shim, using the producer test and builder-derived inventory rather than arbitrary helper options."
+            },
+            {
+                "target": "lib/host/v2/activation-services.ts",
+                "purpose": "Unsupported/failure cleanup, reference-counted binding lifetime and a prepared owned session's positive shell admission."
+            },
+            {
+                "target": "lib/host/v2/command-services.ts",
+                "purpose": "Call identity and native semantic binding, genuine session-shell row, actual message/seq/author, one-row targeted body request, bounded/early-stop arrival, Core rejection, fresh-state rebase, unrelated K8 anchor, reset credit/control retirement."
+            },
+            {
+                "target": "lib/commands/init-management.ts",
+                "purpose": "Candidate before live phase and selection of the native Core callback rather than the legacy-only sidecar branch."
+            },
+            {
+                "target": "lib/commands/reset.ts",
+                "purpose": "Required candidate before transient elevation, with the refusal/ordering test selected to avoid counting an unrelated raw TypeError as a kill."
+            },
+            {
+                "target": "lib/host/v2/shell.ts",
+                "purpose": "Enrolled-source admission, required tool call ID, Windows case-variant identity/credential shadowing, and no early native-ID stamping."
+            },
+            {
+                "target": "lib/host/cli-env.ts",
+                "purpose": "Explicit session-source exception only, no unsourced legacy fallback, native tool call identity, message/source coordinates, and unchanged v1 default."
+            },
+            {
+                "target": "lib/host/v2/tools.ts",
+                "purpose": "Config/all-denied omission, required K13 capability, legacy ask normalization, actual default production and ordering before tools, ownership of both resources, native per-call assert and post-ask active check."
+            },
+            {
+                "target": "lib/ipc-server.ts",
+                "purpose": "Native absence cannot become the dead legacy reporter; explicit reporter and its failure-status callback are honored. No claim that a public native host-log sink exists."
+            }
+        ],
+        "equivalentControls": [
+            {
+                "id": "activation-equivalent-source-comparison",
+                "reason": "Both expressions compare the same captured local source variable to the same string literals with strict equality and the same OR order. Swapping each strict-equality operand changes neither value, evaluation side effects nor short-circuit behavior. Expected survival is a deliberate classification control, not measured survival."
+            }
+        ],
+        "limits": [
+            "This is not formal or exhaustive guard coverage. A source-site preflight establishes applicability only, not compilation, named-baseline execution, assertion kills or real-Core behavior.",
+            "The ownership-liveness mutant rejects a valid prepared session; it is not an independent mutation proof of every released/unprepared-slot rejection.",
+            "The native rebase control replaces fresh recomposition with the first candidate, observed by the concurrent-stats witness. That witness checks two attempts after one stale response; it does not exercise a second stale response or prove the shared writer's universal one-retry ceiling.",
+            "The native-versus-legacy control proves the Core callback is selected instead of a legacy-only save. It does not independently detect an extra sidecar write added alongside a successful Core callback.",
+            "The cited command tests lack isolated negatives for an absent IPC message/source tag, a session source accompanied by a call ID, provider-executed tool rows, and source seq/epoch/release changing between authorization and rebasing. No coverage of those guards is inferred from this inventory.",
+            "The reused tests exercise cliIdentity and construct IPC payloads, not an actual lib/cli.ts process. Serialized CLI field transport remains a parent Native/integration obligation, not a claimed physical control here.",
+            "The cleanup tests exercise a defaults-disposer rejection after the tool disposer succeeds. They do not independently show continuation after the first tool disposer itself rejects.",
+            "Physical inventory, compiled CLI define, native S3 tool callback, user-shell scheduling, first-presentation/reset-delivery causality and the parent's separate integration controls remain outside this artifact-only task."
+        ]
+    }
+}

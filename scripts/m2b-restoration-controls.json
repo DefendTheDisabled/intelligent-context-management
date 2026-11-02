@@ -1,0 +1,4 @@
+[
+    {"id":"ri-lifecycle-reseed","file":"lib/host/v2/applied-calls.ts","from":"state.seeded = false","to":"state.seeded = true","tests":["tests/host-v2-applied-calls.test.ts"],"pattern":"M2b restoration invalidation: a reverted|M2b restoration invalidation: revived character","expect":"killed"},
+    {"id":"ri-seed-generation","file":"lib/host/v2/applied-calls.ts","from":"state.seeded = state.generation === observedGeneration","to":"state.seeded = true","tests":["tests/host-v2-applied-calls.test.ts"],"pattern":"M2b restoration invalidation: an older metadata","expect":"killed"}
+]

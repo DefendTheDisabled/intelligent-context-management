@@ -1,0 +1,11 @@
+[
+    {
+        "id": "r60-assistant-source-text-is-echo-cleaned",
+        "file": "lib/host/v2/policy-view.ts",
+        "from": "row && row.type !== \"location-switched\" && !row.nativeWindow",
+        "to": "row && row.type !== \"location-switched\" && !row.nativeWindow && row.type !== \"assistant\"",
+        "tests": ["tests/host-v2-r60-text-cleaning.test.ts"],
+        "pattern": "^R60:",
+        "expect": "killed"
+    }
+]

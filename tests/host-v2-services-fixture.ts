@@ -1,0 +1,183 @@
+import assert from "node:assert/strict"
+import type { Message, LLMRequest } from "@opencode/ai/effect"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { defaultConfig, deepCloneConfig } from "../lib/config"
+import { createIcmV2DriverServices } from "../lib/host/v2/driver-services"
+import { createIcmV2Owner } from "../lib/host/v2/owner"
+import { createIcmV2RequestDriver, type IcmV2ContextEvent } from "../lib/host/v2/request-driver"
+import { createIcmV2Observation } from "../lib/host/v2/observation"
+import { createAppliedCallReconciler } from "../lib/host/v2/applied-calls"
+import { createPolicyEventWriter } from "../lib/host/v2/policy-event"
+import type { ContextDomain, PreRenderFacts, Reading } from "../lib/host/v2/owner-contract"
+import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
+import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
+import { createS14Fixture } from "./instruments/icm3-s14-fixture"
+
+export const id = (value: string) => `msg_${value}` as Reading["assistantMessageID"]
+export const usage = () => ({ input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } })
+export const model = facts().model
+export const body = "the original recoverable evidence ".repeat(300)
+export const row = (seq: number, name: string, type: string, extra: object) => ({ seq, message: decodeRow({
+    id: id(name), type, ...(type === "assistant" ? { agent: "build", model } : {}),
+    time: { created: seq * 100, ...(type === "assistant" ? { completed: seq * 100 + 1 } : {}) }, ...extra,
+}) })
+export const initialRows = () => [
+    row(1, "goal", "user", { text: "Investigate the evidence" }),
+    row(2, "body", "assistant", { content: [{ type: "tool", id: "call_read", name: "read",
+        state: { status: "completed", input: { path: "source.ts" }, content: [{ type: "text", text: body }] },
+        time: { created: 200, completed: 201 } }] }),
+    row(3, "reading", "assistant", { content: [{ type: "text", text: "findings" }], tokens: usage() }),
+]
+export const request = (messages: Message[]): LLMRequest => ({ messages, system: [], tools: [] } as unknown as LLMRequest)
+
+export interface ServicesFixture {
+    config: ReturnType<typeof deepCloneConfig>
+    core: ReturnType<typeof createFake>
+    context: ContextDomain
+    services: ReturnType<typeof createIcmV2DriverServices>
+    owner: ReturnType<typeof createIcmV2Owner>
+    driver: ReturnType<typeof createIcmV2RequestDriver>
+    ordinaryCounters: Awaited<ReturnType<typeof createOrdinaryCounterRegistry>>
+    reading: Reading
+    prepare: (selected?: Reading, capacity?: PreRenderFacts["capacity"]) => Promise<PreRenderFacts>
+    event: (name: string, growth?: string) => IcmV2ContextEvent
+    sources: (event: IcmV2ContextEvent) => Map<Message, { row: ReturnType<typeof id>; item?: number }>
+    calls: { view: number; allBodies: number; targetedBodies: number; readings: number; changes: number }
+    clearCalls: () => void
+    commits: Array<Parameters<ContextDomain["commit"]>[1]>
+    logs: string[]
+    details: { text: string; data: unknown }[]
+    logger: any
+    dropped: number[]
+    reconciles: () => number
+    close: () => Promise<void>
+}
+
+/** Extracted without changing the 19 driver-services assertions. Service-only composition:
+ * actual C0 lifecycle/reader/accounting/floor/driver/policy writer, NOT a native runner.
+ * Source rows, provider usage, config and explicit phase setup are fixture inputs.
+ * No expected-policy branches, supplied figures or fabricated acceptance proofs. */
+export async function harness(change?: (config: ReturnType<typeof deepCloneConfig>) => void, inputs: {
+    rows?: ReturnType<typeof initialRows>
+    budgets?: Parameters<typeof createFake>[1]["budgets"]
+    model?: typeof model
+    delivery?: "allow" | "refuse"
+    synthetic?: Parameters<typeof createIcmV2RequestDriver>[0]["synthetic"]
+    snapshot?: Parameters<typeof createFake>[1]["snapshot"]
+    reading?: Reading
+    wrapCommit?: (commit: ContextDomain["commit"]) => ContextDomain["commit"]
+    wrapChanges?: (changes: ReturnType<typeof createS14Fixture>) => ReturnType<typeof createS14Fixture>
+    sessionID?: typeof SESSION
+} = {}): Promise<ServicesFixture> {
+    const sessionID = inputs.sessionID ?? SESSION
+    const config = deepCloneConfig(defaultConfig)
+    config.compactionAuto = false
+    config.snapshots = "off"
+    config.manageNotification = "off"
+    config.contextAwareness.mode = "optimize"
+    config.contextAwareness.modelModes = {}
+    config.contextAwareness.accumulationInterval = { optimize: 200000, cyclic: 0, compact: 250000 }
+    config.contextAwareness.stepProtection = 0
+    config.stepProtection.enabled = false
+    config.tools.settings.appliedCallPlaceholders = false
+    change?.(config)
+    const boundary = inputs.model ?? model
+    const rows = inputs.model ? (inputs.rows ?? initialRows()).map((source) => source.message.type === "assistant"
+        ? { ...source, message: { ...source.message, model: boundary } } : source) : (inputs.rows ?? initialRows())
+    const apiModelID = inputs.model ? boundary.id : facts().apiModelID
+    const core = createFake(rows, { sessionID, budgets: inputs.budgets, snapshot: inputs.snapshot })
+    const calls = { view: 0, allBodies: 0, targetedBodies: 0, readings: 0, changes: 0 }
+    const commits: Array<Parameters<ContextDomain["commit"]>[1]> = []
+    const logs: string[] = [], dropped: number[] = []
+    const details: { text: string; data: unknown }[] = []
+    const logger: any = { debug: (text: string) => logs.push(text), info: (text: string) => logs.push(text),
+        warn: (text: string) => logs.push(text), error: (text: string) => logs.push(text), forSession: () => logger }
+    const context: ContextDomain = { ...core.domain,
+        view: async (...args) => { calls.view++; return core.domain.view(...args) },
+        bodies: async (...args) => { args[1] === undefined ? calls.allBodies++ : calls.targetedBodies++; return core.domain.bodies(...args) },
+        readings: async (...args) => { calls.readings++; return core.domain.readings(...args) },
+        commit: (inputs.wrapCommit ?? ((commit) => commit))(async (...args) => { commits.push(args[1]); return core.domain.commit(...args) }),
+    }
+    let owner!: ReturnType<typeof createIcmV2Owner>
+    let applied!: ReturnType<typeof createAppliedCallReconciler>
+    const ordinaryCounters = await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger })
+    const services = createIcmV2DriverServices({ context, config, logger, ordinaryCounters,
+        changes: (inputs.wrapChanges ?? ((changes) => changes))(createS14Fixture(() => core.drive.snapshot().rows, () => { calls.changes++ })),
+        getSlot: (sessionID) => owner?.sessions.get(sessionID),
+        applied: (sessionID, plan, revision, restoration) => {
+            if (plan && revision !== undefined) applied.applied(sessionID, plan, revision, restoration)
+        },
+        queueDropped: (_id, count) => dropped.push(count),
+    })
+    const jobs = new Set<Promise<unknown>>()
+    applied = createAppliedCallReconciler({ core: context, config, select: services.select, restored: services.restored,
+        track: (job) => { jobs.add(job); void job.finally(() => jobs.delete(job)).catch(() => {}) },
+        log: (text) => logs.push(text), warn: (_id, text) => logs.push(text) })
+    const observation = createIcmV2Observation(context, logger)
+    let reconciles = 0
+    const driver = createIcmV2RequestDriver({ config, logger,
+        getSlot: (sessionID) => owner.sessions.get(sessionID), accounting: services.accounting,
+        reconcileAfterFloor: services.renderAfterFloor, floorFacts: services.floorFacts,
+        appliedCalls: { preRender: applied.afterRestore, observePrepared: applied.observePrepared },
+        synthetic: inputs.synthetic ?? (async () => { throw new Error("The default allow-only service harness must not store a notice") }),
+        warn: async (text) => { logs.push(text) },
+        reconcile: async (event, f, entry) => {
+            reconciles++
+            return services.reconcile(event, f, entry, await observation.observe(event, entry))
+        },
+        persist: createPolicyEventWriter(context, logger),
+    })
+    owner = createIcmV2Owner({ context }, { config, reader: services.reader, isSubagent: async () => false,
+        hooks: driver.hooks,
+        beforeRestoreAppliedCalls: services.settle,
+        restoreAppliedCalls: (f, cold) => {
+            const restore = applied.prepareRestore(f, () => owner.sessions.get(f.sessionID), cold)
+            return (async () => { await services.prepareRestoreSelection(f); await restore() })()
+        },
+        observeFacts: driver.observeFacts, observe: observation.seed, enrollmentReady: () => true,
+        invalidatePlaceholders: (sessionID) => { applied.invalidate(sessionID); services.invalidateSelection(sessionID) },
+        queueDropped: services.queueDropped,
+        log: (text, data) => { logs.push(text); details.push({ text, data }) }, warn: (text) => logs.push(text),
+    })
+    const registration = await owner.register()
+    await core.drive.enroll({ ...facts(), sessionID, model: boundary, apiModelID })
+    let reading = inputs.reading
+    if (!reading && inputs.snapshot) reading = (await context.readings(sessionID, {})).at(-1)
+    if (!reading) {
+        const base = await context.view(sessionID, { presented: false })
+        await core.drive.prepared({ sessionID, assistantMessageID: id("reading"), attempt: 0,
+            revision: base.revision, boundary, request: request([]) })
+        core.drive.reading({ assistantMessageID: id("reading"), tokens: usage() })
+        reading = (await context.readings(sessionID, {})).find((value) => value.assistantMessageID === id("reading"))!
+        assert.equal(reading.revision, base.revision, "the fixture reading must carry an actual Core preparation binding")
+    }
+    const prepare = async (selected: Reading | undefined = reading, capacity?: PreRenderFacts["capacity"]) => {
+        const current = await core.domain.view(sessionID, { presented: false })
+        const f: PreRenderFacts = { ...facts(current.revision), sessionID, model: boundary, apiModelID,
+            notices: { requestOnly: inputs.delivery ?? "allow", source: "user" },
+            reading: selected, capacity: capacity ?? { context: 1_000_000, input: 1_000_000, output: 32000, auto: false, ceiling: 968000 } }
+        await owner.registration.hooks.preRender(f)
+        return f
+    }
+    const event = (name: string, growth = "new work"): IcmV2ContextEvent => ({
+        sessionID, assistantMessageID: id(name), agent: "build" as any, model: boundary,
+        notices: { requestOnly: inputs.delivery ?? "allow", source: "user" },
+        tools: { prune: { description: "prune", input: {} }, compress: { description: "compress", input: {} },
+            "extract-distill": { description: "distill", input: {} }, "execute-management": { description: "execute", input: {} } },
+        system: [{ type: "text", text: "system" }], tail: [], messages: [
+            { id: id("goal"), role: "user", content: [{ type: "text", text: "Investigate the evidence" }] },
+            { id: id("body"), role: "assistant", content: [{ type: "tool-call", id: "call_read", name: "read", input: { path: "source.ts" } }] },
+            { role: "tool", content: [{ type: "tool-result", id: "call_read", name: "read", result: { type: "text", value: body } }] },
+            { id: id("reading"), role: "assistant", content: [{ type: "text", text: "findings" }] },
+            { role: "user", content: [{ type: "text", text: growth }] },
+        ],
+    })
+    const sources = (e: IcmV2ContextEvent) => new Map(e.messages.slice(0, 4).map((message, index) => [message,
+        { row: index === 0 ? id("goal") : index < 3 ? id("body") : id("reading"), ...(index === 1 || index === 2 ? { item: 0 } : {}) }]))
+    const clearCalls = () => { calls.view = calls.allBodies = calls.targetedBodies = calls.readings = calls.changes = 0 }
+    return { config, core, context, services, owner, driver, ordinaryCounters, reading, prepare, event, sources, calls, clearCalls,
+        commits, logs, details, logger, dropped, reconciles: () => reconciles,
+        close: async () => { applied.dispose(); await Promise.allSettled(jobs); await registration.dispose();
+            driver.dispose(); services.dispose(); observation.dispose() } }
+}

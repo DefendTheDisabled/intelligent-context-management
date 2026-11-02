@@ -18,7 +18,7 @@
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { assignMessageRefs } from "../lib/message-ids.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
 import { createDistillTool } from "../lib/tools/distill.js"
 import { createPruneTool } from "../lib/tools/prune.js"
 import { identityReject, stepHeldReject } from "../lib/tools/manage-rejects.js"

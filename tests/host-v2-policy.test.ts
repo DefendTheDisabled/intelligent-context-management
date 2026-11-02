@@ -10,7 +10,7 @@ import {
 import { createSessionState } from "../lib/state/state"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { handlePromote } from "../lib/commands/promote"
-import { assignMessageRefs } from "../lib/message-ids"
+import { assignMessageRefs } from "./message-refs-fixture"
 import { getLastUserMessage } from "../lib/shared-utils"
 import { isUserAuthoredMessage } from "../lib/messages/utils"
 import { extractParameterKey } from "../lib/messages/utils"

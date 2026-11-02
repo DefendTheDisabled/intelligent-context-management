@@ -7,6 +7,7 @@ import { restComposedPlan } from "./composed-plan"
 // retirement here — would un-single-home a rule that `init-control.ts` owns.
 import { clearInitControlRecord } from "./init-control"
 import { markPersistPending } from "./persistence"
+import { recordAccumulationZeroing } from "./accumulation-zeroing"
 
 /**
  * Shared management-phase EXIT cleanup (CP-ICM-cli-gating D2).
@@ -236,5 +237,9 @@ export function settleAppliedReset(state: SessionState, now: number): void {
  */
 export function completeAppliedReset(state: SessionState, now: number): void {
     settleAppliedReset(state, now)
+    // R41 Phase A: the zeroing fact is recorded HERE, never in `settleAppliedReset`. Only live state
+    // reaches this function (the persisted candidate, the floor's projection and valuation call the
+    // settlement half on clones), so a refused or speculative settlement records nothing.
+    recordAccumulationZeroing(state, "reset-settlement")
     exitManagementPhase(state)
 }

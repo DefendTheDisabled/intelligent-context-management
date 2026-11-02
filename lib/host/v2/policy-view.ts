@@ -10,7 +10,7 @@ import { applyManagement } from "../../messages/apply-management"
 import { buildManagementActiveView } from "../../messages/target-classification"
 import { growManageableIdMap } from "../../messages/inject"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../../messages/async-task-return"
-import { loadIcmV2State } from "./loaded-state"
+import { loadIcmV2State, pendingIcmV2Normalizations } from "./loaded-state"
 import { decodeIcmV2State } from "./state"
 import { buildToolIdList, generateStableId, stripIcmMessageIdTags } from "../../messages/utils"
 import { formatMessageRef } from "../../ref-grammar"
@@ -27,10 +27,12 @@ import {
 import type { CoreView, RecordCore, CoreRecordView } from "./records/types"
 import type { IcmV2SessionState, IcmV2Boundary, IcmV2PreparedPopulation } from "./session-state"
 import type { ShellResultSpan } from "./shell-rows"
-import { CoreRecordReadRefusal } from "./records/errors"
+import { CorePreInstallRefusal, CoreRecordReadRefusal } from "./records/errors"
 import { loadContextRuntime } from "./capability"
+import { applyPolicyHistory } from "./lifecycle"
 import { isSummaryCompaction } from "./source"
 import { assertIcmReady, type IcmV2Application } from "./state-commit"
+import { forkRegionCensus } from "./fork-regions"
 
 const reportedReadRefusals = new Set<string>()
 
@@ -49,7 +51,8 @@ export function observePreparedPopulation(
     input: IcmV2PreparedPopulation,
 ): void {
     slot.preparedPopulation = {
-        ...input,
+        assistantMessageID: input.assistantMessageID,
+        boundary: input.boundary,
         population: { ...input.population, skipped: [...input.population.skipped] },
         intervals: input.intervals.map((interval) => ({ ...interval })),
     }
@@ -62,7 +65,7 @@ function cleanSources(messages: WithParts[], enabled: boolean): void {
         for (const part of message.parts) {
             const row = message.host?.row
             const sourceText =
-                row && row.type !== "location-switched" && !row.nativeWindow && !row.reasoningAsText
+                row && row.type !== "location-switched" && !row.nativeWindow
             if (part.type === "text" && sourceText) part.text = stripIcmMessageIdTags(part.text)
             if (
                 part.type === "tool" &&
@@ -120,6 +123,45 @@ function blankSummaryFrame(source: WithParts): WithParts {
     return frame
 }
 
+/** Logical anchors prove presence; Core's frozen seq still owns presentation.
+ * The policy reader may also restore its empty physical checkpoint frames. */
+export function placeCoreCarriers(messages: WithParts[], view: CoreView,
+    blocks: ReturnType<typeof deriveCurrentCompressionSnapshot>["view"]["activeBlocks"],
+    carrierIDs: ReadonlyMap<number, string>, emptySummaries: readonly WithParts[] = []): void {
+    if (!emptySummaries.length && !blocks.size) return
+    const physical = new Map(view.rows.map((row) => [row.id as string, row.seq]))
+    const carriers = new Map(view.records.map((entry) => [entry.id, entry]))
+    const aliases = new Set<string>()
+    for (const block of blocks.values()) {
+        const entry = carriers.get(carrierIDs.get(block.blockId) ?? "")
+        if (entry?.anchorSeq !== undefined) {
+            const product = generateStableId("msg_icm_summary", block.anchorMessageId)
+            physical.set(product, entry.anchorSeq)
+            if (entry.record?.kind === "carrier" && entry.record.anchor !== block.anchorMessageId)
+                aliases.add(product)
+        }
+    }
+    for (const source of emptySummaries) {
+        const frame = blankSummaryFrame(source)
+        const index = messages.findIndex((message) =>
+            (physical.get(message.info.id) ?? Infinity) > physical.get(source.info.id)!)
+        messages.splice(index < 0 ? messages.length : index, 0, frame)
+    }
+    if (!aliases.size) return
+    const products = messages.filter((message) => aliases.has(message.info.id))
+        .sort((a, b) => physical.get(a.info.id)! - physical.get(b.info.id)!)
+    const ordered: WithParts[] = []
+    let next = 0
+    for (const message of messages) {
+        if (aliases.has(message.info.id)) continue
+        while (next < products.length && physical.get(products[next].info.id)! <=
+            (physical.get(message.info.id) ?? Infinity)) ordered.push(products[next++])
+        ordered.push(message)
+    }
+    ordered.push(...products.slice(next))
+    messages.splice(0, messages.length, ...ordered)
+}
+
 /** One fresh pair of raw reads per action. No cross-request cache of history or eligibility. */
 export async function readPolicyView(
     core: RecordCore,
@@ -130,6 +172,7 @@ export async function readPolicyView(
     boundary?: IcmV2Boundary,
     current?: () => boolean,
     operation?: IcmV2Application,
+    pricing = false,
 ) {
     const ready = () => operation ? operation.check() : assertIcmReady(core, sessionID, slot)
     ready()
@@ -152,6 +195,8 @@ export async function readPolicyView(
     // Keep inherited, memory-only normalization until the child's first write.
     // Thereafter use the stored value from this CAS read, not stale entry memory.
     const stored = view.state ? decodeIcmV2State(view.state) : null
+    if (!operation && !pricing && stored && pendingIcmV2Normalizations(view, stored).length)
+        throw new CorePreInstallRefusal("ICM normalization must settle before publishing a policy view")
     const ownerState =
         slot.ownerState.writerSessionID !== sessionID
             ? (
@@ -191,15 +236,29 @@ export async function readPolicyView(
             })
     }
     const projectedRecords = policyRecords(view, await loadContextRuntime())
+    const forkRegions = forkRegionCensus(view, slot.forkRegionLaunches, mapped)
+    // R-83's rejected retirement is still an enrolled, Core-visible foreign product.
+    // Exclude only the proved orphan from ICM ownership, never from presentation.
+    const readable = forkRegions.orphaned.size ? {
+        ...view, records: view.records.filter((entry) => !forkRegions.orphaned.has(entry.id)),
+    } : view
+    // The runtime load (or the reads above it) may have yielded to a warm
+    // writer. Do not install an older graph/K-8 or lower its observation revision.
+    // A fresh action retries; transport-floor callers retain their withholding path.
+    if ((slot.latestViewRevision ?? -1) > view.revision)
+        throw new CorePreInstallRefusal(
+            "ICM policy read was overtaken by a newer context change; retry the action",
+        )
     if (current && !current()) throw new Error("ICM policy preparation was superseded")
     let history: DecodedRecordHistory, policyGraph: RecordGraph
     try {
-        history = readRecordHistory(view, mapped, ownerState.blockLabelHighWater, projectedRecords)
+        history = readRecordHistory(readable, mapped, ownerState.blockLabelHighWater,
+            projectedRecords.filter((entry) => !forkRegions.orphaned.has(entry.id)))
         policyGraph = readPolicyRecordGraph(
-            view,
+            readable,
             mapped,
             ownerState.blockLabelHighWater,
-            projectedRecords,
+            projectedRecords.filter((entry) => !forkRegions.orphaned.has(entry.id)),
         )
     } catch (error) {
         if (error instanceof CoreRecordReadRefusal) {
@@ -243,7 +302,15 @@ export async function readPolicyView(
     }
     if (current && !current()) throw new Error("ICM policy preparation was superseded")
     ready()
+    applyPolicyHistory(policy, ownerState, slot.ownerState)
     slot.ownerState = ownerState
+    slot.forkRegionLaunches = forkRegions.launches
+    // Durable reconstruction must not reuse a label allocated by a warm writer
+    // but not yet saved in K-8. Keep the live high-water when replacing the graph.
+    policyGraph.graph.nextCompressBlockId = Math.max(
+        policyGraph.graph.nextCompressBlockId,
+        policy.outputAuthority.nextCompressBlockId,
+    )
     policy.outputAuthority = policyGraph.graph
     policy.manage.regionRevisions = policyGraph.regions
     policy.manage.regionEvidence = policyGraph.evidence
@@ -341,31 +408,13 @@ export async function readPolicyView(
             snapshot.view.omittedMessageIds.has(message.info.id) &&
             !isNativelyCompacted(policy, message),
     )
-    if (emptySummaries.length) {
-        const physical = new Map(view.rows.map((row) => [row.id as string, row.seq]))
-        const carriers = new Map(view.records.map((entry) => [entry.id, entry]))
-        for (const block of snapshot.view.activeBlocks.values()) {
-            const entry = carriers.get(policyGraph.carriers.get(block.blockId) ?? "")
-            if (entry?.anchorSeq !== undefined)
-                physical.set(
-                    generateStableId("msg_icm_summary", block.anchorMessageId),
-                    entry.anchorSeq,
-                )
-        }
-        for (const source of emptySummaries) {
-            const frame = blankSummaryFrame(source)
-            const index = messages.findIndex(
-                (message) =>
-                    (physical.get(message.info.id) ?? Infinity) > physical.get(source.info.id)!,
-            )
-            messages.splice(index < 0 ? messages.length : index, 0, frame)
-        }
-    }
+    placeCoreCarriers(messages, view, snapshot.view.activeBlocks, policyGraph.carriers, emptySummaries)
     const extra = [
         ...policyGraph.appliedInputs,
         ...withholding,
         ...view.records.filter(
-            (entry) => !entry.retired && !entry.masked && (entry.meta as any)?.kind === "region",
+            (entry) => !entry.retired && !entry.masked &&
+                ((entry.meta as any)?.kind === "region" || forkRegions.orphaned.has(entry.id)),
         ),
     ].sort((a, b) => a.createdSeq - b.createdSeq)
     applyFrozen(extra, messages)

@@ -14,6 +14,12 @@ import { resolveStepOverflowCounter } from "../lib/messages/overflow-protection"
 import type { CoreAuthor, CoreRecord, CoreView } from "../lib/host/v2/records/types"
 import type { WithParts } from "../lib/state/types"
 import { setup, id, native, logger } from "./instruments/icm3-accounting-fixture"
+import { harness } from "./host-v2-services-fixture"
+import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
+import { overflowCounterForKind } from "../lib/token-utils"
+import { buildOverflowReplacementNotice, buildOverflowRegionReplacementNotice } from "../lib/messages/overflow-protection"
+import { withholdingLocatorDigest, storedWithholdingRegion } from "../lib/host/v2/withholding"
+import type { OverflowWithheldRegionEntry } from "../lib/state/types"
 
 const tool = (call: string, name: string, input: object = {}) => ({ type: "tool", id: call, name,
     state: { status: "completed", input, content: [{ type: "text", text: "completed" }] },
@@ -36,8 +42,8 @@ const canonical = (messages: readonly WithParts[]) => messages.map((message) => 
             ? { type: "tool", callID: part.callID, tool: part.tool, state: { ...part.state, time: undefined } }
             : part.type === "text" || part.type === "reasoning" ? { type: part.type, text: part.text } : part) }))
 
-async function fixture(kind: "distill" | "withholding" | "drop" | "region") {
-    const t = await setup({}, kind === "drop" ? "Edit applied successfully." : "raw output",
+async function fixture(kind: "distill" | "withholding" | "drop" | "region", content = "raw output", callbackBody = "native body") {
+    const t = await setup({}, kind === "drop" ? "Edit applied successfully." : content,
         kind === "drop" ? { filePath: "a", oldString: "x", newString: "y" } : { path: "a" }, [], kind === "drop" ? "edit" : "read")
     t.config.tools.settings.appliedCallPlaceholders = false
     t.config.contextAwareness.stepProtection = 0
@@ -49,7 +55,7 @@ async function fixture(kind: "distill" | "withholding" | "drop" | "region") {
         ;(launch.state as any).metadata = { status: "running", sessionID: "ses_a7_native_child", notificationID: id("callback") }
         t.fake.drive.append(native(3, "launch", [launch]))
         t.fake.drive.append({ seq: 4, message: decodeRow({ id: id("callback"), type: "synthetic",
-            time: { created: 400 }, text: envelope("native body"), description: "native work",
+            time: { created: 400 }, text: envelope(callbackBody), description: "native work",
             metadata: { source: "subagent", childID: "ses_a7_native_child", state: "completed" } }) })
     }
     t.fake.drive.append(native(5, "stage", [tool("call_stage", kind === "drop" ? "prune" : "extract-distill",
@@ -165,4 +171,164 @@ test("T-COMP A7 compiler supersedes every live same-key predecessor", async () =
     const actual = await compare(core, t, "all predecessors superseded")
     assert.ok(actual.policy.messages.some((message) => message.parts.some((part) => part.type === "tool" &&
         part.callID === "call_body" && part.state.status === "completed" && part.state.output === "next")))
+})
+
+for (const event of ["revert", "fork"] as const) for (const enabled of [true, false])
+test(`F2 real pre-load writer retires every restored WH sibling: ${event}, overflow ${enabled ? "below trigger" : "disabled"}`, async () => {
+    const body = "recoverable source evidence ".repeat(1500), t = await fixture("distill", body), core = t.fake
+    await core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
+        revision: t.reading.revision!, boundary: t.f.model, request: { messages: [], system: [], tools: [] } as any })
+    core.drive.reading({ assistantMessageID: id("reading"), tokens: t.reading.tokens })
+    core.drive.append(native(4, "other", [{ ...tool("call_other", "read"), state: { status: "completed", input: { path: "b" }, content: [{ type: "text", text: body }] } }]))
+    const counters = [activeOrdinaryCounter(t.slot.policy!), overflowCounterForKind("bytelen")!]
+    const wh = (name: string, which: number, other = false): CoreRecord => {
+        const counter = counters[which], estimatedTokens = counter.count(body), callID = other ? "call_other" : target.callID
+        return { id: name, kind: "replace", target: other ? { messageID: id("other"), callID } : target,
+            field: "tool.output", recoverable: true,
+            value: buildOverflowReplacementNotice(callID, { tool: "read", tier: "rerun-safe", estimatedTokens }),
+            meta: { v: 2, kind: "withholding", tier: "rerun-safe", withheldTokens: estimatedTokens,
+                counter: "profileId" in counter ? counter.profileId : counter.kind } }
+    }
+    await commit(core, [{ id: "managed", kind: "replace", target, field: "tool.output", value: "distilled",
+        meta: { v: 2, kind: "tool", source: "extract-distill", form: "extract-distill", authored: stage } }], [], author)
+    core.drive.append(later(10)); await commit(core, [wh("w1", 0)], ["managed"])
+    core.drive.append(later(11)); await commit(core, [], ["w1"])
+    core.drive.append(later(12)); await commit(core, [wh("w2", 1), wh("unrelated", 0, true)])
+    let selected = core, session = SESSION
+    if (event === "revert") await core.drive.revert(10)
+    else {
+        session = "ses_f2_siblings" as typeof SESSION
+        const copied = core.drive.fork({ sessionID: session, eventID: "evt_f2_siblings", through: 8 })
+        selected = createFake([], { sessionID: session, snapshot: copied.snapshot })
+        await selected.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
+    }
+    const before = await selected.domain.view(session, { presented: false, boundary: "latest", bodies: true })
+    assert.ok(live(before, "w1") && live(before, "w2") && live(before, "managed"))
+    const retained = before.records.find((entry) => entry.id === "managed")!.record!
+    assert.ok(retained.kind === "replace")
+    if (event === "fork") assert.notEqual(retained.target.messageID, target.messageID, "Core really remaps the copied target")
+    const reading = (await selected.domain.readings(session, {})).find((reading) => reading.seq === t.reading.seq)!
+    assert.ok(reading, "the same Core fake supplies the stored/copy-remapped reading")
+    const h = await harness((config) => { config.contextAwareness.overflowProtection.enabled = enabled }, {
+        sessionID: session, snapshot: selected.drive.snapshot(), reading,
+    })
+    try {
+        await h.prepare(reading)
+        const repair = h.commits.filter((batch) => batch.retire?.includes("w1"))
+        assert.equal(repair.length, 1, "the actual service, not a test retirement, emits one recovery batch")
+        assert.deepEqual(new Set(repair[0].retire), new Set(["w1", "w2"]))
+        assert.equal((repair[0].delta as any).management.total, 0)
+        const stored = await h.core.domain.view(session, { presented: false, boundary: "latest", bodies: true })
+        assert.ok(stored.records.find((entry) => entry.id === "w1")?.retired)
+        assert.ok(stored.records.find((entry) => entry.id === "w2")?.retired)
+        assert.ok(live(stored, "unrelated"), "an unrelated full key survives")
+        const shown = await h.core.domain.bodies(session, undefined, { presented: true, boundary: "latest" })
+        const targetRow = shown.find((row) => row.id === retained.target.messageID) as any
+        assert.equal(targetRow.content.find((part: any) => part.type === "tool").state.content[0].text, "distilled")
+        assert.equal(h.owner.sessions.get(session)!.policy!.stats.totalManageTokens, 0)
+        const writes = h.commits.length
+        h.clearCalls(); await h.prepare(reading)
+        assert.equal(h.commits.length, writes, "reading an unchanged surviving sibling never emits cleanup")
+        assert.equal(h.calls.allBodies, 0, "quiet live-WH steps do not scan raw history")
+        assert.equal(h.calls.changes, 1, "one awaited S14 delta qualifies the quiet path")
+    } finally { await h.close() }
+})
+
+async function regionWithholding(change?: (entry: OverflowWithheldRegionEntry) => void) {
+    const body = "callback evidence ".repeat(1200), t = await fixture("region", "launch", body)
+    await t.fake.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
+        revision: t.reading.revision!, boundary: t.f.model, request: { messages: [], system: [], tools: [] } as any })
+    t.fake.drive.reading({ assistantMessageID: id("reading"), tokens: t.reading.tokens })
+    const original: OverflowWithheldRegionEntry = { parentSessionId: SESSION, parentMessageId: id("callback"), partId: `${id("callback")}#0`,
+        childSessionId: "ses_a7_native_child", region: "task_result", estimatedTokens: activeOrdinaryCounter(t.slot.policy!).count(body) }
+    change?.(original)
+    await commit(t.fake, [{ id: "region-wh", kind: "replace", target: { messageID: id("callback") }, field: "text", recoverable: true,
+        value: envelope(buildOverflowRegionReplacementNotice(original)), meta: { v: 2, kind: "withholding", tier: "storage-only",
+            withheldTokens: original.estimatedTokens, counter: activeOrdinaryCounter(t.slot.policy!).profileId,
+            withholdingLocator: withholdingLocatorDigest(original) } }])
+    return { t, original }
+}
+
+for (const field of ["parentSessionId", "parentMessageId", "partId", "region", "childSessionId"] as const)
+test(`F2 original region locator is independent of fresh classification: ${field}`, async () => {
+    const { t } = await regionWithholding((entry) => { entry[field] = field === "region" ? "task_error" : `wrong_${field}` })
+    const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading })
+    try {
+        await h.prepare(t.reading)
+        assert.equal(h.commits.filter((batch) => batch.retire?.includes("region-wh")).length, 1)
+        assert.equal(h.owner.sessions.get(SESSION)!.policy!.stats.totalManageTokens, 0)
+    } finally { await h.close() }
+})
+
+test("F2 valid region survives cold load, unrelated S14 changes, and an unchanged record clock; changed launch invalidates it", async () => {
+    const { t } = await regionWithholding()
+    const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading })
+    try {
+        await h.prepare(t.reading)
+        assert.equal(h.commits.some((batch) => batch.retire?.includes("region-wh")), false, "restart is not clear intent")
+        h.clearCalls()
+        h.core.drive.append(later(20))
+        await h.prepare(t.reading)
+        assert.equal(h.calls.allBodies, 0); assert.equal(h.calls.changes, 1)
+        const before = await h.core.domain.view(SESSION, { presented: false })
+        const launch = h.core.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
+        launch.content[0].state.metadata.sessionID = "ses_other_child"
+        assert.equal((await h.core.domain.view(SESSION, { presented: false })).revision, before.revision,
+            "raw correlation drift does not need a Core presentation revision")
+        await h.prepare(t.reading)
+        assert.equal(h.commits.filter((batch) => batch.retire?.includes("region-wh")).length, 1)
+    } finally { await h.close() }
+})
+
+test("F2 S14 dependency fence rejects an obsolete clear before Core; recovery is not stranded", async () => {
+    const { t } = await regionWithholding()
+    const source = t.fake.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
+    source.content[0].state.metadata.sessionID = "ses_wrong_at_first_read"
+    let polls = 0
+    const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading,
+        wrapChanges: (next) => async (input) => {
+            if (++polls === 2) {
+                const launch = h.core.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
+                launch.content[0].state.metadata.sessionID = "ses_a7_native_child"
+            }
+            return next(input)
+        },
+    })
+    try {
+        await assert.rejects(h.prepare(t.reading), /dependencies changed/)
+        assert.equal(h.commits.length, 0)
+        assert.equal(h.owner.sessions.size, 0)
+        await h.prepare(t.reading)
+        assert.equal(h.commits.some((batch) => batch.retire?.includes("region-wh")), false)
+        assert.ok(h.owner.sessions.get(SESSION))
+    } finally { await h.close() }
+})
+
+test("F2 real cold forks remap parent recovery coordinates, retain the subagent ID, and never return the raw callback", async () => {
+    const { t } = await regionWithholding()
+    let parent = t.fake
+    for (let generation = 1; generation <= 2; generation++) {
+        const session = `ses_f2_region_${generation}` as typeof SESSION
+        const copied = parent.drive.fork({ sessionID: session, eventID: `evt_f2_region_${generation}`, through: 8 })
+        const h = await harness(undefined, { sessionID: session, snapshot: copied.snapshot })
+        try {
+            await h.prepare()
+            const view = await h.core.domain.view(session, { presented: false, bodies: true, boundary: "latest" })
+            const held = view.records.filter((entry) => !entry.retired && !entry.masked && (entry.meta as any)?.kind === "withholding")
+            assert.equal(held.length, 1)
+            const locator = storedWithholdingRegion(held[0], session, view.fork)!
+            assert.ok(locator)
+            assert.equal(locator.original.parentSessionId, session, "the newly stored notice itself names the child")
+            assert.equal(locator.original.childSessionId, "ses_a7_native_child")
+            assert.equal(locator.original.parentMessageId, held[0].targets[0])
+            assert.equal(locator.original.partId, `${held[0].targets[0]}#0`)
+            const presented = await h.core.domain.bodies(session, undefined, { presented: true, boundary: "latest" })
+            assert.ok((presented.find((row) => row.id === held[0].targets[0]) as any).text.includes("[ICM withheld this task return"))
+            assert.equal(h.commits.filter((batch) => batch.records.some((record) => (record.meta as any)?.kind === "withholding")).length, 1)
+            const writes = h.commits.length
+            h.clearCalls(); await h.prepare()
+            assert.equal(h.commits.length, writes); assert.equal(h.calls.allBodies, 0); assert.equal(h.calls.changes, 1)
+            parent = h.core
+        } finally { await h.close() }
+    }
 })

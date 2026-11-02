@@ -34,12 +34,13 @@ import { setContextCount } from "../lib/state/context-count.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
 import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js"
 import {
-    applyOverflowProtection,
+    buildOverflowReplacementNotice,
     projectOverflow,
     resolveStepOverflowCounter,
     resolveQueueCurrencyIdentity,
 } from "../lib/messages/overflow-protection.js"
 import { degradedStatusFor } from "../lib/messages/overflow-currency.js"
+import { overflowSelectionFixture } from "./overflow-selection-fixture.js"
 import type { SessionState, WithParts } from "../lib/state/types.js"
 
 /** Widened deliberately: an unregistered route reports NO trustworthy API identity (`null`), and a
@@ -413,26 +414,9 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         assert.equal(counter.count(sample), Math.ceil(LEGACY_BODY_COUNTER.count(sample) * 1.35))
     })
 
-    it("row 5 — an O writeback records overflow origin and its descriptor for the step", async () => {
-        const { registry: counters } = await registry()
-        const state = acceptedState(counters)
-        state.modelInputLimit = 10_000
-        const anchor = assistant(state, "a1", 100, 400_000)
-        const messages = [anchor, toolMessage(state, "m1", 200, "recoverable ".repeat(2_000))]
-        updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
-        const tx = state.overflowBoundEffects.transaction
-        assert.ok(tx)
-        const boundProfile = tx.currency.profile?.profileId
-
-        const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
-        assert.equal(result.triggered, true)
-        // O was written, and the transaction still names the profile it was denominated in —
-        // the descriptor is carried EXPLICITLY rather than reconstructed from an ordinary/legacy
-        // pair. (Its retention across the NEXT transform is EP-D-ii and belongs to L5b.)
-        assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived")
-        assert.equal(state.overflowBoundEffects.transaction?.currency.profile?.profileId, boundProfile)
-        assert.equal(state.contextAwareness.overflowReasoningCarry, 0, "reasoning consumed once")
-    })
+    // RETIRE_H row 5: the removed v1 actor's writeback/zeroing. The metadata and
+    // continuation kernels retain their single home in L5b-ii; actual Core floor
+    // application and reasoning accounting are current host-v2 tests, not an O writer.
 
     it("row 6 — no usable count keeps the existing null-base behaviour", async () => {
         const { registry: counters } = await registry()
@@ -442,9 +426,6 @@ describe("CP-ctx-058 L5a §5.2 — the lineage table as executable behaviour", (
         const messages = [user(state, "u1", 50, { providerID: "anthropic", modelID: "opus-alias" })]
         updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
         assert.equal(projectOverflow(state, testConfig(), messages, new Set()), null)
-        const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
-        assert.equal(result.triggered, false)
-        assert.equal(result.withheldCount, 0)
     })
 })
 
@@ -674,16 +655,15 @@ describe("CP-ctx-058 L5a §5.4 — a counter failure never aborts the request", 
             "the failing profile must actually be the bound one, or nothing below is exercised",
         )
 
-        const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
-        // The request survived, and the countable candidate was still recovered.
-        assert.equal(result.triggered, true)
-        assert.ok(result.withheldCount > 0, "an earlier valued candidate is not rolled back")
+        const result = overflowSelectionFixture(state, testConfig(), messages)
+        assert.ok(result.projection.projected > result.projection.triggerThreshold)
+        assert.ok(result.selected.length > 0, "the healthy candidate remains selectable")
         assert.equal(
-            state.overflowWithheldCallIds.has("m1-call"),
+            result.candidates.some((candidate) => candidate.kind === "tool-output" && candidate.callID === "m1-call"),
             false,
             "the uncountable candidate is dropped, never credited from bytes",
         )
-        assert.equal(state.overflowWithheldCallIds.has("m2-call"), true)
+        assert.ok(result.selected.some((candidate) => candidate.kind === "tool-output" && candidate.callID === "m2-call"))
         // Recorded, not silent.
         const degradation = state.overflowBoundEffects.transaction?.degradation
         assert.ok(degradation, "the drop is recorded")
@@ -731,10 +711,7 @@ describe("CP-ctx-058 L5a §5.4 — a counter failure never aborts the request", 
         assert.equal(state.contextAwareness.lastTokenCount, retained, "last valid scalar retained")
         assert.equal(state.ordinaryCounterEpoch, retainedEpoch, "scope retained")
         assert.equal(state.overflowBoundEffects.fullProjectionRequired, true)
-        // And the floor still runs from that valid lineage.
-        assert.doesNotThrow(() =>
-            applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set()),
-        )
+        assert.ok(projectOverflow(state, testConfig(), messages, new Set()), "the retained valid lineage still projects")
     })
 
     it("a structural invariant is NOT swallowed by the §5.4 catch (confusable negative)", async () => {
@@ -811,7 +788,7 @@ describe("CP-ctx-058 L5a §5.4 — a counter failure never aborts the request", 
 // ================================================================================================
 
 describe("CP-ctx-058 L5a T5 — removal credit is counted, never differenced from bytes", () => {
-    it("a real removal is credited in P, and byte subtraction would not reproduce it", async () => {
+    it("a selected replacement is priced in P, and byte subtraction would not reproduce it", async () => {
         const { registry: counters, selected } = await registry()
         const state = acceptedState(counters)
         state.modelInputLimit = 10_000
@@ -825,16 +802,20 @@ describe("CP-ctx-058 L5a T5 — removal credit is counted, never differenced fro
         const expectedBodyTokens = selected.count(body)
         assert.ok(expectedBodyTokens > 0)
 
-        const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
-        assert.equal(result.triggered, true)
-        assert.equal(result.withheldCount, 1, "a REAL removal occurred")
-        const entry = state.overflowWithheldOutputs.get("m1-call")
-        assert.ok(entry)
-        assert.equal(entry.estimatedTokens, expectedBodyTokens)
+        const result = overflowSelectionFixture(state, testConfig(), messages)
+        assert.ok(result.projection.projected > result.projection.triggerThreshold)
+        assert.equal(result.selected.length, 1)
+        const candidate = result.selected[0]
+        assert.equal(candidate.kind, "tool-output")
+        assert.equal(candidate.outputTokens, expectedBodyTokens)
+        const notice = buildOverflowReplacementNotice("m1-call", {
+            tool: "read", tier: "rerun-safe", estimatedTokens: expectedBodyTokens,
+        })
+        assert.equal(candidate.netSaved, expectedBodyTokens - selected.count(notice))
         // ⚠ THE DISCRIMINATOR: byte length and the P count are deliberately different numbers, so
         // an implementation that differenced bytes could not produce the value asserted above.
         assert.notEqual(expectedBodyTokens, Buffer.byteLength(body, "utf8"))
-        // Signed BOTH ways: the projection genuinely fell, rather than merely changing.
-        assert.ok(result.projectedAfter < result.projectedBefore)
+        assert.ok(candidate.netSaved > 0)
+        // Selection is not a Core application; no installed projectedAfter is invented.
     })
 })

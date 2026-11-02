@@ -1,0 +1,428 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { defaultConfig, deepCloneConfig } from "../lib/config"
+import type { Logger } from "../lib/logger"
+import type { IcmV2ContextEvent } from "../lib/host/v2/request-driver"
+import type { IcmV2OwnerSession } from "../lib/host/v2/owner"
+import { assembleIcmV2Driver } from "../lib/host/v2/assembly"
+import { Activation } from "../lib/host/v2/activation"
+import { accumulationAnchorFor, encodeIcmV2State } from "../lib/host/v2/state"
+import { rememberNoticeKey } from "../lib/state/notice-delivery"
+import { reconcileIcmV2Phases } from "../lib/host/v2/phases"
+import { setContextCount } from "../lib/state/context-count"
+import { recordTestPolicy } from "./host-v2-record-test-policy"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { fixtureRows, facts, SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+
+function deferred() { let resolve!: () => void; const promise = new Promise<void>((done) => resolve = done); return { promise, resolve } }
+async function harness(options: { restore?: () => Promise<void>; runtimeFailure?: boolean; toast?: () => Promise<void>; disabled?: boolean; figure?: (event: IcmV2ContextEvent) => number; beforeCapture?: () => Promise<void> } = {}) {
+    const config = deepCloneConfig(defaultConfig)
+    config.enabled = !options.disabled
+    config.snapshots = "off"
+    config.contextAwareness.modelModes = {}
+    config.contextAwareness.mode = "optimize"
+    config.tools.settings.appliedCallPlaceholders = false
+    const core = createFake(fixtureRows().filter((row) => row.seq <= 7), { sessionID: SESSION })
+    const trace: string[] = [], logs: string[] = [], warnings: string[] = [], revisions: number[] = []
+    const log: any = { forSession: () => log, debug: (text: string) => logs.push(text), error: (text: string) => logs.push(text), warn: (text: string) => logs.push(text), info() {} }
+    let context!: (event: IcmV2ContextEvent) => Promise<void>
+    let subscription: any
+    const activation = new Activation()
+    let captures = 0
+    const ctx: any = {
+        context: { ...core.domain, register: async (input: any) => { trace.push("register"); assert.deepEqual(trace.slice(0, 3), ["context", "model", "events"]); return core.domain.register(input) } },
+        session: {
+            hook: async (name: string, cb: typeof context) => { assert.equal(name, "context"); trace.push("context"); context = cb; return { dispose: async () => { trace.push("dispose-context") } } },
+            synthetic: async () => ({ id: "msg_waiting" }),
+        },
+        model: { transform: async (cb: (editor: any) => void) => { trace.push("model"); cb({ list: () => [], update() {} }); return { dispose: async () => { trace.push("dispose-model") } } } },
+        event: { subscribe: (input: any) => { trace.push("events"); subscription = input; return (async function* () { await new Promise<void>((done) => input.signal.addEventListener("abort", () => { trace.push("abort-events"); done() }, { once: true })) })() } },
+    }
+    const services = () => ({
+        reader: { restore: async () => { await options.restore?.() }, operationSurvives: async () => true },
+        accounting: { project: async (input: any) => { revisions.push(input.revision); return { figure: 1000, overTrigger: false } }, floor: async () => ({}), prepared: async (input: any) => { revisions.push(input.revision) } },
+        select: recordTestPolicy.select, restored: () => {}, queueDropped: () => {},
+        reconcile: async (_event: IcmV2ContextEvent, _facts: any, entry: IcmV2OwnerSession, observed: { isNewTurn: boolean }) => {
+            await options.beforeCapture?.()
+            captures++
+            const policy = entry.policy!
+            policy.modelContextLimit = 1_000_000
+            policy.contextAwareness.usableCapacity = 1_000_000
+            const figure = options.figure?.(_event) ?? 1000
+            setContextCount(policy, { count: figure, usagePct: figure / 10_000, provenance: "measured", basis: { kind: "establish", removalGuard: null } })
+            reconcileIcmV2Phases(policy, config, log, { ...observed, freezeOrdinaryDecisions: false, resetsAccumulation: false })
+            return { messages: [], accumulationAnchor: accumulationAnchorFor(policy, figure) }
+        },
+    })
+    const setup = () => assembleIcmV2Driver(ctx, activation, { config, logger: log as Logger, services,
+        isSubagent: async () => false,
+        toast: async (body) => { warnings.push(body.message); await options.toast?.() },
+        loadRuntime: options.runtimeFailure ? async () => { trace.push("runtime-failed"); throw new Error("runtime failure") } : async () => {
+            trace.push("runtime")
+            return (await import("../lib/host/v2/capability")).loadContextRuntime()
+        },
+    })
+    const makeEvent = (id: string): IcmV2ContextEvent => ({ ...facts(), assistantMessageID: id as any,
+        tools: { prune: { description: "fixture", input: {} }, "execute-management": { description: "fixture", input: {} } },
+        system: [{ type: "text", text: "original" }], messages: [], tail: [], notices: { requestOnly: "allow", source: "user" } })
+    return { setup, core, trace, logs, warnings, activation, context: (event: IcmV2ContextEvent) => context(event), makeEvent,
+        captures: () => captures, subscription: () => subscription, revisions }
+}
+
+test("M2b assembly: complete stack precedes one registration and lazy import; context identity is stable per row", async () => {
+    const h = await harness()
+    let runtime!: NonNullable<Awaited<ReturnType<typeof h.setup>>>
+    await assert.doesNotReject(async () => { runtime = (await h.setup())! })
+    assert.deepEqual(h.trace, ["context", "model", "events", "register", "runtime"])
+    assert.deepEqual(h.subscription().types, ["session.moved"])
+    assert.ok(h.subscription().signal instanceof AbortSignal)
+    await h.core.drive.enroll(facts())
+    await runtime.owner.registration.hooks.preRender(facts())
+    const entry = runtime.owner.sessions.get(SESSION)!
+    const requestContext = entry.policy!.requestContext
+    const event = h.makeEvent("msg_first")
+    const original = event.system[0]
+    await h.context(event)
+    assert.equal(entry.policy!.requestContext, requestContext)
+    assert.equal(event.system[0], original)
+    assert.equal(event.system.length, 2)
+    await h.context(h.makeEvent("msg_first"))
+    assert.equal(h.captures(), 1)
+    await h.context(h.makeEvent("msg_second"))
+    assert.equal(h.captures(), 2)
+    assert.equal(entry.policy!.requestContext, requestContext)
+    let appliedDisposed = 0
+    const disposeApplied = runtime.appliedCalls.dispose
+    runtime.appliedCalls.dispose = () => { appliedDisposed++; disposeApplied() }
+    const disposal = runtime.dispose()
+    assert.ok(runtime.dispose() === disposal)
+    await disposal
+    assert.equal(runtime.owner.sessions.size, 0)
+    assert.ok(h.trace.includes("abort-events"))
+    await h.context(h.makeEvent("msg_closed"))
+    assert.equal(h.captures(), 2)
+    await runtime.dispose()
+    assert.equal(h.trace.filter((item) => item === "dispose-context").length, 1)
+    assert.equal(appliedDisposed, 1)
+})
+
+test("R77 assembly: measurement and lifetime capture precede the CP077 queue wait", async () => {
+    const h = await harness()
+    const runtime = (await h.setup())!
+    await h.core.drive.enroll(facts())
+    await runtime.owner.registration.hooks.preRender(facts())
+    const entered = deferred(), release = deferred()
+    const prepareRestore = runtime.appliedCalls.prepareRestore
+    let captures = 0
+    runtime.appliedCalls.prepareRestore = (...args) => { captures++; return prepareRestore(...args) }
+    runtime.appliedCalls.afterRestore = async () => { entered.resolve(); await release.promise }
+    const first = runtime.owner.registration.hooks.preRender(facts())
+    await entered.promise
+    const second = runtime.owner.registration.hooks.preRender(facts())
+    try {
+        await new Promise<void>((done) => setImmediate(done))
+        assert.equal(captures, 2, "start/lifetime must be captured before waiting behind earlier optional work")
+    } finally { release.resolve(); await Promise.all([first, second]); await runtime.dispose() }
+})
+
+test("M2b assembly: a cold wait joins initialization; a rejected cold receipt still supplies known system text", async () => {
+    const reached = deferred(), release = deferred()
+    const h = await harness({ restore: async () => { reached.resolve(); await release.promise } })
+    const runtime = (await h.setup())!
+    await h.core.drive.enroll(facts())
+    const cold = runtime.owner.registration.hooks.preRender(facts())
+    await reached.promise
+    const event = h.makeEvent("msg_cold")
+    const context = h.context(event)
+    await Promise.resolve()
+    assert.equal(h.captures(), 0)
+    release.resolve()
+    await Promise.all([cold, context])
+    assert.equal(h.captures(), 1)
+    await runtime.dispose()
+    const failed = await harness({ restore: async () => { throw new Error("cold read failed") } })
+    const other = (await failed.setup())!
+    await failed.core.drive.enroll(facts())
+    await assert.rejects(other.owner.registration.hooks.preRender(facts()), /cold read failed/)
+    const fallback = failed.makeEvent("msg_fallback")
+    await failed.context(fallback)
+    assert.equal(failed.captures(), 0)
+    assert.equal(fallback.system.length, 2)
+    assert.match(fallback.system[1].type === "text" ? fallback.system[1].text : "", /context/i)
+    assert.ok(failed.warnings.some((text) => text.includes("cold preparation failed")))
+    await other.dispose()
+})
+
+test("M2b assembly: failed lazy import cleans the complete callback stack and retains the original cause", async () => {
+    const h = await harness({ runtimeFailure: true })
+    await assert.rejects(h.setup(), /runtime failure/)
+    assert.ok(h.trace.includes("dispose-context"))
+    assert.ok(h.trace.includes("dispose-model"))
+    assert.ok(h.trace.includes("abort-events"))
+    assert.equal(h.activation.closed, true)
+    const event = h.makeEvent("msg_after_failure")
+    await h.context(event)
+    assert.equal(event.system.length, 1)
+    assert.equal(h.captures(), 0)
+    const disabled = await harness({ disabled: true })
+    assert.equal(await disabled.setup(), undefined)
+    assert.deepEqual(disabled.trace, [])
+})
+
+test("M2b assembly: operational warnings are immediate to admit and activation-owned to drain", async () => {
+    const toast = deferred()
+    const h = await harness({ toast: () => toast.promise, restore: async () => { throw new Error("cold") } })
+    const runtime = (await h.setup())!
+    await h.core.drive.enroll(facts())
+    await assert.rejects(runtime.owner.registration.hooks.preRender(facts()))
+    await h.context(h.makeEvent("msg_warning"))
+    let closed = false
+    const disposing = runtime.dispose().then(() => { closed = true })
+    await Promise.resolve()
+    assert.equal(closed, false)
+    toast.resolve()
+    await disposing
+    assert.equal(closed, true)
+})
+
+test("M2b assembly: overlapping CP077 preparations serialize, lifecycle reasons and release forget are wired", async () => {
+    const h = await harness()
+    const runtime = (await h.setup())!
+    await h.core.drive.enroll(facts())
+    const entered = deferred(), release = deferred()
+    let active = 0, maximum = 0, calls = 0
+    runtime.appliedCalls.afterRestore = async () => {
+        calls++; active++; maximum = Math.max(maximum, active)
+        if (calls === 1) { entered.resolve(); await release.promise }
+        active--
+    }
+    const first = runtime.owner.registration.hooks.preRender(facts())
+    await entered.promise
+    const second = runtime.owner.registration.hooks.preRender(facts())
+    await new Promise<void>((done) => setImmediate(done))
+    assert.equal(calls, 1)
+    release.resolve()
+    await Promise.all([first, second])
+    assert.equal(calls, 2)
+    assert.equal(maximum, 1)
+    const reasons: string[] = []
+    const invalidate = runtime.appliedCalls.invalidate
+    runtime.appliedCalls.invalidate = (id, reason) => { reasons.push(reason!); invalidate(id, reason) }
+    const forget = runtime.appliedCalls.forget
+    runtime.appliedCalls.forget = (id) => { reasons.push("forget"); forget(id) }
+    await runtime.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+    await runtime.owner.registration.hooks.lifecycle({ type: "revert", sessionID: SESSION, boundary: 1000, deletedAssistantIDs: [], droppedSyntheticIDs: [] })
+    await runtime.owner.registration.hooks.lifecycle({ type: "release", sessionID: SESSION })
+    assert.deepEqual(reasons, ["reconcile", "revert", "forget"])
+    assert.equal(runtime.owner.sessions.has(SESSION), false)
+    await h.context(h.makeEvent("msg_released"))
+    assert.equal(h.captures(), 0)
+    await runtime.dispose()
+})
+
+test("M2b overrun: a late preRender commit is absent from load one and present in load two, never inferred from the receipt", async () => {
+    // A controlled consumer trace, not a real-Core timeout/timing qualification. The load is
+    // snapshotted while preRender is paused, then that Promise runs beyond its 50ms budget.
+    const h = await harness({ figure: (event) => event.messages.some((message) =>
+        Array.isArray(message.content) && message.content.some((part) => part.type === "text" && part.text === "late replacement")) ? 900_000 : 1000 })
+    const runtime = (await h.setup())!
+    await h.core.drive.enroll(facts())
+    const entered = deferred(), release = deferred()
+    runtime.appliedCalls.afterRestore = async (_facts, entry) => {
+        entered.resolve(); await release.promise
+        const view = await h.core.domain.view(SESSION, { presented: false })
+        const target = view.rows.find((row) => row.type === "user")!.id as any
+        const result = await h.core.domain.commit(SESSION, { base: view.revision, author: { kind: "preparation" }, records: [{
+            id: "late_record", kind: "replace", field: "text", target: { messageID: target }, value: "late replacement",
+        }] })
+        assert.equal(result.ok, true)
+        if (result.ok) entry.latestViewRevision = result.revision
+    }
+    const start = performance.now()
+    const preparation = runtime.owner.registration.hooks.preRender(facts())
+    await entered.promise
+    const loaded = await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })
+    const target = loaded.rows.find((row) => row.type === "user")!.id as any
+    const old = (await h.core.domain.bodies(SESSION, [target], { presented: true, boundary: "latest" }))[0] as any
+    const event = h.makeEvent("msg_old_load")
+    event.messages = [{ id: target, role: "user", content: [{ type: "text", text: old.text }] }]
+    runtime.owner.sessions.get(SESSION)!.policy!.contextAwareness.activated = true
+    const context = h.context(event)
+    await new Promise((done) => setTimeout(done, 60))
+    release.resolve()
+    await Promise.all([preparation, context])
+    const elapsed = performance.now() - start
+    assert.ok(elapsed > 50)
+    assert.ok(h.logs.includes("ICM hook budget exceeded"))
+    const entry = runtime.owner.sessions.get(SESSION)!
+    assert.ok(entry.latestViewRevision! > loaded.revision)
+    assert.equal(entry.policy!.contextAwareness.lastTokenCount, 1000)
+    assert.equal(entry.policy!.contextAwareness.managementPhaseActive, false)
+    assert.ok(event.tail!.some((message) => JSON.stringify(message.content).includes("WORK PHASE")))
+    assert.ok(!event.tail!.some((message) => JSON.stringify(message.content).includes("MANAGEMENT PHASE")))
+    const request: any = { system: event.system, messages: [...event.messages, ...event.tail!], tools: [] }
+    await runtime.owner.registration.hooks.project({ ...facts(), assistantMessageID: event.assistantMessageID!, attempt: 0,
+        revision: loaded.revision, request, sources: new Map([[event.messages[0], { row: target }]]) })
+    await runtime.owner.registration.hooks.prepared({ sessionID: SESSION, assistantMessageID: event.assistantMessageID!, attempt: 0,
+        revision: loaded.revision, request, boundary: facts().model, population: loaded.population!, intervals: [] })
+    assert.deepEqual(h.revisions, [loaded.revision, loaded.revision])
+    runtime.appliedCalls.afterRestore = async () => {}
+    const fresh = await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })
+    await runtime.owner.registration.hooks.preRender({ ...facts(), revision: fresh.revision })
+    const next = h.makeEvent("msg_new_load")
+    const body = (await h.core.domain.bodies(SESSION, [target], { presented: true, boundary: "latest" }))[0] as any
+    assert.equal(body.text, "late replacement")
+    next.messages = [{ id: target, role: "user", content: [{ type: "text", text: body.text }] }]
+    await h.context(next)
+    assert.equal(entry.policy!.contextAwareness.lastTokenCount, 900_000)
+    assert.ok(next.tail!.some((message) => JSON.stringify(message.content).includes("MANAGEMENT PHASE")))
+    await runtime.dispose()
+})
+
+test("M2b assembly: context order survives a rejected predecessor and does not admit or run new work after close", async () => {
+    const h = await harness()
+    const runtime = (await h.setup())!
+    await h.core.drive.enroll(facts())
+    await runtime.owner.registration.hooks.preRender(facts())
+    const entered = deferred(), release = deferred()
+    const context = runtime.driver.context
+    let calls = 0
+    runtime.driver.context = async (event) => {
+        calls++
+        if (calls === 1) { entered.resolve(); await release.promise; throw new Error("abandoned context") }
+        await context(event)
+    }
+    const first = h.context(h.makeEvent("msg_failed"))
+    const rejection = assert.rejects(first, /abandoned context/)
+    await entered.promise
+    const second = h.context(h.makeEvent("msg_successor"))
+    await new Promise<void>((done) => setImmediate(done))
+    assert.equal(calls, 1)
+    release.resolve()
+    await rejection
+    await assert.doesNotReject(second)
+    assert.equal(calls, 2)
+    runtime.driver.context = context
+    h.activation.close()
+    let admissions = 0
+    const track = h.activation.track.bind(h.activation)
+    h.activation.track = (job) => { admissions++; return track(job) }
+    await h.context(h.makeEvent("msg_closed"))
+    assert.equal(admissions, 0)
+    await runtime.dispose()
+
+    const reached = deferred(), resume = deferred()
+    const queued = await harness({ beforeCapture: async () => { reached.resolve(); await resume.promise } })
+    const live = (await queued.setup())!
+    await queued.core.drive.enroll(facts())
+    await live.owner.registration.hooks.preRender(facts())
+    const a = queued.context(queued.makeEvent("msg_admitted"))
+    await reached.promise
+    const b = queued.context(queued.makeEvent("msg_queued"))
+    queued.activation.close()
+    resume.resolve()
+    await Promise.all([a, b])
+    assert.equal(queued.captures(), 1, "a previously queued job rechecks lifetime before capture")
+    await live.dispose()
+})
+
+test("M2b assembly: queued CP077 work ignores an entry removed while its predecessor is pending", async () => {
+    const h = await harness()
+    const runtime = (await h.setup())!
+    await h.core.drive.enroll(facts())
+    const entered = deferred(), release = deferred()
+    let calls = 0
+    runtime.appliedCalls.afterRestore = async () => { calls++; entered.resolve(); await release.promise }
+    const first = runtime.owner.registration.hooks.preRender(facts())
+    await entered.promise
+    // Exercise the late CP-077 queue with its captured entry. A whole new owner
+    // preparation is now allowed to cold-restore a replacement after early work.
+    const current = facts()
+    runtime.driver.observeFacts(current)
+    const second = runtime.driver.hooks.preRender(current)
+    await new Promise<void>((done) => setImmediate(done))
+    runtime.owner.sessions.delete(SESSION)
+    release.resolve()
+    await Promise.all([first, second])
+    assert.equal(calls, 1)
+    await runtime.dispose()
+})
+
+test("Q-AJ2 assembly: Core's waiting-drop field reaches the driver and survives the warm lifecycle history refresh", async () => {
+    const h = await harness()
+    const runtime = (await h.setup())!
+    await h.core.drive.enroll(facts())
+    await runtime.owner.registration.hooks.preRender(facts())
+    const entry = runtime.owner.sessions.get(SESSION)!
+    entry.policy!.contextAwareness.managementPhaseActive = true
+    entry.policy!.contextAwareness.activated = true
+    const event = h.makeEvent("msg_waiting_root")
+    Object.assign(event, { notices: { requestOnly: "refuse", source: "user" } })
+    await h.context(event)
+    const receipt = runtime.driver.receipts(SESSION)[0]
+    assert.ok(receipt)
+    rememberNoticeKey(entry.policy!, "reset", "prep:msg_waiting_root", "msg_waiting_root")
+    entry.policy!.resetNoticeShown = true
+    const next = { ...entry.ownerState, resetNoticeShown: true }
+    const view = await h.core.domain.view(SESSION, { presented: false })
+    const accepted = await h.core.domain.commit(SESSION, { base: view.revision, author: { kind: "preparation" }, records: [], state: encodeIcmV2State(next) })
+    assert.equal(accepted.ok, true)
+    if (accepted.ok) { entry.ownerState = next; entry.latestViewRevision = accepted.revision }
+    await h.core.drive.revert(8, [{ id: receipt.id as any, type: "synthetic", enqueuedSeq: 8 }])
+    assert.equal(entry.policy!.resetNoticeShown, false)
+    assert.equal(entry.policy!.noticeDelivery.successfulKeys.reset, undefined)
+    assert.equal(runtime.driver.receipts(SESSION).some((item) => item.id === receipt.id), false)
+    await runtime.dispose()
+})
+
+test("M2b stored seq assembly: history metadata records the actual row, survivor stays consumed and inclusive revert rearms", async () => {
+    const h = await harness()
+    const runtime = (await h.setup())!
+    await h.core.drive.enroll(facts())
+    await runtime.owner.registration.hooks.preRender(facts())
+    const entry = runtime.owner.sessions.get(SESSION)!
+    entry.policy!.contextAwareness.managementPhaseActive = true
+    entry.policy!.contextAwareness.activated = true
+    const first = h.makeEvent("msg_seq_root")
+    Object.assign(first, { notices: { requestOnly: "refuse", source: "user" } })
+    await h.context(first)
+    const receipt = runtime.driver.receipts(SESSION)[0]
+    rememberNoticeKey(entry.policy!, "reset", "prep:msg_seq_root", "msg_seq_root")
+    entry.policy!.resetNoticeShown = true
+    h.core.drive.append({ seq: 8, message: decodeRow({ id: receipt.id, type: "synthetic", text: "notice",
+        metadata: { stored_notice: { producer: "icm", key: "prep:msg_seq_root", kind: "event" } }, time: { created: 8 } }) })
+    const next = h.makeEvent("msg_seq_observed")
+    Object.assign(next, { notices: first.notices })
+    next.messages = [{ id: receipt.id, role: "user", content: [{ type: "text", text: "notice" }] }]
+    await h.context(next)
+    assert.equal(runtime.driver.receipts(SESSION).find((item) => item.id === receipt.id)?.seq, 8)
+    assert.equal(entry.policy!.noticeDelivery.management?.firstResponseID, null, "raw history is not model first sight")
+    await h.core.drive.revert(9)
+    assert.equal(entry.policy!.resetNoticeShown, true)
+    assert.ok(runtime.driver.receipts(SESSION).some((item) => item.id === receipt.id))
+    await h.core.drive.revert(8)
+    assert.equal(entry.policy!.resetNoticeShown, false)
+    assert.equal(entry.policy!.noticeDelivery.successfulKeys.reset, undefined)
+    assert.equal(runtime.driver.receipts(SESSION).some((item) => item.id === receipt.id), false)
+    await runtime.dispose()
+})
+
+test("M2b stored seq assembly: a cold revert rearms the normalized K-8 latch after the controller publishes", async () => {
+    const h = await harness()
+    const runtime = (await h.setup())!
+    await h.core.drive.enroll(facts())
+    await runtime.owner.registration.hooks.preRender(facts())
+    const entry = runtime.owner.sessions.get(SESSION)!
+    const current = await h.core.domain.view(SESSION, { presented: false })
+    const saved = await h.core.domain.commit(SESSION, { base: current.revision, author: { kind: "preparation" }, records: [],
+        state: encodeIcmV2State({ ...entry.ownerState, resetNoticeShown: true }) })
+    assert.equal(saved.ok, true)
+    runtime.owner.sessions.delete(SESSION) // a different process has no receipt registry
+    await h.core.drive.revert(1000)
+    const restored = runtime.owner.sessions.get(SESSION)!
+    assert.equal(restored.ownerState.resetNoticeShown, true, "normalized durable history is still the held CAS state")
+    assert.equal(restored.policy!.resetNoticeShown, false, "the unknown receipt rearms only the live cadence")
+    assert.equal(restored.policy!.persistPending, true)
+    assert.deepEqual(runtime.driver.receipts(SESSION), [])
+    await runtime.dispose()
+})

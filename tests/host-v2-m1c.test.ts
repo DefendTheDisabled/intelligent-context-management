@@ -174,6 +174,7 @@ function harness(
             invalidatePlaceholders: (sessionID) => invalidations.push(sessionID),
             queueDropped: (_sessionID, count) => dropped.push(count),
             log: (message, detail) => log.push([message, detail]),
+            warn: () => {},
             now: overrides.now,
         },
     )
@@ -553,9 +554,11 @@ test("C-5: first preRender changes the init-only template once, not on every rev
     const next = harness(original.core, { cfg, context })
     await next.owner.register()
     await next.owner.registration.hooks.preRender(facts())
+    const coldReads = reads
+    assert.ok(coldReads > 0 && coldReads <= 2, "R87 admits one cold metadata read plus its final HEAD check")
     await next.owner.registration.hooks.preRender(facts())
     assert.equal(commits, 1)
-    assert.equal(reads, 1) // reuse cold restore view; no second-step read
+    assert.equal(reads, coldReads, "ordinary preparation adds no metadata reads")
     assert.equal((await context.view(SESSION, { presented: false })).template?.emit, false)
 })
 
@@ -878,6 +881,7 @@ test("T-LIFE: compaction resets policy only; records, labels and high-water cont
     state.capacityManagementOccurred = true
     state.resetCount = 4
     state.initManagementUsedThisEpoch = true
+    state.accumulationAnchor = 6000
     await writeState(h, state)
     const entry = h.owner.sessions.get(SESSION)!
     const graph = entry.policy!.outputAuthority
@@ -910,7 +914,10 @@ test("T-LIFE: compaction resets policy only; records, labels and high-water cont
     assert.equal(entry.ownerState.managementCycleCount, 5)
     assert.equal(entry.ownerState.resetCount, 4)
     assert.equal(entry.ownerState.activated, true)
-    assert.equal(entry.ownerState.accumulationAnchor, null)
+    assert.equal(entry.ownerState.accumulationAnchor, null, "R-50: no figure to re-anchor from")
+    assert.equal(entry.policy!.accumulationAnchorNeedsReset, true, "v1's deferred re-anchor")
+    assert.equal(entry.policy!.accumulationNeedsDerive, false)
+    assert.equal(entry.policy!.accumulationCounter, 0)
 })
 
 test("T-LIFE: invoker is exact by seq, source class and call ID; capacity phase is not orphan-closed", async () => {
@@ -1089,11 +1096,12 @@ test("T-LIFE: reconcile missed revert/release, write rejection stays pending wit
         },
     }
     const failing = harness(h.core, { context })
+    await failing.owner.register()
     await assert.rejects(
         failing.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION }),
         IcmV2CommitRejected,
     )
-    assert.equal(commits, 1)
+    assert.equal(commits, 2)
     assert.equal(
         failing.owner.sessions.has(SESSION),
         false,
@@ -1297,6 +1305,55 @@ test("M-3/S-1: proposed in-place reconcile retains phase/grants/policy and rebui
     assert.deepEqual(h.dropped, [1])
 })
 
+test("M2a/M2b merge: a policy read installs template facts without clobbering unsaved policy or block high-water", async () => {
+    const h = await enrolled()
+    const entry = h.owner.sessions.get(SESSION)!
+    const policy = entry.policy!
+    const held = structuredClone(entry.ownerState)
+    policy.resetNoticeShown = !held.resetNoticeShown
+    policy.stats.manageTokenCounter++
+    const liveStats = structuredClone(policy.stats)
+    policy.accumulationAnchor = 900
+    policy.accumulationCounter = 30
+    policy.outputAuthority.nextCompressBlockId = 77
+    const view = await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })
+    const next = {
+        ...held,
+        resetCount: held.resetCount + 1,
+        blockLabelHighWater: 9,
+        accumulationAnchor: 4000,
+        stats: { manageTokenCounter: 17, totalManageTokens: 81 },
+        labelTemplateBase: view.revision,
+        labelTemplateHash: "merged-template-fact",
+    }
+    assert.equal(
+        (
+            await h.core.domain.commit(SESSION, {
+                base: view.revision,
+                author: { kind: "operator" },
+                records: [],
+                state: encodeIcmV2State(next),
+            })
+        ).ok,
+        true,
+    )
+    const { readPolicyView } = await import("../lib/host/v2/policy-view")
+    const read = await readPolicyView(h.core.domain, SESSION, entry, defaultConfig, {
+        info() {},
+        debug() {},
+        warn() {},
+        error() {},
+    } as any)
+    assert.deepEqual(entry.ownerState, next, "the durable template, stats and anchor facts coexist")
+    assert.equal(policy.resetCount, next.resetCount, "unchanged held history follows the new read")
+    assert.equal(policy.resetNoticeShown, !held.resetNoticeShown, "the unsaved receipt latch stays")
+    assert.deepEqual(policy.stats, liveStats, "unsaved kernel totals are not overwritten")
+    assert.equal(policy.accumulationAnchor, 900)
+    assert.equal(policy.accumulationCounter, 30)
+    assert.strictEqual(policy.outputAuthority, read.basis.policyGraph.graph)
+    assert.equal(policy.outputAuthority.nextCompressBlockId, 77, "an unsaved allocation is not reused")
+})
+
 test("M-4/S-2: compact used:true orphan closes despite an unchanged latch and announces all queue loss", async () => {
     const h = await enrolled()
     const state = createIcmV2State()
@@ -1368,6 +1425,7 @@ test("S-3 bounded repair: rejected compaction state write does not install its l
             commit: async () => ({ ok: false, rejected: [{ code: "stale-base" }] }),
         },
     })
+    await failing.owner.register()
     const entry = h.owner.sessions.get(SESSION)!
     entry.policy!.contextAwareness.managementPhaseActive = true
     entry.policy!.stagedOps = [op(1)]

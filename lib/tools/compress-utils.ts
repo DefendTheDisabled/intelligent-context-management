@@ -1,5 +1,5 @@
 import type { SessionState, WithParts, CompressSummary } from "../state"
-import { formatBlockRef, formatMessageIdTag, parseBoundaryId } from "../message-ids"
+import { formatBlockRef, formatBlockIdTag, parseBoundaryId } from "../boundary-refs"
 import { isVisibleHostUserMessage } from "../messages/utils"
 import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
 import type { CompressionSnapshot } from "../state/compress-journal"
@@ -139,7 +139,7 @@ export function formatCompressedBlockHeader(_blockId: number): string {
 }
 
 export function formatCompressedBlockFooter(blockId: number): string {
-    return formatMessageIdTag(formatBlockRef(blockId))
+    return formatBlockIdTag(blockId)
 }
 
 export function formatBlockPlaceholder(blockId: number): string {

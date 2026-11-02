@@ -38,13 +38,12 @@ import { insertManagementContext } from "../lib/messages/inject.js"
 import { blockGrantKey, messageGrantKey } from "../lib/messages/utils.js"
 import { mintCallIdFragment } from "../lib/ref-grammar.js"
 import { renderSystemPrompt, type ToolFlags } from "../lib/prompts/index.js"
-import { createSystemPromptHandler } from "../lib/hooks.js"
+import { renderIcmSystemPrompt } from "../lib/hooks.js"
 import { createSessionState } from "../lib/state/state.js"
 import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compression.js"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
 import { productionFixture, message, toolPart } from "./cp054-production-fixture.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
-import { hostSessionClient } from "./host-session-fixture.js"
 import { withLegacyProtection, LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 import { cp067Fence } from "./cp067-prompt-fences.js"
 import { beforeCp065 } from "./cp065-prompt-fences.js"
@@ -615,28 +614,13 @@ describe("CP-ctx-067 T5 — extract-distilled outputs with protectedDistilledOut
 // T7 (and T6's legend) — the prompt
 // ============================================================================
 
-async function renderThroughHook(config: any): Promise<string> {
+async function renderThroughKernel(config: any): Promise<string> {
     const state: any = createSessionState()
     state.agentName = "test-agent"
     state.modelId = "test-model"
-    const output = { system: ["ordinary base system"] }
-    await createSystemPromptHandler(
-        new Map([["ses_cp067_prompt", state]]),
-        noopLogger,
-        config,
-        hostSessionClient([]),
-    )(
-        {
-            sessionID: "ses_cp067_prompt",
-            model: {
-                id: "test-model",
-                providerID: "test-provider",
-                limit: { context: 200_000, output: 16_000 },
-            },
-        } as any,
-        output,
-    )
-    return output.system.join("\n")
+    // R47: these assertions own flag derivation/rendering, not host hydration.
+    state.resolvedMode = "optimize"
+    return renderIcmSystemPrompt(state, config)!
 }
 
 /** The §A3.5 clauses the conditional tags carry, as they read once rendered. */
@@ -655,7 +639,7 @@ function toolsOn(config: any): any {
 
 describe("CP-ctx-067 T7 — the prompt describes only the configured kinds", () => {
     it("the default render lacks the three §A3.5.2 clauses and the §A3.5.1 legend", async () => {
-        const text = await renderThroughHook(toolsOn(defaultsConfig()))
+        const text = await renderThroughKernel(toolsOn(defaultsConfig()))
         assert.ok(text.includes(CONTROL), "CONTROL: the promote paragraph rendered")
         assert.ok(
             text.includes("`managed` is the subset already produced by management"),
@@ -667,7 +651,7 @@ describe("CP-ctx-067 T7 — the prompt describes only the configured kinds", () 
     })
 
     it("the all-on configuration renders all four", async () => {
-        const text = await renderThroughHook(toolsOn(legacyConfig()))
+        const text = await renderThroughKernel(toolsOn(legacyConfig()))
         for (const clause of [LEGEND, MANAGED_CLAUSE, BLOCK_CLAUSE, TASK_CLAUSE]) {
             assert.equal(text.includes(clause), true, `present all-on: ${clause}`)
         }
@@ -677,7 +661,7 @@ describe("CP-ctx-067 T7 — the prompt describes only the configured kinds", () 
         const render = async (edit: (c: any) => void) => {
             const c = toolsOn(defaultsConfig())
             edit(c)
-            return renderThroughHook(c)
+            return renderThroughKernel(c)
         }
         const blocks = await render((c) => (c.protectedCompressedBlocks = true))
         assert.deepEqual(

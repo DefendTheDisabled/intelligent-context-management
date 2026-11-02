@@ -20,6 +20,7 @@ import type { PolicyBasis } from "../policy-view"
 import type { FinishedGraph } from "./compile"
 import type { CoreRecord } from "./types"
 import { beginIcmApplication, type IcmV2Application } from "../state-commit"
+import { planWithholdingRecovery } from "../withholding"
 
 /** The accounting kernel prices the whole G/G' views with these ACTUAL input
  * overlays, not by re-running render-time CP-077 during its hiding lag. */
@@ -87,7 +88,11 @@ async function beforeWrite<T>(work: () => Promise<T>): Promise<T> {
 async function applying<T>(core: RecordCore, sessionID: string, slot: RecordsSession, work: (operation: IcmV2Application) => Promise<T>): Promise<T> {
     const operation = beginIcmApplication(core, sessionID, slot)
     try { return await work(operation) }
-    catch (error) { if (!operation.dispatched) operation.finish(); throw error }
+    catch (error) {
+        if (!operation.dispatched || slot.released) operation.finish()
+        else { try { operation.suspend() } catch { operation.finish() } }
+        throw error
+    }
 }
 
 export function recordsToolBridge(
@@ -135,7 +140,7 @@ export function recordsToolBridge(
                 messageID: input.authorMessageID as SessionMessage.ID,
                 callID: input.callID,
             }
-            const finished: FinishedGraph = {
+            let finished: FinishedGraph = {
                 graph: input.projected.outputAuthority,
                 regions: input.projected.manage.regionRevisions,
                 state: ownerState(slot, input.projected),
@@ -146,6 +151,7 @@ export function recordsToolBridge(
                 },
             }
             const { plan, committed, effects } = await beforeWrite(async () => {
+                finished = { ...finished, withholding: planWithholdingRecovery(basis, finished, slot.policy!, config, logger) }
                 const active = activeAppliedInputs(basis.view)
                 const { counter, suppressed } = options.select(input.sessionID as Session.ID, {
                     kind: "application",
@@ -161,7 +167,7 @@ export function recordsToolBridge(
                     suppressed,
                 )
                 if (!options.valueApplication) {
-                    if (plan.records.length || plan.retire.length)
+                    if (plan.records.length || plan.retire.length || finished.withholding!.retire.length)
                         throw new CorePreInstallRefusal(
                             "ICM applied-call application requires the whole-view accounting kernel",
                         )
@@ -191,7 +197,7 @@ export function recordsToolBridge(
                     effects: valued.effects,
                 }
             })
-            const { result, correction, normalizationError, notificationError, effects: acceptedEffects } =
+            const { result, correction, correctionRevision, normalizationError, notificationError, effects: acceptedEffects } =
                 await commitFinishedGraph(
                     core,
                     input.sessionID as Session.ID,
@@ -230,11 +236,13 @@ export function recordsToolBridge(
                 logger.warn("ICM application notification failed; the commit is applied", {
                     error: String(notificationError),
                 })
-            if (result.normalized?.length && (!correction?.ok || !acceptedEffects))
+            if (result.normalized?.length && (correctionRevision === undefined || !acceptedEffects))
                 throw new Error("ICM application is durable but normalization is unsettled; live installation was withheld")
             return { beforeInstall: () => { operation.check()
-                if (getSlot(input.sessionID) !== slot || Math.max(slot.latestViewRevision ?? 0, slot.accounting?.expectedRevision ?? 0) > (correction?.ok ? correction.revision : result.revision))
+                if (getSlot(input.sessionID) !== slot || Math.max(slot.latestViewRevision ?? 0, slot.accounting?.expectedRevision ?? 0) > (correctionRevision ?? result.revision)) {
+                    operation.suspend()
                     throw new Error("ICM accepted application lost authority before live installation")
+                }
             }, installed: operation.finish, effects: acceptedEffects ? { ...effects, ...acceptedEffects,
                 perIntentSummaryAfter: new Map([...effects.perIntentSummaryAfter, ...acceptedEffects.perIntentSummaryAfter]),
                 perIntentSiblingDelta: effects.perIntentSiblingDelta } : effects }

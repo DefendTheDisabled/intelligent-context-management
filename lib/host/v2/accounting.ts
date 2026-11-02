@@ -4,10 +4,11 @@ import type { LLMRequest } from "@opencode/ai/effect"
 import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
 import type { WithParts, SessionState } from "../../state/types"
+import type { OrdinaryCounterRegistry } from "../../accounting/ordinary-body-counter"
 import { overflowCounterForKind, type OverflowTokenCounter } from "../../token-utils"
 import { updateContextUsage } from "../../hooks"
 import { setContextCount } from "../../state/context-count"
-import { activeOrdinaryCounter, prepareOrdinaryDependencies, resolveEpochBodyCounter } from "../../state/ordinary-accounting"
+import { activeOrdinaryCounter, prepareOrdinaryDependencies, resolveEpochBodyCounter, epochBodyDescriptor } from "../../state/ordinary-accounting"
 import { createReadingProvenanceHandler } from "../../state/reading-provenance"
 import { GUARDED_STRUCTURE_REVISION, guardRemovalApplication, type RemovalAdjustment } from "../../accounting/removal-guard"
 import { armPostManagementBaseline, estimatePostAnchorGrowth, isAtOrBeforeAnchor } from "../../state/post-management-baseline"
@@ -20,7 +21,7 @@ import { buildManagementActiveView } from "../../messages/target-classification"
 import { deriveCurrentCompressionSnapshot } from "../../state/current-compression"
 import { bindCapacity, creditAfterReading, ensureAccountingFacts, knownWindow, observeAccountingCommit,
     pruneAccountingFacts, readingCount, refreshAccountingFacts, type AccountingDelta } from "./accounting-facts"
-import { pricedAccountingCommit, observeAccountingTemplate, sameAccountingPresentation } from "./accounting-facts"
+import { pricedAccountingCommit, accountingPriceIndex, observeAccountingTemplate, sameAccountingPresentation } from "./accounting-facts"
 import { accountingDelta, correctedManagementState } from "./accounting-facts"
 import { pendingRestorations, restoreRetirementFacts } from "./restoration-facts"
 import { canonicalCountingView, policyAnchor, transportAnchor, labelSuffix, type CountingView, type Sources } from "./canonical-counting"
@@ -32,7 +33,7 @@ import { mapRow, type StoredRow } from "./evidence"
 import { dropsReasoning } from "./replay"
 import { shellResultSpan, USER_SHELL_PREFIX } from "./shell-rows"
 import { labelTemplateIncluded } from "./labels"
-import { admitIcmV2Reading } from "./loaded-state"
+import { admitIcmV2Reading, bindIcmV2NormalizationReader, pendingIcmV2Normalizations, type IcmV2NormalizationValue } from "./loaded-state"
 import { anchorPartSide } from "../../state/utils"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, Reading, View, LabelTemplate } from "./owner-contract"
 import type { AccountingRequest, AccountingRequestData, AccountingTokenQuote, AccountingInstallation, ValueIcmApplication, ApplicationCountingObservation } from "./accounting-contract"
@@ -43,9 +44,11 @@ import type { AppliedCallPlan } from "./applied-calls"
 import type { AppliedCallRestore } from "./applied-call-restorations"
 import { accumulationAnchorFor, type IcmV2State } from "./state"
 import type { ProviderReadingSelection } from "../../messages/sync"
-import { hostToolIs } from "../tool-binding"
-import { assertIcmReady, icmApplication } from "./state-commit"
+import { createIcmV2SessionState } from "./session-state"
+import { restorePolicyHistory } from "./lifecycle"
+import { assertIcmReady, icmApplication, type IcmV2Application } from "./state-commit"
 import { stableCanonicalJson } from "../../state/fingerprints"
+import type { WithholdingPlan } from "./withholding"
 
 type Cut = Pick<Reading, "assistantMessageID" | "revision">
 interface Preparation {
@@ -60,6 +63,10 @@ interface Preparation {
     installation?: AccountingInstallation & { delta: unknown }
     absorbed?: AccountingInstallation & { delta: unknown; revision: number }
 }
+type PricingPreparation = Pick<Preparation, "selected" | "inputPrices" | "request" | "inputReadMs" | "installation"> & {
+    facts: Pick<PreRenderFacts, "sessionID" | "reading">
+}
+interface RevaluationSubject { slot: RecordsSession; preparation: PricingPreparation; state: IcmV2State; operation?: IcmV2Application }
 const noJournal = () => ({ changes: [], postReadingOutputGrowth: 0, postReadingRegionGrowth: 0, compressionUndoGrowth: 0, restoredOutputGrowth: 0 })
 export interface IcmV2Accounting extends Pick<OwnerHooks, "preRender" | "project" | "prepared"> {
     policyFigure(sessionID: string, request: LLMRequest): Promise<number | null>
@@ -71,9 +78,14 @@ export interface IcmV2Accounting extends Pick<OwnerHooks, "preRender" | "project
     quote(slot: RecordsSession, counter: OverflowTokenCounter, remaining: number, current?: () => boolean): Promise<ApplicationCountingObservation | null>
     finishFloor(slot: RecordsSession, after: CountingView, projected: SessionState, delta: AccountingDelta, counter: OverflowTokenCounter, state: IcmV2State, guard?: RemovalAdjustment): { state: IcmV2State; installation?: AccountingInstallation }
     adoptFloor(sessionID: string, installation: AccountingInstallation | undefined, delta: unknown, revision: number): void
+    adoptRecovery(sessionID: string, value: RecordApplicationValued, revision: number): void
     getFrame(sessionID: string): AccountingRequest | undefined
     readBasis(slot: RecordsSession, budgetRemainingMs: number, current?: () => boolean): Promise<PolicyBasis | null>
-    revalue(sessionID: string, view: View, revision: number): Promise<RecordApplicationValued>
+    revalue(sessionID: string, view: View, revision: number, cold?: RevaluationSubject): Promise<RecordApplicationValued>
+    coldValues(sessionID: Session.ID, view: View, state: IcmV2State, operation?: IcmV2Application): Promise<readonly IcmV2NormalizationValue[]>
+    valueRecovery(facts: PreRenderFacts, basis: PolicyBasis, state: IcmV2State, plan: WithholdingPlan, operation: IcmV2Application, warm?: RecordsSession): Promise<RecordApplicationValued>
+    restoreWork(facts: PreRenderFacts, slot: RecordsSession, read: Awaited<ReturnType<typeof readPolicyView>>): Promise<void>
+    dispose(): void
     reconcile(sessionID: string, view: View, reading?: Reading): Promise<void>
     observeCommit(sessionID: string, batch: Parameters<ContextDomain["commit"]>[1], result: Awaited<ReturnType<ContextDomain["commit"]>>,
         authorSeq: number, carrierAnchors?: ReadonlyMap<string, number>): void
@@ -101,6 +113,7 @@ export function createIcmV2Accounting(options: {
     config: PluginConfig
     logger: Logger
     now?: () => number
+    ordinaryCounters?: OrdinaryCounterRegistry
 }): IcmV2Accounting {
     const { context, getSlot, config, logger } = options, now = options.now ?? (() => performance.now())
     const preparations = new WeakMap<RecordsSession, Preparation>()
@@ -126,11 +139,10 @@ export function createIcmV2Accounting(options: {
     }
     const inputPriceKey = (cut: Cut | undefined, counter: OverflowTokenCounter) =>
         JSON.stringify([cut?.assistantMessageID, cut?.revision, counter.kind])
-    const inputProof = (facts: NonNullable<RecordsSession["accounting"]>, counter: OverflowTokenCounter) => [...facts.commits.values()].flatMap((commit) => {
-        const value = pricedAccountingCommit(facts, commit.revision, counter.kind)
-        return value?.inputTransitions?.length ? [commit.revision, ...value.inputTransitions] : []
+    const inputProof = (facts: NonNullable<RecordsSession["accounting"]>, counter: OverflowTokenCounter) => [...accountingPriceIndex(facts, counter.kind)].flatMap(([revision, price]) => {
+        return price.value.inputTransitions?.length ? [revision, price.revision, ...price.value.inputTransitions] : []
     }).join("\0")
-    const inputs = async (slot: RecordsSession, prep: Preparation, cuts: readonly (Cut | undefined)[],
+    const inputs = async (slot: RecordsSession, prep: PricingPreparation, cuts: readonly (Cut | undefined)[],
         counters: readonly OverflowTokenCounter[], view?: View, current?: () => boolean) => {
         check(current)
         const facts = slot.accounting!, activity = facts.appliedRevision ?? 0
@@ -157,13 +169,15 @@ export function createIcmV2Accounting(options: {
         for (const { key, value } of priced) prep.inputPrices.set(key, value) // numbers/selectors only
         prep.inputReadMs = now() - started
     }
-    const preRender: OwnerHooks["preRender"] = async (facts) => {
-        const slot = getSlot(facts.sessionID), state = policy(slot), previous = preparations.get(slot)
-        assertIcmReady(context, facts.sessionID, slot)
+    const prepare = async (facts: PreRenderFacts, subject?: { slot: RecordsSession; view: View; operation?: IcmV2Application }) => {
+        const slot = subject?.slot ?? getSlot(facts.sessionID), state = policy(slot), previous = preparations.get(slot)
+        if (subject?.operation) subject.operation.check()
+        else assertIcmReady(context, facts.sessionID, slot)
         const prep: Preparation = { facts, selected: null, prepared: previous?.prepared, heldThrough: previous?.heldThrough, absorbed: previous?.absorbed, inputReadMs: previous?.inputReadMs, inputPrices: previous?.inputPrices ?? new Map() }
         preparations.set(slot, prep); state.nextRequestEstimate = null
-        const current = () => preparations.get(slot) === prep && !icmApplication(slot)
-        const refreshed = await ensureAccountingFacts(context, slot, facts, (message, detail) => logger.debug(message, detail), current)
+        const current = () => { subject?.operation?.check(); return preparations.get(slot) === prep && (subject !== undefined || !icmApplication(slot)) }
+        const refreshed = subject ? (await repair(slot, subject.view, facts.reading, current), subject.view) :
+            await ensureAccountingFacts(context, slot, facts, (message, detail) => logger.debug(message, detail), current)
         check(current)
         const boundary = slot.boundary, same = typeof boundary === "object" && boundary !== null &&
             boundary.providerID === facts.model.providerID && boundary.id === facts.model.id
@@ -175,8 +189,8 @@ export function createIcmV2Accounting(options: {
         state.agentName = facts.agent
         state.modelLimitsFor = { providerId: facts.model.providerID, modelId: facts.model.id, apiModelId: facts.apiModelID }
         state.replayedRequestModel = { providerID: facts.model.providerID, modelID: facts.model.id }
-        state.requestContext = { ...state.requestContext, sessionID: facts.sessionID,
-            servingModel: state.replayedRequestModel, requestOnly: facts.notices.requestOnly }
+        Object.assign(state.requestContext, { sessionID: facts.sessionID,
+            servingModel: state.replayedRequestModel, requestOnly: facts.notices.requestOnly })
         const selected = await readAccountingReading(context, facts.sessionID, facts.reading)
         check(current); prep.facts = facts; prep.selected = selected
         if (facts.reading) slot.accounting!.reasoning?.set(facts.reading.assistantMessageID, facts.reading.tokens.reasoning)
@@ -200,6 +214,7 @@ export function createIcmV2Accounting(options: {
         // A prepared floor re-render may call preRender twice on the same row.
         // This function never writes a correction or any other Core commit.
     }
+    const preRender: OwnerHooks["preRender"] = (facts) => prepare(facts)
     const pending = (slot: RecordsSession, cut: Cut | undefined, counter: OverflowTokenCounter) => {
         const facts = slot.accounting!
         return pendingRestorations(facts, cut as Reading | undefined)
@@ -212,7 +227,7 @@ export function createIcmV2Accounting(options: {
             inputs: prep.inputPrices.get(inputPriceKey(cut, counter))?.values, reading: cut as Reading | undefined,
             anchorMessageID: partition.anchorMessageId, covered: view.anchorIndex < 0 ? null : partition.preAnchorMessageIds })
     }
-    const priceRevision = async (slot: RecordsSession, prep: Preparation, basis: PolicyBasis,
+    const priceRevision = async (slot: RecordsSession, prep: PricingPreparation, basis: PolicyBasis,
         revision: number, counter: OverflowTokenCounter, cuts: readonly Cut[], current?: () => boolean, fullView = !prep.request?.view || prep.request.view.anchorIndex < 0) => {
         const facts = slot.accounting!, original = accountingDelta(basis.view.commits.find((c) => c.revision === revision)?.delta)
         if (!original || !cuts.length) throw new Error("ICM application has no usable reading/prepared scope; retain the queue")
@@ -247,14 +262,15 @@ export function createIcmV2Accounting(options: {
                 beforePost: priced.before.post, restoration: delta.restoration } }
         })
         check(current)
-        return { delta: { ...values[0].delta, counter: counter.kind, management: values[0].management,
+        return { delta: { ...values[0].delta, counter: counter.kind, body: original.counter === counter.kind ? original.body : undefined, management: values[0].management,
             inputTransitions: original.inputTransitions, scopes: values.map((value) => value.scope) }, inputPrices, before, beforeBasis: pair[0], rendered: rendered[1] }
     }
     const reprice = async (slot: RecordsSession, prep: Preparation, shown: CountingView, counter: OverflowTokenCounter, current?: () => boolean) => {
         const reading = prep.facts.reading, facts = slot.accounting!
         if (reading?.revision === undefined) return
+        const indexed = accountingPriceIndex(facts, counter.kind)
         const missing = [...facts.commits.values()].filter((commit) => commit.revision > reading.revision! &&
-            accountingDelta(commit.delta) && !pricedAccountingCommit(facts, commit.revision, counter.kind))
+            accountingDelta(commit.delta) && !indexed.has(commit.revision))
         if (!missing.length) return
         const fresh = await readPolicyView(context, prep.facts.sessionID, slot, config, logger, undefined, current)
         check(current)
@@ -423,25 +439,43 @@ export function createIcmV2Accounting(options: {
         prep.frame = { ...data, ...result,
             view,
             classify: async () => {
-                const ids = [...new Set(input.request.messages.filter((message) => message.content.some((part) =>
-                    (part.type === "tool-call" && hostToolIs(part.name, "task")) ||
-                    (part.type === "text" && part.text.startsWith("<subagent "))))
-                    .flatMap((message) => { const id = input.sources.get(message)?.row ?? message.id; return id ? [id as SessionMessage.ID] : [] }))]
-                const raw = ids.length ? await context.bodies(input.sessionID, ids, { presented: false }) : []
+                const callback = input.request.messages.some((message) => message.content.some((part) =>
+                    part.type === "text" && part.text.startsWith("<subagent ")))
+                // Only a callback floor needs this pull. Pair over complete raw history:
+                // an omitted launch and an already-consumed hidden callback still govern
+                // one-to-one correlation. The final request governs candidate membership.
+                const raw = callback ? await context.bodies(input.sessionID, undefined, { presented: false }) : []
                 const evidence = new Map<string, WithParts>(raw.flatMap((row) => {
                     const mapped = mapRow(input.sessionID, row as StoredRow)
                     if (mapped) mapped.host = { row: { id: row.id, type: row.type, metadata: row.metadata,
                         description: typeof (row as StoredRow).description === "string" ? String((row as StoredRow).description) : undefined } }
                     return mapped ? [[row.id, mapped] as const] : []
                 }))
-                const hydrated = correlation.map((message) => {
-                    const source = evidence.get(message.info.id)
-                    return source ? { ...message, host: source.host, parts: message.parts.map((part) => {
-                        const raw = source.parts.find((item) => item.id === part.id)
-                        return raw?.type === "tool" && part.type === "tool" ? { ...part, state: { ...part.state, metadata: (raw.state as any).metadata } } as typeof part : part
-                    }) } : message
-                })
-                return classifyAsyncCallbacks(hydrated)
+                // Admission and its hash belong to raw source evidence, not Core's added
+                // label part. Verify the CURRENT source part separately; raw provenance
+                // cannot certify an in-place co-tenant edit or a managed representation.
+                const outcomes = new Map(classifyAsyncCallbacks([...evidence.values()]))
+                const { stripIcmMessageIdTags } = await import("../../messages/utils")
+                const clean = slot.accounting?.template?.template ? stripIcmMessageIdTags : (text: string) => text
+                const shown = new Map(correlation.map((message) => [message.info.id, message]))
+                for (const [id, outcome] of outcomes) {
+                    if (outcome.kind !== "classified") continue
+                    const rawParts = evidence.get(id)?.parts.filter((part) => part.id === outcome.witness.partId) ?? []
+                    const shownParts = shown.get(id)?.parts.filter((part) => part.id === outcome.witness.partId) ?? []
+                    const rawPart = rawParts[0], shownPart = shownParts[0]
+                    if (rawParts.length !== 1 || shownParts.length !== 1 || rawPart?.type !== "text" ||
+                        shownPart?.type !== "text" || shownPart.text !== clean(rawPart.text)) {
+                        outcomes.set(id, { kind: "not-classified", reason: "callback-presentation-mismatch" })
+                        continue
+                    }
+                    // Core's existing source-only echo cleaning is predicted on a string
+                    // copy, never applied to the request. Labels and other co-parts stay put.
+                    outcomes.set(id, { ...outcome, value: { ...outcome.value,
+                        bodyStart: clean(rawPart.text.slice(0, outcome.value.bodyStart)).length,
+                        bodyEnd: shownPart.text.length - clean(rawPart.text.slice(outcome.value.bodyEnd)).length,
+                    } })
+                }
+                return outcomes
             },
             resolveActive: () => buildManagementActiveView(state, view.messages, snapshot.raw.orderedToolCallIds),
             canWithhold: data.canWithhold }
@@ -479,7 +513,7 @@ export function createIcmV2Accounting(options: {
             suppressed: new Set(state.pendingUnrenderableBlockIds) }
     }
     const installation = (slot: RecordsSession, after: CountingView, projected: SessionState, delta: AccountingDelta,
-        counter: OverflowTokenCounter, flags = { withheldCredit: false, degraded: false }, prep = preparations.get(slot), exceptRevision?: number): AccountingInstallation | undefined => {
+        counter: OverflowTokenCounter, flags = { withheldCredit: false, degraded: false }, prep: PricingPreparation | undefined = preparations.get(slot), exceptRevision?: number): AccountingInstallation | undefined => {
         const reading = prep?.facts.reading
         const anchor = after.messages.findLast((message) => message.info.role === "assistant")?.info
         if (!prep?.selected || !reading || !anchor) return
@@ -499,19 +533,19 @@ export function createIcmV2Accounting(options: {
         return { anchor, adjustment: effects.removalGuard!, counter: counter.kind, reading, restoration: restored }
     }
     const value = async (input: RecordApplicationValuation, observe?: (after: ApplicationCountingObservation) => void, floor = false,
-        additional: readonly OverflowTokenCounter[] = [], current?: () => boolean): Promise<RecordApplicationValued> => {
+        additional: readonly OverflowTokenCounter[] = [], current?: () => boolean, subject?: RecordsSession): Promise<RecordApplicationValued> => {
         check(current)
         const sessionID = input.basis.mapped.messages[0]?.info.sessionID
         if (!sessionID) throw new Error("ICM valuation requires an invocation-local session")
-        const slot = getSlot(sessionID), prep = preparations.get(slot)
+        const slot = subject ?? getSlot(sessionID), prep = preparations.get(slot)
         if (!prep) throw new Error("ICM valuation requires the request's accounting binding")
         if (input.basis.revision >= (slot.accounting?.expectedRevision ?? 0)) await repair(slot, input.basis.view, prep.facts.reading, current)
         else if (slot.queueBasis !== input.basis) throw new Error("ICM application basis is not record-equivalent to the current request")
         check(current)
         const frame = prep.frame ?? prep.request
         const rendered = renderApplicationViews(input, policy(slot), config, logger)
-        const beforeView = applicationCountingView(frame, rendered.before, rendered.before, frame?.revision !== input.basis.revision)
-        const afterView = applicationCountingView(frame, rendered.before, rendered.after, frame?.revision !== input.basis.revision)
+        const beforeView = applicationCountingView(frame, rendered.before, rendered.before, frame?.revision !== input.basis.revision, subject ? prep.facts.reading : undefined)
+        const afterView = applicationCountingView(frame, rendered.before, rendered.after, frame?.revision !== input.basis.revision, subject ? prep.facts.reading : undefined)
         if (!floor) for (const [view, raw] of [[beforeView, rendered.before], [afterView, rendered.after]] as const)
             for (const message of raw) if (!message.host?.row.nativeWindow && !view.messages.some((item) => item.info.id === message.info.id)) view.messages.push(message)
         const cuts = [prep.facts.reading, ...(!floor && prep.prepared ? [prep.prepared] : [])].filter((cut): cut is Cut => !!cut)
@@ -561,7 +595,7 @@ export function createIcmV2Accounting(options: {
             deltas.push({ ...(primary ?? delta), counter: counter.kind, scopes })
         }
         const original = { effects: input.effects, state: input.finished.state }
-        const raw = deltas[0].raw ?? deltas[0], credit = Math.max(0, raw.total)
+        const raw = deltas[0].raw ?? deltas[0], management = input.finished.purpose === "withholding-recovery" ? 0 : raw.total, credit = Math.max(0, management)
         let effects: RecordApplicationValued["effects"] = { ...input.effects, totalDelta: raw.total, preAnchorDelta: raw.pre, postAnchorDelta: raw.post,
             credit, removalGuard: undefined, removalAccounting: undefined }
         // Preserve the raw report while the existing v1 install receives the
@@ -570,7 +604,8 @@ export function createIcmV2Accounting(options: {
         const installed = installation(slot, afterView, rendered.afterState, deltas[0], input.counter, { withheldCredit, degraded })
         if (installed) {
             savedCount = installed.adjustment.count
-            effects = { ...effects, removalGuard: installed.adjustment }
+            effects = { ...effects, removalGuard: installed.adjustment,
+                ...(input.finished.purpose === "withholding-recovery" ? { acceptedInstallation: installed } : {}) }
         }
         const state = { ...input.finished.state, accumulationAnchor: accumulationAnchorFor(policy(slot), savedCount), stats: { ...input.finished.state.stats,
             manageTokenCounter: Math.max(0, original.state.stats.manageTokenCounter - original.effects.credit + credit),
@@ -584,8 +619,17 @@ export function createIcmV2Accounting(options: {
             if (!present(beforeView.messages) && !present(afterView.messages)) return []
             return before?.id === after?.id ? [] : [transitionKey(record.target.messageID, record.target.callID!, before?.id ?? null, after?.id ?? null)]
         })
-        const delta = { ...deltas[0], inputTransitions: transitions, management: { total: raw.total, epoch: state.stats.counterEpoch ?? null },
+        const ordinary = activeOrdinaryCounter(policy(slot))
+        const body = ordinary.profileId === input.counter.kind ? { profileId: ordinary.profileId,
+            algorithmRevision: ordinary.algorithmRevision, assetId: ordinary.assetId } : undefined
+        const delta = { ...deltas[0], body, inputTransitions: transitions, management: { total: management, epoch: state.stats.counterEpoch ?? null },
             currencies: deltas.slice(1).map((delta) => ({ ...delta, inputTransitions: transitions })) }
+        if (input.finished.withholding?.retire.length) effects = { ...effects, acceptedProducts: {
+            outputAuthority: rendered.afterState.outputAuthority, manage: rendered.afterState.manage,
+            accumulationAnchor: state.accumulationAnchor ?? undefined,
+            withholding: { calls: rendered.afterState.overflowWithheldCallIds, outputs: rendered.afterState.overflowWithheldOutputs,
+                keys: rendered.afterState.overflowWithheldRegionKeys, regions: rendered.afterState.overflowWithheldRegions },
+        } }
         if (installed && !floor) prep.installation = { ...installed, delta }
         check(current)
         // Publish only with a successful return, after every count/state calculation.
@@ -593,7 +637,13 @@ export function createIcmV2Accounting(options: {
         return { delta, state, effects }
     }
     const valueApplication: ValueIcmApplication = (input, observe, current) => value(input, observe, false, [], current)
-    return {
+    const adoptInstallation = (sessionID: string, installed: AccountingInstallation | undefined, delta: unknown, revision: number) => {
+        const slot = getSlot(sessionID), prep = preparations.get(slot)
+        if (!installed) return
+        armPostManagementBaseline(policy(slot), [{ info: installed.anchor, parts: [] }], installed.adjustment.count, 0, installed.adjustment)
+        if (prep) { prep.heldThrough = revision; prep.absorbed = { ...installed, delta, revision } }
+    }
+    const api: IcmV2Accounting = {
         preRender, project, prepared, policyFigure, select, valueApplication,
         valueFloorApplication: (input, observe, current) => value(input, observe, true, [], current),
         request: (slot: RecordsSession) => { const prep = preparations.get(slot); return prep?.frame ?? prep?.request },
@@ -615,11 +665,14 @@ export function createIcmV2Accounting(options: {
                 accumulationAnchor: accumulationAnchorFor(local, count) }, installation: installed }
         },
         adoptFloor(sessionID, installed, delta, revision) {
-            const slot = getSlot(sessionID), prep = preparations.get(slot)
+            const slot = getSlot(sessionID)
             if (!policy(slot).contextAwareness.managementPhaseActive) enterOverflowPhase(policy(slot), installed?.adjustment.count ?? policy(slot).contextAwareness.lastTokenCount, logger)
-            if (!installed) return
-            armPostManagementBaseline(policy(slot), [{ info: installed.anchor, parts: [] }], installed.adjustment.count, 0, installed.adjustment)
-            if (prep) { prep.heldThrough = revision; prep.absorbed = { ...installed, delta, revision } }
+            adoptInstallation(sessionID, installed, delta, revision)
+        },
+        adoptRecovery(sessionID, value, revision) {
+            const prep = preparations.get(getSlot(sessionID))
+            if (prep) { prep.inputPrices.clear(); prep.frame = undefined; prep.request = undefined }
+            adoptInstallation(sessionID, value.effects.acceptedInstallation, value.delta, revision)
         },
         async tokenQuote(slot: RecordsSession, budgetRemainingMs: number, valid): Promise<AccountingTokenQuote | null> {
             const prep = preparations.get(slot), data = prep?.request, shown = data?.view, start = now()
@@ -668,20 +721,23 @@ export function createIcmV2Accounting(options: {
             const result = await readPolicyView(context, id as Session.ID, slot, config, logger, undefined, current)
             return now() - start <= budgetRemainingMs ? result.basis : null
         },
-        async revalue(sessionID: string, view: View, revision: number) {
-            const live = getSlot(sessionID), source = preparations.get(live), original = accountingDelta(view.commits.find((c) => c.revision === revision)?.delta)
+        async revalue(sessionID: string, view: View, revision: number, cold?: RevaluationSubject) {
+            const live = cold?.slot ?? getSlot(sessionID), source = cold?.preparation ?? preparations.get(live), original = accountingDelta(view.commits.find((c) => c.revision === revision)?.delta)
             if (!source || !original) throw new Error("ICM correction has no original revision valuation")
             const slot = { ...live, policy: cloneStateForValuation(policy(live)) }, prep = { ...source, inputPrices: new Map(source.inputPrices) }
             slot.policy.toolParameters = new Map([...slot.policy.toolParameters].map(([id, entry]) => [id, { ...entry }]))
             slot.policy.countedProfileIds = new Set(slot.policy.countedProfileIds)
             slot.policy.countedProjectionBasisIds = new Set(slot.policy.countedProjectionBasisIds)
-            const request = source.request, current = () => getSlot(sessionID) === live && preparations.get(live) === source && source.request === request &&
+            const request = source.request, current = () => !live.released && (cold || getSlot(sessionID) === live && preparations.get(live) === source) && source.request === request &&
                 Math.max(live.latestViewRevision ?? 0, live.accounting?.expectedRevision ?? 0) <= view.revision
-            const fresh = await readPolicyView(context, sessionID as Session.ID, slot, config, logger, undefined, current, icmApplication(live))
+            const fresh = await readPolicyView(context, sessionID as Session.ID, slot, config, logger, undefined, current, cold?.operation ?? icmApplication(live), true)
             if (fresh.basis.revision !== view.revision) throw new Error("ICM correction basis moved")
+            if (cold) slot.ownerState = cold.state
             await repair(slot, fresh.basis.view, prep.facts.reading, current)
             const ordinary = activeOrdinaryCounter(policy(slot)), epoch = original.management?.epoch
-            const selected = epoch ? resolveEpochBodyCounter(policy(slot), epoch) : ordinary
+            const descriptor = original.body ?? epochBodyDescriptor(epoch)
+            if (descriptor) await policy(slot).ordinaryCounters.prepareDescriptor(descriptor)
+            const selected = descriptor ? policy(slot).ordinaryCounters.resolveDescriptor(descriptor) : epoch ? resolveEpochBodyCounter(policy(slot), epoch) : ordinary
             const counters = [selected && { kind: selected.profileId, count: (text: string) => selected.count(text), countBatch: (texts: string[]) => selected.countBatch(texts) }, prep.request?.counter]
             const prices = await Promise.all([original, ...original.currencies ?? []].map(async (value) => {
                 const counter = counters.find((c) => c?.kind === value.counter) ?? overflowCounterForKind(value.counter ?? "")
@@ -691,11 +747,11 @@ export function createIcmV2Accounting(options: {
             }))
             check(current)
             const primary = prices[0], deltas = prices.map((price) => price.delta), rendered = primary.rendered
-            const after = applicationCountingView(prep.request, primary.before, rendered.after, prep.request?.revision !== revision - 1)
+            const after = applicationCountingView(prep.request, primary.before, rendered.after, prep.request?.revision !== revision - 1, cold ? prep.facts.reading : undefined)
             if (view.commits.find((c) => c.revision === revision)?.authorKind === "tool-call")
                 for (const message of rendered.after) if (!message.host?.row.nativeWindow && !after.messages.some((m) => m.info.id === message.info.id)) after.messages.push(message)
             const installed = installation(slot, after, rendered.afterState, deltas[0], primary.counter, undefined, prep, revision)
-            const state = correctedManagementState(slot.ownerState, original, deltas[0], revision, false, fresh.basis.view.commits)
+            const state = correctedManagementState(slot.ownerState, original, deltas[0], revision, !!cold, fresh.basis.view.commits)
             const raw = deltas[0].raw ?? deltas[0], perIntentBefore = new Map<number, number>(), perIntentSummaryAfter = new Map<number, number>()
             const mass = (messages: WithParts[]) => { const p = applicationPrice(slot.policy, messages, primary.counter, applicationPartition(messages)); return p.pre + p.post }
             for (const entry of view.records.filter((r) => r.createdSeq === revision && r.kind === "carrier")) {
@@ -710,7 +766,28 @@ export function createIcmV2Accounting(options: {
                 perIntentBefore.set(op.seq, mass(primary.before.filter((m) => removed.has(m.info.id))))
                 perIntentSummaryAfter.set(op.seq, mass(rendered.after.filter((m) => m.info.id === `ctx_${entry.id}`)))
             }
-            const accumulationAnchor = accumulationAnchorFor(policy(live), installed?.adjustment.count ?? null)
+            let accumulationAnchor = accumulationAnchorFor(policy(live), installed?.adjustment.count ?? null)
+            if (cold) {
+                accumulationAnchor = cold.state.accumulationAnchor
+                if (accumulationAnchor !== null && cold.state.normalizationsAdoptedThrough < revision) {
+                    // Core normalization changes omission membership only. Removing the newly
+                    // retained D rows from this same after-view reconstructs the proposed AFTER
+                    // growth; later unchanged growth cancels. Both counts use the one installer.
+                    const kept = new Set(view.commits.find((c) => c.revision === revision)?.normalized?.flatMap((normalization) => {
+                        const omit = view.records.find((record) => record.id === normalization.record && record.createdSeq === revision)
+                        const carrier = view.records.find((record) => record.id === omit?.unit)
+                        const direct = (carrier?.meta as { direct?: readonly (readonly [number, number])[] } | undefined)?.direct ?? []
+                        return normalization.kept.filter((id) => {
+                            const row = view.rows.find((row) => row.id === id)
+                            return row && direct.some(([lo, hi]) => lo <= row.seq && row.seq <= hi)
+                        })
+                    }) ?? [])
+                    const proposed = applicationCountingView(undefined, [], after.messages.filter((m) => !kept.has(m.info.id as SessionMessage.ID)), false, prep.facts.reading)
+                    const beforeNormalization = installation(slot, proposed, rendered.afterState, original, primary.counter, undefined, prep, revision)
+                    if (!installed || !beforeNormalization) throw new Error("ICM cold normalization cannot establish its token-anchor adjustment")
+                    accumulationAnchor = Math.max(0, accumulationAnchor + installed.adjustment.count - beforeNormalization.adjustment.count)
+                }
+            }
             const delta = { ...deltas[0], currencies: deltas.slice(1) }
             source.installation = installed ? { ...installed, delta } : undefined // proposal, consumed only after accepted Y
             return { state: { ...state, accumulationAnchor },
@@ -722,6 +799,67 @@ export function createIcmV2Accounting(options: {
                     acceptedProducts: { outputAuthority: rendered.afterState.outputAuthority, manage: rendered.afterState.manage,
                         accumulationAnchor: accumulationAnchor ?? undefined } } }
         },
+        async coldValues(sessionID, view, initial, operation) {
+            const result: IcmV2NormalizationValue[] = []
+            let state = initial
+            for (const commit of pendingIcmV2Normalizations(view, initial)) {
+                const original = accountingDelta(commit.delta)
+                if (!original?.management) continue
+                const slot = createIcmV2SessionState<PolicyBasis, import("./shell-rows").ShellResultSpan>()
+                slot.ownerState = state; slot.latestViewRevision = view.revision
+                slot.policy = restorePolicyHistory(state, sessionID)
+                if (options.ordinaryCounters) slot.policy.ordinaryCounters = options.ordinaryCounters
+                slot.policy.ordinaryCounterEpoch = original.management.epoch
+                const descriptor = original.body ?? epochBodyDescriptor(original.management.epoch)
+                if (descriptor) await slot.policy.ordinaryCounters.prepareDescriptor(descriptor)
+                const scope = original.scopes?.find((cut) => "tokens" in cut && "seq" in cut)
+                const reading = scope as Reading | undefined
+                const selected = await readAccountingReading(context, sessionID, reading)
+                if (selected) {
+                    slot.policy.replayedRequestModel = { providerID: selected.info.providerID!, modelID: selected.info.modelID! }
+                    slot.policy.contextAwareness.overflowReasoningCarry = selected.info.tokens?.reasoning ?? 0
+                }
+                const preparation: PricingPreparation = { facts: { sessionID, reading }, selected, inputPrices: new Map() }
+                const value = await api.revalue(sessionID, view, commit.revision, { slot, preparation, state, operation })
+                state = value.state; result.push({ revision: commit.revision, value })
+            }
+            return result
+        },
+        async valueRecovery(facts, basis, saved, plan, operation, warm) {
+            const slot = createIcmV2SessionState<PolicyBasis, import("./shell-rows").ShellResultSpan>()
+            slot.ownerState = saved
+            slot.policy = warm?.policy ? cloneStateForValuation(warm.policy) : restorePolicyHistory(saved, facts.sessionID)
+            if (options.ordinaryCounters) slot.policy.ordinaryCounters = options.ordinaryCounters
+            await prepare(facts, { slot, view: basis.view, operation })
+            const counter = activeOrdinaryCounter(slot.policy)
+            const overlays = basis.view.records.flatMap((entry) => !entry.retired && !entry.masked && entry.record &&
+                (entry.meta as { kind?: string })?.kind === "applied-call" ? [entry.record] : [])
+            return value({ basis, finished: { graph: basis.policyGraph.graph, regions: basis.policyGraph.regions,
+                state: saved, purpose: "withholding-recovery", withholding: plan },
+                counter: { kind: counter.profileId, count: (text) => counter.count(text), countBatch: (texts) => counter.countBatch(texts) },
+                beforeInputs: overlays, afterInputs: overlays,
+                effects: { representation: "bound-real", totalDelta: 0, preAnchorDelta: 0, postAnchorDelta: 0, credit: 0,
+                    perIntentSummaryAfter: new Map(), perIntentSiblingDelta: new Map() } }, undefined, false, [],
+                () => { operation.check(); return true }, slot)
+        },
+        async restoreWork(facts, slot, read) {
+            const state = policy(slot), anchor = state.accumulationAnchor
+            if (!state.accumulationNeedsDerive || anchor === undefined || facts.reading?.revision === undefined ||
+                !read.basis.view.commits.some((commit) => commit.revision > facts.reading!.revision! && accountingDelta(commit.delta))) return
+            // Reuse the lifecycle reader's existing current presentation. A saved effective
+            // E anchor cannot be subtracted from pre-application D. This is a count of the
+            // current view, not N/P, a fabricated application, or a persisted HOLD graph.
+            await prepare(facts, { slot, view: read.basis.view })
+            if (state.accumulationAnchor !== anchor) return // v1's real currency reset wins.
+            const prep = preparations.get(slot)!, body = activeOrdinaryCounter(state)
+            const counter = { kind: body.profileId, count: (text: string) => body.count(text), countBatch: (texts: string[]) => body.countBatch(texts) }
+            await inputs(slot, prep, [prep.facts.reading], [counter], read.basis.view)
+            const view = applicationCountingView(undefined, [], read.messages, false, prep.facts.reading)
+            const restored = restoration(slot, prep, view, counter)(view.messages)
+            const count = installation(slot, view, state, { total: 0, pre: 0, post: 0, restoration: { before: restored, after: restored } }, counter, undefined, prep)
+            if (count) { state.accumulationCounter = Math.max(0, count.adjustment.count - anchor); state.accumulationNeedsDerive = false }
+        },
+        dispose() { unbindNormalization() },
         async reconcile(sessionID: string, view: View, reading?: Reading) {
             const slot = getSlot(sessionID)
             assertIcmReady(context, sessionID, slot)
@@ -744,10 +882,17 @@ export function createIcmV2Accounting(options: {
             if (slot.accounting?.expectedRevision === result.revision) {
                 if (batch.records.length || batch.retire?.length || batch.supersede?.length || "labels" in batch)
                     slot.accounting.presentationRevision = result.revision
+                if (batch.records.length || batch.retire?.length || batch.supersede?.length)
+                    slot.accounting.recordRevision = result.revision
                 const ap = batch.records.filter((record) => (record.meta as any)?.kind === "applied-call")
                 if (ap.length || (batch.retire ?? []).some((id) => slot.accounting!.appliedIDs?.has(id))) slot.accounting.appliedRevision = result.revision
                 for (const record of ap) slot.accounting.appliedIDs?.add(record.id)
-                for (const edge of batch.supersede ?? []) for (const id of edge.ids) slot.accounting.effects?.delete(id)
+                for (const edge of batch.supersede ?? []) for (const id of edge.ids) {
+                    slot.accounting.effects?.delete(id); slot.accounting.withholdingIDs?.delete(id)
+                }
+                for (const record of batch.records) if ((record.meta as any)?.kind === "withholding") {
+                    slot.accounting.withholdingIDs ??= new Set(); slot.accounting.withholdingIDs.add(record.id)
+                }
                 for (const record of batch.records) if ((record.kind === "replace" || record.kind === "dropItem") && (record.meta as any)?.kind !== "applied-call")
                     slot.accounting.effects?.set(record.id, { revision: result.revision, target: { ...record.target,
                         field: record.kind === "dropItem" ? "item" : record.field } })
@@ -766,4 +911,6 @@ export function createIcmV2Accounting(options: {
             if (slot.accounting && revision !== undefined && plan && (plan.records.length || plan.retire.length)) slot.accounting.appliedRevision = revision
         },
     }
+    const unbindNormalization = bindIcmV2NormalizationReader(context, api.coldValues)
+    return api
 }

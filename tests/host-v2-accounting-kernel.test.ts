@@ -24,7 +24,6 @@ import { renderApplicationViews, priceApplicationChange, applicationPartition } 
 import { seedCurrentLegacyBlocks } from "./output-authority-fixtures"
 import { cloneStateForValuation } from "../lib/tools/projection-queue-valuation"
 import { applyManagement } from "../lib/messages/apply-management"
-import { applyOverflowProtection } from "../lib/messages/overflow-protection"
 import { projectOverflow, collectCandidates } from "../lib/messages/overflow-protection"
 import { updateContextUsage } from "../lib/hooks"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
@@ -38,6 +37,7 @@ import { commitFinishedGraph } from "../lib/host/v2/records/compile"
 import { setHostToolBinding, V1_HOST_BINDING, V2_HOST_BINDING } from "../lib/host/tool-binding"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
+import { createIcmV2Floor } from "../lib/host/v2/floor"
 import { setup, logger, id, usage, canonical, request, native } from "./instruments/icm3-accounting-fixture"
 
 test("T-ACC kernel: D includes all headers; only the actual suffix grows, with v1 framing", async () => {
@@ -535,10 +535,11 @@ test("AM6 real valuation settles obsolete withholding locally, never through bor
     assert.equal(local.overflowWithheldCallIds.size, 0)
     assert.equal(local.overflowWithheldOutputs.size, 0)
     assert.deepEqual(containers(), before)
-    // Region settlement belongs to the floor's reapply, not applyManagement.
-    applyOverflowProtection(local, logger, t.config, structuredClone(current.basis.mapped.messages), new Set())
-    assert.equal(local.overflowWithheldRegionKeys.size, 0)
-    assert.equal(local.overflowWithheldRegions.size, 0)
+    // R47 retires the v1 request reapply and its legacy region-payload Map cleanup.
+    // Clone isolation remains owed here; native KEY SET settlement is exercised by
+    // "AM6 native accepted withholding rebuilds key sets from Core, then retires them" below.
+    assert.notEqual(local.overflowWithheldRegionKeys, state.overflowWithheldRegionKeys)
+    assert.notEqual(local.overflowWithheldRegions, state.overflowWithheldRegions)
     assert.equal(local.ordinaryCounters, state.ordinaryCounters)
     assert.deepEqual(containers(), before)
     const rendered = renderApplicationViews({ basis: current.basis,
@@ -547,6 +548,34 @@ test("AM6 real valuation settles obsolete withholding locally, never through bor
         beforeInputs: [], afterInputs: [] }, state, t.config, logger)
     assert.ok(JSON.stringify(rendered.after).includes("body"))
     assert.deepEqual(containers(), before)
+})
+
+test("AM6 native accepted withholding rebuilds key sets from Core, then retires them", async () => {
+    const t = await setup({}, "recoverable evidence ".repeat(3000))
+    const f = { ...t.f, capacity: { ...t.f.capacity, input: 13000, ceiling: 13000 } }
+    await t.accounting.preRender(f)
+    const projected = await t.project([t.a, t.b, t.r], t.sources, f)
+    assert.equal(projected.overTrigger, true)
+    const floor = createIcmV2Floor({ ...t.accounting, context: t.fake.domain,
+        getSlot: () => t.slot, config: t.config, logger })
+    const offered = await floor.floor({ sessionID: SESSION, revision: f.revision,
+        projected: projected.figure, tailSeq: 2, mode: "prepare" })
+    assert.ok(offered.commit?.records.length, "real floor must offer withholding")
+    const accepted = await t.fake.domain.commit(SESSION, { ...offered.commit!, author: { kind: "preparation" } })
+    assert.equal(accepted.ok, true, JSON.stringify(accepted))
+    if (!accepted.ok) throw new Error("Core rejected the floor fixture")
+    const state = t.slot.policy!
+    state.overflowWithheldCallIds.add("obsolete-call")
+    state.overflowWithheldRegionKeys.add("obsolete-region")
+    await readPolicyView(t.fake.domain, SESSION, t.slot, t.config, logger)
+    assert.deepEqual([...state.overflowWithheldCallIds], ["call_body"])
+    assert.deepEqual([...state.overflowWithheldRegionKeys], [])
+    const records = offered.commit!.records.filter((record) => record.kind === "replace")
+    assert.ok(records.length)
+    await t.fake.drive.retire(records.map((record) => record.id))
+    await readPolicyView(t.fake.domain, SESSION, t.slot, t.config, logger)
+    assert.deepEqual([...state.overflowWithheldCallIds], [])
+    assert.deepEqual([...state.overflowWithheldRegionKeys], [])
 })
 
 test("AM6 real valuation reports suppression locally; warned Set and pending ARRAY never alias", async () => {
@@ -951,7 +980,7 @@ test("T-ACC ordinary synthetic reads are bounded; native task correlation is a l
         const classified = await accounting.getFrame(SESSION)!.classify()
         assert.equal(classified.get(callbackID)?.kind, "classified")
         assert.equal((classified.get(callbackID) as any).witness.parentSessionId, SESSION)
-        assert.deepEqual(reads, [[id("lazy_launch"), callbackID]])
+        assert.deepEqual(reads, [[]], "floor-only correlation includes omitted launches and already-consumed callbacks; ordinary projection did no history read")
         const frame = accounting.getFrame(SESSION)!, candidates = () => collectCandidates(t.slot.policy!, t.config, frame.view.messages,
             new Set(), frame.resolveActive, () => classified, frame.counter)
         assert.equal(candidates().find((candidate) => candidate.kind === "async-region")?.tier, "storage-only")

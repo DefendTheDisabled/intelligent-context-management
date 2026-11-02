@@ -1,6 +1,6 @@
 /**
  * CP-ctx-058 L5b-ii — RETAINED SCALAR PROVENANCE (EP-D-ii, §5.3 step 6) and the E/P base
- * separation, driven through the real producers.
+ * separation, through retained producers/consumers with explicit component inputs.
  *
  * THE LIFETIME IS THE WHOLE POINT, and it is what makes this suite different from L5a's. L5a's
  * transaction is reset per transform, so every one of its cases could observe a single step. §5.3
@@ -9,11 +9,12 @@
  * the next log line" — so the cases below drive a binder, then drive it AGAIN, and assert across
  * the boundary. A single-transform fixture structurally cannot fail the way these can.
  *
- * Every case goes through `updateContextUsage`, `preflightOverflowAccounting`,
- * `applyOverflowProtection`, `armPostManagementBaseline` or `setContextCount` itself. Nothing
- * assigns `contextCountBasis` directly: that would assert the consumers read a field, which was
- * never in doubt, and say nothing about whether the producers write it — the precise blindness
- * that let the L5a defect survive 4,132 tests.
+ * R47 RETIRE_H: the v1 overflow actor no longer produces O in Native. These are
+ * COMPONENT contracts for the retained basis constructors, sole writer, binders and
+ * continuation consumers, not claims that a current host performs that sequence.
+ * Declared counts, coverage and already-consumed reasoning are input data. No test
+ * helper projects/selects/withholds, walks coverage, writes a request or claims a
+ * Core receipt. Actual Core application is covered separately in host-v2-floor.
  */
 
 import { describe, it } from "node:test"
@@ -46,12 +47,13 @@ import { setContextCount } from "../lib/state/context-count.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
 import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js"
 import {
-    applyOverflowProtection,
+    buildOverflowReplacementNotice,
     projectOverflow,
     resolveOverflowCounterIdentity,
     resolveStepOverflowCounter,
 } from "../lib/messages/overflow-protection.js"
-import type { SessionState, WithParts } from "../lib/state/types.js"
+import { presentedFormIdentity } from "../lib/messages/informational-basis.js"
+import type { CoveredProjectionPart, SessionState, WithParts } from "../lib/state/types.js"
 
 type RouteIdentity = { providerId: string; modelId: string; apiModelId: string | null }
 
@@ -172,19 +174,36 @@ function acceptedState(counters: any, limit = 1_000_000): SessionState {
     return state
 }
 
+/** Explicit scalar/basis INPUT, not an overflow writer or coverage walk. */
+function retainedBasisInput(state: SessionState, count: number,
+    coverage: CoveredProjectionPart[] | null = null, consumedReasoning = 0) {
+    const tx = state.overflowBoundEffects.transaction
+    assert.ok(tx, "the real binder supplied the transaction whose metadata is tested")
+    resolveTransactionCounter(state, tx) // establishes the executable basis ID, not a route guess
+    recordProjectionWriteback(tx)
+    const basis = projectionWritebackBasis(tx, consumedReasoning, state.ordinaryCounterEpoch, coverage)
+    setContextCount(state, { count, usagePct: null, provenance: "derived", basis })
+    return basis
+}
+
+/** One declared covered field. IDs/texts are case inputs, never discovered by a copied host walk. */
+function coveredInput(state: SessionState, id: string, kind: string, texts: string[]): CoveredProjectionPart {
+    const counter = resolveTransactionCounter(state, state.overflowBoundEffects.transaction!)
+    return { id, formId: presentedFormIdentity(kind, texts), tokens: counter.countBatch(texts), mediaTokens: 0 }
+}
+
 // ================================================================================================
 // EP-D-ii's lifetime claim — PROCESS-ONLY, proved the way EP-D-i's was
 // ================================================================================================
 
 describe("CP-ctx-058 EP-D-ii — the retained basis is process-only", () => {
-    it("never appears in persistence, migration or fork — with a positive control that fires", () => {
+    it("never appears in the retained persistence/migration kernels — with a positive control that fires", () => {
         // §3 Class D's instrument discipline, extended to EP-D-ii's home. A grep returning zero is
         // only evidence if the same grep CAN return non-zero against the same files, which is what
         // the control establishes — otherwise "absent" and "the search was broken" are one result.
-        // Paths are explicit rather than assembled from a shared prefix: `fork.ts` sits at
-        // `lib/fork.ts`, not beside the other two, and a wrong path throws ENOENT here instead of
-        // quietly reducing the population to two files and still reporting a clean result.
-        const files = ["state/persistence.ts", "state/migration.ts", "fork.ts"]
+        // RETIRE_H: lib/fork.ts was physically deleted. Actual emitted-value coverage
+        // below remains stronger than this source check; native cold/fork starts fresh policy.
+        const files = ["state/persistence.ts", "state/migration.ts"]
         let controlHits = 0
         for (const f of files) {
             const text = readFileSync(new URL(`../lib/${f}`, import.meta.url), "utf8")
@@ -199,7 +218,7 @@ describe("CP-ctx-058 EP-D-ii — the retained basis is process-only", () => {
         assert.equal(
             controlHits,
             files.length,
-            "POSITIVE CONTROL: `ordinaryCounterEpoch` is a persisted field and must be found in all three",
+            "POSITIVE CONTROL: `ordinaryCounterEpoch` is found in both retained files",
         )
     })
 
@@ -337,7 +356,7 @@ describe("CP-ctx-058 §5.3 step 6 — establish versus carry", () => {
 // ================================================================================================
 
 describe("CP-ctx-058 discriminator 4 — O origin continues, then yields to real evidence", () => {
-    /** A state whose projection genuinely exceeds the boundary, so the floor writes back. */
+    /** A real bound transaction; the retained O value is separately declared by each case. */
     async function overflowing(): Promise<{ state: SessionState; messages: WithParts[] }> {
         const counters = await registry()
         const state = acceptedState(counters, 50_000)
@@ -354,12 +373,12 @@ describe("CP-ctx-058 discriminator 4 — O origin continues, then yields to real
         return { state, messages }
     }
 
-    it("an O writeback records overflow origin, P, counted scope and the reasoning it consumed", async () => {
+    it("the basis constructor records bound P, counted scope and declared consumed reasoning", async () => {
         const { state, messages } = await overflowing()
         const scopeAtBind = state.overflowBoundEffects.transaction!.countedScope
 
-        const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
-        assert.equal(result.triggered, true, "PREMISE: the floor actually acted")
+        const currency = state.overflowBoundEffects.transaction!.currency
+        retainedBasisInput(state, 45_000, null, 900)
 
         const basis = state.contextCountBasis
         assert.equal(basis?.origin, "overflow-projection", "the value on the state came from overflow")
@@ -367,18 +386,22 @@ describe("CP-ctx-058 discriminator 4 — O origin continues, then yields to real
         assert.equal(
             basis?.consumedReasoning,
             900,
-            "the carry is recorded BEFORE the writeback zeroes it — a recorded 0 would be indistinguishable from 'there was none'",
+            "the declared nonzero consumed amount is retained, not inferred from a zero carry",
         )
         assert.equal(
             state.contextAwareness.overflowReasoningCarry,
-            0,
-            "PREMISE: the writeback did zero the live carry, so the record is the only surviving evidence",
+            900,
+            "metadata construction does not implement the retired actor's carry zeroing",
         )
+        assert.strictEqual(state.overflowBoundEffects.transaction!.currency, currency)
+        assert.equal(basis?.projectionIdentity, currency.identity)
+        assert.equal(basis?.projectionProfile, currency.profile)
     })
 
     it("a derived successor with NO fresh reading keeps O's basis and does not re-consume reasoning", async () => {
         const { state, messages } = await overflowing()
-        applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
+        retainedBasisInput(state, 45_000, null, 900)
+        state.contextAwareness.overflowReasoningCarry = 0 // declared already-consumed input
         const afterWriteback = state.contextCountBasis
         assert.equal(afterWriteback?.origin, "overflow-projection", "PREMISE: O was written")
         const txAtWriteback = state.overflowBoundEffects.transaction
@@ -423,7 +446,8 @@ describe("CP-ctx-058 discriminator 4 — O origin continues, then yields to real
 
     it("a genuine NEW reading establishes without borrowing the O label", async () => {
         const { state, messages } = await overflowing()
-        applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
+        retainedBasisInput(state, 45_000, null, 900)
+        state.contextAwareness.overflowReasoningCarry = 0
         assert.equal(state.contextCountBasis?.origin, "overflow-projection", "PREMISE: O was written")
 
         // A real, strictly-later provider reading — the first of §5.3 step 6's two terminators.
@@ -490,8 +514,14 @@ async function oUnderForeignP(foreignP = true) {
         })
     }
     recordDegradation(tx, "post-reading-growth")
-    const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
-    assert.equal(result.triggered, true, "PREMISE: the floor acted and wrote O")
+    // The short presented form and its coverage are declared component inputs,
+    // not a request mutated by a replacement overflow actor.
+    const notice = buildOverflowReplacementNotice("t1-call", {
+        tool: "read", tier: "rerun-safe", estimatedTokens: 12000,
+    })
+    ;(messages[1].parts[0] as any).state.output = notice
+    retainedBasisInput(state, 45_000, [coveredInput(state, "t1-p", "tool", ["{}", notice])], 900)
+    state.contextAwareness.overflowReasoningCarry = 0
     const oBasis = state.contextCountBasis
     assert.equal(oBasis?.origin, "overflow-projection", "PREMISE: O is on the state")
     assert.ok(oBasis?.degradation, "PREMISE: O carries a degradation")
@@ -612,13 +642,13 @@ describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually c
             assert.ok(covered && covered.length > 0, "PREMISE: the writeback recorded per-part coverage")
             // ⚠ ii-b-2 — THE FIXTURE'S OWN PREMISE, AND IT USED TO BE FALSE.
             //
-            // This case rebuilt `t1` from its RAW body, but `applyOverflowProtection` withheld that
-            // output before the writeback, so O priced the short NOTICE. The view therefore
+            // This case once rebuilt `t1` from RAW despite declaring coverage for a short
+            // NOTICE. The view therefore
             // presented 11,893 tokens of body where O had paid for a notice — a genuinely changed
             // form asserted to be unchanged content. Identity-only coverage could not tell, so the
             // defect sat here invisibly; form-aware coverage failed it on the first run.
             //
-            // The view now reuses the array the floor actually left behind, and this assertion is
+            // The view now reuses the declared presented input, and this assertion is
             // what stops it drifting back: a raw 6,000-repeat body cannot price this small.
             const pricedT1 = covered.find((c) => c.id === "t1-p")
             assert.ok(
@@ -634,8 +664,7 @@ describe("CP-ctx-058 R1/R2/R3 fixes — provenance by producer, and O actually c
             )
             return projectOverflow(state, testConfig(), view, new Set())!.components.postReadingGrowth
         }
-        // The tool message AS THE FLOOR LEFT IT — the same object `applyOverflowProtection`
-        // mutated, so the form the view presents is the form the writeback priced.
+        // The same explicitly declared presented form whose coverage was supplied above.
         const oOwnOutput = (_s: SessionState, oView: WithParts[]) => oView[1]!
         const NEW_TEXT = "APPENDED AT THE BOUNDARY ".repeat(50)
 
@@ -831,7 +860,7 @@ describe("CP-ctx-058 R9 — a continuation prices in the arithmetic that produce
         // the real constructor, so the incumbent kind is resolved the way production resolves it.
         tx.identity = { ...routeAtWriteback } as any
         tx.currency = projectionCurrency({ from: "route", identity: tx.identity, profile: null })
-        applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
+        retainedBasisInput(state, 45_000)
         const basis = state.contextCountBasis
         assert.equal(basis?.origin, "overflow-projection", "PREMISE: O was written")
         assert.equal(basis?.projectionProfile, null, "PREMISE: O is an incumbent, carrying no profile")
@@ -1075,7 +1104,7 @@ function r11TextMessage(state: SessionState, id: string, created: number, text: 
 }
 
 /**
- * An O writeback denominated in a DECLARED INCUMBENT, produced end to end.
+ * A declared O input denominated in a DECLARED INCUMBENT, from the real binder.
  *
  * Nothing is poked onto the transaction: the route travels on a real turn-boundary message (which
  * is what `resolveOverflowCounterIdentity` actually reads) and `modelLimitsFor` names the same
@@ -1101,7 +1130,7 @@ async function r11IncumbentO(
     )
     state.modelLimitsFor = { ...route, apiModelId: null } as any
     const user = r11TurnBoundary(state, "u1", 50, route)
-    const tool = toolMessage(state, "t1", 200, "overflow output ".repeat(6_000))
+    const tool = toolMessage(state, "t1", 200, "declared retained tool result")
     const messages = [user, assistant(state, "a1", 100, 40_000), tool]
     assert.equal(
         resolveOverflowCounterIdentity(cfg, messages).modelId,
@@ -1114,8 +1143,10 @@ async function r11IncumbentO(
     assert.ok(tx, "PREMISE: a transaction is bound")
     state.contextAwareness.lastTokenCount = 45_000
     tx.base = 45_000
-    const result = applyOverflowProtection(state, noopLogger, cfg, messages, new Set())
-    assert.equal(result.triggered, true, "PREMISE: the floor acted and wrote O")
+    retainedBasisInput(state, 45_000, [
+        coveredInput(state, "u1-t", "text", ["go"]),
+        coveredInput(state, "t1-p", "tool", ["{}", "declared retained tool result"]),
+    ])
     const basis = state.contextCountBasis
     assert.equal(basis?.origin, "overflow-projection", "PREMISE: O is on the state")
     assert.equal(basis?.projectionProfile, null, "PREMISE: O is an INCUMBENT - it carries no profile")
@@ -1150,8 +1181,7 @@ describe("CP-ctx-058 R11 cb - a writeback records the transaction's currency, ne
             "PREMISE: R9 - the step EXECUTES in the stored arithmetic",
         )
 
-        const second = applyOverflowProtection(state, noopLogger, cfg, view2, new Set())
-        assert.equal(second.triggered, true, "PREMISE: the floor acted again, so a SECOND O was written")
+        retainedBasisInput(state, 45_000, state.contextCountBasis!.coveredParts ?? null)
         const basis2 = state.contextCountBasis
         assert.equal(basis2?.origin, "overflow-projection", "PREMISE: the second writeback landed")
         assert.equal(
@@ -1197,7 +1227,7 @@ describe("CP-ctx-058 R11 cb - a writeback records the transaction's currency, ne
         updateContextUsage(state, testConfig(), noopLogger, view2, new Set(), false)
         const tx2 = state.overflowBoundEffects.transaction
         assert.ok(tx2, "PREMISE: the qualified O continued")
-        applyOverflowProtection(state, noopLogger, testConfig(), view2, new Set())
+        retainedBasisInput(state, 45_000, state.contextCountBasis!.coveredParts ?? null)
         assert.equal(
             state.contextCountBasis?.projectionIdentity,
             O200K_BODY_COUNTER_DESCRIPTOR.profileId,
@@ -1447,10 +1477,8 @@ describe("CP-ctx-058 ii-b-2 — the unbound rule refuses a BOUND-WRITTEN O, and 
             updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
             transaction = state.overflowBoundEffects.transaction
             assert.ok(transaction, "PREMISE: a transaction was bound to PRICE the O")
-            // As production does it, and the fixture's own premise assertion below caught its
-            // absence: a freshly bound transaction is still `ordinary-epoch`, and this call is the
-            // single authority that makes it an overflow writeback. Both real sites invoke it
-            // immediately before `setContextCount` for exactly that reason.
+            // The retained metadata primitive changes origin. No current Native caller
+            // of this old writeback sequence is claimed by this component input.
             recordProjectionWriteback(transaction)
         }
         setContextCount(state, {
@@ -1674,7 +1702,7 @@ describe("CP-ctx-058 ii-b-2 — the staged queue's basis and the gate's E (§7.3
 describe("CP-ctx-058 ii-b-2 — T6: the basis and the transaction are PROCESS-ONLY, by the real writer", () => {
     it("the real persistence writer emits neither coverage nor the bound transaction", async () => {
         // Stronger than the source grep beside it, and deliberately so: a grep asserts a SYMBOL is
-        // absent from three files, while this drives the actual producer and asserts the VALUE is
+        // absent from the retained source files, while this drives the actual producer and asserts the VALUE is
         // absent from what it emits. §5.6's obligation is about writer output ("Do not infer
         // old-reader compatibility merely from an unchanged version; test actual writer output").
         const { state } = await oThenDivergentEpoch()

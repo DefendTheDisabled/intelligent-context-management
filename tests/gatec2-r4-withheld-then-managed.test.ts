@@ -1,288 +1,159 @@
+/** Gate C2 R4 — real accepted withholding → compound-preserve induced prune.
+ * RETIRE_H: applyManagement→the deleted v1 overflow writer and its whole-step
+ * 432/417 totals. RETAIN_M: actual bytes have one owner THIS request, and the
+ * certified sibling saving prices the presented notice rather than hidden raw.
+ * C0 + current assembly/bridge/floor, not a Native runner or replacement host.
+ */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { productionFixture } from "./cp054-production-fixture.js"
-import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
-import { setContextCount } from "../lib/state/context-count.js"
-import { applyManagement } from "../lib/messages/apply-management.js"
-import {
-    applyOverflowProtection,
-    projectOverflow,
-    resolveStepOverflowCounter,
-} from "../lib/messages/overflow-protection.js"
-import { classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
-import type { WithParts } from "../lib/state/types.js"
+import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture.js"
+import { createCompressTool } from "../lib/tools/compress.js"
+import { createExecuteTool } from "../lib/tools/execute.js"
+import { recordsToolBridge, type RecordApplicationValued } from "../lib/host/v2/records/tool-bridge.js"
+import { readPolicyView } from "../lib/host/v2/policy-view.js"
+import { labelSuffix } from "../lib/host/v2/canonical-counting.js"
+import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/apply-management.js"
+import { mintCallIdFragment } from "../lib/ref-grammar.js"
+import type { ManageToolContext } from "../lib/tools/types.js"
+import type { StagedCompressOperation } from "../lib/state/types.js"
 
-/**
- * Gate C re-audit — R4: an already-withheld output that subsequently becomes ordinarily managed
- * must be sent as its MANAGED form, in this request's bytes.
- *
- * THE SEQUENCE IS REACHABLE THROUGH PUBLIC TOOLS even though neither body tool can target a
- * withheld output (§7.6.1): compress compound-preserves a sibling in the same message, and exact
- * binding writes a `compress-induced` prune of the retained parent's OTHER outputs. So the
- * mutation arrives at an occurrence transport had already hidden.
- *
- * THE PRE-FIX FAILURE, stated as the two correct decisions that composed wrongly. Withholding
- * outranks the revision in AM-5 precedence, so the canonical table reported
- * `external-bodyless{overflow-withheld}` and `modelPartDispositionFor` left the host raw bytes in
- * place for a notice writer. The reapply walk then read the UNWITHHELD table, saw `journal-prune`,
- * concluded the record was obsolete, deleted it — and continued without rendering anything. The
- * provider received 48,000 characters of raw body, and new candidacy could not take it back
- * (`candidateOverflowRecoverable` is false for a managed form). Both sides were locally right;
- * the handoff left one request's bytes unowned.
- *
- * WHAT THIS PINS is therefore a BYTE claim plus its accounting twin, not a registry claim: the
- * pre-fix run also cleared `overflowWithheldCallIds`, so asserting the registry proves nothing.
- */
+const PARENT = "msg_c2_parent", KEEP = "callKeepAA", BODY = "callBodyBB"
+const RAW = "RAW LARGE WITHHELD BODY ".repeat(4000)
+const KEEP_RAW = "RAW keepAA ".repeat(400)
+const INPUT = { path: "large-fixture.txt", offset: 17 }
 
-const ID = { providerId: "anthropic", modelId: "opus-alias", apiModelId: "claude-opus-5" }
+async function scenario(withheld: boolean) {
+    const h = await createA3Fixture({ carrier: "allow", model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+        change(config) {
+            config.contextAwareness.accumulationInterval.optimize = 10000000
+            config.contextAwareness.thresholds.managementPhase = 0
+            config.tools.compress.protectedTools = []
+            config.tools.settings.protectedTools = []
+        } })
+    try {
+        await h.prepare("msg_c2_warm")
+        h.append({ id: PARENT, type: "assistant", agent: "build", model: { providerID: "openai", id: "gpt-6.1-sol" },
+            finish: "tool-calls", time: { created: 1000, completed: 1001 }, content: [
+                tool(KEEP, KEEP_RAW, "read", { path: "keep.txt" }), tool(BODY, RAW, "read", INPUT),
+            ] })
+        h.window(16000)
+        const first = await h.prepare("msg_c2_floor", 0, { finish: false })
+        assert.equal(first.projection.overTrigger, true, "both input scenes really reach the floor")
+        if (withheld) {
+            const outcome = await h.floor(first)
+            assert.equal(outcome.floor.accepted, "commit", JSON.stringify(outcome))
+            await h.prepare("msg_c2_floor", 0, { finish: false })
+            const view = await h.core.domain.view(h.sid, { presented: false, bodies: true })
+            const frame = h.services.accounting.getFrame(h.sid)!
+            const diagnostic = { outcome, editable: [frame.canWithhold(`${PARENT}#0`), frame.canWithhold(`${PARENT}#1`)],
+                records: view.records.map((entry) => ({ id: entry.id, targets: entry.targets, meta: entry.meta })),
+                addresses: [...frame.view.addresses].map(([id, address]) => ({ id, row: address.row,
+                    callID: address.callID, item: address.item, addressable: address.addressable })), logs: h.logs.slice(-8) }
+            for (const callID of [BODY, KEEP]) assert.ok(view.records.some((record) =>
+                record.record?.kind === "replace" && record.record.field === "tool.output" &&
+                record.record.target.callID === callID && (record.meta as any)?.kind === "withholding"),
+            `the actual floor must have withheld ${callID}; no seeded registry is allowed: ${JSON.stringify(diagnostic)}`)
+        }
+        // Phase is an explicit tool-invocation precondition, not a claimed init-command test.
+        h.window(1000000)
+        h.state().contextAwareness.managementPhaseActive = true
+        h.state().phaseReason = "capacity-threshold"
+        await h.prepare("msg_c2_stage")
+        const before = await readPolicyView(h.context, h.sid, h.entry(), h.config, h.toolContext.logger)
+        const beforeParent = before.messages.find((message) => message.info.id === PARENT)!
+        const beforeBody = beforeParent.parts.find((part) => part.type === "tool" && part.callID === BODY) as any
+        const keepBefore = beforeParent.parts.find((part) => part.type === "tool" && part.callID === KEEP) as any
+        assert.equal(beforeBody.state.output.includes("RAW LARGE"), !withheld)
+        assert.equal(keepBefore.state.output.includes("RAW keepAA"), !withheld)
+        assert.deepEqual(beforeBody.state.input, INPUT, "withholding changes the result, never its input")
+        const ref = h.state().messageRefs.byRawId.get(PARENT)!
+        assert.ok(ref)
+        const args = { topic: "C2 retained parent", content: { startId: ref, endId: ref, summary: "The retained result supports these findings." },
+            preserve: [`${ref}-${mintCallIdFragment(KEEP, [KEEP, BODY])}`] }
+        h.append({ id: "msg_c2_stage", type: "assistant", agent: "build", model: { providerID: "openai", id: "gpt-6.1-sol" },
+            finish: "tool-calls", time: { created: 1100, completed: 1101 }, content: [tool("call_c2_compress", "staged", "compress", args)] })
+        await createCompressTool(h.toolContext).execute(args, h.invocation("msg_c2_stage", "call_c2_compress"))
+        assert.equal(h.state().stagedOps.length, 1, "the real compress must stage")
+        const op = h.state().stagedOps[0] as StagedCompressOperation
+        assert.deepEqual(op.preserveCallIds, [KEEP])
+        assert.ok(op.manageableToolIds.includes(BODY), "compound preserve induces a sibling effect")
 
-/** 48,000 characters — large enough that raw-vs-stub cannot be a rounding difference. */
-const LARGE_BODY = "RAW LARGE WITHHELD BODY ".repeat(2000)
+        await h.prepare("msg_c2_execute")
+        h.append({ id: "msg_c2_execute", type: "assistant", agent: "build", model: { providerID: "openai", id: "gpt-6.1-sol" },
+            content: [{ type: "tool", id: "call_c2_execute", name: "execute-management",
+                state: { status: "running", input: {}, metadata: {} }, time: { created: 1200 } }] })
+        let original: RecordApplicationValued | undefined, expectedSibling: number | undefined, rawSibling: number | undefined
+        let valueCalls = 0
+        // Same actual kernel/selector/bridge as the service. Observe its original
+        // answer before the write; do not replace effects, counts, state or callbacks.
+        const bridge = recordsToolBridge(h.context, (sid) => {
+            const entry = h.runtime.owner.sessions.get(sid as typeof h.sid)
+            assert.ok(entry)
+            return entry
+        }, h.config, h.toolContext.logger, { select: h.services.select, revalue: h.services.accounting.revalue,
+            applied: h.services.accounting.applied, valueApplication: async (...input) => {
+                const counter = input[0].counter
+                const afterTexts = [JSON.stringify(INPUT), REMOVED_TOOL_OUTPUT_REPLACEMENT]
+                // Independent field-level oracle: known input plus actual Core-presented
+                // body, not the closure valuer/pricer/delta being checked.
+                expectedSibling = counter.countBatch([JSON.stringify(INPUT), beforeBody.state.output]) - counter.countBatch(afterTexts)
+                rawSibling = counter.countBatch([JSON.stringify(INPUT), RAW]) - counter.countBatch(afterTexts)
+                const result = await h.services.accounting.valueApplication(...input)
+                original = structuredClone(result)
+                valueCalls++
+                return result
+            } })
+        const context: ManageToolContext = { ...h.toolContext, readPolicyView: bridge.readPolicyView, commitPolicyGraph: bridge.commitPolicyGraph }
+        await createExecuteTool(context).execute({}, h.invocation("msg_c2_execute", "call_c2_execute"))
+        assert.equal(h.state().stagedOps.length, 0, "Core proof/adoption, not reported transport, settles the queue")
+        assert.equal(valueCalls, 1)
+        assert.ok(original)
+        assert.equal(original.effects.perIntentSiblingDelta.get(op.seq), expectedSibling,
+            "the certified closure must value exactly the presented form")
+        if (withheld) assert.notEqual(expectedSibling, rawSibling, "pricing hidden raw would fail this exact contrast")
+        else assert.equal(expectedSibling, rawSibling)
 
-/** The modern M != L registry, so the projection base travels the ordinary/legacy pair the
- *  production overflow path actually uses (`getProjectionBase` reads the legacy counterpart
- *  whenever the count is `derived`, which the first overflow event makes it). */
-async function fixture() {
-    const { registry } = await injectedModernRegistry()
-    const f = productionFixture({ identity: ID, ordinaryCounters: registry })
-    f.state.modelContextLimit = f.state.modelInputLimit = 50_000
-    f.state.contextAwareness.usableCapacity = 50_000
-    setContextCount(f.state, {
-        count: 49_999,
-        usagePct: 100,
-        provenance: "measured",
-        basis: { kind: "establish" },
-    })
-    const part: any = f.raw
-        .find((m) => m.info.id === "P")!
-        .parts.find((p: any) => p.callID === "bodyBB")!
-    part.state.output = LARGE_BODY
-    return f
+        const rows = await h.core.domain.bodies(h.sid, [PARENT as any], { presented: true, boundary: "latest" })
+        const shown = (rows[0] as any).content.find((part: any) => part.type === "tool" && part.id === BODY)
+        const coreBody = shown.state.content.map((part: any) => part.text).join("\n\n")
+        assert.equal(coreBody, REMOVED_TOOL_OUTPUT_REPLACEMENT)
+        assert.equal(coreBody.includes("RAW LARGE"), false)
+        const after = await readPolicyView(h.context, h.sid, h.entry(), h.config, h.toolContext.logger)
+        const managed = after.messages.find((message) => message.info.id === PARENT)!.parts.find((part) => part.type === "tool" && part.callID === BODY) as any
+        assert.equal(managed.state.output, coreBody, "policy readback and Core actual presentation agree THIS step")
+        assert.equal(h.state().overflowWithheldCallIds.has(BODY), false)
+        assert.equal((await h.core.domain.bodies(h.sid, [PARENT as any], { presented: false }))[0].type, "assistant")
+        const raw = (await h.core.domain.bodies(h.sid, [PARENT as any], { presented: false }))[0] as any
+        assert.equal(raw.content.find((part: any) => part.id === BODY).state.content[0].text, RAW)
+        const next = await h.prepare("msg_c2_after", 0, { finish: false })
+        const frame = h.services.accounting.getFrame(h.sid)!
+        const priced = frame.view.messages.find((message) => message.info.id === PARENT)!.parts.find((part) => part.type === "tool" && part.callID === BODY) as any
+        const sent = next.request.messages.flatMap((message) => message.content).find((part) => part.type === "tool-result" && part.id === BODY)
+        assert.ok(sent?.type === "tool-result" && sent.result.type === "text")
+        assert.ok(typeof sent.result.value === "string")
+        const sentText = sent.result.value
+        // Core owns the emitted label, separately from its result body. Validate
+        // that exact known suffix rather than trimming, dropping arbitrary text,
+        // or imposing raw-Core/whole-request byte identity (PR05/A4).
+        const template = (await h.core.domain.view(h.sid, { presented: false })).template
+        assert.ok(template?.emit)
+        const suffix = labelSuffix(sentText, template)
+        assert.equal(suffix, `${template.separator}${template.open}${ref}${template.close}`)
+        assert.equal(sentText, coreBody + suffix)
+        assert.equal(priced.state.output, sentText, "the final-request projector sees exactly the sent managed body, never restored raw")
+        assert.ok(next.projection.figure > 0)
+        return { coreBody, sibling: expectedSibling!, rawSibling: rawSibling!, keepBefore: keepBefore.state.output }
+    } finally { await h.close() }
 }
 
-type Scenario = {
-    shown: string
-    stillWithheld: boolean
-    growth: number
-    projected: number
-    inducedForm: string | undefined
-    /**
-     * CP-ctx-058 §5.3 step 4 — THE MECHANISM, captured so the scenario split below is pinned to
-     * its cause rather than to a pair of bare numbers. Once the certified closure is valued, the
-     * two runs recover different amounts (the control prunes a 48,000-character raw body; the
-     * withheld run prunes a notice), so they can reach different withholding decisions — and a
-     * test that asserted only the totals could not say which.
-     */
-    triggered: boolean
-    newlyWithheld: number
-    /**
-     * `keepAA`'s PRESENTED form — the actual cause of the two runs' content-term difference.
-     * `bodyBB` renders as the identical induced stub in both scenarios, so it cannot be the 15
-     * tokens; `keepAA` can, because it is raw in one run and already a notice in the other.
-     */
-    keepAAShown: string
-}
-
-/**
- * One production-order step: queue application is already done by `execute`, then canonical
- * render, then overflow presentation — with the SAME returned unwithheld resolver the transform
- * hands over (`hooks.ts`: applyManagement -> applyOverflowProtection).
- */
-async function runScenario(withheld: boolean): Promise<Scenario> {
-    const f = await fixture()
-
-    if (withheld) {
-        // The real overflow producer selects and withholds. No hand-seeded overlap.
-        const first = structuredClone(f.raw) as WithParts[]
-        const snap = applyManagement(f.state, f.logger, f.config, first)
-        applyOverflowProtection(
-            f.state,
-            f.logger,
-            f.config,
-            first,
-            snap.view.omittedMessageIds,
-            classifyAsyncCallbacks(f.raw),
-            snap.resolveUnwithheldActive,
-        )
-        assert.equal(
-            f.state.overflowWithheldCallIds.has("bodyBB"),
-            true,
-            "fixture: the actual overflow producer withheld bodyBB",
-        )
-        const presented: any = first
-            .flatMap((m) => m.parts)
-            .find((p: any) => p.callID === "bodyBB")
-        assert.ok(
-            !presented.state.output.includes("RAW LARGE"),
-            "fixture: the withheld request already carried a notice rather than the raw body",
-        )
-    }
-
-    // Compress P..P compound-preserving keepAA: P is retained, so bodyBB takes an exact
-    // surviving-parent (`compress-induced`) prune effect while its message stays in view.
-    const staged: any = await f.compress([f.outputRef("keepAA")], "P", "P")
-    assert.ok(!staged?.isError, `fixture: compress staged (${JSON.stringify(staged)?.slice(0, 300)})`)
-    const applied: any = await f.execute(true)
-    assert.ok(!applied?.isError, `fixture: execute applied (${JSON.stringify(applied)?.slice(0, 300)})`)
-
-    const next = structuredClone(f.raw) as WithParts[]
-    const snap = applyManagement(f.state, f.logger, f.config, next)
-    const inducedForm = snap.resolveUnwithheldActive().get("bodyBB")?.kind
-    const result = applyOverflowProtection(
-        f.state,
-        f.logger,
-        f.config,
-        next,
-        snap.view.omittedMessageIds,
-        classifyAsyncCallbacks(f.raw),
-        snap.resolveUnwithheldActive,
-    )
-    const shown: string = (
-        next.flatMap((m) => m.parts).find((p: any) => p.callID === "bodyBB") as any
-    ).state.output
-
-    // The projection term that counts message content, measured in the mode that counts EVERY
-    // part of every in-view message. `fullProjectionRequired` is the transition's own instruction
-    // for "no reading may anchor growth this step" (PA-3), so this is the production path rather
-    // than a test-only counting mode. Without it the anchor sits after P and the restored raw
-    // body is invisible to the projection — which is precisely why the byte assertion above
-    // cannot be replaced by a projection assertion, and why both belong here.
-    f.state.overflowBoundEffects = {
-        ...(f.state.overflowBoundEffects as any),
-        fullProjectionRequired: true,
-    } as any
-    const projection = projectOverflow(
-        f.state,
-        f.config,
-        next,
-        snap.view.omittedMessageIds,
-        resolveStepOverflowCounter(f.state, f.config, next),
-    )
-    assert.ok(projection, "fixture: the projection resolves")
-
-    return {
-        shown,
-        stillWithheld: f.state.overflowWithheldCallIds.has("bodyBB"),
-        growth: projection!.components.postReadingGrowth,
-        projected: result.projectedAfter,
-        inducedForm,
-        triggered: result.triggered,
-        newlyWithheld: result.withheldCount,
-        keepAAShown: (
-            next.flatMap((m) => m.parts).find((p: any) => p.callID === "keepAA") as any
-        ).state.output,
-    }
-}
-
-describe("Gate C2 R4 — withheld-then-managed renders the managed form", () => {
-    it("sends the managed stub, not host raw, in the request that retires the withholding", async () => {
-        const scenario = await runScenario(true)
-
-        assert.equal(
-            scenario.inducedForm,
-            "journal-prune",
-            "fixture: the exact induced effect exists on the unwithheld table",
-        )
-        assert.equal(
-            scenario.shown.includes("RAW LARGE"),
-            false,
-            "management must win in the bytes sent THIS step, not merely in the cleared registry; " +
-                `rendered ${scenario.shown.length} characters`,
-        )
-        assert.ok(
-            scenario.shown.length < 200,
-            `the rendered form is the prune stub, got ${scenario.shown.length} characters`,
-        )
-        assert.equal(
-            scenario.stillWithheld,
-            false,
-            "the obsolete withholding record is retired in the same step",
-        )
-    })
-
-    it("CONTROL never-withheld: the identical compress renders the identical stub", async () => {
-        const control = await runScenario(false)
-        assert.equal(control.inducedForm, "journal-prune", "control: the same induced effect exists")
-        assert.equal(control.shown.includes("RAW LARGE"), false, "control: never raw")
-
-        const withheld = await runScenario(true)
-        assert.equal(
-            withheld.shown,
-            control.shown,
-            "a prior withholding must not change what management renders",
-        )
-    })
-
-    it("the overflow projection counts the managed form, not the restored raw body", async () => {
-        const control = await runScenario(false)
-        const withheld = await runScenario(true)
-
-        // ⚠ SUPERSEDED EXPECTATION, with its duty preserved rather than relaxed.
-        //
-        // This assertion used to be `withheld.growth === control.growth` (both 417). It was
-        // correct while the certified closure was UNVALUED, and CP-ctx-058 §5.3 step 4 makes the
-        // two runs legitimately differ. Measured in both directions, by zeroing the closure and
-        // re-running:
-        //
-        //            | closure unvalued              | closure valued
-        //   control  | g 417, triggered TRUE,  w 1   | g 432, triggered false, w 0
-        //   withheld | g 417, triggered false, w 0   | g 417, triggered false, w 0
-        //
-        // THE CAUSE. In the control run `bodyBB` is a 48,000-character RAW body, so valuing the
-        // closure recovers its true cost (~17,992) and the projection falls far enough that
-        // overflow no longer triggers — `keepAA` is therefore never newly withheld, survives into
-        // the presented set, and the content term rises 417 -> 432. In the withheld run `bodyBB`
-        // is already presented as its ~113-token NOTICE, so the same closure is worth only ~102;
-        // the projection barely moves and nothing changes.
-        //
-        // THE DIVERGENCE IS THE EVIDENCE, which is why it is pinned rather than smoothed away. If
-        // a withheld sibling were priced at its hidden raw body instead of its notice, this run
-        // would have moved by ~17,992 too, BOTH runs would have flipped together, and the old
-        // equality would still have passed while the accounting was wrong.
-        assert.equal(control.growth, 432, "control: keepAA survives, so its content is counted")
-        assert.equal(withheld.growth, 417, "withheld: the notice is worth ~102, so nothing moves")
-        assert.deepEqual(
-            { triggered: control.triggered, newlyWithheld: control.newlyWithheld },
-            { triggered: false, newlyWithheld: 0 },
-            "control: the corrected recovery means overflow does not withhold at this step",
-        )
-        assert.deepEqual(
-            { triggered: withheld.triggered, newlyWithheld: withheld.newlyWithheld },
-            { triggered: false, newlyWithheld: 0 },
-            "withheld: unchanged — the existing notice is retained, not re-withheld",
-        )
-
-        // THE CAUSAL CONTRAST (audit gap 3). The assertions above pin the two END STATES; these pin
-        // WHY they differ, which is what makes the split explanatory rather than merely recorded.
-        //
-        // `bodyBB` renders as the IDENTICAL induced stub in both runs — the sibling-rendering test
-        // above asserts exactly that — so it cannot account for the 15-token difference. `keepAA`
-        // can, and does: the control never withholds it, so its raw body is counted; the withheld
-        // run already replaced it with a notice during that run's FIRST overflow pass, and
-        // `newlyWithheld: 0` means the notice is retained rather than re-issued.
-        assert.ok(
-            control.keepAAShown.includes("RAW keepAA"),
-            `control: keepAA must remain RAW, so its full content is what the projection counts ` +
-                `(got ${control.keepAAShown.length} characters)`,
-        )
-        assert.ok(
-            !withheld.keepAAShown.includes("RAW keepAA"),
-            `withheld: keepAA must already be its NOTICE, which is why the same message set costs ` +
-                `less here (got ${withheld.keepAAShown.length} characters)`,
-        )
-        assert.notEqual(
-            control.keepAAShown,
-            withheld.keepAAShown,
-            "and the two presented forms genuinely differ — the located cause of the 15 tokens",
-        )
-        // THE ORIGINAL DUTY, preserved in a form that survives the split: the projection must not
-        // be blind to the 48,000 characters it is about to send. That defect showed as the two
-        // content terms differing by ROUGHLY THE RAW BODY (~12,000 tokens). The legitimate
-        // difference is 15.
-        assert.ok(
-            Math.abs(withheld.growth - control.growth) < 1_000,
-            `the content terms must not differ by a restored raw body ` +
-                `(withheld ${withheld.growth} vs control ${control.growth})`,
-        )
+describe("C2 current Core composition — withholding then management owns bytes and price", () => {
+    it("an actual withheld sibling and the never-withheld control reach the same stub with different, correctly priced closures", async () => {
+        const withheld = await scenario(true), control = await scenario(false)
+        assert.equal(withheld.coreBody, control.coreBody)
+        assert.ok(control.sibling > withheld.sibling + 1000,
+            "control removes the large raw body; the withheld arm removes only its actual notice")
+        assert.ok(control.keepBefore.includes("RAW keepAA"))
+        assert.equal(withheld.keepBefore.includes("RAW keepAA"), false,
+            "the retained sibling is a real independent presented-form difference, not hidden raw")
     })
 })

@@ -3,21 +3,25 @@ import { test } from "node:test"
 import { registerManagementTools, type ToolEffect } from "../lib/host/v2/tools"
 
 // Specification fake, not real-Core acceptance. Q-Z1 (ISC13922): built-in rules,
-// globals, defaults absent for named globals, configured per-agent rules, session.
+// globals plus actually registered defaults (Q-AG at fe23), per-agent rules, session.
 // ICM neither sorts nor evaluates these in production; Core's S12 owns that matrix.
 const names = ["prune", "extract-distill", "compress", "execute-management"] as const
 type Effect = "allow" | "ask" | "deny"
 type Rule = { action: string; effect: Effect; resource?: string }
 type Layers = { builtin?: Rule[]; global?: Rule[]; own?: Rule[]; session?: Rule[] }
 const r = (action: string, effect: Effect, resource = "*"): Rule => ({ action, effect, resource })
-function effect(layers: Layers, name: string): Effect {
+function effect(layers: Layers, name: string, defaults: Rule[]): Effect {
     const global = layers.global ?? []
+    const permissions = [...global]
+    for (const rule of defaults) {
+        const named = global.filter((item) => item.action === rule.action)
+        if (named.some((item) => item.resource === "*" || item.resource === undefined)) continue
+        const first = named[0]
+        permissions.splice(first ? permissions.indexOf(first) : permissions.length, 0, rule)
+    }
     const rules = [
         ...(layers.builtin ?? [r("*", "allow")]),
-        ...global,
-        ...names
-            .filter((name) => !global.some((rule) => rule.action === name))
-            .map((name) => r(name, "allow")),
+        ...permissions,
         ...(layers.own ?? []),
         ...(layers.session ?? []),
     ]
@@ -45,6 +49,9 @@ async function world(
         active?: () => boolean
         body?: (ctx: any) => Promise<void>
         lock?: () => void
+        toolFailure?: boolean
+        defaultsFailure?: boolean
+        defaultsDisposeFailure?: boolean
     } = {},
 ) {
     const tools = new Map<string, any>(),
@@ -53,14 +60,33 @@ async function world(
     const denied = new Error("host deny"),
         declined = new Error("host declined ask")
     let reply: ((yes: boolean) => void) | undefined
-    await registerManagementTools(
+    const defaults = new Set<Rule[]>(),
+        defaultCalls: Rule[][] = [],
+        disposed: string[] = []
+    assert.equal(defaults.size, 0, "Core starts this activation with no defaults")
+    const registration = await registerManagementTools(
         {
             location: { directory: "work" },
             permission: {
+                defaults: async (rules: Rule[]) => {
+                    if (options.defaultsFailure) throw new Error("defaults failed")
+                    assert.ok(rules.every((rule) => !/[*?]/.test(rule.action)))
+                    const entry = structuredClone(rules)
+                    defaultCalls.push(entry)
+                    defaults.add(entry)
+                    return {
+                        dispose: async () => {
+                            disposed.push("defaults")
+                            defaults.delete(entry)
+                            if (options.defaultsDisposeFailure)
+                                throw new Error("defaults cleanup failed")
+                        },
+                    }
+                },
                 assert: async (input: any) => {
                     calls.push(input)
                     events.push("assert:" + input.action)
-                    const answer = effect(layers, input.action)
+                    const answer = effect(layers, input.action, [...defaults].flat())
                     if (answer === "deny") throw denied
                     if (answer === "ask")
                         await new Promise<void>((resolve, reject) => {
@@ -73,8 +99,14 @@ async function world(
             },
             tool: {
                 transform: async (fn: any) => {
+                    if (options.toolFailure) throw new Error("tools failed")
                     fn({ add: (tool: any) => tools.set(tool.name, tool) })
-                    return { dispose: async () => {} }
+                    return {
+                        dispose: async () => {
+                            disposed.push("tools")
+                            tools.clear()
+                        },
+                    }
                 },
             },
         } as any,
@@ -105,6 +137,14 @@ async function world(
         tools,
         calls,
         events,
+        defaults,
+        defaultCalls,
+        disposed,
+        dispose: registration.dispose,
+        offered: () =>
+            [...tools.keys()].filter(
+                (name) => effect(layers, name, [...defaults].flat()) !== "deny",
+            ),
         denied,
         declined,
         asking: () => !!reply,
@@ -148,6 +188,8 @@ test("C-29 every invocation asserts once, with native identity, before its body"
     const disabled = await world({}, "deny")
     assert.equal(disabled.tools.size, 0)
     assert.equal(disabled.calls.length, 0)
+    assert.equal(disabled.defaultCalls.length, 0)
+    assert.equal(disabled.defaults.size, 0)
 })
 
 const cases: { name: string; layers: Layers; outcome: Effect | ((name: string) => Effect) }[] = [
@@ -204,9 +246,14 @@ const cases: { name: string; layers: Layers; outcome: Effect | ((name: string) =
         outcome: "deny",
     },
     {
-        name: "resource-scoped named global drops default for every resource",
+        name: "Q-AG resource-scoped global keeps default outside its resources",
         layers: { global: [r("*", "ask"), r("compress", "deny", "src/*")] },
-        outcome: (name) => (name === "compress" ? "ask" : "allow"),
+        outcome: "allow",
+    },
+    {
+        name: "Q-AG later user wildcard still wins after a resource literal",
+        layers: { global: [r("compress", "allow", "src/*"), r("*", "deny")] },
+        outcome: (name) => (name === "compress" ? "deny" : "allow"),
     },
 ]
 for (const scenario of cases)
@@ -215,6 +262,8 @@ for (const scenario of cases)
             const expected =
                 typeof scenario.outcome === "function" ? scenario.outcome(name) : scenario.outcome
             const w = await world(scenario.layers)
+            assert.deepEqual(w.defaultCalls, [names.map((action) => r(action, "allow"))])
+            assert.equal(w.offered().includes(name), expected !== "deny")
             const call = w.tools.get(name).execute({}, native(name))
             if (expected === "allow") {
                 await call
@@ -240,6 +289,35 @@ for (const scenario of cases)
             assert.deepEqual(w.events, ["assert:" + name, "assert:" + name, "body:" + name])
         }
     })
+
+test("C-29 defaults are producer-installed, not preseeded; configuration and unload govern both registries", async () => {
+    assert.equal(effect({ global: [r("*", "deny")] }, "compress", []), "deny")
+    assert.equal(effect({ global: [r("*", "ask")] }, "compress", []), "ask")
+    for (const setting of ["allow", "ask"] as const) {
+        const w = await world({ global: [r("*", "deny")] }, setting)
+        assert.deepEqual(w.offered(), [...names])
+        assert.deepEqual(
+            [...w.defaults].flat(),
+            names.map((action) => r(action, "allow")),
+        )
+        const first = w.dispose()
+        assert.equal(w.dispose(), first)
+        await first
+        assert.equal(w.tools.size, 0)
+        assert.equal(w.defaults.size, 0)
+        assert.deepEqual(w.disposed, ["tools", "defaults"])
+    }
+})
+
+test("C-29 composed cleanup attempts tools and defaults once even if one disposal rejects", async () => {
+    const w = await world({}, "allow", { defaultsDisposeFailure: true })
+    const closing = w.dispose()
+    await assert.rejects(closing, /defaults cleanup failed/)
+    assert.equal(w.dispose(), closing)
+    assert.equal(w.tools.size, 0)
+    assert.equal(w.defaults.size, 0)
+    assert.deepEqual(w.disposed, ["tools", "defaults"])
+})
 
 test("C-29 a pending host ask holds no session lock; closing activation before its answer runs nothing", async () => {
     let open = true,

@@ -4,6 +4,7 @@ import type { SessionState } from "../../state/types"
 import { createIcmV2State, type IcmV2State } from "./state"
 import type { AccountingFacts } from "./accounting-facts"
 import type { FloorState } from "./floor"
+import type { ForkRegionLaunch } from "./fork-regions"
 
 /** CP-ctx-074 §2.6: the population supplied by Core, never an ICM selector. */
 export interface IcmV2Population {
@@ -49,6 +50,8 @@ export interface IcmV2SessionState<
     /** C-11: ICM's own revision-gated commit/carrier authority, never history bodies. */
     accounting: AccountingFacts | null
     floor: FloorState | null
+    /** R-83 source coordinates for old region records; never raw or rendered bodies. */
+    forkRegionLaunches: Map<string, ForkRegionLaunch>
     /** C-9: decoded K-8; compiler (M1b) and lifecycle (M1c) share its write path. */
     ownerState: IcmV2State
     /** Core enrolls with labels before K-8 exists; our first label write records its fact. */
@@ -84,6 +87,7 @@ export function createIcmV2SessionState<
         policy: null,
         accounting: null,
         floor: null,
+        forkRegionLaunches: new Map(),
         ownerState: createIcmV2State(),
         labelEnrollmentPending: false,
         latestViewRevision: null,

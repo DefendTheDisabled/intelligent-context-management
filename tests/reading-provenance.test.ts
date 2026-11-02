@@ -5,14 +5,15 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { createSessionState, resetSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { bindingMatchesMessage, createReadingProvenanceHandler, MAX_ORDINARY_REQUEST_OBSERVATIONS, observeReadingCurrency, owningRequestMatchesReading, validateAcceptedReadingBinding } from "../lib/state/reading-provenance.js"
-import { createChatMessageTransformHandler, createSystemPromptHandler, updateContextUsage } from "../lib/hooks.js"
+import { createSystemPromptHandler, updateContextUsage } from "../lib/hooks.js"
+import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { computeReconciliation, selectProviderReading } from "../lib/messages/sync.js"
+import { selectReplayedRequestModel } from "../lib/messages/replayed-reasoning.js"
 import { ensureEnrolledContextAwarenessPolicy } from "../lib/config.js"
 import { loadSessionState, saveSessionState, snapshotPersistedSessionState, savePersistedSessionState } from "../lib/state/persistence.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
 import { createSessionDeletedHandler } from "../lib/session-delete.js"
-import { remapCurrentForkedState } from "../lib/fork.js"
-import type { SessionForkInfo } from "../lib/fork.js"
+import { projectGraphAndCold } from "./cp054-projected-fork-fixture"
 import { buildOrdinaryCounterEpoch, GUARDED_STRUCTURE_REVISION, LEGACY_STRUCTURE_REVISION, parseOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import { LEGACY_BODY_COUNTER, LEGACY_BODY_PROFILE_ID } from "../lib/accounting/legacy-body-counter.js"
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
@@ -519,8 +520,21 @@ async function restartBaselineProbe(options: {
         parts: [{ id: "u0-part", type: "text", text: "continue" }] }
     const transcript = [user, old]
     const run = async () => {
+        // R47: these are this caller's declared request/catalog INPUTS. The
+        // kernel adapter does not resurrect the retired catalog/bootstrap actor.
+        // Restored currency/binding/HOLD still must be earned by the real kernel.
+        e.state.modelContextLimit = 2_000_000
+        e.state.modelInputLimit = 1_968_000
+        e.state.contextAwareness.usableCapacity = 1_968_000
+        const selected = selectReplayedRequestModel(transcript)!
+        const observed = e.state.modelLimitsFor
+        const apiModelId = selected.providerID === A.providerId && selected.modelID === A.modelId
+            ? catalogApi
+            : observed?.providerId === selected.providerID && observed.modelId === selected.modelID
+                ? observed.apiModelId : null
+        e.state.modelLimitsFor = { providerId: selected.providerID, modelId: selected.modelID, apiModelId }
         await handler({}, { messages: structuredClone(transcript) })
-        assert.equal(e.state.modelContextLimit, 2_000_000, "actual transform hydrated the mock catalog limits")
+        assert.equal(e.state.modelContextLimit, 2_000_000, "the declared current request remains in scope")
     }
     await e.request("a1")
     await run()
@@ -1028,58 +1042,29 @@ describe("CP053 accepted binding persistence and corroboration", () => {
     })
 })
 
-describe("CP053 actual-map fork and lifecycle", () => {
+describe("CP053 graph projection and lifecycle; R47 copied-reading replacement", () => {
+    // R47 retires the sidecar binding/HOLD/cutoff remapper, not graph conservation.
+    // Native copied usage is deliberately UNBOUND, including a complete source map:
+    // host-v2-r47-fork-units "Core whole-unit positive" / "partial-unit negative"
+    // and accounting-kernel's two R76 high-clock/actual-credit witnesses exercise
+    // the actual Core/lifecycle/read replacement. M3 legacy conversion is separate.
     for (const withBinding of [true, false]) for (const completeMap of [true, false]) {
-        it(`${withBinding ? "bound" : "unbound"} ${completeMap ? "full" : "partial"} fork never substitutes the baseline map`, async () => {
+        it(`KERNEL ${withBinding ? "bound" : "unbound"} source / ${completeMap ? "present" : "missing"} reading part preserves the retained graph`, async () => {
             const e = await bound()
             seedCurrentOutputRepresentation(e.state, { callId: "retained" })
             e.state.accumulationAnchor = 12_000
             e.state.contextAwareness.postManagementBaseline = { active: true, baselineCount: 40_000,
                 baselineUsagePct: 4, anchorMessageId: "tool-owner", anchorCreatedAt: 200, overflowReasoningCarry: 17 }
-            const raw: any = snapshotPersistedSessionState(e.state)
-            if (!withBinding) delete meta(raw).acceptedReadingBinding
-            const target = structuredClone(e.reading)
-            target.info.sessionID = "child"
-            target.info.id = "child-a1"
-            target.parts[0].id = "child-finish"
+            if (!withBinding) e.state.acceptedReadingBinding = null
+            const sourceReading = structuredClone(e.reading)
+            if (!completeMap) sourceReading.parts = []
             const sourceOwner = message(e.state, A, "tool-owner", 200, null)
             delete sourceOwner.info.tokens
             sourceOwner.parts.push({ id: "retained-part", type: "tool", callID: "retained", tool: "read",
                 state: { status: "completed", input: {}, output: "retained body", time: { start: 201, end: 202 } } })
-            const targetOwner = structuredClone(sourceOwner)
-            targetOwner.info.sessionID = "child"
-            targetOwner.info.id = "child-owner"
-            targetOwner.parts[0].id = "child-retained-part"
-            const sourceTranscript = [e.reading, sourceOwner]
-            const input: SessionForkInfo = { sourceSessionID: e.state.sessionId!, targetSessionID: "child",
-                messageIDMap: { a1: "child-a1", "tool-owner": "child-owner" }, partIDMap: completeMap ? { "a1-finish": "child-finish" } : {},
-                copiedCallIDs: ["retained"] }
-            const mapped = remapCurrentForkedState(raw, sourceTranscript, input, [target, targetOwner])
-            assert.equal(Boolean(meta(mapped).acceptedReadingBinding), withBinding && completeMap)
-            assert.equal("retained" in mapped.graph.outputs.revisions, true)
-            // REGRESSION GUARD, not a discriminator, and labelled so it is not mistaken for one:
-            // the absence is OVER-DETERMINED. `fork.ts` and `persistence.ts` hold zero references
-            // to `ordinaryCounterpart`, so nothing in the fork path could copy it even if the
-            // mapper below were wrong. This pins the property against a future writer that adds
-            // one; it does not demonstrate that the current mapper excludes the field.
-            assert.equal(
-                "ordinaryCounterpart" in mapped.session,
-                false,
-                "the process-only counterpart never crosses a fork",
-            )
-            assert.equal(meta(mapped).accumulationAnchor, undefined, "fork keeps its existing fresh accumulation policy")
-            if (meta(mapped).acceptedReadingBinding) {
-                assert.equal(meta(mapped).acceptedReadingBinding.sessionId, "child")
-                assert.equal(meta(mapped).acceptedReadingBinding.reading.stepFinishPartId, "child-finish")
-                assert.equal(meta(mapped).contextAwareness?.postManagementBaseline?.anchorMessageId, "child-owner")
-            }
-            if (withBinding && !completeMap) assert.equal(meta(mapped).contextAwareness?.postManagementBaseline, undefined)
-            const wrong = structuredClone(target)
-            wrong.info.modelID = "wrong"
-            assert.equal(meta(remapCurrentForkedState(raw, sourceTranscript, input, [wrong, targetOwner])).acceptedReadingBinding, undefined)
-            assert.equal(meta(remapCurrentForkedState(raw, sourceTranscript, {
-                ...input, messageIDMap: { "tool-owner": "child-owner" }, partIDMap: {},
-            }, [targetOwner])).acceptedReadingBinding, undefined)
+            const child = await projectGraphAndCold({ state: e.state, config, logger }, [sourceReading, sourceOwner])
+            assert.equal("retained" in child.state.outputAuthority.outputs.revisions, true)
+            assert.equal("retained" in e.state.outputAuthority.outputs.revisions, true)
         })
     }
     it("compaction clears observations but retains accepted count identity; whole reset clears both", async () => {

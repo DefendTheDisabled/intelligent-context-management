@@ -276,6 +276,8 @@ const APPLIER_OWNED = new Set([
     "accumulationAnchor",
     "accumulationNeedsDerive",
     "accumulationAnchorNeedsReset",
+    // R41: the applier records this process-only fact from typed source events.
+    "accumulationZeroing",
     "assessmentCheckpointActive",
     "checkpointEpoch",
     "initManagementUsedThisEpoch",

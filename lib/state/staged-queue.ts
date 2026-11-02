@@ -2674,6 +2674,13 @@ export function installStagedQueue(
         state.outputAuthority = applied.acceptedProducts.outputAuthority
         state.manage = applied.acceptedProducts.manage
         state.accumulationAnchor = applied.acceptedProducts.accumulationAnchor
+        if (applied.acceptedProducts.withholding) {
+            const withheld = applied.acceptedProducts.withholding
+            state.overflowWithheldCallIds = withheld.calls
+            state.overflowWithheldOutputs = withheld.outputs
+            state.overflowWithheldRegionKeys = withheld.keys
+            state.overflowWithheldRegions = withheld.regions
+        }
     } else if (bound) installBoundCommit(state, bound)
     else if (degraded) {
         state.outputAuthority = degraded.graph

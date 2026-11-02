@@ -16,7 +16,7 @@ import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
 import type { OwnerHooks, Reading, ContextDomain } from "../lib/host/v2/owner-contract"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
 import { decodeAccountingDelta, creditAfterReading, readingCount, type AccountingDelta } from "../lib/host/v2/accounting-facts"
-import { decodeIcmV2State } from "../lib/host/v2/state"
+import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
 import { setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
 import { buildOverflowReplacementNotice, presentedPartContribution } from "../lib/messages/overflow-protection"
 import { overflowCounterForKind, type OverflowTokenCounter } from "../lib/token-utils"
@@ -45,6 +45,7 @@ import { observeTestReadingRequest } from "./ordinary-epoch-fixture"
 import { evaluateExitCondition } from "../lib/state/phase-transitions"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
 import type { ApplicationCountingObservation } from "../lib/host/v2/accounting-contract"
+import { harness as servicesHarness } from "./host-v2-services-fixture"
 
 const id = (name: string) => `msg_floor_${name}` as Reading["assistantMessageID"]
 const usage = (n = 10000) => ({ input: n - 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } })
@@ -147,7 +148,7 @@ test("late arithmetic: native margin precedes ratio; provider/effective limit ou
     assert.equal(floorNeed(late(100000, 100000, 200000), c), 16000)
 })
 
-test("real v1 T0 + withholding: accept before second projection, queue waits for matching prepared", async () => {
+test("real v1 T0 + withholding: proved adoption clears its queue snapshot before second projection", async () => {
     const t = await setup(), op = await t.stage(), before = t.accounting.getFrame(SESSION)!
     const outcome = await t.core.drive.floor(await t.inputFor())
     assert.equal(outcome.floor.accepted, "commit", JSON.stringify(t.logs))
@@ -155,7 +156,7 @@ test("real v1 T0 + withholding: accept before second projection, queue waits for
     const sent = await t.project()
     const facts = t.floor.facts(SESSION)!
     assert.ok(facts.recordIDs.length >= 2)
-    assert.equal(t.slot.policy!.stagedOps[0], op, "adoption is not the prepared queue-clear gate")
+    assert.equal(t.slot.policy!.stagedOps.length, 0, "own-ID proof adopts the accepted objects before context composition")
     const view = await t.core.domain.view(SESSION, { presented: false, bodies: true })
     const delta = decodeAccountingDelta(view.commits.at(-1)!.delta, t.accounting.getFrame(SESSION)!.counter.kind)!
     assert.ok(delta.raw!.total > 1000)
@@ -183,7 +184,7 @@ for (const withWithholding of [false, true]) test(`R47 autonomous accepted queue
     assert.equal(live.lastManagementSucceeded, true, "planning and Core acceptance do not publish into live policy")
     await t.project()
     assert.ok(t.floor.facts(SESSION)!.revisions.length)
-    assert.equal(live.stagedOps[0], op)
+    assert.equal(live.stagedOps.includes(op), false, "own-ID/author/delta proof consumes the accepted operation before notice composition")
     assert.equal(live.lastManagementSucceeded, false, "autonomous publication must not invent successful agent tool use")
     assert.equal(live.lastStepHadManagementTool, true, "the publisher does not rewrite per-step detection")
     const input = { thresholdPct: 1, managementPhaseThreshold: 85, turnBoundaryExit: false,
@@ -251,7 +252,7 @@ test("A2 growth-heavy actual tier zero increases residual withholding need inste
     // same-currency mass comparison above, these two figure numbers cannot be subtracted.
     assert.notEqual(after.counter.kind, before.counter.kind)
     ctx.diagnostic(`growth-heavy selection: P=${before.counter.kind}, queue=${queue.raw.total}, need=${need}, actual relief=${visibleRelief}; final HOLD counter=${after.counter.kind}, figure=${final.result.figure}; no cross-currency figure inequality`)
-    assert.equal(t.slot.policy!.stagedOps[0], op, "acceptance does not replace the reported prepared queue-clear gate")
+    assert.equal(t.slot.policy!.stagedOps.includes(op), false, "actual acceptance proof consumes this snapshot before the next composition")
 })
 
 for (const budget of [false, true]) test(`R67 actual planner ${budget ? "over" : "within"} budget: first floor request inputs`, async () => {
@@ -700,11 +701,12 @@ test("receipt proof rejects an operator with matching tail, birth IDs and whole 
 })
 
 for (const reported of ["wrong-mode", "fallback", "none", "absent"] as const)
-test(`prepared proof retains a genuinely accepted tier-zero queue for ${reported} report`, async () => {
+test(`own-ID proof consumes an accepted tier-zero queue independently of a ${reported} report`, async () => {
     const t = await setup(), op = await t.stage(), outcome = await t.core.drive.floor(await t.inputFor())
     assert.equal(outcome.floor.accepted, "commit")
     const sent = await t.project()
     assert.ok(t.floor.facts(SESSION)!.recordIDs.length > 0, "actual commit was independently proved and adopted")
+    assert.equal(t.slot.policy!.stagedOps.includes(op), false, "own records/author/delta, not prepared.floor, acknowledge this snapshot")
     const report = reported === "wrong-mode" ? { mode: "prepare" as const, accepted: "commit" as const } :
         reported === "absent" ? undefined : { mode: "late" as const, accepted: reported }
     if (reported === "absent") {
@@ -717,7 +719,7 @@ test(`prepared proof retains a genuinely accepted tier-zero queue for ${reported
     }
     await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("next"), attempt: 0, revision: t.f().revision,
         boundary: t.f().model, request: sent.request, floor: report })
-    assert.equal(t.slot.policy!.stagedOps[0], op, "birth proof alone is not the reported commit acknowledgement")
+    assert.equal(t.slot.policy!.stagedOps.includes(op), false, "a later diagnostic report cannot resurrect an already-proved operation")
 })
 
 test("retire-only receipt uses fresh owner stamps; repeated dead roots are not a new witness", async () => {
@@ -992,13 +994,17 @@ for (const replace of [false, true]) test(`F3A held receipt metadata cannot publ
         current = createIcmV2SessionState() as RecordsSession
         current.policy = createSessionState(); current.policy.sessionId = SESSION
     } else {
-        await t.accounting.reconcile(SESSION, await t.core.domain.view(SESSION, { presented: false }), t.f().reading)
-        const written = await commitIcmV2StateRebased(t.core.domain, SESSION, { base: applied.revision,
-            author: { kind: "preparation" }, state: { ...decodeIcmV2State(offered.commit.state), checkpointEpoch: 99 },
-            rebase: ({ state }) => ({ ...state, checkpointEpoch: 99 }) })
-        assert.equal(written.status, "committed"); if (written.status !== "committed") return
-        current.ownerState = written.state; current.latestViewRevision = written.revision
-        assert.equal(observeStateOnlyAccountingCommit(current, applied.revision, { ok: true, revision: written.revision }), true)
+        const atX = await t.core.domain.view(SESSION, { presented: false })
+        const heldAccounting = current.accounting
+        await assert.rejects(() => t.accounting.reconcile(SESSION, atX, t.f().reading), /settlement is pending/)
+        // The ICM writer is now barred. Retain the stale-publication adversary with
+        // an actual Core write outside that gate, then observe only its accepted head.
+        const newer = { ...decodeIcmV2State(offered.commit.state), checkpointEpoch: 99 }
+        const written = await t.core.domain.commit(SESSION, { base: applied.revision,
+            author: { kind: "preparation" }, records: [], state: encodeIcmV2State(newer) })
+        assert.ok(written.ok); if (!written.ok) throw new Error("external Core control was refused")
+        current.ownerState = newer; current.latestViewRevision = written.revision
+        assert.equal(current.accounting, heldAccounting, "the declined ICM reconciliation published no accounting facts")
     }
     const owner = current.ownerState, oldGraph = t.slot.policy!.outputAuthority, oldStats = structuredClone(t.slot.policy!.stats)
     release(); await observing
@@ -1220,6 +1226,45 @@ test("R81 cold BEFORE Y must lower unsupported credited removal before publicati
     assert.equal(decodeIcmV2State(storedView.state).stats.totalManageTokens, 4475)
     const loaded = await loadIcmV2State(t.core.domain, SESSION, storedView)
     assert.equal(loaded.state.stats.totalManageTokens, 0, "the cold-before-Y bootstrap is an outstanding requirement, not cold-after-Y proof")
+    assert.equal(loaded.state.accumulationAnchor, 7030, "cold repair preserves the real 3000 work, not merely corrected statistics")
+    assert.equal(10030 - loaded.state.accumulationAnchor!, 3000)
+})
+
+for (const outcome of ["accepted", "accepted-then-thrown", "rejected-then-retried"] as const)
+test(`R81 actual cold owner publishes only settled K8: ${outcome}`, async () => {
+    const { t, accepted } = await normalizedAcceptedFixture()
+    let attempts = 0
+    const h = await servicesHarness((config) => Object.assign(config, t.c), {
+        snapshot: t.core.drive.snapshot(), reading: t.f().reading,
+        wrapCommit: (commit) => async (...args) => {
+            if ((args[1].delta as any)?.correctsRevision !== accepted.revision) return commit(...args)
+            attempts++
+            assert.equal(h.owner.sessions.has(SESSION), false, "Y precedes first policy publication")
+            if (outcome === "rejected-then-retried" && attempts === 1)
+                return { ok: false, rejected: [{ code: "not-owner" }] } // Controlled rejection; retry uses real Core.
+            const result = await commit(...args)
+            if (outcome === "accepted-then-thrown" && attempts === 1) throw new Error("lost Y receipt after genuine Core acceptance")
+            return result
+        },
+    })
+    try {
+        if (outcome === "rejected-then-retried") {
+            await assert.rejects(h.prepare(t.f().reading))
+            assert.equal(h.owner.sessions.has(SESSION), false)
+        }
+        await h.prepare(t.f().reading)
+        const entry = h.owner.sessions.get(SESSION)!
+        assert.ok(entry)
+        assert.equal(entry.ownerState.stats.totalManageTokens, 0)
+        assert.equal(entry.ownerState.accumulationAnchor, 7030)
+        assert.equal(entry.policy!.stats.totalManageTokens, 0)
+        assert.equal(entry.policy!.accumulationCounter, 3000, "first cold publication retains the pre-application work")
+        const durable = await h.core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
+        assert.equal(durable.commits.filter((commit) => (commit.delta as any)?.correctsRevision === accepted.revision).length, 1)
+        const before = attempts
+        await h.prepare(t.f().reading)
+        assert.equal(attempts, before, "repeated preparation never writes the first correction again")
+    } finally { await h.close() }
 })
 
 test("R81 floor receipt read must reserve settlement before its first await, not only before Y", async () => {

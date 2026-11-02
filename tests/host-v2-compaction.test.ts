@@ -58,6 +58,7 @@ function fixture(
             invalidatePlaceholders: () => {},
             queueDropped: () => {},
             log: () => {},
+            warn: () => {},
         },
     )
     return { core, context, owner, sessionID, restored: () => restored }
@@ -98,6 +99,7 @@ function policyHistory(sessionID = SESSION) {
         managementCycleCount: 9,
         resetCount: 4,
         blockLabelHighWater: 42,
+        accumulationAnchor: 4321,
         capacityManagementOccurred: true,
         resetNoticeShown: true,
         initManagementUsedThisEpoch: true,
@@ -137,7 +139,11 @@ function assertReset(entry: IcmV2OwnerSession, seq: number) {
     assert.equal(state.initManagementUsedThisEpoch, false)
     assert.equal(state.capacityManagementOccurred, false)
     assert.equal(state.resetNoticeShown, false)
-    assert.equal(state.accumulationAnchor, null)
+    assert.equal(
+        state.accumulationAnchor,
+        null,
+        "unestablished: no figure exists to re-anchor from",
+    )
     assert.equal(entry.policy!.contextAwareness.managementPhaseActive, false)
     assert.equal(entry.policy!.promotedCallIds.size, 0)
     assert.deepEqual(entry.policy!.stagedOps, [])
@@ -228,7 +234,7 @@ test("R-46: rejected compaction commit preserves warm state; reconcile repairs o
         }),
         IcmV2CommitRejected,
     )
-    assert.equal(writes, 1)
+    assert.equal(writes, 2)
     assert.equal((await stored(h)).compactionProcessedSeq, null)
     assert.equal(entry.ownerState.compactionProcessedSeq, null)
     assert.equal(entry.policy!.stagedOps.length, 1)
@@ -236,7 +242,7 @@ test("R-46: rejected compaction commit preserves warm state; reconcile repairs o
     assert.equal(entry.reconcilePending, true)
     reject = false
     await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
-    assert.equal(writes, 2)
+    assert.equal(writes, 3)
     assertReset(entry, 20)
     assertHistory(entry)
     assert.equal(entry.ownerState.writerSessionID, SESSION)
@@ -244,7 +250,7 @@ test("R-46: rejected compaction commit preserves warm state; reconcile repairs o
     assert.strictEqual(entry.policy!.manage.regionEvidence, regionJournal)
     assert.deepEqual((await h.core.domain.view(SESSION, { presented: false })).records, records)
     await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
-    assert.equal(writes, 2, "the repaired marker is idempotent")
+    assert.equal(writes, 3, "the repaired marker is idempotent")
 })
 
 test("R-46: a timed-out/lost callback is repaired by Core's next preRender reconcile", async () => {
@@ -315,7 +321,7 @@ test("R-46: cold restart repairs an unprocessed compaction before publishing sta
     assertReset(entry, 20)
     assertHistory(entry)
     await start(h)
-    assert.equal(writes, 2, "one rejection and one acceptance; no retry loop or repeat write")
+    assert.equal(writes, 3, "two rejections (attempt and its one rebase), one acceptance; no loop")
 })
 
 test("R-46: same-session equal marker writes nothing, and an older/vanished compaction never regresses it", async () => {
@@ -333,7 +339,6 @@ test("R-46: same-session equal marker writes nothing, and an older/vanished comp
     h.core.drive.append(compaction(100))
     const state = policyHistory()
     state.compactionProcessedSeq = 100
-    state.accumulationAnchor = 100
     await save(h, state)
     const entry = await start(h)
     warm(entry)
@@ -343,6 +348,7 @@ test("R-46: same-session equal marker writes nothing, and an older/vanished comp
         boundary: 100,
     })
     assert.equal(writes, 0)
+    assert.equal(entry.ownerState.accumulationAnchor, 4321, "a processed compaction clears nothing")
     assert.equal(entry.policy!.contextAwareness.managementPhaseActive, true)
     await h.core.drive.revert(100)
     assert.equal((await stored(h)).compactionProcessedSeq, 100)
@@ -366,7 +372,6 @@ async function root(earlier = false) {
     )
     const state = policyHistory(rootID)
     state.compactionProcessedSeq = 100
-    state.accumulationAnchor = 100
     await save(h, state)
     return h
 }
@@ -672,4 +677,32 @@ test("R-46: completed seq-0 is distinct from running seq-0 and no compaction", a
         assert.equal(entry.ownerState.accumulationAnchor, null)
         assert.equal(reads, 1)
     }
+})
+
+test("R41 anchor: a cold restore rebuilds against the stored anchor; an owed reset clears it and fabricates none", async () => {
+    // A stored anchor and no compaction since: the kernel derives its counter from it at the
+    // first governing figure; the counter itself is never restored.
+    const kept = await enroll()
+    await save(kept, policyHistory())
+    const entry = await start(kept)
+    assert.equal(entry.ownerState.accumulationAnchor, 4321)
+    assert.equal(entry.policy!.accumulationAnchor, 4321)
+    assert.equal(entry.policy!.accumulationNeedsDerive, true)
+    assert.equal(entry.policy!.accumulationAnchorNeedsReset, false)
+    assert.equal(entry.policy!.accumulationCounter, 0)
+    assert.equal((await stored(kept)).accumulationAnchor, 4321)
+    // A completed compaction after the stored marker: R-50's reset owes the anchor back. Neither
+    // the compaction's row position nor any earlier reading stands in for a figure.
+    const reset = await enroll(
+        fixture(createFake([...native(), compaction(20)], { sessionID: SESSION })),
+    )
+    await save(reset, policyHistory())
+    const cleared = await start(reset)
+    assert.equal(cleared.ownerState.compactionProcessedSeq, 20)
+    assert.equal(cleared.ownerState.accumulationAnchor, null)
+    assert.equal((await stored(reset)).accumulationAnchor, null)
+    assert.equal(cleared.policy!.accumulationAnchor, undefined)
+    assert.equal(cleared.policy!.accumulationNeedsDerive, false)
+    assert.equal(cleared.policy!.accumulationAnchorNeedsReset, true, "the deferred re-anchor")
+    assert.equal(cleared.policy!.accumulationCounter, 0)
 })

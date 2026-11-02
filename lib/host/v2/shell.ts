@@ -12,19 +12,35 @@ export interface ShellEnvironmentEvent {
     cwd?: string
     timeout?: number
     shell?: string
+    readonly source?:
+        | {
+              readonly type: "tool"
+              readonly sessionID: string
+              readonly messageID: string
+              readonly callID: string
+          }
+        | { readonly type: "session"; readonly sessionID: string; readonly messageID: string }
 }
 
-/** TODO(C-15): Core's tool/session source union gates enrollment and IPC scope.
- * The foundation does not inject IPC credentials into any shell. */
-export function shellMayReceiveIpc(_event: ShellEnvironmentEvent): boolean {
-    return false
+/** Core supplies the source before this hook. A location, command or inherited ID is
+ * never session authority. PTYs do not reach this hook; other callers have no source. */
+export function shellMayReceiveIpc(
+    event: ShellEnvironmentEvent,
+    enrolled: (sessionID: string) => boolean = () => false,
+): boolean {
+    const source = event.source
+    if (!source || !source.sessionID || !source.messageID) return false
+    if (source.type === "tool" && !source.callID) return false
+    if (source.type !== "tool" && source.type !== "session") return false
+    return enrolled(source.sessionID)
 }
 
 /** CP-ctx-074 S3; no stock fallback. */
 export const MISSING_INVOKER_MESSAGE =
     "ICM could not authorize this command: no invoking native shell tool-call ID was received."
 
-/** The identities only the native shell callback may set, after this hook. */
+/** Clear every inherited invocation identity before installing source coordinates.
+ * Only the native callback sets OPENCODE_SESSION_ID/OPENCODE_TOOL_CALL_ID. */
 export const SHADOWED_IDENTITIES = [
     "OPENCODE_SESSION_ID",
     "OPENCODE_TOOL_CALL_ID",
@@ -54,7 +70,7 @@ export function shadowedIdentityKeys(
     return [...keys]
 }
 
-/** Location-scoped hook; only the native shell callback sets identities, after it. */
+/** Location-scoped hook; only the native callback sets the native IDs, after it. */
 export function createShellEnvironment(
     coordinates: ShellCoordinates,
     mayReceive: (event: ShellEnvironmentEvent) => boolean = shellMayReceiveIpc,
@@ -62,17 +78,27 @@ export function createShellEnvironment(
     inherited: Record<string, string | undefined> = process.env,
 ) {
     return (event: ShellEnvironmentEvent): void => {
-        // ICM injects no session or call ID on v2. Never inherit one from the service's
-        // launch shell; the native shell callback (and S3) set the real values AFTER this hook.
+        // Never inherit identities from the service's launch shell. ICM coordinates below
+        // come from Core's source; the native callback sets its OPENCODE IDs after this hook.
         for (const key of shadowedIdentityKeys(event.env, inherited, platform)) event.env[key] = ""
-        for (const key of ["ICM_IPC_URL", "ICM_IPC_TOKEN", "ICM_RUNTIME", "ICM_CLI"]) {
-            delete event.env[key]
+        const coordinatesKeys = ["ICM_IPC_URL", "ICM_IPC_TOKEN", "ICM_RUNTIME", "ICM_CLI"]
+        const reserved = new Set(coordinatesKeys)
+        if (platform === "win32") {
+            for (const key of [...Object.keys(inherited), ...Object.keys(event.env)])
+                if (coordinatesKeys.includes(key.toUpperCase())) reserved.add(key)
         }
-        if (!mayReceive(event)) return
+        // An empty value, unlike deletion, also shadows the spawner's inherited base.
+        for (const key of reserved) event.env[key] = ""
+        if (!shellMayReceiveIpc(event, () => true) || !mayReceive(event)) return
+        const source = event.source!
         event.env.ICM_IPC_URL = coordinates.url
         event.env.ICM_IPC_TOKEN = coordinates.token
         event.env.ICM_RUNTIME = coordinates.runtime
         event.env.ICM_CLI = coordinates.cli
+        event.env.ICM_SESSION_ID = source.sessionID
+        event.env.ICM_MESSAGE_ID = source.messageID
+        event.env.ICM_SHELL_SOURCE = source.type
+        if (source.type === "tool") event.env.ICM_CALL_ID = source.callID
         // Windows environment keys are case-insensitive; emitting both Path and
         // PATH can silently discard the shim. Never borrow a service-local PATH.
         const paths =

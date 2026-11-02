@@ -15,7 +15,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
-import { assignMessageRefs } from "../lib/message-ids.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
 import { deriveCurrentCompressionSnapshot } from "../lib/messages/apply-management.js"
 import { isStepHeldToolRef, toolOutputStep } from "../lib/messages/step-hold.js"
 import { stepChronology } from "../lib/state/utils.js"

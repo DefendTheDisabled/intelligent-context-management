@@ -34,7 +34,9 @@
  */
 import { describe, it, after } from "node:test"
 import assert from "node:assert/strict"
-import { createChatMessageTransformHandler } from "../lib/hooks.js"
+import { createA3Fixture, tool, texts } from "./host-v2-a3-phaseb-fixture"
+import { createPruneTool } from "../lib/tools/prune"
+import { readPolicyView } from "../lib/host/v2/policy-view"
 import { createSessionState } from "../lib/state/state.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { rm } from "node:fs/promises"
@@ -250,16 +252,61 @@ function emittedText(messages: any[]): string {
 }
 
 async function runTransform(limit: number): Promise<{ text: string; state: any; messages: any[] }> {
-    const s = managementState(limit)
-    const handler = createChatMessageTransformHandler(
-        clientWith(limit),
-        new Map([[SES, s]]),
-        captureLogger(),
-        config(),
-    )
-    const messages = conversation()
-    await handler({}, { messages })
-    return { text: emittedText(messages), state: s, messages }
+    // R47 S3 replacement: real assembly -> qualified token projection -> Core
+    // accepted withholding -> proof -> current-form policy read/notice capture.
+    // Setup tools are protected incidental fixtures, never the two outputs under
+    // assertion. The ample control uses the same 1M-window model, not impossible
+    // input capacity greater than its context window. No native/provider send.
+    const h = await createA3Fixture({ carrier: "allow", initialTotal: 31000,
+        model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+        change(cfg) {
+            cfg.tools.settings.protectedTools = ["task", "write", "edit", "question", "prune", "execute-management"]
+            cfg.contextAwareness.sunsetSteps = 50
+        } })
+    const log = captureLogger()
+    try {
+        await h.prepare("msg_withheld_warm")
+        const s = h.state()
+        s.contextAwareness.activated = true
+        s.contextAwareness.managementPhaseActive = true
+        s.managementPhaseActiveLastStep = true
+        s.phaseReason = "optimization-checkpoint"
+        const args = { ids: ["msg0001-body", "msg0002-spare"] }
+        await h.prepare("msg_cleanup")
+        await h.complete("msg_cleanup", undefined, [tool("call_cleanup", "staging", "prune", args)])
+        assert.match(await createPruneTool(h.toolContext).execute(args, h.invocation("msg_cleanup", "call_cleanup")), /^Queued prune/)
+        assert.match(await h.execute("_cleanup"), /^Executed: 1 op/)
+        await h.prepare("msg_cleanup_closed")
+        await h.complete("msg_large", undefined, [tool(READ_CALL, "READDATA ".repeat(30000)),
+            tool(WRITE_CALL, "WRITEDATA ".repeat(30000), "write")])
+        h.window(Math.min(limit, 1_000_000))
+        s.contextAwareness.managementPhaseActive = true
+        s.managementPhaseActiveLastStep = true
+        s.phaseReason = "optimization-checkpoint"
+        const before = await h.prepare("msg_withheld_current", 0, { finish: false })
+        const floor = await h.floor(before)
+        assert.equal(floor.floor.accepted, limit === TIGHT_LIMIT ? "commit" : "none",
+            JSON.stringify({ floor, logs: h.logs.slice(-5) }))
+        const actual = await h.prepare("msg_withheld_current", 0, { promote: false, finish: false })
+        const view = await readPolicyView(h.context, h.sid, h.entry(), h.config, log)
+        const delivered = actual.request.messages.flatMap((message: any) => message.content)
+            .filter((part: any) => part.type === "tool-result")
+        for (const call of s.overflowWithheldCallIds) {
+            const mapped: any = view.messages.flatMap((message) => message.parts).find((part: any) => part.callID === call)
+            const canonical: any = delivered.find((part: any) => part.id === call)
+            assert.equal(canonical?.result?.type, "text", JSON.stringify(canonical))
+            assert.ok(canonical.result.value.includes(mapped.state.output),
+                "the actual canonical request must carry the same notice counted by the policy reader")
+        }
+        assert.ok(actual.event.tail!.length > 0, "actual current-form capture must emit a carrier")
+        if (limit === TIGHT_LIMIT)
+            assert.ok(h.calls.afterFloor > 0, "the actual post-floor renderer produced the current observation")
+        // Native retries retain the original prefix before their post-floor suffix.
+        // Observe the newest topology carrier, not that deliberately replayed earlier draft.
+        const current = texts(actual.event.tail!).findLast((value) => /<context-topology>[\s\S]*?<\/context-topology>/.test(value))
+        assert.ok(current, "the current native capture includes a topology carrier")
+        return { text: current, state: s, messages: view.messages }
+    } finally { await h.close() }
 }
 
 function topologyOf(text: string): string {
@@ -270,15 +317,22 @@ function topologyOf(text: string): string {
 
 /** The row whose `tools` cell carries the two outputs, split into its three column groups. */
 function toolBandCells(topology: string): { tools: string; managed: string; bodyProtected: string } {
+    let last: { tools: string; managed: string; bodyProtected: string } | undefined
+    const header = topology.split("\n").find((line) => line.startsWith("band"))!
+    const toolIndex = header.split("\u2502")[0].trim().split(/\s+/).indexOf("tools")
+    assert.ok(toolIndex > 0, "the observed header identifies its tools column")
     for (const line of topology.split("\n")) {
         if (!/^\d \(\d+-\d+%\)/.test(line.trim())) continue
         const groups = line.split("\u2502")
         if (groups.length !== 3) continue
-        const tools = groups[0].trim().split(/\s{2,}/)[2] ?? ""
+        const tools = groups[0].trim().split(/\s{2,}/)[toolIndex] ?? ""
         if (tools === "\u2014" || tools === "") continue
-        return { tools, managed: groups[1].trim(), bodyProtected: groups[2].trim() }
+        // The Native setup has its own earlier tool rows. Both tested outputs are
+        // on the last stored row, so read their band, not an incidental setup band.
+        last = { tools, managed: groups[1].trim(), bodyProtected: groups[2].trim() }
     }
-    assert.fail("no band row carries a tools value - the census placed no tool mass in any band")
+    assert.ok(last, "no band row carries a tools value - the census placed no tool mass in any band")
+    return last
 }
 
 describe("CP-ctx-047 S3 - withheld outputs are observed in their withheld form", () => {

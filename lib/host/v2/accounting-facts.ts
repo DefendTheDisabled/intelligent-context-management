@@ -7,6 +7,7 @@ import { observeLabelTemplate, type LabelTemplateObservation } from "./labels"
 import { decodeIcmV2State, type IcmV2State } from "./state"
 import { admitIcmV2Reading } from "./loaded-state"
 import { stableCanonicalJson } from "../../state/fingerprints"
+import type { OrdinaryBodyCounterDescriptor } from "../../accounting/ordinary-body-counter"
 
 type Commit = View["commits"][number]
 export type AccountingCommitFact = Pick<Commit, "revision" | "authorSeq" | "delta" | "deltaStale"> & {
@@ -23,6 +24,8 @@ export interface AccountingFacts {
     expectedRevision: number
     /** Conservative presentation watermark; explained state-only writes leave it unchanged. */
     presentationRevision?: number
+    /** Record/suppression authority; an explained label-only commit does not change it. */
+    recordRevision?: number
     commits: Map<number, AccountingCommitFact>
     carriers: Map<string, CarrierFact>
     retired: Set<string>
@@ -36,6 +39,8 @@ export interface AccountingFacts {
     /** Admission hint only. The authoritative pull supplies every head/transition. */
     appliedRevision?: number
     appliedIDs?: Set<string>
+    /** Admission hint for recovery; actual decisions use a fresh full policy basis. */
+    withholdingIDs?: Set<string>
     fork?: View["fork"]
 }
 export interface AccountingSlot {
@@ -70,13 +75,20 @@ export function readingCount(reading: Reading): number {
 }
 export function refreshAccountingFacts(slot: AccountingSlot, view: View): void {
     const commits = new Map<number, AccountingCommitFact>()
+    const stamp = (c: AccountingCommitFact) => [c.authorSeq ?? null, JSON.parse(JSON.stringify(c.delta ?? null)), c.deltaStale]
+    const correctionStamps = (items: Iterable<AccountingCommitFact>) => {
+        const result = new Map<number, unknown[]>()
+        for (const item of items) if (object(item.delta) && typeof item.delta.correctsRevision === "number") {
+            const key = item.delta.correctsRevision, group = result.get(key) ?? []
+            group.push(stamp(item)); result.set(key, group)
+        }
+        return result
+    }
+    const oldCorrections = correctionStamps(slot.accounting?.commits.values() ?? []), newCorrections = correctionStamps(view.commits)
     for (const commit of view.commits) {
         const old = slot.accounting?.commits.get(commit.revision)
-        const stamp = (c: AccountingCommitFact) => [c.authorSeq ?? null, JSON.parse(JSON.stringify(c.delta ?? null)), c.deltaStale]
-        const corrections = (items: Iterable<AccountingCommitFact>) => [...items].filter((item) =>
-            object(item.delta) && item.delta.correctsRevision === commit.revision).map(stamp)
         const unchanged = old?.valuations?.length && stableCanonicalJson(stamp(old)) === stableCanonicalJson(stamp(commit)) &&
-            stableCanonicalJson(corrections(slot.accounting!.commits.values())) === stableCanonicalJson(corrections(view.commits))
+            stableCanonicalJson(oldCorrections.get(commit.revision) ?? []) === stableCanonicalJson(newCorrections.get(commit.revision) ?? [])
         commits.set(commit.revision, {
         revision: commit.revision, authorSeq: commit.authorSeq,
         delta: commit.delta, deltaStale: commit.deltaStale,
@@ -86,6 +98,7 @@ export function refreshAccountingFacts(slot: AccountingSlot, view: View): void {
     slot.accounting = {
         expectedRevision: view.revision,
         presentationRevision: view.revision,
+        recordRevision: view.revision,
         fork: view.fork,
         commits,
         carriers: new Map(view.records.flatMap((record) => record.kind === "carrier" &&
@@ -97,6 +110,8 @@ export function refreshAccountingFacts(slot: AccountingSlot, view: View): void {
         appliedRevision: Math.max(0, ...view.records.filter((entry) => (entry.meta as any)?.kind === "applied-call")
             .flatMap((entry) => [entry.createdSeq, entry.retired?.rev ?? 0])),
         appliedIDs: new Set(view.records.filter((entry) => (entry.meta as any)?.kind === "applied-call").map((entry) => entry.id)),
+        withholdingIDs: new Set(view.records.filter((entry) => !entry.retired && !entry.masked &&
+            (entry.meta as any)?.kind === "withholding").map((entry) => entry.id)),
         effects: new Map(view.records.flatMap((entry) => {
             const record = entry.record
             if (entry.retired || entry.masked || (entry.meta as any)?.kind === "applied-call" ||
@@ -164,6 +179,7 @@ export function observeAccountingCommit(
         facts.carriers.delete(id)
         facts.retired.add(id)
         facts.effects?.delete(id)
+        facts.withholdingIDs?.delete(id)
     }
 }
 /** Context-hook K-8 phase writes explain a revision, not a change in counted mass.
@@ -184,6 +200,9 @@ export interface AccountingDelta {
     /** Signed management E change before floor withholding; stats credit is max(0,total). */
     readonly management?: { readonly total: number; readonly epoch: string | null }
     readonly counter?: string
+    /** The counting implementation is distinct from the credited statistics epoch:
+     * a zero-credit B application can legitimately retain statistics bucket A. */
+    readonly body?: OrdinaryBodyCounterDescriptor
     readonly raw?: { readonly total: number; readonly pre: number; readonly post: number }
     readonly inputTransitions?: readonly string[]
     readonly restoration?: { readonly before: number; readonly after: number }
@@ -205,8 +224,10 @@ export function correctedManagementState(state: IcmV2State, original: Accounting
     if (commits.some((c) => c.revision > state.normalizationsAdoptedThrough && c.revision < revision &&
         c.normalized?.length && (accountingDelta(c.delta)?.management?.total ?? 0) > 0))
         throw new Error("ICM normalization must adopt earlier credited revisions first")
-    const previous = Math.max(0, own.total), withholding = (original.raw?.total ?? original.total) - own.total
-    const supported = actual && original.counter && actual.counter === original.counter && Number.isFinite(actual.raw?.total ?? actual.total) ? Math.max(0, (actual.raw?.total ?? actual.total) - withholding) : 0
+    const previous = Math.max(0, own.total)
+    const supported = actual && original.counter && actual.counter === original.counter &&
+        actual.management?.epoch === own.epoch && Number.isFinite(actual.management.total)
+        ? Math.max(0, actual.management.total) : 0
     const change = (cold ? Math.min(previous, supported) : supported) - previous
     const stats = structuredClone(state.stats), epoch = own.epoch
     const pair = epoch === (stats.counterEpoch ?? null) ? stats : epoch === null ? undefined : stats.epochTotals?.[epoch]
@@ -227,12 +248,23 @@ export function accountingDelta(value: unknown, counter?: string): AccountingDel
  * are ALREADY reading-relative; raw is reporting only and must not be corrected again. */
 export const decodeAccountingDelta = accountingDelta
 export function pricedAccountingCommit(facts: AccountingFacts, revision: number, counter: string): AccountingDelta | null {
-    let value = facts.commits.get(revision)
-    let result = value && !value.deltaStale ? accountingDelta(value.delta, counter) : null
-    for (const commit of [...facts.commits.values()].sort((a, b) => a.revision - b.revision))
-        if (!commit.deltaStale && object(commit.delta) && commit.delta.correctsRevision === revision)
-            result = accountingDelta(commit.delta.value, counter)
-    return result ?? value?.valuations?.find((delta) => delta.counter === counter) ?? null
+    return accountingPriceIndex(facts, counter).get(revision)?.value ?? null
+}
+/** One numeric index per calculation, not a scan/sort for every commit/cut. The
+ * correction's revision is part of AP proof even when its transition IDs agree. */
+export function accountingPriceIndex(facts: AccountingFacts, counter?: string) {
+    const ordered = [...facts.commits.values()].sort((a, b) => a.revision - b.revision)
+    const corrections = new Map<number, { revision: number; value: AccountingDelta | null }>()
+    for (const commit of ordered) if (!commit.deltaStale && object(commit.delta) && typeof commit.delta.correctsRevision === "number")
+        corrections.set(commit.delta.correctsRevision, { revision: commit.revision, value: accountingDelta(commit.delta.value, counter) })
+    const result = new Map<number, { revision: number; value: AccountingDelta }>()
+    for (const commit of ordered) {
+        const correction = corrections.get(commit.revision)
+        const value = (correction ? correction.value : commit.deltaStale ? null : accountingDelta(commit.delta, counter)) ??
+            commit.valuations?.find((value) => value.counter === counter)
+        if (value) result.set(commit.revision, { revision: correction?.revision ?? commit.revision, value })
+    }
+    return result
 }
 export function assertAccountingReading(facts: AccountingFacts, reading: Reading | undefined): void {
     if (reading?.revision !== undefined && facts.prunedThrough !== undefined &&
@@ -256,17 +288,8 @@ export function creditAfterReading(facts: AccountingFacts, reading: Reading | un
     assertAccountingReading(facts, reading)
     const result = { total: 0, pre: 0, post: 0 }
     if (reading?.revision === undefined) return result
-    const corrections = new Map<number, AccountingDelta>()
-    for (const commit of [...facts.commits.values()].sort((a, b) => a.revision - b.revision))
-        if (!commit.deltaStale && object(commit.delta) && typeof commit.delta.correctsRevision === "number") {
-            const value = accountingDelta(commit.delta.value, counter)
-            if (value) corrections.set(commit.delta.correctsRevision, value)
-        }
-    for (const commit of [...facts.commits.values()].sort((a, b) => a.revision - b.revision)) {
-        if (commit.revision === exceptRevision || commit.revision <= Math.max(reading.revision, afterRevision ?? 0)) continue
-        const value = counter === undefined ? corrections.get(commit.revision) ??
-            (commit.deltaStale ? null : accountingDelta(commit.delta)) : pricedAccountingCommit(facts, commit.revision, counter)
-        if (!value) continue // An unvalued/stale effect never earns invented credit.
+    for (const [revision, { value }] of accountingPriceIndex(facts, counter)) {
+        if (revision === exceptRevision || revision <= Math.max(reading.revision, afterRevision ?? 0)) continue
         const scoped = value.scopes?.find((scope) => scope.assistantMessageID === reading.assistantMessageID && scope.revision === reading.revision)
         result.total += value.total
         // A scoped value proves only its named readings. Unknown inherited cuts
