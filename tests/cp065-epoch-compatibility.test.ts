@@ -23,6 +23,14 @@ import {
 } from "../lib/state/persistence.js"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { SESSION, facts } from "../.c0/packages/core/test/acf/context/suite"
+import { harness, model, type ServicesFixture } from "./host-v2-services-fixture"
+import { createIcmV2Owner } from "../lib/host/v2/owner"
+import { createIcmV2DriverServices } from "../lib/host/v2/driver-services"
+import { readPolicyView } from "../lib/host/v2/policy-view"
+import { admitIcmV2Reading } from "../lib/host/v2/loaded-state"
+import { encodeIcmV2State, decodeIcmV2State } from "../lib/host/v2/state"
 import {
     A,
     B,
@@ -36,7 +44,6 @@ import {
     relationOf,
     userMessage,
 } from "./cp068-fixture.js"
-import type { WithParts } from "../lib/state/types.js"
 
 const KINDS = ["legacy", "modern"] as const
 const REVISIONS = [LEGACY_STRUCTURE_REVISION, GUARDED_STRUCTURE_REVISION] as const
@@ -68,22 +75,18 @@ async function heldState(kind: Kind, revision: string) {
     return { sid, logger, state, raw, epoch, counter }
 }
 
-/** The host copies messages/parts with new IDs and unchanged times/usage. */
-function forkCopy(raw: readonly WithParts[], sid: string) {
-    const messages = structuredClone(raw) as WithParts[]
-    const messageIDMap = Object.fromEntries(raw.map((m) => [m.info.id, `child-${m.info.id}`]))
-    const partIDMap: Record<string, string> = {}
-    for (const message of messages) {
-        message.info.id = messageIDMap[message.info.id]
-        message.info.sessionID = sid
-        const info = message.info as any
-        if (messageIDMap[info.parentID]) info.parentID = messageIDMap[info.parentID]
-        for (const part of message.parts as any[]) {
-            partIDMap[part.id] = `child-${part.id}`
-            part.id = partIDMap[part.id]
-        }
-    }
-    return { messages, messageIDMap, partIDMap, copiedCallIDs: [] as string[] }
+/** Fresh native lifecycle/reader/accounting composition, not v1 fork custody. */
+async function nativeEpochOwner(core: ReturnType<typeof createFake>, h: ServicesFixture) {
+    let owner!: ReturnType<typeof createIcmV2Owner>
+    const services = createIcmV2DriverServices({ context: core.domain, config: h.config, logger: h.logger,
+        ordinaryCounters: h.ordinaryCounters, getSlot: (sid) => owner.sessions.get(sid), applied() {}, queueDropped() {} })
+    owner = createIcmV2Owner({ context: core.domain }, { config: h.config, reader: services.reader,
+        isSubagent: async () => false, enrollmentReady: () => true,
+        hooks: { preRender: services.preRender, project: services.accounting.project,
+            floor: services.floor.floor, prepared: services.accounting.prepared },
+        invalidatePlaceholders: services.invalidateSelection, queueDropped: services.queueDropped, log() {}, warn() {} })
+    const registration = await owner.register()
+    return { owner, services, close: async () => { await registration.dispose(); services.dispose() } }
 }
 
 describe("CP-ctx-065 epoch compatibility: BODY family is not the arithmetic era", () => {
@@ -189,63 +192,76 @@ describe("CP-ctx-065 epoch compatibility: BODY family is not the arithmetic era"
     })
 })
 
-describe("CP-ctx-065 fork keeps the source arithmetic revision", () => {
-    // R47 removed this live v1 custody producer. Keep its legacy HOLD/carry
-    // obligations explicit rather than pretending Native R76 copies bound readings.
-    // Resolve it only in these four cases so the independent real epoch/restore
-    // kernel tests run. This is not a fallback, skip or historical runtime loader:
-    // these cases still fail until their owning legacy-conversion disposition exists.
+describe("CP-ctx-065 native fork: current epoch statistics, non-crediting copied usage", () => {
+    // RETIRE_H: the old four kind × structure-revision cases exercised live v1
+    // custody's BOUND HOLD/carry copy, not a current native obligation. CP074 §2.8
+    // and R76 explicitly unbind copied readings. The two native cases below retain
+    // the SAME current-epoch/statistics duty, not preservation of historic arithmetic.
+    // M3 §2.15 recomputes readings and the sticky baseline, explicitly losing HOLD;
+    // historical input conversion/reporting stays there. The pure historical epoch,
+    // statistics, persistence and pre-binding HOLD kernels in this file remain.
     for (const kind of KINDS) {
-        for (const revision of REVISIONS) {
-            it(`${kind} BODY / ${revision}: an active HOLD and carry survive a full fork`, async () => {
-                const { createSessionForkedHandler } = await import("../lib/fork.js")
-                const f = await heldState(kind, revision)
-                const targetSessionID = `${f.sid}-child`
-                const copy = forkCopy(f.raw, targetSessionID)
-                const client: any = {
-                    session: {
-                        messages: async ({ path }: any) => ({
-                            data: path.id === targetSessionID ? copy.messages : f.raw,
-                        }),
-                    },
+        it(`${kind} BODY: actual fork and cold load retain tagged statistics without transferring live HOLD`, async () => {
+            const boundary = kind === "modern" ? { providerID: "openai", id: "gpt-6.1-sol" } as typeof model : model
+            const h = await harness(undefined, { model: boundary })
+            try {
+                await h.prepare()
+                const parent = h.owner.sessions.get(SESSION)!, policy = parent.policy!
+                const epoch = policy.ordinaryCounterEpoch!
+                assert.equal(parseOrdinaryCounterEpoch(epoch)?.structureRevision, GUARDED_STRUCTURE_REVISION,
+                    "the actual native counter establishes CURRENT arithmetic; no historical epoch is injected")
+                assert.equal(epochBodyDescriptor(epoch)?.profileId === LEGACY_BODY_PROFILE_ID, kind === "legacy")
+                const raw = await readPolicyView(h.core.domain, SESSION, parent, h.config, h.logger)
+                // Explicit fixture preconditions: an already-active parent HOLD/carry
+                // and tagged 37/83 history, not a claimed management/tally producer.
+                policy.contextAwareness.overflowReasoningCarry = 321
+                armPostManagementBaseline(policy, raw.rawMessages, 9_017, 9)
+                assert.equal(policy.contextAwareness.postManagementBaseline?.active, true)
+                assert.equal(policy.contextAwareness.postManagementBaseline?.overflowReasoningCarry, 321)
+                const stats = { counterEpoch: epoch, manageTokenCounter: 37, totalManageTokens: 83 }
+                const view = await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })
+                const result = await h.core.domain.commit(SESSION, { base: view.revision, author: { kind: "operator" }, records: [],
+                    state: encodeIcmV2State({ ...parent.ownerState, writerSessionID: SESSION, stats }) })
+                assert.equal(result.ok, true, JSON.stringify(result))
+                const before = structuredClone(await h.core.domain.view(SESSION, { presented: false, boundary: "latest" }))
+                const sessionID = `ses_cp065_epoch_${kind}` as typeof SESSION
+                const fork = h.core.drive.fork({ sessionID, eventID: `evt_${sessionID}`, through: 3 })
+                const snapshot = structuredClone(fork.snapshot)
+                assert.deepEqual(decodeIcmV2State(snapshot.state).stats, stats, "Core actually copied the tagged epoch/totals")
+                for (const delivered of [true, false]) {
+                    const core = createFake([], { sessionID, snapshot: structuredClone(snapshot) })
+                    const child = await nativeEpochOwner(core, h)
+                    try {
+                        assert.equal(child.owner.sessions.size, 0, "fresh owner, reader and accounting stores for each path")
+                        if (delivered) await core.drive.lifecycle(fork.event)
+                        const copied = (await core.domain.readings(sessionID, {})).find((reading) => reading.seq === 3)!
+                        assert.ok(copied, "non-crediting is not a missing-reading result")
+                        assert.equal(copied.revision, h.reading.revision, "the C0 fake retains the actual parent binding")
+                        assert.equal(copied.attempt, 0)
+                        const current = await core.domain.view(sessionID, { presented: false, boundary: "latest" })
+                        const unbound = admitIcmV2Reading(current, copied)!
+                        assert.equal(unbound.revision, undefined, "R76: the parent clock cannot earn native removal credit")
+                        assert.equal(unbound.attempt, undefined)
+                        await core.drive.preRender({ ...facts(current.revision, sessionID), model: boundary,
+                            apiModelID: boundary.id, reading: copied, capacity: { context: 1_000_000, input: 1_000_000,
+                                output: 32000, auto: false, ceiling: 968000 } })
+                        const restored = child.owner.sessions.get(sessionID)!.policy!
+                        assert.equal(core.drive.status(), "active", "the real accounting callback must complete")
+                        assert.deepEqual(child.owner.sessions.get(sessionID)!.ownerState.stats, stats)
+                        assert.equal(restored.ordinaryCounterEpoch, epoch, "the same native currency is re-derived, not inherited as a bound v1 reading")
+                        assert.equal(parseOrdinaryCounterEpoch(restored.ordinaryCounterEpoch)?.structureRevision, GUARDED_STRUCTURE_REVISION)
+                        assert.equal(epochBodyDescriptor(restored.ordinaryCounterEpoch)?.profileId === LEGACY_BODY_PROFILE_ID, kind === "legacy")
+                        assert.deepEqual(restored.stats, stats, "37/83 stays attached to that exact current epoch")
+                        assert.equal(restored.contextAwareness.postManagementBaseline, null, "K8 restores no live v1 HOLD")
+                        assert.equal(restored.contextAwareness.lastTokenCount, 10_000, "usage re-derived from the copied Core reading, not the parent's 9,017 HOLD")
+                        assert.equal(restored.contextAwareness.overflowReasoningCarry, 0, "the copied reading's fixture usage has no reasoning; no held 321 is imported")
+                    } finally { await child.close() }
                 }
-                await createSessionForkedHandler(
-                    client,
-                    new Map([[f.sid, f.state]]),
-                    f.logger,
-                )({
-                    sourceSessionID: f.sid,
-                    targetSessionID,
-                    messageIDMap: copy.messageIDMap,
-                    partIDMap: copy.partIDMap,
-                    copiedCallIDs: copy.copiedCallIDs,
-                })
-                const child = createSessionState(f.state.ordinaryCounters)
-                child.sessionId = targetSessionID
-                assert.ok(
-                    await restoreFromPersistence(child, targetSessionID, f.logger, copy.messages),
-                )
-                assert.equal(child.persistedStateUnreadable, null)
-                assert.equal(child.ordinaryCounterEpoch, f.epoch)
-                assert.equal(child.acceptedReadingBinding?.reading.messageId, "child-a1")
-                assert.equal(child.contextAwareness.postManagementBaseline?.active, true)
-                assert.equal(child.contextAwareness.postManagementBaseline?.baselineCount, 90_017)
-                assert.equal(
-                    child.contextAwareness.postManagementBaseline?.anchorMessageId,
-                    "child-a1",
-                )
-                assert.equal(
-                    child.contextAwareness.postManagementBaseline?.overflowReasoningCarry,
-                    321,
-                )
-                assert.equal(child.contextAwareness.overflowReasoningCarry, 321)
-                assert.equal(
-                    child.accumulationAnchor,
-                    undefined,
-                    "a fork inherits no accumulated-work evidence",
-                )
-            })
-        }
+                assert.deepEqual(await h.core.domain.view(SESSION, { presented: false, boundary: "latest" }), before,
+                    "child reconstruction cannot alter parent authority")
+                assert.equal(policy.contextAwareness.postManagementBaseline?.active, true, "the parent's live HOLD stays its own")
+            } finally { await h.close() }
+        })
     }
 })
 

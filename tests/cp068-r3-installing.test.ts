@@ -15,6 +15,13 @@ import { createCommandExecuteHandler, createSystemPromptHandler } from "../lib/h
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { establishExactAcceptedReading } from "./ordinary-epoch-fixture.js"
 import { hostSessionClient } from "./host-session-fixture.js"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { SESSION, facts, fixtureRows, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { harness, id, row, model, request, usage, type ServicesFixture } from "./host-v2-services-fixture"
+import { createIcmV2Owner } from "../lib/host/v2/owner"
+import { createIcmV2DriverServices } from "../lib/host/v2/driver-services"
+import { readPolicyView } from "../lib/host/v2/policy-view"
+import { createIcmV2State, decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
 import {
     A, T, addRevision, assistantMessage, compactedTranscript, config, liveState, makeLogger, newSessionId,
     observe, revisionCount, timedPruneRevision, userMessage,
@@ -62,102 +69,123 @@ async function restoreFresh(sid: string, logger: any, raw: WithParts[]) {
     return fresh
 }
 
-/** OpenCode's fork copy (`session.ts:985-1020`): fresh IDs, remapped parentID and tail_start_id. */
-function forkCopy(raw: readonly WithParts[], throughId?: string) {
-    const end = throughId ? raw.findIndex((m) => m.info.id === throughId) + 1 : raw.length
-    const copied = structuredClone(raw.slice(0, end)) as WithParts[]
-    const messageIDMap: Record<string, string> = {}
-    const partIDMap: Record<string, string> = {}
-    for (const m of copied) messageIDMap[m.info.id] = `child-${m.info.id}`
-    for (const m of copied) {
-        m.info.id = messageIDMap[m.info.id]
-        const info = m.info as any
-        if (info.parentID && messageIDMap[info.parentID]) info.parentID = messageIDMap[info.parentID]
-        for (const p of m.parts as any[]) {
-            partIDMap[p.id] = `child-${p.id}`
-            p.id = partIDMap[p.id]
-            if (p.type === "compaction" && p.tail_start_id) p.tail_start_id = messageIDMap[p.tail_start_id]
-        }
-    }
-    const copiedCallIDs = copied.flatMap((m) => m.parts.flatMap((p: any) => (p.type === "tool" ? [p.callID] : [])))
-    return { childRaw: copied, messageIDMap, partIDMap, copiedCallIDs }
+/** Same service/reader composition as host-v2-fork-unit-fixture, with a fresh owner per load. */
+async function nativeForkOwner(core: ReturnType<typeof createFake>, h: ServicesFixture) {
+    let owner!: ReturnType<typeof createIcmV2Owner>
+    const services = createIcmV2DriverServices({ context: core.domain, config: h.config, logger: h.logger,
+        ordinaryCounters: h.ordinaryCounters, getSlot: (sid) => owner.sessions.get(sid), applied() {}, queueDropped() {} })
+    owner = createIcmV2Owner({ context: core.domain }, { config: h.config, reader: services.reader,
+        isSubagent: async () => false, enrollmentReady: () => true,
+        hooks: { preRender: services.preRender, project: services.accounting.project,
+            floor: services.floor.floor, prepared: services.accounting.prepared },
+        invalidatePlaceholders: services.invalidateSelection, queueDropped: services.queueDropped, log() {}, warn() {} })
+    const registration = await owner.register()
+    return { owner, close: async () => { await registration.dispose(); services.dispose() } }
 }
 
-async function fork(source: SessionState, sourceRaw: WithParts[], logger: any, throughId?: string, live = true) {
-    // R47 removed v1 custody. Defer only this unresolved legacy producer, not
-    // the independent real sweep/restart/compaction kernel tests below. No fallback
-    // runtime is loaded and these fork cases remain ordinary failing tests.
-    const { createSessionForkedHandler } = await import("../lib/fork.js")
-    const targetSessionID = `${source.sessionId}-child`
-    const copy = forkCopy(sourceRaw, throughId)
-    const sessions = new Map<string, SessionState>(live ? [[source.sessionId!, source]] : [])
-    const client: any = { session: { messages: async ({ path }: any) => ({ data: path.id === targetSessionID ? copy.childRaw : sourceRaw }) } }
-    await createSessionForkedHandler(client, sessions, logger)({ sourceSessionID: source.sessionId!, targetSessionID,
-        messageIDMap: copy.messageIDMap, partIDMap: copy.partIDMap, copiedCallIDs: copy.copiedCallIDs })
-    const before = resets(logger)
-    const child = await restoreFresh(targetSessionID, logger, copy.childRaw)
-    return { child, reset: resets(logger) > before }
+function nativeCompaction(seq: number) {
+    const source = fixtureRows().find((item) => item.message.id === "msg_compaction")!
+    return { seq, message: decodeRow({ ...source.message, id: id(`r3_compaction_${seq}`),
+        time: { created: seq * 100 } }) }
 }
 
-describe("CP-ctx-068 R3 — fork (T13, T13b, T13c)", () => {
-    it("T13 control: a fork of a live source that has not processed the compaction resets in the child", async () => {
-        const sid = newSessionId("t13")
-        const t = compactedTranscript(sid)
-        const logger = makeLogger()
-        const source = liveState(sid)
-        establishExactAcceptedReading(source, t.a3, A)
-        addRevision(source, "c-old", timedPruneRevision(t.a1, t.storage))
-        const { child, reset } = await fork(source, t.storage, logger)
-        assert.equal(reset, true)
-        assert.equal(revisionCount(child), 0)
-    })
-
-    it("T13b: a full fork of a processed source keeps its post-summary entry", async () => {
-        const sid = newSessionId("t13b")
-        const t = compactedTranscript(sid)
-        const logger = makeLogger()
-        const source = liveState(sid)
-        establishExactAcceptedReading(source, t.a3, A)
-        source.lastCompaction = T
-        addRevision(source, "c-new", timedPruneRevision(t.a3, t.storage))
-        const { child, reset } = await fork(source, t.storage, logger)
-        assert.equal(reset, false)
-        assert.equal(revisionCount(child), 1)
-    })
-
-    it("T13b: a prefix fork that drops the bound reading still keeps the post-summary entry it carries", async () => {
-        const sid = newSessionId("t13bp")
-        const t = compactedTranscript(sid)
-        const u4 = userMessage(sid, "u4", 300)
-        const a4 = assistantMessage(sid, "a4", 310, { tokens: 35_000 })
-        const storage = [...t.storage, u4, a4]
-        const logger = makeLogger()
-        const source = liveState(sid)
-        establishExactAcceptedReading(source, a4, A)
-        source.lastCompaction = T
-        addRevision(source, "c-new", timedPruneRevision(t.a3, storage))
-        const { child, reset } = await fork(source, storage, logger, "a3")
-        assert.equal(child.acceptedReadingBinding, null, "premise: the prefix dropped the bound reading")
-        assert.equal(reset, false)
-        assert.equal(revisionCount(child), 1)
-    })
-
-    it("T13c (residual d): a prefix fork of a processed source with no entries resets; only latches change", async () => {
-        const sid = newSessionId("t13c")
-        const t = compactedTranscript(sid)
-        const u4 = userMessage(sid, "u4", 300)
-        const a4 = assistantMessage(sid, "a4", 310, { tokens: 35_000 })
-        const storage = [...t.storage, u4, a4]
-        const logger = makeLogger()
-        const source = liveState(sid)
-        establishExactAcceptedReading(source, a4, A)
-        source.lastCompaction = T
-        source.checkpointEpoch = 2
-        source.initManagementUsedThisEpoch = true
-        const { child, reset } = await fork(source, storage, logger, "a3")
-        assert.equal(reset, true)
-        assert.equal(child.initManagementUsedThisEpoch, false)
-        assert.equal(revisionCount(child), 0)
+describe("CP-ctx-068 R3 — native fork policy and record retention (T13, T13b, T13c)", () => {
+    // PORT_M: CP074 §2.13/R46/R50 separates policy reset from record lifetime.
+    // T13's old journalCount===0 becomes retained-but-unshown pre-boundary records;
+    // T13b keeps the post-summary product. T13c's v1 no-witness spurious reset is
+    // replaced by R50's exact immediate-parent horizon, even without an entry/reading.
+    // User1100 clears ONLY the child's capacity/reset-notice evidence independently.
+    // Source rows/usage and the re-armed K8 latches below are fixture preconditions,
+    // not a real model, compaction runner, command or management-application claim.
+    const cases = [
+        { name: "T13 unprocessed compaction resets policy, not retained records", processed: false, post: false, prefix: false, empty: false },
+        { name: "T13b processed full fork retains its post-summary product", processed: true, post: true, prefix: false, empty: false },
+        { name: "T13b prefix drops the bound reading; immediate-parent horizon retains the product", processed: true, post: true, prefix: true, empty: false },
+        { name: "T13c processed prefix with no records/late reading needs no spurious reset", processed: true, post: false, prefix: true, empty: true },
+    ] as const
+    for (const c of cases) it(c.name, async () => {
+        const h = await harness()
+        try {
+            await h.prepare()
+            const write = async (records: Parameters<typeof h.core.domain.commit>[1]["records"], seed?: ReturnType<typeof createIcmV2State>) => {
+                const view = await h.core.domain.view(SESSION, { presented: false })
+                const result = await h.core.domain.commit(SESSION, { base: view.revision, author: { kind: "operator" },
+                    records, ...(seed ? { state: encodeIcmV2State(seed) } : {}) })
+                assert.equal(result.ok, true, JSON.stringify(result))
+            }
+            const unit = (name: string, anchor: ReturnType<typeof id>, seq: number, blockId: number) => [
+                { id: `${name}_summary`, kind: "carrier" as const, anchor, text: `${name} synthesis`,
+                    meta: { v: 2, kind: "legacy-compress", blockId } },
+                { id: `${name}_omit`, kind: "omit" as const, intervals: [{ lo: seq, hi: seq }], unit: `${name}_summary`,
+                    meta: { v: 2, kind: "floor" } },
+            ]
+            await write(c.empty ? [] : unit("old", id("body"), 2, 1),
+                { ...createIcmV2State(), writerSessionID: SESSION, activated: true })
+            h.core.drive.append(nativeCompaction(20))
+            if (c.processed) {
+                await h.core.drive.lifecycle({ type: "compaction", sessionID: SESSION, boundary: 20 })
+                assert.equal(decodeIcmV2State((await h.core.domain.view(SESSION, { presented: false })).state).compactionProcessedSeq, 20,
+                    "the actual lifecycle producer, not a manually assigned processed marker")
+            }
+            h.core.drive.append(row(30, "r3_post", "assistant", { content: [{ type: "text", text: "post-compaction work" }] }))
+            if (c.post) await write(unit("post", id("r3_post"), 30, 2))
+            h.core.drive.append(row(70, "r3_late_reading", "assistant", { content: [{ type: "text", text: "late findings" }], tokens: usage() }))
+            await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("r3_late_reading"), attempt: 0,
+                revision: (await h.core.domain.view(SESSION, { presented: false })).revision, boundary: model, request: request([]) })
+            if (c.prefix) {
+                h.core.drive.append(nativeCompaction(100))
+                await h.core.drive.lifecycle({ type: "compaction", sessionID: SESSION, boundary: 100 })
+            }
+            const processed = decodeIcmV2State((await h.core.domain.view(SESSION, { presented: false })).state)
+            await write([], { ...processed, checkpointEpoch: 2, initManagementUsedThisEpoch: true,
+                capacityManagementOccurred: true, resetNoticeShown: true, resetCount: 3, accumulationAnchor: 4321 })
+            const parent = structuredClone(await h.core.domain.view(SESSION, { presented: false, boundary: "latest" }))
+            const sessionID = `ses_r3_${c.name.split(" ")[0]}_${c.prefix}_${c.empty}` as typeof SESSION
+            const fork = h.core.drive.fork({ sessionID, eventID: `evt_${sessionID}`, through: c.prefix ? (c.empty ? 20 : 30) : 70 })
+            const copied = structuredClone(fork.snapshot)
+            assert.equal(decodeIcmV2State(copied.state).compactionProcessedSeq, c.prefix ? 100 : c.processed ? 20 : null)
+            for (const delivered of [true, false]) {
+                const core = createFake([], { sessionID, snapshot: structuredClone(copied) })
+                const child = await nativeForkOwner(core, h)
+                try {
+                    assert.equal(child.owner.sessions.size, 0, "each path starts entry-free, with fresh services")
+                    if (delivered) await core.drive.lifecycle(fork.event)
+                    else await core.drive.preRender(facts((await core.domain.view(sessionID, { presented: false })).revision, sessionID))
+                    const entry = child.owner.sessions.get(sessionID)!
+                    assert.ok(entry, "the actual lifecycle/cold load must publish the child")
+                    assert.equal(core.drive.status(), "active")
+                    assert.equal(entry.ownerState.compactionProcessedSeq, 20, "R50 normalizes against the child's actual horizon")
+                    assert.equal(entry.ownerState.initManagementUsedThisEpoch, c.processed, "only an owed compaction resets this latch")
+                    assert.equal(entry.ownerState.accumulationAnchor, c.processed ? 4321 : null)
+                    assert.equal(entry.ownerState.capacityManagementOccurred, false, "User1100: no parent reset authority")
+                    assert.equal(entry.ownerState.resetNoticeShown, false)
+                    assert.equal(entry.ownerState.checkpointEpoch, 2)
+                    assert.equal(entry.ownerState.resetCount, 3, "diagnostic, not authority")
+                    const view = await core.domain.view(sessionID, { presented: false, boundary: "latest" })
+                    assert.deepEqual(view.records.map((r) => r.id).sort(), c.empty ? [] : c.post
+                        ? ["old_omit", "old_summary", "post_omit", "post_summary"] : ["old_omit", "old_summary"],
+                        "R46 resets no Core presentation record")
+                    const policy = await readPolicyView(core.domain, sessionID, entry, h.config, h.logger)
+                    assert.equal(policy.basis.history.graph.records.length, c.empty ? 0 : c.post ? 2 : 1,
+                        "historical graph survives; it is not a v1 deleted journal")
+                    assert.equal(policy.snapshot.view.activeBlocks.size, c.post ? 1 : 0,
+                        "the actual ICM reader excludes the old unit from the current policy population")
+                    const policyText = JSON.stringify(policy.messages)
+                    assert.equal(policyText.includes("old synthesis"), false)
+                    assert.equal(policyText.includes("post synthesis"), c.post)
+                    const shown = JSON.stringify(await core.domain.bodies(sessionID, undefined, { presented: true, boundary: model }))
+                    assert.equal(shown.includes("old synthesis"), false)
+                    assert.equal(shown.includes("post synthesis"), c.post)
+                    assert.equal((await core.domain.readings(sessionID, {})).some((r) => r.seq === 70), !c.prefix,
+                        "the prefix truly drops the latest prepared reading")
+                    const revision = view.revision
+                    await core.drive.lifecycle({ type: "reconcile", sessionID })
+                    assert.equal((await core.domain.view(sessionID, { presented: false })).revision, revision, "no repeated reset write")
+                } finally { await child.close() }
+            }
+            assert.deepEqual(await h.core.domain.view(SESSION, { presented: false, boundary: "latest" }), parent,
+                "fork, lifecycle, cold reconstruction and child writes leave the parent untouched")
+        } finally { await h.close() }
     })
 })
 
