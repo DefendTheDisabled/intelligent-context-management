@@ -60,6 +60,7 @@ export async function loadIcmV2State(
         // Policy history is not undone: a vanished/older compaction never lowers M.
         resetOwed = latest !== null && latest > old
     } else {
+        if (view.fork) state.normalizationsAdoptedThrough = Math.min(state.normalizationsAdoptedThrough, view.revision)
         // R-70: R-50's writer stamp cannot promote a foreign template fact into
         // our revision space. Its next real write carries the unknown forward.
         state.labelTemplateBase = null

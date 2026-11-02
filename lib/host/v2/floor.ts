@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto"
 import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
-import type { StagedOperation } from "../../state/types"
+import type { SessionState, StagedOperation } from "../../state/types"
 import type { OverflowTokenCounter } from "../../token-utils"
 import { activeOrdinaryCounter } from "../../state/ordinary-accounting"
 import { resolveRequestTailBoundary, bindPreparedQueue } from "../../state/bind"
-import { prepareStagedQueue, prepareDegradedCommitCandidate, valueQueueApplication, resolveAppliedCandidate, rebuildStagedPrimaryTargets } from "../../state/staged-queue"
+import { prepareStagedQueue, prepareDegradedCommitCandidate, valueQueueApplication, rebuildStagedPrimaryTargets } from "../../state/staged-queue"
 import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
 import { projectPostInstallState } from "../../tools/execute"
 import { measureMessageTokensFor } from "../../tools/compress"
@@ -19,13 +19,14 @@ import { restComposedPlan, storeComposedPlan } from "../../state/composed-plan"
 import type { IcmV2Accounting } from "./accounting"
 import type { AccountingInstallation, ApplicationCountingObservation } from "./accounting-contract"
 import type { CountingView } from "./canonical-counting"
-import type { OwnerHooks, ContextDomain, View } from "./owner-contract"
+import type { OwnerHooks, ContextDomain, Reading, View } from "./owner-contract"
 import type { PolicyBasis, RecordsSession } from "./policy-view"
 import { planApplicationAppliedCalls, type AppliedCallPlan } from "./applied-calls"
 import { compileRecordChange, type FinishedGraph } from "./records/compile"
 import type { CoreRecord } from "./records/types"
 import { ICM_RECORD_META_VERSION } from "./records/meta"
-import { decodeAccountingDelta, sameAccountingPresentation, type AccountingDelta } from "./accounting-facts"
+import { creditAfterReading, decodeAccountingDelta, readingCount, sameAccountingPresentation, type AccountingDelta } from "./accounting-facts"
+import { applicationPartition, applicationPrice, priceApplicationChange } from "./application-accounting"
 import { encodeIcmV2StateForSession } from "./state-commit"
 import { decodeIcmV2State } from "./state"
 
@@ -97,13 +98,8 @@ function withInputs(before: readonly CoreRecord[], plan: AppliedCallPlan): CoreR
 function cloneView(view: CountingView): CountingView { return { ...view, messages: structuredClone(view.messages) } }
 const suffixOf = (part: any): string => part.state?.metadata?.icmFloorSuffix ?? part.metadata?.icmFloorSuffix ?? ""
 const unlabel = (text: string, suffix: string) => suffix && text.endsWith(suffix) ? text.slice(0, -suffix.length) : text
-function fieldText(part: any): string {
-    if (part.type === "text") return part.text
-    const counted = part.state.metadata?.icmCounted
-    return counted ? counted.head + part.state.output + counted.tail : part.state.output
-}
 interface Replacement { candidate: OverflowCandidate; record: CoreRecord; text: string }
-function replacement(candidate: OverflowCandidate, view: CountingView, counter: OverflowTokenCounter): Replacement {
+function replacement(candidate: OverflowCandidate, view: CountingView, counter: OverflowTokenCounter, state: SessionState): Replacement {
     const part: any = view.messages[candidate.messageIndex].parts[candidate.partIndex]
     const address = view.addresses.get(part.id)!, suffix = suffixOf(part), counted = part.state?.metadata?.icmCounted
     let value: string, text: string
@@ -115,15 +111,17 @@ function replacement(candidate: OverflowCandidate, view: CountingView, counter: 
         text = counted ? notice : notice + suffix
         value = counted ? counted.head + notice + unlabel(counted.tail, suffix) : notice
     }
-    const after = part.type === "text" ? text : counted ? counted.head + text + counted.tail : text
-    const netSaved = counter.count(fieldText(part)) - counter.count(after)
+    const one = { ...view, messages: [{ ...view.messages[candidate.messageIndex], parts: [part] }] }
+    const changed = replaceIn(one, [{ candidate: { ...candidate, messageIndex: 0, partIndex: 0 }, text }])
+    const mass = (view: CountingView) => { const p = applicationPrice(state, view.messages, counter, applicationPartition(view.messages)); return p.pre + p.post }
+    const netSaved = mass(one) - mass(changed)
     if (!Number.isFinite(netSaved) || netSaved <= 0) throw new Error("ICM floor replacement has no countable relief")
     return { candidate: { ...candidate, netSaved }, text, record: { id: `icm_floor_${randomUUID()}`, kind: "replace",
         ...(candidate.kind === "async-region" || counted ? { field: "text" as const, target: { messageID: address.row as any } } :
             { field: "tool.output" as const, target: { messageID: address.row as any, callID: address.callID! } }),
         value, recoverable: true, meta: { v: ICM_RECORD_META_VERSION, kind: "withholding", tier: candidate.tier, withheldTokens: candidate.outputTokens, counter: counter.kind } } }
 }
-function replaceIn(view: CountingView, replacements: readonly Replacement[]): CountingView {
+function replaceIn(view: CountingView, replacements: readonly Pick<Replacement, "candidate" | "text">[]): CountingView {
     const after = cloneView(view)
     for (const { candidate, text } of replacements) {
         const part: any = after.messages[candidate.messageIndex].parts[candidate.partIndex]
@@ -132,29 +130,18 @@ function replaceIn(view: CountingView, replacements: readonly Replacement[]): Co
     }
     return after
 }
-function composition(quote: Quote, after: CountingView, replacements: readonly Replacement[], initial?: AccountingDelta): AccountingDelta {
-    let total = 0, pre = 0
-    const removed = { pre: 0, post: 0 }, added = { pre: 0, post: 0 }
-    for (const { candidate } of replacements) {
-        const message = quote.view.messages[candidate.messageIndex], part = message.parts[candidate.partIndex]
-        const saved = quote.counter.count(fieldText(part)) - quote.counter.count(fieldText(after.messages[candidate.messageIndex].parts[candidate.partIndex]))
-        total += saved
-        const side = quote.view.anchorIndex >= 0 && candidate.messageIndex < quote.view.anchorIndex ? "pre" : "post"
-        removed[side] += quote.counter.count(fieldText(part)); added[side] += quote.counter.count(fieldText(after.messages[candidate.messageIndex].parts[candidate.partIndex]))
-        if (side === "pre") pre += saved
-    }
-    const beforeRest = quote.restoration(quote.view.messages), afterRest = quote.restoration(after.messages)
-    const first = initial ?? quote.delta, raw = first.raw ?? first
-    const readingPre = first.pre + pre + afterRest - beforeRest, combined = first.total + total
-    const result: AccountingDelta = { ...first, counter: quote.counter.kind, total: combined, pre: readingPre, post: combined - readingPre,
-        raw: { total: raw.total + total, pre: raw.pre + pre, post: raw.post + total - pre },
-        restoration: { before: first.restoration?.before ?? beforeRest, after: afterRest } }
-    return { ...result, scopes: first.scopes?.map((scope) => ({ ...scope, pre: scope.pre + pre + afterRest - beforeRest,
-        post: combined - scope.pre - pre - afterRest + beforeRest, restoration: result.restoration,
-        removal: { pre: { removed: { ordinary: (scope.removal?.pre.removed.ordinary ?? 0) + removed.pre,
-            framing: scope.removal?.pre.removed.framing ?? 0, reasoning: scope.removal?.pre.removed.reasoning ?? 0 }, added: (scope.removal?.pre.added ?? 0) + added.pre },
-            post: { removed: { ordinary: (scope.removal?.post.removed.ordinary ?? 0) + removed.post,
-                framing: scope.removal?.post.removed.framing ?? 0, reasoning: scope.removal?.post.removed.reasoning ?? 0 }, added: (scope.removal?.post.added ?? 0) + added.post } } })) }
+function composition(state: SessionState, before: Quote, valued: Quote, after: CountingView,
+    reading: Reading | undefined, base: number | null, initial: AccountingDelta | undefined, retryUnchanged: () => boolean) {
+    const first = initial ?? before.delta
+    const priced = priceApplicationChange(state, before.view.messages, after.messages, before.counter,
+        applicationPartition(before.view.messages, reading, after.messages), valued.restoration, base,
+        { restorationBefore: before.restoration(before.view.messages), retryUnchanged })
+    const pre = reading?.revision === undefined ? Math.min(0, priced.delta.pre) : priced.delta.pre
+    const delta = { ...priced.delta, pre, post: priced.delta.total - pre }
+    return { delta: { ...first, ...delta, counter: before.counter.kind,
+        scopes: first.scopes?.map((scope) => ({ ...scope, pre, post: delta.post,
+            removal: priced.removal, beforePost: priced.before.post, restoration: delta.restoration })) },
+        guard: priced.guard }
 }
 function unavailable(records: readonly CoreRecord[], basis: PolicyBasis | null, row: string, call?: string): boolean {
     return records.some((record) => {
@@ -219,7 +206,7 @@ export function createIcmV2Floor(options: Accounting & {
             const valuation = { countSummaryTokens: (text: string) => selection.counter.count(text), valueCertifiedSiblings: createCertifiedSiblingValuer(local, messages) }
             const bound = bindPreparedQueue({ state: local, messages, prepared, currency: resolveQueueCurrencyIdentity(local, config, messages),
                 commitBoundary: boundary, ...valuation, path: "overflow-preflight", logger })
-            if (!bound || resolveAppliedCandidate(prepared, bound).withheldSeqs.length) throw new Error("ICM floor queue cannot bind whole")
+            if (!bound) throw new Error("ICM floor queue cannot bind whole")
             const ready = prepareDegradedCommitCandidate(local, prepared, bound), effects = valueQueueApplication(ready, bound, valuation, logger)
             projected = projectPostInstallState(local, ready, bound, Date.now(), capturePreApplyEvidence(local, config.contextAwareness.thresholds.managementPhase, "overflow"), config, messages, effects)
             finished = { graph: projected.outputAuthority, regions: projected.manage.regionRevisions, state: { ...slot.ownerState,
@@ -261,17 +248,19 @@ export function createIcmV2Floor(options: Accounting & {
             const replacements = candidates.flatMap((candidate) => {
                 const part = view.messages[candidate.messageIndex].parts[candidate.partIndex], address = view.addresses.get(part.id)
                 if (!address?.addressable || !data.canWithhold(part.id) || unavailable(entries, basis, address.row, address.callID)) return []
-                try { return [replacement(candidate, view, recovery)] } catch { return [] }
+                try { return [replacement(candidate, view, recovery, local)] } catch { return [] }
             })
             const initial = tier0 ? decodeAccountingDelta(valued!.delta, recovery.kind)! : undefined
             const selected = selectCandidates(replacements.map((r) => r.candidate), Math.max(0, need - (initial?.raw?.total ?? initial?.total ?? 0)), config.contextAwareness.overflowProtection)
             const chosen = replacements.filter((r) => selected.includes(r.candidate)), after = replaceIn(view, chosen)
             if (!tier0 && !chosen.length) return
-            const deltas = counters.map((counter) => composition(scopes.get(counter.kind)!, after, chosen,
-                tier0 ? decodeAccountingDelta(valued!.delta, counter.kind)! : undefined))
+            const composed = counters.map((counter) => composition(local, quotes.get(counter.kind)!, scopes.get(counter.kind)!, after,
+                data.reading, data.reading ? readingCount(data.reading) - creditAfterReading(slot.accounting!, data.reading, counter.kind).pre : null,
+                tier0 ? decodeAccountingDelta(valued!.delta, counter.kind)! : undefined, () => 100 - (clock() - start) > 0))
+            const deltas = composed.map((value) => value.delta)
             const primary = deltas[0], delta: AccountingDelta = { ...primary, currencies: deltas.slice(1) }
             const own = options.finishFloor(slot, after, local, primary, counters[0], tier0 ? finished!.state : slot.ownerState,
-                tier0 ? valued!.effects.removalGuard : undefined)
+                composed[0].guard)
             const batch: Batch = { base, records: [...entries, ...chosen.map((r) => r.record)],
                 ...(tier0 ? { retire: compiled!.retire, supersede: compiled!.supersede } : {}),
                 state: encodeIcmV2StateForSession(input.sessionID, own.state), delta }
@@ -321,6 +310,7 @@ export function createIcmV2Floor(options: Accounting & {
             if (batch.products) {
                 slot.queueBasis = null; live.queueApplicationGeneration++; live.managementAppliedSinceNotice = true
                 live.phaseHadManagementTool = true; live.turnHasUnresolvedManagementRetry = false
+                live.lastManagementSucceeded = false // Autonomous recovery is not successful agent tool use.
                 if (installable) { live.outputAuthority = batch.products.graph; live.manage.regionRevisions = batch.products.regions
                     for (const [key, delta] of Object.entries(batch.stats)) (live.stats as any)[key] = Math.max(0, (live.stats as any)[key] + delta) }
             }

@@ -20,6 +20,7 @@ import {
     readRecordHistory,
     readPolicyRecordGraph,
     policyRecords,
+    selectWithholdingHeads,
     type DecodedRecordHistory,
     type RecordGraph,
 } from "./records/read"
@@ -189,7 +190,7 @@ export async function readPolicyView(
     if (current && !current()) throw new Error("ICM policy preparation was superseded")
     let history: DecodedRecordHistory, policyGraph: RecordGraph
     try {
-        history = readRecordHistory(view, mapped, ownerState.blockLabelHighWater)
+        history = readRecordHistory(view, mapped, ownerState.blockLabelHighWater, projectedRecords)
         policyGraph = readPolicyRecordGraph(
             view,
             mapped,
@@ -214,9 +215,10 @@ export async function readPolicyView(
         throw error
     }
     const classifications = classifyAsyncCallbacks(mapped.messages)
+    const withholding = selectWithholdingHeads(policyGraph.withholding)
     const withheldCalls = new Set<string>(),
         withheldRegions = new Set<string>()
-    for (const entry of policyGraph.withholding) {
+    for (const entry of withholding) {
         if (entry.masked || entry.record?.kind !== "replace") continue
         const record = entry.record
         if (record.field === "tool.output") withheldCalls.add(record.target.callID)
@@ -356,11 +358,11 @@ export async function readPolicyView(
     }
     const extra = [
         ...policyGraph.appliedInputs,
-        ...policyGraph.withholding,
+        ...withholding,
         ...view.records.filter(
             (entry) => !entry.retired && !entry.masked && (entry.meta as any)?.kind === "region",
         ),
-    ]
+    ].sort((a, b) => a.createdSeq - b.createdSeq)
     applyFrozen(extra, messages)
     const droppedParents = new Set(
         projectedRecords

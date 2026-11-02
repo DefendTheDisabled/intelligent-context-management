@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { controlOutcome } from "../scripts/m1b-control-outcome.mjs"
+import { controlOutcome, matchedPassingTest } from "../scripts/m1b-control-outcome.mjs"
 
 test("physical-control classifier distinguishes a named assertion from quoted child module errors", () => {
     const tap = (code: string, message: string) => `TAP version 13
@@ -30,4 +30,17 @@ not ok 1 - packet contract
     )
     assert.equal(controlOutcome(1, "SyntaxError: no test loaded"), "invalid")
     assert.equal(controlOutcome(0, tap("ERR_ASSERTION", missing)), "survived")
+})
+
+test("M2a control baseline requires the named passing leaf, not a skipped header or suite", () => {
+    const leaf = (name: string, type = "test", indent = "") =>
+        `${indent}ok 1 - ${name}\n${indent}  ---\n${indent}  duration_ms: 1\n${indent}  type: '${type}'\n${indent}  ...\n`
+    assert.equal(matchedPassingTest(leaf("wanted control"), "^wanted"), true)
+    assert.equal(matchedPassingTest(leaf("wanted control", "test", "    "), "^wanted"), true)
+    const unrelated = leaf("other passing case")
+    assert.equal(matchedPassingTest(unrelated + "# Subtest: wanted control\n" + leaf("wanted control # SKIP"), "^wanted"), false)
+    assert.equal(matchedPassingTest(unrelated + leaf("wanted control # TODO later"), "^wanted"), false)
+    assert.equal(matchedPassingTest(unrelated + leaf("wanted control", "suite"), "^wanted"), false)
+    assert.equal(matchedPassingTest(unrelated + leaf("wanted control").replace("ok 1", "not ok 1"), "^wanted"), false)
+    assert.equal(matchedPassingTest(unrelated, "^wanted"), false)
 })

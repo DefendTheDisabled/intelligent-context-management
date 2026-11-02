@@ -116,7 +116,7 @@ export async function ensureAccountingFacts(
     const reading = admitIcmV2Reading(old ?? {}, facts.reading)
     const regressed = old?.prunedThrough !== undefined &&
         (reading?.revision === undefined || reading.revision < old.prunedThrough)
-    if (old?.expectedRevision === facts.revision && !regressed) return
+    if (old && sameAccountingPresentation(old, facts.revision) && !regressed) return
     // A delta-only commit list cannot prove which commits a missed revert deleted.
     // This remains the same ONE rare metadata read; replacement needs its full list.
     // A repair must also recover pending typed targets; the same one-time/rare
@@ -173,6 +173,7 @@ export function observeStateOnlyAccountingCommit(
 ): boolean {
     const facts = slot.accounting
     if (!facts || !result.ok || facts.expectedRevision !== base) return false
+    facts.presentationRevision ??= base
     facts.expectedRevision = result.revision
     return true
 }
@@ -180,6 +181,8 @@ const object = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value)
 export interface AccountingDelta {
     readonly total: number; readonly pre: number; readonly post: number
+    /** Signed management E change before floor withholding; stats credit is max(0,total). */
+    readonly management?: { readonly total: number; readonly epoch: string | null }
     readonly counter?: string
     readonly raw?: { readonly total: number; readonly pre: number; readonly post: number }
     readonly inputTransitions?: readonly string[]
@@ -191,6 +194,27 @@ export interface AccountingDelta {
         readonly beforePost?: number
         readonly restoration?: { readonly before: number; readonly after: number }
     }[]
+}
+/** R81c changes only this application's credited epoch, never a sum of current products. */
+export function correctedManagementState(state: IcmV2State, original: AccountingDelta,
+    actual: AccountingDelta | null, revision: number, cold: boolean, commits: View["commits"]): IcmV2State {
+    const own = original.management
+    if (!own || state.normalizationsAdoptedThrough >= revision) return state
+    if (!Number.isSafeInteger(own.total) || (own.epoch !== null && (typeof own.epoch !== "string" || !own.epoch)))
+        throw new Error("ICM correction has no original revision valuation")
+    if (commits.some((c) => c.revision > state.normalizationsAdoptedThrough && c.revision < revision &&
+        c.normalized?.length && (accountingDelta(c.delta)?.management?.total ?? 0) > 0))
+        throw new Error("ICM normalization must adopt earlier credited revisions first")
+    const previous = Math.max(0, own.total), withholding = (original.raw?.total ?? original.total) - own.total
+    const supported = actual && original.counter && actual.counter === original.counter && Number.isFinite(actual.raw?.total ?? actual.total) ? Math.max(0, (actual.raw?.total ?? actual.total) - withholding) : 0
+    const change = (cold ? Math.min(previous, supported) : supported) - previous
+    const stats = structuredClone(state.stats), epoch = own.epoch
+    const pair = epoch === (stats.counterEpoch ?? null) ? stats : epoch === null ? undefined : stats.epochTotals?.[epoch]
+    if (pair) {
+        pair.totalManageTokens = Math.max(0, pair.totalManageTokens + change)
+        pair.manageTokenCounter = Math.max(0, pair.manageTokenCounter + change)
+    }
+    return { ...state, stats, normalizationsAdoptedThrough: revision }
 }
 export function accountingDelta(value: unknown, counter?: string): AccountingDelta | null {
     if (object(value) && counter !== undefined && value.counter !== counter && Array.isArray(value.currencies))

@@ -30,7 +30,6 @@ export interface AccountingRequest extends AccountingRequestData {
     readonly view: CountingView
     readonly projection: OverflowProjection | null
     readonly figure: number
-    readonly classifications: AsyncCallbackClassificationMap
     /** Targeted raw task/callback correlation, only when the floor needs it. */
     readonly classify: () => Promise<AsyncCallbackClassificationMap>
     readonly resolveActive: () => ActiveRepresentationTable

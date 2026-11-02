@@ -94,6 +94,7 @@ export function recordsToolBridge(
         revalue: (
             sessionID: string,
             view: CoreView,
+            revision: number,
         ) => Promise<{ state: IcmV2State; delta: unknown }>
         valueApplication?: (input: RecordApplicationValuation) => Promise<RecordApplicationValued>
         applied?: (
@@ -192,7 +193,7 @@ export function recordsToolBridge(
                     committed,
                     author,
                     {
-                        revalue: (view) => options.revalue(input.sessionID, view),
+                        revalue: (view, revision) => options.revalue(input.sessionID, view, revision),
                         appliedCalls: {
                             plan,
                             accepted: (revision, restoration) =>

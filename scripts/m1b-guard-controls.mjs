@@ -13,14 +13,16 @@ import {
 } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { controlOutcome } from "./m1b-control-outcome.mjs"
+import { controlOutcome, matchedPassingTest } from "./m1b-control-outcome.mjs"
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const parent = "C:/Users/Sean/AppData/Local/Temp/opencode"
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
 const specPath = process.argv[2]
 assert.ok(specPath, "supply the exact control-spec JSON path")
-const campaign = process.argv.includes("--m1g")
+const campaign = process.argv.includes("--m2a")
+    ? "M2a"
+    : process.argv.includes("--m1g")
     ? "M1g"
     : process.argv.includes("--m1f")
       ? "M1f"
@@ -83,7 +85,9 @@ const receipts = join(root, "receipts")
 mkdirSync(receipts)
 const marker = {
     owner:
-        campaign === "M2c"
+        campaign === "M2a"
+            ? "Partner-GPT@context-management:ses_e6c50bab7ffeL7sxS4kU871lwO"
+            : campaign === "M2c"
             ? "Partner-GPT@context-management:ses_e6c4fdd14ffeRfkIHsWAqYUmvx"
             : "Partner-GPT@context-management:ses_e6e34f7a8ffeOEXm47JkuIUb3u",
     purpose: `CP-ctx-074 ${campaign} physical guard controls; retain receipts; no disposal granted`,
@@ -132,6 +136,9 @@ writeFileSync(join(root, "source-manifest.json"), JSON.stringify(manifest, null,
 function command(executable, args, receipt) {
     const result = spawnSync(executable, args, {
         cwd: root,
+        env: { ...process.env, ...(campaign === "M2a" ? {
+            TSX_DISABLE_CACHE: "1", ICM_V1_ORACLE_GIT_ROOT: source,
+        } : {}) },
         encoding: "utf8",
         timeout: 120000,
         maxBuffer: 32 * 1024 * 1024,
@@ -174,7 +181,8 @@ function test(item, name) {
     return {
         ...result,
         passes: Number(result.text.match(/^# pass (\d+)$/m)?.[1] ?? 0),
-        named: names.some((name) => new RegExp(item.pattern).test(name)),
+        named: campaign === "M2a" ? matchedPassingTest(result.text, item.pattern)
+            : names.some((name) => new RegExp(item.pattern).test(name)),
     }
 }
 for (const item of cases) {

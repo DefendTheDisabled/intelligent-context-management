@@ -28,7 +28,7 @@ export interface RestorationPricing {
     readonly pending: readonly RetirementRestoration[]
     readonly reading?: Reading
     readonly counter: OverflowTokenCounter
-    readonly inputs?: AppliedCallAccountingView | PricedAppliedInputs
+    readonly inputs?: PricedAppliedInputs
     readonly facts: AccountingFacts
     /** The covered domain is fixed before rendering either side of an application. */
     readonly covered: ReadonlySet<string> | null
@@ -83,7 +83,7 @@ export function applicationInputPrices(prices: PricedAppliedInputs, before: Reco
  * vanished summary or an unavailable displaced value. null covered means the
  * deliberately conservative extra charge on the full-view fallback. */
 export function restorationPricer(scope: RestorationPricing): (messages: WithParts[]) => number {
-    const { inputs: rawInputs, ...pricing } = scope
+    const { inputs = [], ...pricing } = scope
     const targets = new Map<string, RetirementRestoration["targets"][number]>()
     const carriers = new Set<string>()
     for (const item of scope.pending) {
@@ -92,10 +92,6 @@ export function restorationPricer(scope: RestorationPricing): (messages: WithPar
         for (const id of item.carriers) carriers.add(id)
     }
     return (messages) => {
-        // Existing raw-view callers still observe newly established delta proof.
-        // The numeric-input path is ready for admission-controlled callers; do not
-        // silently freeze the current caller's proof before that wiring is done.
-        const inputs = rawInputs && "calls" in rawInputs ? priceAppliedInputs(pricing.facts, rawInputs, pricing.reading, pricing.counter, pricing.strict) : rawInputs ?? []
         const byID = new Map(messages.map((message) => [message.info.id, message]))
         const inside = (id: string) => pricing.covered === null || pricing.covered.has(id)
         const fullRows = new Set([...targets.values()].filter((target) => target.field === "row").map((target) => target.messageID))

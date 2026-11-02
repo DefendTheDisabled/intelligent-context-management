@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
-import { facts, fixtureRows, SESSION } from "../.c0/packages/core/test/acf/context/suite"
+import { facts, fixtureRows, SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import type {
     Author,
     CommitInput,
@@ -11,6 +11,7 @@ import type { SessionMessage } from "@opencode/schema/session-message"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
 import {
     commitIcmV2State,
+    commitIcmV2StateRebased,
     type IcmV2StateAuthor,
     type IcmV2StateCommitInput,
 } from "../lib/host/v2/state-commit"
@@ -20,6 +21,7 @@ import {
     ICM_STATE_SCHEMA,
     ICM_STATE_VERSION,
 } from "../lib/host/v2/state"
+import { loadIcmV2State } from "../lib/host/v2/loaded-state"
 
 type Equal<A, B> =
     (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
@@ -188,4 +190,132 @@ test("K-8 schema validation fails before Core receives a write", async () => {
         }),
     )
     assert.equal(calls, 0)
+})
+
+async function rebasedFixture() {
+    const { core } = await enrolled()
+    const initial = await core.domain.view(SESSION, { presented: false, boundary: "latest" })
+    const loaded = await loadIcmV2State(core.domain, SESSION, initial)
+    loaded.state.checkpointEpoch = 4
+    loaded.state.stats.totalManageTokens = 77
+    const seeded = await commitIcmV2State(core.domain, SESSION, {
+        base: initial.revision, author: { kind: "preparation" }, state: loaded.state,
+    })
+    assert.ok(seeded.ok)
+    const view = await core.domain.view(SESSION, { presented: false, boundary: "latest" })
+    return { core, view, state: decodeIcmV2State(view.state) }
+}
+
+test("K-8 rebased writer successful first CAS never reads or invokes rebase", async () => {
+    const t = await rebasedFixture()
+    const calls: Parameters<typeof t.core.domain.commit>[1][] = []
+    let reads = 0, rebases = 0
+    const delta = { original: "first-attempt only" }
+    const result = await commitIcmV2StateRebased({ ...t.core.domain,
+        commit: (session, input) => { calls.push(input); return t.core.domain.commit(session, input) },
+        view: (...args) => { reads++; return t.core.domain.view(...args) },
+    }, SESSION, { base: t.view.revision, author: { kind: "preparation" }, state: t.state, delta,
+        rebase: ({ state }) => { rebases++; return state } })
+    assert.equal(result.status, "committed")
+    assert.equal(result.rebased, false)
+    assert.equal(calls.length, 1); assert.equal(reads, 0); assert.equal(rebases, 0)
+    assert.deepEqual(calls[0].delta, delta)
+})
+
+test("K-8 rebased writer stale CAS recomputes on fresh normalized state and never carries first delta", async () => {
+    const t = await rebasedFixture()
+    const calls: Parameters<typeof t.core.domain.commit>[1][] = []
+    let reads = 0, rebases = 0
+    const result = await commitIcmV2StateRebased({ ...t.core.domain,
+        commit: (session, input) => { calls.push(input); return t.core.domain.commit(session, input) },
+        view: (...args) => { reads++; return t.core.domain.view(...args) },
+    }, SESSION, { base: t.view.revision - 1, author: { kind: "preparation" }, state: { ...t.state, checkpointEpoch: 88 },
+        delta: { notAValidPriceOnTheFreshBasis: true }, rebase: ({ state, view, resetOwed }) => {
+            rebases++; assert.equal(state.writerSessionID, SESSION); assert.equal(resetOwed, false)
+            assert.equal(state.checkpointEpoch, 4); assert.equal(view.revision, t.view.revision)
+            return { ...state, checkpointEpoch: state.checkpointEpoch + 1 }
+        } })
+    assert.equal(result.status, "committed"); assert.equal(result.rebased, true)
+    assert.equal(calls.length, 2); assert.equal(reads, 1); assert.equal(rebases, 1)
+    assert.equal(calls[1].base, t.view.revision)
+    assert.equal(Object.hasOwn(calls[1], "delta"), false)
+    assert.deepEqual(calls[1].records, [])
+    const saved = decodeIcmV2State((await t.core.domain.view(SESSION, { presented: false })).state)
+    assert.equal(saved.checkpointEpoch, 5); assert.equal(saved.stats.totalManageTokens, 77)
+})
+
+for (const [name, rejected] of [
+    ["empty", []], ["non-stale", [{ code: "not-owner" }]],
+    ["mixed", [{ code: "stale-base" }, { code: "not-owner" }]],
+] as const) test(`K-8 rebased writer declines ${name} refusal without a fresh read`, async () => {
+    const t = await rebasedFixture()
+    const refusal = { ok: false as const, rejected } as Extract<CommitResult, { ok: false }>
+    let writes = 0, reads = 0, rebases = 0
+    const result = await commitIcmV2StateRebased({ ...t.core.domain,
+        commit: async () => { writes++; return refusal },
+        view: (...args) => { reads++; return t.core.domain.view(...args) },
+    }, SESSION, { base: t.view.revision, author: { kind: "preparation" }, state: t.state,
+        rebase: ({ state }) => { rebases++; return state } })
+    assert.deepEqual(result, { status: "rejected", result: refusal, rebased: false })
+    assert.equal(writes, 1); assert.equal(reads, 0); assert.equal(rebases, 0)
+})
+
+test("K-8 rebased writer observes release between stale refusal and fresh read", async () => {
+    const t = await rebasedFixture()
+    let writes = 0, rebases = 0
+    const result = await commitIcmV2StateRebased({ ...t.core.domain, commit: async (session, input) => {
+        writes++
+        const answer = await t.core.domain.commit(session, input)
+        assert.deepEqual(answer, { ok: false, rejected: [{ code: "stale-base" }] })
+        await t.core.domain.release(SESSION)
+        return answer
+    } }, SESSION, { base: t.view.revision - 1, author: { kind: "preparation" }, state: t.state,
+        rebase: ({ state }) => { rebases++; return state } })
+    assert.deepEqual(result, { status: "released", rebased: true })
+    assert.equal(writes, 1); assert.equal(rebases, 0)
+})
+
+for (const ownsReset of [false, true]) test(`K-8 rebased writer ${ownsReset ? "owns" : "does not own"} an actual native-compaction reset`, async () => {
+    const t = await rebasedFixture()
+    t.core.drive.append({ seq: 200, message: decodeRow({ id: messageID("msg_rebase_compaction"), type: "compaction",
+        status: "completed", reason: "manual", summary: "The new native checkpoint", time: { created: 2000 } }) })
+    let writes = 0, rebases = 0
+    const result = await commitIcmV2StateRebased({ ...t.core.domain, commit: (session, input) => {
+        writes++; return t.core.domain.commit(session, input)
+    } }, SESSION, { base: t.view.revision - 1, author: { kind: "preparation" }, state: t.state, ownsReset,
+        rebase: ({ state, resetOwed }) => { rebases++; assert.equal(resetOwed, true)
+            assert.equal(state.compactionProcessedSeq, 200); return { ...state, checkpointEpoch: 9 } } })
+    assert.equal(result.status, ownsReset ? "committed" : "unchanged")
+    assert.equal(writes, ownsReset ? 2 : 1); assert.equal(rebases, ownsReset ? 1 : 0)
+    const saved = decodeIcmV2State((await t.core.domain.view(SESSION, { presented: false })).state)
+    assert.equal(saved.checkpointEpoch, ownsReset ? 9 : 4)
+})
+
+test("K-8 rebased writer nullable recomputation declines without another write", async () => {
+    const t = await rebasedFixture()
+    let writes = 0, rebases = 0
+    const result = await commitIcmV2StateRebased({ ...t.core.domain, commit: (session, input) => {
+        writes++; return t.core.domain.commit(session, input)
+    } }, SESSION, { base: t.view.revision - 1, author: { kind: "preparation" }, state: t.state,
+        rebase: () => { rebases++; return null } })
+    assert.deepEqual(result, { status: "unchanged", revision: t.view.revision, rebased: true })
+    assert.equal(writes, 1); assert.equal(rebases, 1)
+})
+
+test("K-8 rebased writer second real stale refusal is final and preserves the competing writer", async () => {
+    const t = await rebasedFixture()
+    let writes = 0, reads = 0, rebases = 0
+    const result = await commitIcmV2StateRebased({ ...t.core.domain,
+        commit: (session, input) => { writes++; return t.core.domain.commit(session, input) },
+        view: (...args) => { reads++; return t.core.domain.view(...args) },
+    }, SESSION, { base: t.view.revision - 1, author: { kind: "preparation" }, state: t.state,
+        rebase: async ({ state, view }) => { rebases++
+            const competing = await commitIcmV2State(t.core.domain, SESSION, { base: view.revision,
+                author: { kind: "preparation" }, state: { ...state, checkpointEpoch: 99 } })
+            assert.ok(competing.ok)
+            return { ...state, checkpointEpoch: 6 }
+        } })
+    assert.equal(result.status, "rejected"); assert.equal(result.rebased, true)
+    assert.equal(writes, 2); assert.equal(reads, 1); assert.equal(rebases, 1)
+    assert.equal(decodeIcmV2State((await t.core.domain.view(SESSION, { presented: false })).state).checkpointEpoch, 99)
 })

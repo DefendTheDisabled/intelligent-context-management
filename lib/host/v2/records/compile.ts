@@ -80,12 +80,13 @@ export function compileRecordChange(
             (field) => identity([record.target.messageID, target ?? null, field]),
         )
     }
-    const currentBodies = new Map<string, string>()
+    const currentBodies = new Map<string, Set<string>>()
     const unitOmits = new Map<string, string[]>(),
         unitMembers = new Map<string, string[]>()
     for (const entry of basis.view.records)
         if (!entry.retired && !entry.masked && entry.record) {
-            for (const key of bodyKeys(entry.record)) currentBodies.set(key, entry.id)
+            for (const key of bodyKeys(entry.record))
+                currentBodies.set(key, (currentBodies.get(key) ?? new Set()).add(entry.id))
             if (entry.kind === "omit" && entry.unit)
                 unitOmits.set(entry.unit, [...(unitOmits.get(entry.unit) ?? []), entry.id])
         }
@@ -149,13 +150,11 @@ export function compileRecordChange(
         const keys = bodyKeys(record),
             predecessors = [
                 ...new Set(
-                    keys.flatMap((key) =>
-                        currentBodies.has(key) ? [currentBodies.get(key)!] : [],
-                    ),
+                    keys.flatMap((key) => [...(currentBodies.get(key) ?? [])]),
                 ),
             ]
         if (predecessors.length) supersede.push({ by: record.id, ids: predecessors })
-        for (const key of keys) currentBodies.set(key, record.id)
+        for (const key of keys) currentBodies.set(key, new Set([record.id]))
         if (unit) {
             unitMembers.get(unit)!.push(record.id)
             if (record.kind === "omit")
@@ -570,7 +569,7 @@ export async function commitFinishedGraph(
     finished: FinishedGraph,
     author: CoreAuthor,
     options: {
-        revalue: (view: CoreView) => Promise<{ state: IcmV2State; delta: unknown }>
+        revalue: (view: CoreView, revision: number) => Promise<{ state: IcmV2State; delta: unknown }>
         /** C-17: the plan already included in this application's whole-view price. */
         appliedCalls?: {
             plan: AppliedCallPlan
@@ -628,7 +627,7 @@ export async function commitFinishedGraph(
             bodies: true,
             boundary: basis.boundary,
         })
-        const valued = await options.revalue(view)
+        const valued = await options.revalue(view, result.revision)
         const correction = await commitIcmV2State(core, sessionID, {
             base: view.revision,
             author,
