@@ -974,7 +974,7 @@ export function buildOverflowDirectiveText(
         usable > 0 &&
         capacityThresholdHolds(capacity, lastProjection.projectedTokens, usable) === false
     const taskFoldLine =
-        toolsLicensed && !config.tools.compress.protectedTools.includes("task")
+        toolsLicensed && !semanticToolInList(config.tools.compress.protectedTools, "task")
             ? TASK_FOLD_LINE
             : ""
     const recoverLine = hasWithheld
