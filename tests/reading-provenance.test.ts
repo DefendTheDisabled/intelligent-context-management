@@ -524,7 +524,6 @@ async function restartBaselineProbe(options: {
         // kernel adapter does not resurrect the retired catalog/bootstrap actor.
         // Restored currency/binding/HOLD still must be earned by the real kernel.
         e.state.modelContextLimit = 2_000_000
-        e.state.modelOutputLimit = 32_000
         e.state.modelInputLimit = 1_968_000
         e.state.contextAwareness.usableCapacity = 1_968_000
         const selected = selectReplayedRequestModel(transcript)!
