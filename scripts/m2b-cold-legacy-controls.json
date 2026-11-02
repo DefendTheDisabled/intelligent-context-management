@@ -1,0 +1,11 @@
+[
+    {
+        "id": "ds-certified-legacy-suppression-is-render-derived",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "        applyManagement(state, logger, { ...config, tools: { ...config.tools,\n            settings: { ...config.tools.settings, appliedCallPlaceholders: false } } }, structuredClone(mapped.messages))",
+        "to": "        void mapped.messages",
+        "tests": ["tests/host-v2-cold-legacy-domain.test.ts"],
+        "pattern": "^Legacy cold domain: v1 admits the exact certified Core control-anchor graph and the real cold selector derives nonempty suppression$",
+        "expect": "killed"
+    }
+]
