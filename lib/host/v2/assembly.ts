@@ -72,6 +72,7 @@ export async function assembleIcmV2Driver(
     const warn = (message: string) => warning({ title: "ICM", message, variant: "warning" })
     let owner!: ReturnType<typeof createIcmV2Owner>
     const getSlot = (id: Session.ID) => owner?.sessions.get(id)
+    const authority = { getSlot, active: () => !activation.closed }
     const services = options.services(getSlot)
     const observation = createIcmV2Observation(ctx.context, logger, {
         pending: (id) => driver.receipts(id).filter((receipt) => receipt.seq === undefined).map((receipt) => receipt.id),
@@ -101,6 +102,7 @@ export async function assembleIcmV2Driver(
     }
     const driver = createIcmV2RequestDriver({
         config, logger, getSlot, warn,
+        active: authority.active,
         synthetic: (input) => ctx.session.synthetic(input),
         accounting: services.accounting,
         floorFacts: services.floorFacts,
@@ -115,7 +117,7 @@ export async function assembleIcmV2Driver(
             observePrepared: (input) => appliedCalls.observePrepared(input),
         },
         reconcile: async (event, facts, entry) => services.reconcile(event, facts, entry, await observation.observe(event, entry)),
-        persist: createPolicyEventWriter(ctx.context, logger),
+        persist: createPolicyEventWriter(ctx.context, logger, authority),
     })
     owner = createIcmV2Owner(ctx, {
         config, reader: services.reader, isSubagent: options.isSubagent,
@@ -195,6 +197,7 @@ export async function assembleIcmV2Driver(
             const job = previous.catch(() => {}).then(async () => {
                 try { await owner.waitForCold(event.sessionID) }
                 catch (error) {
+                    if (activation.closed) return
                     logger.forSession(event.sessionID).error("ICM cold preparation failed", { error: String(error) })
                     void warn("ICM cold preparation failed; policy capture skipped. See the session log.")
                     // Known config/mode/tool flags still supply their own system part. This

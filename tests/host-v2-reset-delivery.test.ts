@@ -43,6 +43,7 @@ async function resetHarness(delivery: "allow" | "refuse", suffixFailure = false,
         ...(rawError ? { error: { type: "provider.internal", message: "not a refusal" } } : {}) }))
     let f = await h.prepare()
     const entry = h.owner.sessions.get(SESSION)!, state = entry.policy!
+    const authority = { getSlot: (id: typeof SESSION) => h.owner.sessions.get(id), active: () => true }
     state.contextAwareness.managementPhaseActive = true
     state.contextAwareness.activated = true
     state.resetActive = state.allPromoted = true
@@ -52,11 +53,12 @@ async function resetHarness(delivery: "allow" | "refuse", suffixFailure = false,
     // Reset requires prior activation. Persist this fixture's setup through the real writer,
     // as the prior activation/command already would have done, then load its actual revision.
     // Otherwise first capture writes that missing K8 fact and our old load base is rightly stale.
-    await createPolicyEventWriter(h.context, h.logger)(SESSION, entry)
+    await createPolicyEventWriter(h.context, h.logger, authority)(SESSION, entry)
     f = await h.prepare()
     const writes: { text: string; key: string }[] = []
     let ordinary = 0, suffix = 0
     const driver = createIcmV2RequestDriver({ config: h.config, logger: h.logger, getSlot: () => entry,
+        active: authority.active,
         accounting: h.services.accounting, floorFacts: h.services.floorFacts,
         appliedCalls: { preRender: async () => {} }, // CP077 explicitly disabled above
         reconcile: async (event, facts, owned) => {
@@ -71,7 +73,7 @@ async function resetHarness(delivery: "allow" | "refuse", suffixFailure = false,
             if (suffixFailure && key.endsWith(":floor")) throw new Error("fixture suffix write failure")
             return { id: id(`reset_notice_${writes.length}`), kind: "waiting" }
         },
-        persist: createPolicyEventWriter(h.context, h.logger), warn: async () => {},
+        persist: createPolicyEventWriter(h.context, h.logger, authority), warn: async () => {},
     })
     const native = async (name = "reset_next") => {
         const event = { ...h.event(name), notices: { requestOnly: delivery, source: "user" as const } }
@@ -99,7 +101,7 @@ async function resetHarness(delivery: "allow" | "refuse", suffixFailure = false,
         return facts
     }
     driver.observeFacts({ ...f, notices: { requestOnly: delivery, source: "user" } })
-    return { ...h, entry, state, driver, writes, native, prepare, counts: () => ({ ordinary, suffix }),
+    return { ...h, entry, state, driver, writes, native, prepare, authority, counts: () => ({ ordinary, suffix }),
         close: async () => { driver.dispose(); await h.close(); restore() } }
 }
 const text = (event: Awaited<ReturnType<Awaited<ReturnType<typeof resetHarness>>["native"]>>["event"]) =>
@@ -241,10 +243,11 @@ test("reset ordinary retry/P10: failed store consumes the already captured reset
         value.event.messages.splice(value.event.messages.indexOf(value.result), 1)
         // Exercise the actual driver's P10 path without replacing its producer or state policy.
         const failing = createIcmV2RequestDriver({ config: h.config, logger: h.logger, getSlot: () => h.entry,
+            active: h.authority.active,
             accounting: h.services.accounting, appliedCalls: { preRender: async () => {} },
             reconcile: (event, facts, entry) => h.services.reconcile(event, facts, entry, { isNewTurn: false }),
             synthetic: async (input) => { h.writes.push({ key: input.metadata.stored_notice.key, text: input.text }); throw new Error("P10 fixture") },
-            persist: createPolicyEventWriter(h.context, h.logger), warn: async () => {},
+            persist: createPolicyEventWriter(h.context, h.logger, h.authority), warn: async () => {},
         })
         failing.observeFacts(await h.prepare())
         await failing.context(value.event)

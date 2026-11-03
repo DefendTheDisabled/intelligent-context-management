@@ -1276,5 +1276,113 @@
     "tests": ["tests/host-v2-postfloor-disposition.test.ts"],
     "pattern": "^post-floor native retry: withholding does not erase a real failed action's R$",
     "expect": "killed"
+  },
+  {
+    "id": "F1_C9_REQUIRES_LIVE_SLOT",
+    "file": "lib/host/v2/policy-event.ts",
+    "from": "authority.getSlot(sessionID) === entry && !entry.released",
+    "to": "true && !entry.released",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 C9: missed release delivery still loses the live slot on reenrollment$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_C9_REQUIRES_ACTIVE_ACTIVATION",
+    "file": "lib/host/v2/policy-event.ts",
+    "from": "authority.active() && authority.getSlot(sessionID) === entry",
+    "to": "authority.getSlot(sessionID) === entry",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 C9: unchanged current rows do no IO but a closed activation grants no unchanged success$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_C9_RELEASED_ENTRY_IS_NOT_CURRENT",
+    "file": "lib/host/v2/policy-event.ts",
+    "from": "authority.getSlot(sessionID) === entry && !entry.released",
+    "to": "authority.getSlot(sessionID) === entry",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 C9: a released current-looking slot grants no unchanged success or extra read$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_C9_REQUIRES_CAPTURED_POLICY",
+    "file": "lib/host/v2/policy-event.ts",
+    "from": "const current = () => live() && entry.policy === policy",
+    "to": "const current = () => live()",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 C9: a replacement policy object is not the captured intent even on the same slot$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_C9_COMMON_RETRY_CHECK",
+    "file": "lib/host/v2/policy-event.ts",
+    "from": "                check,\n                rebase:",
+    "to": "                rebase:",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 C9: the common writer checks lifetime again between rebase and retry CAS$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_C9_RECEIPT_REQUIRES_CURRENT_LIFETIME",
+    "file": "lib/host/v2/policy-event.ts",
+    "from": "// keeps that fact; it grants no local publication to the revoked entry.\n        if (!current()) return false",
+    "to": "// keeps that fact; it grants no local publication to the revoked entry.\n        if (false) return false",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 C9: an accepted old write with a late reply publishes no revoked local receipt$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_DRIVER_REQUIRES_CURRENT_ENTRY",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "entryFor(id) === entry && entry.policy === policy",
+    "to": "entry.policy === policy",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 driver: a notice await spanning release and reenrollment fences remaining old contributions$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_DRIVER_REQUIRES_CAPTURED_POLICY",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "entryFor(id) === entry && entry.policy === policy",
+    "to": "entryFor(id) === entry",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 driver: a different policy on the same entry cannot adopt the awaited notice$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_DRIVER_REQUIRES_ACTIVE_ACTIVATION",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (!options.active()) return undefined",
+    "to": "if (false) return undefined",
+    "tests": ["tests/host-v2-assembly.test.ts"],
+    "pattern": "^F1 assembly: activation close fences context capture already in flight$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_DRIVER_SYNTHETIC_RECEIPT_FENCE",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (!current(id, entry, policy)) throw new Error(\"ICM notice receipt lost its entry authority\")",
+    "to": "if (false) throw new Error(\"ICM notice receipt lost its entry authority\")",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 driver: a notice await spanning release and reenrollment fences remaining old contributions$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_ASSEMBLY_ACTIVATION_AUTHORITY",
+    "file": "lib/host/v2/assembly.ts",
+    "from": "const authority = { getSlot, active: () => !activation.closed }",
+    "to": "const authority = { getSlot, active: () => true }",
+    "tests": ["tests/host-v2-assembly.test.ts"],
+    "pattern": "^F1 assembly: activation close fences context capture already in flight$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_ASSEMBLY_COLD_FAILURE_REQUIRES_ACTIVE",
+    "file": "lib/host/v2/assembly.ts",
+    "from": "catch (error) {\n                    if (activation.closed) return\n                    logger.forSession(event.sessionID).error(\"ICM cold preparation failed\"",
+    "to": "catch (error) {\n                    if (false) return\n                    logger.forSession(event.sessionID).error(\"ICM cold preparation failed\"",
+    "tests": ["tests/host-v2-assembly.test.ts"],
+    "pattern": "^F1 assembly: a late cold failure after close adds no fallback system contribution$",
+    "expect": "killed"
   }
 ]

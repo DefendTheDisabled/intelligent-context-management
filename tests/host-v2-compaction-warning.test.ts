@@ -20,6 +20,7 @@ function warningPort(warn: (message: string) => Promise<void>) {
         info() {}, warn() {}, debug() {} }
     let peers = 0
     const driver = createIcmV2RequestDriver({ config, logger, getSlot: () => entry, warn,
+        active: () => true,
         accounting: { preRender: async () => { peers++ }, project: async () => ({ figure: 0, overTrigger: false }),
             prepared: async () => {}, floor: async () => ({}) },
         appliedCalls: { preRender: async () => {} }, synthetic: async () => { throw new Error("human warning must not use a model carrier") },

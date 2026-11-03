@@ -99,7 +99,8 @@ async function harness(options: {
     const poison = (batch: NonNullable<Awaited<ReturnType<OwnerHooks["floor"]>>["commit"]>) => ({ ...batch,
         records: [...batch.records, { id: `bad_${batch.records[0]?.id}`, kind: "replace" as const,
             field: "tool.output" as const, target: { messageID: id("absent"), callID: "absent" }, value: "bad" }] })
-    const driver = createIcmV2RequestDriver({ config, logger, getSlot: () => entry,
+    const authority = { getSlot: () => entry, active: () => true }
+    const driver = createIcmV2RequestDriver({ config, logger, getSlot: () => entry, active: authority.active,
         accounting: { ...services.accounting, floor: async (input) => {
             const result = await services.floor.floor(input)
             return { ...result, ...(result.commit && options.reject ? { commit: poison(result.commit) } : {}),
@@ -124,7 +125,7 @@ async function harness(options: {
                 row: state.requestContext.responseID!, promoted: false })
             return { ...notices.get(key)!, kind: "waiting" as const }
         },
-        warn: async () => {}, persist: createPolicyEventWriter(context, logger),
+        warn: async () => {}, persist: createPolicyEventWriter(context, logger, authority),
     })
     await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true, hooks: { ...driver.hooks, lifecycle: async () => {} } })
     assert.equal(await core.drive.enroll(f), true)

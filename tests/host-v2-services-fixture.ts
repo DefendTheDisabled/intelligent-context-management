@@ -103,6 +103,8 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
         commit: (inputs.wrapCommit ?? ((commit) => commit))(async (...args) => { commits.push(args[1]); return core.domain.commit(...args) }),
     }
     let owner!: ReturnType<typeof createIcmV2Owner>
+    let active = true
+    const authority = { getSlot: (sessionID: typeof SESSION) => owner.sessions.get(sessionID), active: () => active }
     let applied!: ReturnType<typeof createAppliedCallReconciler>
     const ordinaryCounters = (inputs.wrapCounters ?? ((registry) => registry))(await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger }))
     const services = createIcmV2DriverServices({ context, config, logger, ordinaryCounters,
@@ -120,6 +122,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     const observation = createIcmV2Observation(context, logger)
     let reconciles = 0
     const driver = createIcmV2RequestDriver({ config, logger,
+        active: authority.active,
         getSlot: (sessionID) => owner.sessions.get(sessionID), accounting: services.accounting,
         reconcileAfterFloor: services.renderAfterFloor, floorFacts: services.floorFacts,
         appliedCalls: { preRender: applied.afterRestore, observePrepared: applied.observePrepared },
@@ -129,7 +132,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
             reconciles++
             return services.reconcile(event, f, entry, await observation.observe(event, entry))
         },
-        persist: createPolicyEventWriter(context, logger),
+        persist: createPolicyEventWriter(context, logger, authority),
     })
     owner = createIcmV2Owner({ context }, { config, reader: services.reader, isSubagent: async () => false,
         hooks: driver.hooks,
@@ -181,6 +184,6 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     const clearCalls = () => { calls.view = calls.allBodies = calls.targetedBodies = calls.readings = calls.changes = 0 }
     return { config, core, context, services, owner, driver, ordinaryCounters, reading, prepare, event, sources, calls, clearCalls,
         commits, logs, details, logger, dropped, reconciles: () => reconciles,
-        close: async () => { applied.dispose(); await Promise.allSettled(jobs); await registration.dispose();
+        close: async () => { active = false; applied.dispose(); await Promise.allSettled(jobs); await registration.dispose();
             driver.dispose(); services.dispose(); observation.dispose() } }
 }

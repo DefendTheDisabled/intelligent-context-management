@@ -106,7 +106,9 @@ export async function nativeResetFloor(inputLimit: number, inputs: { reset?: boo
         // These are pre-existing phase preconditions, as after an earlier command,
         // not a first activation racing THIS request. Publish them through the real
         // event writer before its preparation (never hand-edit the saved slot).
-        assert.equal(await createPolicyEventWriter(h.context, h.logger)(SESSION, entry), true)
+        assert.equal(await createPolicyEventWriter(h.context, h.logger, {
+            getSlot: (id) => h.owner.sessions.get(id), active: () => true,
+        })(SESSION, entry), true)
         const view = await readPolicyView(h.context, SESSION, entry, h.config, h.logger)
         const original = view.rawMessages.flatMap((message) => message.parts).find((part) => part.type === "tool" && part.callID === "call_read") as any
         const count = activeOrdinaryCounter(state).count(original.state.output)

@@ -96,6 +96,7 @@ export function createIcmV2RequestDriver(options: {
     config: PluginConfig
     logger: Logger
     getSlot: (sessionID: Session.ID) => IcmV2OwnerSession | undefined
+    active: () => boolean
     synthetic: (input: {
         sessionID: Session.ID
         text: string
@@ -158,9 +159,12 @@ export function createIcmV2RequestDriver(options: {
     // prepared (late + prepare); no bodies, state blobs or request objects.
     const floorReturns = new Map<Session.ID, FloorTrace[]>()
     const entryFor = (id: Session.ID) => {
+        if (!options.active()) return undefined
         const entry = options.getSlot(id)
         return entry?.policy && !entry.released ? entry : undefined
     }
+    const current = (id: Session.ID, entry: IcmV2OwnerSession, policy: SessionState) =>
+        entryFor(id) === entry && entry.policy === policy
     const rearmUnknownReset = (entry: IcmV2OwnerSession, rows?: Map<string, NoticeReceipt>) => {
         const state = entry.policy!
         const reset = state.noticeDelivery.successfulKeys.reset
@@ -197,7 +201,9 @@ export function createIcmV2RequestDriver(options: {
     }
     const store = async (id: Session.ID, entry: IcmV2OwnerSession, notice?: PreparedIcmNotice) => {
         const policy = entry.policy!
+        if (!current(id, entry, policy)) return
         policy.requestContext.store = async (input) => {
+            if (!current(id, entry, policy)) throw new Error("ICM notice delivery lost its entry authority")
             const receipt = await options.synthetic({
                 sessionID: id,
                 text: input.text,
@@ -205,6 +211,7 @@ export function createIcmV2RequestDriver(options: {
                     stored_notice: { producer: input.producer, key: input.key, kind: input.kind },
                 },
             })
+            if (!current(id, entry, policy)) throw new Error("ICM notice receipt lost its entry authority")
             if (typeof receipt?.id !== "string" || !receipt.id) return "refused"
             const rows = noticeRows.get(entry) ?? new Map<string, NoticeReceipt>()
             const existing = rows.has(input.key)
@@ -213,6 +220,7 @@ export function createIcmV2RequestDriver(options: {
             return existing ? "existing" : "stored"
         }
         await storePreparedNotice(policy, notice, logger(id))
+        if (!current(id, entry, policy)) return
         // At most five cadence dependencies, including the two open lifetimes.
         // Lifecycle's targeted deletion/re-arm wiring remains an assembly gate.
         const rows = noticeRows.get(entry)
@@ -227,7 +235,7 @@ export function createIcmV2RequestDriver(options: {
     ) => {
         const state = entry.policy!
         const rendered = await (afterFloor ? options.reconcileAfterFloor! : options.reconcile)(event, facts, entry)
-        if (entryFor(event.sessionID) !== entry || entry.policy !== state)
+        if (!current(event.sessionID, entry, state))
             throw new Error("ICM row capture was superseded")
         const messages = [...rendered.messages]
         const length = messages.length
@@ -373,6 +381,7 @@ export function createIcmV2RequestDriver(options: {
         })
         observeManagementTools(event, state, options.config)
         const appendSystem = () => {
+            if (!current(event.sessionID, entry, state)) return
             const system = renderIcmSystemPrompt(state, options.config)
             if (system !== undefined) event.system.push({ type: "text", text: system })
         }
@@ -391,6 +400,7 @@ export function createIcmV2RequestDriver(options: {
         if (!event.notices) await absent(event.sessionID, "notices")
         else if (event.notices.requestOnly === "allow" && !Array.isArray(event.tail))
             await absent(event.sessionID, "tail")
+        if (!current(event.sessionID, entry, state)) return
         // Mode has already read the actual policy. Producer clocks read the
         // actual carrier (stored on either absence path), never assume compact.
         state.requestContext.requestOnly = stored ? "refuse" : "allow"
@@ -416,6 +426,7 @@ export function createIcmV2RequestDriver(options: {
             drafts.set(entry, row)
         }
         const draft = await row.value
+        if (!current(event.sessionID, entry, state)) return
         row.captured = draft
         const prepareReceipts = freshFloor().filter((receipt) => receipt.mode === "prepare" && receipt.assistantMessageID === id)
         if (!row.suffix && prepareReceipts.length && options.reconcileAfterFloor) {
@@ -429,14 +440,18 @@ export function createIcmV2RequestDriver(options: {
             row.suffix = capture(event, facts, entry, true, draft.terminal).catch(captureFailed(event, entry, true))
         }
         const parts = [draft, ...(row.suffix ? [await row.suffix] : [])]
-        for (const part of parts) if (stored) {
-            // P10 consumes even a refused/failed write. A retry never resends it.
-            if (!part.storedAttempted) {
-                part.storedAttempted = true
-                await store(event.sessionID, entry, part.notice)
-            }
-        } else event.tail!.push(...part.tail)
+        for (const part of parts) {
+            if (!current(event.sessionID, entry, state)) return
+            if (stored) {
+                // P10 consumes even a refused/failed write. A retry never resends it.
+                if (!part.storedAttempted) {
+                    part.storedAttempted = true
+                    await store(event.sessionID, entry, part.notice)
+                }
+            } else event.tail!.push(...part.tail)
+        }
         for (const part of parts) if (!part.persistAttempted) {
+            if (!current(event.sessionID, entry, state)) return
             part.persistAttempted = true
             const pending = pendingAnchor.get(entry)
             if (
@@ -446,9 +461,12 @@ export function createIcmV2RequestDriver(options: {
             )
                 pendingAnchor.delete(entry)
             try {
-                if (await options.persist(event.sessionID, entry, pendingAnchor.get(entry)?.anchor))
+                const saved = await options.persist(event.sessionID, entry, pendingAnchor.get(entry)?.anchor)
+                if (!current(event.sessionID, entry, state)) return
+                if (saved)
                     pendingAnchor.delete(entry)
             } catch (error) {
+                if (!current(event.sessionID, entry, state)) return
                 logger(event.sessionID).error("ICM policy event deferred", { error: String(error) })
             }
         }
@@ -458,6 +476,7 @@ export function createIcmV2RequestDriver(options: {
         async preRender(facts) {
             const entry = entryFor(facts.sessionID)
             if (!entry || factsBySession.get(facts.sessionID) !== facts) return
+            const policy = entry.policy!
             entry.boundary = facts.model
             if (facts.capacity.auto === true && !entry.policy!.compactionMisconfigWarned) {
                 // Human-only observability of the boundary Core actually supplied. Mark before
@@ -474,9 +493,11 @@ export function createIcmV2RequestDriver(options: {
                 }
             }
             await options.accounting.preRender?.(facts)
+            if (!current(facts.sessionID, entry, policy)) return
             try {
                 await options.appliedCalls.preRender(facts, entry)
             } catch (error) {
+                if (!current(facts.sessionID, entry, policy)) return
                 // The reconciler contains its known restoration-defect path.
                 // An unexpected failure must not veto peer accounting/floor work.
                 logger(facts.sessionID).error(

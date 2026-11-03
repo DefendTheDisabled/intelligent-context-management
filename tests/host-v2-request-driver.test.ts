@@ -150,7 +150,8 @@ async function harness(
     let policyWrites = 0
     let figure = options.figure ?? 1000
     let reported: { anchor: number | null } | undefined
-    const persist = createPolicyEventWriter(core.domain, log)
+    const authority = { getSlot: (id: typeof SESSION) => slots.get(id), active: () => true }
+    const persist = createPolicyEventWriter(core.domain, log, authority)
     const tracked: Promise<void>[] = []
     const appliedCalls = createAppliedCallReconciler({
         core: core.domain,
@@ -166,6 +167,7 @@ async function harness(
         logger: log,
         appliedCalls,
         getSlot: (id) => slots.get(id),
+        active: authority.active,
         synthetic: async (input) => {
             writes++
             if (options.failStore) throw new Error("injected store failure")
@@ -348,6 +350,7 @@ async function harness(
         droppedLists,
         run,
         persist,
+        authority,
         f,
         counts: () => ({ captures, writes, warnings }),
         policyWrites: () => policyWrites,
@@ -804,6 +807,7 @@ test("M2b C9: two conflicts drop the write, and a later event can recompose it",
             },
         },
         h.log,
+        h.authority,
     )
     const before = h.entry.latestViewRevision
     await writer(SESSION, h.entry, null)
@@ -866,6 +870,7 @@ test("M2b C9: an older accept syncs the kernel from newer published history, not
             },
         },
         h.log,
+        h.authority,
     )
     await writer(SESSION, h.entry, null)
     assert.equal(h.entry.latestViewRevision, newestRevision)
@@ -1520,6 +1525,7 @@ test("M2b C9: reset cycle zero is intentional, and a new pending writer reason i
             },
         },
         h.log,
+        h.authority,
     )
     assert.equal(await writer(SESSION, h.entry), true)
     assert.equal(h.entry.ownerState.managementCycleCount, 0)

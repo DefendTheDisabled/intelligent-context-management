@@ -160,6 +160,50 @@ test("M2b assembly: a cold wait joins initialization; a rejected cold receipt st
     await other.dispose()
 })
 
+test("F1 assembly: activation close fences context capture already in flight", async () => {
+    const entered = deferred(), release = deferred()
+    const h = await harness({ beforeCapture: async () => { entered.resolve(); await release.promise } })
+    const runtime = (await h.setup())!
+    await h.core.drive.enroll(facts())
+    await runtime.owner.registration.hooks.preRender(facts())
+    const entry = runtime.owner.sessions.get(SESSION)!
+    const event = h.makeEvent("msg_f1_closing"), system = [...event.system]
+    const work = h.context(event)
+    try {
+        await entered.promise
+        h.activation.close() // disposal admission, before draining already-started work
+        assert.equal(runtime.owner.sessions.get(SESSION), entry)
+        release.resolve()
+        await work
+        assert.deepEqual(event.system, system)
+        assert.deepEqual(event.tail, [])
+        assert.deepEqual(runtime.driver.receipts(SESSION), [])
+    } finally { release.resolve(); await work.catch(() => {}); await runtime.dispose() }
+})
+
+test("F1 assembly: a late cold failure after close adds no fallback system contribution", async () => {
+    const entered = deferred(), release = deferred()
+    const h = await harness({ restore: async () => { entered.resolve(); await release.promise; throw new Error("cold failed after close") } })
+    const runtime = (await h.setup())!
+    await h.core.drive.enroll(facts())
+    const cold = runtime.owner.registration.hooks.preRender(facts())
+    const observedCold = cold.catch(() => {})
+    await entered.promise
+    const event = h.makeEvent("msg_f1_cold_closing"), system = [...event.system]
+    const work = h.context(event)
+    try {
+        // Let the existing context lane join the actual cold promise, then close.
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        h.activation.close()
+        release.resolve()
+        await Promise.all([observedCold, work])
+        assert.deepEqual(event.system, system)
+        assert.deepEqual(event.tail, [])
+        assert.equal(h.captures(), 0)
+        assert.ok(!h.warnings.some((text) => text.includes("cold preparation failed")))
+    } finally { release.resolve(); await Promise.allSettled([cold, work]); await runtime.dispose() }
+})
+
 test("M2b assembly: failed lazy import closes the owner before native callbacks exist and retains the original cause", async () => {
     const h = await harness({ runtimeFailure: true })
     await assert.rejects(h.setup(), /runtime failure/)

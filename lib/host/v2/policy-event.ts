@@ -30,13 +30,25 @@ const history = (policy: SessionState) => ({
  * A normal row changes none of these fields and performs no read or write.
  * `accumulationAnchor` is the zeroing's token anchor (`accumulationAnchorFor`): undefined is no
  * event, null the deferred anchor, a number the figure-currency anchor. */
-export function createPolicyEventWriter(core: ContextDomain, logger: Logger) {
+export function createPolicyEventWriter(core: ContextDomain, logger: Logger, authority: {
+    getSlot(sessionID: Session.ID): IcmV2OwnerSession | undefined
+    active(): boolean
+}) {
     return async (
         sessionID: Session.ID,
         entry: IcmV2OwnerSession,
         accumulationAnchor?: number | null,
     ): Promise<boolean> => {
-        const policy = entry.policy!
+        // A fresh Core head proves neither this map slot nor this policy lifetime.
+        // Capture only while owned; a revoked event never becomes successor intent.
+        const live = () => authority.active() && authority.getSlot(sessionID) === entry && !entry.released
+        if (!live()) return false
+        const policy = entry.policy
+        if (!policy) return false
+        const current = () => live() && entry.policy === policy
+        const check = () => {
+            if (!current()) throw new Error("ICM policy event lost its entry authority")
+        }
         const pendingReason = policy.persistPendingReason
         const before = entry.ownerState
         const wanted = history(policy)
@@ -46,8 +58,9 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger) {
         // diagnostic reason. Undefined means no event; null is the deferred anchor.
         const anchorEvent =
             accumulationAnchor !== undefined && accumulationAnchor !== before.accumulationAnchor
-        if (!changedFlags.length && !changedCounters.length && !anchorEvent) return true
+        if (!changedFlags.length && !changedCounters.length && !anchorEvent) return current()
         const view = await core.view(sessionID, { presented: false, boundary: "latest" })
+        if (!current()) return false
         if (view.released) {
             entry.released = true
             return false
@@ -86,12 +99,22 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger) {
                 next.initControlRecord = null
             return next
         }
-        const out = await commitIcmV2StateRebased(core, sessionID, {
-            base: view.revision,
-            author: { kind: "preparation" },
-            state: apply(fresh),
-            rebase: ({ state }) => apply(state),
-        })
+        let out: Awaited<ReturnType<typeof commitIcmV2StateRebased>>
+        try {
+            out = await commitIcmV2StateRebased(core, sessionID, {
+                base: view.revision,
+                author: { kind: "preparation" },
+                state: apply(fresh),
+                check,
+                rebase: ({ state }) => { check(); return apply(state) },
+            })
+        } catch (error) {
+            if (!current()) return false
+            throw error
+        }
+        // Acceptance may precede release while its reply arrives afterwards. Core
+        // keeps that fact; it grants no local publication to the revoked entry.
+        if (!current()) return false
         const log = logger.forSession(sessionID)
         if (out.status === "committed") {
             log.debug("Commit accepted", {
