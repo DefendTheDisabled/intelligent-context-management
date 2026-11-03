@@ -1360,6 +1360,8 @@ test("T-COMP-6/7 fresh state-only base and invocation-local basis; explicit refu
 })
 
 test("C-7 real normalization: correction identifies the applied revision; post-acceptance failures stay accepted", async () => {
+    // Scalar fixture billing identifies its arithmetic; actual accounting is qualified separately.
+    const price = (total: number) => ({ counter: "fixture-characters", total, pre: total, post: 0 })
     for (const failure of ["none", "read", "revalue", "correction"] as const) {
         const core = await setup(
                 [...sourceRows(), row(4, "floor_tail", "synthetic", { text: "floor" })].sort(
@@ -1372,7 +1374,7 @@ test("C-7 real normalization: correction identifies the applied revision; post-a
             graph: structuredClone(current.basis.policyGraph.graph),
             regions: {},
             state: state.ownerState,
-            delta: { total: 1 },
+            delta: price(1),
         }
         finished.graph.legacyCompressedMessageIds = [id("body"), id("floor_tail")]
         // A same-revision raw arrival makes the interior row Core's latest goal, unknown to the compiler.
@@ -1407,7 +1409,7 @@ test("C-7 real normalization: correction identifies the applied revision; post-a
                     if (failure === "revalue") throw new Error("post-acceptance counter failed")
                     return {
                         state: { ...state.ownerState, checkpointEpoch: 3 },
-                        delta: { total: 2 },
+                        delta: price(2),
                     }
                 },
             },
@@ -1419,7 +1421,7 @@ test("C-7 real normalization: correction identifies the applied revision; post-a
             assert.equal(result.correction?.ok, true)
             assert.deepEqual(saved.commits.at(-1)!.delta, {
                 correctsRevision: result.result.ok && result.result.revision,
-                value: { total: 2 },
+                value: price(2),
             })
         } else {
             assert.ok(result.normalizationError, failure)

@@ -623,8 +623,8 @@
   {
     "id": "REBASE_NEVER_CARRIES_THE_FIRST_BASIS_DELTA",
     "file": "lib/host/v2/state-commit.ts",
-    "from": "const second = await attempt(view.revision, next)",
-    "to": "const second = await attempt(view.revision, next, write.delta)",
+    "from": "const nextDelta = repriced ? next.delta : undefined",
+    "to": "const nextDelta = repriced ? next.delta : write.delta",
     "tests": ["tests/host-v2-state-commit.test.ts"],
     "pattern": "^K-8 rebased writer stale CAS recomputes on fresh normalized state and never carries first delta$",
     "expect": "killed"
@@ -684,21 +684,21 @@
     "expect": "killed"
   },
   {
-    "id": "PREPARED_ACKNOWLEDGEMENT_REQUIRES_THE_OFFER_MODE",
+    "id": "RECEIPT_REQUIRES_THE_OFFER_AUTHOR_POSITION",
     "file": "lib/host/v2/floor.ts",
-    "from": "offer.mode === report?.mode",
-    "to": "true",
+    "from": "commit.authorSeq !== offer.tail",
+    "to": "false",
     "tests": ["tests/host-v2-floor.test.ts"],
-    "pattern": "^prepared proof retains a genuinely accepted tier-zero queue for wrong-mode report$",
+    "pattern": "^receipt proof rejects matching products from a different stored preparation author position$",
     "expect": "killed"
   },
   {
-    "id": "PREPARED_QUEUE_CLEAR_REQUIRES_COMMIT_NOT_FALLBACK_OR_NONE",
+    "id": "FALLBACK_CANNOT_PUBLISH_TIER_ZERO_QUEUE_PRODUCTS",
     "file": "lib/host/v2/floor.ts",
-    "from": "report?.accepted === \"commit\" && batch.name === \"commit\"",
-    "to": "batch.name === \"commit\"",
+    "from": "...(tier0 ? { products: { graph: finished!.graph, regions: finished!.regions }, plan,",
+    "to": "...((tier0 || !!compiled) ? { products: { graph: finished!.graph, regions: finished!.regions }, plan,",
     "tests": ["tests/host-v2-floor.test.ts"],
-    "pattern": "^prepared proof retains a genuinely accepted tier-zero queue for (fallback|none) report$",
+    "pattern": "^T0 refusal falls back to independently priced withholding and keeps staged object$",
     "expect": "killed"
   },
   {

@@ -140,11 +140,20 @@ test(
                                 }
                                 const expected = v1.computeReconciliation(input)
                                 assert.equal(expected.readingUsable, true)
+                                const actual = computeReconciliation(input)
+                                assert.ok(actual.readingUsable, "v2 reading availability still equals pinned v1")
+                                // The process-only zeroing source fact is additive, not a changed v1
+                                // transition. Compare EVERY original field, and check the new fact
+                                // independently from pinned v1's epoch decision (these cases do not resume).
+                                const { resetsAccumulation, ...diagnostics } = actual.diagnostics
                                 assert.deepEqual(
-                                    computeReconciliation(input),
+                                    { ...actual, diagnostics },
                                     expected,
                                     `whole transition ${mode}/${delivery}/${status}/${count}/${signal}/${sight}`,
                                 )
+                                assert.equal(resetsAccumulation,
+                                    expected.transition.ordinary.epochRelation === "transition" ||
+                                    expected.transition.ordinary.epochRelation === "unestablished")
                                 const phase = reconcilePhaseOnFigure({
                                     state,
                                     config,

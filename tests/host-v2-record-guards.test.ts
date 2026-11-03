@@ -852,9 +852,15 @@ test("bridge normalization contract: failed correction or missing accepted effec
         }
         const bridge = recordsToolBridge(domain, () => h.slot, cfg(), log, {
             ...recordTestPolicy,
-            revalue: async () => ({
+            // Fixture billing still prices nothing; name its existing character counter
+            // so this boundary stub supplies the same arithmetic on X and Y.
+            valueApplication: async (input) => ({
+                ...await recordTestPolicy.valueApplication(input),
+                delta: { ...(input.finished.delta as object), counter: input.counter.kind },
+            }),
+            revalue: async (_sessionID, view, revision) => ({
                 state: { ...h.slot.ownerState, checkpointEpoch: 9 },
-                delta: { corrected: true },
+                delta: { ...(view.commits.find((commit) => commit.revision === revision)!.delta as object), corrected: true },
             }),
         })
         // The successful-Y arm deliberately returns no installation effects. Actual accepted

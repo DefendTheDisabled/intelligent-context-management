@@ -30,7 +30,14 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
     const activation = new Activation()
     let captures = 0
     const ctx: any = {
-        context: { ...core.domain, register: async (input: any) => { trace.push("register"); assert.deepEqual(trace.slice(0, 3), ["context", "model", "events"]); return core.domain.register(input) } },
+        context: { ...core.domain, register: async (input: any) => {
+            trace.push("register")
+            assert.deepEqual(trace, ["register"], "CP §2.3: capability precedes native registrations")
+            for (const hook of ["preRender", "project", "floor", "prepared", "lifecycle"])
+                assert.equal(typeof input.hooks[hook], "function", `the ${hook} callback frame already exists`)
+            const owner = await core.domain.register(input)
+            return { ...owner, dispose: async () => { trace.push("dispose-owner"); await owner.dispose() } }
+        } },
         session: {
             hook: async (name: string, cb: typeof context) => { assert.equal(name, "context"); trace.push("context"); context = cb; return { dispose: async () => { trace.push("dispose-context") } } },
             synthetic: async () => ({ id: "msg_waiting" }),
@@ -66,14 +73,14 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
         tools: { prune: { description: "fixture", input: {} }, "execute-management": { description: "fixture", input: {} } },
         system: [{ type: "text", text: "original" }], messages: [], tail: [], notices: { requestOnly: "allow", source: "user" } })
     return { setup, core, trace, logs, warnings, activation, context: (event: IcmV2ContextEvent) => context(event), makeEvent,
-        captures: () => captures, subscription: () => subscription, revisions }
+        captures: () => captures, subscription: () => subscription, hasContext: () => typeof context === "function", revisions }
 }
 
-test("M2b assembly: complete stack precedes one registration and lazy import; context identity is stable per row", async () => {
+test("M2b assembly: complete callback frame precedes one handshake; native hooks follow runtime and context identity stays stable", async () => {
     const h = await harness()
     let runtime!: NonNullable<Awaited<ReturnType<typeof h.setup>>>
     await assert.doesNotReject(async () => { runtime = (await h.setup())! })
-    assert.deepEqual(h.trace, ["context", "model", "events", "register", "runtime"])
+    assert.deepEqual(h.trace, ["register", "runtime", "context", "model", "events"])
     assert.deepEqual(h.subscription().types, ["session.moved"])
     assert.ok(h.subscription().signal instanceof AbortSignal)
     await h.core.drive.enroll(facts())
@@ -153,16 +160,12 @@ test("M2b assembly: a cold wait joins initialization; a rejected cold receipt st
     await other.dispose()
 })
 
-test("M2b assembly: failed lazy import cleans the complete callback stack and retains the original cause", async () => {
+test("M2b assembly: failed lazy import closes the owner before native callbacks exist and retains the original cause", async () => {
     const h = await harness({ runtimeFailure: true })
     await assert.rejects(h.setup(), /runtime failure/)
-    assert.ok(h.trace.includes("dispose-context"))
-    assert.ok(h.trace.includes("dispose-model"))
-    assert.ok(h.trace.includes("abort-events"))
+    assert.deepEqual(h.trace, ["register", "runtime-failed", "dispose-owner"])
+    assert.equal(h.hasContext(), false, "a failed capability/runtime activation registered no native callback")
     assert.equal(h.activation.closed, true)
-    const event = h.makeEvent("msg_after_failure")
-    await h.context(event)
-    assert.equal(event.system.length, 1)
     assert.equal(h.captures(), 0)
     const disabled = await harness({ disabled: true })
     assert.equal(await disabled.setup(), undefined)

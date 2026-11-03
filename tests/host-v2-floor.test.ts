@@ -714,6 +714,21 @@ test("receipt proof rejects an operator with matching tail, birth IDs and whole 
     assert.equal(t.slot.policy!.stagedOps[0], op)
 })
 
+test("receipt proof rejects matching products from a different stored preparation author position", async () => {
+    const t = await setup({ noNext: true }), op = await t.stage(), input = await t.inputFor()
+    const offered = await t.floor.floor(input)
+    assert.ok(offered.commit)
+    t.core.drive.append(raw(input.tailSeq + 1, "later_floor_author", [{ type: "text", text: "a later preparation" }]))
+    const accepted = await t.core.domain.commit(SESSION, { ...offered.commit, author: { kind: "preparation" } })
+    assert.ok(accepted.ok); if (!accepted.ok) return
+    const view = await t.core.domain.view(SESSION, { presented: false })
+    assert.equal(view.commits.at(-1)!.authorSeq, input.tailSeq + 1)
+    assert.deepEqual(view.commits.at(-1)!.delta, offered.commit.delta)
+    await t.floor.preRender({ ...t.f(), revision: accepted.revision })
+    assert.equal(t.floor.facts(SESSION), undefined)
+    assert.equal(t.slot.policy!.stagedOps[0], op)
+})
+
 for (const reported of ["wrong-mode", "fallback", "none", "absent"] as const)
 test(`own-ID proof consumes an accepted tier-zero queue independently of a ${reported} report`, async () => {
     const t = await setup(), op = await t.stage(), outcome = await t.core.drive.floor(await t.inputFor())
@@ -1268,7 +1283,8 @@ test("R81 original E differs from qualified P: cold settles supported E and late
             unavailable && body.profileId === before.counter.kind ? null : registry.resolveDescriptor(body) }),
     })
     try {
-        await h.prepare(t.f().reading)
+        await assert.doesNotReject(h.prepare(t.f().reading),
+            "supported primary E must settle even when historical P is unavailable")
         const settled = await h.core.domain.view(SESSION, { presented: false, bodies: true })
         const y = settled.commits.find((c) => (c.delta as any)?.correctsRevision === accepted.revision)!
         assert.ok(y, "unavailable historical P does not prevent primary E/statistics settlement")
