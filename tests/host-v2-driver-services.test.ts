@@ -500,46 +500,50 @@ test("Phase B R77: consumed/population graphs match the warm selector; suppressi
 })
 
 test("Phase B R77/R83: feature-off checks cold provenance once, not raw selection; obsolete facts never succeed", async () => {
-    const h = await harness()
-    try {
-        h.clearCalls()
-        await h.services.prepareRestoreSelection(facts())
-        assert.deepEqual(h.calls, { view: 1, allBodies: 0, targetedBodies: 0, readings: 0, changes: 0 },
-            "R83 must first learn whether the cold session is a fork, even with CP077 off")
-        await h.prepare()
-        h.clearCalls()
-        await h.services.prepareRestoreSelection({ ...facts(), revision: h.core.drive.snapshot().revision })
-        assert.deepEqual(h.calls, { view: 0, allBodies: 0, targetedBodies: 0, readings: 0, changes: 0 },
-            "an ordinary warm non-fork still adds no selection or provenance read")
-        const config = deepCloneConfig(h.config)
-        config.tools.settings.appliedCallPlaceholders = true
-        let unblock!: () => void, entered!: () => void, first = true
-        const gate = new Promise<void>((resolve) => { unblock = resolve })
-        const waiting = new Promise<void>((resolve) => { entered = resolve })
-        const context: ContextDomain = { ...h.core.domain, view: async (...args) => {
-            if (first) { first = false; entered(); await gate }
-            return h.core.domain.view(...args)
-        } }
-        const logger = { debug() {}, info() {}, warn() {}, error() {}, forSession() { return this } } as unknown as Logger
-        const options = { context, config, logger, ordinaryCounters: h.ordinaryCounters,
-            getSlot: () => undefined, applied: () => {}, queueDropped: () => {} }
-        const services = createIcmV2DriverServices(options)
-        const a = facts(), b = { ...a }
-        const obsolete = services.prepareRestoreSelection(a)
-        const rejected = assert.rejects(obsolete, IcmV2RestoreSelectionRefusal)
-        await waiting
-        await services.prepareRestoreSelection(b)
-        unblock()
-        await rejected
-        assert.throws(() => services.select(SESSION, { kind: "preparation", facts: a }), IcmV2RestoreSelectionRefusal)
-        assert.doesNotThrow(() => services.select(SESSION, { kind: "preparation", facts: b }))
-        services.dispose()
-        assert.throws(() => services.select(SESSION, { kind: "preparation", facts: b }), IcmV2RestoreSelectionRefusal)
-        const defect = new Error("unexpected producer defect")
-        const broken = createIcmV2DriverServices({ ...options, context: { ...context, view: async () => { throw defect } } })
-        await assert.rejects(broken.prepareRestoreSelection(a), (error) => error === defect)
-        broken.dispose()
-    } finally { await h.close() }
+    // Cold reads also own a settlement token. The warm twin has no such token:
+    // its generation check must reject obsolete work without borrowing that protection.
+    for (const warm of [false, true]) {
+        const h = await harness()
+        try {
+            h.clearCalls()
+            await h.services.prepareRestoreSelection(facts())
+            assert.deepEqual(h.calls, { view: 1, allBodies: 0, targetedBodies: 0, readings: 0, changes: 0 },
+                "R83 must first learn whether the cold session is a fork, even with CP077 off")
+            await h.prepare()
+            h.clearCalls()
+            await h.services.prepareRestoreSelection({ ...facts(), revision: h.core.drive.snapshot().revision })
+            assert.deepEqual(h.calls, { view: 0, allBodies: 0, targetedBodies: 0, readings: 0, changes: 0 },
+                "an ordinary warm non-fork still adds no selection or provenance read")
+            const config = deepCloneConfig(h.config)
+            config.tools.settings.appliedCallPlaceholders = true
+            let unblock!: () => void, entered!: () => void, first = true
+            const gate = new Promise<void>((resolve) => { unblock = resolve })
+            const waiting = new Promise<void>((resolve) => { entered = resolve })
+            const context: ContextDomain = { ...h.core.domain, view: async (...args) => {
+                if (first) { first = false; entered(); await gate }
+                return h.core.domain.view(...args)
+            } }
+            const logger = { debug() {}, info() {}, warn() {}, error() {}, forSession() { return this } } as unknown as Logger
+            const options = { context, config, logger, ordinaryCounters: h.ordinaryCounters,
+                getSlot: () => warm ? h.owner.sessions.get(SESSION) : undefined, applied: () => {}, queueDropped: () => {} }
+            const services = createIcmV2DriverServices(options)
+            const a = facts(), b = { ...a }
+            const obsolete = services.prepareRestoreSelection(a)
+            const rejected = assert.rejects(obsolete, IcmV2RestoreSelectionRefusal)
+            await waiting
+            await services.prepareRestoreSelection(b)
+            unblock()
+            await rejected
+            assert.throws(() => services.select(SESSION, { kind: "preparation", facts: a }), IcmV2RestoreSelectionRefusal)
+            assert.doesNotThrow(() => services.select(SESSION, { kind: "preparation", facts: b }))
+            services.dispose()
+            assert.throws(() => services.select(SESSION, { kind: "preparation", facts: b }), IcmV2RestoreSelectionRefusal)
+            const defect = new Error("unexpected producer defect")
+            const broken = createIcmV2DriverServices({ ...options, context: { ...context, view: async () => { throw defect } } })
+            await assert.rejects(broken.prepareRestoreSelection(a), (error) => error === defect)
+            broken.dispose()
+        } finally { await h.close() }
+    }
 })
 
 test("Phase B R77: restoration commits before cold publication; the real reader loads a fresh post-retirement view", async () => {

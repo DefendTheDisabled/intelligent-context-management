@@ -570,7 +570,7 @@
     "id": "PREPARED_ACKNOWLEDGES_OBJECTS_NOT_SAME_SCALAR_REPLACEMENTS",
     "file": "lib/host/v2/floor.ts",
     "from": "!remove.has(op)",
-    "to": "!accepted[0].offer.ops.some((captured) => captured.seq === op.seq)",
+    "to": "![...remove].some((captured) => captured.seq === op.seq)",
     "tests": ["tests/host-v2-floor.test.ts"],
     "pattern": "^prepared clearing acknowledges exact captured objects, not a same-scalar replacement$",
     "expect": "killed"

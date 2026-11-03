@@ -14,7 +14,7 @@
         "from": "pending.get(facts.sessionID) !== next",
         "to": "false",
         "tests": ["tests/host-v2-driver-services.test.ts"],
-        "pattern": "^Phase B R77: feature-off preparation does no selection read; obsolete async facts and defects are not successful fallbacks$",
+        "pattern": "^Phase B R77/R83: feature-off checks cold provenance once, not raw selection; obsolete facts never succeed$",
         "expect": "killed"
     },
     {

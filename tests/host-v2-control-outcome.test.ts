@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -71,4 +71,38 @@ test("M2a control baseline requires the named passing leaf, not a skipped header
     assert.equal(matchedPassingTest(unrelated + leaf("wanted control", "suite"), "^wanted"), false)
     assert.equal(matchedPassingTest(unrelated + leaf("wanted control").replace("ok 1", "not ok 1"), "^wanted"), false)
     assert.equal(matchedPassingTest(unrelated, "^wanted"), false)
+})
+
+test("control driver qualifies every cached baseline population before any mutant", () => {
+    const source = readFileSync(new URL("../scripts/m1b-guard-controls.mjs", import.meta.url), "utf8").replaceAll("\r\n", "\n")
+    const start = source.indexOf("for (const item of cases) {\n    const baselineKey")
+    const end = source.indexOf('marker.phase = "testing"', start)
+    assert.ok(start > 0 && end > start, "unique executable baseline qualification region")
+    assert.equal(source.indexOf("for (const item of cases) {\n    const baselineKey", start + 1), -1)
+    assert.ok(source.indexOf("writeFileSync(target,") > end, "no mutant write precedes qualification")
+    const execute = new Function("cases", "baselines", "test", "writeFileSync", "join", "root", "assert",
+        source.slice(start, end))
+    const cases = [
+        { id: "one", tests: ["tests/example.test.ts"], pattern: "^wanted$" },
+        { id: "same-population", tests: ["tests/example.test.ts"], pattern: "^wanted$" },
+        { id: "two", tests: ["tests/example.test.ts"], pattern: "^other$" },
+    ]
+    for (const mode of ["valid", "missing-leaf", "failed-status", "zero-pass"]) {
+        const calls: string[] = [], receipts: any[] = [], baselines = new Map()
+        const run = () => execute(cases, baselines, (item: typeof cases[number], receipt: string) => {
+            calls.push(receipt)
+            const second = item.id === "two"
+            const name = second ? (mode === "missing-leaf" ? "tests/example.test.ts" : "other") : "wanted"
+            const text = `ok 1 - ${name}\n  ---\n  duration_ms: 1\n  type: 'test'\n  ...\n`
+            return { status: second && mode === "failed-status" ? 1 : 0,
+                passes: second && mode === "zero-pass" ? 0 : 1,
+                named: matchedPassingTest(text, item.pattern), text }
+        }, (_file: string, value: string) => receipts.push(JSON.parse(value)), path.join, "virtual-root", assert)
+        if (mode === "valid") assert.doesNotThrow(run)
+        else assert.throws(run, assert.AssertionError, mode)
+        assert.deepEqual(calls, ["one-baseline.tap", "two-baseline.tap"], mode)
+        assert.equal(baselines.size, 2, "identical populations keep the existing cache key")
+        assert.equal(receipts.length, 1, "all baseline outcomes remain inspectable on refusal")
+        assert.equal(receipts[0].length, 2)
+    }
 })

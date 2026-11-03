@@ -184,7 +184,7 @@ const install = command(
     "install.txt",
 )
 assert.equal(install.status, 0, "isolated npm ci must succeed")
-marker.phase = "testing"
+marker.phase = "baselines"
 mark()
 const results = []
 const baselines = new Map()
@@ -212,22 +212,33 @@ function test(item, name) {
     }
 }
 for (const item of cases) {
-    const target = join(root, item.file),
-        original = readFileSync(target)
-    const text = original.toString("utf8"),
-        { index, length } = sitesOf(text, item)
     const baselineKey = JSON.stringify([item.tests, item.pattern])
-    let baseline = baselines.get(baselineKey)
-    if (!baseline) {
-        baseline = { ...test(item, `${item.id}-baseline.tap`), receipt: `${item.id}-baseline.tap` }
-        baselines.set(baselineKey, baseline)
-    }
+    if (!baselines.has(baselineKey))
+        baselines.set(baselineKey, { ...test(item, `${item.id}-baseline.tap`), receipt: `${item.id}-baseline.tap` })
+}
+// Same populations and cache as before, but establish all of them before the first mutant.
+// A late stale selector must not spend a partial campaign before its refusal is discovered.
+writeFileSync(join(root, "baselines.json"), JSON.stringify([...baselines].map(([key, value]) => ({
+    selection: JSON.parse(key), receipt: value.receipt, status: value.status,
+    passes: value.passes, named: value.named,
+})), null, 2) + "\n")
+for (const item of cases) {
+    const baseline = baselines.get(JSON.stringify([item.tests, item.pattern]))
     assert.equal(baseline.status, 0, `${item.id}: baseline must pass`)
     assert.ok(baseline.passes > 0, `${item.id}: pattern must execute a passing assertion case`)
     assert.ok(
         baseline.named,
         `${item.id}: a passing file with zero matching tests is not a baseline`,
     )
+}
+marker.phase = "testing"
+mark()
+for (const item of cases) {
+    const target = join(root, item.file),
+        original = readFileSync(target)
+    const text = original.toString("utf8"),
+        { index, length } = sitesOf(text, item)
+    const baseline = baselines.get(JSON.stringify([item.tests, item.pattern]))
     let mutant
     try {
         writeFileSync(target, text.slice(0, index) + item.to + text.slice(index + length))
