@@ -139,8 +139,8 @@
     "file": "lib/host/v2/restoration-pricing.ts",
     "from": "return value?.inputTransitions?.includes(key) === true",
     "to": "return !!value",
-    "tests": ["tests/host-v2-restoration-pricing.test.ts"],
-    "pattern": "^F2 actual normalized AP growth accepts only authoritative matching correction \\(wrong-transition, warm and cold\\)$",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F2 PUBLIC omitted AP author keeps full assumption through stale upkeep T0 birth and release$",
     "expect": "killed"
   },
   {

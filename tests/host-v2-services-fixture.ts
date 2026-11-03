@@ -36,6 +36,8 @@ export interface ServicesFixture {
     core: ReturnType<typeof createFake>
     context: ContextDomain
     services: ReturnType<typeof createIcmV2DriverServices>
+    applied: Pick<ReturnType<typeof createAppliedCallReconciler>, "status">
+    drainAppliedJobs: () => Promise<void>
     owner: ReturnType<typeof createIcmV2Owner>
     driver: ReturnType<typeof createIcmV2RequestDriver>
     ordinaryCounters: Awaited<ReturnType<typeof createOrdinaryCounterRegistry>>
@@ -65,6 +67,8 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     delivery?: "allow" | "refuse"
     synthetic?: Parameters<typeof createIcmV2RequestDriver>[0]["synthetic"]
     snapshot?: Parameters<typeof createFake>[1]["snapshot"]
+    core?: ReturnType<typeof createFake>
+    releaseLifecycle?: true
     reading?: Reading
     wrapCommit?: (commit: ContextDomain["commit"]) => ContextDomain["commit"]
     wrapView?: (view: ContextDomain["view"]) => ContextDomain["view"]
@@ -89,7 +93,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     const rows = inputs.model ? (inputs.rows ?? initialRows()).map((source) => source.message.type === "assistant"
         ? { ...source, message: { ...source.message, model: boundary } } : source) : (inputs.rows ?? initialRows())
     const apiModelID = inputs.model ? boundary.id : facts().apiModelID
-    const core = createFake(rows, { sessionID, budgets: inputs.budgets, snapshot: inputs.snapshot })
+    const core = inputs.core ?? createFake(rows, { sessionID, budgets: inputs.budgets, snapshot: inputs.snapshot })
     const calls = { view: 0, allBodies: 0, targetedBodies: 0, readings: 0, changes: 0 }
     const commits: Array<Parameters<ContextDomain["commit"]>[1]> = []
     const logs: string[] = [], dropped: number[] = []
@@ -142,14 +146,25 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
             return (async () => { await services.prepareRestoreSelection(f); await restore() })()
         },
         observeFacts: driver.observeFacts, observe: observation.seed, enrollmentReady: () => true,
-        invalidatePlaceholders: (sessionID) => { applied.invalidate(sessionID); services.invalidateSelection(sessionID) },
+        // Operator lifetime tests mirror assembly.ts's release-forgetting ports,
+        // rather than retaining the released lifetime's AP work in the new entry.
+        observeLifecycle: inputs.releaseLifecycle ? (event) => {
+            const entry = owner.sessions.get(event.sessionID)
+            if (event.type === "release") {
+                applied.forget(event.sessionID); driver.forget(event.sessionID); services.forget(event.sessionID)
+                if (entry) observation.forget(entry)
+            } else { applied.invalidate(event.sessionID); services.invalidateSelection(event.sessionID) }
+        } : undefined,
+        invalidatePlaceholders: (sessionID) => {
+            if (!inputs.releaseLifecycle) { applied.invalidate(sessionID); services.invalidateSelection(sessionID) }
+        },
         queueDropped: services.queueDropped,
         log: (text, data) => { logs.push(text); details.push({ text, data }) }, warn: (text) => logs.push(text),
     })
     const registration = await owner.register()
     await core.drive.enroll({ ...facts(), sessionID, model: boundary, apiModelID })
     let reading = inputs.reading
-    if (!reading && inputs.snapshot) reading = (await context.readings(sessionID, {})).at(-1)
+    if (!reading && (inputs.snapshot || inputs.core)) reading = (await context.readings(sessionID, {})).at(-1)
     if (!reading) {
         const base = await context.view(sessionID, { presented: false })
         await core.drive.prepared({ sessionID, assistantMessageID: id("reading"), attempt: 0,
@@ -182,7 +197,8 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     const sources = (e: IcmV2ContextEvent) => new Map(e.messages.slice(0, 4).map((message, index) => [message,
         { row: index === 0 ? id("goal") : index < 3 ? id("body") : id("reading"), ...(index === 1 || index === 2 ? { item: 0 } : {}) }]))
     const clearCalls = () => { calls.view = calls.allBodies = calls.targetedBodies = calls.readings = calls.changes = 0 }
-    return { config, core, context, services, owner, driver, ordinaryCounters, reading, prepare, event, sources, calls, clearCalls,
+    return { config, core, context, services, applied, drainAppliedJobs: async () => { await Promise.allSettled([...jobs]) },
+        owner, driver, ordinaryCounters, reading, prepare, event, sources, calls, clearCalls,
         commits, logs, details, logger, dropped, reconciles: () => reconciles,
         close: async () => { active = false; applied.dispose(); await Promise.allSettled(jobs); await registration.dispose();
             driver.dispose(); services.dispose(); observation.dispose() } }

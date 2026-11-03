@@ -13,7 +13,7 @@ import { createIcmV2Accounting } from "../lib/host/v2/accounting"
 import { createIcmV2Floor, floorNeed } from "../lib/host/v2/floor"
 import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
-import type { OwnerHooks, Reading, ContextDomain } from "../lib/host/v2/owner-contract"
+import type { OwnerHooks, Reading, ContextDomain, PreRenderFacts } from "../lib/host/v2/owner-contract"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
 import { decodeAccountingDelta, creditAfterReading, readingCount, accountingPriceIndex, type AccountingDelta } from "../lib/host/v2/accounting-facts"
 import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
@@ -51,6 +51,9 @@ import { harness as servicesHarness } from "./host-v2-services-fixture"
 import type { CoreRecord } from "../lib/host/v2/records/types"
 import { loadA3HostConversion } from "./host-v2-a3-phaseb-host"
 import { formatTokenCount } from "../lib/ui/utils"
+import { readAppliedCallAccounting } from "../lib/host/v2/applied-call-restorations"
+import { priceAppliedInputs, restorationPricer, transitionKey } from "../lib/host/v2/restoration-pricing"
+import { pendingRestorations } from "../lib/host/v2/restoration-facts"
 
 const id = (name: string) => `msg_floor_${name}` as Reading["assistantMessageID"]
 const usage = (n = 10000) => ({ input: n - 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } })
@@ -2024,10 +2027,10 @@ test(`A3 component residual recovery ${route}: actual queued relief cannot stran
 })
 
 async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" | "ordinary" | "old-goal", observe?: PublicCommitObserver,
-    options: { priorEpoch?: boolean; growthHeavy?: boolean; multi?: boolean; qualified?: boolean } = {}) {
+    options: { priorEpoch?: boolean; growthHeavy?: boolean; multi?: boolean; qualified?: boolean; body?: string; actualLabels?: boolean } = {}) {
     // No unused empty "next" row: explicit valuation includes missing raw rows,
     // whereas shown() omits an empty row. This fixture supplies its own executor.
-    const t = await setup({ noNext: true }), state = t.slot.policy!, goal = id("public_goal")
+    const t = await setup({ noNext: true, body: options.body, actualLabels: options.actualLabels }), state = t.slot.policy!, goal = id("public_goal")
     const offset = options.priorEpoch || options.qualified ? 1 : 0
     const goalSeq = (mixed ? 7 : 6) + offset, stageSeq = (mixed ? 10 : 7) + offset,
         readingSeq = (mixed ? 11 : 8) + offset + (options.multi ? 2 : 0), executeSeq = (mixed ? 12 : 9) + offset + (options.multi ? 2 : 0)
@@ -2256,7 +2259,7 @@ async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" 
     assert.deepEqual(goalAfter, { ...goalBefore, ...(drift ? { metadata: { source: "goal", goalID: "predicate-drift" } } : {}) },
         "normalization changed no source body, identity, time or authored input")
     return { t, state, goal, before, ordinary, reading, calls, revalues, valued, live, stored, saved, report, refusal,
-        staged, goalBefore, goalKept, range, args, current, unpromoted, prior, multiOps, notices, preExecuteB, executionEpoch }
+        staged, goalBefore, goalKept, range, args, current, unpromoted, prior, multiOps, notices, preExecuteB, executionEpoch, context, toolContext }
 }
 
 for (const qualified of [false, true])
@@ -2303,6 +2306,277 @@ test(qualified ? "R81 PUBLIC qualified GPT mixed-intent normalization retains B'
         ctx.diagnostic(JSON.stringify({ qualified, e: f.ordinary.profileId, stagedB: b.newSummaryTokens, committedB: bAfter,
             preExecuteB: f.preExecuteB, executionEpoch: f.executionEpoch, sparseB: accepted.effects.perIntentSummaryAfter.has(b.seq) }))
     } finally { restore() }
+})
+
+for (const omitAuthor of [true, false])
+test(omitAuthor ? "F2 PUBLIC omitted AP author keeps full assumption through stale upkeep T0 birth and release" :
+    "F2 PUBLIC visible AP author spends its exact T0 head proof after release", { timeout: 30_000 }, async (ctx) => {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    type Harness = Awaited<ReturnType<typeof servicesHarness>>
+    let warm: Harness | undefined, h: Harness | undefined
+    let releaseFirst!: () => void, releaseFresh!: () => void
+    let edge = "produce A/B"
+    try {
+        const f = await publicExecuteNormalizationFixture(false, undefined, undefined,
+            { growthHeavy: true, body: "source material ".repeat(3000), actualLabels: true })
+        assert.equal(f.refusal, undefined, String(f.refusal))
+        const { t } = f, core = t.core, authorID = id("public_stage"), callID = "call_public_compress"
+        const originalAuthor = core.drive.snapshot().rows.find((row) => row.message.id === authorID)!.message
+        assert.ok(originalAuthor.type === "assistant")
+        const originalCall = originalAuthor.content.find((part) => part.type === "tool" && part.id === callID)!
+        assert.ok(originalCall.type === "tool")
+        const full = structuredClone(originalCall.state.input)
+        let tail = Math.max(...core.drive.snapshot().rows.map((row) => row.seq))
+        const change = (config: typeof t.c, enabled: boolean) => {
+            Object.assign(config, structuredClone(t.c))
+            config.contextAwareness.mode = "optimize"; config.contextAwareness.modelModes = {}
+            config.contextAwareness.overflowProtection.safetyMargin = 0
+            config.tools.settings.appliedCallPlaceholders = enabled
+        }
+        const tools = (service: Harness): ManageToolContext => ({ ...f.context, ...service.services.toolBridge,
+            config: service.config, logger: service.logger, getState: () => service.services.getState(SESSION) })
+        const render = async (service: Harness, facts: PreRenderFacts, name: string) => {
+            // Core loads AFTER preRender (which can install the label template).
+            // A later context-hook K8 write does not change this loaded revision.
+            const loadedRevision = (await core.domain.view(SESSION, { presented: false })).revision
+            const sent = await t.shown()
+            assert.equal((await core.domain.view(SESSION, { presented: false })).revision, loadedRevision)
+            const input = { ...facts, revision: loadedRevision, assistantMessageID: id(name), attempt: 0, ...sent }
+            const projection = await service.owner.registration.hooks.project(input)
+            return { sent, projection, loadedRevision, event: { ...service.event(name), assistantMessageID: id(name),
+                messages: [...sent.request.messages], system: [...sent.request.system], tail: [] as Message[] } }
+        }
+        const prepared = async (service: Harness, facts: PreRenderFacts, name: string) => {
+            const shown = await render(service, facts, name)
+            const revision = shown.loadedRevision
+            await core.drive.prepared({ sessionID: SESSION, assistantMessageID: id(name), attempt: 0,
+                revision, boundary: facts.model, request: shown.sent.request })
+            return revision
+        }
+        warm = await servicesHarness((config) => change(config, false), { core, reading: f.reading })
+        assert.equal(warm.core, core)
+        let factsNow = await warm.prepare(f.reading)
+        await warm.services.toolBridge.readPolicyView(SESSION)
+        const bTarget = omitAuthor ? authorID : id("spare"), bRef = warm.services.getState(SESSION).messageRefs.byRawId.get(bTarget)
+        assert.ok(bRef)
+        warm.services.getState(SESSION).contextAwareness.managementPhaseActive = true // deliberate tool-phase fixture only
+        const bArgs = { topic: "Historical author membership", content: { startId: bRef, endId: bRef, summary: "B retained evidence." } }
+        await prepared(warm, factsNow, "tuple_b_stage")
+        core.drive.append(raw(++tail, "tuple_b_stage", [tool("call_tuple_b", "queued", "compress", {
+            state: { status: "completed", input: bArgs, content: [{ type: "text", text: "queued" }] } })]))
+        assert.match(String(await createCompressTool(tools(warm)).execute(bArgs, f.toolContext("tuple_b_stage", "call_tuple_b"))), /Queued compress/)
+        core.drive.reading({ assistantMessageID: id("tuple_b_stage"), tokens: usage() })
+        const bReading = (await core.domain.readings(SESSION, {})).find((reading) => reading.assistantMessageID === id("tuple_b_stage"))!
+        factsNow = await warm.prepare(bReading)
+        await prepared(warm, factsNow, "tuple_b_execute")
+        core.drive.append(raw(++tail, "tuple_b_execute", [tool("call_tuple_b_execute", "", "execute-management", {
+            state: { status: "running", input: {}, metadata: {} }, time: { created: tail * 100 },
+        })], { time: { created: tail * 100 } }))
+        assert.match(String(await createExecuteTool(tools(warm)).execute({}, f.toolContext("tuple_b_execute", "call_tuple_b_execute"))), /Executed: 1 op/)
+        const historical = await core.domain.view(SESSION, { presented: false, bodies: true })
+        assert.ok(historical.records.some((entry) => !entry.retired && (entry.meta as any)?.blockId === 1), "B must leave A's actual b1 product live")
+        assert.equal((await core.domain.bodies(SESSION, undefined, { presented: true, boundary: t.f().model })).some((row) => row.id === authorID), !omitAuthor)
+        assert.equal(historical.records.some((entry) => (entry.meta as any)?.kind === "applied-call"), false)
+        factsNow = await warm.prepare(bReading)
+        await prepared(warm, factsNow, "tuple_initial_reading")
+        core.drive.append(raw(++tail, "tuple_initial_reading", [{ type: "text", text: "observed before enabled activation" }]))
+        core.drive.reading({ assistantMessageID: id("tuple_initial_reading"), tokens: usage(80_000) })
+        const initialReading = (await core.domain.readings(SESSION, {})).find((reading) => reading.assistantMessageID === id("tuple_initial_reading"))!
+        await warm.close(); warm = undefined
+
+        let firstSeen = false, freshSeen = false, holdFresh = false, lastBodyHead = -1, readyBase = -1
+        let firstEntered!: () => void, freshEntered!: () => void
+        const first = new Promise<void>((resolve) => { firstEntered = resolve }), fresh = new Promise<void>((resolve) => { freshEntered = resolve })
+        const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve }), freshGate = new Promise<void>((resolve) => { releaseFresh = resolve })
+        const writes: { input: PublicCommit; result: PublicResult }[] = []
+        edge = "enabled activation and original ready birth"
+        h = await servicesHarness((config) => change(config, true), { core, reading: initialReading, releaseLifecycle: true,
+            wrapView: (view) => async (...args) => { const result = await view(...args)
+                if (args[1]?.bodies && args[1]?.boundary === undefined) lastBodyHead = result.revision
+                return result },
+            wrapBodies: (bodies) => async (...args) => { const result = await bodies(...args)
+                if (args[1]?.includes(authorID) && h?.applied.status(SESSION).running) {
+                    if (!firstSeen) { firstSeen = true; readyBase = lastBodyHead; firstEntered(); await firstGate }
+                    else if (holdFresh && !freshSeen) { freshSeen = true; freshEntered(); await freshGate }
+                }
+                return result },
+            wrapCommit: (commit) => async (session, input) => { const result = await commit(session, input)
+                writes.push({ input: structuredClone(input), result: structuredClone(result) }); return result },
+        })
+        assert.equal(h.core, core)
+        const capacity = { context: 100_000, input: 100_000, output: 32_000, ceiling: 68_000, auto: false }
+        factsNow = await h.prepare(initialReading, capacity)
+        await Promise.race([first, h.drainAppliedJobs().then(() => assert.ok(firstSeen, "the actual background must read A's author"))])
+        releaseFirst(); await h.drainAppliedJobs()
+        assert.ok(h.applied.status(SESSION).ready); assert.equal(h.applied.status(SESSION).running, false)
+        const readyHead = (await core.domain.view(SESSION, { presented: false })).revision
+        assert.equal(readyBase, readyHead, "the first ready birth is bound to its real current read")
+        assert.equal(writes.some(({ input, result }) => result.ok && input.records.some((record) =>
+            record.kind === "replace" && record.field === "tool.input" && record.target.messageID === authorID)), false)
+        const entry = h.owner.sessions.get(SESSION)!, ordinary = activeOrdinaryCounter(entry.policy!)
+        const counter: OverflowTokenCounter = { kind: ordinary.profileId, count: (text) => ordinary.count(text), countBatch: (texts) => ordinary.countBatch(texts) }
+        edge = "context-hook K8 event"
+        const beforeContext = await render(h, factsNow, "tuple_q")
+        assert.equal(beforeContext.projection.overTrigger, false)
+        assert.equal(entry.policy!.contextAwareness.managementPhaseActive, false)
+        assert.equal(entry.ownerState.activated, false)
+        await h.driver.context(beforeContext.event)
+        const policyHead = (await core.domain.view(SESSION, { presented: false })).revision
+        assert.ok(policyHead > readyBase, "a real context-hook K8 event must stale the already-ready birth")
+        assert.ok(entry.policy!.contextAwareness.managementPhaseActive)
+        ctx.diagnostic(JSON.stringify({ edge: "context-K8", omitAuthor, readyBase, policyHead, phase: entry.policy!.phaseReason,
+            writes: writes.map(({ input, result }) => ({ base: input.base, records: input.records.length, result,
+                stateActivated: input.state && decodeIcmV2State(input.state).activated })) }))
+        assert.ok(writes.some(({ input, result }) => result.ok && result.revision === policyHead && input.records.length === 0 &&
+            input.state && decodeIcmV2State(input.state).activated))
+        assert.ok(h.applied.status(SESSION).ready)
+
+        await h.services.toolBridge.readPolicyView(SESSION)
+        const ref = [...entry.policy!.manageableIdMap].find(([, call]) => call === "call_body")?.[0]
+        assert.ok(ref)
+        const qArgs = { targets: [{ id: ref, distillation: "Q retained evidence" }] }
+        const initialRequest = { ...beforeContext.sent.request, system: beforeContext.event.system,
+            messages: [...beforeContext.event.messages, ...beforeContext.event.tail] }
+        // Native ContextPrepare.observe keeps the loaded presentation revision
+        // through context-hook K8 writes; bind R to that actual load, not head.
+        edge = "initial final-request project"
+        const initialProjection = await h.owner.registration.hooks.project({ ...factsNow, revision: beforeContext.loadedRevision,
+            assistantMessageID: id("tuple_q"), attempt: 0, request: initialRequest, sources: beforeContext.sent.sources })
+        assert.equal(initialProjection.overTrigger, false, "the capacity-entry request must remain sendable before Q exists")
+        const initialFloor = await core.drive.floor({ sessionID: SESSION, revision: beforeContext.loadedRevision, tailSeq: tail,
+            mode: "prepare", projected: initialProjection.figure })
+        assert.equal(initialFloor.floor.accepted, "none")
+        await core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("tuple_q"), attempt: 0,
+            revision: beforeContext.loadedRevision, boundary: factsNow.model, request: initialRequest, floor: initialFloor.floor })
+        core.drive.append(raw(++tail, "tuple_q", [tool("call_tuple_q", "queued", "extract-distill", {
+            state: { status: "completed", input: qArgs, content: [{ type: "text", text: "queued" }] } })]))
+        assert.match(String(await createDistillTool(tools(h)).execute(qArgs, f.toolContext("tuple_q", "call_tuple_q"))), /Queued/)
+        core.drive.reading({ assistantMessageID: id("tuple_q"), tokens: usage(80_000) })
+        const reading = (await core.domain.readings(SESSION, {})).find((item) => item.assistantMessageID === id("tuple_q"))!
+        assert.equal(reading.revision, beforeContext.loadedRevision)
+        core.drive.append({ seq: ++tail, message: decodeRow({ id: id("tuple_growth"), type: "user", text: "actual post-R growth ".repeat(1400), time: { created: tail * 100 } }) })
+        holdFresh = true
+        const attemptStart = writes.length
+        edge = "next preparation stale ready attempt"
+        factsNow = await h.prepare(reading, capacity)
+        await Promise.race([fresh, h.drainAppliedJobs().then(() => assert.ok(freshSeen, "a fresh optional read must remain outstanding, not commit immediately"))])
+        const attempts = writes.slice(attemptStart).filter(({ input }) => input.records.some((record) =>
+            record.kind === "replace" && record.field === "tool.input" && record.target.messageID === authorID))
+        assert.equal(attempts.length, 1, "restoring ignores the birth-only ready; optional makes one stale attempt")
+        assert.equal(attempts[0].input.base, readyBase)
+        assert.ok(!attempts[0].result.ok && attempts[0].result.rejected.every((item) => item.code === "stale-base"))
+        assert.equal((await core.domain.view(SESSION, { presented: false })).records.some((record) =>
+            !record.retired && (record.meta as any)?.kind === "applied-call" && record.targets.includes(authorID)), false)
+
+        edge = "next real project and fresh tier zero"
+        const next = await render(h, factsNow, "tuple_floor")
+        await h.driver.context(next.event)
+        const requestFinal = { ...next.sent.request, system: next.event.system, messages: [...next.event.messages, ...next.event.tail] }
+        const projection = await h.owner.registration.hooks.project({ ...factsNow, revision: next.loadedRevision, assistantMessageID: id("tuple_floor"), attempt: 0,
+            request: requestFinal, sources: next.sent.sources })
+        const beforeFrame = h.services.accounting.getFrame(SESSION)!
+        assert.equal(beforeFrame.view.messages.some((message) => message.info.id === authorID), !omitAuthor)
+        assert.ok(projection.overTrigger, "the real next request must need tier-zero recovery")
+        const base = next.loadedRevision
+        const outcome = await core.drive.floor({ sessionID: SESSION, revision: base, tailSeq: tail, mode: "prepare", projected: projection.figure })
+        assert.equal(outcome.floor.accepted, "commit", JSON.stringify({ outcome, logs: h.logs }))
+        const applied = await core.domain.view(SESSION, { presented: false, bodies: true })
+        const head = applied.records.find((record) => !record.retired && (record.meta as any)?.kind === "applied-call" && record.targets.includes(authorID))!
+        assert.ok(head?.record?.kind === "replace" && head.record.field === "tool.input")
+        const r = head.createdSeq, original = applied.commits.find((commit) => commit.revision === r)!
+        assert.ok(reading.revision! < r); assert.equal(original.deltaStale, false)
+        const price = decodeAccountingDelta(original.delta, counter.kind)!
+        assert.ok(price && [price.total, price.pre, price.post].every(Number.isFinite))
+        assert.deepEqual(price.body, { profileId: ordinary.profileId, algorithmRevision: ordinary.algorithmRevision, assetId: ordinary.assetId })
+        assert.ok(price.scopes?.some((scope) => scope.assistantMessageID === reading.assistantMessageID && scope.revision === reading.revision))
+        const key = transitionKey(authorID, callID, null, head.id)
+        assert.equal(price.inputTransitions?.includes(key) ?? false, !omitAuthor)
+        assert.notEqual(head.id, attempts[0].input.records.find((record) => record.kind === "replace" && record.target.messageID === authorID)!.id,
+            "the floor must freshly plan H, never rebase the rejected ready record")
+        edge = "accepted floor publication"
+        factsNow = await h.prepare(reading, capacity)
+        await render(h, factsNow, "tuple_floor")
+        const afterFrame = h.services.accounting.getFrame(SESSION)!
+        assert.equal(afterFrame.view.messages.some((message) => message.info.id === authorID), !omitAuthor)
+        assert.equal(entry.policy!.stagedOps.length, 0, "actual floor acceptance must publish the real queue install")
+        assert.equal(h.services.floorFacts(SESSION)?.recordIDs.includes(head.id), true)
+        const readingsBeforeRelease = await core.domain.readings(SESSION, {})
+        const writesBeforeRelease = writes.length
+        edge = "operator release and reenroll"
+        await core.domain.release(SESSION)
+        const released = await core.domain.view(SESSION, { presented: false, bodies: true })
+        assert.equal(released.released, true); assert.equal(released.state, undefined); assert.equal(released.template, null)
+        assert.ok(released.records.every((record) => record.retired?.reason === "released"))
+        const releaseRevision = released.revision
+        assert.deepEqual(await core.domain.reenroll(SESSION), { ok: true })
+        await core.drive.enroll({ ...facts(), model: factsNow.model, apiModelID: factsNow.apiModelID })
+        factsNow = await h.prepare(reading, capacity)
+        const restored = h.owner.sessions.get(SESSION)!
+        assert.notEqual(restored, entry)
+        await render(h, factsNow, "tuple_operator_restore")
+        const view = await core.domain.view(SESSION, { presented: false, bodies: true })
+        assert.equal(view.fork, undefined)
+        assert.deepEqual(await core.domain.readings(SESSION, {}), readingsBeforeRelease, "release/reenroll must preserve the actual bound R with no new usage")
+        assert.equal(view.commits.find((commit) => commit.revision === r)!.deltaStale, false)
+        const freshPrice = accountingPriceIndex(restored.accounting!, counter.kind).get(r)!
+        assert.equal(freshPrice.revision, r); assert.deepEqual(freshPrice.value, price)
+        assert.equal(writes.slice(writesBeforeRelease).some(({ input, result }) => result.ok && input.records.some((record) =>
+            record.kind === "replace" && record.field === "tool.input" && record.target.messageID === authorID)), false)
+        const currentCounter = activeOrdinaryCounter(restored.policy!)
+        assert.deepEqual([currentCounter.profileId, currentCounter.algorithmRevision, currentCounter.assetId],
+            [ordinary.profileId, ordinary.algorithmRevision, ordinary.assetId])
+        edge = "restored authoritative AP arithmetic"
+        const timeline = await readAppliedCallAccounting(h.context, { sessionID: SESSION, revision: view.revision }, { afterRevision: reading.revision!, view })
+        const call = timeline.calls.find((call) => call.messageID === authorID && call.callID === callID)!
+        assert.ok(call); assert.deepEqual(call.full, full); assert.equal(call.atReading, null); assert.equal(call.current, null)
+        assert.deepEqual(call.transitions.map((item) => [item.revision, item.before?.recordID ?? null, item.after?.recordID ?? null]),
+            [[r, null, head.id], [releaseRevision, head.id, null]])
+        const prices = priceAppliedInputs(restored.accounting!, timeline, reading, counter, true)
+        const priced = prices.find((item) => item.messageID === authorID && item.callID === callID)!
+        const fullCost = counter.count(JSON.stringify(full)), hiddenCost = counter.count(JSON.stringify(head.record.value)), delta = fullCost - hiddenCost
+        assert.ok(delta > 0)
+        assert.equal(priced.assumed, omitAuthor ? fullCost : hiddenCost)
+        const frame = h.services.accounting.getFrame(SESSION)!, partition = applicationPartition(frame.view.messages, reading)
+        assert.ok(frame.view.messages.some((message) => message.info.id === authorID))
+        const scope = { facts: restored.accounting!, pending: pendingRestorations(restored.accounting!, reading), reading, counter,
+            covered: partition.preAnchorMessageIds, anchorMessageID: partition.anchorMessageId, strict: true }
+        const total = restorationPricer({ ...scope, inputs: prices })(frame.view.messages)
+        const commonInputs = prices.map((item) => item === priced ? { ...item, assumed: fullCost } : item)
+        const common = restorationPricer({ ...scope, inputs: commonInputs })(frame.view.messages)
+        assert.equal(total - common, omitAuthor ? 0 : delta, "isolate A's actual AP term; body/carrier/label terms are not assumed zero")
+        // Explicit release is excluded from generic retirement restoration. Keep
+        // its ACTUAL common terms, without assuming either total=0 or common>0.
+        const actual = frame.counter, actualPrice = accountingPriceIndex(restored.accounting!, actual.kind).get(r)!
+        assert.ok(actualPrice); assert.equal(actualPrice.revision, r)
+        assert.deepEqual(actualPrice.value, decodeAccountingDelta(original.delta, actual.kind))
+        assert.equal(actualPrice.value.inputTransitions?.includes(key) ?? false, !omitAuthor)
+        assert.deepEqual(frame.reading, reading)
+        const actualPrices = priceAppliedInputs(restored.accounting!, timeline, reading, actual, true)
+        const actualInput = actualPrices.find((item) => item.messageID === authorID && item.callID === callID)!
+        const actualFull = actual.count(JSON.stringify(full)), actualHidden = actual.count(JSON.stringify(head.record.value))
+        const actualDelta = actualFull - actualHidden
+        assert.ok(actualDelta > 0); assert.equal(actualInput.assumed, omitAuthor ? actualFull : actualHidden)
+        const actualScope = { ...scope, counter: actual }
+        const actualTotal = restorationPricer({ ...actualScope, inputs: actualPrices })(frame.view.messages)
+        assert.equal(frame.restoration(frame.view.messages), actualTotal, "the observed projection uses these same authoritative AP operands")
+        const actualCommon = restorationPricer({ ...actualScope,
+            inputs: actualPrices.map((item) => item === actualInput ? { ...item, assumed: actualFull } : item) })(frame.view.messages)
+        assert.equal(actualTotal - actualCommon, omitAuthor ? 0 : actualDelta)
+        ctx.diagnostic(JSON.stringify({ omitAuthor, readyBase, policyHead, staleBase: attempts[0].input.base, r, releaseRevision,
+            readingRevision: reading.revision, counter: counter.kind, key, hasKey: price.inputTransitions?.includes(key) ?? false,
+            fullCost, hiddenCost, delta, total, common, ap: total - common,
+            actualCounter: actual.kind, actualDelta, actualTotal, actualCommon, actualAP: actualTotal - actualCommon, projected: frame.figure }))
+    } catch (error) {
+        const slot = h?.owner.sessions.get(SESSION), data = h && slot ? h.services.accounting.request(slot) : undefined
+        ctx.diagnostic(JSON.stringify({ failedEdge: edge, expected: slot?.accounting?.expectedRevision,
+            presentation: slot?.accounting?.presentationRevision, latest: slot?.latestViewRevision, request: data?.revision,
+            applied: slot && h ? h.applied.status(SESSION) : undefined, error: String(error) }))
+        throw error
+    } finally {
+        releaseFirst?.(); releaseFresh?.()
+        await warm?.close(); await h?.close()
+        restore()
+    }
 })
 
 test("R81 actual labels + old/new WH + AP hide compose in the final source-executed request", async () => {
