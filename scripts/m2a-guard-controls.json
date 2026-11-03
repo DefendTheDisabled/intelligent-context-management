@@ -871,5 +871,140 @@
     "tests": ["tests/host-v2-floor.test.ts"],
     "pattern": "^F3 composed after-figure: removed R keeps full-fallback restoration EXTRA$",
     "expect": "killed"
+  },
+  {
+    "id": "F2_OLD_M2_MISSING_DIGEST_IS_NOT_CLEAR_INTENT",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "if (!same && (!fork || original.parentSessionId === sessionID)) return",
+    "to": "if (!same && (!fork || original.parentSessionId === sessionID || proof !== digest)) return",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 old M2 producer no-digest fork recovery ",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_PRESENT_DIGEST_MUST_MATCH_CREATION_PRODUCT",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "if (proof !== undefined && proof !== digest) return",
+    "to": "if (false) return",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 no-digest same-session retention and present-wrong-digest rejection remain distinct$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_FORK_DOES_NOT_AUTHORIZE_SAME_SESSION_DISAGREEMENT",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "if (!same && (!fork || original.parentSessionId === sessionID)) return",
+    "to": "if (!same && !fork) return",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 same-session locator disagreement is not repaired merely because a fork exists$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_REBIND_PRESERVES_SUBAGENT_IDENTITY",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "current: { ...original, ...parent }",
+    "to": "current: { ...original, ...parent, childSessionId: sessionID }",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 old M2 producer no-digest fork recovery ",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_ORIGINAL_CHILD_IS_INDEPENDENT_OF_FRESH_CLASSIFICATION",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "target.childSessionId !== outcome.witness.childSessionId",
+    "to": "false",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 original region locator is independent of fresh classification: childSessionId",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_RETIRE_EVERY_LIVE_UNMASKED_SIBLING",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "retire.push(...siblings.map((entry) => entry.id))",
+    "to": "retire.push(head.id)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F2 public compress/execute retires all eligible siblings before valuation and the original bound installs once$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_MASKED_RECORD_IS_NOT_A_LIVE_SIBLING",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "!entry.retired && !entry.masked &&",
+    "to": "!entry.retired &&",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 withholding scope uses the full message/item/field key and excludes retired, masked and nonrecoverable entries$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_RETIRED_RECORD_IS_NOT_A_LIVE_SIBLING",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "!entry.retired && !entry.masked &&",
+    "to": "!entry.masked &&",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 withholding scope uses the full message/item/field key and excludes retired, masked and nonrecoverable entries$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_RECOVERABLE_IS_AN_ADMISSION_CONDITION",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "entry.record?.kind === \"replace\" && entry.record.recoverable === true",
+    "to": "entry.record?.kind === \"replace\"",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 withholding scope uses the full message/item/field key and excludes retired, masked and nonrecoverable entries$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_SIBLING_KEY_INCLUDES_FIELD",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "record.target.messageID, record.target.callID ?? record.target.ordinal ?? null, record.field,",
+    "to": "record.target.messageID, record.target.callID ?? record.target.ordinal ?? null, \"tool.output\",",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 withholding scope uses the full message/item/field key and excludes retired, masked and nonrecoverable entries$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_ZERO_ORDINAL_IS_NOT_ABSENT_ITEM",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "record.target.callID ?? record.target.ordinal ?? null",
+    "to": "record.target.callID ?? record.target.ordinal ?? 0",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 withholding scope uses the full message/item/field key and excludes retired, masked and nonrecoverable entries$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_PUBLIC_INITIAL_RETIREMENT_PRECEDES_VALUATION",
+    "file": "lib/host/v2/records/tool-bridge.ts",
+    "from": "finished = { ...finished, withholding: planWithholdingRecovery(basis, finished, slot.policy!, config, logger) }",
+    "to": "finished = { ...finished, withholding: { retire: [], records: [] } }",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F2 public compress/execute retires all eligible siblings before valuation and the original bound installs once$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_T0_INITIAL_RETIREMENT_PRECEDES_VALUATION",
+    "file": "lib/host/v2/floor.ts",
+    "from": "finished = { ...finished, withholding: planWithholdingRecovery(basis, finished, live, config, logger) }",
+    "to": "finished = { ...finished, withholding: { retire: [], records: [] } }",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F2 T0 initial retirement and independent fallback \\(accepted primary\\)$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_FALLBACK_STARTS_FROM_ORIGINAL_QUOTES",
+    "file": "lib/host/v2/floor.ts",
+    "from": "const scopes = tier0 ? afterQuotes : quotes, view = scopes.get(recovery.kind)!.view",
+    "to": "const scopes = afterQuotes, view = scopes.get(recovery.kind)!.view",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F2 T0 initial retirement and independent fallback \\(rejected primary\\)$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_RETIREMENT_ONLY_EARNS_ZERO_MANAGEMENT_CREDIT",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "management = input.finished.purpose === \"withholding-recovery\" ? 0 : raw.total",
+    "to": "management = raw.total",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 real pre-load writer retires every restored WH sibling:",
+    "expect": "killed"
   }
 ]

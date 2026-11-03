@@ -1,4 +1,4 @@
-import { tool } from "@opencode-ai/plugin"
+import { tool } from "../host/tool"
 import type { ManageToolContext } from "./types"
 import { executePruneOperation } from "./prune-shared"
 import { loadPrompt } from "../prompts"

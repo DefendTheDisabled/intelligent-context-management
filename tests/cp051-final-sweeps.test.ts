@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { readdirSync, readFileSync, statSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { join, relative } from "node:path"
 
 const root = process.cwd()
@@ -67,22 +67,21 @@ describe("CP-ctx-051 lane G — final-tip static sweeps", () => {
             },
             {
                 name: token("legacyFloor", "Demoted"),
-                allowedTests: new Map([["tests/fork-state.test.ts", 3]]),
+                allowedTests: new Map<string, number>(),
             },
             {
                 name: token("viewRepair", "MessageIds"),
-                allowedTests: new Map([
-                    ["tests/fork-state.test.ts", 1],
-                    ["tests/human-surfaces.test.ts", 1],
-                ]),
+                allowedTests: new Map([["tests/human-surfaces.test.ts", 1]]),
             },
             {
                 name: token("collectLegacy", "ExactAncestry"),
-                allowedTests: new Map([["tests/fork-state.test.ts", 1]]),
+                allowedTests: new Map<string, number>(),
             },
         ]
 
         for (const { name, allowedTests } of retired) {
+            // M2b removed v1 fork-state and its retired-symbol probes. No new
+            // exception replaces them: the human-surface negative is the sole survivor.
             const found = occurrences(name)
             assert.deepEqual(
                 found.filter((line) => line.path.startsWith("lib/")),
@@ -105,6 +104,8 @@ describe("CP-ctx-051 lane G — final-tip static sweeps", () => {
                 1,
                 `${name} positive control fires through the same whole-line matcher`,
             )
+            assert.equal(occurrences(name, [{ ...seeded, text: `const ${name.slice(0, -1)} = 1` }]).length, 0,
+                `${name} confusable negative passes the same matcher`)
         }
     })
 
@@ -126,6 +127,8 @@ describe("CP-ctx-051 lane G — final-tip static sweeps", () => {
             2,
             "a duplicate-definition seed makes the uniqueness sweep fail",
         )
+        assert.equal(definitions(shared, [{ ...seeded, text: `const value = ${shared}(state)` }]).length, 0,
+            "a caller is not a second definition")
     })
 
     it("pins the durable-floor helper to one converted-state caller class", () => {
@@ -152,11 +155,12 @@ describe("CP-ctx-051 lane G — final-tip static sweeps", () => {
         // direct floor callers are the retained counterfactual/accounting/bind consumers.
 
         const persistence = readFileSync(join(root, "lib/state/persistence.ts"), "utf8")
-        const fork = readFileSync(join(root, "lib/fork.ts"), "utf8")
-        // Lane 6 moves conversion to the owned sidecar transaction; current fork snapshots
-        // are already graph-authoritative, not a second unmarked-floor conversion entrance.
+        const lifecycle = readFileSync(join(root, "lib/host/v2/lifecycle.ts"), "utf8")
+        // The retained v1 loader still converts bytes transactionally. V2 forks
+        // consume Core's remap, not the removed v1 fork/sidecar snapshot entrance.
         assert.match(persistence, /new CandidateSidecarTransaction\(bytes, raw\)/)
-        assert.match(fork, /snapshotPersistedSessionState\(live/)
+        assert.equal(existsSync(join(root, "lib/fork.ts")), false)
+        assert.match(lifecycle, /if \(event.type === "fork" && entry\) entry.forkRemap = event.rows/)
 
         const seeded: SourceLine = {
             path: "lib/seed.ts",

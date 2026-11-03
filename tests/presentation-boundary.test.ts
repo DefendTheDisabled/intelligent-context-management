@@ -14,6 +14,10 @@ import ts from "typescript"
  *   "Post-materialization append/output-replacement mutation is confined to
  *    `request-presentation.ts`."
  *
+ * CP-ctx-074 ports that boundary: Core owns historical presentation; the
+ * retained applier only appends allow-delivery tail messages. Detached v2
+ * policy/counting adapters are named below, never exempted by directory.
+ *
  * WHY THIS FILE LANDS LAST. Its value is concentrated in a boundary guarantee, and that
  * guarantee is all-or-nothing: a gate that passes while only some presentation paths are
  * rerouted certifies a property that does not hold, and a wave-end audit would read the green
@@ -309,19 +313,9 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
             // the canonical body writer. Reintroducing a retired site now fails this census.
             "lib/messages/apply-management.ts#filterCompressedRanges×1",
             "lib/messages/apply-management.ts#writeCanonicalAsyncRegions×1",
-            // --- presentation: the whole of §4.16's reach, in one module ---
-            //   applyRequestPresentation      append-message + replace-tool-output
-            //   appendPartText                append-part-text, both carriers
-            //   replaceAsyncRegionPartText    CP-040 §4.7 — replace-async-region-part-text
-            //
-            // The region arm is a `part.text` assignment, so it could not ride the
-            // `replace-tool-output` arm beside it: that one writes `p.state.output` on a tool
-            // part, and a callback region lives in the text part of a synthetic user message.
-            // Two write targets, two arms, both inside the one presentation module — which is
-            // what AM-6 asks for and what this entry pins.
-            "lib/messages/request-presentation.ts#appendPartText×2",
-            "lib/messages/request-presentation.ts#applyRequestPresentation×2",
-            "lib/messages/request-presentation.ts#replaceAsyncRegionPartText×1",
+            // --- v2 allow-delivery tail only; Core owns historical labels/WH ---
+            // Old output/part mutators were deleted, not granted an exception.
+            "lib/messages/request-presentation.ts#applyRequestPresentation×1",
             // --- pre-materialization: hooks.ts:1414, before applyManagement at :1504 ---
             "lib/messages/utils.ts#stripHallucinations×2",
         ])
@@ -394,6 +388,11 @@ describe("CP-038 AM-6 — the presentation module cannot reach a forbidden sourc
         }
         visit(file)
         assert.deepEqual(dynamic, [])
+    })
+
+    it("keeps retired historical-part mutators absent from the v2 tail applier", () => {
+        const functions = file.statements.filter(ts.isFunctionDeclaration).map((node) => node.name?.text)
+        assert.deepEqual(functions, ["applyRequestPresentation"])
     })
 })
 

@@ -54,8 +54,10 @@ export function storedWithholdingRegion(entry: Pick<Entry, "record" | "meta">, s
         partId: `${record.target.messageID}#${record.target.ordinal ?? 0}` }
     const same = original.parentSessionId === parent.parentSessionId && original.parentMessageId === parent.parentMessageId && original.partId === parent.partId
     // A same-session disagreement is never "repaired" onto another target. Only
-    // Core's fork plus the producer's original binding permits the parent remap.
-    if (!same && (!fork || original.parentSessionId === sessionID || proof !== digest)) return
+    // Core's copied typed target carries this accepted canonical product through
+    // forks, including several before normalization. Older producers have no
+    // digest; its optional consistency check above is not remapping authority.
+    if (!same && (!fork || original.parentSessionId === sessionID)) return
     return { original, current: { ...original, ...parent }, notice }
 }
 

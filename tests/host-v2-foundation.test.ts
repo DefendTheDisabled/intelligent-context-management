@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
+import { createS14Fixture } from "./instruments/icm3-s14-fixture"
 import type { LLMRequest, Message } from "@opencode/ai/effect"
 import { verifyC0Export } from "../scripts/c0-export.mjs"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
@@ -272,19 +273,47 @@ test("entry: a rejected deferred config toast leaves no unhandled rejection", as
     })
     t.mock.timers.enable({ apis: ["setTimeout"] })
     const core = createFake([], { sessionID: SESSION })
+    let resources = 0, toasts = 0
+    const handle = () => { resources++; return { dispose: async () => { resources-- } } }
+    const bun = (globalThis as any).Bun
+    ;(globalThis as any).Bun = { serve: () => {
+        const owned = handle()
+        return { port: 12345, unref() {}, stop: owned.dispose }
+    } }
+    t.after(() => { (globalThis as any).Bun = bun })
     const cleanup = await plugin.setup({
         location: { directory },
         context: core.domain,
+        session: { get: async () => ({}), synthetic: async () => ({ id: "msg_notice" }),
+            changes: createS14Fixture(() => core.drive.snapshot().rows), hook: async () => handle() },
+        model: { transform: async () => handle() },
+        tool: { transform: async (update: any) => { update({ add() {} }); return handle() } },
+        permission: { defaults: async () => handle(), assert: async () => {} },
+        shell: { hook: async () => handle() },
+        event: { subscribe: ({ signal }: { signal: AbortSignal }) => (async function* () {
+            await new Promise<void>((done) => signal.addEventListener("abort", () => done(), { once: true }))
+        })() },
         rpc: {
-            register: async () => {
-                throw new Error("rpc register rejected")
-            },
+            register: async () => ({ ...handle(), events: { emit: async (kind: string) => {
+                assert.equal(kind, "toast")
+                toasts++
+                throw new Error("deferred toast delivery rejected")
+            } } }),
         },
     } as any)
-    t.mock.timers.tick(7001)
-    await new Promise((resolve) => setImmediate(resolve))
-    if (typeof cleanup === "function") await cleanup()
+    try {
+        assert.ok(resources > 0, "the native-shaped activation is operational before deferred delivery")
+        assert.equal(toasts, 0)
+        t.mock.timers.tick(7001)
+        await new Promise((resolve) => setImmediate(resolve))
+        assert.equal(toasts, 1, "failure is injected at the actual deferred RPC event, not registration")
+    } finally {
+        if (typeof cleanup === "function") await cleanup()
+    }
+    assert.equal(resources, 0, "all native-shaped registrations and IPC are disposed")
+    assert.equal(await core.drive.enroll(facts()), false, "the Core owner registration is disposed too")
     assert.equal(errors.length, 1)
+    assert.match(String(errors[0]), /deferred toast delivery rejected/)
     assert.deepEqual(rejections, [])
 })
 

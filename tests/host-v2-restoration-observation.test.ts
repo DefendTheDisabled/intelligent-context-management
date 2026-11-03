@@ -270,7 +270,7 @@ const head: CoreRecord = {
     field: "tool.input",
     target: { messageID: target.messageID, callID: target.callID },
     value: previous,
-    meta: { v: 1, kind: "applied-call", counter: "A", basis: "token" },
+    meta: { v: 2, kind: "applied-call", counter: "A", basis: "token" },
 }
 const productRecord = (): CoreRecord => ({
     id: "product",
@@ -278,14 +278,24 @@ const productRecord = (): CoreRecord => ({
     anchor: mid("body"),
     text: full.content.summary + "\n",
     meta: {
-        v: 1,
+        v: 2,
         kind: "exact-compress",
         blockId: 1,
         authored: { seq: 3, callId: target.callID },
         range: { startSeq: 2, endSeq: 2 },
+        direct: [[2, 2]],
         effects: [],
     },
 })
+/** A genuine exact product selects AND omits the source row in its Core unit.
+ * Adding only D to the old orphan carrier would not establish an exact operation. */
+function productBatch(records: readonly CoreRecord[]) {
+    const carriers = records.filter((record) => record.kind === "carrier")
+    return { records: [...records, ...carriers.map((carrier): CoreRecord => ({
+        id: `${carrier.id}_omit`, kind: "omit", intervals: [{ lo: 2, hi: 2 }],
+        meta: { v: 2, kind: "exact-compress" },
+    }))], units: carriers.map((carrier) => ({ carrier: carrier.id, records: [`${carrier.id}_omit`] })) }
+}
 const qualifiedHead = (basis: "token" | "character" = "token"): CoreRecord => ({
     ...head,
     value: { content: { ...full.content, summary: appliedSummaryPlaceholder(1) } },
@@ -308,7 +318,7 @@ async function fixture(records: readonly CoreRecord[] = [head]) {
     const installed = await core.domain.commit(SESSION, {
         base: (await core.domain.view(SESSION, { presented: false })).revision,
         author: { kind: "preparation" },
-        records,
+        ...productBatch(records),
     })
     assert.ok(installed.ok)
     const config = structuredClone(defaultConfig),
@@ -865,22 +875,7 @@ test("R77 selection set differences raise history repair without a manual invali
     const result = await f.core.domain.commit(SESSION, {
         base: before.revision,
         author: { kind: "preparation" },
-        records: [
-            {
-                id: "product",
-                kind: "carrier",
-                anchor: mid("body"),
-                text: full.content.summary + "\n",
-                meta: {
-                    v: 1,
-                    kind: "exact-compress",
-                    blockId: 1,
-                    authored: { seq: 3, callId: target.callID },
-                    range: { startSeq: 2, endSeq: 2 },
-                    effects: [],
-                },
-            },
-        ],
+        ...productBatch([productRecord()]),
     })
     assert.ok(result.ok)
     await f.driver.restoreFirst(facts())

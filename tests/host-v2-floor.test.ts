@@ -37,7 +37,7 @@ import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
 import { commitIcmV2State, commitIcmV2StateRebased } from "../lib/host/v2/state-commit"
 import { commitLabelTemplate, icmLabelTemplate } from "../lib/host/v2/labels"
 import { observeStateOnlyAccountingCommit } from "../lib/host/v2/accounting-facts"
-import { applicationPrice, applicationPartition, priceApplicationChange } from "../lib/host/v2/application-accounting"
+import { applicationPrice, applicationPartition, priceApplicationChange, renderApplicationViews } from "../lib/host/v2/application-accounting"
 import { recordsToolBridge, type RecordApplicationValued } from "../lib/host/v2/records/tool-bridge"
 import type { ManageToolContext } from "../lib/tools/types"
 import type { SessionState } from "../lib/state/types"
@@ -46,6 +46,7 @@ import { evaluateExitCondition } from "../lib/state/phase-transitions"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
 import type { ApplicationCountingObservation } from "../lib/host/v2/accounting-contract"
 import { harness as servicesHarness } from "./host-v2-services-fixture"
+import type { CoreRecord } from "../lib/host/v2/records/types"
 
 const id = (name: string) => `msg_floor_${name}` as Reading["assistantMessageID"]
 const usage = (n = 10000) => ({ input: n - 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } })
@@ -1228,6 +1229,151 @@ test("R81 cold BEFORE Y must lower unsupported credited removal before publicati
     assert.equal(loaded.state.stats.totalManageTokens, 0, "the cold-before-Y bootstrap is an outstanding requirement, not cold-after-Y proof")
     assert.equal(loaded.state.accumulationAnchor, 7030, "cold repair preserves the real 3000 work, not merely corrected statistics")
     assert.equal(10030 - loaded.state.accumulationAnchor!, 3000)
+})
+
+/** Real public compress stages the operation used by BOTH F2 application paths.
+ * Records are Core inputs; neither a hand-built graph nor a fabricated bound is used. */
+async function queuedWithholding() {
+    const t = await setup({ noNext: true }), state = t.slot.policy!
+    t.c.manageNotification = "off"; t.c.contextAwareness.stepProtection = 0
+    t.c.stepProtection.enabled = false; t.c.tools.settings.appliedCallPlaceholders = false
+    t.c.contextAwareness.overflowProtection.safetyMargin = 0
+    t.c.contextAwareness.overflowProtection.operationalRoom = 100
+    await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
+        revision: t.f().revision, boundary: t.f().model, request: (await t.shown()).request })
+    await t.project()
+    const logger: any = { debug() {}, info() {}, warn() {}, error() {}, forSession: () => logger }
+    // A second item in the same row and a separate parent must survive independently.
+    const row = t.core.drive.snapshot().rows.find((row) => row.seq === 2)!.message as any
+    row.content.push(tool("call_other", "other recoverable evidence ".repeat(600)))
+    const wh = (name: string, parent = "body", call = "call_body"): CoreRecord => ({
+        id: name, kind: "replace", field: "tool.output", target: { messageID: id(parent), callID: call },
+        recoverable: true, value: buildOverflowReplacementNotice(call, { tool: "read", tier: "rerun-safe", estimatedTokens: 5000 }),
+        meta: { v: 2, kind: "withholding", tier: "rerun-safe", withheldTokens: 5000, counter: "claude2" },
+    })
+    const seed = async (records: CoreRecord[], extra: object = {}) => {
+        const view = await t.core.domain.view(SESSION, { presented: false })
+        const result = await t.core.domain.commit(SESSION, { base: view.revision, author: { kind: "operator" }, records, ...extra })
+        assert.ok(result.ok, JSON.stringify(result))
+    }
+    await seed([wh("retired"), wh("other_item", "spare", "call_other")])
+    await seed([wh("masked")], { retire: ["retired"] })
+    await seed([wh("w1")], { supersede: [{ by: "w1", ids: ["masked"] }] })
+    t.core.drive.append(raw(5, "retained_tail", [{ type: "text", text: "before retirement" }]))
+    t.core.drive.append(raw(6, "retiring_tail", [{ type: "text", text: "retire W1" }]))
+    await seed([], { retire: ["w1"] })
+    t.core.drive.append(raw(7, "withholding_tail", [{ type: "text", text: "withhold again" }]))
+    await seed([wh("w2")], { supersede: [{ by: "w2", ids: ["masked"] }] })
+    await t.core.drive.revert(5)
+    const revived = await t.core.domain.view(SESSION, { presented: false, bodies: true })
+    assert.ok(revived.records.find((r) => r.id === "w1" && !r.retired && !r.masked))
+    assert.ok(revived.records.find((r) => r.id === "w2" && !r.retired && !r.masked))
+    assert.ok(revived.records.find((r) => r.id === "masked")?.masked)
+    const valued: Array<{ input: Parameters<typeof t.accounting.valueApplication>[0]; value: RecordApplicationValued }> = []
+    const batches: Parameters<ContextDomain["commit"]>[1][] = []
+    const domain: ContextDomain = { ...t.core.domain, commit: async (sid, batch) => {
+        batches.push(structuredClone(batch)); return t.core.domain.commit(sid, batch)
+    } }
+    const bridge = recordsToolBridge(domain, () => t.slot, t.c, logger, {
+        select: t.accounting.select, revalue: t.accounting.revalue,
+        valueApplication: async (input) => { const value = await t.accounting.valueApplication(input); valued.push({ input, value }); return value },
+        applied: t.accounting.applied,
+    })
+    const ctx: ManageToolContext = { config: t.c, logger, getState: () => state, workingDirectory: "", ...bridge,
+        client: { session: { messages: async () => { throw new Error("F2 must not use SDK history") } }, tui: { showToast: async () => {} } } as any }
+    const invoke = (name: string, callID: string) => ({ sessionID: SESSION, messageID: id(name), callID,
+        agent: "build", abort: new AbortController().signal, metadata() {}, ask: async () => {} }) as any
+    state.contextAwareness.managementPhaseActive = true
+    await bridge.readPolicyView(SESSION)
+    const ref = state.messageRefs.byRawId.get(id("body"))!
+    assert.ok(ref)
+    const args = { topic: "F2 actual queued recovery", content: { startId: ref, endId: ref, summary: "Retained F2 evidence." } }
+    const stage = t.core.drive.snapshot().rows.find((row) => row.seq === 3)!.message as any
+    stage.content[0].name = "compress"; stage.content[0].state.input = structuredClone(args)
+    const identity = { providerId: "test", modelId: "model", apiModelId: "model" }
+    await observeTestReadingRequest(state, id("stage"), identity)
+    assert.match(String(await createCompressTool(ctx).execute(args, invoke("stage", "call_stage"))), /Queued compress/)
+    assert.equal(state.stagedOps.length, 1)
+    return { ...t, state, logger, bridge, ctx, invoke, identity, valued, batches }
+}
+
+test("F2 public compress/execute retires all eligible siblings before valuation and the original bound installs once", async () => {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    try {
+        const t = await queuedWithholding()
+        t.core.drive.append(raw(8, "execute", [tool("call_execute", "", "execute-management", {
+            state: { status: "running", input: {}, metadata: {} }, time: { created: 800 },
+        })], { time: { created: 800 } }))
+        const sent = await t.project("execute")
+        await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("execute"), attempt: 0,
+            revision: t.f().revision, boundary: t.f().model, request: sent.request })
+        await observeTestReadingRequest(t.state, id("execute"), t.identity)
+        assert.match(String(await createExecuteTool(t.ctx).execute({}, t.invoke("execute", "call_execute"))), /Executed: 1 op/)
+        assert.equal(t.valued.length, 1, "one whole-view value precedes the one accepted installation")
+        const { input, value } = t.valued[0]
+        assert.deepEqual(new Set(input.finished.withholding?.retire), new Set(["w1", "w2"]))
+        const views = renderApplicationViews(input, t.state, t.c, t.logger)
+        assert.ok(JSON.stringify(views.before).includes("ICM withheld"))
+        assert.equal(views.after.some((m) => m.info.id === id("body")), false)
+        assert.deepEqual(new Set(t.batches[0].retire), new Set(["w1", "w2"]), "masked/retired/other-item keys are not explicit retirements")
+        assert.equal(t.state.stagedOps.length, 0)
+        assert.equal(t.state.lastManagementSucceeded, true)
+        assert.ok(value.effects.credit > 0)
+        assert.equal(t.state.stats.totalManageTokens, value.effects.credit)
+        assert.equal(t.state.overflowWithheldCallIds.has("call_body"), false, "inspect the installer before another reader can repair it")
+        const stored = await t.core.domain.view(SESSION, { presented: false, bodies: true })
+        assert.deepEqual(t.state.stats, decodeIcmV2State(stored.state).stats)
+        assert.ok(stored.records.find((r) => r.id === "other_item" && !r.retired && !r.masked))
+        // Retiring its superseders can unmask the older record in Core. The
+        // original masked entry was excluded from THIS writer's retirement set.
+        assert.equal(stored.records.find((r) => r.id === "masked")?.retired, undefined)
+    } finally { restore() }
+})
+
+for (const reject of [false, true]) test(`F2 T0 initial retirement and independent fallback (${reject ? "rejected primary" : "accepted primary"})`, async () => {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    try {
+        const t = await queuedWithholding(), op = t.state.stagedOps[0]
+        let offered: Awaited<ReturnType<OwnerHooks["floor"]>>, valuations = 0
+        const floor = createIcmV2Floor({ ...t.accounting, context: t.core.domain, getSlot: () => t.slot, config: t.c, logger: t.logger,
+            valueFloorApplication: async (input, observe, current) => {
+                valuations++
+                assert.deepEqual(new Set(input.finished.withholding?.retire), new Set(["w1", "w2"]), "T0 plans the complete retirement before its initial value")
+                return t.accounting.valueFloorApplication(input, observe, current)
+            } })
+        const hooks: OwnerHooks = { ...t.hooks, floor: async (input) => {
+            offered = await floor.floor(input)
+            return !reject || !offered.commit ? offered : { ...offered, commit: { ...offered.commit,
+                records: [...offered.commit.records, { id: "invalid_primary", kind: "replace", field: "tool.output",
+                    target: { messageID: id("absent"), callID: "absent" }, value: "rejected" }] } }
+        }, preRender: async (f) => { await floor.preRender(f); await t.accounting.preRender(f) },
+            prepared: async (f) => { await floor.prepared(f); await t.accounting.prepared(f) } }
+        await t.core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true, hooks })
+        await t.project()
+        const before = t.accounting.getFrame(SESSION)!
+        const result = await t.core.drive.floor(await t.inputFor())
+        assert.equal(result.floor.accepted, reject ? "fallback" : "commit")
+        assert.ok(valuations > 0)
+        assert.deepEqual(new Set(offered!.commit!.retire), new Set(["w1", "w2"]))
+        assert.equal(offered!.fallback!.retire, undefined)
+        assert.equal(decodeIcmV2State(offered!.fallback!.state).stats.totalManageTokens, 0)
+        const stored = await t.core.domain.view(SESSION, { presented: false, bodies: true })
+        for (const name of ["w1", "w2"]) assert.equal(!!stored.records.find((r) => r.id === name)?.retired, !reject)
+        await floor.preRender({ ...t.f(), revision: stored.revision })
+        await t.project()
+        assert.equal(t.state.stagedOps.includes(op), reject)
+        assert.equal(t.state.stats.totalManageTokens, decodeIcmV2State(stored.state).stats.totalManageTokens)
+        assert.equal(floor.facts(SESSION)!.acceptedReceipts[0].tier0Applied, !reject)
+        if (reject) {
+            assert.equal(t.state.stats.totalManageTokens, 0)
+            const shown = await t.core.domain.bodies(SESSION, undefined, { presented: true, boundary: t.f().model })
+            assert.ok(JSON.stringify(shown.find((row) => row.id === id("body"))).includes("ICM withheld"), "fallback starts from the unmodified WH basis, not the queued summary")
+            const mass = (view: typeof before.view) => { const price = applicationPrice(t.state, view.messages, before.counter, applicationPartition(view.messages)); return price.pre + price.post }
+            const fallback = decodeAccountingDelta(offered!.fallback!.delta, before.counter.kind)!
+            assert.equal(fallback.raw!.total, mass(before.view) - mass(t.accounting.getFrame(SESSION)!.view),
+                "fallback's stored relief equals its own original-to-accepted presentation, not the rejected primary's view")
+        }
+    } finally { restore() }
 })
 
 for (const outcome of ["accepted", "accepted-then-thrown", "rejected-then-retried"] as const)

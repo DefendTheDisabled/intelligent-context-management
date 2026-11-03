@@ -1,5 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { execFileSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
+import { fileURLToPath } from "node:url"
+import ts from "typescript"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
@@ -9,7 +13,7 @@ import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
 import { mapRows, type StoredRow } from "../lib/host/v2/evidence"
 import { authoredAt } from "../lib/host/v2/records/read"
 import { compileRecordChange } from "../lib/host/v2/records/compile"
-import { renderApplicationViews } from "../lib/host/v2/application-accounting"
+import { renderApplicationViews, applicationPrice, applicationPartition } from "../lib/host/v2/application-accounting"
 import { resolveStepOverflowCounter } from "../lib/messages/overflow-protection"
 import type { CoreAuthor, CoreRecord, CoreView } from "../lib/host/v2/records/types"
 import type { WithParts } from "../lib/state/types"
@@ -17,9 +21,10 @@ import { setup, id, native, logger } from "./instruments/icm3-accounting-fixture
 import { harness } from "./host-v2-services-fixture"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
 import { overflowCounterForKind } from "../lib/token-utils"
-import { buildOverflowReplacementNotice, buildOverflowRegionReplacementNotice } from "../lib/messages/overflow-protection"
-import { withholdingLocatorDigest, storedWithholdingRegion } from "../lib/host/v2/withholding"
+import { buildOverflowReplacementNotice, buildOverflowRegionReplacementNotice, collectCandidates } from "../lib/messages/overflow-protection"
+import { withholdingLocatorDigest, storedWithholdingRegion, withholdingKey, liveWithholding } from "../lib/host/v2/withholding"
 import type { OverflowWithheldRegionEntry } from "../lib/state/types"
+import { decodeIcmV2State } from "../lib/host/v2/state"
 
 const tool = (call: string, name: string, input: object = {}) => ({ type: "tool", id: call, name,
     state: { status: "completed", input, content: [{ type: "text", text: "completed" }] },
@@ -180,10 +185,11 @@ test(`F2 real pre-load writer retires every restored WH sibling: ${event}, overf
         revision: t.reading.revision!, boundary: t.f.model, request: { messages: [], system: [], tools: [] } as any })
     core.drive.reading({ assistantMessageID: id("reading"), tokens: t.reading.tokens })
     core.drive.append(native(4, "other", [{ ...tool("call_other", "read"), state: { status: "completed", input: { path: "b" }, content: [{ type: "text", text: body }] } }]))
+    ;(core.drive.snapshot().rows.find((row) => row.seq === 1)!.message as any).content.push(tool("call_same_parent", "read"))
     const counters = [activeOrdinaryCounter(t.slot.policy!), overflowCounterForKind("bytelen")!]
-    const wh = (name: string, which: number, other = false): CoreRecord => {
-        const counter = counters[which], estimatedTokens = counter.count(body), callID = other ? "call_other" : target.callID
-        return { id: name, kind: "replace", target: other ? { messageID: id("other"), callID } : target,
+    const wh = (name: string, which: number, other: false | "row" | "item" = false): CoreRecord => {
+        const counter = counters[which], estimatedTokens = counter.count(body), callID = other === "row" ? "call_other" : other === "item" ? "call_same_parent" : target.callID
+        return { id: name, kind: "replace", target: { messageID: other === "row" ? id("other") : target.messageID, callID },
             field: "tool.output", recoverable: true,
             value: buildOverflowReplacementNotice(callID, { tool: "read", tier: "rerun-safe", estimatedTokens }),
             meta: { v: 2, kind: "withholding", tier: "rerun-safe", withheldTokens: estimatedTokens,
@@ -193,7 +199,7 @@ test(`F2 real pre-load writer retires every restored WH sibling: ${event}, overf
         meta: { v: 2, kind: "tool", source: "extract-distill", form: "extract-distill", authored: stage } }], [], author)
     core.drive.append(later(10)); await commit(core, [wh("w1", 0)], ["managed"])
     core.drive.append(later(11)); await commit(core, [], ["w1"])
-    core.drive.append(later(12)); await commit(core, [wh("w2", 1), wh("unrelated", 0, true)])
+    core.drive.append(later(12)); await commit(core, [wh("w2", 1), wh("unrelated", 0, "row"), wh("same-parent", 0, "item")])
     let selected = core, session = SESSION
     if (event === "revert") await core.drive.revert(10)
     else {
@@ -222,10 +228,12 @@ test(`F2 real pre-load writer retires every restored WH sibling: ${event}, overf
         assert.ok(stored.records.find((entry) => entry.id === "w1")?.retired)
         assert.ok(stored.records.find((entry) => entry.id === "w2")?.retired)
         assert.ok(live(stored, "unrelated"), "an unrelated full key survives")
+        assert.ok(live(stored, "same-parent"), "a different item in the SAME parent survives independently")
         const shown = await h.core.domain.bodies(session, undefined, { presented: true, boundary: "latest" })
         const targetRow = shown.find((row) => row.id === retained.target.messageID) as any
         assert.equal(targetRow.content.find((part: any) => part.type === "tool").state.content[0].text, "distilled")
         assert.equal(h.owner.sessions.get(session)!.policy!.stats.totalManageTokens, 0)
+        assert.equal(decodeIcmV2State(stored.state).stats.totalManageTokens, 0, "retirement-only work persists no management credit")
         const writes = h.commits.length
         h.clearCalls(); await h.prepare(reading)
         assert.equal(h.commits.length, writes, "reading an unchanged surviving sibling never emits cleanup")
@@ -234,7 +242,42 @@ test(`F2 real pre-load writer retires every restored WH sibling: ${event}, overf
     } finally { await h.close() }
 })
 
-async function regionWithholding(change?: (entry: OverflowWithheldRegionEntry) => void) {
+/** Extract named declarations verbatim; only module wiring/types are removed.
+ * This never imports/launches a host, migration, database or provider runtime. */
+function sourceFunctions(source: string, names: readonly string[], bindings: Record<string, unknown>) {
+    const file = ts.createSourceFile("pinned-producer.ts", source, ts.ScriptTarget.Latest, true)
+    const bodies = names.map((name) => {
+        const found = file.statements.filter((node) => ts.isFunctionDeclaration(node) && node.name?.text === name ||
+            ts.isVariableStatement(node) && node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name))
+        assert.equal(found.length, 1, `exactly one source declaration: ${name}`)
+        return found[0].getText(file)
+    }).join("\n")
+    const js = ts.transpileModule(bodies, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
+    return new Function(...Object.keys(bindings), `${js}; return { ${names.join(", ")} }`)(...Object.values(bindings)) as Record<string, any>
+}
+
+async function earlierM2Region(t: Fixture): Promise<CoreRecord> {
+    const pin = "1d766b07887be61eca5b7f3e73bca2da93d4ce84"
+    const gitRoot = process.env.ICM_V1_ORACLE_GIT_ROOT || fileURLToPath(new URL("../", import.meta.url))
+    const source = execFileSync("git", ["show", `${pin}:lib/host/v2/floor.ts`], { cwd: gitRoot, encoding: "utf8" })
+    const producer = sourceFunctions(source, ["cloneView", "suffixOf", "unlabel", "replaceIn", "replacement"], {
+        applicationPrice, applicationPartition, buildOverflowReplacementNotice, randomUUID, ICM_RECORD_META_VERSION: 2,
+    })
+    const current = await readPolicyView(t.fake.domain, SESSION, t.slot, t.config, logger, "latest")
+    const ordinary = activeOrdinaryCounter(t.slot.policy!), counter = { kind: ordinary.profileId,
+        count: (text: string) => ordinary.count(text), countBatch: (texts: string[]) => ordinary.countBatch(texts) }
+    const candidates = collectCandidates(t.slot.policy!, t.config, current.rawMessages, new Set(), () => current.active,
+        () => current.classifications, counter)
+    const region = candidates.find((candidate) => candidate.kind === "async-region")
+    assert.ok(region, "the actual callback collector supplies the earlier floor producer")
+    const view = { messages: current.rawMessages, anchorIndex: -1, canonicalIndices: new Map(),
+        addresses: new Map(current.rawMessages.flatMap((message) => message.parts.map((part) => [part.id, { row: message.info.id, addressable: true }]))) }
+    const record = producer.replacement(region, view, counter, t.slot.policy!).record
+    assert.equal(record.meta.withholdingLocator, undefined, "actual old producer has no new digest")
+    return record
+}
+
+async function regionWithholding(change?: (entry: OverflowWithheldRegionEntry) => void, old = false, noDigest = false) {
     const body = "callback evidence ".repeat(1200), t = await fixture("region", "launch", body)
     await t.fake.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
         revision: t.reading.revision!, boundary: t.f.model, request: { messages: [], system: [], tools: [] } as any })
@@ -242,16 +285,158 @@ async function regionWithholding(change?: (entry: OverflowWithheldRegionEntry) =
     const original: OverflowWithheldRegionEntry = { parentSessionId: SESSION, parentMessageId: id("callback"), partId: `${id("callback")}#0`,
         childSessionId: "ses_a7_native_child", region: "task_result", estimatedTokens: activeOrdinaryCounter(t.slot.policy!).count(body) }
     change?.(original)
-    await commit(t.fake, [{ id: "region-wh", kind: "replace", target: { messageID: id("callback") }, field: "text", recoverable: true,
+    await commit(t.fake, [old ? await earlierM2Region(t) : { id: "region-wh", kind: "replace", target: { messageID: id("callback") }, field: "text", recoverable: true,
         value: envelope(buildOverflowRegionReplacementNotice(original)), meta: { v: 2, kind: "withholding", tier: "storage-only",
             withheldTokens: original.estimatedTokens, counter: activeOrdinaryCounter(t.slot.policy!).profileId,
-            withholdingLocator: withholdingLocatorDigest(original) } }])
+            ...(noDigest ? {} : { withholdingLocator: withholdingLocatorDigest(original) }) } }])
     return { t, original }
 }
 
-for (const field of ["parentSessionId", "parentMessageId", "partId", "region", "childSessionId"] as const)
-test(`F2 original region locator is independent of fresh classification: ${field}`, async () => {
-    const { t } = await regionWithholding((entry) => { entry[field] = field === "region" ? "task_error" : `wrong_${field}` })
+test("F2 withholding scope uses the full message/item/field key and excludes retired, masked and nonrecoverable entries", () => {
+    const base = { id: "wh", kind: "replace" as const, field: "tool.output" as const, target,
+        value: "notice", recoverable: true as const, meta } satisfies CoreRecord
+    const key = withholdingKey(base)
+    assert.notEqual(withholdingKey({ ...base, target: { ...target, messageID: id("other") } }), key)
+    assert.notEqual(withholdingKey({ ...base, target: { ...target, callID: "call_other" } }), key)
+    assert.notEqual(withholdingKey({ ...base, field: "tool.input", value: {}, recoverable: undefined }), key)
+    const text = { ...base, field: "text" as const, target: { messageID: target.messageID } } satisfies CoreRecord
+    assert.notEqual(withholdingKey(text), withholdingKey({ ...text, target: { ...text.target, ordinal: 0 } }))
+    const entry = { record: base, meta } as CoreView["records"][number]
+    assert.equal(liveWithholding(entry), true)
+    for (const twin of [{ ...entry, masked: true }, { ...entry, retired: { rev: 1, reason: "owner" } },
+        { ...entry, record: { ...base, recoverable: false } }, { ...entry, meta: { v: 2, kind: "tool" } }])
+        assert.equal(liveWithholding(twin as typeof entry), false)
+})
+
+for (const unnormalized of [false, true])
+test(`F2 old M2 producer no-digest fork recovery (${unnormalized ? "two forks before normalization" : "normalized generations"})`, async () => {
+    const { t } = await regionWithholding(undefined, true)
+    let parent = t.fake
+    for (let generation = 1; generation <= 2; generation++) {
+        const session = `ses_f2_old_${unnormalized}_${generation}` as typeof SESSION
+        const copied = parent.drive.fork({ sessionID: session, eventID: `evt_old_${unnormalized}_${generation}`, through: 8 })
+        const selected = createFake([], { sessionID: session, snapshot: copied.snapshot })
+        await selected.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
+        parent = selected
+        if (unnormalized && generation === 1) continue
+        const h = await harness(undefined, { sessionID: session, snapshot: selected.drive.snapshot() })
+        try {
+            await h.prepare()
+            const view = await h.core.domain.view(session, { presented: false, boundary: "latest", bodies: true })
+            const held = view.records.filter(liveWithholding)
+            assert.equal(held.length, 1, "missing digest alone must not clear the copied accepted product")
+            const locator = storedWithholdingRegion(held[0], session, view.fork)!
+            assert.ok(locator)
+            assert.equal(locator.original.parentSessionId, session)
+            assert.equal(locator.original.parentMessageId, held[0].targets[0])
+            assert.equal(locator.original.partId, `${held[0].targets[0]}#0`)
+            assert.equal(locator.original.childSessionId, "ses_a7_native_child")
+            assert.equal(decodeIcmV2State(view.state).stats.totalManageTokens, 0)
+            assert.equal(h.owner.sessions.get(session)!.policy!.stats.totalManageTokens, 0)
+            const shown = await h.core.domain.bodies(session, undefined, { presented: true, boundary: "latest" })
+            assert.ok(JSON.stringify(shown).includes("ICM withheld this task return"))
+            assert.equal(h.commits.filter((batch) => batch.records.some((r) => (r.meta as any)?.kind === "withholding")).length, 1)
+            const writes = h.commits.length
+            h.clearCalls(); await h.prepare()
+            assert.equal(h.commits.length, writes)
+            assert.equal(h.calls.allBodies, 0)
+            parent = h.core
+        } finally { await h.close() }
+    }
+})
+
+test("F2 no-digest same-session retention and present-wrong-digest rejection remain distinct", async () => {
+    for (const badDigest of [false, true]) {
+        const { t } = await regionWithholding(undefined, true)
+        const original = (await t.fake.domain.view(SESSION, { presented: false, bodies: true })).records.find(liveWithholding)!
+        if (badDigest) {
+            await commit(t.fake, [], [original.id])
+            await commit(t.fake, [{ ...original.record!, id: "wrong-digest", meta: { ...(original.meta as object), withholdingLocator: "0".repeat(64) } }])
+        }
+        const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading })
+        try {
+            await h.prepare(t.reading)
+            const view = await h.core.domain.view(SESSION, { presented: false, bodies: true })
+            assert.equal(view.records.filter(liveWithholding).length, badDigest ? 0 : 1)
+            assert.equal(decodeIcmV2State(view.state).stats.totalManageTokens, 0)
+        } finally { await h.close() }
+    }
+})
+
+test("F2 same-session locator disagreement is not repaired merely because a fork exists", async () => {
+    for (const field of ["parentMessageId", "partId"] as const) for (const noDigest of [false, true]) {
+        const { t } = await regionWithholding((entry) => { entry[field] = `wrong_${field}` }, false, noDigest)
+        const view = await t.fake.domain.view(SESSION, { presented: false, bodies: true })
+        const entry = view.records.find(liveWithholding)!
+        assert.equal(storedWithholdingRegion(entry, SESSION, { parent: "ses_parent" as typeof SESSION, through: 8 }), undefined)
+    }
+})
+
+test("F2 native population transition clears only the excluded WH parent (native-shaped, not a native runtime)", async () => {
+    const t = await fixture("withholding", "old raw evidence ".repeat(1200))
+    await commit(t.fake, [{ ...withheld("old-parent", "old notice"), meta: { v: 2, kind: "withholding", tier: "rerun-safe", withheldTokens: 5000, counter: "claude2" } }])
+    t.fake.drive.append({ seq: 10, message: decodeRow({ id: id("native-cut"), type: "compaction", status: "completed", reason: "manual",
+        model: t.f.model, summary: "native fallback summary", native: { messages: [{ role: "user", content: [{ type: "text", text: "native window" }] }] }, time: { created: 1000 } }) })
+    t.fake.drive.append(native(11, "current", [tool("call_current", "read")]))
+    await commit(t.fake, [{ id: "current-parent", kind: "replace", field: "tool.output", recoverable: true,
+        value: "current notice", target: { messageID: id("current"), callID: "call_current" },
+        meta: { v: 2, kind: "withholding", tier: "rerun-safe", withheldTokens: 5000, counter: "claude2" } }])
+    const h = await harness(undefined, { snapshot: t.fake.drive.snapshot() })
+    try {
+        // An earliest post-cut preparation currently refuses retirement pricing
+        // without a usable scope. Keep that boundary visible, not a native pass.
+        await assert.rejects(h.prepare(), /no usable reading\/prepared scope/)
+        h.core.drive.append(native(12, "post-cut-reading", [{ type: "text", text: "post-cut result" }], {
+            tokens: { input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+        }))
+        const head = await h.core.domain.view(SESSION, { presented: false })
+        await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("post-cut-reading"), attempt: 0,
+            revision: head.revision, boundary: t.f.model, request: { system: [], messages: [], tools: [] } as any })
+        h.core.drive.reading({ assistantMessageID: id("post-cut-reading"), tokens: { input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } })
+        const reading = (await h.core.domain.readings(SESSION, {})).find((r) => r.assistantMessageID === id("post-cut-reading"))!
+        assert.ok(reading)
+        await h.prepare(reading)
+        const view = await h.core.domain.view(SESSION, { presented: false, boundary: t.f.model, bodies: true })
+        assert.equal(view.population!.boundary, 10)
+        assert.ok(view.records.find((r) => r.id === "old-parent")?.retired)
+        assert.ok(live(view, "current-parent"))
+        assert.equal(decodeIcmV2State(view.state).stats.totalManageTokens, 0)
+    } finally { await h.close() }
+})
+
+test("F2 source-executed v1 importer and ordinary identical sentinel do not invent a native compacted flag", async () => {
+    const pin = "f54b3a850d8d0c7d10e79e6c5084209904e1ebed"
+    const source = execFileSync("git", ["show", `${pin}:packages/core/src/database/v1-migration.bun.ts`],
+        { cwd: "C:/ai-work/DTD/opencode-pr/opencode_main", encoding: "utf8" })
+    const { migrateTool } = sourceFunctions(source, ["migrateTool"], {})
+    const part = { callID: "call_body", tool: "read", state: { status: "completed", input: {}, metadata: {},
+        output: "[Old tool result content cleared]", time: { start: 100, end: 101 } } }
+    const ordinary = migrateTool(part, 0), compacted = migrateTool({ ...part, state: { ...part.state,
+        output: "erased source must never return", time: { ...part.state.time, compacted: 102 } } }, 0)
+    assert.deepEqual(compacted, ordinary, "the actual importer discards the old per-tool compaction marker")
+    for (const nativeTool of [compacted, ordinary]) {
+        const t = await fixture("withholding")
+        const body = t.fake.drive.snapshot().rows.find((r) => r.seq === 1)!.message as any
+        body.content = [nativeTool]
+        await commit(t.fake, [{ ...withheld("sentinel", "recoverable notice"), meta: {
+            v: 2, kind: "withholding", tier: "rerun-safe", withheldTokens: 5000, counter: "claude2" } }])
+        const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading })
+        try {
+            await h.prepare(t.reading)
+            const view = await h.core.domain.view(SESSION, { presented: false, bodies: true })
+            assert.ok(live(view, "sentinel"), "sentinel bytes alone are not a clear intent")
+            const mapped = mapRows(SESSION, (await h.core.domain.bodies(SESSION, undefined, { presented: false })) as unknown as StoredRow[], view.rows)
+            const mappedTool = mapped.messages.flatMap((m) => m.parts).find((p) => p.type === "tool" && p.callID === "call_body") as any
+            assert.ok(mappedTool)
+            assert.equal(mappedTool.state.time.compacted, undefined)
+            assert.equal(JSON.stringify(mapped.messages).includes("erased source must never return"), false)
+        } finally { await h.close() }
+    }
+})
+
+for (const field of ["parentSessionId", "parentMessageId", "partId", "region", "childSessionId"] as const) for (const noDigest of [false, true])
+test(`F2 original region locator is independent of fresh classification: ${field}${noDigest ? " (no digest)" : ""}`, async () => {
+    const { t } = await regionWithholding((entry) => { entry[field] = field === "region" ? "task_error" : `wrong_${field}` }, false, noDigest)
     const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading })
     try {
         await h.prepare(t.reading)

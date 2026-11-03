@@ -21,6 +21,7 @@ import { createCompressTool } from "../lib/tools/compress"
 import { createExecuteTool } from "../lib/tools/execute"
 import type { ManageToolContext } from "../lib/tools/types"
 import { loadA3HostConversion } from "./host-v2-a3-phaseb-host"
+import { createS14Fixture } from "./instruments/icm3-s14-fixture"
 
 export type Mode = "optimize" | "cyclic" | "compact"
 export type Carrier = "allow" | "refuse"
@@ -158,6 +159,7 @@ export async function createA3Fixture(options: {
     })() } as any }, activation, { config, logger, toast: async () => {}, isSubagent: async () => false,
         services: (getSlot) => {
             services = createIcmV2DriverServices({ context, getSlot, config, logger, ordinaryCounters,
+                changes: createS14Fixture(() => core.drive.snapshot().rows),
                 applied: (session, plan, revision, restoration) => {
                     if (plan && revision !== undefined) runtime.appliedCalls.applied(session, plan, revision, restoration)
                 }, queueDropped: (_session, count) => logger.info("A3 queue dropped", { count }) })

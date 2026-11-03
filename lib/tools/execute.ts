@@ -1,4 +1,4 @@
-import { tool } from "@opencode-ai/plugin"
+import { tool } from "../host/tool"
 import { CorePreInstallRefusal } from "../host/v2/records/errors"
 import { guardQueueApplication, prepareApplicationBaseline } from "./guarded-queue-accounting"
 import { REMOVAL_GUARD_QUALIFIER, type RemovalAdjustment } from "../accounting/removal-guard"

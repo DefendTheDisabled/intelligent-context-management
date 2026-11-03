@@ -24,6 +24,7 @@ import type { ContextDomain, OwnerHooks, PreRenderFacts } from "../lib/host/v2/o
 import { setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
 import { preparationNoticeKey, readTransformInput } from "../lib/request-context"
 import { buildOverflowDirectiveText } from "../lib/messages/overflow-protection"
+import { createS14Fixture } from "./instruments/icm3-s14-fixture"
 
 const id = (name: string) => `msg_post_${name}` as NonNullable<IcmV2ContextEvent["assistantMessageID"]>
 const tool = (call: string, body: string, name = "read", input: object = {}) => ({ type: "tool", id: call, name,
@@ -87,6 +88,7 @@ async function harness(options: {
     let applied!: ReturnType<typeof createAppliedCallReconciler>
     const ordinaryCounters = await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger })
     const services = createIcmV2DriverServices({ context, getSlot: () => entry, config, logger, ordinaryCounters,
+        changes: createS14Fixture(() => core.drive.snapshot().rows),
         applied: (session, plan, revision) => { if (plan && revision !== undefined) applied?.applied(session, plan, revision) }, queueDropped: () => {} })
     const tracked: Promise<unknown>[] = []
     applied = createAppliedCallReconciler({ core: context, config, select: services.select,

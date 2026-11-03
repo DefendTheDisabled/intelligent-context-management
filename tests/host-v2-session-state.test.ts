@@ -20,6 +20,7 @@ test("shared session record has only named defaults, with no lifecycle or policy
         shellResultSpans: new Map(),
         released: false,
         forkRemap: null,
+        forkRegionLaunches: new Map(),
         reconcilePending: false,
         lastPolicyReadMs: null,
     })
@@ -40,9 +41,11 @@ test("shared defaults are detached and an owner map retains M1b's concrete basis
         callID: "sh123456",
     })
     first.queueBasis = { revision: 3, compilerBasis: "M1b" }
+    first.forkRegionLaunches.set("callback", 2)
     assert.equal(first.queueBasis.compilerBasis, "M1b")
     assert.equal(first.shellResultSpans.get("msg_shell" as SessionMessage.ID)?.callID, "sh123456")
     assert.deepEqual(second.ownerState.importedCompanions, [])
     assert.equal(second.shellResultSpans.size, 0)
     assert.equal(second.queueBasis, null)
+    assert.equal(second.forkRegionLaunches.size, 0)
 })
