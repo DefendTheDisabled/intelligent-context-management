@@ -130,8 +130,8 @@
     "file": "lib/host/v2/restoration-pricing.ts",
     "from": "const value = pricedAccountingCommit(facts, revision, counter.kind)",
     "to": "const value = pricedAccountingCommit(facts, revision, undefined as any)",
-    "tests": ["tests/host-v2-restoration-pricing.test.ts"],
-    "pattern": "^F2 actual normalized AP growth accepts only authoritative matching correction \\(wrong-counter, warm and cold\\)$",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^F2 genuine E-priced AP restoration remains owed in an unpriced generic quote currency$",
     "expect": "killed"
   },
   {
@@ -338,7 +338,7 @@
     "from": "const result = await readPolicyView(context, id as Session.ID, slot, config, logger, undefined, current)",
     "to": "const result = await readPolicyView(context, id as Session.ID, slot, config, logger)",
     "tests": ["tests/host-v2-floor.test.ts"],
-    "pattern": "^F3B the underlying stale policy-view read cannot overwrite newer warm state$",
+    "pattern": "^F3B a same-head superseded basis read cannot overwrite the next genuine preparation$",
     "expect": "killed"
   },
   {
@@ -1166,7 +1166,7 @@
     "from": "perIntentSummaryAfter: new Map([...effects.perIntentSummaryAfter, ...acceptedEffects.perIntentSummaryAfter]),",
     "to": "perIntentSummaryAfter: acceptedEffects.perIntentSummaryAfter,",
     "tests": ["tests/host-v2-floor.test.ts"],
-    "pattern": "^R81 PUBLIC mixed-intent normalized report keeps unaffected compress B and growth-heavy noncompress rows$",
+    "pattern": "^R81 PUBLIC qualified GPT mixed-intent normalization retains B's real-ID report price$",
     "expect": "killed"
   },
   {

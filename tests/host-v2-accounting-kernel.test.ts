@@ -14,7 +14,7 @@ import type { Sources } from "../lib/host/v2/canonical-counting"
 import type { ContextDomain, PreRenderFacts, Reading } from "../lib/host/v2/owner-contract"
 import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
 import type { RecordApplicationValuation } from "../lib/host/v2/records/tool-bridge"
-import { decodeAccountingDelta, creditAfterReading, observeStateOnlyAccountingCommit } from "../lib/host/v2/accounting-facts"
+import { decodeAccountingDelta, creditAfterReading, observeStateOnlyAccountingCommit, pricedAccountingCommit } from "../lib/host/v2/accounting-facts"
 import { commitLabelTemplate, icmLabelTemplate } from "../lib/host/v2/labels"
 import type { ApplicationCountingObservation } from "../lib/host/v2/accounting-contract"
 import { shellResultSpan } from "../lib/host/v2/shell-rows"
@@ -38,6 +38,8 @@ import { setHostToolBinding, V1_HOST_BINDING, V2_HOST_BINDING } from "../lib/hos
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
 import { createIcmV2Floor } from "../lib/host/v2/floor"
+import { readAppliedCallAccounting } from "../lib/host/v2/applied-call-restorations"
+import { transitionKey } from "../lib/host/v2/restoration-pricing"
 import { setup, logger, id, usage, canonical, request, native } from "./instruments/icm3-accounting-fixture"
 
 test("T-ACC kernel: D includes all headers; only the actual suffix grows, with v1 framing", async () => {
@@ -888,6 +890,70 @@ for (const oldCounter of [false, true]) test(`T-077 priced restoration after a b
     assert.ok(unrelated.ok)
     assert.equal((await project(unrelated.revision)).figure, 10_000 + growth)
     assert.deepEqual(reads, [[id("reading")]], "an unrelated revision preserves same-source numeric prices, not a raw/head cache")
+})
+
+test("F2 genuine E-priced AP restoration remains owed in an unpriced generic quote currency", async (ctx) => {
+    const full = { text: "Preserve naïve café analysis 🧪 漢字 123456789\n".repeat(300) }, ph = { text: "PH" }
+    const t = await setup({ model: { providerID: "anthropic", id: "claude-opus-5" } }, "body", full)
+    t.slot.policy!.ordinaryCounters = await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger })
+    const head = (name: string) => ({ id: name, kind: "replace" as const, field: "tool.input" as const,
+        target: { messageID: id("body"), callID: "call_body" }, value: ph, meta: { v: ICM_RECORD_META_VERSION, kind: "applied-call" } })
+    const first = await t.fake.domain.commit(SESSION, { base: t.f.revision, author: { kind: "operator" }, records: [head("quote-ap-first")] })
+    assert.ok(first.ok)
+    await t.fake.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
+        revision: first.revision, boundary: t.f.model, request: request([t.a, t.b]) })
+    t.fake.drive.reading({ assistantMessageID: id("reading"), tokens: usage() })
+    const reading = (await t.fake.domain.readings(SESSION, {})).find((row) => row.assistantMessageID === id("reading"))!
+    const second = await t.fake.domain.commit(SESSION, { base: first.revision, author: { kind: "preparation" },
+        records: [head("quote-ap-basis")], supersede: [{ by: "quote-ap-basis", ids: ["quote-ap-first"] }] })
+    assert.ok(second.ok)
+    const f = { ...t.f, revision: second.revision, reading }
+    ;(t.a.content[0] as any).input = ph
+    await t.accounting.preRender(f); await t.project([t.a, t.b, t.r], t.sources, f)
+    const current = await readPolicyView(t.fake.domain, SESSION, t.slot, t.config, logger)
+    const real = activeOrdinaryCounter(t.slot.policy!), e = t.accounting.select(SESSION, { kind: "application", projected: t.slot.policy!, basis: current.basis }).counter
+    const p = t.accounting.getFrame(SESSION)!.counter
+    assert.notEqual(e.kind, LEGACY_BODY_COUNTER.profileId)
+    assert.notEqual(e.kind, p.kind)
+    assert.ok(overflowCounterForKind(p.kind), "the incumbent P is not a second qualified token-quote candidate")
+    const before = current.basis.view.records.find((entry) => entry.id === "quote-ap-basis")!.record!
+    const valued = await t.accounting.valueApplication({ basis: current.basis,
+        finished: { graph: t.slot.policy!.outputAuthority, regions: t.slot.policy!.manage.regionRevisions, state: t.slot.ownerState },
+        beforeInputs: [before], afterInputs: [], counter: e, effects })
+    const batch = { base: second.revision, author: { kind: "operator" as const }, records: [],
+        retire: ["quote-ap-first", "quote-ap-basis"], delta: valued.delta }
+    const accepted = await t.fake.domain.commit(SESSION, batch)
+    assert.ok(accepted.ok)
+    assert.equal(accepted.normalized?.length ?? 0, 0, "this is an original non-stale valuation, not an inadmissible correction")
+    t.accounting.observeCommit(SESSION, batch, accepted, 2)
+    ;(t.a.content[0] as any).input = full
+    const latest = { ...f, revision: accepted.revision }
+    await t.accounting.preRender(latest); await t.project([t.a, t.b, t.r], t.sources, latest)
+    const view = await t.fake.domain.view(SESSION, { presented: false, bodies: true })
+    const timeline = await readAppliedCallAccounting(t.fake.domain, { sessionID: SESSION, revision: view.revision }, { afterRevision: reading.revision!, view })
+    const transition = timeline.calls.find((call) => call.callID === "call_body")!.transitions.find((item) => item.revision === accepted.revision)!
+    assert.equal(transition.before?.recordID, "quote-ap-basis"); assert.equal(transition.after, null)
+    assert.ok(transition.before)
+    const key = transitionKey(id("body"), "call_body", transition.before.recordID, null)
+    const primary = pricedAccountingCommit(t.slot.accounting!, accepted.revision, e.kind)!
+    assert.ok(primary.inputTransitions?.includes(key))
+    assert.deepEqual(primary.body, { profileId: real.profileId, algorithmRevision: real.algorithmRevision, assetId: real.assetId })
+    assert.equal(t.slot.accounting!.commits.get(accepted.revision)!.deltaStale, false)
+    const registry = t.slot.policy!.ordinaryCounters
+    // The existing operational fallback, not a renamed counter or a substituted amount.
+    const failed = Object.freeze({ ...real, count() { throw new Error("injected profile failure") }, countBatch() { throw new Error("injected profile failure") } })
+    t.slot.policy!.ordinaryCounters = { ...registry, resolveDescriptor: (descriptor) => descriptor.profileId === real.profileId ? failed : registry.resolveDescriptor(descriptor) }
+    try {
+        const quote = await t.accounting.tokenQuote(t.slot, 10_000)
+        assert.ok(quote); assert.equal(quote.basis, "generic-token-estimate"); assert.equal(quote.counter.kind, "claude2")
+        assert.equal(pricedAccountingCommit(t.slot.accounting!, accepted.revision, quote.counter.kind), null)
+        const growth = quote.counter.count(JSON.stringify(full)) - quote.counter.count(JSON.stringify(ph))
+        const ordinaryGrowth = e.count(JSON.stringify(full)) - e.count(JSON.stringify(ph))
+        assert.ok(growth > 0); assert.notEqual(growth, ordinaryGrowth, "the two executable arithmetics really discriminate this input")
+        assert.equal(quote.restoration(quote.view.messages), growth, "E's complete head proof cannot spend the unpriced quote currency")
+        assert.equal(creditAfterReading(t.slot.accounting!, reading, quote.counter.kind).pre, 0)
+        ctx.diagnostic(JSON.stringify({ e: e.kind, p: p.kind, quote: quote.counter.kind, revision: accepted.revision, key, ordinaryGrowth, growth }))
+    } finally { t.slot.policy!.ordinaryCounters = registry }
 })
 
 test("T-FLOOR E!=P emits complete per-counter observations; withholding composes only in that counter, never in stats", async () => {
