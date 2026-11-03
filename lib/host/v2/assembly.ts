@@ -154,17 +154,23 @@ export async function assembleIcmV2Driver(
         // The typed lifecycle observer above owns the reason (or forget on release).
         invalidatePlaceholders: () => {},
         queueDropped: services.queueDropped,
-        enrollmentReady: () => installed,
+        // The Core hook frame and pure owns predicate already exist. Native
+        // registrations follow the handshake, never a temporary false owns answer.
+        enrollmentReady: () => !activation.closed,
         log: (message, detail) => logger.debug(message, detail),
         warn: (message, detail) => { logger.warn(message, detail); void warn(message) },
         loadRuntime: options.loadRuntime,
     })
     let installed = false
+    let ownerRegistration: { dispose(): Promise<void> } | undefined
     const resources: Array<{ dispose(): Promise<void> }> = []
     let cleanup: Promise<void> | undefined
     const dispose = () => cleanup ??= (async () => {
         activation.close()
-        const outcomes = await Promise.allSettled(resources.reverse().map((resource) => resource.dispose()))
+        const outcomes = await Promise.allSettled([
+            ownerRegistration?.dispose() ?? Promise.resolve(),
+            ...resources.reverse().map((resource) => resource.dispose()),
+        ])
         await activation.dispose()
         driver.dispose()
         appliedCalls.dispose()
@@ -176,6 +182,10 @@ export async function assembleIcmV2Driver(
     })()
     const contexts = new Map<Session.ID, Promise<void>>()
     try {
+        // No session/model/event hook on an incompatible or missing-runtime host.
+        // Keep the owner handle separate so disposal still closes Core callbacks
+        // first and drains them before releasing the policy/kernel resources.
+        ownerRegistration = await owner.register()
         resources.push(await ctx.session.hook("context", (raw) => {
             const event = raw as IcmV2ContextEvent
             if (activation.closed || !installed) return Promise.resolve()
@@ -213,8 +223,7 @@ export async function assembleIcmV2Driver(
         }))
         resources.push(await registerCompactDeliveryDefault(ctx.model, config))
         resources.push(subscribeOwnerEvents(ctx.event, (message, detail) => logger.debug(message, detail)))
-        installed = true // complete callback stack, never a cached temporary false owns answer
-        resources.push(await owner.register()) // one handshake, then lazy runtime load
+        installed = true // external context capture begins only with its complete callback stack
     } catch (error) {
         await dispose().catch((cleanupError) => logger.error("ICM setup cleanup failed", { error: String(cleanupError) }))
         throw error

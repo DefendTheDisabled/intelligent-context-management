@@ -104,6 +104,8 @@ async function harness(
                       assert.equal(input.owner, "icm")
                       assert.ok(input.labels)
                       if (options.incompatible) throw { _tag: "ContextApiIncompatible" }
+                      assert.equal(await input.owns(SESSION, facts().agent, facts().model), true,
+                          "the complete pure enrollment predicate never returns temporary false during registration")
                       const handle = await core.domain.register(input)
                       return {
                           dispose: async () => {
@@ -257,9 +259,13 @@ test("activation: real enrollment, lifecycle-owned policy, native tools/permissi
     const prior = hostToolBinding()
     const h = await harness()
     try {
-        const result = await h.start()
+        const starting = h.start()
+        await assert.doesNotReject(starting)
+        const result = await starting
         assert.equal(h.trace.filter((value) => value === "register").length, 1)
         assert.ok(h.trace.indexOf("runtime") > h.trace.indexOf("register"))
+        assert.ok(h.trace.indexOf("session-context") > h.trace.indexOf("runtime"),
+            "Core handshake and shared-runtime validation precede every native policy hook")
         assert.equal(hostToolBinding().host, "v2")
         assert.deepEqual(
             [...h.definitions.keys()],
@@ -357,6 +363,8 @@ test("activation: real enrollment, lifecycle-owned policy, native tools/permissi
             "dispose-rpc",
         ])
             assert.equal(h.trace.filter((item) => item === tag).length, 1, tag)
+        assert.ok(h.trace.indexOf("dispose-owner") < h.trace.indexOf("dispose-session-context"),
+            "closing Core-owned callbacks still precedes native hook disposal")
         assert.equal(hostToolBinding(), prior)
         assert.equal(h.defaults.size, 0)
         assert.equal(h.definitions.size, 0)
@@ -376,6 +384,8 @@ test("activation: missing/incompatible Core report once and leave no owner, tool
             assert.equal(h.defaults.size, 0)
             assert.equal(h.trace.includes("defaults"), false)
             assert.equal(h.trace.includes("runtime"), false)
+            assert.equal(h.trace.includes("session-context"), false)
+            assert.equal(h.trace.includes("model"), false)
             assert.equal(h.trace.includes("ipc"), false)
             assert.equal(h.trace.includes("shell"), false)
             assert.equal(hostToolBinding(), prior)
@@ -401,7 +411,8 @@ test("activation: lazy/tool-install failures unwind accepted resources and the o
             )
             assert.equal(h.trace.filter((item) => item === "dispose-owner").length, 1)
             assert.equal(h.trace.includes("ipc"), false)
-            assert.equal(h.trace.includes("dispose-session-context"), true)
+            assert.equal(h.trace.includes("dispose-session-context"), !options.lazyFailure,
+                "a failed lazy runtime never installed a native context hook")
             assert.equal(hostToolBinding(), prior)
             assert.equal(h.defaults.size, 0)
             assert.equal(h.definitions.size, 0)

@@ -1006,5 +1006,32 @@
     "tests": ["tests/host-v2-a7-presentation.test.ts"],
     "pattern": "^F2 real pre-load writer retires every restored WH sibling:",
     "expect": "killed"
+  },
+  {
+    "id": "ACTIVATION_CORE_HANDSHAKE_BEFORE_NATIVE_HOOKS",
+    "file": "lib/host/v2/assembly.ts",
+    "from": "ownerRegistration = await owner.register()",
+    "to": "ownerRegistration = undefined",
+    "tests": ["tests/host-v2-runtime.test.ts"],
+    "pattern": "^A-1 packet: a missing external host module loads inactive, with a supported-host countercontrol$",
+    "expect": "killed"
+  },
+  {
+    "id": "ACTIVATION_OWNER_CALLBACK_FRAME_READY_DURING_REGISTRATION",
+    "file": "lib/host/v2/assembly.ts",
+    "from": "enrollmentReady: () => !activation.closed,",
+    "to": "enrollmentReady: () => false,",
+    "tests": ["tests/host-v2-activation.test.ts"],
+    "pattern": "^activation: real enrollment, lifecycle-owned policy, native tools/permission, CLI Core commit and exact-once cleanup$",
+    "expect": "killed"
+  },
+  {
+    "id": "ACTIVATION_DISPOSAL_CLOSES_OWNER_BEFORE_NATIVE_CALLBACKS",
+    "file": "lib/host/v2/assembly.ts",
+    "from": "            ownerRegistration?.dispose() ?? Promise.resolve(),\n            ...resources.reverse().map((resource) => resource.dispose()),",
+    "to": "            ...resources.reverse().map((resource) => resource.dispose()),\n            ownerRegistration?.dispose() ?? Promise.resolve(),",
+    "tests": ["tests/host-v2-activation.test.ts"],
+    "pattern": "^activation: real enrollment, lifecycle-owned policy, native tools/permission, CLI Core commit and exact-once cleanup$",
+    "expect": "killed"
   }
 ]
