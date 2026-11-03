@@ -289,3 +289,63 @@ test("T-RET stale lifecycle view never overwrites a newer observed own commit", 
     assert.equal(creditAfterReading(value.accounting!, reading(applied.revision)).pre, 7)
     assert.equal(value.accounting!.restorations?.length, 1)
 })
+
+test("R2 RELEASE cold read surface cannot identify which duplicate omission was live at release", async (ctx) => {
+    const world = async (dead: "one" | "two") => {
+        const core = await setup()
+        const born = await core.domain.commit(SESSION, {
+            base: (await core.domain.view(SESSION, { presented: false })).revision,
+            author: { kind: "operator" }, records: [
+                { id: "one-a", kind: "omit", intervals: [{ lo: 1, hi: 1 }] },
+                { id: "one-b", kind: "omit", intervals: [{ lo: 1, hi: 1 }] },
+                { id: "two", kind: "omit", intervals: [{ lo: 2, hi: 2 }] },
+            ],
+        })
+        assert.ok(born.ok, JSON.stringify(born))
+        const retired = await core.domain.commit(SESSION, { base: born.revision,
+            author: { kind: "operator" }, records: [], retire: dead === "one" ? ["one-a", "one-b"] : ["two"] })
+        assert.ok(retired.ok, JSON.stringify(retired))
+        const prefix = await core.domain.bodies(SESSION, undefined, { presented: true, boundary: "latest" })
+        const messages = prefix.map((message) => {
+            assert.ok("text" in message)
+            return { role: "user" as const, content: [{ type: "text" as const, text: message.text }] }
+        })
+        // Synthetic positive usage is derived from the equal-mass actual prefixes.
+        // It is not a provider measurement or an expected restoration amount.
+        const input = Buffer.byteLength(messages.flatMap((message) => message.content.map((part) => part.text)).join(" "))
+        await core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("release-reading"), attempt: 0,
+            revision: retired.revision, boundary: "latest", request: { system: [], messages, tools: [] } as any })
+        core.drive.append({ seq: 30, message: decodeRow({ id: id("release-reading"), type: "assistant",
+            agent: facts().agent, model: facts().model, content: [{ type: "text", text: "R" }],
+            time: { created: 30, completed: 31 } }) })
+        core.drive.reading({ assistantMessageID: id("release-reading"), tokens: { ...tokens(input), output: 1 } })
+        const before = await core.domain.bodies(SESSION, undefined, { presented: true, boundary: "latest" })
+        const bound = (await core.domain.readings(SESSION, {}))[0]
+        assert.equal(bound.revision, retired.revision)
+        await core.domain.release(SESSION)
+        assert.deepEqual(await core.domain.reenroll(SESSION), { ok: true })
+        await core.drive.enroll(facts())
+        const after = await core.domain.bodies(SESSION, undefined, { presented: true, boundary: "latest" })
+        const visible = new Set(before.map((message) => message.id))
+        const exposed = after.filter((message) => !visible.has(message.id)).map((message) => message.id)
+        const snapshot = structuredClone(core.drive.snapshot())
+        const cold = createFake([], { sessionID: SESSION, snapshot })
+        await cold.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
+        const view = await cold.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
+        const readings = await cold.domain.readings(SESSION, {})
+        assert.deepEqual(readings, [bound])
+        const values = ledger()
+        await restoreRetirementFacts(values, view, readings[0])
+        return { snapshot, view, readings, after, exposed, derived: values.restorations }
+    }
+    const a = await world("one"), b = await world("two")
+    assert.deepEqual(a.exposed, [id("two")])
+    assert.deepEqual(b.exposed, [id("one")])
+    assert.deepEqual(a.snapshot, b.snapshot, "even the cold materialized substrate is identical after stamp replacement")
+    assert.deepEqual(a.view, b.view)
+    assert.deepEqual(a.readings, b.readings)
+    assert.deepEqual(a.after, b.after)
+    assert.deepEqual(a.derived, b.derived, "a function of these equal durable inputs cannot recover the different true exposure sets")
+    ctx.diagnostic(JSON.stringify({ oracleA: a.exposed, oracleB: b.exposed, currentDerived: a.derived,
+        bound: a.readings[0].revision, release: a.view.records[0].retired?.rev, equalColdSnapshot: true }))
+})

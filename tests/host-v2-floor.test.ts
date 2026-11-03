@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { test } from "node:test"
+import { test, type TestContext } from "node:test"
 import type { LLMRequest, Message } from "@opencode/ai/effect"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
@@ -2308,9 +2308,7 @@ test(qualified ? "R81 PUBLIC qualified GPT mixed-intent normalization retains B'
     } finally { restore() }
 })
 
-for (const omitAuthor of [true, false])
-test(omitAuthor ? "F2 PUBLIC omitted AP author keeps full assumption through stale upkeep T0 birth and release" :
-    "F2 PUBLIC visible AP author spends its exact T0 head proof after release", { timeout: 30_000 }, async (ctx) => {
+async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, options: { wholeFrame?: boolean; cold?: boolean } = {}) {
     const restore = setHostToolBinding(V2_HOST_BINDING)
     type Harness = Awaited<ReturnType<typeof servicesHarness>>
     let warm: Harness | undefined, h: Harness | undefined
@@ -2508,12 +2506,21 @@ test(omitAuthor ? "F2 PUBLIC omitted AP author keeps full assumption through sta
         assert.equal(released.released, true); assert.equal(released.state, undefined); assert.equal(released.template, null)
         assert.ok(released.records.every((record) => record.retired?.reason === "released"))
         const releaseRevision = released.revision
+        if (options.cold) {
+            releaseFirst(); releaseFresh()
+            await h.close()
+            h = await servicesHarness((config) => change(config, true), { core, reading, releaseLifecycle: true,
+                wrapCommit: (commit) => async (session, input) => { const result = await commit(session, input)
+                    writes.push({ input: structuredClone(input), result: structuredClone(result) }); return result } })
+            assert.equal(h.owner.sessions.size, 0, "a cold activation has no prior entry, retirement ledger or prepared accounting")
+            assert.equal((await core.domain.view(SESSION, { presented: false })).released, true)
+        }
         assert.deepEqual(await core.domain.reenroll(SESSION), { ok: true })
         await core.drive.enroll({ ...facts(), model: factsNow.model, apiModelID: factsNow.apiModelID })
         factsNow = await h.prepare(reading, capacity)
         const restored = h.owner.sessions.get(SESSION)!
         assert.notEqual(restored, entry)
-        await render(h, factsNow, "tuple_operator_restore")
+        const restoredProjection = await render(h, factsNow, "tuple_operator_restore")
         const view = await core.domain.view(SESSION, { presented: false, bodies: true })
         assert.equal(view.fork, undefined)
         assert.deepEqual(await core.domain.readings(SESSION, {}), readingsBeforeRelease, "release/reenroll must preserve the actual bound R with no new usage")
@@ -2566,6 +2573,34 @@ test(omitAuthor ? "F2 PUBLIC omitted AP author keeps full assumption through sta
             readingRevision: reading.revision, counter: counter.kind, key, hasKey: price.inputTransitions?.includes(key) ?? false,
             fullCost, hiddenCost, delta, total, common, ap: total - common,
             actualCounter: actual.kind, actualDelta, actualTotal, actualCommon, actualAP: actualTotal - actualCommon, projected: frame.figure }))
+        if (options.wholeFrame) {
+            edge = "R2 whole-frame release restoration"
+            const targets = pendingRestorations(restored.accounting!, reading).flatMap((item) => item.targets)
+            const source = frame.view.messages.find((message) => message.info.id === id("body"))!.parts
+                .find((part) => part.type === "tool" && part.callID === "call_body")!
+            assert.ok(source.type === "tool" && source.state.status === "completed")
+            assert.ok(source.state.output.includes("source material ".repeat(3000)))
+            assert.equal(actual.kind, "bytelen")
+            assert.ok(view.records.some((record) => record.kind === "omit" && record.targets.includes(authorID) &&
+                record.createdSeq <= reading.revision!), "M's omitted presentation was already included in the bound R")
+            const minimumOutputCharge = actual.count("source material ".repeat(3000))
+            assert.equal(minimumOutputCharge, 48000, "literal UTF-8 bytes of the returned Q output, not A's AP input delta")
+            const lowerBound = frame.figure - actualTotal + minimumOutputCharge
+            ctx.diagnostic(JSON.stringify({ r2: true, cold: !!options.cold, projected: frame.figure,
+                generic: actualCommon, ap: actualTotal - actualCommon, minimumOutputCharge, lowerBound,
+                inputLimit: capacity.input, overTrigger: restoredProjection.projection.overTrigger,
+                targets, bound: reading.revision, r, releaseRevision }))
+            assert.deepEqual({
+                qOutput: targets.some((target) => target.messageID === id("body") &&
+                    (target.field === "row" || target.field === "item" || target.field === "tool.output" && target.callID === "call_body")),
+                preRRow: targets.some((target) => target.messageID === authorID && target.field === "row"),
+            }, { qOutput: true, preRRow: true },
+            "release owes both Q's output and M's pre-R row; dropping only later positive credit is insufficient")
+            assert.ok(actualCommon >= minimumOutputCharge)
+            assert.ok(frame.figure >= lowerBound)
+            assert.ok(restoredProjection.projection.overTrigger,
+                "restored raw history must not remain certified sendable below its missing-output lower bound")
+        }
     } catch (error) {
         const slot = h?.owner.sessions.get(SESSION), data = h && slot ? h.services.accounting.request(slot) : undefined
         ctx.diagnostic(JSON.stringify({ failedEdge: edge, expected: slot?.accounting?.expectedRevision,
@@ -2577,7 +2612,16 @@ test(omitAuthor ? "F2 PUBLIC omitted AP author keeps full assumption through sta
         await warm?.close(); await h?.close()
         restore()
     }
-})
+}
+
+for (const omitAuthor of [true, false])
+test(omitAuthor ? "F2 PUBLIC omitted AP author keeps full assumption through stale upkeep T0 birth and release" :
+    "F2 PUBLIC visible AP author spends its exact T0 head proof after release", { timeout: 30_000 },
+async (ctx) => releaseHeadScenario(omitAuthor, ctx))
+
+for (const cold of [false, true])
+test(`R2 RELEASE whole-frame restores pre-R row and Q output after ${cold ? "cold activation" : "same-process reenrollment"}`,
+    { timeout: 30_000 }, async (ctx) => releaseHeadScenario(true, ctx, { wholeFrame: true, cold }))
 
 test("R81 actual labels + old/new WH + AP hide compose in the final source-executed request", async () => {
     const { t, accepted, storedView, floor, before, counter } = await normalizedAcceptedFixture(true, false, true, true)
