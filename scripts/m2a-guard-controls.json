@@ -1186,5 +1186,50 @@
     "tests": ["tests/host-v2-floor.test.ts"],
     "pattern": "^R81 lifecycle cold work remains owed after a real post-count AP operand failure and retries$",
     "expect": "killed"
+  },
+  {
+    "id": "COMPACTION_WARNING_REQUIRES_OBSERVED_AUTO_ON",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "facts.capacity.auto === true && !entry.policy!.compactionMisconfigWarned",
+    "to": "!entry.policy!.compactionMisconfigWarned",
+    "tests": ["tests/host-v2-compaction-warning.test.ts"],
+    "pattern": "^M2a compaction warning: stale facts and released owners cannot warn; observed false is not setup configuration$",
+    "expect": "killed"
+  },
+  {
+    "id": "COMPACTION_WARNING_CHECKS_EXISTING_ONESHOT",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "facts.capacity.auto === true && !entry.policy!.compactionMisconfigWarned",
+    "to": "facts.capacity.auto === true",
+    "tests": ["tests/host-v2-compaction-warning.test.ts"],
+    "pattern": "^M2a compaction warning: actual native sink, once through compaction; false stays silent and cold scope is fresh$",
+    "expect": "killed"
+  },
+  {
+    "id": "COMPACTION_WARNING_MARKS_BEFORE_ADMISSION",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "entry.policy!.compactionMisconfigWarned = true",
+    "to": "entry.policy!.compactionMisconfigWarned = false",
+    "tests": ["tests/host-v2-compaction-warning.test.ts"],
+    "pattern": "^M2a compaction warning: a held operator promise never blocks peer preparation or duplicates admission$",
+    "expect": "killed"
+  },
+  {
+    "id": "COMPACTION_WARNING_DOES_NOT_WAIT_FOR_OPERATOR",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "void options.warn(\n                        \"[ICM] OpenCode auto-compaction detected;",
+    "to": "await options.warn(\n                        \"[ICM] OpenCode auto-compaction detected;",
+    "tests": ["tests/host-v2-compaction-warning.test.ts"],
+    "pattern": "^M2a compaction warning: a held operator promise never blocks peer preparation or duplicates admission$",
+    "expect": "killed"
+  },
+  {
+    "id": "COMPACTION_WARNING_EMITS_ON_HUMAN_PORT",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "void options.warn(\n                        \"[ICM] OpenCode auto-compaction detected;",
+    "to": "void Promise.resolve(\n                        \"[ICM] OpenCode auto-compaction detected;",
+    "tests": ["tests/host-v2-compaction-warning.test.ts"],
+    "pattern": "^M2a compaction warning: actual native sink, once through compaction; false stays silent and cold scope is fresh$",
+    "expect": "killed"
   }
 ]

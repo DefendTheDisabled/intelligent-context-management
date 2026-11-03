@@ -89,6 +89,8 @@ export async function createA3Fixture(options: {
     mode?: Mode; carrier?: Carrier; sessionID?: typeof SESSION; snapshot?: Snapshot
     initialTotal?: number
     model?: PreRenderFacts["model"]
+    capacityAuto?: boolean
+    toast?: Parameters<typeof assembleIcmV2Driver>[2]["toast"]
     writeFault?: "throw" | "refuse"; floorFault?: "both" | "commit"
     change?: (config: ReturnType<typeof deepCloneConfig>) => void
 } = {}) {
@@ -156,7 +158,7 @@ export async function createA3Fixture(options: {
     } as any, model: { transform: async () => ({ async dispose() {} }) } as any,
     event: { subscribe: ({ signal }: { signal: AbortSignal }) => (async function* () {
         await new Promise<void>((done) => signal.addEventListener("abort", () => done(), { once: true }))
-    })() } as any }, activation, { config, logger, toast: async () => {}, isSubagent: async () => false,
+    })() } as any }, activation, { config, logger, toast: options.toast ?? (async () => {}), isSubagent: async () => false,
         services: (getSlot) => {
             services = createIcmV2DriverServices({ context, getSlot, config, logger, ordinaryCounters,
                 changes: createS14Fixture(() => core.drive.snapshot().rows),
@@ -172,7 +174,7 @@ export async function createA3Fixture(options: {
     let carrier = options.carrier ?? "refuse", inputLimit = 1_000_000, previous: string | undefined
     const baseFacts = (): PreRenderFacts => ({ ...facts(core.drive.snapshot().revision), sessionID: sid, model,
         apiModelID: model.id, notices: { requestOnly: carrier, source: "user" },
-        capacity: { context: 1_000_000, input: inputLimit, output: 0, auto: false, buffer: 0, ceiling: inputLimit } })
+        capacity: { context: 1_000_000, input: inputLimit, output: 0, auto: options.capacityAuto ?? false, buffer: 0, ceiling: inputLimit } })
     await core.drive.enroll(baseFacts())
     if (!options.snapshot) {
         await core.drive.prepared({ sessionID: sid, assistantMessageID: "msg_reading" as any, attempt: 0,
