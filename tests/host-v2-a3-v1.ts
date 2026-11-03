@@ -27,11 +27,12 @@ export async function loadA3V1(root: string) {
         "state/persistence", "request-mode", "state/ordinary-counter-epoch",
         "state/ordinary-accounting", "state/utils", "message-ids", "state/current-compression",
         "messages/target-classification", "messages/topology-adapter", "messages/async-task-return",
-        "messages/overflow-protection", "messages/utils", "state/reading-provenance", "state/tool-cache",
+        "messages/overflow-protection", "messages/utils", "state/reading-provenance", "state/tool-cache", "tools/prune",
+        "accounting/registry", "accounting/legacy-body-counter",
     ].map((path) => import(pathToFileURL(`${root}/lib/${path}.ts`).href)))
     const [factory, configuration, sync, hooks, delivery, inject, stored, notice, shared,
         persistence, mode, epoch, ordinary, chronology, ids, compression, targets, topology,
-        callbacks, overflow, messageUtils, provenance, toolCache] = modules
+        callbacks, overflow, messageUtils, provenance, toolCache, prune, registry, legacy] = modules
     const text = git("show", `${A3_V1_PIN}:lib/hooks.ts`)
     // Execute exact, qualified transform glue instead of reimplementing its turn flags,
     // post-injection cleanup or the first-sight/store ordering in this test oracle.
@@ -78,9 +79,15 @@ export async function loadA3V1(root: string) {
     return {
         evidence: { pin: A3_V1_PIN, root, hashes, hostPin: A3_HOST_PIN },
         configuration, factory, persistence,
-        prepared: (state: any, row: string) => provenance.createReadingProvenanceHandler(new Map([[state.sessionId, state]]))({
+        // Actual pinned public entry points for the small full-transform floor witness. The
+        // existing prepare/prepareHistory slices above are NOT a floor-application oracle.
+        transform: hooks.createChatMessageTransformHandler,
+        prune: prune.createPruneTool,
+        registry: registry.createOrdinaryCounterRegistry,
+        legacyCounter: legacy.LEGACY_BODY_COUNTER,
+        prepared: (state: any, row: string, model = { providerID: "test", id: "model", api: { id: "model" } }) => provenance.createReadingProvenanceHandler(new Map([[state.sessionId, state]]))({
             sessionID: state.sessionId, assistantMessageID: row,
-            model: { providerID: "test", id: "model", api: { id: "model" } },
+            model,
         }),
         /** Phase B: actual pinned v1 accounting/reconciliation + mode/notice producers over
          * independently authored v1 history and usage. No v2 projection or policy is an input.

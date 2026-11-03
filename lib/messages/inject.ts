@@ -929,11 +929,19 @@ export const capacityPathAHolds = (
     return thresholds.managementPhase > 0 && getThresholdPct(state) >= thresholds.managementPhase
 }
 
+/** Only operands of an actually unwound, already-admitted Tier-2 decision. Native keeps
+ * these in its ordinary row draft until that row's proved floor can finish the decision. */
+export interface UnwoundTerminalDisposition {
+    readonly voluntary: boolean
+    readonly retry: boolean
+}
+
 /** Resolve every provisional exit against the freshest post-overflow lifecycle state. */
 const resolvePostOverflowDisposition = (
     state: SessionState,
     policy: EnrolledContextAwarenessPolicy,
     logger: Logger,
+    onTerminalUnwind?: (value: UnwoundTerminalDisposition) => void,
 ): void => {
     const exitTier = state.lastExitTier
     const terminalGrade = exitTier === 2 ? (state.turnBoundaryVoluntary ? "V" : "I") : null
@@ -945,6 +953,7 @@ const resolvePostOverflowDisposition = (
         // B3 PATH A holds on EVERY high-figure step, not just when unwinding an exit.
         state.stepsSinceManagement = 0
         if (!state.cooldownPending) return
+        if (exitTier === 2) onTerminalUnwind?.({ voluntary: terminalGrade === "V", retry: state.turnHasUnresolvedManagementRetry })
         stayOpenManagementPhase(state)
         if (exitTier === 2) {
             // The terminal turn ended even though capacity authority keeps the phase open.
@@ -976,6 +985,7 @@ const resolvePostOverflowDisposition = (
         }
 
         if (stayOpenReason) {
+            onTerminalUnwind?.({ voluntary: terminalGrade === "V", retry })
             stayOpenManagementPhase(state)
         } else {
             // The candidate remains live for the cooldown executor; only its grade carrier clears.
@@ -1031,6 +1041,12 @@ export const insertManagementContext = (
     /** Native v2 owns the tail carrier; this callback receives only the unchanged U1/U2 text.
      * It avoids inventing a stored user row merely to donate v1's carrier metadata. */
     nativeTail?: (text: readonly string[]) => void,
+    /** Native orchestration only. Resume is admitted by the row's own accepted-floor proof;
+     * it does not observe termination, evaluate a new exit tier, or replay a policy clock. */
+    terminal?: {
+        resume?: UnwoundTerminalDisposition
+        onUnwind?: (value: UnwoundTerminalDisposition) => void
+    },
 ): PreparedIcmNotice | undefined => {
     const delivery = effectiveDelivery(state.requestContext)
     const storedDelivery = delivery === "refuse"
@@ -1113,7 +1129,13 @@ export const insertManagementContext = (
 
     // CP-042: finalize the provisional exit only after overflow queue application and
     // withholding have updated the canonical threshold field, and before any injection gate.
-    resolvePostOverflowDisposition(state, enrolledPolicy, logger)
+    if (terminal?.resume) {
+        state.cooldownPending = true
+        state.lastExitTier = 2
+        state.turnBoundaryVoluntary = terminal.resume.voluntary
+        state.turnHasUnresolvedManagementRetry ||= terminal.resume.retry
+    }
+    resolvePostOverflowDisposition(state, enrolledPolicy, logger, terminal?.onUnwind)
 
     const shouldInjectCritical = thresholds.critical > 0 && state.contextAwareness.criticalActive
     const shouldInjectManagementPhase =

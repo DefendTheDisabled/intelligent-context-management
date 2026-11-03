@@ -43,43 +43,66 @@ export async function nativeAutonomousPhase() {
     } finally { await h.close() }
 }
 
-/** An actual terminal V, staged tool and accepted floor, not the retired transform's
- * guessed 120K delta. The second usage is bound by the real prepared/reading path. */
-export async function nativeVoluntaryFloor(initialTotal: number, laterTotal?: number,
-    terminal: { total: number; reasoning: number } = { total: initialTotal, reasoning: 0 }) {
-    const h = await createA3Fixture({ carrier: "allow", initialTotal,
+/** One real producer for the terminal/floor witnesses; no count or terminal flag overrides.
+ * Callers own close(). C0 scheduling/budgets remain component-only, not runner/perf evidence. */
+export async function nativeTerminalFloorScene(options: {
+    initialTotal: number
+    terminal: { total: number; reasoning: number; finish?: "stop" | "unknown" }
+    carrier?: "allow" | "refuse"
+    stage?: "valid" | "failed" | "none"
+    withholding?: boolean
+    safetyMargin?: number
+    floorFault?: "both" | "commit"
+}) {
+    const { initialTotal, terminal } = options
+    const h = await createA3Fixture({ carrier: options.carrier ?? "allow", initialTotal, floorFault: options.floorFault,
         model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
         change(config) {
             config.contextAwareness.thresholds.managementPhase = 90
-            config.contextAwareness.overflowProtection.safetyMargin = 2000
+            config.contextAwareness.overflowProtection.safetyMargin = options.safetyMargin ?? 2000
             config.contextAwareness.overflowProtection.operationalRoom = 1000
             // Match the original queue-only witness: A3's independent spare cannot silently
             // turn its insufficient-queue branch into sufficient withholding recovery.
-            config.contextAwareness.overflowProtection.excludedTools = ["read"]
+            config.contextAwareness.overflowProtection.excludedTools = options.withholding ? [] : ["read"]
         } })
     try {
         h.window(20000)
         await h.prepare("msg_voluntary_warm")
         const state = h.state()
         assert.equal(state.phaseReason, "capacity-threshold")
-        const args = { ids: ["msg0001-body"] }
-        await h.prepare("msg_voluntary_prune")
-        await h.complete("msg_voluntary_prune", undefined, [tool("call_voluntary_prune", "queued", "prune", args)])
-        assert.match(await createPruneTool(h.toolContext).execute(args,
-            h.invocation("msg_voluntary_prune", "call_voluntary_prune")), /^Queued prune/)
+        if (options.stage !== "none") {
+            const args = { ids: [options.stage === "failed" ? "msg9999-absent" : "msg0001-body"] }
+            await h.prepare("msg_voluntary_prune")
+            await h.complete("msg_voluntary_prune", undefined, [tool("call_voluntary_prune", "queued", "prune", args)])
+            const invoke = () => createPruneTool(h.toolContext).execute(args,
+                h.invocation("msg_voluntary_prune", "call_voluntary_prune"))
+            if (options.stage === "failed") {
+                await assert.rejects(invoke)
+                assert.equal(state.turnHasUnresolvedManagementRetry, true, "real failed management action supplies R")
+            } else assert.match(await invoke(), /^Queued prune/)
+        }
         await h.prepare("msg_voluntary_terminal")
         await h.complete("msg_voluntary_terminal", undefined, [{ type: "text", text: "work complete" }],
-            { finish: "stop", tokens: usage(terminal.total, terminal.reasoning) })
+            { finish: terminal.finish ?? "stop", tokens: usage(terminal.total, terminal.reasoning) })
         const before = await h.prepare("msg_voluntary_floor", 0, { finish: false })
-        assert.equal(state.stagedOps.length, 1, JSON.stringify({ where: "before floor", ...phaseTrace(state),
-            D: state.contextAwareness.lastTokenCount, figure: before.projection.figure,
-            threshold: state.enrolledContextAwareness?.thresholds, cooldown: state.cooldownPending }))
         const observed = h.logs.findLast((line) => line.message === "Terminal assistant observed" &&
             line.data?.assistantId === "msg_voluntary_terminal")
         assert.ok(observed)
-        assert.equal(observed.data.grade, "V", "the grade comes from the actual stored response, not a fixture flag")
+        assert.equal(observed.data.grade, terminal.finish === "unknown" ? "I" : "V",
+            "the grade comes from the actual stored response, not a fixture flag")
         assert.equal(observed.data.phaseActive, true)
-        assert.equal(observed.data.queuePresent, true)
+        assert.equal(observed.data.queuePresent, options.stage === undefined || options.stage === "valid")
+        return { h, state, before }
+    } catch (error) { await h.close(); throw error }
+}
+
+/** An actual terminal V, staged tool and accepted floor, not the retired transform's
+ * guessed 120K delta. The second usage is bound by the real prepared/reading path. */
+export async function nativeVoluntaryFloor(initialTotal: number, laterTotal?: number,
+    terminal: { total: number; reasoning: number } = { total: initialTotal, reasoning: 0 }) {
+    const { h, state, before } = await nativeTerminalFloorScene({ initialTotal, terminal })
+    try {
+        assert.equal(state.stagedOps.length, 1)
         assert.equal(before.projection.overTrigger, true)
         const clock = h.calls.reconcile
         const outcome = await h.floor(before)

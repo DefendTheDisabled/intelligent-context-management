@@ -1231,5 +1231,50 @@
     "tests": ["tests/host-v2-compaction-warning.test.ts"],
     "pattern": "^M2a compaction warning: actual native sink, once through compaction; false stays silent and cold scope is fresh$",
     "expect": "killed"
+  },
+  {
+    "id": "POSTFLOOR_RETAINS_UNWOUND_TERMINAL",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "capture(event, facts, entry, true, draft.terminal)",
+    "to": "capture(event, facts, entry, true)",
+    "tests": ["tests/host-v2-postfloor-disposition.test.ts"],
+    "pattern": "^post-floor native stop/allow: retained decision, immutable draft and once-only suffix$",
+    "expect": "killed"
+  },
+  {
+    "id": "POSTFLOOR_REQUIRES_CURRENT_PHASE_SCOPE",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "state.lastExitTier === null && retained.scope.every((value, index) => value === currentScope![index])",
+    "to": "state.lastExitTier === null",
+    "tests": ["tests/host-v2-postfloor-disposition.test.ts"],
+    "pattern": "^post-floor native stale phase: actual exit cleanup before receipt adoption cannot be overwritten$",
+    "expect": "killed"
+  },
+  {
+    "id": "POSTFLOOR_PRESERVES_ADMITTED_GRADE",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "voluntary: retained.value.voluntary,",
+    "to": "voluntary: true,",
+    "tests": ["tests/host-v2-postfloor-disposition.test.ts"],
+    "pattern": "^post-floor native I fallback: actual accepted withholding retains the unapplied Q$",
+    "expect": "killed"
+  },
+  {
+    "id": "POSTFLOOR_PRESERVES_UNRESOLVED_RETRY",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "retry: retained.value.retry && retained.application === state.queueApplicationGeneration",
+    "to": "retry: false",
+    "tests": ["tests/host-v2-postfloor-disposition.test.ts"],
+    "pattern": "^post-floor native retry: withholding does not erase a real failed action's R$",
+    "expect": "killed"
+  },
+  {
+    "id": "POSTFLOOR_RETRY_REQUIRES_ACTUAL_EVIDENCE",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "retry: retained.value.retry && retained.application === state.queueApplicationGeneration",
+    "to": "retry: true",
+    "tests": ["tests/host-v2-postfloor-disposition.test.ts"],
+    "pattern": "^post-floor native retry: withholding does not erase a real failed action's R$",
+    "expect": "killed"
   }
 ]

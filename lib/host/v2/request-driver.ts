@@ -9,7 +9,7 @@ import { deriveEffectiveProtection } from "../../effective-protection"
 import type { SessionState } from "../../state/types"
 import { resolveRequestMode } from "../../request-mode"
 import { renderIcmSystemPrompt, shouldSaveContextSnapshot } from "../../hooks"
-import { insertManagementContext } from "../../messages/inject"
+import { insertManagementContext, type UnwoundTerminalDisposition } from "../../messages/inject"
 import { storePreparedNotice, type PreparedIcmNotice } from "../../messages/stored-notices"
 import { observePreparedPopulation } from "./policy-view"
 import type { IcmV2OwnerSession } from "./owner"
@@ -48,6 +48,14 @@ export interface IcmV2PolicyRender {
      * owns it: the driver never derives it from a CAS view, a reading or a row position. */
     accumulationAnchor: number | null
 }
+/** Scalar causality only: a new row/terminal/plan, phase entry, reset or lifecycle repair
+ * invalidates an older decision. Application evidence A/Q and accounting are NOT restored. */
+const terminalScope = (state: SessionState) => [
+    state.transformGeneration, state.lastObservedTerminalAssistantId,
+    state.managementActivityGeneration, state.phaseReason, state.checkpointEpoch,
+    state.resetActive, state.resetCount, state.contextAwareness.managementCycleCount,
+    state.accumulationZeroing?.serial ?? 0, JSON.stringify(state.initControlRecord),
+] as const
 interface RowDraft {
     readonly id: SessionMessage.ID
     readonly notice?: PreparedIcmNotice
@@ -55,6 +63,7 @@ interface RowDraft {
     readonly snapshot: boolean
     storedAttempted: boolean
     persistAttempted: boolean
+    terminal?: { value: UnwoundTerminalDisposition; scope: ReturnType<typeof terminalScope>; application: number }
 }
 
 let absentToastShown = false
@@ -214,9 +223,12 @@ export function createIcmV2RequestDriver(options: {
         facts: PreRenderFacts,
         entry: IcmV2OwnerSession,
         afterFloor = false,
+        retained?: RowDraft["terminal"],
     ) => {
         const state = entry.policy!
         const rendered = await (afterFloor ? options.reconcileAfterFloor! : options.reconcile)(event, facts, entry)
+        if (entryFor(event.sessionID) !== entry || entry.policy !== state)
+            throw new Error("ICM row capture was superseded")
         const messages = [...rendered.messages]
         const length = messages.length
         const snapshot = shouldSaveContextSnapshot(options.config.snapshots, state)
@@ -224,6 +236,14 @@ export function createIcmV2RequestDriver(options: {
         const nativeTail: string[] = []
         const key = `prep:${event.assistantMessageID}${afterFloor ? ":floor" : ""}`
         let notice: PreparedIcmNotice | undefined
+        let terminal: RowDraft["terminal"]
+        const currentScope = retained && terminalScope(state)
+        const resume = retained && state.contextAwareness.managementPhaseActive && !state.cooldownPending &&
+            state.lastExitTier === null && retained.scope.every((value, index) => value === currentScope![index])
+            ? { voluntary: retained.value.voluntary,
+                // Successful application resolved old retry evidence. Withholding did not.
+                retry: retained.value.retry && retained.application === state.queueApplicationGeneration }
+            : undefined
         // Only the key changes. The actual response identity stays the row for both the
         // deferred shown closures and v1's later-row/first-sight clocks.
         state.requestContext.noticeKey = afterFloor ? key : undefined
@@ -238,6 +258,9 @@ export function createIcmV2RequestDriver(options: {
                 rendered.active,
                 rendered.topology,
                 (texts) => nativeTail.push(...texts),
+                afterFloor ? { resume } : { onUnwind: (value) => {
+                    terminal = { value, scope: terminalScope(state), application: state.queueApplicationGeneration }
+                } },
             )
         } finally { state.requestContext.noticeKey = undefined }
         const serial = state.accumulationZeroing?.serial ?? 0
@@ -288,6 +311,7 @@ export function createIcmV2RequestDriver(options: {
             snapshot,
             storedAttempted: false,
             persistAttempted: false,
+            terminal,
         }
     }
     const consumeFloor = (entry: IcmV2OwnerSession, receipts: readonly FloorReceipt[]) => {
@@ -402,7 +426,7 @@ export function createIcmV2RequestDriver(options: {
             state.observationSpine = null
             // A second context after acceptance reuses ordinary policy/text, adding just this
             // once-captured event. A retry after P10 failure consumes the same suffix too.
-            row.suffix = capture(event, facts, entry, true).catch(captureFailed(event, entry, true))
+            row.suffix = capture(event, facts, entry, true, draft.terminal).catch(captureFailed(event, entry, true))
         }
         const parts = [draft, ...(row.suffix ? [await row.suffix] : [])]
         for (const part of parts) if (stored) {
