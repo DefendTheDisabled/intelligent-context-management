@@ -11,6 +11,7 @@ import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { saveSessionState } from "../lib/state/persistence.js"
 import { seedCurrentLegacyBlocks, seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
+import { witnessNativeForkUnit } from "./host-v2-fork-unit-fixture.js"
 
 const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
 
@@ -201,9 +202,13 @@ describe("CP-ctx-051 lane E — truthful human surfaces", () => {
         assert.match(text, /Nothing is deleted/)
     })
 
-    it("retains Rule-S reduced-carry disclosure and has no obsolete view-repair toast", () => {
-        const source = readFileSync(new URL("../lib/fork.ts", import.meta.url), "utf8")
-        assert.match(source, /omitted-message history cannot be attributed across this fork boundary/)
+    it("native forks carry or drop whole units, without a v1 reduced-carry/view-repair toast", async () => {
+        // CP074 §2.13 retires v1 custody. Exercise the replacement guarantee in both directions;
+        // this does not waive M3's separate degraded legacy-conversion loss reporting.
+        await witnessNativeForkUnit(false)
+        await witnessNativeForkUnit(true)
+        const source = readFileSync(new URL("../lib/host/v2/lifecycle.ts", import.meta.url), "utf8")
+        assert.doesNotMatch(source, /omitted-message history cannot be attributed across this fork boundary/)
         assert.doesNotMatch(source, /viewRepairMessageIds|stale compression state still hides/)
     })
 })

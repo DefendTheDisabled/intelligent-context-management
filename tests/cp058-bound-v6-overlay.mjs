@@ -119,7 +119,7 @@ const PINNED_DATA_INPUTS = [
     },
 ]
 
-/** Materialized under the overlay's own temp root, and removed on exit. Never written into the tree. */
+/** Materialized under the overlay's own temp root; retained on explicit evidence runs. Never in the tree. */
 const dataRoot = mkdtempSync(join(tmpdir(), "cp058-bound-v6-data-"))
 const pinnedData = new Map()
 for (const input of PINNED_DATA_INPUTS) {
@@ -141,6 +141,20 @@ const newAtPin = new Set()
 /** Which data-bearing modules actually loaded, so an unserved substitution fails loudly at exit. */
 const dataServed = new Set()
 registerHooks({
+    // Resolve only inventory-proven historical modules, including host helpers retired from
+    // this checkout. The load hook below still supplies every byte from the original pin.
+    resolve(specifier, context, nextResolve) {
+        if (!specifier.startsWith(".") || !context.parentURL?.startsWith("file:")) {
+            return nextResolve(specifier, context)
+        }
+        const path = fileURLToPath(new URL(specifier, context.parentURL))
+        const rel = relative(root, path).replaceAll("\\", "/").replace(/\.js$/, ".ts")
+        const historical = rel.endsWith(".ts") ? rel : `${rel}.ts`
+        if (historicalPaths.has(historical)) {
+            return { url: pathToFileURL(resolve(root, historical)).href, shortCircuit: true }
+        }
+        return nextResolve(specifier, context)
+    },
     load(url, context, nextLoad) {
         if (!url.startsWith("file:")) return nextLoad(url, context)
         const path = fileURLToPath(url)
@@ -193,9 +207,9 @@ registerHooks({
 })
 
 process.on("exit", () => {
-    // The materialized pinned data is the overlay's own temp root, never the tree. Removed first so
-    // an early-return branch below cannot leak it.
-    rmSync(dataRoot, { recursive: true, force: true })
+    // Ordinary runs dispose their own materialization. Evidence-retention runs keep it even
+    // on a failed admission; no startup sweep or agent cleanup may erase that evidence.
+    if (process.env.ICM_TEST_RETAIN_ROOTS !== "1") rmSync(dataRoot, { recursive: true, force: true })
     // A substitution that never ran is not a pass. If the module carrying pinned data did not load,
     // this producer did not exercise the path the substitution exists to pin, and a green result
     // would be green for the wrong reason.

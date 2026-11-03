@@ -1136,9 +1136,9 @@ test("F3A held prepared receipt cannot clear a successor offer at the SAME known
     assert.equal(successor[0].batches.some((batch) => batch.accepted !== undefined), false)
 })
 
-async function normalizedAcceptedFixture(mixedWithholding = false, qualifiedProjection = false, appliedInputs = false, actualLabels = false) {
+async function normalizedAcceptedFixture(mixedWithholding = false, qualifiedProjection = false, appliedInputs = false, actualLabels = false, modernReading = false) {
     const outgoing = { providerID: "openai", id: "gpt-6.1-sol" } as ReturnType<typeof facts>["model"]
-    const t = await setup({ actualLabels, ...(qualifiedProjection ? { model: outgoing } : {}) }), goal = id("predicate_goal")
+    const t = await setup({ actualLabels, ...(qualifiedProjection || modernReading ? { model: outgoing } : {}) }), goal = id("predicate_goal")
     const summary = appliedInputs ? "Retained selected evidence. ".repeat(200) : "small selected summary A"
     t.c.tools.settings.appliedCallPlaceholders = appliedInputs
     // Isolate accepted queue normalization from A3's independently required residual withholding.
@@ -1151,7 +1151,7 @@ async function normalizedAcceptedFixture(mixedWithholding = false, qualifiedProj
     t.core.drive.append({ seq: 6, message: decodeRow({ id: goal, type: "user", text: "important source goal ".repeat(1500), time: { created: 600 } }) })
     t.core.drive.append(raw(7, "compress_stage", [tool("call_compress", "staged", "compress", { state: { status: "completed",
         input: { content: { startId: "msg0005", endId: "msg0005", summary } }, content: [{ type: "text", text: "staged" }] } })]))
-    t.core.drive.append(raw(8, "normalization_reading", [{ type: "text", text: "answer" }]))
+    t.core.drive.append(raw(8, "normalization_reading", [{ type: "text", text: "answer" }], modernReading ? { model: outgoing } : {}))
     await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("normalization_reading"), attempt: 0,
         revision: t.f().revision, boundary: t.f().model, request: (await t.shown()).request })
     t.core.drive.reading({ assistantMessageID: id("normalization_reading"), tokens: usage() })
@@ -1267,6 +1267,42 @@ test("R81 cold BEFORE Y must lower unsupported credited removal before publicati
     assert.equal(loaded.state.stats.totalManageTokens, 0, "the cold-before-Y bootstrap is an outstanding requirement, not cold-after-Y proof")
     assert.equal(loaded.state.accumulationAnchor, 7030, "cold repair preserves the real 3000 work, not merely corrected statistics")
     assert.equal(10030 - loaded.state.accumulationAnchor!, 3000)
+})
+
+for (const modern of [false, true])
+test(`R81 correction currency census: accepted ${modern ? "modern" : "legacy"} E uses only its own descriptor; missing modern E never falls back`, async () => {
+    const { t, accepted, storedView, counter } = await normalizedAcceptedFixture(false, false, false, false, modern)
+    assert.equal(counter.profileId, modern ? "o200kBaseLiteral" : "legacy-claude2")
+    const state = t.slot.policy!, registry = state.ordinaryCounters
+    let legacyCalls = 0, ownCalls = 0, unavailable = false
+    const observed = (selected: typeof counter) => Object.freeze({ ...selected,
+        count(text: string) { selected.profileId === registry.legacy.profileId ? legacyCalls++ : ownCalls++; return selected.count(text) },
+        countBatch(texts: string[]) { selected.profileId === registry.legacy.profileId ? legacyCalls++ : ownCalls++; return selected.countBatch(texts) },
+    })
+    state.ordinaryCounters = { ...registry, legacy: observed(registry.legacy),
+        resolveDescriptor: (descriptor) => {
+            if (unavailable && descriptor.profileId === counter.profileId) return null
+            const selected = registry.resolveDescriptor(descriptor)
+            return selected ? observed(selected) : null
+        } }
+    try {
+        const value = await t.accounting.revalue(SESSION, storedView, accepted.revision)
+        assert.equal(decodeAccountingDelta(value.delta)!.counter, counter.profileId)
+        if (modern) {
+            assert.ok(ownCalls > 0, "real accepted-revision valuation invoked the modern counter")
+            assert.equal(legacyCalls, 0, "modern correction does not add a second Claude-2 count")
+            unavailable = true
+            const before = t.core.drive.snapshot(), stats = structuredClone(state.stats)
+            await assert.rejects(t.accounting.revalue(SESSION, storedView, accepted.revision),
+                /ordinary body counter for the accepted epoch is unavailable/)
+            assert.equal(legacyCalls, 0, "missing primary E cannot borrow legacy arithmetic")
+            assert.deepEqual(state.stats, stats)
+            assert.deepEqual(t.core.drive.snapshot(), before, "unavailable correction dispatches no write")
+        } else {
+            assert.ok(legacyCalls > 0, "this original E genuinely belongs to the legacy arithmetic")
+            assert.equal(ownCalls, 0, "no modern ordinary currency is invented for the accepted legacy epoch")
+        }
+    } finally { state.ordinaryCounters = registry }
 })
 
 test("R81 original E differs from qualified P: cold settles supported E and later bound B usage reprices missing P", async () => {

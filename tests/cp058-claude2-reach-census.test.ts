@@ -227,6 +227,18 @@ const SANCTIONED: ReadonlyArray<Sanction> = [
         text: "const resolved = state.ordinaryCounters?.resolveDescriptor(currency.profile) ?? null",
         reason: "resolves the TRANSACTION'S OWN currency profile, never the route (§5.4: 'do not reinterpret a retained modern estimate'). Reaches Claude-2 only for a transaction whose P already is legacy — §5.2 row 4's held estimate.",
     },
+    {
+        id: "route2/accepted-correction-profile-resolution",
+        file: "host/v2/accounting.ts",
+        text: "const selected = descriptor ? registry.resolveDescriptor(descriptor) :",
+        reason: "revalue resolves each accepted revision delta's OWN stored body descriptor (or its primary management epoch), not the current route. The selected profile must match that stored counter, and an unavailable primary refuses; modern E is never silently recounted in legacy.",
+    },
+    {
+        id: "route2/accepted-correction-legacy-identity",
+        file: "host/v2/accounting.ts",
+        text: "value.counter === registry.legacy.profileId ? registry.legacy : null",
+        reason: "the descriptor-less historical correction arm selects legacy ONLY for a value that already names the legacy profile. It is not an ordinary-request second count or a fallback for a missing modern descriptor; the surrounding qualification is independently pinned below.",
+    },
     // ── ROUTE 3 — registry-external, and the reason this census exists ──────────────────────
     {
         id: "route3/primitive-import",
@@ -440,6 +452,38 @@ describe("CP-ctx-058 L6 fixes — every reach to Claude-2 in lib/ is enumerated 
         }
     })
 
+    it("accepted correction resolves only its own counter and refuses unavailable primary E", () => {
+        const lines = readFileSync(join(LIB, "host", "v2", "accounting.ts"), "utf8")
+            .split(/\r?\n/).map((line) => line.trim())
+        const expected = [
+            "if (descriptor) await registry.prepareDescriptor(descriptor)",
+            "const selected = descriptor ? registry.resolveDescriptor(descriptor) :",
+            "value.counter === registry.legacy.profileId ? registry.legacy : null",
+            "const counter = selected && selected.profileId === value.counter ? { kind: selected.profileId,",
+            "count: (text: string) => selected.count(text), countBatch: (texts: string[]) => selected.countBatch(texts) } :",
+            '!descriptor ? overflowCounterForKind(value.counter ?? "") : null',
+            'if (!counter && index === 0) throw new Error("ICM ordinary body counter for the accepted epoch is unavailable")',
+        ]
+        const qualifies = (context: readonly string[]) => context.length === expected.length &&
+            context.every((line, index) => line === expected[index])
+        const index = lines.indexOf(expected[0])
+        assert.ok(index >= 0, "the actual correction producer is harvested")
+        assert.equal(qualifies(lines.slice(index, index + expected.length)), true)
+        for (const [position, replacement] of [
+            [2, "registry.legacy"],
+            [3, "const counter = selected ? { kind: selected.profileId,"],
+            [5, 'overflowCounterForKind(value.counter ?? "")'],
+            [6, "if (!counter) continue"],
+        ] as const) {
+            const changed = [...expected]
+            changed[position] = replacement
+            assert.equal(qualifies(changed), false, "a confusable correction cannot drop qualification or primary refusal")
+        }
+        for (const site of SANCTIONED.filter((site) => site.id.startsWith("route2/accepted-correction-"))) {
+            assert.equal(governingSanction(`lib/${site.file}`, `${site.text} /* altered */`), null)
+        }
+    })
+
     it("CLASSIFIER CONTROL — prose and near-miss identifiers are NOT reaches", () => {
         // The inverse control. Over-matching would make the census fire on its own documentation
         // and on unrelated fields that share a prefix — which is how a guard gets weakened into
@@ -468,23 +512,24 @@ describe("CP-ctx-058 L6 fixes — every reach to Claude-2 in lib/ is enumerated 
         // pardoning everything for some unrelated reason. This removes one entry and re-runs the
         // IDENTICAL census over the IDENTICAL corpus: exactly the site it governed must become
         // unclassified, and nothing else may move.
-        const victim = "route3/countTokens-body"
-        const governed = SANCTIONED.find((s) => s.id === victim)
-        assert.ok(governed, "PREMISE: the entry under test is in the table")
+        for (const victim of ["route3/countTokens-body", "route2/accepted-correction-profile-resolution", "route2/accepted-correction-legacy-identity"]) {
+            const governed = SANCTIONED.find((s) => s.id === victim)
+            assert.ok(governed, "PREMISE: the entry under test is in the table")
 
-        const withVictim = censusLib()
-        const without = censusLib(SANCTIONED.filter((s) => s.id !== victim))
+            const withVictim = censusLib()
+            const without = censusLib(SANCTIONED.filter((s) => s.id !== victim))
 
-        assert.equal(
-            withVictim.filter((r) => r.sanction === null).length,
-            0,
-            "PREMISE: the full table classifies everything, so the delta below is the removal's",
-        )
-        const orphaned = without.filter((r) => r.sanction === null)
-        assert.deepEqual(
-            orphaned.map((r) => r.text),
-            [governed.text],
-            "removing a sanction must orphan exactly its own site — no more, and not none",
-        )
+            assert.equal(
+                withVictim.filter((r) => r.sanction === null).length,
+                0,
+                "PREMISE: the full table classifies everything, so the delta below is the removal's",
+            )
+            const orphaned = without.filter((r) => r.sanction === null)
+            assert.deepEqual(
+                orphaned.map((r) => r.text),
+                [governed.text],
+                "removing a sanction must orphan exactly its own site — no more, and not none",
+            )
+        }
     })
 })

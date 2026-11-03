@@ -33,6 +33,7 @@ import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounti
 import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 import { countedQueueTotal } from "../lib/tools/queue-result.js"
 import { formatSignedTopologyTokens, formatTopologyTokens } from "../lib/messages/topology-surface.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
 
 /**
  * CP-ctx-058 §5.3 step 4 — `stagedExecuteFixture`'s compress, pinned so its expectations stay
@@ -270,6 +271,7 @@ async function runCompress(
     },
     preserve?: string[],
 ) {
+    assignMessageRefs(state, messages)
     const capture = { prompts: [] as string[] }
     const client = makeClient(messages, capture)
     const tool = createCompressTool(context(state, client, config)) as any
@@ -1359,6 +1361,7 @@ describe("CP-042 observable retry state", () => {
         const state = makeState()
         const config = makeConfig()
         const messages = compressMessages()
+        assignMessageRefs(state, messages)
         const before = rendered(state, messages, config)
         const capture = { prompts: [] as string[] }
         const compress = createCompressTool(
@@ -2419,6 +2422,7 @@ async function runCp055ParallelCompressFixture(
         assistantMessage(compressParts, "compress-authoring", 600),
         assistantMessage([executePart], "execute-authoring", 700),
     ]
+    assignMessageRefs(state, messages)
     const { logger, entries } = cp055RecordingLogger()
     const capture = { prompts: [] as string[] }
     const client = makeClient(messages, capture)

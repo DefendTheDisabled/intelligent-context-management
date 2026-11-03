@@ -834,11 +834,18 @@ describe("CJ-7 speculative exemption stays confined to the valuation path", () =
         assert.ok(enabling[0].endsWith(path.join("tools", "compress.ts")))
     })
 
-    it("the production transform call site never passes it", () => {
-        // hooks.ts owns the authoritative applyManagement call that feeds model conversion.
-        const hooks = readFileSync(path.join(LIB, "hooks.ts"), "utf8")
-        assert.ok(hooks.includes("applyManagement("), "control: hooks.ts must call applyManagement")
-        assert.equal(/speculative/.test(hooks), false, "the render path must not opt out of CJ-7")
+    it("current policy-view, valuation and recovery consumers never enable it", () => {
+        // CP074 §2.4: Core presents records. This guard covers the retained kernel renderer,
+        // not a resurrected hooks transform and not Core's independent presentation contract.
+        const enables = (source: string) => /applyManagement\s*\([\s\S]{0,600}?\{\s*speculative:\s*true\b/.test(source)
+        for (const name of ["policy-view.ts", "application-accounting.ts", "cold-selection.ts", "withholding.ts"]) {
+            const source = readFileSync(path.join(LIB, "host", "v2", name), "utf8")
+            assert.ok(source.includes("applyManagement("), `control: ${name} calls the retained renderer`)
+            assert.equal(enables(source), false, `${name} must not opt out of CJ-7`)
+        }
+        assert.equal(enables("applyManagement(state, logger, config, messages, { speculative: true })"), true,
+            "a planted enabling call is rejected by the same predicate")
+        assert.equal(enables("applyManagement(state, logger, config, messages, { overflowCounter }) // speculative estimate"), false)
     })
 
     it("renderability is enforced by default — the exemption is never the default", () => {

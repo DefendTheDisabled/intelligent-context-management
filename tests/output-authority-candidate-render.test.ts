@@ -1357,7 +1357,8 @@ describe("static gate — Lane 6 source authority completeness", () => {
         assert.ok(!closedIsland.test('a prose output-authority-graph-fork.ts reference'))
         // Required consumers, NOT an expanded importer allowlist: additional legitimate
         // readers are permitted, but losing any of these cutover edges is a regression.
-        const required = ["commands/context.ts", "commands/stats.ts", "commands/sweep.ts", "fork.ts",
+        // CP074 §2.13 retired v1 fork custody; native whole-unit/lifecycle tests cover its replacement.
+        const required = ["commands/context.ts", "commands/stats.ts", "commands/sweep.ts",
             "messages/apply-management.ts", "messages/journal-reconciliation.ts", "messages/overflow-protection.ts",
             "messages/target-classification.ts", "state/bind.ts", "state/compress-journal.ts",
             "state/persistence.ts", "state/staged-queue.ts", "state/state.ts", "state/types.ts", "token-utils.ts"]

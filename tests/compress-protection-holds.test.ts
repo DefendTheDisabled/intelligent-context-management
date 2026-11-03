@@ -9,6 +9,7 @@ import { createTestSessionState as createSessionState } from "./ordinary-epoch-f
 import { stepChronology } from "../lib/state/utils.js"
 import { syncToolCache, trimToolParametersCache } from "../lib/state/tool-cache.js"
 import { classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const TASK_FIXTURE = JSON.parse(
@@ -141,6 +142,7 @@ function stateFor(messages: any[]): any {
     const state: any = createSessionState()
     state.sessionId = PARENT
     state.contextAwareness.managementPhaseActive = true
+    assignMessageRefs(state, messages)
     state.currentStep = stepChronology(state, messages, new Set<string>()).total
     return state
 }
