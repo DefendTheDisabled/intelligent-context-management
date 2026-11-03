@@ -868,23 +868,33 @@ export function createIcmV2Accounting(options: {
             // Reuse the lifecycle reader's existing current presentation. A saved effective
             // E anchor cannot be subtracted from pre-application D. This is a count of the
             // current view, not N/P, a fabricated application, or a persisted HOLD graph.
-            await prepare(facts, { slot, view: read.basis.view })
-            if (state.accumulationAnchor !== anchor) return // v1's real currency reset wins.
-            const prep = preparations.get(slot)!, body = activeOrdinaryCounter(state)
-            const counter = { kind: body.profileId, count: (text: string) => body.count(text), countBatch: (texts: string[]) => body.countBatch(texts) }
-            await inputs(slot, prep, [prep.facts.reading], [counter], read.basis.view)
-            const view = applicationCountingView(undefined, [], read.messages, false, prep.facts.reading)
-            const restored = restoration(slot, prep, view, counter)(view.messages)
-            const count = installation(slot, view, state, { total: 0, pre: 0, post: 0, restoration: { before: restored, after: restored } }, counter, undefined, prep)
-            if (count) {
-                // The reconstructed E already absorbs all priced applications through
-                // this view. Adopt its existing HOLD/reading/restoration basis as well
-                // as work: raw D minus E-derived work is not a valid saved anchor.
-                const last = [...accountingPriceIndex(slot.accounting!, counter.kind)]
-                    .filter(([revision]) => revision > prep.facts.reading!.revision!).at(-1)
-                adoptInstallation(facts.sessionID, count, last?.[1].value, last?.[0] ?? prep.facts.reading!.revision!, slot)
-                state.accumulationCounter = Math.max(0, count.adjustment.count - anchor)
-                state.accumulationNeedsDerive = false
+            const zeroing = state.accumulationZeroing
+            let restored = false
+            try {
+                await prepare(facts, { slot, view: read.basis.view })
+                if (state.accumulationAnchor !== anchor) return // v1's real currency reset wins.
+                const prep = preparations.get(slot)!, body = activeOrdinaryCounter(state)
+                const counter = { kind: body.profileId, count: (text: string) => body.count(text), countBatch: (texts: string[]) => body.countBatch(texts) }
+                await inputs(slot, prep, [prep.facts.reading], [counter], read.basis.view)
+                const view = applicationCountingView(undefined, [], read.messages, false, prep.facts.reading)
+                const charge = restoration(slot, prep, view, counter)(view.messages)
+                const count = installation(slot, view, state, { total: 0, pre: 0, post: 0, restoration: { before: charge, after: charge } }, counter, undefined, prep)
+                if (count) {
+                    // The reconstructed E already absorbs all priced applications through
+                    // this view. Adopt its existing HOLD/reading/restoration basis as well
+                    // as work: raw D minus E-derived work is not a valid saved anchor.
+                    const last = [...accountingPriceIndex(slot.accounting!, counter.kind)]
+                        .filter(([revision]) => revision > prep.facts.reading!.revision!).at(-1)
+                    adoptInstallation(facts.sessionID, count, last?.[1].value, last?.[0] ?? prep.facts.reading!.revision!, slot)
+                    state.accumulationCounter = Math.max(0, count.adjustment.count - anchor)
+                    state.accumulationNeedsDerive = false
+                    restored = true
+                }
+            } finally {
+                // A published lifecycle entry must retry after a later operand failure.
+                // A real zeroing/reset, including one at the SAME numeric anchor, wins.
+                if (!restored && state.accumulationAnchor === anchor && state.accumulationZeroing === zeroing)
+                    state.accumulationNeedsDerive = true
             }
         },
         dispose() { unbindNormalization() },

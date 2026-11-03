@@ -1405,6 +1405,34 @@ test("R81 lifecycle before pending Y publishes nothing; first real preparation s
     } finally { await h.close() }
 })
 
+test("R81 lifecycle cold work remains owed after a real post-count AP operand failure and retries", async () => {
+    const { t } = await normalizedAcceptedFixture(false, false, true)
+    let h = await servicesHarness((config) => Object.assign(config, t.c), { snapshot: t.core.drive.snapshot(), reading: t.f().reading })
+    try {
+        await h.prepare(t.f().reading)
+        const snapshot = h.core.drive.snapshot(), anchor = decodeIcmV2State(snapshot.state).accumulationAnchor
+        await h.close()
+        let failures = 0
+        h = await servicesHarness((config) => Object.assign(config, t.c), { snapshot, reading: t.f().reading,
+            wrapBodies: (bodies) => (...args) => {
+                const live = h.owner.sessions.get(SESSION)?.policy
+                if (failures === 0 && live?.accumulationNeedsDerive === false && args[1]?.includes(id("compress_stage"))) {
+                    failures++
+                    throw new Error("post-count AP operand temporarily unavailable")
+                }
+                return bodies(...args)
+            } })
+        await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+        await assert.rejects(h.prepare(t.f().reading), /post-count AP operand/)
+        assert.equal(failures, 1, "the genuine targeted AP pull ran AFTER preparation consumed the raw-count flag")
+        assert.equal(h.owner.sessions.get(SESSION)!.policy!.accumulationNeedsDerive, true)
+        await h.prepare(t.f().reading)
+        const policy = h.owner.sessions.get(SESSION)!.policy!
+        assert.equal(policy.accumulationNeedsDerive, false)
+        assert.equal(policy.contextAwareness.lastTokenCount! - policy.accumulationCounter, anchor)
+    } finally { await h.close() }
+})
+
 test("R81 no-scope exception is recovery-only: ordinary application and T0 pricing still refuse without a base", async () => {
     const t = await setup({ noReading: true }), logger: any = { debug() {}, info() {}, warn() {} }
     const read = await readPolicyView(t.core.domain, SESSION, t.slot, t.c, logger), counter = activeOrdinaryCounter(t.slot.policy!)

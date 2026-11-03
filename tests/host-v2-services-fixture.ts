@@ -68,6 +68,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     reading?: Reading
     wrapCommit?: (commit: ContextDomain["commit"]) => ContextDomain["commit"]
     wrapView?: (view: ContextDomain["view"]) => ContextDomain["view"]
+    wrapBodies?: (bodies: ContextDomain["bodies"]) => ContextDomain["bodies"]
     wrapCounters?: (registry: Awaited<ReturnType<typeof createOrdinaryCounterRegistry>>) => Awaited<ReturnType<typeof createOrdinaryCounterRegistry>>
     wrapChanges?: (changes: ReturnType<typeof createS14Fixture>) => ReturnType<typeof createS14Fixture>
     sessionID?: typeof SESSION
@@ -97,7 +98,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
         warn: (text: string) => logs.push(text), error: (text: string) => logs.push(text), forSession: () => logger }
     const context: ContextDomain = { ...core.domain,
         view: (inputs.wrapView ?? ((view) => view))(async (...args) => { calls.view++; return core.domain.view(...args) }),
-        bodies: async (...args) => { args[1] === undefined ? calls.allBodies++ : calls.targetedBodies++; return core.domain.bodies(...args) },
+        bodies: (inputs.wrapBodies ?? ((bodies) => bodies))(async (...args) => { args[1] === undefined ? calls.allBodies++ : calls.targetedBodies++; return core.domain.bodies(...args) }),
         readings: async (...args) => { calls.readings++; return core.domain.readings(...args) },
         commit: (inputs.wrapCommit ?? ((commit) => commit))(async (...args) => { commits.push(args[1]); return core.domain.commit(...args) }),
     }

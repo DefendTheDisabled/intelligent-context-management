@@ -1177,5 +1177,14 @@
     "tests": ["tests/host-v2-floor.test.ts"],
     "pattern": "^R81 PUBLIC mixed-intent normalized report keeps unaffected compress B and growth-heavy noncompress rows$",
     "expect": "killed"
+  },
+  {
+    "id": "REPAIR_COLD_OPERAND_FAILURE_RETAINS_WORK_OBLIGATION",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (!restored && state.accumulationAnchor === anchor && state.accumulationZeroing === zeroing)",
+    "to": "if (false)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 lifecycle cold work remains owed after a real post-count AP operand failure and retries$",
+    "expect": "killed"
   }
 ]
