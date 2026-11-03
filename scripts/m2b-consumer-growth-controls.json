@@ -5,7 +5,7 @@
         "from": "for (let i = Math.max(0, anchorIdx); i < messages.length; i++) {\n        const msg = messages[i]\n        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue",
         "to": "for (let i = Math.max(0, anchorIdx); i < messages.length; i++) {\n        const msg = messages[i]\n        if (isMessageOutsideModelView(state, msg, new Set<string>())) continue",
         "tests": ["tests/consumer-discrimination.test.ts"],
-        "pattern": "^FAMILY retained projection kernel",
+        "pattern": "^FAMILY retained projection kernel|^the retained projectOverflow kernel charges a journal-omitted message only when it is absent from the supplied set$",
         "expect": "killed"
     }
 ]

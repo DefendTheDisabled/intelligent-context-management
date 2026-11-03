@@ -230,7 +230,7 @@
         "from": "if (source.type === \"tool\" && !source.callID) return false",
         "to": "if (false) return false",
         "tests": ["tests/host-v2-scaffold.test.ts"],
-        "pattern": "^CP-ctx-074 architecture-independent scaffold$",
+        "pattern": "^CP-ctx-074 architecture-independent scaffold$|^SHELL-2: owned Core tool/session sources get their route; absent/foreign sources get none$",
         "expect": "killed"
     },
     {
@@ -284,7 +284,7 @@
         "from": "callID: env.OPENCODE_TOOL_CALL_ID || undefined",
         "to": "callID: env.ICM_CALL_ID || undefined",
         "tests": ["tests/host-v2-scaffold.test.ts"],
-        "pattern": "^CP-ctx-074 architecture-independent scaffold$",
+        "pattern": "^CP-ctx-074 architecture-independent scaffold$|^SHELL-1: the v2 CLI reads only host-set identities; v1 keeps its own names$",
         "expect": "killed"
     },
     {
@@ -302,7 +302,7 @@
         "from": "...(shellSource ? { shellSource } : {})",
         "to": "...{}",
         "tests": ["tests/host-v2-scaffold.test.ts"],
-        "pattern": "^CP-ctx-074 architecture-independent scaffold$",
+        "pattern": "^CP-ctx-074 architecture-independent scaffold$|^SHELL-1: the v2 CLI reads only host-set identities; v1 keeps its own names$",
         "expect": "killed"
     },
     {

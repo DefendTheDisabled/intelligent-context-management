@@ -56,10 +56,10 @@
     {
         "id": "ds-dispose-selection-api-is-wired",
         "file": "lib/host/v2/driver-services.ts",
-        "from": "dispose() { restoreSelection.dispose(); resetDelivery.dispose() }",
-        "to": "dispose() { resetDelivery.dispose() }",
-        "tests": ["tests/host-v2-driver-services.test.ts", "tests/host-v2-driver-services-guards.test.ts"],
-        "pattern": "^(Phase B R77: feature-off preparation does no selection read; obsolete async facts and defects are not successful fallbacks|Phase B guard: in-flight slot replacement, invalidate, forget and dispose cannot publish stale selection)$",
+        "from": "restoreSelection.dispose();",
+        "to": "",
+        "tests": ["tests/host-v2-driver-services-guards.test.ts"],
+        "pattern": "^Phase B guard: in-flight slot replacement, invalidate, forget and dispose cannot publish stale selection$",
         "expect": "killed"
     },
     {
@@ -416,8 +416,8 @@
     {
         "id": "ds-dispose-closes-future-selection",
         "file": "lib/host/v2/cold-selection.ts",
-        "from": "dispose() { closed = true; pending.clear(); warm = new WeakMap() }",
-        "to": "dispose() { pending.clear(); warm = new WeakMap() }",
+        "from": "closed = true;",
+        "to": "",
         "tests": ["tests/host-v2-driver-services-guards.test.ts"],
         "pattern": "^Phase B guard: in-flight slot replacement, invalidate, forget and dispose cannot publish stale selection$",
         "expect": "killed"
@@ -461,7 +461,7 @@
     {
         "id": "ds-warm-proof-keeps-presentation-revision",
         "file": "lib/host/v2/cold-selection.ts",
-        "from": "if (!known || known.tuple !== tuple(facts) || !sameAccountingPresentation(slot.accounting, facts.revision) ||\n            known.presentation !== slot.accounting.presentationRevision) return",
+        "from": "if (!known || known.tuple !== tuple(facts) || !sameAccountingPresentation(slot.accounting, facts.revision) ||\n            known.presentation !== (slot.accounting.recordRevision ?? slot.accounting.presentationRevision)) return",
         "to": "if (!known || known.tuple !== tuple(facts) || !sameAccountingPresentation(slot.accounting, facts.revision)) return",
         "tests": ["tests/host-v2-driver-services-guards.test.ts"],
         "pattern": "^Phase B guard: a changed real accounting presentation retires an otherwise same-tuple warm proof$",
@@ -488,7 +488,7 @@
     {
         "id": "ds-callback-withholding-metadata-publisher",
         "file": "lib/host/v2/driver-services.ts",
-        "from": "regions.set(key, { parentSessionId: state.sessionId!, parentMessageId: record.target.messageID,\n                partId: callback.witness.partId, region: callback.value.regionTag,\n                childSessionId: callback.value.childSessionId, estimatedTokens })",
+        "from": "regions.set(key, callback)",
         "to": "void key",
         "tests": ["tests/host-v2-driver-services-guards.test.ts"],
         "pattern": "^Phase B guard: real native callback floor reconstructs its region locator and token metadata$",
@@ -497,8 +497,8 @@
     {
         "id": "ds-callback-withholding-source-part",
         "file": "lib/host/v2/driver-services.ts",
-        "from": "partId: callback.witness.partId, region: callback.value.regionTag,\n                childSessionId:",
-        "to": "partId: \"wrong_part\", region: callback.value.regionTag,\n                childSessionId:",
+        "from": "regions.set(key, callback)",
+        "to": "regions.set(key, { ...callback, partId: \"wrong_part\" })",
         "tests": ["tests/host-v2-driver-services-guards.test.ts"],
         "pattern": "^Phase B guard: real native callback floor reconstructs its region locator and token metadata$",
         "expect": "killed"
@@ -506,8 +506,8 @@
     {
         "id": "ds-callback-withholding-child-identity",
         "file": "lib/host/v2/driver-services.ts",
-        "from": "childSessionId: callback.value.childSessionId, estimatedTokens })",
-        "to": "childSessionId: \"ses_wrong_child\", estimatedTokens })",
+        "from": "regions.set(key, callback)",
+        "to": "regions.set(key, { ...callback, childSessionId: \"ses_wrong_child\" })",
         "tests": ["tests/host-v2-driver-services-guards.test.ts"],
         "pattern": "^Phase B guard: real native callback floor reconstructs its region locator and token metadata$",
         "expect": "killed"
@@ -515,8 +515,8 @@
     {
         "id": "ds-callback-withholding-token-metadata",
         "file": "lib/host/v2/driver-services.ts",
-        "from": "childSessionId: callback.value.childSessionId, estimatedTokens })",
-        "to": "childSessionId: callback.value.childSessionId, estimatedTokens: 0 })",
+        "from": "regions.set(key, callback)",
+        "to": "regions.set(key, { ...callback, estimatedTokens: 0 })",
         "tests": ["tests/host-v2-driver-services-guards.test.ts"],
         "pattern": "^Phase B guard: real native callback floor reconstructs its region locator and token metadata$",
         "expect": "killed"
