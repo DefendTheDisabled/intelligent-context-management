@@ -126,6 +126,8 @@ export interface ReconciliationDiagnostics {
     advisoryRearmed: boolean
     managementPhaseRearmed: boolean
     criticalRearmed: boolean
+    /** The accounting decision, including CP-068's resume-establishment exception. */
+    resetsAccumulation: boolean
 }
 
 /**
@@ -784,6 +786,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             advisoryRearmed,
             managementPhaseRearmed,
             criticalRearmed,
+            resetsAccumulation,
         },
     }
 }

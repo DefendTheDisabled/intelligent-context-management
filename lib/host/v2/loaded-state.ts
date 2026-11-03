@@ -5,6 +5,7 @@ import type { RecordCore } from "./records/types"
 import { createIcmV2State, decodeIcmV2State, type IcmV2State } from "./state"
 import type { RecordApplicationValued } from "./records/tool-bridge"
 import type { IcmV2Application } from "./state-commit"
+import { accountingDelta, accountingPriceIndex } from "./accounting-facts"
 
 export interface IcmV2NormalizationValue { readonly revision: number; readonly value: RecordApplicationValued }
 type NormalizationReader = (sessionID: Session.ID, view: View, state: IcmV2State, operation?: IcmV2Application) => Promise<readonly IcmV2NormalizationValue[]>
@@ -15,15 +16,11 @@ export function bindIcmV2NormalizationReader(context: object, read: Normalizatio
     return () => { if (normalizationReaders.get(context) === read) normalizationReaders.delete(context) }
 }
 export function pendingIcmV2Normalizations(view: View, state: IcmV2State): View["commits"] {
+    const prices = accountingPriceIndex({ commits: new Map(view.commits.map((commit) => [commit.revision, commit])) })
     return view.commits.filter((commit) => {
-        const original = commit.delta as { management?: unknown; counter?: string } | undefined
+        const original = accountingDelta(commit.delta)
         return !!commit.normalized?.length && !!original?.management &&
-            (commit.revision > state.normalizationsAdoptedThrough || !view.commits.some((correction) => {
-                const d = correction.delta as { correctsRevision?: unknown; value?: { counter?: string; total?: unknown; pre?: unknown; post?: unknown } } | undefined
-                return !correction.deltaStale && d?.correctsRevision === commit.revision && !!d.value &&
-                    typeof original.counter === "string" && d.value.counter === original.counter &&
-                    [d.value.total, d.value.pre, d.value.post].every((n) => typeof n === "number" && Number.isFinite(n))
-            }))
+            (commit.revision > state.normalizationsAdoptedThrough || (prices.get(commit.revision)?.revision ?? 0) <= commit.revision)
     }).sort((a, b) => a.revision - b.revision)
 }
 

@@ -543,6 +543,24 @@ describe("R41 Phase A - v1 accounting records its zeroings from their source eve
         assert.deepEqual(fact(p.state), zeroing((before?.serial ?? 0) + 1, "currency-transition"))
     })
 
+    it("cold establishment preserves resume work without announcing a zero; a later real transition still records", async () => {
+        const p = lineup("cold-zeroing")
+        p.state.accumulationAnchor = 9000
+        p.state.accumulationNeedsDerive = true
+        p.msgs.push(assistantMessage(p.sid, "cold-reading", 100, { tokens: 10000, model: A }))
+        await observe(p.state, "cold-reading", A)
+        updateContextUsage(p.state, fixtureConfig, p.logger, p.msgs, new Set(), false, {
+            selected: { message: p.msgs.at(-1)!, info: p.msgs.at(-1)!.info }, resumeUnestablished: true })
+        assert.equal(p.state.accumulationCounter, 1000)
+        assert.equal(p.state.accumulationNeedsDerive, false)
+        assert.equal(fact(p.state), undefined, "establishment did not zero this resumed counter")
+        p.msgs.push(assistantMessage(p.sid, "new-currency", 200, { tokens: 11000, model: B }))
+        await observe(p.state, "new-currency", B)
+        accept(p.state, p.logger, p.msgs)
+        assert.equal(p.state.accumulationCounter, 0)
+        assert.deepEqual(fact(p.state), zeroing(1, "currency-transition"))
+    })
+
     it("awareness off still records the currency zeroing, once", async () => {
         const off: any = {
             ...fixtureConfig,

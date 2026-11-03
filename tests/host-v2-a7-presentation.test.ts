@@ -383,9 +383,13 @@ test("F2 native population transition clears only the excluded WH parent (native
         meta: { v: 2, kind: "withholding", tier: "rerun-safe", withheldTokens: 5000, counter: "claude2" } }])
     const h = await harness(undefined, { snapshot: t.fake.drive.snapshot() })
     try {
-        // An earliest post-cut preparation currently refuses retirement pricing
-        // without a usable scope. Keep that boundary visible, not a native pass.
-        await assert.rejects(h.prepare(), /no usable reading\/prepared scope/)
+        await h.prepare()
+        const earliest = await h.core.domain.view(SESSION, { presented: false, boundary: t.f.model, bodies: true })
+        assert.ok(earliest.records.find((r) => r.id === "old-parent")?.retired,
+            "existing-v1 clear policy applies before a post-cut usage scope exists")
+        assert.ok(live(earliest, "current-parent"))
+        assert.equal(decodeIcmV2State(earliest.state).stats.totalManageTokens, 0)
+        assert.equal(h.owner.sessions.get(SESSION)!.policy!.contextAwareness.lastTokenCount, null)
         h.core.drive.append(native(12, "post-cut-reading", [{ type: "text", text: "post-cut result" }], {
             tokens: { input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
         }))

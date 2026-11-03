@@ -603,6 +603,7 @@ export function createAppliedCallReconciler(options: {
             phase: "restoring" | "optional",
             run: ReturnType<typeof observation.begin>,
             state: Work,
+            census?: RecordsSession["accounting"],
         ): Promise<void> {
             if (options.active?.() === false || work.get(facts.sessionID) !== state) return
             const id = facts.sessionID,
@@ -644,6 +645,17 @@ export function createAppliedCallReconciler(options: {
             const checked = () => {
                 if (mandatoryGeneration === state.generation)
                     state.mandatory = { facts, generation: mandatoryGeneration }
+            }
+            if (phase === "restoring" && !state.seeded && !state.fallback.size && !state.ready && !state.deferred &&
+                census?.expectedRevision === facts.revision && census.appliedIDs?.size === 0) {
+                // Lifecycle's complete, current OWN metadata census proves no AP
+                // restoration exists. Do not spend another cold head read proving
+                // the same empty set. Optional planning still runs in its own phase.
+                state.seeded = true
+                state.restorePending = false
+                state.checkHistory = false
+                checked()
+                return
             }
             const candidates = (
                 records: readonly InputRecord[],
@@ -1249,11 +1261,14 @@ export function createAppliedCallReconciler(options: {
         facts: Parameters<OwnerHooks["preRender"]>[0],
         slot?: RestoreSlot,
         cold = !work.has(facts.sessionID),
+        known?: RecordsSession,
     ) => {
         if (options.active?.() === false) return async () => {}
         const run = observation.begin(facts.sessionID, cold),
             state = get(facts.sessionID)
-        return () => reconciler.run(facts, slot, "restoring", run, state)
+        // Own metadata is a separate read operand; never dereference the dynamic
+        // publication getter just to inspect a possible empty census.
+        return () => reconciler.run(facts, slot, "restoring", run, state, known?.accounting)
     }
     const restoreFirst = (facts: Parameters<OwnerHooks["preRender"]>[0], slot?: RestoreSlot) =>
         prepareRestore(facts, slot)()

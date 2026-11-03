@@ -1343,9 +1343,8 @@ export function updateContextUsage(
     // R41 Phase A: the zeroings this transition applies arrive as typed source events - the currency
     // relation that sets `resetsAccumulation` in the pure reconciliation, and its own checkpoint and
     // capacity diagnostics - never inferred from a counter or phase-flag difference.
-    const epochRelation = outcome.transition.ordinary.epochRelation
     applyContextUsageTransition(state, outcome.transition, {
-        resetsAccumulation: epochRelation === "transition" || epochRelation === "unestablished",
+        resetsAccumulation: outcome.diagnostics.resetsAccumulation,
         checkpointFired: outcome.diagnostics.checkpointFired,
         capacityEntered: outcome.diagnostics.capacityEntered,
     })

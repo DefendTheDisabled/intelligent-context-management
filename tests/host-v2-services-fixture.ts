@@ -67,6 +67,8 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     snapshot?: Parameters<typeof createFake>[1]["snapshot"]
     reading?: Reading
     wrapCommit?: (commit: ContextDomain["commit"]) => ContextDomain["commit"]
+    wrapView?: (view: ContextDomain["view"]) => ContextDomain["view"]
+    wrapCounters?: (registry: Awaited<ReturnType<typeof createOrdinaryCounterRegistry>>) => Awaited<ReturnType<typeof createOrdinaryCounterRegistry>>
     wrapChanges?: (changes: ReturnType<typeof createS14Fixture>) => ReturnType<typeof createS14Fixture>
     sessionID?: typeof SESSION
 } = {}): Promise<ServicesFixture> {
@@ -94,14 +96,14 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     const logger: any = { debug: (text: string) => logs.push(text), info: (text: string) => logs.push(text),
         warn: (text: string) => logs.push(text), error: (text: string) => logs.push(text), forSession: () => logger }
     const context: ContextDomain = { ...core.domain,
-        view: async (...args) => { calls.view++; return core.domain.view(...args) },
+        view: (inputs.wrapView ?? ((view) => view))(async (...args) => { calls.view++; return core.domain.view(...args) }),
         bodies: async (...args) => { args[1] === undefined ? calls.allBodies++ : calls.targetedBodies++; return core.domain.bodies(...args) },
         readings: async (...args) => { calls.readings++; return core.domain.readings(...args) },
         commit: (inputs.wrapCommit ?? ((commit) => commit))(async (...args) => { commits.push(args[1]); return core.domain.commit(...args) }),
     }
     let owner!: ReturnType<typeof createIcmV2Owner>
     let applied!: ReturnType<typeof createAppliedCallReconciler>
-    const ordinaryCounters = await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger })
+    const ordinaryCounters = (inputs.wrapCounters ?? ((registry) => registry))(await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger }))
     const services = createIcmV2DriverServices({ context, config, logger, ordinaryCounters,
         changes: (inputs.wrapChanges ?? ((changes) => changes))(createS14Fixture(() => core.drive.snapshot().rows, () => { calls.changes++ })),
         getSlot: (sessionID) => owner?.sessions.get(sessionID),
@@ -132,7 +134,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
         hooks: driver.hooks,
         beforeRestoreAppliedCalls: services.settle,
         restoreAppliedCalls: (f, cold) => {
-            const restore = applied.prepareRestore(f, () => owner.sessions.get(f.sessionID), cold)
+            const restore = applied.prepareRestore(f, () => owner.sessions.get(f.sessionID), cold, owner.sessions.get(f.sessionID))
             return (async () => { await services.prepareRestoreSelection(f); await restore() })()
         },
         observeFacts: driver.observeFacts, observe: observation.seed, enrollmentReady: () => true,

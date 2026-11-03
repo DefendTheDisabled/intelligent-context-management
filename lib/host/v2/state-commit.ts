@@ -5,6 +5,7 @@ import type { View } from "./owner-contract"
 import { encodeIcmV2State, decodeIcmV2State, type EncodedIcmV2State, type IcmV2State } from "./state"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { RecordCore, CoreResult as CommitResult } from "./records/types"
+import { accountingDelta, admittedAccountingCorrection } from "./accounting-facts"
 
 export interface IcmV2Application {
     dispatched: boolean
@@ -268,7 +269,14 @@ export async function settleIcmV2Normalization<Value extends IcmV2RevaluedState>
 ): Promise<{ value: Value; revision: number; head: number; base: number; receipt?: Extract<CommitResult, { ok: true }> }> {
     const { operation, revision, author } = input
     operation.check()
-    let value = await input.revalue(input.view, revision), base = input.base ?? input.view.revision
+    const revalue = async (view: View) => {
+        const value = await input.revalue(view, revision)
+        const original = accountingDelta(view.commits.find((commit) => commit.revision === revision)?.delta)
+        if (!original || !admittedAccountingCorrection(original, value.delta))
+            throw new Error("ICM correction does not cover its original arithmetic, reading scopes and AP transitions")
+        return value
+    }
+    let value = await revalue(input.view), base = input.base ?? input.view.revision
     const delta = () => ({ correctsRevision: revision, value: value.delta })
     const proof = (view: View) => view.commits.findLast((commit) => {
         const d = commit.delta as { correctsRevision?: unknown; value?: unknown } | undefined
@@ -295,7 +303,7 @@ export async function settleIcmV2Normalization<Value extends IcmV2RevaluedState>
                 operation.check()
                 observed = recovered(fresh.view)
                 if (observed) return null
-                value = await input.revalue(fresh.view, revision)
+                value = await revalue(fresh.view)
                 base = fresh.view.revision
                 return { state: value.state, delta: delta() }
             },

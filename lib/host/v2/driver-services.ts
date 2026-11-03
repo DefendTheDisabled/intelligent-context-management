@@ -320,6 +320,17 @@ export function createIcmV2DriverServices(options: {
         // XR-5: observe proves our OWN record IDs/author/delta before adoption. A reported
         // prepared.floor outcome alone never authorizes baseline adoption or queue removal.
         await floor.preRender(facts)
+        const slot = getSlot(facts.sessionID)
+        // Lifecycle may have restored history BEFORE any preparation existed. Its
+        // owned metadata keeps the work obligation recognizable, not a presentation
+        // cache. Finish it once from a fresh cold presentation before raw D can
+        // consume the pending derive flag. Quiet ordinary preparations never read.
+        if (slot.policy!.accumulationNeedsDerive && facts.reading?.revision !== undefined &&
+            [...slot.accounting?.commits.values() ?? []].some((commit) => commit.revision > facts.reading!.revision! &&
+                commit.delta !== undefined)) {
+            const read = await readPolicyView(context, facts.sessionID, slot, config, logger)
+            await kernel.restoreWork(facts, slot, read)
+        }
         await kernel.preRender(facts)
         if (!recoveryPrepared.delete(facts)) await withholding.run(facts)
         restoreSelection.observedWarm(facts)
@@ -454,6 +465,8 @@ export function createIcmV2DriverServices(options: {
                 // Bind the process capability without persisting or cloning the registry.
                 entry.policy.ordinaryCounters = options.ordinaryCounters
                 const read = await readPolicyView(context, id, entry, config, logger.forSession(id))
+                refreshAccountingFacts(entry, read.basis.view)
+                observeAccountingTemplate(entry.accounting!, read.basis.view.template, read.basis.revision, read.basis.view.state)
                 const facts = restoreSelection.preparation(id)
                 if (facts) await kernel.restoreWork(facts, entry, read)
             },

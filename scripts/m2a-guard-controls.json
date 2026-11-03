@@ -1033,5 +1033,149 @@
     "tests": ["tests/host-v2-activation.test.ts"],
     "pattern": "^activation: real enrollment, lifecycle-owned policy, native tools/permission, CLI Core commit and exact-once cleanup$",
     "expect": "killed"
+  },
+  {
+    "id": "REPAIR_ORIGINAL_ASSET_PROOF",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "if (body ? !after.body || !ordinaryBodyCounterDescriptorsEqual(body, after.body) : !!after.body) return null",
+    "to": "if (false) return null",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 producer-fault correction refuses incomplete original asset proof before Y$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_ORIGINAL_EPOCH_PROOF",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "after.management.epoch !== original.management.epoch",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 producer-fault correction refuses incomplete original epoch proof before Y$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_ORIGINAL_SCOPE_PROOF",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "stableCanonicalJson(scope(before) ?? null) !== stableCanonicalJson(scope(after) ?? null)",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 producer-fault correction refuses incomplete original scope proof before Y$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_ORIGINAL_AP_PROOF",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "stableCanonicalJson(before.inputTransitions ?? []) !== stableCanonicalJson(after.inputTransitions ?? [])",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 producer-fault correction refuses incomplete original AP proof before Y$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_PENDING_USES_CONSUMED_CORRECTION",
+    "file": "lib/host/v2/loaded-state.ts",
+    "from": "(prices.get(commit.revision)?.revision ?? 0) <= commit.revision",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 price selection and pending admission use the SAME latest correction, not an older matching price$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_Y_CHECKS_PRICE_BEFORE_DISPATCH",
+    "file": "lib/host/v2/state-commit.ts",
+    "from": "if (!original || !admittedAccountingCorrection(original, value.delta))",
+    "to": "if (!original)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 producer-fault correction refuses incomplete original AP proof before Y$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_MISSING_HISTORICAL_P_PRESERVES_E",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (!counter) continue // Missing historical P is not missing supported E.",
+    "to": "if (!counter) throw new Error(\"unsupported counterpart blocks E\")",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 original E differs from qualified P: cold settles supported E and later bound B usage reprices missing P$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_COLD_ADOPTS_COUNT_AND_ABSORBED_BASIS",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "adoptInstallation(facts.sessionID, count, last?.[1].value, last?.[0] ?? prep.facts.reading!.revision!, slot)",
+    "to": "void count",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 lifecycle before preparation keeps effective-E work coherent through context, growth and second restart$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_LIFECYCLE_PENDING_WORK_PRECEDES_RAW_D",
+    "file": "lib/host/v2/driver-services.ts",
+    "from": "if (slot.policy!.accumulationNeedsDerive && facts.reading?.revision !== undefined &&",
+    "to": "if (false && facts.reading?.revision !== undefined &&",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 lifecycle before preparation keeps effective-E work coherent through context, growth and second restart$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_ZEROING_USES_ACTUAL_RECONCILIATION_DECISION",
+    "file": "lib/hooks.ts",
+    "from": "resetsAccumulation: outcome.diagnostics.resetsAccumulation,",
+    "to": "resetsAccumulation: outcome.transition.ordinary.epochRelation !== \"same\",",
+    "tests": ["tests/host-v2-accumulation-zeroing.test.ts"],
+    "pattern": "cold establishment preserves resume work without announcing a zero; a later real transition still records",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_NO_SCOPE_RECOVERY_CLEAR_REMAINS_AVAILABLE",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (!cuts.length && input.finished.purpose !== \"withholding-recovery\")",
+    "to": "if (!cuts.length)",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 native population transition clears only the excluded WH parent \\(native-shaped, not a native runtime\\)$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_NO_SCOPE_SEMANTIC_APPLICATION_STILL_REFUSES",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (!cuts.length && input.finished.purpose !== \"withholding-recovery\")",
+    "to": "if (false)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 no-scope exception is recovery-only: ordinary application and T0 pricing still refuse without a base$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_COLD_REUSES_CURRENT_EMPTY_AP_CENSUS",
+    "file": "lib/host/v2/applied-calls.ts",
+    "from": "census?.expectedRevision === facts.revision && census.appliedIDs?.size === 0",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 lifecycle before preparation keeps effective-E work coherent through context, growth and second restart$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_COLD_REUSES_CURRENT_LABEL_METADATA",
+    "file": "lib/host/v2/owner.ts",
+    "from": "const labelView = view ?? observed ?? await context.view(facts.sessionID, {",
+    "to": "const labelView = view ?? await context.view(facts.sessionID, {",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 lifecycle before preparation keeps effective-E work coherent through context, growth and second restart$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_MIXED_REPORT_RETAINS_UNAFFECTED_COMPRESS",
+    "file": "lib/host/v2/records/tool-bridge.ts",
+    "from": "perIntentSummaryAfter: new Map([...effects.perIntentSummaryAfter, ...acceptedEffects.perIntentSummaryAfter]),",
+    "to": "perIntentSummaryAfter: acceptedEffects.perIntentSummaryAfter,",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 PUBLIC mixed-intent normalized report keeps unaffected compress B and growth-heavy noncompress rows$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_NONCOMPRESS_GROWTH_ROW_KEEPS_ITS_PAIR",
+    "file": "lib/state/staged-queue.ts",
+    "from": "beforeTokens: distillApplied ? op.originalTokens : 0,",
+    "to": "beforeTokens: Math.max(0, ordinaryDelta),",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 PUBLIC mixed-intent normalized report keeps unaffected compress B and growth-heavy noncompress rows$",
+    "expect": "killed"
   }
 ]

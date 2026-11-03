@@ -8,6 +8,8 @@ import { decodeIcmV2State, type IcmV2State } from "./state"
 import { admitIcmV2Reading } from "./loaded-state"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { OrdinaryBodyCounterDescriptor } from "../../accounting/ordinary-body-counter"
+import { ordinaryBodyCounterDescriptorsEqual } from "../../accounting/ordinary-body-counter"
+import { epochBodyDescriptor } from "../../state/ordinary-accounting"
 
 type Commit = View["commits"][number]
 export type AccountingCommitFact = Pick<Commit, "revision" | "authorSeq" | "delta" | "deltaStale"> & {
@@ -247,20 +249,39 @@ export function accountingDelta(value: unknown, counter?: string): AccountingDel
 /** Concrete wire decoder used by the floor and the projection. `pre`/`post`
  * are ALREADY reading-relative; raw is reporting only and must not be corrected again. */
 export const decodeAccountingDelta = accountingDelta
+/** Coverage of the ORIGINAL price, not statistics adoption or proof of its amounts.
+ * Qualified arithmetic must retain its descriptor; a current same-name profile
+ * cannot establish the asset which priced an earlier application. Missing alternate
+ * prices stay absent and the current-counter repair may price them when needed. */
+export function admittedAccountingCorrection(original: AccountingDelta, value: unknown, counter = original.counter): AccountingDelta | null {
+    const before = accountingDelta(original, counter), after = accountingDelta(value, counter)
+    if (!before || !after || !before.counter || before.counter !== after.counter) return null
+    const primary = before.counter === original.counter
+    const body = before.body ?? (primary ? epochBodyDescriptor(original.management?.epoch) : null)
+    if (body ? !after.body || !ordinaryBodyCounterDescriptorsEqual(body, after.body) : !!after.body) return null
+    if (primary && original.management && (!after.management ||
+        after.management.epoch !== original.management.epoch || !Number.isFinite(after.management.total))) return null
+    const scope = (price: AccountingDelta) => price.scopes?.map(({ assistantMessageID, revision }) => [assistantMessageID, revision ?? null])
+    if (stableCanonicalJson(scope(before) ?? null) !== stableCanonicalJson(scope(after) ?? null) ||
+        stableCanonicalJson(before.inputTransitions ?? []) !== stableCanonicalJson(after.inputTransitions ?? [])) return null
+    return after
+}
 export function pricedAccountingCommit(facts: AccountingFacts, revision: number, counter: string): AccountingDelta | null {
     return accountingPriceIndex(facts, counter).get(revision)?.value ?? null
 }
 /** One numeric index per calculation, not a scan/sort for every commit/cut. The
  * correction's revision is part of AP proof even when its transition IDs agree. */
-export function accountingPriceIndex(facts: AccountingFacts, counter?: string) {
+export function accountingPriceIndex(facts: Pick<AccountingFacts, "commits">, counter?: string) {
     const ordered = [...facts.commits.values()].sort((a, b) => a.revision - b.revision)
-    const corrections = new Map<number, { revision: number; value: AccountingDelta | null }>()
+    const corrections = new Map<number, { revision: number; value: unknown }>()
     for (const commit of ordered) if (!commit.deltaStale && object(commit.delta) && typeof commit.delta.correctsRevision === "number")
-        corrections.set(commit.delta.correctsRevision, { revision: commit.revision, value: accountingDelta(commit.delta.value, counter) })
+        corrections.set(commit.delta.correctsRevision, { revision: commit.revision, value: commit.delta.value })
     const result = new Map<number, { revision: number; value: AccountingDelta }>()
     for (const commit of ordered) {
         const correction = corrections.get(commit.revision)
-        const value = (correction ? correction.value : commit.deltaStale ? null : accountingDelta(commit.delta, counter)) ??
+        const original = accountingDelta(commit.delta)
+        const value = (correction ? original && admittedAccountingCorrection(original, correction.value, counter ?? original.counter) :
+            commit.deltaStale ? null : accountingDelta(commit.delta, counter)) ??
             commit.valuations?.find((value) => value.counter === counter)
         if (value) result.set(commit.revision, { revision: correction?.revision ?? commit.revision, value })
     }

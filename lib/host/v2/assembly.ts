@@ -124,7 +124,7 @@ export async function assembleIcmV2Driver(
         restoreAppliedCalls: (facts, cold) => {
             // Capture the measurement/lifetime before the CP-077 lane can wait.
             // The getter is resolved only for a successful watermark publication.
-            const restore = appliedCalls.prepareRestore(facts, () => getSlot(facts.sessionID), cold)
+            const restore = appliedCalls.prepareRestore(facts, () => getSlot(facts.sessionID), cold, getSlot(facts.sessionID))
             return queueAppliedPreparation(facts, async () => {
                 await services.prepareRestoreSelection?.(facts)
                 await restore()

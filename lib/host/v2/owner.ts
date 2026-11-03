@@ -161,11 +161,19 @@ export function createIcmV2Owner(
                 if (currentFacts.get(facts.sessionID) !== facts || sessions.get(facts.sessionID) !== entry || entry.released) return
                 if (!checkedTemplates.has(entry)) {
                     if (view && view.revision !== entry.latestViewRevision) view = undefined
-                    view ??= await context.view(facts.sessionID, {
+                    // A lifecycle-first cold entry already owns this template census.
+                    // Reuse only its exact current head; the label CAS needs those two
+                    // metadata fields, not another history or a fabricated full View.
+                    const accounting = entry.accounting
+                    const observed = accounting?.template && accounting.expectedRevision === facts.revision &&
+                        entry.latestViewRevision === facts.revision ? {
+                            revision: accounting.expectedRevision, template: accounting.template.template,
+                        } : undefined
+                    const labelView = view ?? observed ?? await context.view(facts.sessionID, {
                         presented: false,
                         boundary: "latest",
                     })
-                    const result = await commitLabelTemplate(context, facts.sessionID, view, labels, entry)
+                    const result = await commitLabelTemplate(context, facts.sessionID, labelView, labels, entry)
                     if (result && !result.ok)
                         options.log("ICM label commit rejected; will check again", {
                             rejections: result.rejected,

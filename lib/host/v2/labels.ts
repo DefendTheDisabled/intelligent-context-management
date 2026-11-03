@@ -60,7 +60,7 @@ export function labelTemplateIncluded(sessionID: Session.ID,
 export async function commitLabelTemplate(
     context: Pick<ContextDomain, "commit">,
     sessionID: Session.ID,
-    view: View,
+    view: Pick<View, "revision" | "template">,
     labels: LabelTemplate,
     entry: Pick<IcmV2SessionState, "ownerState" | "latestViewRevision" | "labelEnrollmentPending"> & Partial<Pick<IcmV2SessionState, "accounting">>,
 ): Promise<CommitResult | null> {

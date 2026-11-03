@@ -89,12 +89,12 @@ test("T-ACC corrections: correction replaces original, never earns a second cred
     const value = slot()
     value.accounting = { expectedRevision: 0, commits: new Map(), carriers: new Map(), retired: new Set() }
     observeAccountingCommit(value, {
-        base: 0, revision: 2, authorSeq: 10, deltaStale: true, delta: { total: 99, pre: 90, post: 9 },
+        base: 0, revision: 2, authorSeq: 10, deltaStale: true, delta: { counter: "legacy-claude2", total: 99, pre: 90, post: 9 },
     })
     assert.equal(creditAfterReading(value.accounting, reading(10, 100, 1)).total, 0)
     observeAccountingCommit(value, {
         base: 2, revision: 3, authorSeq: 10, deltaStale: false,
-        delta: { correctsRevision: 2, value: { total: 20, pre: 18, post: 2 } },
+        delta: { correctsRevision: 2, value: { counter: "legacy-claude2", total: 20, pre: 18, post: 2 } },
     })
     assert.deepEqual(creditAfterReading(value.accounting, reading(10, 100, 1)), { total: 20, pre: 18, post: 2 })
     assert.equal(creditAfterReading(value.accounting, reading(10, 100, 2)).total, 0)
