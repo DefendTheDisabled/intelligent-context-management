@@ -12,14 +12,17 @@ import type { PluginConfig } from "../lib/config"
 import type { View, OwnerHooks } from "../lib/host/v2/owner-contract"
 import type { FloorReceipt } from "../lib/host/v2/floor"
 import { decodeAccountingDelta, type AccountingDelta } from "../lib/host/v2/accounting-facts"
+import { renderResetMethodBlock } from "../lib/messages/reset-carrier"
 
 /** Text/tool-only input adapter for these Core component fixtures, not a host
  * converter. Actual accounting/floor/receipt adoption/phase/render execute. Reset
  * elevation is an explicit precondition: CLI/first-presentation is tested elsewhere. */
-export async function nativeResetFloor(inputLimit: number, inputs: { reset?: boolean; managementThreshold?: number; initialTotal?: number; excludeReads?: boolean } = {}): Promise<{
+export async function nativeResetFloor(inputLimit: number, inputs: { reset?: boolean; managementThreshold?: number; initialTotal?: number; excludeReads?: boolean;
+    resetCallID?: string; stageQueue?: boolean; delivery?: "allow" | "refuse" } = {}): Promise<{
     state: SessionState; config: PluginConfig; projection: Awaited<ReturnType<OwnerHooks["project"]>>;
     records: View["records"]; text: string; receipt: FloorReceipt | undefined; logs: string[];
     appliedDelta: AccountingDelta | null | undefined
+    writes: { key: string; text: string }[]; ordinary: string
 }> {
     const rows = initialRows()
     const tokens = inputs.initialTotal === undefined ? usage() : { ...usage(), input: inputs.initialTotal - 1 }
@@ -30,12 +33,17 @@ export async function nativeResetFloor(inputLimit: number, inputs: { reset?: boo
     ;(rows[1].message as any).content.push({ type: "tool", id: "call_spare", name: "read",
         state: { status: "completed", input: { path: "spare.txt" }, content: [{ type: "text", text: "spare evidence ".repeat(1000) }] },
         time: { created: 200, completed: 201 } })
+    const writes: { key: string; text: string }[] = []
     const h = await harness((config) => {
         config.contextAwareness.thresholds = { advisory: 0, managementPhase: inputs.managementThreshold ?? 99, critical: 0 }
         config.contextAwareness.overflowProtection.safetyMargin = 2000
         config.contextAwareness.overflowProtection.operationalRoom = 1000
         if (inputs.excludeReads) config.contextAwareness.overflowProtection.excludedTools = ["read"]
-    }, { rows, model, budgets: { floor: 2000, preRender: 2000, project: 2000, prepared: 2000 } })
+    }, { rows, model, delivery: inputs.delivery,
+        synthetic: async (input) => {
+            writes.push({ key: input.metadata.stored_notice.key, text: input.text })
+            return { id: id(`floor_notice_${writes.length}`), kind: "waiting" }
+        }, budgets: { floor: 2000, preRender: 2000, project: 2000, prepared: 2000 } })
     const shown = async () => {
         const messages: Message[] = [], sources = new Map<Message, { row: any; item?: number }>()
         for (const source of await h.context.bodies(SESSION, undefined, { presented: true, boundary: model })) {
@@ -71,9 +79,14 @@ export async function nativeResetFloor(inputLimit: number, inputs: { reset?: boo
             (await h.context.readings(SESSION, {})).find((value) => value.assistantMessageID === id("reading"))!
         await h.prepare(reading)
         await h.driver.context(h.event("reset-warm"))
-        h.core.drive.append(row(4, "stage", "assistant", { model, content: [{ type: "tool", id: "call_stage", name: "prune",
+        const stageParts: any[] = inputs.stageQueue === false ? [] : [{ type: "tool", id: "call_stage", name: "prune",
             state: { status: "completed", input: { ids: ["body"] }, content: [{ type: "text", text: "queued" }] },
-            time: { created: 400, completed: 401 } }] }))
+            time: { created: 400, completed: 401 } }]
+        if (inputs.resetCallID) stageParts.push({ type: "tool", id: inputs.resetCallID, name: "shell",
+            state: { status: "completed", input: { command: "icm-cmd reset" }, content: [{ type: "text",
+                text: `reset carrier padding ${"reset carrier padding ".repeat(1800)}\n${renderResetMethodBlock()}` }] },
+            time: { created: 400, completed: 401 } })
+        h.core.drive.append(row(4, "stage", "assistant", { model, content: stageParts }))
         h.core.drive.append(row(5, "reset-next", "assistant", { model, content: [], time: { created: 500 } }))
         const entry = h.owner.sessions.get(SESSION)!, state = entry.policy!
         state.contextAwareness.managementPhaseActive = true
@@ -82,6 +95,14 @@ export async function nativeResetFloor(inputLimit: number, inputs: { reset?: boo
         state.contextAwareness.managementPhaseShown = true
         state.resetActive = inputs.reset ?? true
         state.phaseReason = state.resetActive ? "in-session-reset" : "capacity-threshold"
+        if (inputs.resetCallID) {
+            // Explicit prior-reset component input, like the elevation above. Command authority
+            // is separately driven by nativeResetScene; no fabricated Core acceptance here.
+            state.allPromoted = true
+            state.resetCarrier = { invoker: { kind: "tool-call", messageId: id("stage"),
+                partId: `${id("stage")}#${stageParts.length - 1}`, callId: inputs.resetCallID },
+                appended: true, presentationPending: true, retargetedPhase: null }
+        }
         // These are pre-existing phase preconditions, as after an earlier command,
         // not a first activation racing THIS request. Publish them through the real
         // event writer before its preparation (never hand-edit the saved slot).
@@ -89,14 +110,18 @@ export async function nativeResetFloor(inputLimit: number, inputs: { reset?: boo
         const view = await readPolicyView(h.context, SESSION, entry, h.config, h.logger)
         const original = view.rawMessages.flatMap((message) => message.parts).find((part) => part.type === "tool" && part.callID === "call_read") as any
         const count = activeOrdinaryCounter(state).count(original.state.output)
-        const operation = stageOperation(state, { tool: "prune", callIDs: ["call_read"], plannedDelta: count,
+        const operation = inputs.stageQueue === false ? undefined : stageOperation(state, { tool: "prune", callIDs: ["call_read"], plannedDelta: count,
             origins: new Map(), authoredKey: authoredAt(view.basis.mapped, 4, "call_stage") }).operation
-        entry.queueBasis = view.basis
+        if (operation) entry.queueBasis = view.basis
         const current = await h.prepare(reading, {
             context: 1_000_000, input: inputLimit, output: 32000, auto: false, ceiling: inputLimit,
         })
         const before = await shown(), event = { ...h.event("reset-next"), messages: before.messages }
+        const originalMessages = JSON.stringify(event.messages)
         await h.driver.context(event)
+        assert.equal(JSON.stringify(event.messages), originalMessages, "ordinary capture never rewrites peer messages")
+        const ordinary = inputs.delivery === "refuse" ? writes.at(-1)?.text ?? "" : event.tail!.map((message) =>
+            message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n")).join("\n")
         const request = { messages: [...event.messages, ...event.tail!], system: event.system, tools: [] } as unknown as LLMRequest
         const projection = await h.driver.hooks.project({ ...current, assistantMessageID: id("reset-next"), attempt: 0,
             request, sources: before.sources })
@@ -109,14 +134,18 @@ export async function nativeResetFloor(inputLimit: number, inputs: { reset?: boo
             tailSeq: 4, projected: projection.figure })
         assert.equal(outcome.floor.accepted, "commit", JSON.stringify({ projection, outcome, details: h.details, logs: h.logs }))
         assert.equal(state.stagedOps[0], operation, "receipt proof, not commit transport alone, settles the queue")
-        const accepted = await h.context.view(SESSION, { presented: false })
+        const accepted = await h.context.view(SESSION, { presented: false, bodies: true })
         const fresh = { ...current, revision: accepted.revision }
         await h.owner.registration.hooks.preRender(fresh)
         assert.equal(state.stagedOps.length, 0, "actual proof/adoption cleared the accepted queue")
         const after = await shown(), repeated = { ...h.event("reset-next"), messages: after.messages }
+        const presentedAfter = JSON.stringify(repeated.messages)
         await h.driver.context(repeated)
+        assert.equal(JSON.stringify(repeated.messages), presentedAfter, "floor suffix never rewrites peer messages")
+        if (inputs.delivery === "refuse") assert.deepEqual(repeated.tail, [], "no request-only overflow/reset carrier")
         const texts = repeated.tail!.map((message) => message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n"))
-        return { state, config: h.config, projection, records: accepted.records, text: texts.at(-1) ?? "",
+        return { state, config: h.config, projection, records: accepted.records,
+            text: inputs.delivery === "refuse" ? writes.at(-1)?.text ?? "" : texts.at(-1) ?? "", writes, ordinary,
             receipt: h.services.floorFacts(SESSION)?.acceptedReceipts.at(-1), logs: h.logs,
             appliedDelta: decodeAccountingDelta(h.core.drive.snapshot().commits.find((commit) => commit.revision === accepted.revision)?.delta,
                 activeOrdinaryCounter(state).profileId) }

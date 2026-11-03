@@ -92,6 +92,9 @@ export function createKernelStepFixture(client: any, sessions: Map<string, Sessi
             { context: regions, deliverySteps: chronology.stepAtMessage }, storageReadFailed, snapshot.activeTable, topology?.block)
         if (effectiveDelivery(context) === "refuse") await storePreparedNotice(state, notice, logger)
         else recordRequestOnlyPresentation(state)
+        // The actual native capture consumes this only after the first draft has captured it
+        // (request-driver.ts::capture), never before the disclosure/availability decision.
+        state.resetEndThisPreparation = null
         state.noticeDelivery.firstPreparation = false
         state.managementPhaseActiveLastStep = state.contextAwareness.managementPhaseActive
     }

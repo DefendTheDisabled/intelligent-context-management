@@ -1,7 +1,7 @@
 /** R47/CP073: actual queue/floor/proof, then a genuine later bound usage.
  * Counter and scheduling inputs are C0 fixtures, not provider/Native acceptance. */
 import assert from "node:assert/strict"
-import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
+import { createA3Fixture, tool, phaseTrace, usage } from "./host-v2-a3-phaseb-fixture"
 import { createPruneTool } from "../lib/tools/prune"
 
 export async function nativeAutonomousPhase() {
@@ -40,5 +40,73 @@ export async function nativeAutonomousPhase() {
         assert.equal(state.lastExitTier, null)
         assert.equal(state.cooldownPending, false)
         assert.equal(state.contextAwareness.managementCycleCount, 0, "credit awaits a qualified close")
+    } finally { await h.close() }
+}
+
+/** An actual terminal V, staged tool and accepted floor, not the retired transform's
+ * guessed 120K delta. The second usage is bound by the real prepared/reading path. */
+export async function nativeVoluntaryFloor(initialTotal: number, laterTotal?: number,
+    terminal: { total: number; reasoning: number } = { total: initialTotal, reasoning: 0 }) {
+    const h = await createA3Fixture({ carrier: "allow", initialTotal,
+        model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+        change(config) {
+            config.contextAwareness.thresholds.managementPhase = 90
+            config.contextAwareness.overflowProtection.safetyMargin = 2000
+            config.contextAwareness.overflowProtection.operationalRoom = 1000
+            // Match the original queue-only witness: A3's independent spare cannot silently
+            // turn its insufficient-queue branch into sufficient withholding recovery.
+            config.contextAwareness.overflowProtection.excludedTools = ["read"]
+        } })
+    try {
+        h.window(20000)
+        await h.prepare("msg_voluntary_warm")
+        const state = h.state()
+        assert.equal(state.phaseReason, "capacity-threshold")
+        const args = { ids: ["msg0001-body"] }
+        await h.prepare("msg_voluntary_prune")
+        await h.complete("msg_voluntary_prune", undefined, [tool("call_voluntary_prune", "queued", "prune", args)])
+        assert.match(await createPruneTool(h.toolContext).execute(args,
+            h.invocation("msg_voluntary_prune", "call_voluntary_prune")), /^Queued prune/)
+        await h.prepare("msg_voluntary_terminal")
+        await h.complete("msg_voluntary_terminal", undefined, [{ type: "text", text: "work complete" }],
+            { finish: "stop", tokens: usage(terminal.total, terminal.reasoning) })
+        const before = await h.prepare("msg_voluntary_floor", 0, { finish: false })
+        assert.equal(state.stagedOps.length, 1, JSON.stringify({ where: "before floor", ...phaseTrace(state),
+            D: state.contextAwareness.lastTokenCount, figure: before.projection.figure,
+            threshold: state.enrolledContextAwareness?.thresholds, cooldown: state.cooldownPending }))
+        const observed = h.logs.findLast((line) => line.message === "Terminal assistant observed" &&
+            line.data?.assistantId === "msg_voluntary_terminal")
+        assert.ok(observed)
+        assert.equal(observed.data.grade, "V", "the grade comes from the actual stored response, not a fixture flag")
+        assert.equal(observed.data.phaseActive, true)
+        assert.equal(observed.data.queuePresent, true)
+        assert.equal(before.projection.overTrigger, true)
+        const clock = h.calls.reconcile
+        const outcome = await h.floor(before)
+        assert.equal(outcome.floor.accepted, "commit", JSON.stringify(outcome))
+        const after = await h.prepare("msg_voluntary_floor", 0, { promote: false })
+        assert.equal(h.calls.reconcile, clock, "same-row floor refresh spends no second policy clock")
+        const receipt = h.services.floorFacts(h.sid)!.acceptedReceipts.at(-1)!
+        assert.equal(receipt.tier0Applied, true)
+        assert.ok(receipt.recordIDs.length > 0, "the actual own-ID/author/whole-delta proof admitted this receipt")
+        assert.equal(state.stagedOps.length, 0, "own-ID/author/delta receipt adoption settled the real queue")
+        assert.equal(state.outputAuthority.outputs.revisions.call_body.revisions.at(-1)!.representation.kind, "prune")
+        assert.ok(state.stats.totalManageTokens > 0)
+        assert.equal(state.lastManagementSucceeded, false, "autonomous application never grants agent success")
+        const atFloor = { ...phaseTrace(state), capacityEvidence: state.capacityManagementOccurred,
+            resetNoticeShown: state.resetNoticeShown, cooldown: state.cooldownPending,
+            D: state.contextAwareness.lastTokenCount, capacity: state.contextAwareness.usableCapacity,
+            relief: state.stats.totalManageTokens, Pbefore: before.projection.figure, Pafter: after.projection.figure,
+            voluntary: state.turnBoundaryVoluntary, threshold: state.enrolledContextAwareness?.thresholds,
+            N: state.nextRequestEstimate?.count, receipt: { revision: receipt.revision, recordIDs: receipt.recordIDs },
+            preFloorDisposition: h.logs.findLast((line) => line.message === "Post-overflow disposition kept management phase open — PATH A")?.data }
+        if (laterTotal !== undefined) {
+            await h.complete("msg_voluntary_floor", laterTotal, [{ type: "text", text: "more work remains" }])
+            await h.prepare("msg_voluntary_reentry")
+            assert.equal(state.contextAwareness.lastTokenCount, laterTotal, "later Core-bound usage is the actual ordinary basis")
+        }
+        return { state, atFloor, text: [...before.tail, ...after.tail].join("\n"),
+            after: { ...phaseTrace(state), capacityEvidence: state.capacityManagementOccurred,
+                resetNoticeShown: state.resetNoticeShown, anchor: state.accumulationAnchor } }
     } finally { await h.close() }
 }
