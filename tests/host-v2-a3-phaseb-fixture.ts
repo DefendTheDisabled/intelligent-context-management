@@ -124,8 +124,12 @@ export async function createA3Fixture(options: {
             (message: string, data: any) => logs.push({ level, message, data })])) }
     const poison = (batch: any) => ({ ...batch, records: [...batch.records, { id: `invalid_${batch.records[0]?.id}`,
         kind: "replace", field: "tool.output", target: { messageID: "msg_absent", callID: "absent" }, value: "bad" }] })
+    // Assembly keeps its own copy of this object (observeHandoverContext spreads it), so redefining a method on
+    // `context` after assembly reaches only the services built from it, never the owner. A Core read refusal is
+    // injected through this late-bound hook instead, which every holder of the original `view` observes.
+    const faults: { view?: ContextDomain["view"] } = {}
     const context: ContextDomain = { ...core.domain,
-        view: async (...args) => { calls.view++; return core.domain.view(...args) },
+        view: async (...args) => { calls.view++; return (faults.view ?? core.domain.view)(...args) },
         bodies: async (...args) => { calls.bodies++; if (args[1] === undefined) calls.allBodies++; return core.domain.bodies(...args) },
         readings: async (...args) => { calls.readings++; return core.domain.readings(...args) },
         commit: async (...args) => { commits.push(args[1]); return core.domain.commit(...args) },
@@ -258,7 +262,7 @@ export async function createA3Fixture(options: {
         client: { session: { messages: async () => { throw new Error("A3 forbids the v1 SDK on the actual side") } },
             tui: { showToast: async () => {} } } as any,
         readPolicyView: services.toolBridge.readPolicyView, commitPolicyGraph: services.toolBridge.commitPolicyGraph }
-    return { core, context, runtime, services, config, calls, commits, logs, writes, inbox, host, sid, state, entry, activation,
+    return { core, context, faults, runtime, services, config, calls, commits, logs, writes, inbox, host, sid, state, entry, activation,
         append, promote, reading, prepare, invocation, toolContext,
         carrier: (value: Carrier) => { carrier = value }, window: (value: number) => { inputLimit = value },
         /** Diagnostic metadata only. Public Core facts are sampled independently of

@@ -63,7 +63,7 @@ test("A2 R55 inverted timestamps retain stored-position ordinary HOLD growth", a
         await f.accounting.preRender(facts)
         const reference = cloneStateForValuation(f.slot.policy!)
         const rawTail = decodeRow({ id: id("time_tail"), type: "user", text: "new held growth", time: { created } })
-        f.fake.drive.append({ seq: 3, message: rawTail })
+        f.fake.drive.append({ seq: f.fake.drive.snapshot().clock + 1, message: rawTail })
         const tail = canonical("user", id("time_tail"), [{ type: "text", text: "new held growth" }])
         const projected = await f.project([f.a, f.b, f.r, tail], f.sources, facts)
         const frame = f.accounting.getFrame(SESSION)!
@@ -148,7 +148,7 @@ test("A2 C18 port quantity collapse cannot close management; genuine closers and
     assert.equal(state.contextAwareness.managementPhaseActive, true)
     assert.equal(Object.hasOwn(state, "managementEntryTokenCount"), false)
 
-    f.fake.drive.append(native(3, "c18_small", [{ type: "text", text: "small answer" }], { tokens: usage() }))
+    f.fake.drive.append(native(f.fake.drive.snapshot().clock + 1, "c18_small", [{ type: "text", text: "small answer" }], { tokens: usage() }))
     await f.fake.drive.prepared({ sessionID: SESSION, assistantMessageID: id("c18_small"), attempt: 0,
         revision: large.revision, boundary: large.model, request: request([f.a, f.b, f.r]) })
     f.fake.drive.reading({ assistantMessageID: id("c18_small"), tokens: usage() })

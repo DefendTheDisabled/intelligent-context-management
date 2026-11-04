@@ -124,7 +124,7 @@ test("R70 fork is unknown before and after writer normalization, then resolves p
         author: { kind: "preparation" }, state: loaded.state })
     assert.ok(advanced.ok)
     const id = "msg_label_child_own" as Reading["assistantMessageID"]
-    child.drive.append({ seq: 3, message: decodeRow({ id, type: "assistant", agent: "build", model: facts().model,
+    child.drive.append({ seq: child.drive.snapshot().clock + 1, message: decodeRow({ id, type: "assistant", agent: "build", model: facts().model,
         content: [{ type: "text", text: "child's own answer" }], time: { created: 3, completed: 4 }, tokens }) })
     await child.drive.prepared({ sessionID: childID, assistantMessageID: id, attempt: 1,
         revision: advanced.revision, boundary: facts().model,

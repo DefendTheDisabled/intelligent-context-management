@@ -25,8 +25,9 @@ import type { IpcPayload } from "../lib/ipc-server"
 const mid = "msg_native_shell" as any
 const call = "call_native_shell"
 const log: any = { forSession: () => log, warn() {}, info() {}, error() {}, debug() {} }
-const shellRow = () => ({
-    seq: 2,
+// Initial history keeps sequence 2; a row that arrives after enrollment must take the next durable sequence.
+const shellRow = (seq = 2) => ({
+    seq,
     message: decodeRow({
         id: mid,
         type: "shell",
@@ -188,7 +189,7 @@ async function harness(
         sleep: async (ms) => {
             tick += ms
             delays++
-            if (options.arriveAt === tick) core.drive.append(shellRow())
+            if (options.arriveAt === tick) core.drive.append(shellRow(core.drive.snapshot().clock + 1))
         },
     })
     const payload: IpcPayload = {

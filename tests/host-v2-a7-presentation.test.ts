@@ -183,12 +183,14 @@ test("T-COMP A7 compiler supersedes every live same-key predecessor", async () =
     core.drive.append(later(10))
     await commit(core, [withheld("w", "withheld")], ["d"])
     await core.drive.revert(10)
-    core.drive.append(native(11, "stage2", [tool("call_stage2", "extract-distill", { targets: [{ id: "msg0000", distillation: "next" }] })]))
-    core.drive.append(native(12, "execute2", [tool("call_execute2", "execute-management")]))
+    // The revert consumed a revision, so the next rows take the next durable sequences, not the deleted row's.
+    const stage2Seq = core.drive.snapshot().clock + 1
+    core.drive.append(native(stage2Seq, "stage2", [tool("call_stage2", "extract-distill", { targets: [{ id: "msg0000", distillation: "next" }] })]))
+    core.drive.append(native(core.drive.snapshot().clock + 1, "execute2", [tool("call_execute2", "execute-management")]))
     const policy = await readPolicyView(core.domain, SESSION, t.slot, t.config, logger, "latest")
     const graph = structuredClone(policy.basis.policyGraph.graph)
     ;(graph.outputs.revisions.call_body ??= { renderFrom: 0, revisions: [] }).revisions.push({ representation: { kind: "extract-distill", text: "next" },
-        source: "extract-distill", authoredKey: authoredAt(policy.basis.mapped, 11, "call_stage2"),
+        source: "extract-distill", authoredKey: authoredAt(policy.basis.mapped, stage2Seq, "call_stage2"),
         commit: { kind: "tool-call", messageId: id("execute2"), partId: `${id("execute2")}#0`, callId: "call_execute2" } })
     const by: CoreAuthor = { kind: "tool-call", messageID: id("execute2"), callID: "call_execute2" }
     const compiled = compileRecordChange(policy.basis, { graph, regions: policy.basis.policyGraph.regions, state: t.slot.ownerState!, delta: {} }, by)
@@ -206,7 +208,10 @@ test(`F2 real pre-load writer retires every restored WH sibling: ${event}, overf
     await core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
         revision: t.reading.revision!, boundary: t.f.model, request: { messages: [], system: [], tools: [] } as any })
     core.drive.reading({ assistantMessageID: id("reading"), tokens: t.reading.tokens })
-    core.drive.append(native(4, "other", [{ ...tool("call_other", "read"), state: { status: "completed", input: { path: "b" }, content: [{ type: "text", text: body }] } }]))
+    // After enrollment every appended row advances the durable clock, so "other" takes the next sequence and is the
+    // last row of the surviving prefix; the revert boundary and the fork cut below derive from real sequences.
+    const otherSeq = core.drive.snapshot().clock + 1
+    core.drive.append(native(otherSeq, "other", [{ ...tool("call_other", "read"), state: { status: "completed", input: { path: "b" }, content: [{ type: "text", text: body }] } }]))
     ;(core.drive.snapshot().rows.find((row) => row.seq === 1)!.message as any).content.push(tool("call_same_parent", "read"))
     const counters = [activeOrdinaryCounter(t.slot.policy!), overflowCounterForKind("bytelen")!]
     const wh = (name: string, which: number, other: false | "row" | "item" = false): CoreRecord => {
@@ -219,14 +224,17 @@ test(`F2 real pre-load writer retires every restored WH sibling: ${event}, overf
     }
     await commit(core, [{ id: "managed", kind: "replace", target, field: "tool.output", value: "distilled",
         meta: { v: 2, kind: "tool", source: "extract-distill", form: "extract-distill", authored: stage } }], [], author)
-    core.drive.append(later(10)); await commit(core, [wh("w1", 0)], ["managed"])
-    core.drive.append(later(11)); await commit(core, [], ["w1"])
-    core.drive.append(later(12)); await commit(core, [wh("w2", 1), wh("unrelated", 0, "row"), wh("same-parent", 0, "item")])
+    // Each commit consumes a revision from the same clock as row sequences, so every tail row is allocated at append time.
+    const tails: number[] = []
+    const tail = () => { const row = later(core.drive.snapshot().clock + 1); tails.push(row.seq); return row }
+    core.drive.append(tail()); await commit(core, [wh("w1", 0)], ["managed"])
+    core.drive.append(tail()); await commit(core, [], ["w1"])
+    core.drive.append(tail()); await commit(core, [wh("w2", 1), wh("unrelated", 0, "row"), wh("same-parent", 0, "item")])
     let selected = core, session = SESSION
-    if (event === "revert") await core.drive.revert(10)
+    if (event === "revert") await core.drive.revert(tails[0])
     else {
         session = "ses_f2_siblings" as typeof SESSION
-        const copied = core.drive.fork({ sessionID: session, eventID: "evt_f2_siblings", through: 8 })
+        const copied = core.drive.fork({ sessionID: session, eventID: "evt_f2_siblings", through: otherSeq })
         selected = createFake([], { sessionID: session, snapshot: copied.snapshot })
         await selected.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
     }

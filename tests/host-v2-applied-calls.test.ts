@@ -545,7 +545,7 @@ test("T-077 Q-Z2 crash: first preRender cannot target the row; Step.Started sett
     // the new step settles the newest abandoned row before writing its own row.
     const staged = f.core.drive.snapshot().rows.find((row) => row.message.id === mid("execute"))!
     ;(staged.message.time as any).completed = 5
-    f.core.drive.append(row(5, "new_step", "assistant", { time: { created: 5 }, content: [] }))
+    f.core.drive.append(row(f.core.drive.snapshot().clock + 1, "new_step", "assistant", { time: { created: 5 }, content: [] }))
     await f.pre()
     assert.equal((await f.live()).length, 1, "the second request, not a third background cycle")
     assert.equal(f.driver.status(SESSION).pending, false)
@@ -866,7 +866,8 @@ test("M2b restoration invalidation: a reverted feature-off or old-counter restor
     for (const kind of ["feature-off", "counter"]) {
         const f = await fixture()
         await f.quiesce()
-        f.core.drive.append(row(6, "restore_author", "user", { text: "newest durable row" }))
+        const authorSeq = f.core.drive.snapshot().clock + 1 // the revert below deletes exactly this row
+        f.core.drive.append(row(authorSeq, "restore_author", "user", { text: "newest durable row" }))
         if (kind === "feature-off") {
             f.cfg.tools.settings.appliedCallPlaceholders = false
             f.restart() // The setting is init-only; this is its warm-session activation.
@@ -874,7 +875,7 @@ test("M2b restoration invalidation: a reverted feature-off or old-counter restor
         else f.setCounter(counter("B", () => 1))
         await f.quiesce()
         assert.deepEqual(await f.shownInput(), input)
-        await f.core.drive.revert(6)
+        await f.core.drive.revert(authorSeq)
         assert.equal((await f.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
         f.driver.invalidate(SESSION, "revert")
         await f.pre()
@@ -893,11 +894,12 @@ test("M2b restoration invalidation: revived character heads are rediscovered aft
         }))
         await f.quiesce()
         assert.equal(f.driver.status(SESSION).fallback, 1)
-        f.core.drive.append(row(6, "restore_author", "user", { text: "newest durable row" }))
+        const authorSeq = f.core.drive.snapshot().clock + 1 // the revert below deletes exactly this row
+        f.core.drive.append(row(authorSeq, "restore_author", "user", { text: "newest durable row" }))
         failing = false
         await f.quiesce()
         assert.deepEqual(await f.shownInput(), input)
-        await f.core.drive.revert(6)
+        await f.core.drive.revert(authorSeq)
         failing = true
         f.driver.invalidate(SESSION, reason)
         await f.pre()
@@ -912,7 +914,8 @@ test("M2b restoration invalidation: revived character heads are rediscovered aft
 test("M2b restoration invalidation: an older metadata read cannot mark a newer invalidation seeded", async () => {
     const f = await fixture()
     await f.quiesce()
-    f.core.drive.append(row(6, "restore_author", "user", { text: "newest durable row" }))
+    const authorSeq = f.core.drive.snapshot().clock + 1 // the revert below deletes exactly this row
+    f.core.drive.append(row(authorSeq, "restore_author", "user", { text: "newest durable row" }))
     f.cfg.tools.settings.appliedCallPlaceholders = false
     f.restart()
     await f.quiesce()
@@ -929,7 +932,7 @@ test("M2b restoration invalidation: an older metadata read cannot mark a newer i
     f.driver.invalidate(SESSION, "reconcile")
     const older = f.pre()
     await reached
-    await f.core.drive.revert(6)
+    await f.core.drive.revert(authorSeq)
     f.driver.invalidate(SESSION, "revert")
     release()
     await older
@@ -1144,12 +1147,13 @@ test("T-077 an application restoration emits a fact, and the accessor follows Co
 
     const g = await fixture()
     await g.quiesce()
-    g.core.drive.append(row(6, "restore_author", "user", { text: "newest durable row" }))
+    const authorSeq = g.core.drive.snapshot().clock + 1 // the revert below deletes exactly this row
+    g.core.drive.append(row(authorSeq, "restore_author", "user", { text: "newest durable row" }))
     g.cfg.tools.settings.appliedCallPlaceholders = false
     g.restart()
     await g.pre()
     assert.equal((await readAppliedCallAccounting(g.domain, facts())).calls[0].current, null)
-    await g.core.drive.revert(6)
+    await g.core.drive.revert(authorSeq)
     assert.ok((await readAppliedCallAccounting(g.domain, facts())).calls[0].current)
     assert.equal((await g.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
 })
@@ -1262,11 +1266,12 @@ test("T-077 hidden compress carrier remains historical evidence; suppression and
     assert.ok(installed.ok, JSON.stringify(installed))
     await f.quiesce()
     assert.equal((await f.shownInput()).content.summary, appliedSummaryPlaceholder(1))
+    const hideStageSeq = f.core.drive.snapshot().clock + 1 // the block-removal record below names this row
     f.core.drive.append(
-        row(5, "hide_stage", "assistant", { content: [tool("call_HIDE", "prune")] }),
+        row(hideStageSeq, "hide_stage", "assistant", { content: [tool("call_HIDE", "prune")] }),
     )
     f.core.drive.append(
-        row(6, "hide_execute", "assistant", {
+        row(f.core.drive.snapshot().clock + 1, "hide_execute", "assistant", {
             content: [tool("call_EXEC2", "execute-management")],
         }),
     )
@@ -1284,7 +1289,7 @@ test("T-077 hidden compress carrier remains historical evidence; suppression and
                             v: 2,
                             kind: "block-removal",
                             blockId: 2,
-                            authored: { seq: 5, callId: "call_HIDE" },
+                            authored: { seq: hideStageSeq, callId: "call_HIDE" },
                         },
                     },
                 ],
