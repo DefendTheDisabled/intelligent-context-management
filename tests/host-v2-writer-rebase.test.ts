@@ -268,7 +268,7 @@ test("W-HELPER: only a pure stale-base is rebased; other refusals are Core's ver
     assert.equal(real.calls.length, 1)
     // Mixed or empty refusals are not a pure lost CAS either. The reads must never be touched.
     for (const rejected of [
-        [{ code: "stale-base" }, { code: "released" }],
+        [{ code: "stale-base" }, { code: "handed-over" }],
         [{ code: "not-owner" }],
         [],
     ] as const) {
@@ -302,7 +302,7 @@ test("W-HELPER: only a pure stale-base is rebased; other refusals are Core's ver
     }
 })
 
-test("W-HELPER: a callback that declines, a released session and an owed reset each write nothing", async () => {
+test("W-HELPER: a callback that declines, a handover and an owed reset each write nothing", async () => {
     const core = await enrolledCore({ rows: [...native(), compaction(20)] })
     const view = await core.domain.view(SESSION, { presented: false, boundary: "latest" })
     // 1. The callback declines: the fresh state already holds the intent.
@@ -326,28 +326,42 @@ test("W-HELPER: a callback that declines, a released session and an owed reset e
     })
     assert.deepEqual(out, { status: "unchanged", revision: competing, rebased: true })
     assert.equal(declined.calls.length, 1, "declining is not a second attempt")
-    // 2. The fresh read reports the session released: never rebase against a dead session.
-    const released = spy(core, async (n) => {
-        if (n === 1) await bump(core)
-    })
-    const gone = await commitIcmV2StateRebased(
-        {
-            ...released.context,
-            view: async (session, options) => ({
-                ...(await core.domain.view(session, options)),
-                released: true,
-            }),
-        },
-        SESSION,
-        {
-            base: await revisionOf(core),
+    // 2. A handover lands between the stale refusal and the fresh read: never write through it. Core emits no event and
+    //    the View does not expose the mode, so the helper meets it as the owed reset of the new native boundary
+    //    (dropped unless this writer owns resets) or as Core's own handed-over refusal of the second attempt. Each
+    //    variant has its own core: a handed-over session cannot rejoin arm 3's world.
+    for (const ownsReset of [false, true]) {
+        const away = await enrolledCore()
+        const boundary: number[] = []
+        let rebases = 0
+        const handedOver = spy(away, async (n) => {
+            if (n !== 1) return
+            const handed = await away.drive.handover({}, facts())
+            assert.ok(handed, "the owner is enrolled and not yet handed over")
+            boundary.push(handed.boundary.seq)
+        })
+        const gone = await commitIcmV2StateRebased(handedOver.context, SESSION, {
+            base: await revisionOf(away),
             author: preparation,
             state: createIcmV2State(),
-            rebase: noRebase,
-        },
-    )
-    assert.deepEqual(gone, { status: "released", rebased: true })
-    assert.equal(released.calls.length, 1)
+            ownsReset,
+            rebase: ownsReset
+                ? (fresh) => {
+                      rebases++
+                      return fresh.state
+                  }
+                : noRebase,
+        })
+        assert.deepEqual(
+            gone,
+            ownsReset
+                ? { status: "rejected", result: { ok: false, rejected: [{ code: "handed-over" }] }, rebased: true }
+                : { status: "unchanged", revision: boundary[0], rebased: true },
+        )
+        assert.equal(handedOver.calls.length, ownsReset ? 2 : 1)
+        assert.equal(rebases, ownsReset ? 1 : 0)
+        assert.equal((await away.domain.view(SESSION, { presented: false })).state, undefined, "nothing was written")
+    }
     // 3. A completed compaction's reset is owed: only the compaction reaction may apply it.
     const owed = spy(core, async (n) => {
         if (n === 1) await bump(core)
@@ -681,15 +695,33 @@ test("W-LIFE: a second lost CAS installs nothing, leaves the repair pending, and
     assert.equal(entry.policy!.stats.manageTokenCounter, 37)
 })
 
-test("W-LIFE: the session released during the rebase is dropped quietly", async () => {
+// Part 2 has no release flag to observe. Core refuses a state write on a handed-over session with `handed-over`; the
+// assembly's observer (not wired in this fixture) answers that refusal with owner.setAside. The lifecycle's own duty is
+// to surface the refusal, install nothing and leave the repair pending, after which the set-aside drops the entry.
+test("W-LIFE: a handover landing during the rebase is refused by Core, installs nothing, and the set-aside then drops the entry", async () => {
     const { h, entry } = await warm()
-    h.hooks.beforeCommit = async () => void (await bump(h.core))
-    let reads = 0
-    h.hooks.view = (view) => (++reads >= 2 ? { ...view, released: true } : view)
-    await reconcile(h)
-    assert.equal(h.attempts.length, 1)
+    const memory = entry.ownerState
+    const memoryCopy = structuredClone(memory)
+    const revision = entry.latestViewRevision
+    h.hooks.beforeCommit = async (n) => {
+        if (n === 1) assert.ok(await h.core.drive.handover({}, facts(0, SESSION)), "enrolled, not yet handed over")
+    }
+    await assert.rejects(reconcile(h), (error: unknown) => {
+        assert.ok(error instanceof IcmV2CommitRejected)
+        assert.deepEqual(error.result, { ok: false, rejected: [{ code: "handed-over" }] })
+        return true
+    })
+    assert.equal(h.attempts.length, 2, "the stale first attempt and its one rebase; no third")
+    assert.deepEqual(h.attempts[0].result, stale)
+    assert.strictEqual(entry.ownerState, memory, "memory object untouched")
+    assert.deepEqual(entry.ownerState, memoryCopy)
+    assert.equal(entry.latestViewRevision, revision)
+    assert.equal(entry.reconcilePending, true)
+    assert.ok((await stored(h.core)).initControlRecord, "the refused repair was not stored")
+    assert.strictEqual(h.owner.sessions.get(SESSION), entry, "the lifecycle itself never drops the entry")
+    h.owner.setAside(SESSION)
     assert.equal(h.owner.sessions.has(SESSION), false)
-    assert.equal(entry.released, true)
+    assert.equal(entry.policy, null)
 })
 
 test("W-LIFE: a no-write reaction that a warm writer overtakes never lowers the revision or reverts newer memory", async () => {
@@ -828,16 +860,23 @@ test("W-LIFE: a block-label high-water already allocated in memory is never lowe
     )
 })
 
-test("W-LIFE: a compaction reset another writer already stored is still applied to local policy", async () => {
+// Native compaction is off under an accepted owner, and Core emits no handover or return event. The only boundary that
+// can appear after enrollment is a real handover and its return: the owner, K-8 and template are kept and the marked
+// boundary row becomes the latest population boundary, so K-8's marker owes a reset. Core has no `compaction` lifecycle
+// event any more; the reaction under test is the reconcile that Core owes after a missed callback.
+test("W-LIFE: a return-boundary reset another writer already stored is still applied to local policy", async () => {
     const { h, entry } = await warm()
-    h.core.drive.append(compaction(30))
+    const handed = await h.core.drive.handover({}, facts(0, SESSION))
+    assert.ok(handed)
+    assert.equal(await h.core.drive.returned(), true)
+    const boundary = handed.boundary.seq
     entry.policy!.contextAwareness.managementPhaseActive = true
     entry.policy!.stagedOps = [op(1)]
     // The durable marker moves under the reaction (another writer applied the same reset).
     h.hooks.beforeCommit = async (n) => {
         if (n === 1)
             await write(h.core, (state) => {
-                state.compactionProcessedSeq = 30
+                state.compactionProcessedSeq = boundary
                 state.accumulationAnchor = null
                 state.initControlRecord = null
                 state.initManagementUsedThisEpoch = false
@@ -845,11 +884,7 @@ test("W-LIFE: a compaction reset another writer already stored is still applied 
                 state.resetNoticeShown = false
             })
     }
-    await h.owner.registration.hooks.lifecycle({
-        type: "compaction",
-        sessionID: SESSION,
-        boundary: 30,
-    })
+    await reconcile(h)
     assert.equal(h.attempts.length, 1, "the rebase found the reset already stored")
     assert.equal(
         entry.policy!.contextAwareness.managementPhaseActive,
@@ -858,25 +893,29 @@ test("W-LIFE: a compaction reset another writer already stored is still applied 
     )
     assert.deepEqual(entry.policy!.stagedOps, [])
     const durable = await stored(h.core)
-    assert.equal(durable.compactionProcessedSeq, 30)
+    assert.equal(durable.compactionProcessedSeq, boundary)
     assert.deepEqual(entry.ownerState, durable)
     assert.equal(entry.reconcilePending, false)
 })
 
-test("W-LIFE: a compaction landing between the first read and the rebase is reset in the same write and locally", async () => {
-    // The first read owes only the invoker repair; the rebase read also owes a new reset.
+test("W-LIFE: a handover and return landing between the first read and the rebase is reset in the same write and locally", async () => {
+    // The first read owes only the invoker repair; the rebase read also owes the return boundary's reset.
     const { h, entry } = await warm()
     entry.policy!.contextAwareness.managementPhaseActive = true
     entry.policy!.stagedOps = [op(1)]
+    const boundary: number[] = []
     h.hooks.beforeCommit = async (n) => {
         if (n !== 1) return
-        h.core.drive.append(compaction(30))
-        await bump(h.core)
+        // Both steps advance Core's revision, so the first attempt loses its compare-and-set without a bump.
+        const handed = await h.core.drive.handover({}, facts(0, SESSION))
+        assert.ok(handed)
+        assert.equal(await h.core.drive.returned(), true)
+        boundary.push(handed.boundary.seq)
     }
     await reconcile(h)
     assert.equal(h.attempts.length, 2)
     const durable = await stored(h.core)
-    assert.equal(durable.compactionProcessedSeq, 30, "the rebased write advanced the marker")
+    assert.equal(durable.compactionProcessedSeq, boundary[0], "the rebased write advanced the marker")
     assert.equal(durable.accumulationAnchor, null, "and cleared the stored 8000")
     assert.equal(durable.initControlRecord, null)
     assert.equal(
@@ -1087,6 +1126,9 @@ test("W-COLD: two lost CAS publish nothing; the next first preRender restores cl
 
 // A fork of a fork can hold a marker written in another history (CP §2.13, P-11). A rebase must
 // normalize through the same single load path and write exactly what an undisturbed load writes.
+// World A's boundary is a pre-enrollment checkpoint inside the prefix the root already held. World B's is created in the
+// PARENT's own history after the first fork: native compaction is off under an accepted owner, so that is a real
+// handover and return in the parent, and the child forks through the whole marked unit (boundary row plus copies).
 async function unrewritten(world: "A" | "B", conflict: boolean) {
     const rootID = sid("ses_marker_root")
     const root = await enroll(
@@ -1111,7 +1153,9 @@ async function unrewritten(world: "A" | "B", conflict: boolean) {
                     epoch: 3,
                     used: false,
                 },
-                compactionProcessedSeq: 100,
+                // Another history's marker. It must stay AHEAD of this history's boundary, and World B's return
+                // boundary is necessarily past every row the root held.
+                compactionProcessedSeq: world === "A" ? 100 : 100_000,
             }),
         rootID,
     )
@@ -1122,12 +1166,18 @@ async function unrewritten(world: "A" | "B", conflict: boolean) {
         through: world === "A" ? 8 : 7,
     })
     const parentCore = createFake([], { sessionID: parentID, snapshot: copied.snapshot })
-    if (world === "B") parentCore.drive.append(compaction(8))
+    let boundary = 8
+    if (world === "B") {
+        const handed = await parentCore.drive.handover({}, facts(0, parentID))
+        assert.ok(handed, "the copied owner is enrolled and not yet handed over")
+        assert.equal(await parentCore.drive.returned(), true)
+        boundary = handed.boundary.seq
+    }
     const childID = sid(`ses_${world}_unknown_child`)
     const seeded = parentCore.drive.fork({
         sessionID: childID,
         eventID: `evt_${childID}`,
-        through: 8,
+        through: boundary,
     })
     const child = fixture(
         createFake([], { sessionID: childID, snapshot: seeded.snapshot }),
@@ -1143,6 +1193,7 @@ async function unrewritten(world: "A" | "B", conflict: boolean) {
         memory: entry.ownerState,
         childID,
         entry,
+        boundary,
     }
 }
 
@@ -1155,7 +1206,8 @@ test("W-COLD: the rebase writes what an undisturbed load writes: inherited marke
         assert.deepEqual(disturbed.durable, clean.durable, `world ${world}: identical stored K-8`)
         assert.deepEqual(disturbed.memory, clean.memory, `world ${world}: identical memory`)
         assert.equal(disturbed.durable.writerSessionID, disturbed.childID)
-        assertReset(disturbed.entry, 8)
+        assert.equal(disturbed.boundary, clean.boundary, `world ${world}: the same boundary in both runs`)
+        assertReset(disturbed.entry, disturbed.boundary)
         assert.equal(disturbed.durable.activated, true, "policy history is untouched by the reset")
         assert.equal(disturbed.durable.managementCycleCount, 9)
         assert.deepEqual(disturbed.durable.stats, { manageTokenCounter: 17, totalManageTokens: 81 })
