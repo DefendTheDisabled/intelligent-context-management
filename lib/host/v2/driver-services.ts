@@ -21,7 +21,7 @@ import type { SelectAppliedCalls } from "./applied-call-policy"
 import { canonicalCountingView, policyAnchor } from "./canonical-counting"
 import { mapRows, type StoredRow } from "./evidence"
 import { loadContextRuntime } from "./capability"
-import { admitIcmV2Reading, loadIcmV2State, pendingIcmV2Normalizations } from "./loaded-state"
+import { admitIcmV2Reading, enrollmentReading, loadIcmV2State, pendingIcmV2Normalizations } from "./loaded-state"
 import type { IcmV2OwnerSession } from "./owner"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, View } from "./owner-contract"
 import { readPolicyView } from "./policy-view"
@@ -325,11 +325,12 @@ export function createIcmV2DriverServices(options: {
         // owned metadata keeps the work obligation recognizable, not a presentation
         // cache. Finish it once from a fresh cold presentation before raw D can
         // consume the pending derive flag. Quiet ordinary preparations never read.
-        if (slot.policy!.accumulationNeedsDerive && facts.reading?.revision !== undefined &&
-            [...slot.accounting?.commits.values() ?? []].some((commit) => commit.revision > facts.reading!.revision! &&
+        const currentReading = slot.accounting && enrollmentReading(slot.accounting, facts.reading)
+        if (slot.policy!.accumulationNeedsDerive && currentReading?.revision !== undefined &&
+            [...slot.accounting?.commits.values() ?? []].some((commit) => commit.revision > currentReading.revision! &&
                 commit.delta !== undefined)) {
             const read = await readPolicyView(context, facts.sessionID, slot, config, logger)
-            await kernel.restoreWork(facts, slot, read)
+            await kernel.restoreWork({ ...facts, reading: currentReading }, slot, read)
         }
         await kernel.preRender(facts)
         if (!recoveryPrepared.delete(facts)) await withholding.run(facts)
@@ -468,7 +469,7 @@ export function createIcmV2DriverServices(options: {
                 refreshAccountingFacts(entry, read.basis.view)
                 observeAccountingTemplate(entry.accounting!, read.basis.view.template, read.basis.revision, read.basis.view.state)
                 const facts = restoreSelection.preparation(id)
-                if (facts) await kernel.restoreWork(facts, entry, read)
+                if (facts) await kernel.restoreWork({ ...facts, reading: enrollmentReading(read.basis.view, facts.reading) }, entry, read)
             },
             operationSurvives: (id, operation, view) => operationSurvives(context, id, operation, view),
         },

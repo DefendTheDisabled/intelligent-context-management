@@ -27,7 +27,7 @@ export async function witnessNativeForkUnit(reopened: boolean, verifyOwnBinding 
         if (reopened) h.core.drive.reopen(id("body"))
         const parentRecords = structuredClone((await h.core.domain.view(SESSION, { presented: false })).records)
         const sessionID = `ses_r47_whole_${reopened}` as typeof SESSION
-        const fork = h.core.drive.fork({ sessionID, eventID: `evt_r47_whole_${reopened}`, through: 3 })
+        const fork = h.core.drive.fork({ sessionID, eventID: `evt_r47_whole_${reopened}`, through: h.reading.seq })
         assert.deepEqual((await h.core.domain.view(SESSION, { presented: false })).records, parentRecords,
             "the actual Core fork leaves its own parent authority untouched")
         const core = createFake([], { sessionID, snapshot: fork.snapshot })
@@ -48,7 +48,7 @@ export async function witnessNativeForkUnit(reopened: boolean, verifyOwnBinding 
         const warm = await read(), native = await core.domain.view(sessionID, { presented: false })
         assert.deepEqual(native.records.map((r) => r.id).sort(), reopened ? [] : ["whole_omit", "whole_summary"])
         assert.equal(warm.basis.history.graph.records.length, reopened ? 0 : 1, "no phantom partial graph")
-        const inherited = (await core.domain.readings(sessionID, {})).find((r) => r.seq === 3)!
+        const inherited = (await core.domain.readings(sessionID, {})).find((r) => r.seq === h.reading.seq)!
         assert.ok(inherited, "the copied usage is present; absence would make unboundness vacuous")
         assert.equal(admitIcmV2Reading(native, inherited)!.revision, undefined)
         const graph = structuredClone(warm.basis.history.graph)
@@ -58,11 +58,12 @@ export async function witnessNativeForkUnit(reopened: boolean, verifyOwnBinding 
         assert.deepEqual(cold.basis.history.graph, graph, "empty-memory lifecycle reconstruction preserves the same graph")
         assert.equal(admitIcmV2Reading(coldView, inherited)!.revision, undefined)
         if (!verifyOwnBinding) return
-        core.drive.append(row(5, "own_fork_reading", "assistant", { content: [{ type: "text", text: "own response" }], tokens: usage() }))
+        const ownSeq = core.drive.snapshot().clock + 1
+        core.drive.append(row(ownSeq, "own_fork_reading", "assistant", { content: [{ type: "text", text: "own response" }], tokens: usage() }))
         await core.drive.prepared({ sessionID, assistantMessageID: id("own_fork_reading"), attempt: 0,
             revision: coldView.revision, boundary: model, request: request([]) })
         core.drive.reading({ assistantMessageID: id("own_fork_reading"), tokens: usage() })
-        const own = (await core.domain.readings(sessionID, {})).find((r) => r.seq === 5)!
+        const own = (await core.domain.readings(sessionID, {})).find((r) => r.seq === ownSeq)!
         const latest = await core.domain.view(sessionID, { presented: false })
         assert.equal(admitIcmV2Reading(latest, own)!.revision, coldView.revision, "an actual child preparation earns its own binding")
     } finally { await dispose?.(); await h.close() }

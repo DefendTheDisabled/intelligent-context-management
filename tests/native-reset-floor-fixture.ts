@@ -39,7 +39,7 @@ export async function nativeResetFloor(inputLimit: number, inputs: { reset?: boo
         config.contextAwareness.overflowProtection.safetyMargin = 2000
         config.contextAwareness.overflowProtection.operationalRoom = 1000
         if (inputs.excludeReads) config.contextAwareness.overflowProtection.excludedTools = ["read"]
-    }, { rows, model, delivery: inputs.delivery,
+    }, { rows, model, produceReadingAfterEnrollment: true, delivery: inputs.delivery,
         synthetic: async (input) => {
             writes.push({ key: input.metadata.stored_notice.key, text: input.text })
             return { id: id(`floor_notice_${writes.length}`), kind: "waiting" }
@@ -86,8 +86,9 @@ export async function nativeResetFloor(inputLimit: number, inputs: { reset?: boo
             state: { status: "completed", input: { command: "icm-cmd reset" }, content: [{ type: "text",
                 text: `reset carrier padding ${"reset carrier padding ".repeat(1800)}\n${renderResetMethodBlock()}` }] },
             time: { created: 400, completed: 401 } })
-        h.core.drive.append(row(4, "stage", "assistant", { model, content: stageParts }))
-        h.core.drive.append(row(5, "reset-next", "assistant", { model, content: [], time: { created: 500 } }))
+        const stageSeq = h.core.drive.snapshot().clock + 1
+        h.core.drive.append(row(stageSeq, "stage", "assistant", { model, content: stageParts }))
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "reset-next", "assistant", { model, content: [], time: { created: 500 } }))
         const entry = h.owner.sessions.get(SESSION)!, state = entry.policy!
         state.contextAwareness.managementPhaseActive = true
         state.contextAwareness.activated = true
@@ -113,7 +114,7 @@ export async function nativeResetFloor(inputLimit: number, inputs: { reset?: boo
         const original = view.rawMessages.flatMap((message) => message.parts).find((part) => part.type === "tool" && part.callID === "call_read") as any
         const count = activeOrdinaryCounter(state).count(original.state.output)
         const operation = inputs.stageQueue === false ? undefined : stageOperation(state, { tool: "prune", callIDs: ["call_read"], plannedDelta: count,
-            origins: new Map(), authoredKey: authoredAt(view.basis.mapped, 4, "call_stage") }).operation
+            origins: new Map(), authoredKey: authoredAt(view.basis.mapped, stageSeq, "call_stage") }).operation
         if (operation) entry.queueBasis = view.basis
         const current = await h.prepare(reading, {
             context: 1_000_000, input: inputLimit, output: 32000, auto: false, ceiling: inputLimit,
@@ -133,7 +134,7 @@ export async function nativeResetFloor(inputLimit: number, inputs: { reset?: boo
         // the resulting head, not the revision from before that callback.
         const floorRevision = (await h.context.view(SESSION, { presented: false })).revision
         const outcome = await h.core.drive.floor({ sessionID: SESSION, revision: floorRevision, mode: "prepare",
-            tailSeq: 4, projected: projection.figure })
+            tailSeq: stageSeq, projected: projection.figure })
         assert.equal(outcome.floor.accepted, "commit", JSON.stringify({ projection, outcome, details: h.details, logs: h.logs }))
         assert.equal(state.stagedOps[0], operation, "receipt proof, not commit transport alone, settles the queue")
         const accepted = await h.context.view(SESSION, { presented: false, bodies: true })

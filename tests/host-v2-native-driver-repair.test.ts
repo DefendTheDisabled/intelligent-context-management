@@ -404,7 +404,11 @@ it("Native repair: flat overflow diagnostics describe the already-computed curre
             [{ sessionID: h.sid, message: "Overflow projection" }])
         const count = projections().length
         await h.prepare("msg_repair_no_reading", 0, { reading: null })
-        assert.equal(h.services.accounting.getFrame(h.sid)!.projection, null, "confusable negative: the new frame has no governing reading")
-        assert.equal(projections().length, count, "no stale frame or invented zero projection is logged")
+        const bootstrap = h.services.accounting.getFrame(h.sid)!
+        assert.equal(bootstrap.reading, undefined)
+        assert.ok(bootstrap.projection, "R88's current full view replaces the obsolete no-reading zero")
+        assert.equal(bootstrap.projection.components.baseTokens, 0)
+        assert.equal(projections().length, count + 1, "the log describes the new actual full projection, not the old measured frame")
+        assert.equal(projections().at(-1)!.data.projectedTokens, bootstrap.projection.projected)
     } finally { await h.close() }
 })

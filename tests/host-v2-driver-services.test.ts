@@ -77,7 +77,7 @@ test("Phase B real services: a qualified GPT reading uses the real activation re
     try {
         await h.prepare()
         const gpt = { providerID: "openai", id: "gpt-6.1-sol" } as typeof model
-        h.core.drive.append(row(4, "gpt_reading", "assistant", { model: gpt,
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "gpt_reading", "assistant", { model: gpt,
             content: [{ type: "text", text: "GPT findings" }], tokens: usage() }))
         const revision = (await h.core.domain.view(SESSION, { presented: false })).revision
         await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("gpt_reading"), attempt: 0,
@@ -149,7 +149,7 @@ test("Phase B real services: every management render reads fresh once; post-floo
         assert.ok(entry.policy!.observationSpine)
         const steps = entry.policy!.stepsSinceManagement, counter = entry.policy!.accumulationCounter
         const epoch = entry.policy!.checkpointEpoch
-        h.core.drive.append(row(4, "new_evidence", "user", { text: "new storage evidence, absent from the previous render" }))
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "new_evidence", "user", { text: "new storage evidence, absent from the previous render" }))
         h.clearCalls()
         const refreshed = await h.services.renderAfterFloor(e, f, entry)
         assert.equal(h.calls.allBodies, 1)
@@ -180,7 +180,7 @@ test("Phase B real services: checkpoint topology uses genuine reading growth, on
             const first = await h.prepare(firstReading), entry = h.owner.sessions.get(SESSION)!
             await h.services.reconcile(h.event("before_checkpoint"), first, entry, { isNewTurn: false })
             const tokens = { ...usage(), input: 11999 }
-            h.core.drive.append(row(4, "later_reading", "assistant", { content: [{ type: "text", text: "later findings" }], tokens }))
+            h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "later_reading", "assistant", { content: [{ type: "text", text: "later findings" }], tokens }))
             const revision = (await h.core.domain.view(SESSION, { presented: false })).revision
             await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("later_reading"), attempt: 0,
                 revision, boundary: model, request: request([]) })
@@ -221,11 +221,11 @@ test("Phase B real services: floor proof precedes accounting adoption; reported 
             request: request(e.messages), sources: h.sources(e) })
         assert.equal(projection.overTrigger, true)
         const offered = () => h.services.accounting.floor({ sessionID: SESSION, revision: f.revision,
-            projected: projection.figure, tailSeq: 3, mode: "prepare" })
+            projected: projection.figure, tailSeq: h.reading.seq, mode: "prepare" })
         const firstOffer = await offered()
         assert.ok(firstOffer.commit?.records.length)
         const prepared = { sessionID: SESSION, assistantMessageID: e.assistantMessageID!, attempt: 0, revision: f.revision,
-            boundary: model, population: entry.population!, intervals: [{ lo: 0, hi: 3 }], request: request(e.messages) }
+            boundary: model, population: entry.population!, intervals: [{ lo: 0, hi: h.reading.seq }], request: request(e.messages) }
         await h.services.accounting.prepared({ ...prepared, floor: { mode: "prepare", accepted: "commit" } })
         assert.equal(h.services.floorFacts(SESSION), undefined, "an unproved success report is not Core acceptance")
         assert.equal(entry.policy!.contextAwareness.managementPhaseActive, false)
@@ -298,10 +298,11 @@ test("Phase B real services: actual lifecycle reader removes dead queue targets,
         assert.deepEqual(policy.stagedOps, [live])
         assert.equal(policy.stagedOps[0], live)
         assert.deepEqual(h.dropped, [1])
-        h.core.drive.append(row(4, "native_cut", "compaction", { status: "completed", reason: "manual", summary: "checkpoint", model,
+        const cutSeq = h.core.drive.snapshot().clock + 1
+        h.core.drive.append(row(cutSeq, "native_cut", "compaction", { status: "completed", reason: "manual", summary: "checkpoint", model,
             native: { messages: [{ role: "user", content: [{ type: "text", text: "current window" }] }] } }))
         const cut = await h.context.view(SESSION, { presented: false, boundary: model })
-        assert.equal(cut.population!.boundary, 4)
+        assert.equal(cut.population!.boundary, cutSeq)
         assert.equal(await h.services.reader.operationSurvives(SESSION, live, cut), false,
             "raw history below the actual Core population is not a surviving policy target")
     } finally { await h.close() }
@@ -346,7 +347,7 @@ test("Phase B R77: actual cold GPT selection precedes publication, writes no K8,
     try {
         await h.prepare()
         const gpt = { providerID: "openai", id: "gpt-6.1-sol" } as typeof model
-        h.core.drive.append(row(4, "gpt_cold_reading", "assistant", { model: gpt,
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "gpt_cold_reading", "assistant", { model: gpt,
             content: [{ type: "text", text: "GPT findings" }], tokens: usage() }))
         const revision = (await h.core.domain.view(SESSION, { presented: false })).revision
         await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("gpt_cold_reading"), attempt: 0,
@@ -398,7 +399,7 @@ test("Phase B R77: enabled quiet warm preparations add no Core IO, while facts a
         await h.services.prepareRestoreSelection(f)
         h.services.select(SESSION, { kind: "preparation", facts: f })
         assert.deepEqual(h.calls, { view: 0, allBodies: 0, targetedBodies: 0, readings: 0, changes: 0 })
-        h.core.drive.append(row(4, "same_model_new_reading", "assistant", {
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "same_model_new_reading", "assistant", {
             content: [{ type: "text", text: "new same-model reading" }], tokens: usage() }))
         await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("same_model_new_reading"), attempt: 0,
             revision, boundary: model, request: request([]) })
@@ -427,7 +428,7 @@ test("Phase B R77: a warm counter switch derives from current facts without muta
         const policy = h.services.getState(SESSION), epoch = policy.ordinaryCounterEpoch
         const contextObject = policy.requestContext, d = policy.contextAwareness.lastTokenCount
         const gpt = { providerID: "openai", id: "gpt-6.1-sol" } as typeof model
-        h.core.drive.append(row(4, "gpt_switch", "assistant", { model: gpt,
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "gpt_switch", "assistant", { model: gpt,
             content: [{ type: "text", text: "new GPT reading" }], tokens: usage() }))
         h.core.drive.reading({ assistantMessageID: id("gpt_switch"), tokens: usage() })
         const revision = (await h.core.domain.view(SESSION, { presented: false })).revision
@@ -466,7 +467,7 @@ test("Phase B R77: consumed/population graphs match the warm selector; suppressi
             if (scenario === "suppressed")
                 await assert.rejects(h.services.toolBridge.readPolicyView(SESSION), CoreRecordReadRefusal,
                     "M1b rejects this Core-valid collision during v1 graph certification, before suppression rendering")
-            if (scenario === "native-population") h.core.drive.append(row(4, "selector_cut", "compaction", {
+            if (scenario === "native-population") h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "selector_cut", "compaction", {
                 status: "completed", reason: "manual", summary: "current native window", model,
                 native: { messages: [{ role: "user", content: [{ type: "text", text: "current native window" }] }] } }))
             h.services.forget(SESSION)
@@ -551,7 +552,7 @@ test("Phase B R77: restoration commits before cold publication; the real reader 
     try {
         await h.prepare()
         const input = { topic: "raw authored input", content: { startId: "msg0001", endId: "msg0001", summary: body } }
-        h.core.drive.append(row(4, "restore_stage", "assistant", { content: [{ type: "tool", id: "call_restore", name: "compress",
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "restore_stage", "assistant", { content: [{ type: "tool", id: "call_restore", name: "compress",
             state: { status: "completed", input, content: [{ type: "text", text: "staged but not applied" }] },
             time: { created: 400, completed: 401 } }] }))
         const before = await h.core.domain.view(SESSION, { presented: false })
@@ -635,7 +636,7 @@ test("Phase B real services: retained tools commit the real valuer's delta/state
     try {
         await h.prepare()
         const args = { topic: "evidence", content: { startId: "msg0001", endId: "msg0001", summary: "The source establishes the needed evidence." } }
-        h.core.drive.append(row(4, "stage", "assistant", { content: [{ type: "tool", id: "call_compress", name: "compress",
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "stage", "assistant", { content: [{ type: "tool", id: "call_compress", name: "compress",
             state: { status: "completed", input: args, content: [{ type: "text", text: "staged" }] }, time: { created: 400, completed: 401 } }] }))
         h.core.drive.append(row(5, "execute", "assistant", { time: { created: 500 }, content: [{ type: "tool", id: "call_execute", name: "execute-management",
             state: { status: "running", input: {}, metadata: {} }, time: { created: 500 } }] }))

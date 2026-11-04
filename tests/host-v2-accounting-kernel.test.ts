@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { ICM_RECORD_META_VERSION } from "../lib/host/v2/records/meta"
 import type { LLMRequest, Message } from "@opencode/ai/effect"
+import { ToolDefinition } from "@opencode/ai/effect"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
@@ -31,7 +32,8 @@ import { armPostManagementBaseline, estimatePostAnchorGrowth } from "../lib/stat
 import { effectiveAccumulationAnchor } from "../lib/state/persistence"
 import { accumulationAnchorFor, decodeIcmV2State } from "../lib/host/v2/state"
 import { restorePolicyHistory } from "../lib/host/v2/lifecycle"
-import { admitIcmV2Reading, loadIcmV2State } from "../lib/host/v2/loaded-state"
+import { admitIcmV2Reading, enrollmentReading, loadIcmV2State } from "../lib/host/v2/loaded-state"
+import { readingCount } from "../lib/host/v2/accounting-facts"
 import { commitIcmV2StateRebased } from "../lib/host/v2/state-commit"
 import { commitFinishedGraph } from "../lib/host/v2/records/compile"
 import { setHostToolBinding, V1_HOST_BINDING, V2_HOST_BINDING } from "../lib/host/tool-binding"
@@ -41,6 +43,96 @@ import { createIcmV2Floor } from "../lib/host/v2/floor"
 import { readAppliedCallAccounting } from "../lib/host/v2/applied-call-restorations"
 import { transitionKey } from "../lib/host/v2/restoration-pricing"
 import { setup, logger, id, usage, canonical, request, native } from "./instruments/icm3-accounting-fixture"
+
+for (const imported of [false, true])
+test(`R88 enrollment: ${imported ? "atomic v1-shaped import" : "raw session"} excludes late usage on an old row and counts the actual request`, async () => {
+    const t = await setup({}, "current raw evidence ".repeat(1600), { path: "source" }, [], "read",
+        imported ? { imported: true } : { beforeEnrollment: true })
+    const view = await t.fake.domain.view(SESSION, { presented: false })
+    assert.ok(view.enrolledSeq !== undefined && t.reading.seq <= view.enrolledSeq)
+    assert.ok(t.reading.revision! >= view.enrolledSeq, "a late genuine preparation binding does not make an old ROW current")
+    const sent = request([t.a, t.b, t.r], "actual system header ".repeat(1000))
+    const f = { ...t.f, capacity: { ...t.f.capacity, input: 20_000, context: 30_000, ceiling: 18_000 } }
+    await t.accounting.preRender(f)
+    const result = await t.project([...sent.messages], t.sources, { ...f, request: sent })
+    const frame = t.accounting.getFrame(SESSION)!
+    assert.equal(frame.reading, undefined, "R88_OLD_READING_REUSE: source seq, never late binding revision")
+    assert.equal(t.slot.accounting!.enrolledSeq, view.enrolledSeq)
+    assert.equal(frame.view.anchorIndex, -1)
+    assert.ok(result.figure > f.capacity.input && result.overTrigger)
+    const full = cloneStateForValuation(t.slot.policy!)
+    full.contextAwareness.lastTokenCount = 0; full.contextAwareness.overflowReasoningCarry = 0
+    full.contextCountBasis = null; full.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 0 }
+    const counted = projectOverflow(full, t.config, frame.view.messages, new Set(), frame.counter,
+        { actualPresentation: true, offCharge: 0, anchorIndex: -1, prefixTexts: sent.system.map((part) => part.text) })!
+    assert.equal(result.figure, counted.projected, "the existing whole-request walker, not a guessed debt sum")
+    const short = request([...sent.messages], "small header")
+    const shortResult = await t.project([...short.messages], t.sources, { ...f, request: short })
+    assert.ok(result.figure > shortResult.figure, "the full-view header is genuinely in the same joined body batch")
+    const withTools = { ...sent, tools: [new ToolDefinition({ name: "actual_tool", description: "actual schema text ".repeat(1000),
+        inputSchema: { type: "object", properties: { source: { type: "string" } } } })] }
+    const toolsResult = await t.project([...withTools.messages], t.sources, { ...f, request: withTools })
+    assert.ok(toolsResult.figure > result.figure, "the actual tool-definition body joins the same full-view batch")
+    await t.project([...sent.messages], t.sources, { ...f, request: sent })
+    assert.equal(await t.accounting.policyFigure(SESSION, sent), result.figure)
+    assert.equal(t.slot.policy!.nextRequestEstimate!.count, result.figure)
+    assert.equal(t.slot.policy!.contextAwareness.lastTokenCount, null, "full count never fabricates provider usage")
+    const later = { ...usage(400), output: 2 }
+    t.fake.drive.reading({ assistantMessageID: t.reading.assistantMessageID, tokens: later })
+    const old = (await t.fake.domain.readings(SESSION, {}))[0]
+    assert.equal(old.seq, t.reading.seq)
+    await t.accounting.preRender({ ...f, reading: old })
+    await t.project([...sent.messages], t.sources, { ...f, reading: old, request: sent })
+    assert.equal(t.accounting.getFrame(SESSION)!.reading, undefined)
+})
+
+test("R88 fork composition: enrollment after fork point admits a fresh child row with a lower binding revision", async () => {
+    const t = await setup({}, "body", { path: "a" }, [], "read", { beforeEnrollment: true })
+    const parent = await t.fake.domain.view(SESSION, { presented: false })
+    const forked = t.fake.drive.fork({ sessionID: "ses_r88_before_enroll" as any, eventID: "evt_r88_before", through: 1 })
+    const child = createFake([], { sessionID: forked.event.sessionID, snapshot: forked.snapshot })
+    await child.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
+    const view = await child.domain.view(forked.event.sessionID, { presented: false })
+    assert.equal(view.enrolledSeq, parent.enrolledSeq)
+    assert.ok(view.enrolledSeq! > view.revision)
+    const name = id("r88_child_reading"), seq = child.drive.snapshot().clock + 1
+    await child.drive.prepared({ sessionID: forked.event.sessionID, assistantMessageID: name, attempt: 0,
+        revision: view.revision, boundary: t.f.model, request: request([]) })
+    child.drive.append(native(seq, "r88_child_reading", [{ type: "text", text: "child answer" }]))
+    child.drive.reading({ assistantMessageID: name, tokens: usage() })
+    const reading = (await child.domain.readings(forked.event.sessionID, {}))[0]
+    assert.ok(reading.seq > view.enrolledSeq! && reading.revision! < view.enrolledSeq!)
+    assert.deepEqual(enrollmentReading(view, reading), reading)
+    const slot = createIcmV2SessionState() as RecordsSession
+    slot.policy = createSessionState(); slot.policy.sessionId = forked.event.sessionID
+    const accounting = createIcmV2Accounting({ context: child.domain, getSlot: () => slot, config: t.config, logger })
+    const f = { ...t.f, sessionID: forked.event.sessionID, revision: view.revision, reading }
+    await accounting.preRender(f)
+    const r = canonical("assistant", name, [{ type: "text", text: "child answer" }])
+    const result = await accounting.project({ ...f, assistantMessageID: id("child_next"), attempt: 0,
+        request: request([r]), sources: new Map([[r, { row: name }]]) })
+    assert.deepEqual(accounting.getFrame(f.sessionID)!.reading, reading)
+    assert.equal(result.figure, readingCount(reading))
+    assert.equal(slot.accounting!.prunedThrough, reading.revision)
+    assert.ok(slot.accounting!.prunedThrough! < slot.accounting!.enrolledSeq!)
+})
+
+test("R88 fork composition: copied in-enrollment reading still crosses the one R76 unbinding cut; transfer keeps it", async () => {
+    const t = await setup(), parent = await t.fake.domain.view(SESSION, { presented: false })
+    assert.ok(t.reading.seq > parent.enrolledSeq!)
+    const forked = t.fake.drive.fork({ sessionID: "ses_r88_inside" as any, eventID: "evt_r88_inside", through: t.reading.seq })
+    const child = createFake([], { sessionID: forked.event.sessionID, snapshot: forked.snapshot })
+    const view = await child.domain.view(forked.event.sessionID, { presented: false })
+    const copied = (await child.domain.readings(forked.event.sessionID, {})).find((r) => r.seq === t.reading.seq)!
+    assert.ok(copied.seq > view.enrolledSeq! && copied.seq <= view.fork!.through)
+    const admitted = enrollmentReading(view, copied)!
+    assert.equal(admitted.revision, undefined); assert.equal(admitted.attempt, undefined)
+    assert.deepEqual(admitted, admitIcmV2Reading(view, copied))
+    const transfer = createFake([], { sessionID: SESSION, snapshot: t.fake.drive.snapshot() })
+    const transferred = await transfer.domain.view(SESSION, { presented: false })
+    assert.equal(transferred.enrolledSeq, parent.enrolledSeq)
+    assert.deepEqual(enrollmentReading(transferred, (await transfer.domain.readings(SESSION, {}))[0]), t.reading)
+})
 
 test("T-ACC kernel: D includes all headers; only the actual suffix grows, with v1 framing", async () => {
     const t = await setup()
@@ -84,30 +176,38 @@ test("T-ACC kernel: missing source anchor full-projects; unbound reading earns n
 
 test("T-ACC no-base: before first reading AND after native compaction, not an empty estimate", async () => {
     const t = await setup()
-    for (const reading of [undefined, { ...t.reading, tokens: { ...usage(0), output: 0 } }]) {
-        await t.accounting.preRender({ ...t.f, reading })
-        const result = await t.project([t.a, t.b, t.r], t.sources, { reading })
-        assert.deepEqual(result, { figure: 0, overTrigger: false })
-        assert.equal(t.slot.policy!.contextAwareness.lastTokenCount, null)
-        assert.equal(t.slot.policy!.nextRequestEstimate, null)
-        assert.equal(await t.accounting.policyFigure(SESSION, request([t.a, t.b, t.r])), null)
-    }
-    t.fake.drive.append({ seq: 3, message: decodeRow({ id: id("checkpoint"), type: "compaction", status: "completed",
+    await t.accounting.preRender({ ...t.f, reading: undefined })
+    const bootstrap = await t.project([t.a, t.b, t.r], t.sources, { reading: undefined })
+    assert.ok(bootstrap.figure > 0, "R88 uses the actual full view before a current-enrollment reading")
+    assert.equal(t.slot.policy!.contextAwareness.lastTokenCount, null)
+    assert.equal(await t.accounting.policyFigure(SESSION, request([t.a, t.b, t.r])), bootstrap.figure)
+    const empty = { ...t.reading, tokens: { ...usage(0), output: 0 } }
+    await t.accounting.preRender({ ...t.f, reading: empty })
+    assert.deepEqual(await t.project([t.a, t.b, t.r], t.sources, { reading: empty }), { figure: 0, overTrigger: false })
+    assert.equal(t.slot.policy!.nextRequestEstimate, null)
+    assert.equal(await t.accounting.policyFigure(SESSION, request([t.a, t.b, t.r])), null)
+    const seq = t.fake.drive.snapshot().clock + 1
+    t.fake.drive.append({ seq, message: decodeRow({ id: id("checkpoint"), type: "compaction", status: "completed",
         reason: "manual", summary: "native checkpoint", time: { created: 300 } }) })
     const population = await t.fake.domain.view(SESSION, { presented: true, boundary: t.f.model })
-    assert.equal(population.population!.boundary, 3)
-    await t.accounting.preRender({ ...t.f, reading: undefined })
+    assert.equal(population.population!.boundary, seq)
+    const cold = createIcmV2SessionState() as RecordsSession
+    cold.policy = createSessionState(); cold.policy.sessionId = SESSION
+    const accounting = createIcmV2Accounting({ context: t.fake.domain, getSlot: () => cold, config: t.config, logger })
+    await accounting.preRender(t.f)
     const checkpoint = canonical("user", id("checkpoint"), [{ type: "text", text: "native checkpoint" }])
-    assert.deepEqual(await t.project([checkpoint], new Map([[checkpoint, { row: id("checkpoint") }]]), { reading: undefined }), { figure: 0, overTrigger: false })
-    assert.equal(t.slot.policy!.nextRequestEstimate, null)
+    assert.deepEqual(await accounting.project({ ...t.f, assistantMessageID: id("after_cut"), attempt: 0,
+        request: request([checkpoint]), sources: new Map([[checkpoint, { row: id("checkpoint") }]]) }), { figure: 0, overTrigger: false })
+    assert.equal(cold.policy!.nextRequestEstimate, null)
 })
 
 test("A2 actual serving population rejects a latest raw pre-compaction reading, but not another model's fallback", async () => {
     const t = await setup()
-    t.fake.drive.append({ seq: 3, message: decodeRow({ id: id("native_cut"), type: "compaction", status: "completed", reason: "manual",
+    const seq = t.fake.drive.snapshot().clock + 1
+    t.fake.drive.append({ seq, message: decodeRow({ id: id("native_cut"), type: "compaction", status: "completed", reason: "manual",
         summary: "fallback summary", model: t.f.model, native: { messages: [{ role: "user", content: [{ type: "text", text: "native current window" }] }] }, time: { created: 300 } }) })
     const population = await t.fake.domain.view(SESSION, { presented: false, boundary: t.f.model })
-    assert.equal(population.population!.boundary, 3)
+    assert.equal(population.population!.boundary, seq)
     const other = { providerID: "other", id: "fallback" } as typeof t.f.model
     assert.equal((await t.fake.domain.view(SESSION, { presented: false, boundary: other })).population!.boundary, 0)
     const cold = createIcmV2SessionState() as RecordsSession
@@ -739,7 +839,7 @@ for (const newRow of [false, true]) test(`T-LATE held project cannot publish ove
 test("T-LATE P0 + native token counts never spend governing bytelen as tokens", async () => {
     const t = await setup({}, "Unicode 🧪 repeated material ".repeat(500)), f = { ...t.f, reading: undefined }
     await t.accounting.preRender(f)
-    assert.deepEqual(await t.project([t.a, t.b, t.r], t.sources, f), { figure: 0, overTrigger: false })
+    assert.ok((await t.project([t.a, t.b, t.r], t.sources, f)).figure > 0, "R88 full-view P is a body count, never native token usage")
     const frame = t.accounting.getFrame(SESSION)!, initialStats = structuredClone(t.slot.policy!.stats)
     assert.equal(frame.counter.kind, "bytelen")
     const quote = await t.accounting.tokenQuote(t.slot, 10_000)
@@ -871,7 +971,7 @@ for (const oldCounter of [false, true]) test(`T-077 priced restoration after a b
     const batch = { base: second.revision, author: { kind: "operator" as const }, records: [],
         retire: ["ap-first", "ap-basis"], delta: oldCounter ? { ...delta, counter: "retired-counter", currencies: [] } : valued.delta }
     const accepted = await t.fake.domain.commit(SESSION, batch)
-    assert.ok(accepted.ok); t.accounting.observeCommit(SESSION, batch, accepted, 2)
+    assert.ok(accepted.ok); t.accounting.observeCommit(SESSION, batch, accepted, reading.seq)
     ;(t.a.content[0] as any).input = full
     const reads: string[][] = []
     const context: ContextDomain = { ...t.fake.domain, bodies: async (...args) => {
@@ -1177,10 +1277,10 @@ for (const model of [{ providerID: "anthropic", id: "claude-opus-5" }, { provide
         t.fake.drive.reading({ assistantMessageID: id("reading"), tokens: usage() })
         const fork = async (parent: typeof t.fake, name: string) => {
             const sessionID = `ses_${name}_${model.providerID}` as typeof SESSION
-            const snapshot = parent.drive.fork({ sessionID, eventID: `evt_${name}`, through: 2 }).snapshot
+            const snapshot = parent.drive.fork({ sessionID, eventID: `evt_${name}`, through: t.reading.seq }).snapshot
             const core = createFake([], { sessionID, snapshot })
             const view = await core.domain.view(sessionID, { presented: false, boundary: "latest" })
-            const rawReading = (await core.domain.readings(sessionID, {})).find((reading) => reading.seq === 2)!
+            const rawReading = (await core.domain.readings(sessionID, {})).find((reading) => reading.seq === t.reading.seq)!
             assert.ok(rawReading.revision! > Math.max(0, ...view.commits.map((commit) => commit.revision)))
             const slot = createIcmV2SessionState() as RecordsSession
             slot.ownerState = (await loadIcmV2State(core.domain, sessionID, view)).state
@@ -1199,11 +1299,12 @@ for (const model of [{ providerID: "anthropic", id: "claude-opus-5" }, { provide
             return { core, accounting, slot, f, sources, shown: [call, result, answer], sessionID }
         }
         const child = await fork(t.fake, "origin_child"), grand = await fork(child.core, "origin_grandchild")
-        grand.core.drive.append(native(3, "own_reading", [{ type: "text", text: "own answer" }], { model }))
+        const ownSeq = grand.core.drive.snapshot().clock + 1
+        grand.core.drive.append(native(ownSeq, "own_reading", [{ type: "text", text: "own answer" }], { model }))
         await grand.core.drive.prepared({ sessionID: grand.sessionID, assistantMessageID: id("own_reading"), attempt: 0,
             revision: grand.f.revision, boundary: grand.f.model, request: request(grand.shown) })
         grand.core.drive.reading({ assistantMessageID: id("own_reading"), tokens: usage() })
-        const reading = (await grand.core.domain.readings(grand.sessionID, {})).find((reading) => reading.seq === 3)!
+        const reading = (await grand.core.domain.readings(grand.sessionID, {})).find((reading) => reading.seq === ownSeq)!
         const answer = canonical("assistant", id("own_reading"), [{ type: "text", text: "own answer" }])
         const sources = new Map(grand.sources); sources.set(answer, { row: id("own_reading") })
         const f = { ...grand.f, reading }

@@ -66,7 +66,12 @@ export function withholdingChangesAffect(change: Awaited<ReturnType<SessionChang
 }
 
 /** The only retained material is S14's cursor and live-WH dependency IDs. The
- * existing application token owns all awaited work; this is not another lane. */
+ * existing application token owns all awaited work; this is not another lane.
+ * R89: raw launch/callback edits can leave the presentation revision, latest
+ * usage and tail unchanged. Volatile events are not an awaited read barrier.
+ * Hence a live-WH preparation owes one delta, plus one immediate publication
+ * fence only when retiring; driver-services' recoveryPrepared hands off a cold
+ * poll to that SAME preparation. No-WH returns before either view or delta. */
 export function createWithholdingRecovery(options: {
     context: ContextDomain; config: PluginConfig; logger: Logger; changes?: SessionChanges
     getSlot(id: Session.ID): RecordsSession | undefined

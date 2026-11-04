@@ -36,11 +36,15 @@ async function sample(anchorHasTool: boolean, earlierOutput?: string) {
         time: { created: 10, completed: 20 }, content: [{ type: "tool", id: "call_source", name: "read",
             state: { status: "completed", input: {}, content: [{ type: "text", text: earlierOutput }] },
             time: { created: 11, completed: 19 } }] }) }]
-    const core = createFake([...earlier, { seq: earlier.length ? 2 : 1, message: raw }], { sessionID: SESSION })
+    const core = createFake(earlier, { sessionID: SESSION })
     await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
     await core.drive.enroll(facts())
     const revision = (await core.domain.view(SESSION, { presented: false })).revision
-    const reading: Reading = { assistantMessageID: rowID, revision, seq: earlier.length ? 2 : 1, tokens }
+    await core.drive.prepared({ sessionID: SESSION, assistantMessageID: rowID, attempt: 0,
+        revision, boundary: facts().model, request: request([]) })
+    core.drive.append({ seq: core.drive.snapshot().clock + 1, message: raw })
+    core.drive.reading({ assistantMessageID: rowID, tokens })
+    const reading = (await core.domain.readings(SESSION, {})).find((value) => value.assistantMessageID === rowID)!
     const f = { ...facts(revision), reading, capacity: { ...facts().capacity,
         context: 200_000, input: 200_000, ceiling: 180_000, auto: false } }
     const slot = createIcmV2SessionState() as RecordsSession

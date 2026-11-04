@@ -62,6 +62,8 @@ export interface ServicesFixture {
  * No expected-policy branches, supplied figures or fabricated acceptance proofs. */
 export async function harness(change?: (config: ReturnType<typeof deepCloneConfig>) => void, inputs: {
     rows?: ReturnType<typeof initialRows>
+    /** Custom ACTIVE-session inputs: create their reading after real enrollment. */
+    produceReadingAfterEnrollment?: true
     budgets?: Parameters<typeof createFake>[1]["budgets"]
     model?: typeof model
     delivery?: "allow" | "refuse"
@@ -93,7 +95,10 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     const rows = inputs.model ? (inputs.rows ?? initialRows()).map((source) => source.message.type === "assistant"
         ? { ...source, message: { ...source.message, model: boundary } } : source) : (inputs.rows ?? initialRows())
     const apiModelID = inputs.model ? boundary.id : facts().apiModelID
-    const core = inputs.core ?? createFake(rows, { sessionID, budgets: inputs.budgets, snapshot: inputs.snapshot })
+    const ownReading = !inputs.core && !inputs.snapshot && (!inputs.rows || inputs.produceReadingAfterEnrollment)
+    const initialReading = rows.find((source) => source.message.id === id("reading"))
+    const core = inputs.core ?? createFake(ownReading ? rows.filter((row) => row.message.id !== id("reading")) : rows,
+        { sessionID, budgets: inputs.budgets, snapshot: inputs.snapshot })
     const calls = { view: 0, allBodies: 0, targetedBodies: 0, readings: 0, changes: 0 }
     const commits: Array<Parameters<ContextDomain["commit"]>[1]> = []
     const logs: string[] = [], dropped: number[] = []
@@ -163,13 +168,15 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     })
     const registration = await owner.register()
     await core.drive.enroll({ ...facts(), sessionID, model: boundary, apiModelID })
+    if (ownReading) core.drive.append({ seq: core.drive.snapshot().clock + 1,
+        message: initialReading!.message })
     let reading = inputs.reading
     if (!reading && (inputs.snapshot || inputs.core)) reading = (await context.readings(sessionID, {})).at(-1)
     if (!reading) {
         const base = await context.view(sessionID, { presented: false })
         await core.drive.prepared({ sessionID, assistantMessageID: id("reading"), attempt: 0,
             revision: base.revision, boundary, request: request([]) })
-        core.drive.reading({ assistantMessageID: id("reading"), tokens: usage() })
+        core.drive.reading({ assistantMessageID: id("reading"), tokens: ownReading ? (initialReading!.message as any).tokens : usage() })
         reading = (await context.readings(sessionID, {})).find((value) => value.assistantMessageID === id("reading"))!
         assert.equal(reading.revision, base.revision, "the fixture reading must carry an actual Core preparation binding")
     }

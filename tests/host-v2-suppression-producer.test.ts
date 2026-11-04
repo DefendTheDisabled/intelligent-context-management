@@ -21,7 +21,7 @@ import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compressi
 
 test("compiler summary-hide/control-anchor: population alone keeps the hide; retiring it fails historical certification", async (t) => {
     setHostToolBinding(V2_HOST_BINDING)
-    const h = await harness(undefined, { rows: [
+    const h = await harness(undefined, { produceReadingAfterEnrollment: true, rows: [
         row(0, "goal", "user", { text: "Consolidate the established findings." }),
         row(1, "checkpoint", "compaction", { status: "completed", reason: "manual",
             summary: "Earlier findings and their rationale. ".repeat(100) }),
@@ -39,10 +39,10 @@ test("compiler summary-hide/control-anchor: population alone keeps the hide; ret
                 { status: "completed", input, content: [{ type: "text", text: "Staged." }] },
             time: running ? { created: 600 } : { created: 500, completed: 501 },
         })
-        h.core.drive.append(row(5, "stage", "assistant", { content: [tool("call_compress", "compress", args)] }))
-        h.core.drive.append(row(6, "execute", "assistant", { time: { created: 600 },
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "stage", "assistant", { content: [tool("call_compress", "compress", args)] }))
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "execute", "assistant", { time: { created: 600 },
             content: [tool("call_execute", "execute-management", {}, true)] }))
-        h.core.drive.append(row(7, "tail", "user", { text: "Keep working after this application." }))
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "tail", "user", { text: "Keep working after this application." }))
         await h.prepare()
         const slot = h.owner.sessions.get(SESSION)!
         const policy = h.services.getState(SESSION)

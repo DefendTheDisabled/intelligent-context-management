@@ -29,7 +29,7 @@ import { decodeIcmV2State } from "../lib/host/v2/state"
 const tool = (call: string, name: string, input: object = {}) => ({ type: "tool", id: call, name,
     state: { status: "completed", input, content: [{ type: "text", text: "completed" }] },
     time: { created: 100, completed: 101 } })
-const stage = { seq: 5, callId: "call_stage" }
+const stage = { seq: 6, callId: "call_stage" }
 const target = { messageID: id("body"), callID: "call_body" }
 const author: CoreAuthor = { kind: "tool-call", messageID: id("execute"), callID: "call_execute" }
 const operator: CoreAuthor = { kind: "operator" }
@@ -58,12 +58,12 @@ async function fixture(kind: "distill" | "withholding" | "drop" | "region", cont
     if (kind === "region") {
         const launch = tool("call_native", "subagent")
         ;(launch.state as any).metadata = { status: "running", sessionID: "ses_a7_native_child", notificationID: id("callback") }
-        t.fake.drive.append(native(3, "launch", [launch]))
-        t.fake.drive.append({ seq: 4, message: decodeRow({ id: id("callback"), type: "synthetic",
+        t.fake.drive.append(native(4, "launch", [launch]))
+        t.fake.drive.append({ seq: 5, message: decodeRow({ id: id("callback"), type: "synthetic",
             time: { created: 400 }, text: envelope(callbackBody), description: "native work",
             metadata: { source: "subagent", childID: "ses_a7_native_child", state: "completed" } }) })
     }
-    t.fake.drive.append(native(5, "stage", [tool("call_stage", kind === "drop" ? "prune" : "extract-distill",
+    t.fake.drive.append(native(stage.seq, "stage", [tool("call_stage", kind === "drop" ? "prune" : "extract-distill",
         kind === "drop" ? { ids: ["msg0000"] } : { targets: [{ id: "msg0000", distillation: "distilled" }] })]))
     t.fake.drive.append(native(8, "execute", [tool("call_execute", "execute-management")]))
     return t
@@ -115,10 +115,10 @@ for (const kind of ["distill", "withholding", "drop", "region"] as const)
                     meta: { v: 2, kind: "tool", source: "prune", form: "prune", authored: stage } }]
                 : kind === "distill" ? [{ id: "z_old", kind: "replace", target, field: "tool.output", value: "distilled",
                     meta: { v: 2, kind: "tool", source: "extract-distill", form: "extract-distill", authored: stage } }]
-                : [{ id: "hidden-start", kind: "omit", intervals: [{ lo: 3, hi: 3 }], meta: { v: 2, kind: "floor" } },
+                : [{ id: "hidden-start", kind: "omit", intervals: [{ lo: 4, hi: 4 }], meta: { v: 2, kind: "floor" } },
                     { id: "z_old", kind: "replace", target: { messageID: id("callback") }, field: "text", value: envelope("reduced callback"),
                         meta: { v: 2, kind: "region", source: "extract-distill", form: "extract-distill", authored: stage,
-                            executor: "call_execute", region: { seq: 4, tag: "task_result" } } }]
+                            executor: "call_execute", region: { seq: 5, tag: "task_result" } } }]
             await commit(core, first, [], kind === "withholding" ? operator : author)
             await compare(core, t, `${kind} first only`)
             core.drive.append(later(10))
@@ -491,6 +491,28 @@ test("F2 S14 dependency fence rejects an obsolete clear before Core; recovery is
         await h.prepare(t.reading)
         assert.equal(h.commits.some((batch) => batch.retire?.includes("region-wh")), false)
         assert.ok(h.owner.sessions.get(SESSION))
+    } finally { await h.close() }
+})
+
+test("R89 S14 reset rebuilds the live-WH metadata baseline once, then returns to one quiet delta", async () => {
+    const { t } = await regionWithholding()
+    let reset = false
+    const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading,
+        wrapChanges: (next) => (input) => next(reset ? (reset = false, { ...input, after: "expired-cursor" }) : input),
+    })
+    try {
+        await h.prepare(t.reading)
+        const head = (await h.core.domain.view(SESSION, { presented: false })).revision, writes = h.commits.length
+        h.clearCalls(); reset = true
+        await h.prepare(t.reading)
+        assert.equal(h.calls.changes, 1, "a reset does not open a second per-preparation delta poll")
+        assert.ok(h.calls.allBodies > 0, "the real S14 fixture's reset replaces, rather than trusts, the prior metadata baseline")
+        assert.equal(h.commits.length, writes)
+        assert.equal((await h.core.domain.view(SESSION, { presented: false })).revision, head)
+        h.clearCalls(); await h.prepare(t.reading)
+        assert.equal(h.calls.changes, 1)
+        assert.equal(h.calls.allBodies, 0, "the rebuilt cursor/dependencies qualify the next unchanged preparation")
+        assert.equal(h.commits.length, writes)
     } finally { await h.close() }
 })
 

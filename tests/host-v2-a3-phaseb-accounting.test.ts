@@ -35,9 +35,10 @@ test("A3 Q-AC: bound-anchor ABSENT full-view fallbacks differ from UNBOUND and n
                 counts.cases++
                 if (variant === "no-reading") {
                     counts.noReading++
-                    assert.deepEqual(step.projection, { figure: 0, overTrigger: false })
+                    assert.ok(step.projection.figure > 0, "R88 bootstrap counts the actual complete request")
                     assert.equal(h.state().contextAwareness.lastTokenCount, null)
-                    assert.equal(h.state().nextRequestEstimate, null)
+                    assert.equal(h.state().nextRequestEstimate!.count, step.projection.figure)
+                    assert.equal(await h.services.accounting.policyFigure(h.sid, step.request), step.projection.figure)
                     const result = await h.floor(step)
                     assert.equal(result.floor.accepted, "none")
                 } else {

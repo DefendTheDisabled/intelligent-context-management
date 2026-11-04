@@ -290,7 +290,9 @@ test("T-RET stale lifecycle view never overwrites a newer observed own commit", 
     assert.equal(value.accounting!.restorations?.length, 1)
 })
 
-test("R2 RELEASE cold read surface cannot identify which duplicate omission was live at release", async (ctx) => {
+// Retained rejection rationale, not an active requirement to reconstruct release
+// selectors. R88 instead excludes the old enrollment reading and full-counts.
+test("R88 rejected-reconstruction rationale: cold release facts cannot identify which duplicate omission was live", async (ctx) => {
     const world = async (dead: "one" | "two") => {
         const core = await setup()
         const born = await core.domain.commit(SESSION, {

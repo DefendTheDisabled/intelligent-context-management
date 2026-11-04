@@ -1057,7 +1057,7 @@ export function projectOverflow(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     counter?: OverflowTokenCounter,
-    appliedCalls: { survivalSource?: RawMessageIndex; offCharge?: number; actualPresentation?: boolean; anchorIndex?: number } = {},
+    appliedCalls: { survivalSource?: RawMessageIndex; offCharge?: number; actualPresentation?: boolean; anchorIndex?: number; prefixTexts?: readonly string[] } = {},
 ): OverflowProjection | null {
     observeAppliedCallFirstTransform(state, config)
     const cfg = getOverflowConfig(config)
@@ -1086,6 +1086,7 @@ export function projectOverflow(
         baseTokens,
         overflowCounter,
         appliedCalls.anchorIndex,
+        appliedCalls.prefixTexts,
     )
     // CP-ctx-074 R-69: v2 prices labels and the allow tail already present in
     // the canonical request. Only their two v1 stand-ins disappear; framing,
@@ -1248,6 +1249,7 @@ function estimateCurrentProjection(
     baseTokens: number,
     counter: OverflowTokenCounter,
     anchorIndex?: number,
+    prefixTexts: readonly string[] = [],
 ): ProjectionComponents {
     const anchorIdx = anchorIndex ?? resolveOverflowAnchorIndex(state, messages)
     const {
@@ -1264,6 +1266,7 @@ function estimateCurrentProjection(
         // record is refused by the same single home every other consumer uses, so a carried
         // coverage set can never suppress growth for a step it does not belong to.
         coverageFor(boundProjectionTransaction(state)),
+        prefixTexts,
     )
     const messageIdTags = estimateMessageIdTagBudget(
         state,
@@ -1314,8 +1317,12 @@ function estimatePostReadingGrowthForOverflow(
      * one that has since been rewritten is charged for the difference instead of skipped outright.
      */
     coverage: ReadonlyMap<string, CoveredProjectionPart> | null = null,
+    prefixTexts: readonly string[] = [],
 ): { tokens: number; imageMediaTokens: number; toolCount: number } {
-    const contents: string[] = []
+    // R88's no-reading v2 caller supplies current system/tool-definition text.
+    // It belongs to this SAME joined batch, not a separately priced marginal or
+    // extra message/tool envelope. Existing reading-relative callers supply none.
+    const contents: string[] = [...prefixTexts]
     let messageCount = 0
     let toolCount = 0
     let imageMediaTokens = 0

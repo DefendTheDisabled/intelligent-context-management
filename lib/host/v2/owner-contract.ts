@@ -103,6 +103,7 @@ export declare function applies(
 export interface View {
     readonly revision: Revision
     readonly owner?: string
+    readonly enrolledSeq?: number
     readonly released: boolean
     readonly fork?: { readonly parent: Session.ID; readonly through: number }
     readonly population?: Population

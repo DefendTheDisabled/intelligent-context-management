@@ -140,7 +140,7 @@
     "from": "return value?.inputTransitions?.includes(key) === true",
     "to": "return !!value",
     "tests": ["tests/host-v2-floor.test.ts"],
-    "pattern": "^F2 PUBLIC omitted AP author keeps full assumption through stale upkeep T0 birth and release$",
+    "pattern": "^F2 native-retirement contract: omitted AP author keeps its full assumption within the same enrollment$",
     "expect": "killed"
   },
   {
@@ -1109,8 +1109,8 @@
   {
     "id": "REPAIR_LIFECYCLE_PENDING_WORK_PRECEDES_RAW_D",
     "file": "lib/host/v2/driver-services.ts",
-    "from": "if (slot.policy!.accumulationNeedsDerive && facts.reading?.revision !== undefined &&",
-    "to": "if (false && facts.reading?.revision !== undefined &&",
+    "from": "if (slot.policy!.accumulationNeedsDerive && currentReading?.revision !== undefined &&",
+    "to": "if (false && currentReading?.revision !== undefined &&",
     "tests": ["tests/host-v2-floor.test.ts"],
     "pattern": "^R81 lifecycle before preparation keeps effective-E work coherent through context, growth and second restart$",
     "expect": "killed"
@@ -1383,6 +1383,96 @@
     "to": "catch (error) {\n                    if (false) return\n                    logger.forSession(event.sessionID).error(\"ICM cold preparation failed\"",
     "tests": ["tests/host-v2-assembly.test.ts"],
     "pattern": "^F1 assembly: a late cold failure after close adds no fallback system contribution$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_OLD_READING_REUSE",
+    "file": "lib/host/v2/loaded-state.ts",
+    "from": "return view.enrolledSeq !== undefined && reading && reading.seq > view.enrolledSeq",
+    "to": "return view.enrolledSeq !== undefined && reading",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^R88 enrollment: raw session excludes late usage on an old row and counts the actual request$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_MEMBERSHIP_IS_ROW_NOT_BINDING_REVISION",
+    "file": "lib/host/v2/loaded-state.ts",
+    "from": "reading.seq > view.enrolledSeq",
+    "to": "(reading.revision ?? -1) > view.enrolledSeq",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^R88 fork composition: enrollment after fork point admits a fresh child row with a lower binding revision$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_FRESH_ENROLLMENT_REQUIRES_FULL_COUNT",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (!prep.fullViewRequired) return { counter, restoration: charge, figure: 0, projection: null }",
+    "to": "if (true) return { counter, restoration: charge, figure: 0, projection: null }",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^R88 enrollment: raw session excludes late usage on an old row and counts the actual request$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_FLOOR_QUOTE_HAS_NO_HISTORICAL_RESTORATION_DEBT",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (prep.fullViewRequired) return () => 0",
+    "to": "if (false) return () => 0",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R2 RELEASE whole-frame restores pre-R row and Q output after same-process reenrollment$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_HISTORICAL_PRICE_IS_NOT_CURRENT_DEBIT",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "if (enrollment !== undefined && revision <= enrollment) continue",
+    "to": "if (false) continue",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R2 RELEASE whole-frame restores pre-R row and Q output after same-process reenrollment$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_HISTORICAL_VALUATION_REMAINS_AVAILABLE",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "const enrollment = scope === \"current\" ? facts.enrolledSeq : undefined",
+    "to": "const enrollment = facts.enrolledSeq",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R2 RELEASE whole-frame restores pre-R row and Q output after same-process reenrollment$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_FULL_VIEW_INCLUDES_ACTUAL_HEADERS",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "        appliedCalls.prefixTexts,",
+    "to": "        undefined,",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^R88 enrollment: raw session excludes late usage on an old row and counts the actual request$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_READING_RELATIVE_HEADER_IS_NOT_RECOUNTED",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "prefixTexts: prep.fullViewRequired && request ? [",
+    "to": "prefixTexts: request ? [",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-ACC kernel: D includes all headers; only the actual suffix grows, with v1 framing$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_FULL_VIEW_INCLUDES_ACTUAL_TOOLS",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "...(request.tools.length ? [JSON.stringify(request.tools)] : []),",
+    "to": "...[],",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^R88 enrollment: raw session excludes late usage on an old row and counts the actual request$",
+    "expect": "killed"
+  },
+  {
+    "id": "C0_OPTIONAL_ENROLLMENT_KEYSET_IS_COMPILER_CHECKED",
+    "file": "lib/host/v2/owner-contract.ts",
+    "from": "    readonly enrolledSeq?: number",
+    "to": "",
+    "tests": ["tests/host-v2-m1c.test.ts"],
+    "pattern": "^C0 key sets: actual compiler rejects a missing optional enrollment field$",
     "expect": "killed"
   }
 ]

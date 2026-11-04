@@ -119,7 +119,7 @@ describe("CP-ctx-067 T13/T14/T17 — qualified current-context figure", () => {
             assert.equal(h.state().overflowEventThisStep, false)
         } finally { await h.close() }
     })
-    it("T13: no usable reading base reports unavailable 0/null and no transport trigger", async () => {
+    it("T13: R88 no current reading counts the actual full request without inventing a provider base", async () => {
         const h = await createA3Fixture({ carrier: "allow",
             model: { providerID: "openai", id: "gpt-6.1-sol" } as any })
         try {
@@ -127,9 +127,11 @@ describe("CP-ctx-067 T13/T14/T17 — qualified current-context figure", () => {
             assert.ok(h.state().nextRequestEstimate!.count > 0, "the actual prior preparation published a usable N")
             // Public fixture input: absent current reading, not a scalar count write.
             const current = await h.prepare("msg_n_base_absent", 0, { reading: null })
-            assert.deepEqual(current.projection, { figure: 0, overTrigger: false })
-            assert.equal(h.services.accounting.getFrame(h.sid)!.projection, null)
-            assert.equal(h.state().nextRequestEstimate, null, "unavailable does not mean a measured empty request")
+            assert.ok(current.projection.figure > 0)
+            assert.equal(current.projection.overTrigger, false)
+            assert.equal(h.services.accounting.getFrame(h.sid)!.projection!.components.baseTokens, 0)
+            assert.equal(h.state().contextAwareness.lastTokenCount, null, "the actual local full count is not provider usage")
+            assert.equal(h.state().nextRequestEstimate!.count, current.projection.figure)
             assert.equal(h.services.floorFacts(h.sid), undefined)
             assert.equal(h.calls.afterFloor, 0)
         } finally { await h.close() }

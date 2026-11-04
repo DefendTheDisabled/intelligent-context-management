@@ -33,6 +33,13 @@ export function admitIcmV2Reading(view: Pick<View, "fork">, reading?: Reading): 
     return unbound
 }
 
+/** R88 membership is a ROW sequence comparison, not a binding-revision floor.
+ * R76 independently unbinds an admitted copied reading at the existing load cut. */
+export function enrollmentReading(view: Pick<View, "enrolledSeq" | "fork">, reading?: Reading): Reading | undefined {
+    return view.enrolledSeq !== undefined && reading && reading.seq > view.enrolledSeq
+        ? admitIcmV2Reading(view, reading) : undefined
+}
+
 /** The single K-8 load path. Its caller supplies one fresh RAW view requested with
  * boundary:"latest", never the serving-model policy population. No write or local
  * reset happens here; the caller commits an owed reset before publishing this state.

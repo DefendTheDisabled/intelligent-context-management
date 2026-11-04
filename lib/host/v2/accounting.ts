@@ -33,7 +33,7 @@ import { mapRow, type StoredRow } from "./evidence"
 import { dropsReasoning } from "./replay"
 import { shellResultSpan, USER_SHELL_PREFIX } from "./shell-rows"
 import { labelTemplateIncluded } from "./labels"
-import { admitIcmV2Reading, bindIcmV2NormalizationReader, pendingIcmV2Normalizations, type IcmV2NormalizationValue } from "./loaded-state"
+import { admitIcmV2Reading, enrollmentReading, bindIcmV2NormalizationReader, pendingIcmV2Normalizations, type IcmV2NormalizationValue } from "./loaded-state"
 import { anchorPartSide } from "../../state/utils"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, Reading, View, LabelTemplate } from "./owner-contract"
 import type { AccountingRequest, AccountingRequestData, AccountingTokenQuote, AccountingInstallation, ValueIcmApplication, ApplicationCountingObservation } from "./accounting-contract"
@@ -62,6 +62,8 @@ interface Preparation {
     inputReadMs?: number
     installation?: AccountingInstallation & { delta: unknown }
     absorbed?: AccountingInstallation & { delta: unknown; revision: number }
+    /** Derived from Core's current stamp on this preparation, never an epoch flag. */
+    fullViewRequired?: boolean
 }
 type PricingPreparation = Pick<Preparation, "selected" | "inputPrices" | "request" | "inputReadMs" | "installation"> & {
     facts: Pick<PreRenderFacts, "sessionID" | "reading">
@@ -124,7 +126,7 @@ export function createIcmV2Accounting(options: {
         return slot.policy
     }
     const usableReading = (slot: RecordsSession, reading?: Reading) => {
-        const admitted = admitIcmV2Reading(slot.accounting!, reading), population = slot.population
+        const admitted = enrollmentReading(slot.accounting!, reading), population = slot.population
         return admitted && population && admitted.seq >= population.boundary && !population.skipped.includes(admitted.seq) ? admitted : undefined
     }
     const repair = async (slot: RecordsSession, view: View, reading?: Reading, current?: () => boolean) => {
@@ -184,6 +186,7 @@ export function createIcmV2Accounting(options: {
         const population = refreshed?.population ?? (same ? slot.population : null) ??
             (await context.view(facts.sessionID, { presented: false, boundary: facts.model })).population
         check(current); slot.population = population ?? null; slot.boundary = facts.model
+        prep.fullViewRequired = !enrollmentReading(slot.accounting!, facts.reading)
         facts = { ...facts, reading: usableReading(slot, facts.reading) }
         bindCapacity(state, facts.capacity)
         state.agentName = facts.agent
@@ -220,6 +223,7 @@ export function createIcmV2Accounting(options: {
         return pendingRestorations(facts, cut as Reading | undefined)
     }
     const restoration = (slot: RecordsSession, prep: Preparation, view: CountingView, counter: OverflowTokenCounter, cut: Cut | undefined = prep.facts.reading) => {
+        if (prep.fullViewRequired) return () => 0
         const facts = slot.accounting!
         const partition = applicationPartition(view.messages, cut)
         return restorationPricer({ pending: pending(slot, cut, counter), facts, counter,
@@ -258,7 +262,8 @@ export function createIcmV2Accounting(options: {
                 anchorMessageID: partition.anchorMessageId, covered: fullView ? null : partition.preAnchorMessageIds }
             const reading = prep.facts.reading, currentCut = reading?.assistantMessageID === cut.assistantMessageID && reading.revision === cut.revision
             const price = (after: WithParts[]) => priceApplicationChange(policy(slot), before, after, counter, partition, restorationPricer({ ...scope, inputs: afterInputs }),
-                currentCut ? readingCount(reading!) - creditAfterReading(facts, reading, counter.kind, undefined, undefined, revision).pre : null,
+                currentCut ? readingCount(reading!) - creditAfterReading(facts, reading, counter.kind, undefined, undefined, revision,
+                    enrollmentReading(facts, reading) ? "current" : "historical").pre : null,
                 { restorationBefore: restorationPricer({ ...scope, inputs: cached.values })(before) })
             const priced = price(after)
             inputPrices.set(key, { ...cached, values: afterInputs })
@@ -303,13 +308,36 @@ export function createIcmV2Accounting(options: {
         return resolveStepOverflowCounter(state, config, view.messages)
     }
     const kernel = async (slot: RecordsSession, prep: Preparation, view: CountingView, current?: () => boolean, counter = bind(slot, prep, view),
-        change?: ApplicationCountingObservation & { state: SessionState; installedBase?: number }) => {
+        change?: ApplicationCountingObservation & { state: SessionState; installedBase?: number }, request = prep.request?.request) => {
         const state = policy(slot)
+        const forecast = (valuation: SessionState) => projectOverflow(valuation, { ...config, compactionAuto: prep.facts.capacity.auto,
+            contextAwareness: { ...config.contextAwareness, overflowProtection: { ...config.contextAwareness.overflowProtection, enabled: true } } },
+            view.messages, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex: view.anchorIndex,
+                prefixTexts: prep.fullViewRequired && request ? [
+                    ...request.system.flatMap((part) => part.type === "text" ? [part.text] : []),
+                    ...(request.tools.length ? [JSON.stringify(request.tools)] : []),
+                ] : [] })
+        if (!prep.selected || !prep.facts.reading) {
+            const charge = () => 0
+            if (!prep.fullViewRequired) return { counter, restoration: charge, figure: 0, projection: null }
+            // R88: no provider base is admitted. Reuse R54's complete-view walk
+            // with an empty local additive base, not a fabricated usage reading.
+            // The live D/HOLD/statistics are untouched; raw bytes already in this
+            // request must not also acquire historical restoration debt.
+            const valuation = cloneStateForValuation(change?.state ?? state)
+            setContextCount(valuation, { count: 0, usagePct: null, provenance: "derived", basis: { kind: "carry" } })
+            valuation.contextCountBasis = null
+            valuation.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 0 }
+            valuation.contextAwareness.overflowReasoningCarry = 0
+            valuation.lastCompaction = 0; valuation.icmPopulation = undefined
+            valuation.modelInputLimit ??= Infinity; valuation.modelContextLimit ??= Infinity
+            const projection = forecast(valuation)
+            return { counter, restoration: charge, figure: projection?.projected ?? 0, projection }
+        }
         if (!change) { await inputs(slot, prep, [prep.facts.reading], [counter], undefined, current)
             await reprice(slot, prep, view, counter, current) }
         check(current)
         const charge = change?.restoration ?? restoration(slot, prep, view, counter)
-        if (!prep.selected || !prep.facts.reading) return { counter, restoration: charge, figure: 0, projection: null }
         const reading = prep.facts.reading, valuation = cloneStateForValuation(change?.state ?? state)
         const held = state.contextAwareness.lastTokenCountProvenance === "derived"
         const credit = creditAfterReading(slot.accounting!, reading, counter.kind, held ? prep.heldThrough : undefined,
@@ -336,7 +364,6 @@ export function createIcmV2Accounting(options: {
             if (transaction?.base !== null && transaction?.base !== undefined)
                 transaction.base = Math.max(0, absorbed.adjustment.count - absorbed.adjustment.postCount - credit.pre - (change?.delta.pre ?? 0))
         }
-        const shown = [...view.messages]
         // New or inherited carriers before the anchor were not in D. Presence in
         // THIS view, not metadata masking, is their final membership authority.
         if (view.anchorIndex >= 0) for (const carrier of slot.accounting!.carriers.values()) {
@@ -370,9 +397,7 @@ export function createIcmV2Accounting(options: {
                 valuation.overflowBoundEffects.growthCharge += a.ok ? a.value : Buffer.byteLength(current)
             }
         }
-        const projection = projectOverflow(valuation, { ...config, compactionAuto: prep.facts.capacity.auto,
-            contextAwareness: { ...config.contextAwareness, overflowProtection: { ...config.contextAwareness.overflowProtection, enabled: true } } },
-            shown, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex: view.anchorIndex })
+        const projection = forecast(valuation)
         return { counter, restoration: charge, figure: projection?.projected ?? 0, projection }
     }
     const adapt = (slot: RecordsSession, prep: Preparation, request: LLMRequest, sources: Sources | undefined, transport: boolean,
@@ -486,7 +511,7 @@ export function createIcmV2Accounting(options: {
             resolveActive: () => buildManagementActiveView(state, view.messages, snapshot.raw.orderedToolCallIds),
             canWithhold: data.canWithhold }
         const transaction = state.overflowBoundEffects.transaction
-        state.nextRequestEstimate = prep.selected ? { count: result.figure, currency: transaction?.currency.identity ?? result.counter.kind,
+        state.nextRequestEstimate = result.projection ? { count: result.figure, currency: transaction?.currency.identity ?? result.counter.kind,
             requiresPValuation: transaction?.requiresPValuation ?? false, imageMediaTokens: result.projection?.components.imageMediaTokens ?? 0 } : null
         return { figure: result.figure, overTrigger: !!result.projection && config.contextAwareness.overflowProtection.enabled &&
             result.figure > result.projection.triggerThreshold }
@@ -494,9 +519,9 @@ export function createIcmV2Accounting(options: {
     const policyFigure = async (sessionID: string, request: LLMRequest): Promise<number | null> => {
         const slot = getSlot(sessionID), prep = preparations.get(slot)
         assertIcmReady(context, sessionID, slot)
-        if (!prep?.selected) return null
+        if (!prep || (!prep.selected && !prep.fullViewRequired)) return null
         const data = prep.request, current = () => preparations.get(slot) === prep && prep.request === data && !icmApplication(slot)
-        const result = await kernel(slot, prep, await counting(slot, prep, request, undefined, false, current), current)
+        const result = await kernel(slot, prep, await counting(slot, prep, request, undefined, false, current), current, undefined, undefined, request)
         check(current)
         const transaction = policy(slot).overflowBoundEffects.transaction
         policy(slot).nextRequestEstimate = { count: result.figure, currency: transaction?.currency.identity ?? result.counter.kind,

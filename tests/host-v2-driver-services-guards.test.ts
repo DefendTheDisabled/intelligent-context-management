@@ -257,7 +257,7 @@ test("Phase B guard: real same-model forward API provenance changes preferred ar
         assert.ok(profile, "the real registry admits this reported API model on the configured first-party provider")
         assert.notEqual(profile, h.ordinaryCounters.legacy.profileId)
         assert.equal(h.ordinaryCounters.describeIdentity({ ...identity, apiModelId: null }), null)
-        h.core.drive.append(row(4, "guard_api_reading", "assistant", { model: alias,
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "guard_api_reading", "assistant", { model: alias,
             content: [{ type: "text", text: "new API-bound answer" }], tokens: usage() }))
         await h.core.drive.prepared({ sessionID: f.sessionID, assistantMessageID: id("guard_api_reading"), attempt: 0,
             revision: known.revision, boundary: alias, request: request([]) })
@@ -300,7 +300,7 @@ test("Phase B guard: API-only facts cannot borrow an earlier same-model warm qua
 })
 
 type NativeMessage = ReturnType<ServicesFixture["event"]>["messages"][number]
-async function proveFloor(h: ServicesFixture, event: ReturnType<ServicesFixture["event"]>, sources = h.sources(event), tailSeq = 3) {
+async function proveFloor(h: ServicesFixture, event: ReturnType<ServicesFixture["event"]>, sources = h.sources(event), tailSeq = h.reading.seq) {
     const first = await h.prepare(), entry = h.owner.sessions.get(first.sessionID)!
     const f = { ...first, revision: entry.accounting!.expectedRevision,
         capacity: { ...first.capacity, input: 13000, ceiling: 968000 } }
@@ -367,7 +367,7 @@ test("Phase B guard: real native callback floor reconstructs its region locator 
     try {
         const child = "ses_guard_callback_child", callbackID = id("guard_callback"), launchID = id("guard_launch")
         const text = `<subagent sessionID="${child}" state="completed" description="research">\n${"child recovered evidence ".repeat(800)}\n</subagent>`
-        h.core.drive.append(row(4, "guard_launch", "assistant", { model: gpt, content: [{ type: "tool", id: "call_guard_launch", name: "subagent",
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "guard_launch", "assistant", { model: gpt, content: [{ type: "tool", id: "call_guard_launch", name: "subagent",
             state: { status: "completed", input: { description: "research", prompt: "research" }, content: [{ type: "text", text: "Async task started" }],
                 metadata: { status: "running", sessionID: child, notificationID: callbackID } }, time: { created: 400, completed: 401 } }] }))
         h.core.drive.append(row(5, "guard_callback", "synthetic", { description: "research", text,
@@ -436,7 +436,7 @@ test("Phase B guard: the original real valuer tuple is committed and adopted wit
     try {
         const f = await h.prepare()
         const args = { topic: "independent tuple", content: { startId: "msg0001", endId: "msg0001", summary: "The source establishes the evidence." } }
-        h.core.drive.append(row(4, "guard_stage", "assistant", { content: [{ type: "tool", id: "call_guard_compress", name: "compress",
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "guard_stage", "assistant", { content: [{ type: "tool", id: "call_guard_compress", name: "compress",
             state: { status: "completed", input: args, content: [{ type: "text", text: "staged" }] }, time: { created: 400, completed: 401 } }] }))
         h.core.drive.append(row(5, "guard_execute", "assistant", { content: [{ type: "tool", id: "call_guard_execute", name: "execute-management",
             state: { status: "running", input: {}, metadata: {} }, time: { created: 500 } }] }))

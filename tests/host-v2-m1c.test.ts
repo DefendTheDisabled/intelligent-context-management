@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { execFileSync } from "node:child_process"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
+import ts from "typescript"
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { Context } from "@opencode-v2/plugin"
@@ -43,6 +46,7 @@ import { HOOK_BUDGETS } from "../.c0/packages/plugin/src/promise/acf-context"
 import type * as Public from "@opencode/plugin/promise/acf-context"
 
 type Both<A, B> = [[A] extends [B] ? true : false, [B] extends [A] ? true : false]
+type SameKeys<A, B> = [Exclude<keyof A, keyof B> | Exclude<keyof B, keyof A>] extends [never] ? true : false
 type ExtraEvent =
     | Core.LifecycleEvent
     | { readonly type: "invented"; readonly sessionID: Session.ID }
@@ -52,38 +56,54 @@ const unionWrong: Both<Core.LifecycleEvent, ExtraEvent> = [true, true]
 void [unionNegative, unionWrong]
 const contractTypes: [
     Both<Local.ContextDomain, Core.ContextDomain>,
+    SameKeys<Local.ContextDomain, Core.ContextDomain>,
     Both<Local.RegisterInput, Core.RegisterInput>,
+    SameKeys<Local.RegisterInput, Core.RegisterInput>,
     Both<Local.OwnerHooks, Core.OwnerHooks>,
+    SameKeys<Local.OwnerHooks, Core.OwnerHooks>,
     Both<Local.View, Core.View>,
+    SameKeys<Local.View, Core.View>,
     Both<Local.LabelTemplate, Core.LabelTemplate>,
+    SameKeys<Local.LabelTemplate, Core.LabelTemplate>,
     Both<Local.LifecycleEvent, Core.LifecycleEvent>,
+    SameKeys<Local.LifecycleEvent, Core.LifecycleEvent>,
     Both<Local.Reading, Core.Reading>,
+    SameKeys<Local.Reading, Core.Reading>,
     Both<Local.CommitResult, Core.CommitResult>,
+    SameKeys<Local.CommitResult, Core.CommitResult>,
     Both<Local.PreRenderFacts, Core.PreRenderFacts>,
+    SameKeys<Local.PreRenderFacts, Core.PreRenderFacts>,
     Both<Local.Lineage, Core.Lineage>,
+    SameKeys<Local.Lineage, Core.Lineage>,
     Both<Local.LineageEntry, Core.LineageEntry>,
+    SameKeys<Local.LineageEntry, Core.LineageEntry>,
     Both<typeof Local.lineage, typeof Core.lineage>,
+    SameKeys<typeof Local.lineage, typeof Core.lineage>,
     Both<typeof Local.applies, typeof Core.applies>,
+    SameKeys<typeof Local.applies, typeof Core.applies>,
     Both<typeof Local.contains, typeof Core.contains>,
+    SameKeys<typeof Local.contains, typeof Core.contains>,
     Both<Public.LineageEntry, Core.LineageEntry>,
+    SameKeys<Public.LineageEntry, Core.LineageEntry>,
     Both<typeof Public.lineage, typeof Core.lineage>,
+    SameKeys<typeof Public.lineage, typeof Core.lineage>,
 ] = [
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
 ]
 const { notices: _requiredNotices, ...withoutNotices } = facts()
 // @ts-expect-error Required serving-request notice policy cannot be omitted locally.
@@ -101,6 +121,38 @@ void sharedRuntimeTypeNegatives
 test("C0: local Promise types are bidirectional and hook budgets equal the frozen export", () => {
     assert.ok(contractTypes.flat().every(Boolean))
     assert.deepEqual(Local.ICM_HOOK_BUDGETS, HOOK_BUDGETS)
+})
+
+test("C0 key sets: actual compiler rejects a missing optional enrollment field", { timeout: 90_000 }, () => {
+    const file = resolve("tests/host-v2-m1c.test.ts"), owner = resolve("lib/host/v2/owner-contract.ts")
+    const configFile = ts.readConfigFile("tsconfig.typecheck.json", ts.sys.readFile)
+    assert.equal(configFile.error, undefined)
+    const config = ts.parseJsonConfigFileContent(configFile.config, ts.sys, process.cwd())
+    const compile = (source?: string) => {
+        const host = ts.createCompilerHost(config.options), original = host.getSourceFile.bind(host)
+        host.getSourceFile = (name, language, onError, fresh) => source !== undefined && resolve(name) === owner
+            ? ts.createSourceFile(name, source, language, true) : original(name, language, onError, fresh)
+        const program = ts.createProgram([file], config.options, host)
+        const parsed = program.getSourceFile(file)!
+        const matrix = parsed.statements.find((node) => ts.isVariableStatement(node) &&
+            node.declarationList.declarations.some((decl) => ts.isIdentifier(decl.name) && decl.name.text === "contractTypes"))!
+        const diagnostics = ts.getPreEmitDiagnostics(program)
+        const keys = diagnostics.filter((d) => d.code === 2322 && d.file && resolve(d.file.fileName) === file &&
+            d.start !== undefined && d.start >= matrix.pos && d.start < matrix.end &&
+            ts.flattenDiagnosticMessageText(d.messageText, " ").includes("'true' is not assignable to type 'false'"))
+        return { diagnostics, keys, text: ts.formatDiagnostics(diagnostics, {
+            getCurrentDirectory: () => process.cwd(), getCanonicalFileName: (name) => name, getNewLine: () => "\n",
+        }) }
+    }
+    const actual = compile()
+    // Compiler diagnostics are data at this assertion boundary, never an import
+    // failure classified as a mutation kill. Optional-key drift must hit the matrix.
+    assert.equal(actual.keys.length, 0, actual.text)
+    assert.equal(actual.diagnostics.length, 0, actual.text)
+    const source = readFileSync(owner, "utf8"), field = "    readonly enrolledSeq?: number"
+    assert.equal(source.split(field).length, 2)
+    const missing = compile(source.replace(field, ""))
+    assert.ok(missing.keys.length > 0, `missing expected key-set TS2322 diagnostic:\n${missing.text}`)
 })
 
 test("S-5: production compiler program includes the local contract and no ignored C0 source", () => {

@@ -39,7 +39,6 @@ test("fork reset policy: first factory context clears inherited evidence; restar
     const budgets = { preRender: 5000, lifecycle: 5000 } // functional witness, not a timing gate
     const parent = createFake([
         row(1, "fork_goal", "user", { text: "Investigate the evidence" }),
-        row(2, "fork_reading", "assistant", { content: [{ type: "text", text: "findings" }], tokens: usage() }),
     ], { sessionID: SESSION, budgets })
 
     // Session routing is only a public-domain adapter. Every policy/lifecycle/
@@ -111,6 +110,9 @@ test("fork reset policy: first factory context clears inherited evidence; restar
     const initial = await parent.domain.view(SESSION, { presented: false, boundary: "latest" })
     await parent.drive.prepared({ sessionID: SESSION, assistantMessageID: id("fork_reading"), attempt: 0,
         revision: initial.revision, boundary: model, request: request([]) })
+    const readingSeq = parent.drive.snapshot().clock + 1
+    parent.drive.append(row(readingSeq, "fork_reading", "assistant", { content: [{ type: "text", text: "findings" }], tokens: usage() }))
+    parent.drive.reading({ assistantMessageID: id("fork_reading"), tokens: usage() })
     const seed = { ...createIcmV2State(), writerSessionID: SESSION, activated: true,
         capacityManagementOccurred: true, resetNoticeShown: true, resetCount: 3 }
     const seeded = await parent.domain.commit(SESSION, { base: initial.revision, author: { kind: "operator" },
@@ -122,7 +124,7 @@ test("fork reset policy: first factory context clears inherited evidence; restar
         assert.equal(before.rows.some((item) => item.type === "compaction"), false)
         assert.equal((await loadIcmV2State(core.domain, sid, before)).resetOwed, false,
             "a compaction reset would confound this fork-evidence witness")
-        const seq = Math.max(...before.rows.map((item) => item.seq)) + 1
+        const seq = core.drive.snapshot().clock + 1
         core.drive.append(row(seq, name, "assistant", { content: [], time: { created: seq * 100 } }))
         const current = await core.domain.view(sid, { presented: false, boundary: "latest" })
         const reading = (await core.domain.readings(sid, {})).at(-1)
@@ -177,7 +179,7 @@ test("fork reset policy: first factory context clears inherited evidence; restar
     const parentView = structuredClone(await parent.domain.view(SESSION, { presented: false, boundary: "latest" }))
     const parentSnapshot = structuredClone(parent.drive.snapshot())
     const childID = "ses_fork_reset_evidence" as typeof SESSION
-    const fork = parent.drive.fork({ sessionID: childID, eventID: "evt_fork_reset_evidence", through: 2 })
+    const fork = parent.drive.fork({ sessionID: childID, eventID: "evt_fork_reset_evidence", through: readingSeq })
     const forkSnapshot = structuredClone(fork.snapshot)
     assert.equal(decodeIcmV2State(forkSnapshot.state).capacityManagementOccurred, true,
         "the typed Core fork actually copied the precondition; otherwise inheritance is vacuous")

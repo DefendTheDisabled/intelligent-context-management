@@ -56,14 +56,14 @@ async function fixture(reasoning: boolean) {
     Object.assign(config.contextAwareness.overflowProtection, { safetyMargin: 2000, operationalRoom: 4000, excludedTools: ["read"] })
     const output = reasoning ? "overflow output ".repeat(8000) : Array.from({ length: 500 }, () => "12345 67890 11111 22222 33333").join("\n")
     const tokens = { input: (reasoning ? 40000 : 44000) - 1, output: 1, reasoning: reasoning ? 6000 : 0, cache: { read: 0, write: 0 } }
-    const core = createFake([
-        { seq: 1, message: decodeRow({ id: "msg_goal", type: "user", text: "Investigate the evidence", time: { created: 100 } }) },
-        { seq: 2, message: decodeRow({ id: readingID, type: "assistant", agent: "build", model, tokens, finish: "tool-calls",
+    const response = decodeRow({ id: readingID, type: "assistant", agent: "build", model, tokens, finish: "tool-calls",
             time: { created: 200, completed: 201 }, content: [
                 ...(reasoning ? [{ type: "reasoning", text: "", native: { reasoningEncryptedContent: "fixture-encrypted-reasoning" } }] : []),
                 { type: "tool", id: "call-read", name: "grep", state: { status: "completed", input: { path: "evidence.ts" },
                     content: [{ type: "text", text: output }] }, time: { created: 200, completed: 201 } },
-            ] }) },
+            ] })
+    const core = createFake([
+        { seq: 1, message: decodeRow({ id: "msg_goal", type: "user", text: "Investigate the evidence", time: { created: 100 } }) },
     ], { sessionID: SESSION, budgets: { floor: 2000, preRender: 2000, prepared: 2000, project: 2000 } })
     const slot = createIcmV2SessionState() as RecordsSession
     slot.policy = createSessionState(); slot.policy.sessionId = SESSION; slot.policy.agentName = "build"
@@ -85,6 +85,9 @@ async function fixture(reasoning: boolean) {
     assert.ok((await commitLabelTemplate(core.domain, SESSION, enrolled, icmLabelTemplate(config), slot))?.ok)
     await core.drive.prepared({ sessionID: SESSION, assistantMessageID: readingID as any, attempt: 0,
         revision: core.drive.snapshot().revision, boundary: model, request: { system: [], messages: [], tools: [] } as any })
+    const readingSeq = core.drive.snapshot().clock + 1
+    core.drive.append({ seq: readingSeq, message: response })
+    core.drive.reading({ assistantMessageID: readingID as any, tokens })
     const prepare = async (attempt = 0) => {
         const f = { ...base(), reading: (await core.domain.readings(SESSION, {})).at(-1)! }
         await core.drive.preRender(f)
@@ -96,9 +99,13 @@ async function fixture(reasoning: boolean) {
         return { f, request, projection, frame: accounting.getFrame(SESSION)!,
             tailSeq: Math.max(...core.drive.snapshot().rows.map((row) => row.seq)) }
     }
-    const appendTail = () => core.drive.append({ seq: 3, message: decodeRow({ id: tailID, type: "user",
-        text: "Retain the pending qualification and answer the current question.", time: { created: 300 } }) })
-    return { core, slot, accounting, floor, output, tokens, prepare, appendTail }
+    const appendTail = () => {
+        const seq = core.drive.snapshot().clock + 1
+        core.drive.append({ seq, message: decodeRow({ id: tailID, type: "user",
+            text: "Retain the pending qualification and answer the current question.", time: { created: 300 } }) })
+        return seq
+    }
+    return { core, slot, accounting, floor, output, tokens, prepare, appendTail, readingSeq }
 }
 
 for (const reasoning of [true, false]) test(`actual HOLD projection: ${reasoning ? "additional-6 encrypted reasoning once" : "T2 labelled whole-tool body once"}`, async (t) => {
@@ -139,21 +146,21 @@ for (const reasoning of [true, false]) test(`actual HOLD projection: ${reasoning
 for (const timing of ["before installation", "after installation"] as const)
 test(`HOLD tail discriminator: same stored user tail ${timing}`, async (t) => {
     const h = await fixture(true)
-    if (timing === "before installation") h.appendTail()
+    let tailSeq = timing === "before installation" ? h.appendTail() : undefined
     const before = await h.prepare()
     assert.equal(before.frame.counter.kind, "o200kBaseLiteral")
-    assert.equal(before.tailSeq, timing === "before installation" ? 3 : 2)
+    assert.equal(before.tailSeq, tailSeq ?? h.readingSeq)
     assert.ok(before.projection.overTrigger)
     const result = await h.core.drive.floor({ sessionID: SESSION, mode: "prepare", revision: before.f.revision,
         projected: before.projection.figure, tailSeq: before.tailSeq })
     assert.equal(result.floor.accepted, "commit")
     const installed = await h.prepare()
     assert.equal(h.slot.policy!.contextAwareness.postManagementBaseline!.anchorMessageId, readingID)
-    if (timing === "after installation") h.appendTail()
+    if (timing === "after installation") tailSeq = h.appendTail()
     const after = timing === "before installation" ? installed : await h.prepare(), retry = await h.prepare(1)
     assert.equal(after.frame.counter.kind, before.frame.counter.kind)
     assert.deepEqual(after.frame.reading, before.frame.reading, "the actual incoming reading/binding did not change")
-    assert.equal(after.tailSeq, 3)
+    assert.equal(after.tailSeq, tailSeq)
 
     // Independent literal count of the actual canonical suffix, not a guessed
     // deficit or a second converter/counting adapter. The tool pair is ONE unit.

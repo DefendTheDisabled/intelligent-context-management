@@ -5,7 +5,7 @@ import { restoreRetirementFacts } from "./restoration-facts"
 import { guardRemovalApplication, type ScopedRemovalAccounting } from "../../accounting/removal-guard"
 import { observeLabelTemplate, type LabelTemplateObservation } from "./labels"
 import { decodeIcmV2State, type IcmV2State } from "./state"
-import { admitIcmV2Reading } from "./loaded-state"
+import { admitIcmV2Reading, enrollmentReading } from "./loaded-state"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { OrdinaryBodyCounterDescriptor } from "../../accounting/ordinary-body-counter"
 import { ordinaryBodyCounterDescriptorsEqual } from "../../accounting/ordinary-body-counter"
@@ -24,6 +24,8 @@ export interface CarrierFact {
 /** ICM-owned authority, not a cache of rows, bodies, eligibility or a policy view. */
 export interface AccountingFacts {
     expectedRevision: number
+    /** Core's durable enrollment fact, copied only by an existing metadata load. */
+    enrolledSeq?: number
     /** Conservative presentation watermark; explained state-only writes leave it unchanged. */
     presentationRevision?: number
     /** Record/suppression authority; an explained label-only commit does not change it. */
@@ -99,6 +101,7 @@ export function refreshAccountingFacts(slot: AccountingSlot, view: View): void {
     }
     slot.accounting = {
         expectedRevision: view.revision,
+        enrolledSeq: view.enrolledSeq,
         presentationRevision: view.revision,
         recordRevision: view.revision,
         fork: view.fork,
@@ -130,7 +133,7 @@ export async function ensureAccountingFacts(
     current?: () => boolean,
 ): Promise<View | undefined> {
     const old = slot.accounting
-    const reading = admitIcmV2Reading(old ?? {}, facts.reading)
+    const reading = enrollmentReading(old ?? {}, facts.reading)
     const regressed = old?.prunedThrough !== undefined &&
         (reading?.revision === undefined || reading.revision < old.prunedThrough)
     if (old && sameAccountingPresentation(old, facts.revision) && !regressed) return
@@ -305,12 +308,14 @@ export function pruneAccountingFacts(facts: AccountingFacts, reading: Reading | 
     facts.prunedThrough = reading.revision
 }
 /** Corrections replace the original valuation at its revision; never add a second credit. */
-export function creditAfterReading(facts: AccountingFacts, reading: Reading | undefined, counter?: string, afterRevision?: number, base?: number, exceptRevision?: number): AccountingDelta {
+export function creditAfterReading(facts: AccountingFacts, reading: Reading | undefined, counter?: string, afterRevision?: number, base?: number, exceptRevision?: number, scope: "current" | "historical" = "current"): AccountingDelta {
     assertAccountingReading(facts, reading)
     const result = { total: 0, pre: 0, post: 0 }
     if (reading?.revision === undefined) return result
+    const enrollment = scope === "current" ? facts.enrolledSeq : undefined
     for (const [revision, { value }] of accountingPriceIndex(facts, counter)) {
         if (revision === exceptRevision || revision <= Math.max(reading.revision, afterRevision ?? 0)) continue
+        if (enrollment !== undefined && revision <= enrollment) continue
         const scoped = value.scopes?.find((scope) => scope.assistantMessageID === reading.assistantMessageID && scope.revision === reading.revision)
         result.total += value.total
         // A scoped value proves only its named readings. Unknown inherited cuts

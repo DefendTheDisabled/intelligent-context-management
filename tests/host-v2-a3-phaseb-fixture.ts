@@ -112,7 +112,9 @@ export async function createA3Fixture(options: {
     const host = loadA3HostConversion()
     const inputs: any[] = initialInputs().map((input) => input.type === "assistant" ? { ...input, model } : input)
     if (options.initialTotal !== undefined) inputs[3] = { ...inputs[3], tokens: usage(options.initialTotal) }
-    const core = createFake(inputs.map((input, index) => ({ seq: index + 1, message: decodeRow(input) })),
+    // Initial usage is produced only after the real owner enrollment, exactly as
+    // later responses are. Pre-existing usage would be an R88 raw-history case.
+    const core = createFake(inputs.slice(0, -1).map((input, index) => ({ seq: index + 1, message: decodeRow(input) })),
         { sessionID: sid, snapshot: options.snapshot,
             budgets: { preRender: 2000, project: 2000, prepared: 2000, floor: 2000, lifecycle: 2000 } })
     const calls = { view: 0, bodies: 0, allBodies: 0, readings: 0, reconcile: 0, afterFloor: 0 }
@@ -179,6 +181,8 @@ export async function createA3Fixture(options: {
     if (!options.snapshot) {
         await core.drive.prepared({ sessionID: sid, assistantMessageID: "msg_reading" as any, attempt: 0,
             revision: core.drive.snapshot().revision, boundary: model, request: { system: [], messages: [], tools: [] } as any })
+        core.drive.append({ seq: core.drive.snapshot().clock + 1, message: decodeRow(inputs.at(-1)!) })
+        core.drive.reading({ assistantMessageID: "msg_reading" as any, tokens: inputs.at(-1)!.tokens })
         // A genuine forward preparation after publication establishes the API identity too.
         // Otherwise alias:null -> observed API is a legitimate currency-zeroing event, not
         // lost checkpoint growth. This is the same producer path as ordinary later rows.

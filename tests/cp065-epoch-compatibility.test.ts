@@ -225,7 +225,7 @@ describe("CP-ctx-065 native fork: current epoch statistics, non-crediting copied
                 assert.equal(result.ok, true, JSON.stringify(result))
                 const before = structuredClone(await h.core.domain.view(SESSION, { presented: false, boundary: "latest" }))
                 const sessionID = `ses_cp065_epoch_${kind}` as typeof SESSION
-                const fork = h.core.drive.fork({ sessionID, eventID: `evt_${sessionID}`, through: 3 })
+                const fork = h.core.drive.fork({ sessionID, eventID: `evt_${sessionID}`, through: h.reading.seq })
                 const snapshot = structuredClone(fork.snapshot)
                 assert.deepEqual(decodeIcmV2State(snapshot.state).stats, stats, "Core actually copied the tagged epoch/totals")
                 for (const delivered of [true, false]) {
@@ -234,7 +234,7 @@ describe("CP-ctx-065 native fork: current epoch statistics, non-crediting copied
                     try {
                         assert.equal(child.owner.sessions.size, 0, "fresh owner, reader and accounting stores for each path")
                         if (delivered) await core.drive.lifecycle(fork.event)
-                        const copied = (await core.domain.readings(sessionID, {})).find((reading) => reading.seq === 3)!
+                        const copied = (await core.domain.readings(sessionID, {})).find((reading) => reading.seq === h.reading.seq)!
                         assert.ok(copied, "non-crediting is not a missing-reading result")
                         assert.equal(copied.revision, h.reading.revision, "the C0 fake retains the actual parent binding")
                         assert.equal(copied.attempt, 0)

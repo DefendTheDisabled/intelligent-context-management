@@ -56,9 +56,7 @@ async function harness(options: {
     config.contextAwareness.thresholds = { advisory: 0, managementPhase: 90, critical: 0 }
     const body = options.body ?? "source material ".repeat(500), spare = options.spare ?? "recoverable spare ".repeat(700)
     const core = createFake([raw(1, "body", [tool("call_body", body)]), raw(2, "spare", [tool("call_spare", spare)]),
-        raw(3, "stage", [tool("call_stage", "queued", "extract-distill", { targets: [{ id: "old", distillation: "staging text ".repeat(400) }] })]),
-        raw(4, "reading", [{ type: "text", text: "answer" }], { tokens: { input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } }),
-        raw(5, "seed", [], { time: { created: 500 } })],
+        raw(3, "stage", [tool("call_stage", "queued", "extract-distill", { targets: [{ id: "old", distillation: "staging text ".repeat(400) }] })])],
         { sessionID: SESSION, budgets: { floor: 2000, preRender: 2000, project: 2000, prepared: 2000 } })
     const entry = createIcmV2SessionState() as IcmV2OwnerSession
     entry.policy = createSessionState()
@@ -77,7 +75,7 @@ async function harness(options: {
         ...Object.fromEntries(["debug", "info", "warn", "error"].map((level) => [level,
             (message: string, data: any) => logs.push({ message, data })])), savePreparedRequest: async () => {},
     }
-    let proofReads = 0, bodyViews = 0, ordinary = 0, postFloor = 0, previous: string | undefined, seq = 5
+    let proofReads = 0, bodyViews = 0, ordinary = 0, postFloor = 0, previous: string | undefined, seq = 0
     let viewCalls = 0, bodyCalls = 0
     const context: ContextDomain = { ...core.domain, view: async (session, viewOptions) => {
         viewCalls++
@@ -131,8 +129,14 @@ async function harness(options: {
     assert.equal(await core.drive.enroll(f), true)
     const initial = await core.domain.view(SESSION, { presented: false })
     entry.latestViewRevision = initial.revision
-    const reading = { assistantMessageID: id("reading"), seq: 4, revision: initial.revision,
-        tokens: { input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } }
+    await core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
+        revision: initial.revision, boundary: f.model, request: { system: [], messages: [], tools: [] } as any })
+    const tokens = { input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
+    core.drive.append(raw(core.drive.snapshot().clock + 1, "reading", [{ type: "text", text: "answer" }], { tokens }))
+    core.drive.reading({ assistantMessageID: id("reading"), tokens })
+    const reading = (await core.domain.readings(SESSION, {})).find((value) => value.assistantMessageID === id("reading"))!
+    core.drive.append(raw(core.drive.snapshot().clock + 1, "seed", [], { time: { created: 500 } }))
+    seq = core.drive.snapshot().clock
     const shown = async () => {
         const rows = await core.domain.bodies(SESSION, undefined, { presented: true, boundary: f.model })
         const messages: Message[] = [], sources = new Map<Message, { row: any; item?: number }>()
@@ -160,6 +164,7 @@ async function harness(options: {
     }
     const prepare = async (name = "next", attempt = 0, contextRevision?: number) => {
         if (previous !== name) {
+            seq = core.drive.snapshot().clock
             for (const [key, notice] of notices) if (!notice.promoted) {
                 notice.promoted = true
                 core.drive.append({ seq: ++seq, message: decodeRow({ id: notice.id, type: "synthetic", text: notice.text,
@@ -185,7 +190,8 @@ async function harness(options: {
         assert.equal(event.system[0], ownSystem)
         assert.equal(ownSystem.text, ownSystem.metadata.experimental.instructions[0].text)
         const request = { messages: [...event.messages, ...event.tail!], system: event.system, tools: [] } as unknown as LLMRequest
-        const projection = await driver.hooks.project({ ...current, assistantMessageID: id(name), attempt, request, sources })
+        const projection = await core.drive.project({ ...current, assistantMessageID: id(name), attempt, request, sources })
+        assert.ok(projection, "the actual Core project admits this response's floor authority")
         const prepared = { sessionID: SESSION, assistantMessageID: id(name), attempt, revision: current.revision,
             boundary: f.model, population: { boundary: 0, skipped: [] }, intervals: [{ lo: 1, hi: seq }], request } as Prepared
         return { event, projection, prepared, current }
@@ -201,8 +207,11 @@ async function harness(options: {
         return op
     }
     const floor = async (step: Awaited<ReturnType<typeof prepare>>, mode: "prepare" | "late" = "prepare") => {
+        // A shared-clock predecessor may be a K8 event, not a stored row. Bind
+        // Core to the actual preceding input row, never the numeric clock minus one.
+        const tailSeq = core.drive.snapshot().rows.filter((row) => row.message.id !== step.prepared.assistantMessageID).at(-1)!.seq
         const input: FloorInput = { sessionID: SESSION, revision: step.current.revision,
-            projected: step.projection.figure, tailSeq: seq - 1,
+            projected: step.projection.figure, tailSeq,
             ...(mode === "late" ? { mode, target: step.projection.figure, rejected: { message: "fixture provider rejection" } } : { mode }) }
         return core.drive.floor(input)
     }
