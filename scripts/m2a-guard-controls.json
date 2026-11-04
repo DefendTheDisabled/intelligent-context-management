@@ -1229,7 +1229,7 @@
     "from": "authority.active() && authority.getSlot(sessionID) === entry",
     "to": "authority.active()",
     "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
-    "pattern": "^F1 C9: missed release delivery still loses the live slot on reenrollment$",
+    "pattern": "^F1 C9: an unobserved handover and return still loses the live slot at the next preparation$",
     "expect": "killed"
   },
   {
@@ -1274,7 +1274,7 @@
     "from": "entryFor(id) === entry && entry.policy === policy",
     "to": "entry.policy === policy",
     "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
-    "pattern": "^F1 driver: a notice await spanning release and reenrollment fences remaining old contributions$",
+    "pattern": "^F1 driver: a notice await spanning handover and return fences remaining old contributions$",
     "expect": "killed"
   },
   {
@@ -1301,7 +1301,7 @@
     "from": "if (!current(id, entry, policy)) throw new Error(\"ICM notice receipt lost its entry authority\")",
     "to": "if (false) throw new Error(\"ICM notice receipt lost its entry authority\")",
     "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
-    "pattern": "^F1 driver: a notice await spanning release and reenrollment fences remaining old contributions$",
+    "pattern": "^F1 driver: a notice await spanning handover and return fences remaining old contributions$",
     "expect": "killed"
   },
   {

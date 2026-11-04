@@ -94,7 +94,8 @@ describe("CP-ctx-068 R3 — native fork policy and record retention (T13, T13b, 
     //
     // CP-ocp-097 Part 2: native compaction is off under an accepted owner and Core emits no `compaction`, handover or
     // return event. The boundaries below are therefore REAL handovers kept by their returns (owner, K-8 and records
-    // stay), and the "processed" step is the reconcile Core owes. Two things change with that, and both are asserted:
+    // stay), and the "processed" step explicitly invokes the retained reconciliation component. It is not a
+    // callback promised at return; P2 W1 separately covers ordinary preRender detection. Both effects are asserted:
     // a handover FREEZES the managed window as copies, so a pre-boundary summary survives as plain copied text instead
     // of disappearing from presentation; and the owner's reader is scoped at the latest marked boundary (B-2), so
     // records created before it are out of the owner's scope. Retention of the records themselves is unchanged.
@@ -128,7 +129,7 @@ describe("CP-ctx-068 R3 — native fork policy and record retention (T13, T13b, 
             if (c.processed) {
                 await h.core.drive.lifecycle({ type: "reconcile", sessionID: SESSION })
                 assert.equal(decodeIcmV2State((await h.core.domain.view(SESSION, { presented: false })).state).compactionProcessedSeq, first.boundary.seq,
-                    "the actual lifecycle producer, not a manually assigned processed marker")
+                    "the explicitly invoked lifecycle component, not a manually assigned processed marker")
             }
             const postSeq = h.core.drive.snapshot().clock + 1
             h.core.drive.append(row(postSeq, "r3_post", "assistant", { content: [{ type: "text", text: "post-compaction work" }] }))

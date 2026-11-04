@@ -169,7 +169,7 @@ test("R-46 schema: detached marker/writer roundtrip, legacy defaults and invalid
     assert.deepEqual(
         result,
         createIcmV2State(),
-        "unreleased pre-marker state defaults to unprocessed/unknown",
+        "legacy pre-marker state defaults to unprocessed/unknown",
     )
     for (const compactionProcessedSeq of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
         assert.throws(() => encodeIcmV2State({ ...state, compactionProcessedSeq }))
@@ -181,7 +181,8 @@ test("R-46 schema: detached marker/writer roundtrip, legacy defaults and invalid
 // or return lifecycle event. The K-8 marker/reset machinery stays for the boundaries that can still exist: a
 // checkpoint stored BEFORE enrollment (initial rows) and the marked boundary row a handover writes and the return keeps
 // (owner, records and template stay, so the boundary owes K-8 a reset). Tests below that used to append a compaction row
-// to an enrolled session now drive a real handover and return, and the reaction is the reconcile Core owes.
+// to an enrolled session now drive a real handover and return. Their explicit reconcile stimulus exercises
+// the retained reset component; ordinary warm-return detection is covered by P2 W1's preRender regressions.
 test("R-46: rejected return-boundary commit preserves warm state; reconcile repairs once before local reset", async () => {
     let reject = false
     let writes = 0
@@ -283,7 +284,8 @@ test("R-46: a timed-out/lost callback is repaired by Core's next preRender recon
     await save(h, policyHistory())
     const entry = await start(h)
     warm(entry)
-    // Core emits no event for a handover or its return, so the callback that is lost is the reconcile Core owes.
+    // Start reconciliation explicitly, then exercise Core's generic failed-hook recovery.
+    // Neither the handover nor its return itself emits this callback.
     const handed = await core.drive.handover({}, facts(0, SESSION))
     assert.ok(handed)
     assert.equal(await core.drive.returned(), true)
@@ -600,8 +602,8 @@ test("R-46: through -1 normalizes to none without a reset; a new child boundary 
     assert.equal(entry.ownerState.compactionProcessedSeq, null)
     assert.equal(entry.ownerState.initManagementUsedThisEpoch, true)
     assert.equal(child.writes(), 0)
-    // A new child boundary: a real handover and return in the child (the copied owner is still enrolled), then the
-    // reconcile Core owes.
+    // A new child boundary: a real handover and return in the child (the copied owner is still enrolled),
+    // followed by an explicit reconciliation component stimulus, not a promised return callback.
     const handed = await child.core.drive.handover({}, facts(0, childID))
     assert.ok(handed)
     assert.equal(await child.core.drive.returned(), true)

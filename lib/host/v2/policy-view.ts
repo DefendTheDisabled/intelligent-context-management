@@ -32,7 +32,7 @@ import { CorePreInstallRefusal, CoreRecordReadRefusal } from "./records/errors"
 import { loadContextRuntime } from "./capability"
 import { applyPolicyHistory } from "./lifecycle"
 import { isSummaryCompaction } from "./source"
-import { assertIcmReady, type IcmV2Application } from "./state-commit"
+import { assertIcmReady, IcmV2ReadinessDeclined, type IcmV2Application } from "./state-commit"
 import { forkRegionCensus } from "./fork-regions"
 
 const reportedReadRefusals = new Set<string>()
@@ -175,9 +175,15 @@ export async function readPolicyView(
     operation?: IcmV2Application,
     pricing = false,
 ) {
-    const ready = () => operation ? operation.check() : assertIcmReady(core, sessionID, slot)
+    const policy = slot.policy
+    const ready = () => {
+        if (operation) operation.check()
+        else assertIcmReady(core, sessionID, slot)
+        if (slot.policy !== policy)
+            throw new IcmV2ReadinessDeclined("ICM policy read authorization is no longer current; retry the action")
+    }
     ready()
-    if (!slot.policy) throw new Error("ICM policy state must be initialized by the session owner")
+    if (!policy) throw new Error("ICM policy state must be initialized by the session owner")
     const refuse = captureHandoverRefusal(core, sessionID)
     const started = performance.now()
     const raw = await core.bodies(sessionID, undefined, { presented: false })
@@ -216,6 +222,7 @@ export async function readPolicyView(
             : stored?.writerSessionID === sessionID
               ? stored
               : slot.ownerState
+    ready()
     observeBlockHighWater(ownerState, unscoped)
     const mapped = mapRows(sessionID, scopeHandoverBodies(unscoped, bodies, handover), view.rows,
         ownerState.importedCompanions.filter((seq) => handover === null || seq >= handover))
@@ -227,7 +234,6 @@ export async function readPolicyView(
         logger.warn("ICM user shell result stays message-scale; its body span is not exact", {
             rowID,
         })
-    const policy = slot.policy
     const model =
         typeof selectedBoundary === "object" ? selectedBoundary : (newestAssistant?.model as any)
     for (const message of mapped.messages) {

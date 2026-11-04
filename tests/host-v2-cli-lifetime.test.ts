@@ -4,6 +4,7 @@ import { test } from "node:test"
 import ts from "typescript"
 import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import { ICM_NOT_MANAGING } from "../lib/host/v2/handover"
+import * as handover from "../lib/host/v2/handover"
 import { createIcmIpcServer, type IpcPayload } from "../lib/ipc-server"
 import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
 import { commitIcmV2StateRebased } from "../lib/host/v2/state-commit"
@@ -39,7 +40,7 @@ function gate() {
 }
 
 /** The CAS-window tests decorate only the common-writer call boundary.
- * The entire current adapter module is transpiled unchanged; its five real runtime
+ * The entire current adapter module is transpiled unchanged; its real runtime
  * dependencies are supplied explicitly, with the real common writer behind the pause.
  * This is an adapter contract probe, NOT the production IPC import or a native worker. */
 function adapterAtWriterBoundary(writer: typeof commitIcmV2StateRebased): typeof createIcmV2CommandServices {
@@ -53,6 +54,7 @@ function adapterAtWriterBoundary(writer: typeof commitIcmV2StateRebased): typeof
         "./loaded-state": { loadIcmV2State },
         "./state-commit": { commitIcmV2StateRebased: writer },
         "./shell": { MISSING_INVOKER_MESSAGE },
+        "./handover": handover,
     }
     const exports: Record<string, unknown> = {}
     new Function("require", "exports", js)((name: string) => {
@@ -82,7 +84,7 @@ async function commandFixture(factory = createIcmV2CommandServices, session = fa
     const entry = h.owner.sessions.get(SESSION)!
     assert.ok(entry?.policy)
     const state = entry.policy
-    state.contextAwareness.activated = true // explicit eligible A; release/cold B must not inherit this transient fixture input
+    state.contextAwareness.activated = true // explicit eligible A; cold B inherits only the activation history actually saved in Core
     state.resolvedMode = "optimize"
     const activation = { closed: false }
     const native = factory({ context: h.context, config: h.config, logger: h.logger,
@@ -129,6 +131,8 @@ function ipc(t: CommandFixture) {
  * preparation cold-restores B from them. The raw invoker row survives all of it. */
 async function replace(t: CommandFixture) {
     const raw = await t.h.core.domain.bodies(SESSION, [messageID], { presented: false })
+    const before = await t.h.core.domain.view(SESSION, { presented: false })
+    const activated = decodeIcmV2State(before.state!).activated
     assert.equal(raw.length, 1, "a still-live raw invoker does not transfer command authority")
     assert.ok(await t.h.core.drive.handover(), "Core handed the session over")
     assert.equal(t.h.core.drive.status().mode, "native")
@@ -142,7 +146,13 @@ async function replace(t: CommandFixture) {
     assert.ok(next?.policy)
     assert.notEqual(next, t.entry)
     assert.notEqual(next.policy, t.state)
-    assert.equal(next.policy.contextAwareness.activated, false, "fresh B is not eligible merely because A was")
+    assert.equal(next.policy.contextAwareness.activated, activated,
+        "B inherits Core's durable activation history, never A's transient fixture input or late receipt")
+    assert.equal(next.policy.contextAwareness.managementPhaseActive, false,
+        "retained accepted activation is not a retained management phase")
+    assert.equal(next.policy.initManagementUsedThisEpoch, false,
+        "the handover boundary reset owns B's new command epoch")
+    assert.equal(next.policy.stagedOps.length, 0)
     assert.deepEqual(await t.h.core.domain.bodies(SESSION, [messageID], { presented: false }), raw)
     return next
 }
@@ -234,6 +244,42 @@ test("CLI-F1 IPC raw reader: revocation fences the original entry's policy-view 
         assert.match(result.message, revoked)
         assert.equal(controlWrites(t).length, 0)
     } finally { pause.resume(); server.stop(); await t.h.close() }
+})
+
+test("P2 lifetime reader: a standalone read retains only its original live policy", async () => {
+    // No CLI current() or application token supplies a second lifetime guard.
+    // This component boundary is owner set-aside/replacement, not a Core event.
+    for (const change of ["none", "set-aside", "policy-replaced"] as const) {
+        const t = await commandFixture(), pause = gate()
+        const bodies = t.context.bodies.bind(t.context)
+        t.context.bodies = async (...args) => {
+            const value = await bodies(...args)
+            if (args[1] === undefined) await pause.pause()
+            return value
+        }
+        try {
+            const pending = readPolicyView(t.context, SESSION, t.entry,
+                t.h.config, t.h.logger, "latest")
+            await pause.entered
+            if (change === "set-aside") t.h.owner.setAside(SESSION, ICM_NOT_MANAGING)
+            if (change === "policy-replaced")
+                t.entry.policy = restorePolicyHistory(t.entry.ownerState, SESSION)
+            const state = t.entry.ownerState, revision = t.entry.latestViewRevision,
+                refs = t.state.messageRefs
+            pause.resume()
+            if (change === "none") {
+                const read = await pending
+                assert.ok(read.rawMessages.length)
+                assert.equal(t.entry.policy, t.state)
+            } else {
+                await assert.rejects(pending, revoked)
+                assert.equal(t.entry.ownerState, state, "a revoked standalone read adopts no K8")
+                assert.equal(t.entry.latestViewRevision, revision)
+                assert.equal(t.state.messageRefs, refs)
+            }
+            assert.equal(controlWrites(t).length, 0)
+        } finally { pause.resume(); await t.h.close() }
+    }
 })
 
 for (const command of ["init-management", "promote", "queue-clear"] as const) {
