@@ -975,7 +975,11 @@ async function failedHandler(mode: string, stub: boolean) {
     assert.ok(caught instanceof CorePreInstallRefusal)
     assert.equal(
         caught.message,
-        "The management commit was refused; nothing was applied and the queue is retained whole.",
+        mode === "handed-over"
+            ? "ICM is not managing this session now; it has been handed over to native compaction."
+            : mode === "floor-window"
+              ? "ICM management is busy preparing a request; retry after the current preparation."
+              : "The management commit was refused; nothing was applied and the queue is retained whole.",
     )
     assert.ok(
         caught.detail.includes(mode),

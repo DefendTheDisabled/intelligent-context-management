@@ -89,9 +89,11 @@ export function observeHandoverContext(core: ContextDomain, setAside: (id: Sessi
     return context
 }
 
-export function commitRefusalMessage(result: { readonly rejected: readonly { readonly code: string }[] }): string {
+/** Existing callers keep their ordinary refusal carrier; Part 2 codes override it. */
+export function commitRefusalMessage(result: { readonly rejected: readonly { readonly code: string }[] },
+    fallback = `Core rejected ICM management: ${result.rejected.map((item) => item.code).join(", ")}`): string {
     if (result.rejected.some((item) => item.code === "handed-over")) return ICM_NOT_MANAGING
     if (result.rejected.some((item) => item.code === "floor-window"))
         return "ICM management is busy preparing a request; retry after the current preparation."
-    return `Core rejected ICM management: ${result.rejected.map((item) => item.code).join(", ")}`
+    return fallback
 }

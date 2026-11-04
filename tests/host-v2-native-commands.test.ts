@@ -66,6 +66,7 @@ async function harness(
         session?: boolean
         name?: string
         reject?: boolean
+        rejectCode?: "unknown-author" | "floor-window" | "handed-over"
         absent?: boolean
         stale?: boolean
         arriveAt?: number
@@ -156,7 +157,7 @@ async function harness(
             if (options.reject)
                 return {
                     ok: false,
-                    rejected: [{ code: "unknown-author", message: "control" }],
+                    rejected: [{ code: options.rejectCode ?? "unknown-author", message: "control" }],
                 } as any
             if (options.stale && first) {
                 first = false
@@ -284,6 +285,26 @@ test("native init: rejected Core author installs neither phase nor consumed oppo
         assert.equal(h.entry.ownerState.initControlRecord, null)
     } finally {
         await h.dispose()
+    }
+})
+
+test("P2 native command refusals: only Part 2 codes replace the ordinary failure carrier", async () => {
+    for (const code of ["unknown-author", "floor-window", "handed-over"] as const) {
+        const h = await harness({ reject: true, rejectCode: code })
+        try {
+            if (code === "unknown-author") {
+                let result: Awaited<ReturnType<typeof h.init>> | undefined
+                await assert.doesNotReject(async () => { result = await h.init() })
+                assert.equal(result!.success, false)
+                assert.match(result!.message, /could not durably record/)
+            } else await assert.rejects(h.init(), code === "floor-window"
+                ? /busy.*retry after the current preparation/
+                : /not managing this session now.*handed over/)
+            assert.equal(h.commits.length, 1)
+            assert.equal(h.state.contextAwareness.managementPhaseActive, false)
+            assert.equal(h.state.initManagementUsedThisEpoch, false)
+            assert.equal(h.entry.ownerState.initControlRecord, null)
+        } finally { await h.dispose() }
     }
 })
 

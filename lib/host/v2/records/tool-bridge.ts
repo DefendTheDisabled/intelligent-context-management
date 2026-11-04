@@ -225,10 +225,11 @@ export function recordsToolBridge(
                         },
                     },
                 )
-            if (!result.ok)
-                throw new CorePreInstallRefusal(
-                    commitRefusalMessage(result),
-                )
+            if (!result.ok) {
+                const refusal = new CorePreInstallRefusal(`Core rejected ICM management: ${JSON.stringify(result.rejected)}`)
+                refusal.message = commitRefusalMessage(result, refusal.message)
+                throw refusal
+            }
             if (correction && !correction.ok)
                 logger.warn("ICM normalization correction rejected; initial commit is applied", {
                     rejected: correction.rejected,

@@ -226,7 +226,10 @@ export function createIcmV2CommandServices(options: {
                             accepted: (receipt) => { acceptedRevision = receipt.revision },
                             rebase: ({ view, state }) => compose(view, state),
                         })
-                        if (result.status === "rejected") throw new Error(commitRefusalMessage(result.result))
+                        if (result.status === "rejected") {
+                            const message = commitRefusalMessage(result.result, "")
+                            if (message) throw new Error(message)
+                        }
                         if (result.status === "committed") acceptedState = result.state
                         checkCommand()
                         if (result.status !== "committed") return false
