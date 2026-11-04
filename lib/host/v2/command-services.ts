@@ -9,6 +9,7 @@ import type {
     IcmNativeCommandInvocation,
 } from "../../ipc-server"
 import type { SessionState, ToolCallBoundary } from "../../state/types"
+import type { CommandInstallation } from "../../commands/types"
 import { v2ToolRow } from "../tool-binding"
 import type { Activation } from "./activation"
 import type { ContextDomain, View } from "./owner-contract"
@@ -119,17 +120,24 @@ export function createIcmV2CommandServices(options: {
                 check()
                 const proof = await prove(payload, check)
                 check()
+                let installation: (() => CommandInstallation) | undefined
                 return {
                     check,
+                    beforeInstall() { check(); return installation?.() },
                     invoker: proof.invoker,
                     async persistCandidate(command, candidate) {
                         check()
+                        installation = undefined
                         const sessionID = id as Session.ID
                         const epoch = policy.checkpointEpoch
                         const used = policy.initManagementUsedThisEpoch
                         const cycles = policy.contextAwareness.managementCycleCount
                         const phase = policy.contextAwareness.managementPhaseActive
                         const applied = policy.phaseHadManagementTool
+                        const reason = policy.phaseReason
+                        const cooldown = policy.cooldownPending
+                        const compact = policy.resolvedMode === "compact"
+                        let acceptedState: IcmV2State | undefined
                         const awareness = candidate.session.contextAwareness as
                             | { activated?: boolean; managementCycleCount?: number }
                             | undefined
@@ -142,6 +150,26 @@ export function createIcmV2CommandServices(options: {
                                 policy.contextAwareness.managementCycleCount === cycles &&
                                 policy.contextAwareness.managementPhaseActive === phase &&
                                 policy.phaseHadManagementTool === applied
+                        }
+                        // The composition snapshot remains exact before either CAS. Once Core
+                        // accepts, a real history read may adopt OUR latch/cycle total. That is
+                        // not a new checkpoint or a different phase's earned credit.
+                        const checkCommand = () => {
+                            check()
+                            const samePhase = policy.checkpointEpoch === epoch &&
+                                policy.contextAwareness.managementPhaseActive === phase &&
+                                policy.phaseReason === reason && policy.cooldownPending === cooldown
+                            const sameIntent = command === "init-management"
+                                ? (policy.resolvedMode === "compact") === compact &&
+                                    (policy.initManagementUsedThisEpoch === used ||
+                                        policy.initManagementUsedThisEpoch === acceptedState?.initManagementUsedThisEpoch)
+                                : policy.phaseHadManagementTool === applied &&
+                                    (policy.contextAwareness.managementCycleCount === cycles ||
+                                        policy.contextAwareness.managementCycleCount === acceptedState?.managementCycleCount)
+                            if (!samePhase || !sameIntent || (!acceptedState && !current()))
+                                throw new Error(acceptedRevision === undefined
+                                    ? "ICM command eligibility changed while the command was pending. Check the current phase before retrying."
+                                    : "Core accepted this command's durable write, but command eligibility changed before installation. Check the current phase before retrying.")
                         }
                         const compose = async (view: View, state: IcmV2State) => {
                             if (!current() || state.checkpointEpoch !== epoch) return null
@@ -188,11 +216,12 @@ export function createIcmV2CommandServices(options: {
                                       }
                                     : { kind: "operator" },
                             state,
-                            check,
+                            check: checkCommand,
                             accepted: (receipt) => { acceptedRevision = receipt.revision },
                             rebase: ({ view, state }) => compose(view, state),
                         })
-                        check()
+                        if (result.status === "committed") acceptedState = result.state
+                        checkCommand()
                         if (result.status !== "committed") return false
                         if ((entry.latestViewRevision ?? -1) <= result.revision) {
                             entry.ownerState = result.state
@@ -203,6 +232,13 @@ export function createIcmV2CommandServices(options: {
                             authorKind: proof.source === "tool" ? "tool-call" : "operator",
                             records: 0,
                         })
+                        const outcome = { managementCycleCount: result.state.managementCycleCount }
+                        installation = () => {
+                            checkCommand()
+                            // Only the handler's no-await installation uses this gate.
+                            // Later reads/lane/reply checks keep their lifetime-only predicate.
+                            return outcome
+                        }
                         return true
                     },
                 }

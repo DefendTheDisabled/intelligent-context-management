@@ -77,7 +77,7 @@ async function command(h: A3Fixture, name: "init-management" | "reset") {
         shellSource: "session", messageID: id } as any)
     const messages = await services.readMessages(h.sid, authority.check)
     const ctx = { client: h.toolContext.client, state: h.state(), config: h.config, logger: h.toolContext.logger,
-        sessionId: h.sid, messages, invoker: authority.invoker, check: authority.check,
+        sessionId: h.sid, messages, invoker: authority.invoker, check: authority.beforeInstall,
         persistCandidate: (candidate: any) => authority.persistCandidate(name, candidate) }
     const result = await (name === "reset" ? handleReset(ctx) : handleInitManagement(ctx))
     assert.equal(result.success, true, result.message)

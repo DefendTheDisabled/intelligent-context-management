@@ -35,7 +35,7 @@ import type { PluginConfig } from "../config"
 import type { Logger } from "../logger"
 // sendIgnoredMessage removed — handlers called from IPC server (F46).
 // Feedback via IPC JSON response + hook injection on next step.
-import type { CommandResult } from "./types"
+import type { CommandInstallation, CommandResult } from "./types"
 import {
     evaluateResetEligibility,
     resolveManagementCapabilities,
@@ -61,8 +61,8 @@ export interface ResetContext {
     persistCandidate?: (
         candidate: ReturnType<typeof snapshotPersistedSessionState>,
     ) => Promise<boolean>
-    /** Native lifetime authority, independent of the persister's pre-return check. */
-    check?: () => void
+    /** Last native lifetime/command-basis admission; returns the already accepted cycle total. */
+    check?: () => CommandInstallation | void
 }
 
 /**
@@ -142,7 +142,7 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
             throw new Error("ICM reset control candidate could not be persisted")
     }
 
-    ctx.check?.()
+    const installation = ctx.check?.()
 
     // === STATE TRANSITION (§5.1) ===
     // The predicate has already guaranteed the queue is empty, so nothing below can destroy
@@ -154,8 +154,11 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // applied a queue would otherwise silently destroy that phase's earned credit: the
     // increment normally happens only at normal cooldown, which retargeting skips. A fresh
     // WORK/assessment entry, or an active phase with no successful apply, settles nothing.
+    // Native installation adopts its accepted total (including fresh rebased history),
+    // whether or not this phase earned credit. Only the legacy path computes it here.
+    if (installation) state.contextAwareness.managementCycleCount = installation.managementCycleCount
     if (state.contextAwareness.managementPhaseActive && state.phaseHadManagementTool) {
-        state.contextAwareness.managementCycleCount++
+        if (!installation) state.contextAwareness.managementCycleCount++
         if (!ctx.persistCandidate) markPersistPending(state, "reset-entry-cycle-settlement")
         logger.info("Reset settled one earned cycle credit before retargeting", {
             managementCycleCount: state.contextAwareness.managementCycleCount,

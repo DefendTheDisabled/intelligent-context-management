@@ -1649,7 +1649,7 @@
   {
     "id": "CLI_F1_BOTH_CAS_CHECKS",
     "file": "lib/host/v2/command-services.ts",
-    "from": "                            check,\n                            accepted: (receipt)",
+    "from": "                            check: checkCommand,\n                            accepted: (receipt)",
     "to": "                            accepted: (receipt)",
     "tests": ["tests/host-v2-cli-lifetime.test.ts"],
     "pattern": "^CLI-F1 adapter contract: revoked (initial|rebased) common CAS is not dispatched$",
@@ -1658,7 +1658,7 @@
   {
     "id": "CLI_F1_ACCEPTED_REPLY_INSTALL_CHECK",
     "file": "lib/host/v2/command-services.ts",
-    "from": "                        check()\n                        if (result.status !== \"committed\") return false",
+    "from": "                        checkCommand()\n                        if (result.status !== \"committed\") return false",
     "to": "                        if (result.status !== \"committed\") return false",
     "tests": ["tests/host-v2-cli-lifetime.test.ts"],
     "pattern": "^CLI-F1 accepted (init-management|reset): a delayed receipt preserves the Core fact without revoked local adoption$",
@@ -1685,8 +1685,8 @@
   {
     "id": "CLI_F1_RESET_SYNCHRONOUS_INSTALL_CHECK",
     "file": "lib/commands/reset.ts",
-    "from": "    ctx.check?.()\n\n    // === STATE TRANSITION",
-    "to": "    // === STATE TRANSITION",
+    "from": "    const installation = ctx.check?.()\n\n    // === STATE TRANSITION",
+    "to": "    const installation = undefined as import(\"./types\").CommandInstallation | void\n\n    // === STATE TRANSITION",
     "tests": ["tests/host-v2-cli-lifetime.test.ts"],
     "pattern": "^CLI-F1 handler contract: reset independently fences installation after the persister's final check$",
     "expect": "killed"
@@ -1707,6 +1707,96 @@
     "to": "                    return jsonResponse(result, result.success ? 200 : 400)",
     "tests": ["tests/host-v2-cli-lifetime.test.ts"],
     "pattern": "^CLI-F1 IPC reply: owner revocation after synchronous installation reports an accepted but revoked command$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_COMMAND_CHECKPOINT_BASIS",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "const samePhase = policy.checkpointEpoch === epoch &&",
+    "to": "const samePhase = true &&",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic post-accept: next checkpoint before its C9 write survives a delayed old init receipt$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_SEMANTIC_BOTH_CAS_CHECKS",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "                            check: checkCommand,\n                            accepted: (receipt)",
+    "to": "                            check,\n                            accepted: (receipt)",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic pre-CAS: (initial|rebased) write refuses a real same-pair checkpoint transition$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_SEMANTIC_ACCEPTED_REPLY_CHECK",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "                        checkCommand()\n                        if (result.status !== \"committed\") return false",
+    "to": "                        check()\n                        if (result.status !== \"committed\") return false",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic post-accept: next checkpoint before its C9 write survives a delayed old init receipt$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_SEMANTIC_PREINSTALL_BASIS",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "beforeInstall() { check(); return installation?.() },",
+    "to": "beforeInstall() { check() },",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic (preinstall: a checkpoint after the persister returns cannot be closed by old init|reset preinstall: accepted settlement does not retarget a phase that ordinarily ended)$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_ALLOWS_OWN_HISTORY_ADOPTION",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "(!acceptedState && !current())",
+    "to": "!current()",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic own-adoption positive: (init-management|reset) installs once after reading its accepted K8$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_RESET_INSTALLS_ACCEPTED_CYCLE_TOTAL",
+    "file": "lib/commands/reset.ts",
+    "from": "    if (installation) state.contextAwareness.managementCycleCount = installation.managementCycleCount",
+    "to": "    if (installation && state.contextAwareness.managementPhaseActive && state.phaseHadManagementTool) state.contextAwareness.managementCycleCount = installation.managementCycleCount",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic reset history positive: a genuine stale rebase adopts fresh history without unearned credit$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_RESET_OWN_CREDIT_IS_NOT_REEARNED",
+    "file": "lib/commands/reset.ts",
+    "from": "        if (!installation) state.contextAwareness.managementCycleCount++",
+    "to": "        state.contextAwareness.managementCycleCount++",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic own-adoption positive: reset installs once after reading its accepted K8$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_REPLY_REMAINS_LIFETIME_ONLY",
+    "file": "lib/ipc-server.ts",
+    "from": "                    nativeInvocation?.check()\n                    return jsonResponse(result, result.success ? 200 : 400)",
+    "to": "                    nativeAuthority?.beforeInstall()\n                    return jsonResponse(result, result.success ? 200 : 400)",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 IPC positive: current init and reset keep durable-before-live ordering$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_HISTORY_LATCH_BELONGS_TO_CURRENT_EPOCH",
+    "file": "lib/host/v2/lifecycle.ts",
+    "from": "    if (policy.checkpointEpoch === state.checkpointEpoch &&\n        follows(policy.initManagementUsedThisEpoch, held?.initManagementUsedThisEpoch))",
+    "to": "    if (follows(policy.initManagementUsedThisEpoch, held?.initManagementUsedThisEpoch))",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic post-accept: next checkpoint before its C9 write survives a delayed old init receipt$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_CHECKPOINT_WRITE_INCLUDES_ITS_LATCH",
+    "file": "lib/host/v2/policy-event.ts",
+    "from": "(key === \"initManagementUsedThisEpoch\" && wanted.checkpointEpoch !== before.checkpointEpoch)",
+    "to": "false",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic post-accept: next checkpoint before its C9 write survives a delayed old init receipt$",
     "expect": "killed"
   }
 ]

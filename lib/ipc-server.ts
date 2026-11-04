@@ -76,6 +76,8 @@ export interface IcmNativeCommandInvocation {
 export interface IcmNativeCommandAuthority {
     invoker?: ToolCallBoundary
     readonly check: () => void
+    /** Synchronous installation handoff, distinct from later lifetime-only reply checks. */
+    beforeInstall(): import("./commands/types").CommandInstallation | void
     persistCandidate(
         command: "init-management" | "reset",
         candidate: ReturnType<typeof import("./state/persistence").snapshotPersistedSessionState>,
@@ -323,7 +325,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                                 invoker: invokerBoundary ?? undefined,
                                 ...(nativeAuthority
                                     ? {
-                                          check: nativeAuthority.check,
+                                          check: nativeAuthority.beforeInstall,
                                           persistCandidate: (candidate) =>
                                               nativeAuthority!.persistCandidate(
                                                   "init-management",
@@ -356,7 +358,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                                 invoker: invokerBoundary ?? undefined,
                                 ...(nativeAuthority
                                     ? {
-                                          check: nativeAuthority.check,
+                                          check: nativeAuthority.beforeInstall,
                                           persistCandidate: (candidate) =>
                                               nativeAuthority!.persistCandidate("reset", candidate),
                                       }

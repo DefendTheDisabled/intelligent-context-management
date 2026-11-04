@@ -52,7 +52,10 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
         const pendingReason = policy.persistPendingReason
         const before = entry.ownerState
         const wanted = history(policy)
-        const changedFlags = flags.filter((key) => wanted[key] !== before[key])
+        // A new checkpoint owns its unused latch even if the BOOLEAN equals the
+        // old held value: a pending old init may already have spent the Core latch.
+        const changedFlags = flags.filter((key) => wanted[key] !== before[key] ||
+            (key === "initManagementUsedThisEpoch" && wanted.checkpointEpoch !== before.checkpointEpoch))
         const changedCounters = counters.filter((key) => wanted[key] !== before[key])
         // The producer supplies the actual zeroing event, not a last-writer-wins
         // diagnostic reason. Undefined means no event; null is the deferred anchor.

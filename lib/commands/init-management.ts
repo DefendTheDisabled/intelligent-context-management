@@ -19,7 +19,7 @@ import type { Logger } from "../logger"
 // sendIgnoredMessage removed — handlers are called from IPC server (F46).
 // Feedback goes via IPC JSON response (immediate) and hook injection (next step).
 // TUI rejection in hooks.ts handles its own notification.
-import type { CommandResult } from "./types"
+import type { CommandInstallation, CommandResult } from "./types"
 import {
     formatContextReadout,
     hasCheckpointDistanceAuthority,
@@ -46,8 +46,8 @@ export interface InitManagementContext {
     persistCandidate?: (
         candidate: ReturnType<typeof snapshotPersistedSessionState>,
     ) => Promise<boolean>
-    /** Native lifetime authority, independent of the persister's pre-return check. */
-    check?: () => void
+    /** Last native lifetime/command-basis admission; the following installation has no await. */
+    check?: () => CommandInstallation | void
 }
 
 export async function handleInitManagement(ctx: InitManagementContext): Promise<CommandResult> {

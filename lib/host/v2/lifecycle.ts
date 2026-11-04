@@ -78,7 +78,10 @@ export function applyPolicyHistory(
     if (follows(policy.capacityManagementOccurred, held?.capacityManagementOccurred))
         policy.capacityManagementOccurred = state.capacityManagementOccurred
     if (follows(policy.resetCount, held?.resetCount)) policy.resetCount = state.resetCount
-    if (follows(policy.initManagementUsedThisEpoch, held?.initManagementUsedThisEpoch))
+    // The latch belongs to its checkpoint. A warm new epoch must not inherit an
+    // older Core latch while the new checkpoint's C9 write is still pending.
+    if (policy.checkpointEpoch === state.checkpointEpoch &&
+        follows(policy.initManagementUsedThisEpoch, held?.initManagementUsedThisEpoch))
         policy.initManagementUsedThisEpoch = state.initManagementUsedThisEpoch
     if (follows(policy.resetNoticeShown, held?.resetNoticeShown))
         policy.resetNoticeShown = state.resetNoticeShown
