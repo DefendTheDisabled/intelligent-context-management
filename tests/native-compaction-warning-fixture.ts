@@ -1,42 +1,36 @@
 import assert from "node:assert/strict"
-import { fixtureRows } from "../.c0/packages/core/test/acf/context/suite"
 import { createA3Fixture } from "./host-v2-a3-phaseb-fixture"
 
-const WARNING = "[ICM] OpenCode auto-compaction detected; it needs to be disabled for ICM to function optimally. If left enabled, it will reduce agent context windows and degrade ICM performance."
+/** Any operator message about OpenCode auto-compaction, not only the retired sentence, so a reworded warning fails too. */
+const AUTO_COMPACTION = /auto-compaction/i
 
-/** Actual assembly -> activation-owned operator sink; native lifecycle, not the v1 prompt port.
- * Empty-memory restore measures the existing process-only warning scope, not a real restart. */
-export async function witnessCompactionWarning() {
+/** Part 2: native compaction is off in every accepted session, so Core's capacity.auto:true is not an ICM setup
+ * error and ICM no longer warns about it, whatever the legacy setup key says. Actual assembly -> activation-owned
+ * operator sink. The old trigger IS present (the production driver is handed the observed auto:true) and the effect
+ * must be absent for a first and a later preparation and for empty-memory restoration. That the sink delivers
+ * assembly warnings at all is established through the same `toast` option by host-v2-assembly.test.ts ("cold
+ * preparation failed" reaches it); before the warning was removed, this witness failed on exactly that sentence. */
+export async function witnessNoCompactionWarning() {
     const sent: string[] = []
     const h = await createA3Fixture({ capacityAuto: true, toast: async (body) => { sent.push(body.message) } })
     try {
         assert.equal(h.config.compactionAuto, false, "a legacy setup key is not observed Core capacity")
-        await h.prepare("msg_warning_first")
+        const first = await h.prepare("msg_warning_first")
+        assert.equal(first.f.capacity.auto, true, "the production driver is handed the observed auto:true that used to warn")
         await h.prepare("msg_warning_second")
-        const state = h.state()
-        assert.deepEqual(sent.filter((message) => message.startsWith("[ICM] OpenCode auto-compaction detected;")), [WARNING])
-        assert.equal(state.compactionMisconfigWarned, true)
-        const template = fixtureRows().find((row) => row.message.id === "msg_compaction")!.message
-        const checkpoint = h.append({ ...template, id: "msg_warning_compaction", time: { created: 2000 } })
-        await h.core.drive.lifecycle({ type: "compaction", sessionID: h.sid, boundary: checkpoint.seq })
-        await h.prepare("msg_warning_after_compaction")
-        assert.equal(h.state(), state, "ordinary compaction retains this live policy instance")
-        assert.equal(state.compactionMisconfigWarned, true)
-        assert.deepEqual(sent.filter((message) => message.startsWith("[ICM] OpenCode auto-compaction detected;")), [WARNING],
-            "completed compaction cannot repeat this human warning; unrelated operator channels are not this claim")
         h.runtime.owner.sessions.clear()
-        await h.prepare("msg_warning_cold")
-        assert.notEqual(h.state(), state, "empty-memory restoration has a fresh transient warning scope")
-        assert.deepEqual(sent.filter((message) => message.startsWith("[ICM] OpenCode auto-compaction detected;")), [WARNING, WARNING])
+        await h.prepare("msg_warning_cold") // empty-memory restoration has no warning scope to repeat or reset
+        assert.deepEqual(sent.filter((message) => AUTO_COMPACTION.test(message)), [],
+            "no preparation with observed auto:true produces an auto-compaction operator message")
     } finally { await h.close() }
 
+    // The retired setup key is equally inert: neither configured nor observed auto-compaction warns.
     const off: string[] = []
     const quiet = await createA3Fixture({ capacityAuto: false,
         change(config) { config.compactionAuto = true }, toast: async (body) => { off.push(body.message) } })
     try {
-        await quiet.prepare("msg_warning_off")
-        assert.deepEqual(off.filter((message) => message.startsWith("[ICM] OpenCode auto-compaction detected;")), [],
-            "explicit observed auto:false wins over an unrelated setup key")
-        assert.equal(quiet.state().compactionMisconfigWarned, false)
+        const prepared = await quiet.prepare("msg_warning_off")
+        assert.equal(prepared.f.capacity.auto, false)
+        assert.deepEqual(off.filter((message) => AUTO_COMPACTION.test(message)), [])
     } finally { await quiet.close() }
 }
