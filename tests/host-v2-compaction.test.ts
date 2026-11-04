@@ -177,7 +177,12 @@ test("R-46 schema: detached marker/writer roundtrip, legacy defaults and invalid
     assert.throws(() => encodeIcmV2State({ ...state, writerSessionID: "" }))
 })
 
-test("R-46: rejected compaction commit preserves warm state; reconcile repairs once before local reset", async () => {
+// Part 2 note for this suite. Native compaction is off under an accepted owner and Core emits no `compaction`, handover
+// or return lifecycle event. The K-8 marker/reset machinery stays for the boundaries that can still exist: a
+// checkpoint stored BEFORE enrollment (initial rows) and the marked boundary row a handover writes and the return keeps
+// (owner, records and template stay, so the boundary owes K-8 a reset). Tests below that used to append a compaction row
+// to an enrolled session now drive a real handover and return, and the reaction is the reconcile Core owes.
+test("R-46: rejected return-boundary commit preserves warm state; reconcile repairs once before local reset", async () => {
     let reject = false
     let writes = 0
     let entry!: IcmV2OwnerSession
@@ -224,14 +229,12 @@ test("R-46: rejected compaction commit preserves warm state; reconcile repairs o
         true,
     )
     const records = (await h.core.domain.view(SESSION, { presented: false })).records
-    h.core.drive.append(compaction(20))
+    const handed = await h.core.drive.handover({}, facts(0, SESSION))
+    assert.ok(handed)
+    assert.equal(await h.core.drive.returned(), true)
     reject = true
     await assert.rejects(
-        h.owner.registration.hooks.lifecycle({
-            type: "compaction",
-            sessionID: SESSION,
-            boundary: 900,
-        }),
+        h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION }),
         IcmV2CommitRejected,
     )
     assert.equal(writes, 2)
@@ -243,7 +246,7 @@ test("R-46: rejected compaction commit preserves warm state; reconcile repairs o
     reject = false
     await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
     assert.equal(writes, 3)
-    assertReset(entry, 20)
+    assertReset(entry, handed.boundary.seq)
     assertHistory(entry)
     assert.equal(entry.ownerState.writerSessionID, SESSION)
     assert.strictEqual(entry.policy!.outputAuthority, graph)
@@ -280,24 +283,30 @@ test("R-46: a timed-out/lost callback is repaired by Core's next preRender recon
     await save(h, policyHistory())
     const entry = await start(h)
     warm(entry)
-    core.drive.append(compaction(20))
-    const callback = core.drive.lifecycle({ type: "compaction", sessionID: SESSION, boundary: 20 })
+    // Core emits no event for a handover or its return, so the callback that is lost is the reconcile Core owes.
+    const handed = await core.drive.handover({}, facts(0, SESSION))
+    assert.ok(handed)
+    assert.equal(await core.drive.returned(), true)
+    const callback = core.drive.lifecycle({ type: "reconcile", sessionID: SESSION })
     await started
     await callback
-    assert.equal(core.drive.status(), "failing")
+    assert.equal(core.drive.status().status, "failing")
     assert.equal(entry.policy!.contextAwareness.managementPhaseActive, true)
     unblock()
     await new Promise((resolve) => setImmediate(resolve))
     lose = false
     await core.drive.preRender(facts())
-    assertReset(entry, 20)
-    assert.equal(core.drive.status(), "active")
+    assertReset(entry, handed.boundary.seq)
+    assert.equal(core.drive.status().status, "active")
 })
 
-test("R-46: cold restart repairs an unprocessed compaction before publishing state; failed first load retries", async () => {
+test("R-46: cold restart repairs an unprocessed return boundary before publishing state; failed first load retries", async () => {
     const source = await enroll()
     await save(source, policyHistory())
-    source.core.drive.append(compaction(20))
+    // The unprocessed boundary is a real handover's marked row, kept by the return and not yet in K-8's marker.
+    const handed = await source.core.drive.handover({}, facts(0, SESSION))
+    assert.ok(handed)
+    assert.equal(await source.core.drive.returned(), true)
     const core = createFake([], { sessionID: SESSION, snapshot: source.core.drive.snapshot() })
     let reject = true
     let writes = 0
@@ -318,16 +327,18 @@ test("R-46: cold restart repairs an unprocessed compaction before publishing sta
     assert.equal((await stored(h)).compactionProcessedSeq, null)
     reject = false
     const entry = await start(h)
-    assertReset(entry, 20)
+    assertReset(entry, handed.boundary.seq)
     assertHistory(entry)
     await start(h)
     assert.equal(writes, 3, "two rejections (attempt and its one rebase), one acceptance; no loop")
 })
 
-test("R-46: same-session equal marker writes nothing, and an older/vanished compaction never regresses it", async () => {
+test("R-46: same-session equal marker writes nothing, and an older/vanished boundary never regresses it", async () => {
     let writes = 0
+    // The older boundary (20) is a checkpoint stored before enrollment; the newer one is a real handover's marked row
+    // that the return keeps. Revert can later delete either: the marker only ever moves forward.
     const h = await enroll(
-        fixture(undefined, SESSION, (domain) => ({
+        fixture(createFake([...native(), compaction(20)], { sessionID: SESSION }), SESSION, (domain) => ({
             ...domain,
             commit: async (session, input) => {
                 if (input.state) writes++
@@ -335,32 +346,31 @@ test("R-46: same-session equal marker writes nothing, and an older/vanished comp
             },
         })),
     )
-    h.core.drive.append(compaction(20))
-    h.core.drive.append(compaction(100))
+    const handed = await h.core.drive.handover({}, facts(0, SESSION))
+    assert.ok(handed)
+    assert.equal(await h.core.drive.returned(), true)
+    const boundary = handed.boundary.seq
     const state = policyHistory()
-    state.compactionProcessedSeq = 100
+    state.compactionProcessedSeq = boundary
     await save(h, state)
     const entry = await start(h)
     warm(entry)
-    await h.owner.registration.hooks.lifecycle({
-        type: "compaction",
-        sessionID: SESSION,
-        boundary: 100,
-    })
+    await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
     assert.equal(writes, 0)
-    assert.equal(entry.ownerState.accumulationAnchor, 4321, "a processed compaction clears nothing")
+    assert.equal(entry.ownerState.accumulationAnchor, 4321, "a processed boundary clears nothing")
     assert.equal(entry.policy!.contextAwareness.managementPhaseActive, true)
-    await h.core.drive.revert(100)
-    assert.equal((await stored(h)).compactionProcessedSeq, 100)
-    assert.equal(entry.ownerState.compactionProcessedSeq, 100)
+    await h.core.drive.revert(boundary)
+    assert.equal((await stored(h)).compactionProcessedSeq, boundary)
+    assert.equal(entry.ownerState.compactionProcessedSeq, boundary)
     assert.equal(entry.ownerState.initManagementUsedThisEpoch, true)
     assert.equal(entry.policy!.contextAwareness.managementPhaseActive, true)
     await h.core.drive.revert(20)
-    assert.equal(entry.ownerState.compactionProcessedSeq, 100)
+    assert.equal(entry.ownerState.compactionProcessedSeq, boundary)
     assert.equal(writes, 0)
 })
 
-async function root(earlier = false) {
+/** `marker` is another history's K-8 marker; it must stay ahead of any boundary a child later writes. */
+async function root(earlier = false, marker = 100) {
     const rootID = sid("ses_marker_root")
     const h = await enroll(
         fixture(
@@ -371,18 +381,26 @@ async function root(earlier = false) {
         ),
     )
     const state = policyHistory(rootID)
-    state.compactionProcessedSeq = 100
+    state.compactionProcessedSeq = marker
     await save(h, state)
     return h
 }
-async function fork(parent: Fixture, childID: Session.ID, through: number, append?: number) {
+/** `ownBoundary`: the child's own new boundary. Native compaction is off under the copied owner, so it is a real
+ * handover and return in the child's history, whose marked row owes K-8 a reset. */
+async function fork(parent: Fixture, childID: Session.ID, through: number, ownBoundary = false) {
     const copied = parent.core.drive.fork({
         sessionID: childID,
         eventID: `evt_${childID}`,
         through,
     })
     const core = createFake([], { sessionID: childID, snapshot: copied.snapshot })
-    if (append !== undefined) core.drive.append(compaction(append))
+    let boundary: number | undefined
+    if (ownBoundary) {
+        const handed = await core.drive.handover({}, facts(0, childID))
+        assert.ok(handed)
+        assert.equal(await core.drive.returned(), true)
+        boundary = handed.boundary.seq
+    }
     let writes = 0
     const h = fixture(core, childID, (domain) => ({
         ...domain,
@@ -392,7 +410,7 @@ async function fork(parent: Fixture, childID: Session.ID, through: number, appen
         },
     }))
     await h.owner.register()
-    return { ...h, event: copied.event, writes: () => writes }
+    return { ...h, event: copied.event, writes: () => writes, boundary }
 }
 
 test("R-46: direct prefix/full forks repair missed callbacks at cold restore and reconcile", async () => {
@@ -400,13 +418,7 @@ test("R-46: direct prefix/full forks repair missed callbacks at cold restore and
     for (const through of [7, 100])
         for (const path of ["cold", "reconcile"] as const) {
             const childID = sid(`ses_direct_${through}_${path}`)
-            const seed = parent.core.drive.fork({
-                sessionID: childID,
-                eventID: `evt_${childID}`,
-                through,
-            })
-            const seq = seed.snapshot.clock + 1
-            const child = await fork(parent, childID, through, seq)
+            const child = await fork(parent, childID, through, true)
             if (path === "cold") await start(child)
             else
                 await child.owner.registration.hooks.lifecycle({
@@ -414,7 +426,7 @@ test("R-46: direct prefix/full forks repair missed callbacks at cold restore and
                     sessionID: childID,
                 })
             const entry = child.owner.sessions.get(childID)!
-            assertReset(entry, seq)
+            assertReset(entry, child.boundary!)
             assertHistory(entry)
             assert.equal((await stored(child)).writerSessionID, childID)
             assert.equal(child.writes(), 1)
@@ -524,7 +536,11 @@ test("R-46: rewritten intermediate makes a fork-of-fork exact", async () => {
 test("R-46 residual: unrewritten World A resets spuriously and World B resets, including durable control/latch", async () => {
     for (const world of ["A", "B"] as const) {
         const parentID = sid(`ses_${world}_unrewritten`)
-        const source = await root(world === "A")
+        // World A's boundary (8) is a checkpoint stored before enrollment, inside the prefix the root already held.
+        // World B's is created in the PARENT's own history after the first fork: native compaction is off under an
+        // accepted owner, so that is a real handover and return in the parent, and the child forks through the whole
+        // marked unit. The root's marker must stay ahead of the boundary, and a return boundary is past every root row.
+        const source = await root(world === "A", world === "A" ? 100 : 100_000)
         const copied = source.core.drive.fork({
             sessionID: parentID,
             eventID: `evt_${parentID}`,
@@ -535,9 +551,15 @@ test("R-46 residual: unrewritten World A resets spuriously and World B resets, i
             parentID,
         )
         // No ICM activation/load/write in the intermediate.
-        if (world === "B") parent.core.drive.append(compaction(8))
+        let boundary = 8
+        if (world === "B") {
+            const handed = await parent.core.drive.handover({}, facts(0, parentID))
+            assert.ok(handed, "the copied owner is enrolled and not yet handed over")
+            assert.equal(await parent.core.drive.returned(), true)
+            boundary = handed.boundary.seq
+        }
         const childID = sid(`ses_${world}_unknown_child`)
-        const child = await fork(parent, childID, 8)
+        const child = await fork(parent, childID, boundary)
         const tools = (
             await child.core.domain.bodies(childID, undefined, { presented: false })
         ).find(
@@ -547,7 +569,7 @@ test("R-46 residual: unrewritten World A resets spuriously and World B resets, i
         )
         assert.ok(tools, "the source control's exact invoker survives in this child")
         const entry = await start(child)
-        assertReset(entry, 8)
+        assertReset(entry, boundary)
         assertHistory(entry)
         assert.equal(entry.ownerState.writerSessionID, childID)
         assert.equal((await stored(child)).initControlRecord, null)
@@ -559,7 +581,7 @@ test("R-46 residual: unrewritten World A resets spuriously and World B resets, i
     }
 })
 
-test("R-46: through -1 normalizes to none without a reset; a new child compaction resets", async () => {
+test("R-46: through -1 normalizes to none without a reset; a new child boundary resets", async () => {
     const childID = sid("ses_empty_fork")
     const child = await fork(await root(), childID, -1)
     let entry: IcmV2OwnerSession | undefined
@@ -578,19 +600,20 @@ test("R-46: through -1 normalizes to none without a reset; a new child compactio
     assert.equal(entry.ownerState.compactionProcessedSeq, null)
     assert.equal(entry.ownerState.initManagementUsedThisEpoch, true)
     assert.equal(child.writes(), 0)
-    child.core.drive.append(compaction(1))
-    await child.owner.registration.hooks.lifecycle({
-        type: "compaction",
-        sessionID: childID,
-        boundary: 1,
-    })
-    assertReset(entry, 1)
+    // A new child boundary: a real handover and return in the child (the copied owner is still enrolled), then the
+    // reconcile Core owes.
+    const handed = await child.core.drive.handover({}, facts(0, childID))
+    assert.ok(handed)
+    assert.equal(await child.core.drive.returned(), true)
+    await child.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: childID })
+    assertReset(entry, handed.boundary.seq)
 })
 
 test("R-46: marker write advances template CAS; compress-deny is applied in the same first preRender", async () => {
-    const source = await enroll()
+    // The boundary is a checkpoint stored before enrollment (initial rows): this test is about the marker/template CAS
+    // order in the first preRender, not about how the boundary arose.
+    const source = await enroll(fixture(createFake([...native(), compaction(20)], { sessionID: SESSION })))
     await save(source, policyHistory())
-    source.core.drive.append(compaction(20))
     const h = fixture(
         createFake([], { sessionID: SESSION, snapshot: source.core.drive.snapshot() }),
         SESSION,
@@ -604,10 +627,11 @@ test("R-46: marker write advances template CAS; compress-deny is applied in the 
 })
 
 test("R-46: Core's completed-compaction fact ignores a newer running raw row", async () => {
-    const h = await enroll()
+    // Both rows are stored before enrollment: a running native compaction cannot start beneath an accepted owner.
+    const h = await enroll(
+        fixture(createFake([...native(), compaction(20), compaction(40, false)], { sessionID: SESSION })),
+    )
     await save(h, policyHistory())
-    h.core.drive.append(compaction(20))
-    h.core.drive.append(compaction(40, false))
     const entry = await start(h)
     assertReset(entry, 20)
     assert.equal((await stored(h)).compactionProcessedSeq, 20)
