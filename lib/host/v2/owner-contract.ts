@@ -184,6 +184,9 @@ export interface PreRenderFacts {
         readonly context: number
         readonly input: number
         readonly output: number
+        /** Whether native automatic or overflow compaction can run for this session.
+         * Always false for a session an owner manages (CP-ocp-097 §17.3 gate); the host's `compaction.auto`
+         * setting does not change it. */
         readonly auto: boolean
         readonly buffer?: number | Percent
         readonly ceiling: number
