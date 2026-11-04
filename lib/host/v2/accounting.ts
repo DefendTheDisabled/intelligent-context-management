@@ -49,6 +49,7 @@ import { restorePolicyHistory } from "./lifecycle"
 import { assertIcmReady, icmApplication, type IcmV2Application } from "./state-commit"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { WithholdingPlan } from "./withholding"
+import { readHandoverBoundary, scopeToHandover } from "./handover"
 
 type Cut = Pick<Reading, "assistantMessageID" | "revision">
 interface Preparation {
@@ -130,6 +131,7 @@ export function createIcmV2Accounting(options: {
         return admitted && population && admitted.seq >= population.boundary && !population.skipped.includes(admitted.seq) ? admitted : undefined
     }
     const repair = async (slot: RecordsSession, view: View, reading?: Reading, current?: () => boolean) => {
+        view = scopeToHandover(view, await readHandoverBoundary(context, slot.policy!.sessionId as Session.ID, view))
         const old = slot.accounting
         const draft = { accounting: old, policy: slot.policy }
         refreshAccountingFacts(draft, view)
@@ -310,7 +312,7 @@ export function createIcmV2Accounting(options: {
     const kernel = async (slot: RecordsSession, prep: Preparation, view: CountingView, current?: () => boolean, counter = bind(slot, prep, view),
         change?: ApplicationCountingObservation & { state: SessionState; installedBase?: number }, request = prep.request?.request) => {
         const state = policy(slot)
-        const forecast = (valuation: SessionState) => projectOverflow(valuation, { ...config, compactionAuto: prep.facts.capacity.auto,
+        const forecast = (valuation: SessionState) => projectOverflow(valuation, { ...config, compactionAuto: false,
             contextAwareness: { ...config.contextAwareness, overflowProtection: { ...config.contextAwareness.overflowProtection, enabled: true } } },
             view.messages, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex: view.anchorIndex,
                 prefixTexts: prep.fullViewRequired && request ? [

@@ -57,14 +57,25 @@ export async function readHandoverBoundary(
 export const isHandedOver = (view: Pick<CoreView, "enrolledSeq">, boundary: number | null): boolean =>
     boundary !== null && (view.enrolledSeq === undefined || boundary > view.enrolledSeq)
 
+// Activation wiring only, like the normalization-reader binding: no owner facts,
+// raw bodies or additional lifecycle are retained here.
+const handoverObservers = new WeakMap<object, (id: Session.ID) => void>()
+export function rejectHandedOver(core: object, id: Session.ID, view: Pick<CoreView, "enrolledSeq">, boundary: number | null): void {
+    if (!isHandedOver(view, boundary)) return
+    handoverObservers.get(core)?.(id)
+    throw new Error(ICM_NOT_MANAGING)
+}
+
 /** One activation-bound observation covers tool, CLI, timer and repair writers.
  * Preserve Core's result unchanged; cancellation prevents stale local publication. */
 export function observeHandoverContext(core: ContextDomain, setAside: (id: Session.ID) => void): ContextDomain {
-    return { ...core, commit: async (id, batch) => {
+    const context: ContextDomain = { ...core, commit: async (id, batch) => {
         const result = await core.commit(id, batch)
         if (!result.ok && result.rejected.some((item) => item.code === "handed-over")) setAside(id)
         return result
     } }
+    handoverObservers.set(context, setAside)
+    return context
 }
 
 export function commitRefusalMessage(result: { readonly rejected: readonly { readonly code: string }[] }): string {

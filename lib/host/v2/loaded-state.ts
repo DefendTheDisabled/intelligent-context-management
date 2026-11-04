@@ -6,6 +6,7 @@ import { createIcmV2State, decodeIcmV2State, type IcmV2State } from "./state"
 import type { RecordApplicationValued } from "./records/tool-bridge"
 import type { IcmV2Application } from "./state-commit"
 import { accountingDelta, accountingPriceIndex } from "./accounting-facts"
+import { readHandoverBoundary, scopeToHandover } from "./handover"
 
 export interface IcmV2NormalizationValue { readonly revision: number; readonly value: RecordApplicationValued }
 type NormalizationReader = (sessionID: Session.ID, view: View, state: IcmV2State, operation?: IcmV2Application) => Promise<readonly IcmV2NormalizationValue[]>
@@ -15,13 +16,24 @@ export function bindIcmV2NormalizationReader(context: object, read: Normalizatio
     normalizationReaders.set(context, read)
     return () => { if (normalizationReaders.get(context) === read) normalizationReaders.delete(context) }
 }
-export function pendingIcmV2Normalizations(view: View, state: IcmV2State): View["commits"] {
+export function pendingIcmV2Normalizations(view: View, state: IcmV2State, boundary: number | null = null): View["commits"] {
+    view = scopeToHandover(view, boundary)
     const prices = accountingPriceIndex({ commits: new Map(view.commits.map((commit) => [commit.revision, commit])) })
     return view.commits.filter((commit) => {
         const original = accountingDelta(commit.delta)
         return !!commit.normalized?.length && !!original?.management &&
             (commit.revision > state.normalizationsAdoptedThrough || (prices.get(commit.revision)?.revision ?? 0) <= commit.revision)
     }).sort((a, b) => a.revision - b.revision)
+}
+
+/** Metadata-only and deliberately UNSCOPED: historical block numbers cannot be reused. */
+export function observeBlockHighWater(state: IcmV2State, view: Pick<View, "records">): void {
+    for (const record of view.records) {
+        const meta = record.meta
+        if (meta && typeof meta === "object" && "blockId" in meta && typeof meta.blockId === "number" &&
+            Number.isSafeInteger(meta.blockId) && meta.blockId > state.blockLabelHighWater)
+            state.blockLabelHighWater = meta.blockId
+    }
 }
 
 /** R-76: copied readings have a parent's revision clock, even after K-8 is
@@ -55,19 +67,7 @@ export async function loadIcmV2State(
     const state = view.state ? decodeIcmV2State(view.state) : createIcmV2State()
     // Handover/return keeps historical records. Never reuse a live/retired bN;
     // this census must precede handover scoping of the record reader.
-    for (const record of view.records) {
-        const meta = record.meta
-        if (
-            meta &&
-            typeof meta === "object" &&
-            "blockId" in meta &&
-            typeof meta.blockId === "number" &&
-            Number.isSafeInteger(meta.blockId) &&
-            meta.blockId > state.blockLabelHighWater
-        ) {
-            state.blockLabelHighWater = meta.blockId
-        }
-    }
+    observeBlockHighWater(state, view)
     if (!view.population) throw new Error("ICM state load requires Core's latest population")
     let latest: number | null = view.population.boundary
     if (latest === 0) {
@@ -125,7 +125,13 @@ export async function loadIcmV2State(
     // Memory is ready for a compiler batch as its first real write. When no reset
     // is owed this alone causes NO commit: stored provenance remains until a write.
     state.writerSessionID = sessionID
-    const pending = pricing ? [] : pendingIcmV2Normalizations(view, state)
+    let pending = pricing ? [] : pendingIcmV2Normalizations(view, state)
+    if (pending.length) {
+        // Materialized pre-handover products are historical, not a current pricing
+        // obligation. Keep their original statistics/proof, not a live retry wedge.
+        view = scopeToHandover(view, await readHandoverBoundary(context, sessionID, view))
+        pending = pendingIcmV2Normalizations(view, state)
+    }
     if (!pending.length) return { state, resetOwed, normalizations: [] as readonly IcmV2NormalizationValue[] }
     const read = normalizationReaders.get(context)
     if (!read) {

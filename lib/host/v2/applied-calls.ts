@@ -35,6 +35,7 @@ import type { PolicyBasis, RecordsSession } from "./policy-view"
 import type { OwnerHooks } from "./owner-contract"
 import type { SelectAppliedCalls } from "./applied-call-policy"
 import { createRestorationObservation } from "./restoration-observation"
+import { readHandoverBoundary, scopeToHandover } from "./handover"
 import {
     prepareAppliedCallRestore,
     acceptedAppliedCallRestore,
@@ -86,6 +87,7 @@ async function readEvidence(
     view: CoreView,
     calls?: ReadonlySet<string>,
 ): Promise<Evidence> {
+    view = scopeToHandover(view, await readHandoverBoundary(core, sessionID, view))
     const ids = new Set<SessionMessage.ID>()
     const bySeq = new Map(view.rows.map((row) => [row.seq, row.id as SessionMessage.ID]))
     if (calls)
@@ -682,6 +684,7 @@ export function createAppliedCallReconciler(options: {
                         presented: false,
                         ...(bodies ? { bodies: true } : {}),
                     })
+                    view = scopeToHandover(view, await readHandoverBoundary(options.core, id, view))
                     observation.reconcile(run, view)
                 }
                 return view

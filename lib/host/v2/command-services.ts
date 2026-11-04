@@ -19,6 +19,7 @@ import { loadIcmV2State } from "./loaded-state"
 import { commitIcmV2StateRebased } from "./state-commit"
 import type { IcmV2State } from "./state"
 import { MISSING_INVOKER_MESSAGE } from "./shell"
+import { readHandoverBoundary, rejectHandedOver, scopeToHandover, commitRefusalMessage } from "./handover"
 
 type Proof = {
     source: "tool" | "session"
@@ -48,7 +49,7 @@ export function createIcmV2CommandServices(options: {
         if (activation.closed) throw new Error("ICM activation is closed")
         const slot = options.getSlot(id as Session.ID)
         if (!slot?.policy)
-            throw new Error("ICM has no runtime state for this session.")
+            throw new Error("ICM is not managing this session now; no runtime state is available.")
         return slot
     }
     const prove = async (payload: IpcPayload, check: () => void, expected?: Proof, view?: View): Promise<Proof> => {
@@ -71,6 +72,10 @@ export function createIcmV2CommandServices(options: {
         if (rows.length !== 1 || rows[0].id !== payload.messageID) throw new Error(unresolved)
         const row = rows[0]
         view ??= await context.view(id, { presented: false, boundary: "latest" })
+        check()
+        const handover = await readHandoverBoundary(context, id, view, true)
+        rejectHandedOver(context, id, view, handover)
+        view = scopeToHandover(view, handover)
         check()
         if (view.owner !== "icm") throw new Error(unresolved)
         const metadata = view.rows.find((item) => item.id === row.id)
@@ -220,6 +225,7 @@ export function createIcmV2CommandServices(options: {
                             accepted: (receipt) => { acceptedRevision = receipt.revision },
                             rebase: ({ view, state }) => compose(view, state),
                         })
+                        if (result.status === "rejected") throw new Error(commitRefusalMessage(result.result))
                         if (result.status === "committed") acceptedState = result.state
                         checkCommand()
                         if (result.status !== "committed") return false

@@ -7,6 +7,7 @@ import type { CoreView } from "./records/types"
 import type { ContextDomain, PreRenderFacts, View } from "./owner-contract"
 import type { Logger } from "../../logger"
 import { assertIcmReady, type IcmV2Application } from "./state-commit"
+import { readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
 
 /** Only source coordinates: false is a non-region, null a proved absent launch. */
 export type ForkRegionLaunch = number | null | false
@@ -85,15 +86,17 @@ export async function retireForkRegions(core: ContextDomain, facts: PreRenderFac
         ids: readonly string[]) => () => Promise<unknown>) {
     let view = initial
     for (let attempt = 0; attempt < 2; attempt++) {
-        let census = forkRegionCensus(view, known)
+        const handover = await readHandoverBoundary(core, facts.sessionID, view)
+        const scoped = scopeToHandover(view, handover)
+        let census = forkRegionCensus(scoped, known)
         let mapped: MappedRows | undefined
         if (census.unknown) {
             // Compatibility for compiler products written before launchSeq existed. This
             // exceptional read is not a cross-request raw/history cache.
             const raw = await core.bodies(facts.sessionID, undefined, { presented: false })
             current()
-            mapped = mapRows(facts.sessionID, raw as unknown as StoredRow[], view.rows)
-            census = forkRegionCensus(view, known, mapped)
+            mapped = mapRows(facts.sessionID, scopeHandoverBodies(view, raw, handover) as unknown as StoredRow[], scoped.rows)
+            census = forkRegionCensus(scoped, known, mapped)
         }
         if (!census.orphaned.size) return { view, launches: census.launches, committed: false }
         if (census.rawOrphaned.size) {

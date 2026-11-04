@@ -478,20 +478,6 @@ export function createIcmV2RequestDriver(options: {
             if (!entry || factsBySession.get(facts.sessionID) !== facts) return
             const policy = entry.policy!
             entry.boundary = facts.model
-            if (facts.capacity.auto === true && !entry.policy!.compactionMisconfigWarned) {
-                // Human-only observability of the boundary Core actually supplied. Mark before
-                // admission so retries cannot duplicate it; ordinary compaction keeps this flag.
-                entry.policy!.compactionMisconfigWarned = true
-                try {
-                    void options.warn(
-                        "[ICM] OpenCode auto-compaction detected; it needs to be disabled for ICM to function optimally. If left enabled, it will reduce agent context windows and degrade ICM performance.",
-                    ).catch((warning) =>
-                        logger(facts.sessionID).error("ICM compaction operator warning failed", { error: String(warning) }),
-                    )
-                } catch (warning) {
-                    logger(facts.sessionID).error("ICM compaction operator warning failed", { error: String(warning) })
-                }
-            }
             await options.accounting.preRender?.(facts)
             if (!current(facts.sessionID, entry, policy)) return
             try {

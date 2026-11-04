@@ -10,7 +10,8 @@ import { applyManagement } from "../../messages/apply-management"
 import { buildManagementActiveView } from "../../messages/target-classification"
 import { growManageableIdMap } from "../../messages/inject"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../../messages/async-task-return"
-import { loadIcmV2State, pendingIcmV2Normalizations } from "./loaded-state"
+import { loadIcmV2State, pendingIcmV2Normalizations, observeBlockHighWater } from "./loaded-state"
+import { handoverBoundaryOf, scopeToHandover, scopeHandoverBodies, rejectHandedOver } from "./handover"
 import { decodeIcmV2State } from "./state"
 import { buildToolIdList, generateStableId, stripIcmMessageIdTags } from "../../messages/utils"
 import { formatMessageRef } from "../../ref-grammar"
@@ -186,15 +187,18 @@ export async function readPolicyView(
         slot.boundary ??
         (newestAssistant?.model as IcmV2Boundary | undefined) ??
         "latest"
-    const view = await core.view(sessionID, {
+    const unscoped = await core.view(sessionID, {
         presented: false,
         boundary: selectedBoundary,
         bodies: true,
     })
+    const handover = handoverBoundaryOf(unscoped, bodies)
+    rejectHandedOver(core, sessionID, unscoped, handover)
+    const view = scopeToHandover(unscoped, handover)
     if (!view.population) throw new Error("ICM Core view omitted its named population")
     // Keep inherited, memory-only normalization until the child's first write.
     // Thereafter use the stored value from this CAS read, not stale entry memory.
-    const stored = view.state ? decodeIcmV2State(view.state) : null
+    const stored = unscoped.state ? decodeIcmV2State(unscoped.state) : null
     if (!operation && !pricing && stored && pendingIcmV2Normalizations(view, stored).length)
         throw new CorePreInstallRefusal("ICM normalization must settle before publishing a policy view")
     const ownerState =
@@ -204,14 +208,16 @@ export async function readPolicyView(
                       core,
                       sessionID,
                       selectedBoundary === "latest"
-                          ? view
+                           ? unscoped
                           : await core.view(sessionID, { presented: false, boundary: "latest" }),
                   )
               ).state
             : stored?.writerSessionID === sessionID
               ? stored
               : slot.ownerState
-    const mapped = mapRows(sessionID, bodies, view.rows, ownerState.importedCompanions)
+    observeBlockHighWater(ownerState, unscoped)
+    const mapped = mapRows(sessionID, scopeHandoverBodies(unscoped, bodies, handover), view.rows,
+        ownerState.importedCompanions.filter((seq) => handover === null || seq >= handover))
     for (const seq of mapped.skippedCompanions)
         logger.warn("ICM imported companion skipped; its current row shape does not prove a pair", {
             seq,

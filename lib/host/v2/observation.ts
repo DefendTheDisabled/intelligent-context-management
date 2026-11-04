@@ -75,7 +75,7 @@ export function createIcmV2Observation(core: ContextDomain, logger: Logger, rece
             throw error // the prior complete observation remains intact
         }
         return () => {
-            if (observations.get(entry) !== previous) return
+            if (observations.get(entry) !== previous || !entry.policy) return
             receipts?.observed(id, view.rows) // includes currently omitted receipts
             observations.set(entry, state)
             entry.policy!.historyHoldsNotice = state.holds

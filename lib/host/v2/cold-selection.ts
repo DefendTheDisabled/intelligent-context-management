@@ -24,6 +24,7 @@ import { observeReadingCurrency } from "../../state/reading-provenance"
 import { isAtOrBeforeAnchor } from "../../state/post-management-baseline"
 import { forkRegionCensus } from "./fork-regions"
 import { beginIcmApplication, type IcmV2Application } from "./state-commit"
+import { readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
 
 /** Controlled missing/obsolete preparation evidence, never a successful empty selection. */
 export class IcmV2RestoreSelectionRefusal extends CorePreInstallRefusal {
@@ -83,10 +84,12 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     const policy = ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness,
         (message, detail) => logger.warn(message, detail))
     if (!policy) throw new IcmV2RestoreSelectionRefusal("ICM restore selection has no enrolled counting policy")
-    const view = await context.view(facts.sessionID, { presented: false, boundary: facts.model, bodies: true })
+    let view = await context.view(facts.sessionID, { presented: false, boundary: facts.model, bodies: true })
     current()
     if (view.revision !== latest.revision || view.enrolledSeq !== latest.enrolledSeq)
         throw new IcmV2RestoreSelectionRefusal("ICM restore selection's Core revision/enrollment moved during its read")
+    const handover = await readHandoverBoundary(context, facts.sessionID, view)
+    view = scopeToHandover(view, handover)
     if (!view.population) throw new IcmV2RestoreSelectionRefusal("ICM restore selection requires the serving Core population")
     const admitted = enrollmentReading(view, facts.reading)
     const reading = admitted && admitted.seq >= view.population.boundary && !view.population.skipped.includes(admitted.seq)
@@ -123,7 +126,8 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     if (view.records.length) {
         const bodies = await context.bodies(facts.sessionID, undefined, { presented: false })
         current()
-        const mapped = mapRows(facts.sessionID, bodies as unknown as readonly StoredRow[], view.rows, loaded.state.importedCompanions)
+        const mapped = mapRows(facts.sessionID, scopeHandoverBodies(view, bodies, handover) as unknown as readonly StoredRow[], view.rows,
+            loaded.state.importedCompanions.filter((seq) => handover === null || seq >= handover))
         const foreign = forkRegionCensus(view, warm?.forkRegionLaunches, mapped).orphaned
         const readable = foreign.size ? { ...view, records: view.records.filter((entry) => !foreign.has(entry.id)) } : view
         // Historical decoding and the population projection remain M1b's; no new codec.

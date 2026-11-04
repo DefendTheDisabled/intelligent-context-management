@@ -3,6 +3,7 @@ import type { SessionMessage } from "@opencode/schema/session-message"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { PreRenderFacts } from "./owner-contract"
 import type { CoreCommit, CoreRecord, CoreRecordView, CoreView, RecordCore } from "./records/types"
+import { readHandoverBoundary, scopeToHandover } from "./handover"
 
 type InputRecord = Extract<CoreRecord, { field: "tool.input" }>
 export interface AppliedCallRestoredInput {
@@ -137,6 +138,7 @@ export async function prepareAppliedCallRestore(
     batch: Pick<CoreCommit, "records" | "retire" | "supersede">,
     observe?: ObserveTarget,
 ): Promise<readonly AppliedCallRestoredInput[]> {
+    view = scopeToHandover(view, await readHandoverBoundary(core, sessionID, view))
     const retire = new Set(batch.retire),
         replacements = new Map(batch.records.map((record) => [record.id, record]))
     const edges = new Map(
@@ -151,9 +153,10 @@ export async function prepareAppliedCallRestore(
     )
     if (!candidates.length) return []
     // A metadata-only view is sufficient until an actual restoration/supersession needs its old value.
-    const full = candidates.every((entry) => entry.record)
+    const raw = candidates.every((entry) => entry.record)
         ? view
         : await core.view(sessionID, { presented: false, bodies: true })
+    const full = scopeToHandover(raw, await readHandoverBoundary(core, sessionID, raw))
     const byID = new Map(full.records.map((entry) => [entry.id, entry]))
     const transitions = candidates.map((candidate): Transition => {
         const before = byID.get(candidate.id)
@@ -235,6 +238,7 @@ export async function readAppliedCallAccounting(
     let view = options.view ?? (await core.view(facts.sessionID, { presented: false }))
     if (view.revision !== facts.revision)
         throw new Error("ICM applied-call view revision differs from the request")
+    view = scopeToHandover(view, await readHandoverBoundary(core, facts.sessionID, view))
     const afterRevision = options.afterRevision ?? 0
     if (!Number.isSafeInteger(afterRevision) || afterRevision < 0 || afterRevision > view.revision)
         throw new Error("ICM applied-call reading revision is outside the current view")
@@ -254,8 +258,10 @@ export async function readAppliedCallAccounting(
             .flatMap((entry) => entry.targets),
     )
     if (!changedRows.size) return { revision: view.revision, afterRevision, calls: [] }
-    if (view.records.some((entry) => applied(entry) && !entry.record))
+    if (view.records.some((entry) => applied(entry) && !entry.record)) {
         view = await core.view(facts.sessionID, { presented: false, bodies: true })
+        view = scopeToHandover(view, await readHandoverBoundary(core, facts.sessionID, view))
+    }
     if (view.revision !== facts.revision)
         throw new Error("ICM applied-call view revision moved while reading bodies")
     const groups = new Map<string, CoreRecordView[]>()

@@ -21,6 +21,7 @@ import type { FinishedGraph } from "./compile"
 import type { CoreRecord } from "./types"
 import { beginIcmApplication, type IcmV2Application } from "../state-commit"
 import { planWithholdingRecovery, type WithholdingPublicationFence } from "../withholding"
+import { commitRefusalMessage } from "../handover"
 
 /** The accounting kernel prices the whole G/G' views with these ACTUAL input
  * overlays, not by re-running render-time CP-077 during its hiding lag. */
@@ -226,7 +227,7 @@ export function recordsToolBridge(
                 )
             if (!result.ok)
                 throw new CorePreInstallRefusal(
-                    `ICM Core refused records: ${JSON.stringify(result.rejected)}`,
+                    commitRefusalMessage(result),
                 )
             if (correction && !correction.ok)
                 logger.warn("ICM normalization correction rejected; initial commit is applied", {

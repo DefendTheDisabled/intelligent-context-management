@@ -1,4 +1,5 @@
 import type { Session } from "@opencode/schema/session"
+import { commitRefusalMessage } from "./handover"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionState, StagedOperation } from "../../state/types"
 import { createSessionState } from "../../state/state"
@@ -106,7 +107,7 @@ export function resetCompactedPolicy(policy: SessionState): void {
 export class IcmV2CommitRejected extends Error {
     constructor(readonly result: Extract<CommitResult, { ok: false }>) {
         super(
-            `ICM lifecycle state commit rejected: ${result.rejected.map((r) => r.code).join(", ")}`,
+            commitRefusalMessage(result),
         )
     }
 }

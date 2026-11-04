@@ -20,6 +20,7 @@ import type { IcmV2Accounting } from "./accounting"
 import type { RecordApplicationValued } from "./records/tool-bridge"
 import { refreshAccountingFacts, type AccountingFacts } from "./accounting-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
+import { readHandoverBoundary, scopeToHandover, commitRefusalMessage } from "./handover"
 
 /** Existing ACF S14 wire subset. Revisions are opaque; reset replaces the baseline.
  * Encoded rows are inspected only for dependency metadata, never retained. */
@@ -171,7 +172,8 @@ export function createWithholdingRecovery(options: {
         publication, publicationFence,
         async run(facts: PreRenderFacts, supplied?: View, admitted?: IcmV2Application, valid?: () => void): Promise<View | undefined> {
             const warm = options.getSlot(facts.sessionID)
-            if (supplied ? !hasWithholding(supplied) : !warm?.accounting?.withholdingIDs?.size) {
+            const scoped = supplied && scopeToHandover(supplied, await readHandoverBoundary(context, facts.sessionID, supplied))
+            if (scoped ? !hasWithholding(scoped) : !warm?.accounting?.withholdingIDs?.size) {
                 qualified.delete(facts.sessionID); return supplied
             }
             const subject = warm ?? {}
@@ -243,20 +245,21 @@ export function createWithholdingRecovery(options: {
                     revalue: async () => { throw new Error("ICM withholding-only commit unexpectedly normalized an omission") },
                 })
                 current()
-                if (!result.result.ok) throw new Error(`ICM withholding recovery refused: ${JSON.stringify(result.result.rejected)}`)
+                if (!result.result.ok) throw new Error(commitRefusalMessage(result.result))
                 const view = await context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
                 current()
                 if (view.revision !== result.result.revision) throw new Error("ICM withholding recovery was overtaken before publication")
-                const nextDependencies = dependencies({ mapped: basis.mapped, view }, facts.sessionID)
+                const currentView = scopeToHandover(view, await readHandoverBoundary(context, facts.sessionID, view))
+                const nextDependencies = dependencies({ mapped: basis.mapped, view: currentView }, facts.sessionID)
                 qualified.set(facts.sessionID, { ...nextDependencies,
                     metadata: retainedMetadata(nextDependencies, observedMetadata(fence, proof), fence.reset),
                     cursor: fence.revision, recordRevision: view.revision, model: modelKey(facts) })
                 if (warm) {
                     const draft = { accounting: warm.accounting, policy: warm.policy }
-                    refreshAccountingFacts(draft, view)
+                    refreshAccountingFacts(draft, currentView)
                     draft.accounting!.reasoning = warm.accounting?.reasoning
                     draft.accounting!.template = warm.accounting?.template
-                    await restoreRetirementFacts(draft.accounting!, view, enrollmentReading(view, facts.reading))
+                    await restoreRetirementFacts(draft.accounting!, currentView, enrollmentReading(view, facts.reading))
                     current()
                     const head = await context.view(facts.sessionID, { presented: false, boundary: "latest" })
                     current()
