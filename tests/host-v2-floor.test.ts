@@ -656,7 +656,7 @@ for (const failure of ["active", "throw", "timeout"] as const) test(`P0 + counts
     await accounting.preRender(t.f())
     const sent = await t.shown()
     const projected = await t.core.drive.project({ ...t.f(), assistantMessageID: id("next"), attempt: 0, ...sent })
-    assert.equal(t.core.drive.status(), failure === "active" ? "active" : "failing")
+    assert.equal(t.core.drive.status().status, failure === "active" ? "active" : "failing")
     assert.equal(!!projected, failure === "active")
     if (failure !== "active") { assert.equal(accounting.getFrame(SESSION), undefined); assert.ok(accounting.request(t.slot)?.view) }
     const outcome = await t.core.drive.floor({ ...await t.inputFor("late", 0), mode: "late", tailSeq: 6, target: 0,

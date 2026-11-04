@@ -841,9 +841,15 @@ test("T-COMP-3/4 stacked region revisions retain masked bodies across cold read 
 })
 
 // Exhaustive for the frozen Core RejectionCode union; these are STUBBED settlement cases.
+// Part 2 (C0 b8882ba): `handed-over` replaces `released`, and `floor-window` is new. Both run through
+// the same code-independent settlement invariants below (queue retained whole, nothing installed,
+// explicit retry commits once). The USER-FACING wording of those two refusals belongs to the W-5
+// mapping (`commitRefusalMessage`); the message equality in `failedHandler` is still the generic
+// CorePreInstallRefusal text for them until that mapping is wired into the tool path.
 const rejectionCodes: Record<RejectionCode, true> = {
     "stale-base": true,
-    released: true,
+    "handed-over": true,
+    "floor-window": true,
     "not-owner": true,
     "unknown-author": true,
     "unknown-target": true,

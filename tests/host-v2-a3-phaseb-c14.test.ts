@@ -192,7 +192,7 @@ test("C14 K8 real events and cold transient loss: command/activation writes, qui
         await h.core.drive.preRender({ sessionID: h.sid, agent: "build" as any, model, apiModelID: model.id,
             revision: snapshot.revision, reading: await h.reading(), notices: { requestOnly: "refuse", source: "user" },
             capacity: { context: 1_000_000, input: 1_000_000, output: 0, ceiling: 1_000_000, auto: false } })
-        assert.equal(h.core.drive.status(), "active")
+        assert.equal(h.core.drive.status().status, "active")
         assert.equal(h.state().contextAwareness.activated, true)
         assert.equal(h.state().initManagementUsedThisEpoch, true)
         assert.equal(h.state().contextAwareness.managementPhaseActive, false)

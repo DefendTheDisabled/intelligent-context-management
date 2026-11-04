@@ -540,20 +540,16 @@ test("C-5: readiness and v1 enrollment rules; primary disabled name still enroll
 })
 
 test("C-5: each ownership gate discriminates independently", async () => {
-    const cfg = config()
-    cfg.enabled = false
-    const disabled = harness(undefined, { cfg })
-    for (const candidate of [disabled]) {
-        assert.equal(
-            await candidate.owner.registration.owns(SESSION, facts().agent, facts().model),
-            false,
-        )
-        assert.equal(candidate.owner.sessions.size, 0)
-    }
+    // Part 2: `enabled: false` is no longer a term of this regular owner's predicate. A disabled
+    // activation never builds this owner; it registers the minimal declining owner instead
+    // (activation-services.ts, via FOUNDATION_OWNER), so the old "enabled gate" case has no subject here.
+    // A missing agent is OWNED: Core passes the agent through unchanged and an empty value must never
+    // hand an enrolled session over (the old expectation, `false`, is exactly the W-3 defect).
     assert.equal(
         await harness().owner.registration.owns(SESSION, "" as never, facts().model),
-        false,
+        true,
     )
+    // Control for the case above: a configured disabled name still declines, so `true` is not vacuous.
     const cfg2 = config()
     cfg2.contextAwareness.disabledAgents = ["build"]
     assert.equal(
@@ -617,9 +613,19 @@ test("C-5: first preRender changes the init-only template once, not on every rev
 test("C-5: per-plugin ctx identity, API failure, ordinary failure and absent capability", async () => {
     const h = harness()
     const wrong = harness(h.core, { context: h.core.asOwner("other-plugin") })
-    await wrong.owner.register()
-    await h.core.drive.enroll(facts())
+    // Part 2: Core binds the register caller to the declared owner identity, so offering the ICM owner
+    // through another plugin's context is a defect rejected AT REGISTRATION (ContextOwnerMismatch), not
+    // an inactive report and not an owner that is later outvoted at commit time.
+    await assert.rejects(
+        wrong.owner.register(),
+        (error: any) => error?._tag === "ContextOwnerMismatch" && error.caller === "other-plugin" && error.owner === "icm",
+    )
+    // The real owner registers through its own context and enrolls, so the foreign refusal below is
+    // discriminating (an unenrolled session would also say not-owner, which would prove nothing).
+    await h.owner.register()
+    assert.equal(await h.core.drive.enroll(facts()), true)
     const view = await h.core.domain.view(SESSION, { presented: false })
+    assert.equal(view.owner, "icm")
     assert.deepEqual(
         await wrong.owner.context.commit(SESSION, {
             base: view.revision,
@@ -721,7 +727,9 @@ test("C-5: dispatch all four request hooks, first-process template sync, budget 
     await assert.rejects(h.owner.register(), /already registered/)
     await h.registrationHandle.dispose()
     assert.equal(h.owner.sessions.size, 0)
-    assert.equal(h.core.drive.status(), "absent")
+    // The enrolled session stays Core-gated as managed while its owner is absent: neither native
+    // compaction nor an ICM hook runs (Part 2 status object, not the old bare string).
+    assert.deepEqual(h.core.drive.status(), { enrolled: true, owner: "icm", status: "absent", mode: "managed" })
 })
 
 test("C-5: typed bus filter handles move only, abort owns its subscription", async () => {

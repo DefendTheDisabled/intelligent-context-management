@@ -18,7 +18,6 @@ test("shared session record has only named defaults, with no lifecycle or policy
         preparedPopulation: null,
         queueBasis: null,
         shellResultSpans: new Map(),
-        released: false,
         forkRemap: null,
         forkRegionLaunches: new Map(),
         reconcilePending: false,

@@ -807,7 +807,8 @@ describe("CP-040 §5.5 — current region record copy and reconstruction", () =>
             assert.deepEqual(await h.core.domain.view(h.sid, { presented: false, bodies: true, boundary: "latest" }), parent,
                 "even a failed child preparation cannot mutate the parent")
             const entry = child.runtime.owner.sessions.get(sessionID)
-            const observed = { preparationError, status: child.core.drive.status(), validOwner: !!entry?.policy && !entry.released,
+            // Part 2: status() is an object; `released` no longer exists, so a valid owner is a live, current slot.
+            const observed = { preparationError, status: child.core.drive.status().status, validOwner: !!entry?.policy,
                 callback: callbackAfter.type === "synthetic" ? callbackAfter.text : null,
                 liveRegionProducts: after.records.filter((record) => (record.meta as any)?.kind === "region" && !record.retired && !record.masked).length,
                 policyRegionRevisions: entry?.policy ? Object.keys(entry.policy.manage.regionRevisions).length : null,

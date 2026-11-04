@@ -963,7 +963,8 @@ test("C0 defect path: restoration failure does not disable other owner work or c
     f.restart()
     f.setRejection({ ok: false, rejected: [{ code: "unknown-record" }] })
     await assert.doesNotReject(f.core.drive.preRender(facts()))
-    assert.notEqual(f.core.drive.status(), "failing")
+    // status() is an object since Part 2: comparing the object to a string would pass vacuously.
+    assert.notEqual(f.core.drive.status().status, "failing")
     assert.equal(f.unrelatedRuns, 1)
     assert.equal(f.warnings.length, 1)
     assert.equal(

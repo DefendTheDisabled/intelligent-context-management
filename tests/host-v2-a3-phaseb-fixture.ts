@@ -214,7 +214,7 @@ export async function createA3Fixture(options: {
         previous = id
         const f = { ...baseFacts(), reading: extra.reading === null ? undefined : extra.reading ?? await reading() }
         await core.drive.preRender(f)
-        assert.equal(core.drive.status(), "active", `real C0 preRender failed: ${JSON.stringify(logs.slice(-3))}`)
+        assert.equal(core.drive.status().status, "active", `real C0 preRender failed: ${JSON.stringify(logs.slice(-3))}`)
         const presented = core.drive.present({}, model)
         const converted = host.convert(presented.rows.map((row) => row.message), core.drive.snapshot().rows.map((row) => row.message),
             presented.labels, model)
@@ -246,7 +246,7 @@ export async function createA3Fixture(options: {
             boundary: model, request }
         const prepared = extra.finish === false ? undefined : await core.drive.prepared(preparedInput)
         if (extra.finish !== false) assert.ok(prepared)
-        assert.equal(core.drive.status(), "active", `actual prepared failed: ${JSON.stringify(logs.slice(-3))}`)
+        assert.equal(core.drive.status().status, "active", `actual prepared failed: ${JSON.stringify(logs.slice(-3))}`)
         return { event, f, request, sources, projection, prepared, preparedInput, labels: presented.labels,
             rows: presented.rows, tail: texts(event.tail!), trace: phaseTrace(runtime.owner.sessions.get(sid)!.policy!) }
     }
