@@ -37,7 +37,7 @@
  */
 
 import { createHash } from "node:crypto"
-import { classifyV2Callbacks, nativeCallbackSpan } from "../host/v2/async"
+import { classifyV2Callbacks, nativeCallbackSpan, type NativeCallbackOperands } from "../host/v2/async"
 import type { TextPart } from "@opencode-ai/sdk/v2"
 import type { WithParts } from "../state"
 import { stableCanonicalJson } from "../state/fingerprints"
@@ -704,9 +704,9 @@ export type AsyncCallbackClassificationMap = ReadonlyMap<string, AsyncTaskReturn
  * absent rather than present-and-negative. Declines and fail-closed negatives ARE present, with
  * their reason, because §10.3 requires those outcomes to be distinguishable from a not-found.
  */
-export const classifyAsyncCallbacks = (messages: readonly WithParts[]): AsyncCallbackClassificationMap => {
+export const classifyAsyncCallbacks = (messages: readonly WithParts[], operands?: NativeCallbackOperands): AsyncCallbackClassificationMap => {
     const outcomes = new Map(classifyLegacyAsyncCallbacks(messages))
-    for (const [id, outcome] of classifyV2Callbacks(messages)) outcomes.set(id, outcome)
+    for (const [id, outcome] of classifyV2Callbacks(messages, undefined, operands)) outcomes.set(id, outcome)
     return outcomes
 }
 

@@ -5,6 +5,7 @@ import type { Logger } from "../../logger"
 import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
 import { classifyAsyncCallbacks } from "../../messages/async-task-return"
 import { asyncLaunchOf, asyncCallbackOf } from "../tool-binding"
+import { callbackOperandClosure, type NativeCallbackOperands } from "./async"
 import { beginIcmApplication, type IcmV2Application } from "./state-commit"
 import { createIcmV2SessionState } from "./session-state"
 import { restorePolicyHistory } from "./lifecycle"
@@ -33,12 +34,13 @@ const hasWithholding = (view: View) => view.records.some((entry) => !entry.retir
     (entry.meta as { kind?: string } | undefined)?.kind === "withholding")
 function dependencies(basis: Pick<PolicyBasis, "mapped" | "view">, sessionID: string, ids?: ReadonlySet<string>): Dependencies {
     const rows = new Set<string>(), children = new Set<string>(), launches = new Map<string, { row: string; notification?: string; child?: string }>()
+    const regionRows = new Set<string>(), operands: NativeCallbackOperands = { callbacks: [], launches: [] }
     for (const message of basis.mapped.messages) for (const part of message.parts)
         if (part.type === "tool") {
             const launch = asyncLaunchOf({ type: "tool", id: part.callID, name: part.tool, state: part.state } as Parameters<typeof asyncLaunchOf>[0])
             launches.set(part.callID, { row: message.info.id, notification: launch?.notificationID, child: launch?.childID })
         }
-    const outcomes = classifyAsyncCallbacks(basis.mapped.messages)
+    const outcomes = classifyAsyncCallbacks(basis.mapped.messages, operands)
     for (const entry of basis.view.records.filter((entry) => ids ? ids.has(entry.id) : liveWithholding(entry))) {
         const target = entry.record && "target" in entry.record ? entry.record.target : undefined
         if (!target) continue
@@ -49,6 +51,7 @@ function dependencies(basis: Pick<PolicyBasis, "mapped" | "view">, sessionID: st
         const original = storedWithholdingRegion(entry, sessionID, basis.view.fork)
         if (original) children.add(original.original.childSessionId)
         const outcome = outcomes.get(target.messageID)
+        if (callback?.type === "synthetic" || original || outcome?.kind === "classified") regionRows.add(target.messageID)
         if (outcome?.kind !== "classified") continue
         children.add(outcome.witness.childSessionId)
         const parent = launches.get(outcome.witness.sourceTaskCallId)
@@ -56,6 +59,11 @@ function dependencies(basis: Pick<PolicyBasis, "mapped" | "view">, sessionID: st
     }
     for (const launch of launches.values())
         if (launch.notification && rows.has(launch.notification) || launch.child && children.has(launch.child)) rows.add(launch.row)
+    if (regionRows.size) {
+        const closure = callbackOperandClosure(operands, regionRows, children)
+        for (const row of closure.rows) rows.add(row)
+        for (const child of closure.children) children.add(child)
+    }
     return { rows, children }
 }
 const metadataDigest = (value: unknown) => createHash("sha256").update(stableCanonicalJson(JSON.parse(JSON.stringify(value)))).digest("hex")

@@ -11,8 +11,8 @@
     {
         "id": "r83-check-every-fork-child",
         "file": "lib/host/v2/fork-regions.ts",
-        "from": "if (!view.fork) return { launches, orphaned, unknown: false }",
-        "to": "if (true) return { launches, orphaned, unknown: false }",
+        "from": "if (!view.fork) return { launches, orphaned, rawOrphaned, unknown: false }",
+        "to": "if (true) return { launches, orphaned, rawOrphaned, unknown: false }",
         "tests": ["tests/region-persistence-v6.test.ts"],
         "pattern": "^R83 first cold child preparation retires the orphan and presents raw before owner installation$",
         "expect": "killed"
@@ -29,8 +29,8 @@
     {
         "id": "r83-known-absent-launch-is-orphaned",
         "file": "lib/host/v2/fork-regions.ts",
-        "from": "typeof launch === \"number\" && !assistants.has(launch)",
-        "to": "false",
+        "from": "if (launch === null || (typeof launch === \"number\" && !assistants.has(launch))) {\n            orphaned.add(entry.id)",
+        "to": "if (launch === null || (false)) {\n            orphaned.add(entry.id)",
         "tests": ["tests/region-persistence-v6.test.ts"],
         "pattern": "^R83 first cold child preparation retires the orphan and presents raw before owner installation$",
         "expect": "killed"

@@ -77,6 +77,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     wrapBodies?: (bodies: ContextDomain["bodies"]) => ContextDomain["bodies"]
     wrapCounters?: (registry: Awaited<ReturnType<typeof createOrdinaryCounterRegistry>>) => Awaited<ReturnType<typeof createOrdinaryCounterRegistry>>
     wrapChanges?: (changes: ReturnType<typeof createS14Fixture>) => ReturnType<typeof createS14Fixture>
+    changes?: false
     sessionID?: typeof SESSION
 } = {}): Promise<ServicesFixture> {
     const sessionID = inputs.sessionID ?? SESSION
@@ -117,7 +118,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     let applied!: ReturnType<typeof createAppliedCallReconciler>
     const ordinaryCounters = (inputs.wrapCounters ?? ((registry) => registry))(await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger }))
     const services = createIcmV2DriverServices({ context, config, logger, ordinaryCounters,
-        changes: (inputs.wrapChanges ?? ((changes) => changes))(createS14Fixture(() => core.drive.snapshot().rows, () => { calls.changes++ })),
+        changes: inputs.changes === false ? undefined : (inputs.wrapChanges ?? ((changes) => changes))(createS14Fixture(() => core.drive.snapshot().rows, () => { calls.changes++ })),
         getSlot: (sessionID) => owner?.sessions.get(sessionID),
         applied: (sessionID, plan, revision, restoration) => {
             if (plan && revision !== undefined) applied.applied(sessionID, plan, revision, restoration)

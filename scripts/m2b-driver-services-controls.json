@@ -470,8 +470,8 @@
     {
         "id": "ds-preparation-view-revision-coherence",
         "file": "lib/host/v2/cold-selection.ts",
-        "from": "if (view.revision !== latest.revision || view.released)",
-        "to": "if (view.released)",
+        "from": "if (view.revision !== latest.revision || view.released || view.enrolledSeq !== latest.enrolledSeq)",
+        "to": "if (view.released || view.enrolledSeq !== latest.enrolledSeq)",
         "tests": ["tests/host-v2-driver-services-guards.test.ts"],
         "pattern": "^Phase B guard: a real Core revision change between preparation views is a typed no-selection refusal$",
         "expect": "killed"

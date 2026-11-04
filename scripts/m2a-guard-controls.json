@@ -1555,5 +1555,59 @@
     "tests": ["tests/host-v2-a7-presentation.test.ts"],
     "pattern": "^R89 publication public execute launch status: same-head correlation restoration refuses obsolete clear$",
     "expect": "killed"
+  },
+  {
+    "id": "R89_FORK_RAW_FENCE_IS_LIVE_WH_ONLY",
+    "file": "lib/host/v2/fork-regions.ts",
+    "from": "if (rawDependent && meta.kind === \"withholding\" && !entry.masked) rawOrphaned.add(entry.id)",
+    "to": "if (rawDependent) rawOrphaned.add(entry.id)",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 no-WH ordinary region fork: common8d legacy producer retires the full batch without S14$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_FORK_MASKED_WH_IS_NOT_LIVE",
+    "file": "lib/host/v2/fork-regions.ts",
+    "from": "if (rawDependent && meta.kind === \"withholding\" && !entry.masked) rawOrphaned.add(entry.id)",
+    "to": "if (rawDependent && meta.kind === \"withholding\") rawOrphaned.add(entry.id)",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 no-WH ordinary region fork: common8d legacy producer with masked WH predecessor retires the full batch without S14$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_CALLBACK_OPERAND_PROOF_IS_INCLUDED",
+    "file": "lib/host/v2/withholding-recovery.ts",
+    "from": "const outcomes = classifyAsyncCallbacks(basis.mapped.messages, operands)",
+    "to": "const outcomes = classifyAsyncCallbacks(basis.mapped.messages)",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 publication public execute launch participant-child: same-head correlation restoration refuses obsolete clear$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_CALLBACK_OPERAND_CHILD_CONNECTIVITY",
+    "file": "lib/host/v2/async.ts",
+    "from": "if (callback.childID !== undefined) link(`r:${callback.row}`, `c:${callback.childID}`)",
+    "to": "if (false) link(`r:${callback.row}`, `c:${callback.childID}`)",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 publication public execute launch participant-child: same-head correlation restoration refuses obsolete clear$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_CALLBACK_OPERAND_EXACT_RESERVATIONS",
+    "file": "lib/host/v2/async.ts",
+    "from": "if (launch.notificationID !== undefined) link(`r:${launch.row}`, `r:${launch.notificationID}`)",
+    "to": "if (false) link(`r:${launch.row}`, `r:${launch.notificationID}`)",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 publication public execute launch participant-reservation: same-head correlation restoration refuses obsolete clear$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_CALLBACK_PROOF_IS_NOT_TRANSCRIPT_WIDE",
+    "file": "lib/host/v2/withholding-recovery.ts",
+    "from": "const closure = callbackOperandClosure(operands, regionRows, children)",
+    "to": "const closure = callbackOperandClosure(operands, new Set(basis.mapped.messages.map((message) => message.info.id)), children)",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 publication public execute launch participant-child: stable invalid correlation commits$",
+    "expect": "killed"
   }
 ]

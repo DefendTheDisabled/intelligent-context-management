@@ -69,7 +69,9 @@ export function forkRegionCensus(view: CoreView, known: ReadonlyMap<string, Fork
         launches.set(entry.id, launch)
         if (launch === null || (typeof launch === "number" && !assistants.has(launch))) {
             orphaned.add(entry.id)
-            if (rawDependent) rawOrphaned.add(entry.id)
+            // R89 fences live WH only. Ordinary regions and masked predecessors
+            // still participate in the complete R83 retirement batch above.
+            if (rawDependent && meta.kind === "withholding" && !entry.masked) rawOrphaned.add(entry.id)
         }
     }
     return { launches, orphaned, rawOrphaned, unknown }
@@ -86,7 +88,7 @@ export async function retireForkRegions(core: ContextDomain, facts: PreRenderFac
         let census = forkRegionCensus(view, known)
         let mapped: MappedRows | undefined
         if (census.unknown) {
-            // Compatibility for prototypes written before launchSeq existed. This
+            // Compatibility for compiler products written before launchSeq existed. This
             // exceptional read is not a cross-request raw/history cache.
             const raw = await core.bodies(facts.sessionID, undefined, { presented: false })
             current()

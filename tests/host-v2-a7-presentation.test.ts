@@ -30,13 +30,18 @@ import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
 import { createIcmV2Floor } from "../lib/host/v2/floor"
 import { createDistillTool } from "../lib/tools/distill"
 import { createExecuteTool } from "../lib/tools/execute"
-import { asyncLaunchOf, setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
+import { asyncLaunchOf, asyncCallbackOf, setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
 import type { ManageToolContext } from "../lib/tools/types"
 import { loadA3HostConversion } from "./host-v2-a3-phaseb-host"
 import { observeTestReadingRequest } from "./ordinary-epoch-fixture"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import { createWithholdingRecovery } from "../lib/host/v2/withholding-recovery"
 import { createS14Fixture } from "./instruments/icm3-s14-fixture"
+import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-task-return"
+import { buildRawMessageIndex } from "../lib/messages/active-representation"
+import { stableCanonicalJson } from "../lib/state/fingerprints"
+import { validateOutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph"
+import { isSummaryCompaction } from "../lib/host/v2/source"
 
 const tool = (call: string, name: string, input: object = {}) => ({ type: "tool", id: call, name,
     state: { status: "completed", input, content: [{ type: "text", text: "completed" }] },
@@ -59,7 +64,7 @@ const canonical = (messages: readonly WithParts[]) => messages.map((message) => 
             ? { type: "tool", callID: part.callID, tool: part.tool, state: { ...part.state, time: undefined } }
             : part.type === "text" || part.type === "reasoning" ? { type: part.type, text: part.text } : part) }))
 
-async function fixture(kind: "distill" | "withholding" | "drop" | "region", content = "raw output", callbackBody = "native body") {
+async function fixture(kind: "distill" | "withholding" | "drop" | "region", content = "raw output", callbackBody = "native body", participant?: "child" | "reservation") {
     const t = await setup({}, kind === "drop" ? "Edit applied successfully." : content,
         kind === "drop" ? { filePath: "a", oldString: "x", newString: "y" } : { path: "a" }, [], kind === "drop" ? "edit" : "read")
     t.config.tools.settings.appliedCallPlaceholders = false
@@ -69,13 +74,18 @@ async function fixture(kind: "distill" | "withholding" | "drop" | "region", cont
     body.content.unshift({ type: "text", text: "lead" })
     if (kind === "region") {
         const launch = tool("call_native", "subagent")
-        ;(launch.state as any).metadata = { status: "running", sessionID: "ses_a7_native_child", notificationID: id("callback") }
+        ;(launch.state as any).metadata = { status: "running", sessionID: "ses_a7_native_child",
+            ...(participant === "child" ? {} : { notificationID: id(participant === "reservation" ? "early" : "callback") }) }
         t.fake.drive.append(native(4, "launch", [launch]))
-        t.fake.drive.append({ seq: 5, message: decodeRow({ id: id("callback"), type: "synthetic",
+        if (participant) t.fake.drive.append({ seq: 5, message: decodeRow({ id: id("early"), type: "synthetic",
+            time: { created: 350 }, text: envelope("Reply written before your follow-up was read. The subagent is still working on the follow-up; its reply will follow.\n\nearly answer"),
+            description: "native work", metadata: { source: "subagent", childID: "ses_a7_native_child", agent: "build",
+                state: "completed", reply: id("early-answer") } }) })
+        t.fake.drive.append({ seq: participant ? 6 : 5, message: decodeRow({ id: id("callback"), type: "synthetic",
             time: { created: 400 }, text: envelope(callbackBody), description: "native work",
             metadata: { source: "subagent", childID: "ses_a7_native_child", state: "completed" } }) })
     }
-    t.fake.drive.append(native(stage.seq, "stage", [tool("call_stage", kind === "drop" ? "prune" : "extract-distill",
+    t.fake.drive.append(native(participant ? 7 : stage.seq, "stage", [tool("call_stage", kind === "drop" ? "prune" : "extract-distill",
         kind === "drop" ? { ids: ["msg0000"] } : { targets: [{ id: "msg0000", distillation: "distilled" }] })]))
     t.fake.drive.append(native(8, "execute", [tool("call_execute", "execute-management")]))
     return t
@@ -268,6 +278,71 @@ function sourceFunctions(source: string, names: readonly string[], bindings: Rec
     return new Function(...Object.keys(bindings), `${js}; return { ${names.join(", ")} }`)(...Object.values(bindings)) as Record<string, any>
 }
 
+/** Run the real common compiler for its pre-launchSeq region format.
+ * The immutable twin runs today's compiler over the same actual journal/rows. */
+async function ordinaryRegion(t: Fixture, text: string, immutable: boolean) {
+    const read = await readPolicyView(t.fake.domain, SESSION, t.slot, t.config, logger, "latest")
+    const key = asyncRegionKey({ kind: "async-task-return-region", parentMessageId: id("callback"),
+        partId: `${id("callback")}#0`, region: "task_result" })
+    const regions = structuredClone(read.basis.policyGraph.regions)
+    ;(regions[key] ??= []).push({ source: "extract-distill", representation: { kind: "extract-distill", text },
+        authoredKey: authoredAt(read.basis.mapped, stage.seq, stage.callId),
+        commit: { kind: "tool-call", messageId: id("execute"), partId: `${id("execute")}#0`, callId: "call_execute" } } as any)
+    const gitRoot = process.env.ICM_V1_ORACLE_GIT_ROOT || fileURLToPath(new URL("../", import.meta.url))
+    const compile = immutable ? compileRecordChange : sourceFunctions(execFileSync("git",
+        ["show", "8d1c9475:lib/host/v2/records/compile.ts"], { cwd: gitRoot, encoding: "utf8" }),
+    ["identity", "authorIdentity", "linkUnit", "compileRecordChange"], {
+        exports: {}, stableCanonicalJson, buildRawMessageIndex, validateOutputAuthorityCandidateGraph,
+        randomUUID, isSummaryCompaction, classifyAsyncCallbacks, asyncRegionKey, ICM_RECORD_META_VERSION: 2,
+    }).compileRecordChange
+    const compiled = compile(read.basis, { graph: read.basis.policyGraph.graph, regions, state: t.slot.ownerState!, delta: {} }, author)
+    assert.equal(compiled.records.length, 1)
+    const product = compiled.records[0]
+    assert.equal(product.meta.kind, "region")
+    assert.deepEqual(product.meta.region, { seq: 5, tag: "task_result", ...(immutable ? { launchSeq: 4 } : {}) },
+        "actual producer metadata, not an invented legacy/no-WH record")
+    await commit(t.fake, compiled.records, compiled.retire, author, SESSION, { supersede: compiled.supersede, units: compiled.units })
+    return product.id as string
+}
+
+for (const { immutable, maskedWH } of [{ immutable: false, maskedWH: false }, { immutable: true, maskedWH: false }, { immutable: false, maskedWH: true }])
+test(`R89 no-WH ordinary region fork: ${immutable ? "immutable coordinate" : "common8d legacy producer"}${maskedWH ? " with masked WH predecessor" : ""} retires the full batch without S14`, async () => {
+    const binding = setHostToolBinding(V2_HOST_BINDING), t = maskedWH ? (await regionWithholding(undefined, true)).t : await fixture("region")
+    let h: Awaited<ReturnType<typeof harness>> | undefined
+    try {
+        const originalCallback = (t.fake.drive.snapshot().rows.find((row) => row.message.id === id("callback"))!.message as any).text
+        assert.equal(typeof originalCallback, "string")
+        const older = (await t.fake.domain.view(SESSION, { presented: false, bodies: true })).records.map((entry) => entry.id)
+        const first = await ordinaryRegion(t, "first real product", immutable)
+        const head = await ordinaryRegion(t, "second real product", immutable)
+        const parent = await t.fake.domain.view(SESSION, { presented: false, bodies: true })
+        assert.ok(parent.records.find((entry) => entry.id === first)?.masked, "a genuine superseded predecessor must survive into the retirement batch")
+        assert.equal(parent.records.some((entry) => !entry.masked && (entry.meta as any)?.kind === "withholding"), false)
+        if (maskedWH) assert.equal(parent.records.filter((entry) => entry.masked && (entry.meta as any)?.kind === "withholding").length, 1)
+        t.fake.drive.reopen(id("launch"))
+        const sessionID = `ses_a7_no_wh_${immutable}_${maskedWH}` as typeof SESSION
+        const fork = t.fake.drive.fork({ sessionID, eventID: `evt_a7_no_wh_${immutable}_${maskedWH}`, through: 8 })
+        assert.equal(fork.snapshot.rows.some((row) => row.seq === 4), false, "real fork omits the reopened/unsettled launch")
+        for (const seq of [5, 6, 8]) assert.ok(fork.snapshot.rows.some((row) => row.seq === seq), "callback and both actual authors are copied")
+        h = await harness(undefined, { sessionID, snapshot: fork.snapshot, changes: false })
+        assert.equal((await h.core.domain.view(sessionID, { presented: false, bodies: true })).records.length, 2 + older.length,
+            "the orphan products really survive the native-shaped fork")
+        await h.prepare()
+        const after = await h.core.domain.view(sessionID, { presented: false, bodies: true })
+        assert.ok(after.records.find((entry) => entry.id === first)?.retired)
+        assert.ok(after.records.find((entry) => entry.id === head)?.retired)
+        const repairs = h.commits.filter((batch) => batch.retire?.includes(head))
+        assert.equal(repairs.length, 1)
+        assert.deepEqual(new Set(repairs[0].retire), new Set([...older, first, head]), "R83 still retires masked predecessors and the head together")
+        assert.equal(h.calls.changes, 0, "no live WH means no S14 capability or delta call, including the fork path")
+        if (!immutable) assert.ok(h.calls.allBodies > 0, "legacy provenance is still reconstructed from the exceptional real raw read")
+        const shown = await h.core.domain.bodies(sessionID, undefined, { presented: true, boundary: "latest" })
+        assert.ok(shown.some((row: any) => row.type === "synthetic" && row.text === originalCallback),
+            "restoration presents the actual original callback, not either managed predecessor")
+        assert.equal(decodeIcmV2State(after.state).stats.totalManageTokens, 0)
+    } finally { await h?.close(); binding() }
+})
+
 async function earlierM2Region(t: Fixture): Promise<CoreRecord> {
     const pin = "1d766b07887be61eca5b7f3e73bca2da93d4ce84"
     const gitRoot = process.env.ICM_V1_ORACLE_GIT_ROOT || fileURLToPath(new URL("../", import.meta.url))
@@ -289,8 +364,8 @@ async function earlierM2Region(t: Fixture): Promise<CoreRecord> {
     return record
 }
 
-async function regionWithholding(change?: (entry: OverflowWithheldRegionEntry) => void, old = false, noDigest = false) {
-    const body = "callback evidence ".repeat(1200), t = await fixture("region", "launch", body)
+async function regionWithholding(change?: (entry: OverflowWithheldRegionEntry) => void, old = false, noDigest = false, participant?: "child" | "reservation") {
+    const body = "callback evidence ".repeat(1200), t = await fixture("region", "launch", body, participant)
     await t.fake.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
         revision: t.reading.revision!, boundary: t.f.model, request: { messages: [], system: [], tools: [] } as any })
     t.fake.drive.reading({ assistantMessageID: id("reading"), tokens: t.reading.tokens })
@@ -533,21 +608,38 @@ test("R89 dispatch boundary: final publication fence follows AP evidence with no
     assert.equal(valid(moved), false, "the same real function with the fence before its AP await must fail")
 })
 
+// Participant cases: native early-answer shape plus contract-mutable metadata,
+// not a claim that the present native worker removes reply or rewrites history.
 for (const { tier0, restoreDuringValue, field } of [
     ...[false, true].flatMap((tier0) => [false, true].map((restoreDuringValue) => ({ tier0, restoreDuringValue, field: "child" }))),
     ...["description", "status", "receipt"].flatMap((field) => [false, true].map((restoreDuringValue) => ({ tier0: false, restoreDuringValue, field }))),
+    ...["participant-child", "participant-reservation"].flatMap((field) => [false, true].flatMap((tier0) => [false, true].map((restoreDuringValue) => ({ tier0, restoreDuringValue, field })))),
 ])
 test(`R89 publication ${tier0 ? "real T0" : "public execute"}${field === "description" ? " callback description" : field === "child" ? "" : ` launch ${field}`}: ${restoreDuringValue ? "same-head correlation restoration refuses obsolete clear" : "stable invalid correlation commits"}`, async () => {
-    const binding = setHostToolBinding(V2_HOST_BINDING), { t } = await regionWithholding()
+    const participant = field === "participant-child" ? "child" : field === "participant-reservation" ? "reservation" : undefined
+    const binding = setHostToolBinding(V2_HOST_BINDING), { t } = await regionWithholding(undefined, false, false, participant)
     const launchSource = t.fake.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
     launchSource.content.push(tool("call_r89_unrelated", "read")) // absent raw metadata maps to SDK {}, but is not a launch dependency
     let release!: () => void, entered!: () => void
     const waiting = new Promise<void>((resolve) => { entered = resolve })
     const barrier = new Promise<void>((resolve) => { release = resolve })
+    let participantChanged = false, returnedParticipant = false, returnedUnrelated = false
     const h = await harness((config) => {
         config.contextAwareness.overflowProtection.safetyMargin = 0
         config.contextAwareness.overflowProtection.operationalRoom = 0
-    }, { snapshot: t.fake.drive.snapshot(), reading: t.reading })
+    }, { snapshot: t.fake.drive.snapshot(), reading: t.reading,
+        wrapChanges: (next) => async (input) => {
+            const result = await next(input)
+            if (result.entries.some(({ message }) => message.id === id("stage") &&
+                (message.metadata as any)?.unrelatedToWhProof === true)) returnedUnrelated = true
+            if (!participantChanged) return result
+            // Native S14 returns the updated CURRENT row even for A -> B -> A.
+            // Extend this hash-net protocol double with that actual edit event;
+            // the new witness must not depend on its empty-net-delta behavior.
+            const actual = h.core.drive.snapshot().rows.find((row) => row.message.id === id("early"))!
+            returnedParticipant = true; participantChanged = false
+            return { ...result, entries: [...result.entries.filter((row) => row.message.id !== actual.message.id), actual] }
+        } })
     let seen = false, registration: Awaited<ReturnType<typeof h.context.register>> | undefined
     try {
         const f = await h.prepare(), entry = h.owner.sessions.get(SESSION)!, state = entry.policy!
@@ -555,6 +647,9 @@ test(`R89 publication ${tier0 ? "real T0" : "public execute"}${field === "descri
         await observeTestReadingRequest(state, t.reading.assistantMessageID, {
             providerId: f.model.providerID, modelId: f.model.id, apiModelId: f.apiModelID })
         const currentFacts = await h.prepare(t.reading, { ...f.capacity, input: 1000, ceiling: 1000 })
+        const fixedOperands = () => h.core.drive.snapshot().rows.filter((row) =>
+            row.message.id === id("callback") || row.message.id === id("launch")).map((row) => row.message)
+        const originalOperands = participant ? structuredClone(fixedOperands()) : undefined
         const converted = () => {
             const presented = h.core.drive.present({}, f.model)
             const value = loadA3HostConversion().convert(presented.rows.map((row) => row.message),
@@ -566,6 +661,16 @@ test(`R89 publication ${tier0 ? "real T0" : "public execute"}${field === "descri
             assistantMessageID: id("r89_request"), attempt: 0, request: initial.request, sources: initial.sources }
         await h.services.accounting.project(frameFacts)
         const changeLaunch = (child: string) => {
+            if (participant) {
+                const early = h.core.drive.snapshot().rows.find((row) => row.message.id === id("early"))!.message as any
+                if (child === "ses_a7_native_child") early.metadata.reply = id("early-answer")
+                else {
+                    delete early.metadata.reply
+                    if (participant === "reservation") early.metadata.childID = "ses_other_exact_claim"
+                }
+                participantChanged = true
+                return early
+            }
             if (field === "description") {
                 const callback = h.core.drive.snapshot().rows.find((row) => row.message.id === id("callback"))!.message as any
                 callback.description = child === "ses_a7_native_child" ? "native work" : "wrong native description"
@@ -583,6 +688,13 @@ test(`R89 publication ${tier0 ? "real T0" : "public execute"}${field === "descri
         changeLaunch("ses_invalid_before_writer")
         const pause = async (input: Parameters<typeof h.services.accounting.valueApplication>[0]) => {
             assert.ok(input.finished.withholding?.rawRetire?.includes("region-wh"), "genuine raw-dependent WH retirement candidate")
+            if (participant) {
+                const outcomes = classifyAsyncCallbacks(input.basis.mapped.messages)
+                assert.equal(outcomes.get(id("callback"))?.kind, "not-classified")
+                assert.equal(outcomes.get(id("early"))?.kind, participant === "child" ? "classified" : "not-classified",
+                    "the early row consumes the child-only launch or reserves the exact claim without consuming it")
+                if (participant === "reservation") assert.equal((outcomes.get(id("early")) as any)?.reason, "callback-source-mismatch")
+            }
             seen = true; entered(); await barrier
         }
         const bridge = recordsToolBridge(h.context, () => entry, h.config, h.logger, {
@@ -629,11 +741,22 @@ test(`R89 publication ${tier0 ? "real T0" : "public execute"}${field === "descri
         assert.equal(seen, true)
         if (restoreDuringValue) {
             changeLaunch("ses_a7_native_child")
-            const actual = h.core.drive.snapshot().rows.find((row) => row.message.id === id(field === "description" ? "callback" : "launch"))!.message as any
-            assert.equal(field === "description" ? actual.description : actual.content[0].state.metadata.sessionID,
-                field === "description" ? "native work" : "ses_a7_native_child", "update the actual current stored row, not a detached earlier snapshot")
-            if (field !== "description") assert.equal(asyncLaunchOf(actual.content[0])?.childID, "ses_a7_native_child",
-                "the actual native receipt is again a qualified launch, including status and receipt exclusions")
+            const actual = h.core.drive.snapshot().rows.find((row) => row.message.id === id(participant ? "early" : field === "description" ? "callback" : "launch"))!.message as any
+            if (participant) {
+                assert.equal(asyncCallbackOf(actual), undefined, "the previously participating row lost current recognition")
+                const view = await h.context.view(SESSION, { presented: false })
+                const mapped = mapRows(SESSION, h.core.drive.snapshot().rows.map((row) => row.message) as unknown as StoredRow[], view.rows)
+                assert.equal(classifyAsyncCallbacks(mapped.messages).get(id("callback"))?.kind, "classified",
+                    "restoring reply makes the original withheld final return valid again")
+            } else {
+                assert.equal(field === "description" ? actual.description : actual.content[0].state.metadata.sessionID,
+                    field === "description" ? "native work" : "ses_a7_native_child", "update the actual current stored row, not a detached earlier snapshot")
+                if (field !== "description") assert.equal(asyncLaunchOf(actual.content[0])?.childID, "ses_a7_native_child",
+                    "the actual native receipt is again a qualified launch, including status and receipt exclusions")
+            }
+        } else if (participant) {
+            const unrelated = h.core.drive.snapshot().rows.find((row) => row.message.id === id("stage"))!.message as any
+            unrelated.metadata = { ...unrelated.metadata, unrelatedToWhProof: true }
         }
         assert.equal((await h.context.view(SESSION, { presented: false })).revision, before.revision,
             "actual raw metadata edit leaves the Core presentation revision unchanged")
@@ -644,13 +767,20 @@ test(`R89 publication ${tier0 ? "real T0" : "public execute"}${field === "descri
             assert.match(error.detail, /dependencies changed/)
         }
         const after = await h.context.view(SESSION, { presented: false, bodies: true })
+        if (participant) {
+            assert.equal(returnedParticipant, true, "the fence actually received the current early row, not an empty fake delta")
+            assert.deepEqual(fixedOperands(), originalOperands, "the target and launch, including raw F and their metadata, never changed")
+        }
         if (restoreDuringValue) {
             assert.ok(after.records.find((entry) => entry.id === "region-wh" && !entry.retired))
             assert.equal(state.stagedOps[0], op, "same pending queue object remains usable")
             assert.deepEqual(state.stats, stats)
             assert.deepEqual(state.outputAuthority, graph)
             assert.equal(h.commits.some((batch) => batch.retire?.includes("region-wh")), false)
+            if (participant) { await h.prepare(t.reading); assert.equal(state.stagedOps[0], op) }
         } else {
+            if (participant) assert.equal(returnedUnrelated, true,
+                "stable consumption/reservation still commits when the same fence reports an unrelated metadata edit")
             assert.ok(after.records.find((entry) => entry.id === "region-wh")?.retired)
             if (!tier0) assert.equal(state.stagedOps.length, 0)
             else {
