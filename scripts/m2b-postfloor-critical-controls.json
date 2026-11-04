@@ -2,7 +2,7 @@
     {
         "id": "postfloor-critical-refresh-call",
         "file": "lib/host/v2/driver-services.ts",
-        "from": "refreshIcmV2CriticalOnOverflowFigure(policy, config, log, renderFigure,\n                getEffectiveInputBoundary(policy, { ...config, compactionAuto: facts.capacity.auto }))",
+        "from": "refreshIcmV2CriticalOnOverflowFigure(policy, config, log, renderFigure,\n                getEffectiveInputBoundary(policy, { ...config, compactionAuto: false }))",
         "to": "void 0",
         "tests": ["tests/host-v2-postfloor-critical.test.ts"],
         "pattern": "^post-floor critical: a proved late batch",

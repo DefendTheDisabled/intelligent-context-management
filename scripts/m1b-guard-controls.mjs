@@ -18,7 +18,15 @@ import { controlOutcome, matchedPassingTest } from "./m1b-control-outcome.mjs"
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const parent = "C:/Users/Sean/AppData/Local/Temp/opencode"
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
-const specPaths = process.argv.slice(2).filter((arg) => !["--preflight", "--m2a", "--m2c", "--m2b", "--m1f", "--m1g"].includes(arg))
+const idArgs = process.argv.slice(2).filter((arg) => arg.startsWith("--ids="))
+assert.ok(idArgs.length <= 1, "supply --ids only once")
+const selected = idArgs.length ? idArgs[0].slice("--ids=".length).split(",") : undefined
+if (selected) {
+    assert.ok(selected.every((id) => /^[A-Za-z0-9_-]+$/.test(id)), "select exact nonempty control IDs")
+    assert.equal(new Set(selected).size, selected.length, "selected IDs must be unique")
+}
+const specPaths = process.argv.slice(2).filter((arg) => !arg.startsWith("--ids=") &&
+    !["--preflight", "--m2a", "--m2c", "--m2b", "--m1f", "--m1g"].includes(arg))
 assert.ok(specPaths.length, "supply exact control-spec JSON paths")
 const campaign = process.argv.includes("--m2a")
     ? "M2a"
@@ -33,13 +41,16 @@ const campaign = process.argv.includes("--m2a")
         : "M1b"
 assert.ok(lstatSync(parent).isDirectory())
 const specs = specPaths.map((path) => ({ path: resolve(path), bytes: readFileSync(resolve(path)) }))
-const cases = specs.flatMap((spec) => {
+const allCases = specs.flatMap((spec) => {
     const parsed = JSON.parse(spec.bytes.toString("utf8"))
     assert.ok(Array.isArray(parsed), `Control spec must be a mutation array: ${spec.path}`)
     return parsed
 })
+assert.equal(new Set(allCases.map((item) => item.id)).size, allCases.length)
+if (selected) for (const id of selected)
+    assert.ok(allCases.some((item) => item.id === id), `selected control ID not found: ${id}`)
+const cases = selected ? allCases.filter((item) => selected.includes(item.id)) : allCases
 assert.ok(Array.isArray(cases) && cases.length > 0)
-assert.equal(new Set(cases.map((item) => item.id)).size, cases.length)
 for (const item of cases) {
     assert.match(item.id, /^[A-Za-z0-9_-]+$/)
     assert.ok((item.file.startsWith("lib/") || item.file === "server.ts" ||
@@ -117,6 +128,7 @@ const marker = {
     source,
     specSha256: sha(Buffer.concat(specs.map((spec) => spec.bytes))),
     specs: specs.map((spec) => ({ path: spec.path, sha256: sha(spec.bytes) })),
+    ...(selected ? { selectedIDs: selected } : {}),
     phase: "copying",
 }
 const mark = () => writeFileSync(join(root, "owner.json"), JSON.stringify(marker, null, 2) + "\n")
@@ -126,6 +138,10 @@ const manifest = []
 function copy(relative) {
     // The exclusion precedes even lstat/read. No secret-bearing fixture is opened or copied.
     if (basename(relative).toLowerCase().startsWith(".env")) return
+    // These retained A1 dependency installs are not portable C0 files and their
+    // owner markers bind them to the producing checkout. A selected A1 test can
+    // construct its own pinned assets; unrelated controls need only the export.
+    if (["a1-native", "a1-converter", "icm-test"].some((name) => relative === join(".c0", name))) return
     const input = join(source, relative),
         output = join(root, relative)
     const stat = lstatSync(input)

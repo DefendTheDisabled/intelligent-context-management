@@ -335,7 +335,7 @@
     {
         "id": "ds-cold-restoration-never-needs-live-kernel-slot",
         "file": "lib/host/v2/driver-services.ts",
-        "from": "if (!entry?.policy || entry.released) return",
+        "from": "if (!entry?.policy) return",
         "to": "if (false) return",
         "tests": ["tests/host-v2-driver-services.test.ts"],
         "pattern": "^Phase B R77: unprepared/foreign facts refuse; accepted cold facts do not call the slot-requiring kernel$",
@@ -470,8 +470,8 @@
     {
         "id": "ds-preparation-view-revision-coherence",
         "file": "lib/host/v2/cold-selection.ts",
-        "from": "if (view.revision !== latest.revision || view.released || view.enrolledSeq !== latest.enrolledSeq)",
-        "to": "if (view.released || view.enrolledSeq !== latest.enrolledSeq)",
+        "from": "if (view.revision !== latest.revision || view.enrolledSeq !== latest.enrolledSeq)",
+        "to": "if (view.enrolledSeq !== latest.enrolledSeq)",
         "tests": ["tests/host-v2-driver-services-guards.test.ts"],
         "pattern": "^Phase B guard: a real Core revision change between preparation views is a typed no-selection refusal$",
         "expect": "killed"

@@ -22,7 +22,19 @@ import {
     handoverBoundaryOf, scopeToHandover, scopeHandoverBodies, readHandoverBoundary,
     observeHandoverContext, rejectHandedOver, captureHandoverRefusal, ICM_NOT_MANAGING, commitRefusalMessage,
 } from "../lib/host/v2/handover"
-import { harness, id, initialRows, request } from "./host-v2-services-fixture"
+import { harness as createHarness, id, initialRows, request } from "./host-v2-services-fixture"
+
+// Expected-success operations are assertions too. A semantic refusal must be an
+// assertion failure, never credited as a syntax/import/runtime mutation kill.
+async function succeeds<T>(work: () => Promise<T>): Promise<T> {
+    let result!: T
+    await assert.doesNotReject(async () => { result = await work() })
+    return result
+}
+async function harness(...args: Parameters<typeof createHarness>) {
+    const h = await createHarness(...args)
+    return { ...h, prepare: (...input: Parameters<typeof h.prepare>) => succeeds(() => h.prepare(...input)) }
+}
 
 const logger: any = { debug() {}, warn() {}, error() {}, info() {}, forSession() { return this } }
 const config = () => { const value = deepCloneConfig(defaultConfig); value.snapshots = "off"; return value }
@@ -125,7 +137,7 @@ test("P2 enrollment: native compaction before any owner is retained when ICM fir
         assert.equal(core.drive.status().mode, "managed")
         assert.ok(view.enrolledSeq! > checkpoint.seq)
         assert.equal(entry.ownerState.compactionProcessedSeq, 0)
-        const read = await readPolicyView(h.context, SESSION, entry, h.config, h.logger)
+        const read = await succeeds(() => readPolicyView(h.context, SESSION, entry, h.config, h.logger))
         assert.equal(handoverBoundaryOf(view, await core.domain.bodies(SESSION, undefined, { presented: false })), null)
         assert.ok(read.basis.mapped.messages.some((message) => message.info.id === checkpoint.message.id))
     } finally { await h.close() }
@@ -137,18 +149,21 @@ test("P2 W2: enabled:false registers only a no-label declining owner and hands o
     await core.drive.enroll(facts())
     const cfg = config(); cfg.enabled = false
     const activation = new Activation(), registrations: any[] = [], reports: string[] = []
+    let disposals = 0
     const ctx = new Proxy({ context: { ...core.domain, register: async (input: any) => {
-        registrations.push(input); return core.domain.register(input)
+        registrations.push(input)
+        const handle = await core.domain.register(input)
+        return { dispose: async () => { disposals++; await handle.dispose() } }
     } } }, { get(target, key) {
         if (key !== "context") assert.fail(`disabled activation touched ${String(key)}`)
         return target.context
     } })
-    const result = await activateIcmV2Services(ctx as never, { activation, config: cfg, logger,
+    const result = await succeeds(() => activateIcmV2Services(ctx as never, { activation, config: cfg, logger,
         cli: "unused", shim: "unused", toast: async () => assert.fail("disabled activation toast"),
         reportInactive: async (message) => { reports.push(message) },
         createServices: () => assert.fail("disabled activation constructed policy services"),
         loadRuntime: async () => assert.fail("disabled activation imported the runtime"),
-    })
+    }))
     try {
         assert.equal(registrations.length, 1)
         assert.equal(Object.hasOwn(registrations[0], "labels"), false)
@@ -159,7 +174,7 @@ test("P2 W2: enabled:false registers only a no-label declining owner and hands o
         assert.deepEqual(reports, [])
         assert.ok((await core.domain.bodies(SESSION, undefined, { presented: false })).some((body) =>
             body.type === "compaction" && (body.metadata as any)?.acf?.handover?.owner === "icm"))
-    } finally { await result.dispose() }
+    } finally { await result.dispose(); await result.dispose(); assert.equal(disposals, 1) }
 })
 
 test("P2 W3: a missing agent is owned without a parent lookup", async () => {
@@ -220,7 +235,7 @@ test("P2 W4: another owner is an inactive report and is never displaced", async 
     const core = createFake(initialRows(), { sessionID: SESSION }), reports: string[] = []
     const first = await core.asOwner("other").register({ ...FOUNDATION_OWNER, owner: "other", owns: async () => true })
     try {
-        assert.equal(await registerIcmV2Owner(owner(core), async (message) => { reports.push(message) }), undefined)
+        assert.equal(await succeeds(() => registerIcmV2Owner(owner(core), async (message) => { reports.push(message) })), undefined)
         assert.equal(reports.length, 1)
         assert.match(reports[0], /inactive.*another context-management plugin/)
         await core.drive.enroll(facts())
@@ -245,7 +260,9 @@ test("P2 B2: copied call IDs decode only after H, preserve unscoped high-water, 
         assert.ok((await h.core.domain.commit(SESSION, { base: head.revision, author: { kind: "operator" }, records: [{
             id: "pre_h_block", kind: "carrier", anchor: id("goal"), text: "historical synthesis",
             meta: { v: 2, kind: "legacy-compress", blockId: 7 },
-        }], state: encodeIcmV2State({ ...before.ownerState, blockLabelHighWater: 0, importedCompanions: [1] }) })).ok)
+        }, { id: "pre_h_input", kind: "replace", field: "tool.input", target: { messageID: id("body"), callID: "call_read" },
+            value: { path: "applied placeholder" }, meta: { v: 2, kind: "applied-call", counter: "old", basis: "character" } }],
+            state: encodeIcmV2State({ ...before.ownerState, blockLabelHighWater: 0, importedCompanions: [1] }) })).ok)
         const handover = (await h.core.drive.handover())!
         assert.equal(await h.core.drive.returned(), true)
         await h.prepare()
@@ -253,7 +270,16 @@ test("P2 B2: copied call IDs decode only after H, preserve unscoped high-water, 
         assert.equal(slot.ownerState.blockLabelHighWater, 7)
         assert.equal(slot.policy!.outputAuthority.nextCompressBlockId, 8)
         assert.deepEqual(slot.ownerState.importedCompanions, [1], "scope never erases owner-state provenance")
-        const read = await readPolicyView(h.context, SESSION, slot, h.config, h.logger)
+        // The warm policy reader must repair an old low K-8 value itself; a cold
+        // load's preceding census must not accidentally make this check pass.
+        const low = { ...slot.ownerState, blockLabelHighWater: 0 }
+        const current = await h.core.domain.view(SESSION, { presented: false })
+        assert.ok((await h.core.domain.commit(SESSION, { base: current.revision, author: { kind: "operator" }, records: [], state: encodeIcmV2State(low) })).ok)
+        slot.ownerState = low
+        slot.policy!.outputAuthority.nextCompressBlockId = 1
+        const read = await succeeds(() => readPolicyView(h.context, SESSION, slot, h.config, h.logger))
+        assert.equal(slot.ownerState.blockLabelHighWater, 7)
+        assert.equal(slot.policy!.outputAuthority.nextCompressBlockId, 8)
         assert.ok(read.basis.view.rows.every((row) => row.seq >= handover.boundary.seq))
         assert.ok(read.basis.view.records.every((entry) => entry.createdSeq > handover.boundary.seq))
         assert.equal(h.logs.some((text) => text.includes("imported companion skipped")), false)
@@ -264,7 +290,7 @@ test("P2 B2: copied call IDs decode only after H, preserve unscoped high-water, 
             id: "post_h_edit", kind: "replace", field: "tool.output", target: { messageID: copy.id as never, callID: "call_read" }, value: "new distillation",
             meta: { v: 2, kind: "tool", source: "extract-distill", form: "extract-distill" },
         }] })).ok)
-        const next = await readPolicyView(h.context, SESSION, slot, h.config, h.logger)
+        const next = await succeeds(() => readPolicyView(h.context, SESSION, slot, h.config, h.logger))
         const tool = next.messages.flatMap((message) => message.parts).find((part) => part.type === "tool" && part.callID === "call_read")
         assert.equal(tool?.type === "tool" && "output" in tool.state && tool.state.output, "new distillation")
         const raw = await h.core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
@@ -276,6 +302,7 @@ test("P2 B2: copied call IDs decode only after H, preserve unscoped high-water, 
 })
 
 test("P2 B2 controls: unmarked compactions and copied marks are not handover boundaries", () => {
+  assert.doesNotThrow(() => {
     const view: any = { rows: [{ id: "msg_plain", seq: 1 }, { id: "msg_h", seq: 2 }, { id: "msg_copy", seq: 3 }], records: [], commits: [] }
     const plain = { id: "msg_plain", type: "compaction", status: "completed", metadata: {} }
     const hand = { id: "msg_h", type: "compaction", status: "completed", metadata: { acf: { handover: { owner: "icm" } } } }
@@ -285,6 +312,41 @@ test("P2 B2 controls: unmarked compactions and copied marks are not handover bou
     assert.equal(handoverBoundaryOf(view, [{ ...hand, status: "running" }]), null)
     assert.equal(scopeToHandover(view, null), view)
     assert.deepEqual(scopeHandoverBodies(view, [plain, hand, copy], 2).map((body) => body.id), ["msg_h", "msg_copy"])
+    for (const body of [
+        { ...hand, type: "user" }, { ...hand, metadata: null }, { ...hand, metadata: [] },
+        { ...hand, metadata: { acf: [] } }, { ...hand, metadata: { acf: {} } }, { ...hand, metadata: { acf: { handover: [] } } },
+        { ...hand, metadata: { acf: { handover: { owner: 42 } } } },
+    ]) assert.doesNotThrow(() => assert.equal(handoverBoundaryOf(view, [body]), null))
+    const later = { ...hand, id: "msg_later" }
+    const multiple = { ...view, rows: [...view.rows, { id: later.id, seq: 5 }] }
+    assert.equal(handoverBoundaryOf(multiple, [later, hand]), 5, "choose the latest mark, not array order")
+    assert.equal(handoverBoundaryOf(view, [{ ...hand, id: "msg_no_longer_in_view" }]), null)
+    // Mechanical cut contract, not a claim Core emits owner records/commits at H.
+    const equality = { ...view, records: [{ id: "before", createdSeq: 1 }, { id: "at", createdSeq: 2 }, { id: "after", createdSeq: 3 }],
+        commits: [{ revision: 1 }, { revision: 2 }, { revision: 3 }] }
+    const scoped = scopeToHandover(equality, 2)
+    assert.deepEqual(scoped.rows.map((row: any) => row.id), ["msg_h", "msg_copy"])
+    assert.deepEqual(scoped.records.map((record: { id: string }) => record.id), ["after"])
+    assert.deepEqual(scoped.commits.map((commit: { revision: number }) => commit.revision), [3])
+  })
+})
+
+test("P2 B2 metadata: ordinary paths skip header reads but explicit authority still reads an empty native session", async () => {
+    let reads = 0
+    const hand = { id: "msg_metadata_h", type: "compaction", status: "completed", metadata: { acf: { handover: { owner: "icm" } } } }
+    const core = { bodies: async (_id: unknown, ids: unknown) => { reads++; assert.deepEqual(ids, [hand.id]); return [hand] } } as unknown as Parameters<typeof readHandoverBoundary>[0]
+    const view: any = { rows: [{ id: hand.id, seq: 2, type: "compaction" }], records: [], commits: [] }
+    assert.equal(await succeeds(() => readHandoverBoundary(core, SESSION, { ...view, rows: [] })), null)
+    assert.equal(await succeeds(() => readHandoverBoundary(core, SESSION, { ...view, rows: [] }, true)), null)
+    assert.equal(reads, 0)
+    assert.equal(await succeeds(() => readHandoverBoundary(core, SESSION, view)), null)
+    assert.equal(reads, 0)
+    assert.equal(await succeeds(() => readHandoverBoundary(core, SESSION, view, true)), 2)
+    assert.equal(reads, 1)
+    assert.equal(await succeeds(() => readHandoverBoundary(core, SESSION, { ...view, records: [{ createdSeq: 1 }] })), 2)
+    assert.equal(reads, 2)
+    assert.equal(await succeeds(() => readHandoverBoundary(core, SESSION, { ...view, commits: [{ revision: 1 }] })), 2)
+    assert.equal(reads, 3)
 })
 
 test("P2 B2 cold: snapshot restart after return scopes copies and retains the block high-water", async () => {
@@ -304,12 +366,15 @@ test("P2 B2 cold: snapshot restart after return scopes copies and retains the bl
     } finally { await h.close() }
     const cold = await harness(undefined, { snapshot })
     try {
+        const unscoped = await cold.core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
+        assert.equal(decodeIcmV2State(unscoped.state).blockLabelHighWater, 0)
+        assert.equal((await succeeds(() => loadIcmV2State(cold.context, SESSION, unscoped))).state.blockLabelHighWater, 7)
         await cold.prepare()
         const entry = cold.owner.sessions.get(SESSION)!
         assert.equal(entry.ownerState.compactionProcessedSeq, boundary)
         assert.equal(entry.ownerState.blockLabelHighWater, 7)
         assert.equal(entry.policy!.outputAuthority.nextCompressBlockId, 8)
-        const read = await readPolicyView(cold.context, SESSION, entry, cold.config, cold.logger)
+        const read = await succeeds(() => readPolicyView(cold.context, SESSION, entry, cold.config, cold.logger))
         assert.ok(read.basis.view.rows.every((row) => row.seq >= boundary))
     } finally { await cold.close() }
 })
@@ -328,12 +393,14 @@ test("P2 B2 background: pre-H input and withholding heads are never retired or r
         await h.core.drive.handover(); await h.core.drive.returned()
         const before = (await h.core.domain.view(SESSION, { presented: false, bodies: true })).records
             .filter((entry) => ["old_input", "old_withholding"].includes(entry.id))
-        for (let n = 0; n < 3; n++) { await h.prepare(); await h.drainAppliedJobs() }
+        await h.prepare(); await h.drainAppliedJobs(); h.clearCalls()
+        for (let n = 0; n < 2; n++) { await h.prepare(); await h.drainAppliedJobs() }
         const after = (await h.core.domain.view(SESSION, { presented: false, bodies: true })).records
             .filter((entry) => ["old_input", "old_withholding"].includes(entry.id))
         assert.deepEqual(after, before)
         assert.equal(h.owner.sessions.get(SESSION)!.accounting!.withholdingIDs!.size, 0)
         assert.equal(h.owner.sessions.get(SESSION)!.accounting!.appliedIDs!.size, 0)
+        assert.equal(h.calls.allBodies, 0, "historical products cannot force full policy reads on ordinary returned steps")
     } finally { await h.close() }
 })
 
@@ -486,6 +553,24 @@ test("P2 auto: owned true and false both use the non-degraded input boundary wit
     }
 })
 
+test("P2 auto fallback: post-floor severity uses the known input window, not native-auto degradation", async () => {
+    const h = await harness((cfg) => { cfg.contextAwareness.thresholds = { advisory: 0, managementPhase: 0, critical: 1 } })
+    try {
+        const f = await h.prepare(undefined, { context: 1_000_000, input: 900_000, output: 50_000, auto: true, ceiling: 500_000 })
+        const entry = h.owner.sessions.get(SESSION)!, policy = entry.policy!
+        // Exercise the retained helper's explicit fallback, not a claim that a
+        // healthy prepared session normally lacks both nominal/usable fields.
+        policy.modelContextLimit = null
+        policy.contextAwareness.usableCapacity = undefined
+        policy.contextAwareness.criticalActive = false
+        policy.overflowEventThisStep = true
+        const event = h.event("input_fallback", "current input evidence ".repeat(20_000))
+        await succeeds(() => h.services.renderAfterFloor(event, f, entry))
+        assert.ok(policy.lastOverflowProjection!.projectedTokens > 9_000, "the actual figure exceeds one percent of the known input window")
+        assert.equal(policy.contextAwareness.criticalActive, true, "900k is known; the auto-on fallback would supply null and incorrectly use Infinity")
+    } finally { await h.close() }
+})
+
 test("P2 QAL: real floor window defers an input restoration until the next preparation", async () => {
     const fullInput = { targets: [{ id: "msg0001-abcdef", distillation: "retained findings and their warrant ".repeat(100) }] }
     const call = (callID: string, name: string, input: object) => ({ type: "tool", id: callID, name,
@@ -580,7 +665,7 @@ test("P2 B2 normalization: pre-H pending pricing cannot wedge return, and neithe
         const handover = (await core.drive.handover())!
         await core.drive.returned()
         const returned = await core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
-        const loaded = await loadIcmV2State(core.domain, SESSION, returned)
+        const loaded = await succeeds(() => loadIcmV2State(core.domain, SESSION, returned))
         assert.equal(reads, 1, "materialized historical products never invoke today's pricer")
         assert.deepEqual(loaded.normalizations, [])
         assert.equal(loaded.state.stats.totalManageTokens, 11_000, "the original estimated lifetime credit is retained, not silently claimed corrected")

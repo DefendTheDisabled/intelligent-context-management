@@ -594,15 +594,6 @@
     "expect": "killed"
   },
   {
-    "id": "REBASE_RELEASED_VIEW_NEVER_INVOKES_RECOMPUTATION",
-    "file": "lib/host/v2/state-commit.ts",
-    "from": "if (view.released) return { status: \"released\", rebased: true }",
-    "to": "if (view.released) { await write.rebase({ view, state: write.state, resetOwed: false }); return { status: \"released\", rebased: true } }",
-    "tests": ["tests/host-v2-state-commit.test.ts"],
-    "pattern": "^K-8 rebased writer observes release between stale refusal and fresh read$",
-    "expect": "killed"
-  },
-  {
     "id": "REBASE_DOES_NOT_OVERWRITE_AN_UNOWNED_RESET",
     "file": "lib/host/v2/state-commit.ts",
     "from": "fresh.resetOwed && !write.ownsReset",
@@ -1188,51 +1179,6 @@
     "expect": "killed"
   },
   {
-    "id": "COMPACTION_WARNING_REQUIRES_OBSERVED_AUTO_ON",
-    "file": "lib/host/v2/request-driver.ts",
-    "from": "facts.capacity.auto === true && !entry.policy!.compactionMisconfigWarned",
-    "to": "!entry.policy!.compactionMisconfigWarned",
-    "tests": ["tests/host-v2-compaction-warning.test.ts"],
-    "pattern": "^M2a compaction warning: stale facts and released owners cannot warn; observed false is not setup configuration$",
-    "expect": "killed"
-  },
-  {
-    "id": "COMPACTION_WARNING_CHECKS_EXISTING_ONESHOT",
-    "file": "lib/host/v2/request-driver.ts",
-    "from": "facts.capacity.auto === true && !entry.policy!.compactionMisconfigWarned",
-    "to": "facts.capacity.auto === true",
-    "tests": ["tests/host-v2-compaction-warning.test.ts"],
-    "pattern": "^M2a compaction warning: actual native sink, once through compaction; false stays silent and cold scope is fresh$",
-    "expect": "killed"
-  },
-  {
-    "id": "COMPACTION_WARNING_MARKS_BEFORE_ADMISSION",
-    "file": "lib/host/v2/request-driver.ts",
-    "from": "entry.policy!.compactionMisconfigWarned = true",
-    "to": "entry.policy!.compactionMisconfigWarned = false",
-    "tests": ["tests/host-v2-compaction-warning.test.ts"],
-    "pattern": "^M2a compaction warning: a held operator promise never blocks peer preparation or duplicates admission$",
-    "expect": "killed"
-  },
-  {
-    "id": "COMPACTION_WARNING_DOES_NOT_WAIT_FOR_OPERATOR",
-    "file": "lib/host/v2/request-driver.ts",
-    "from": "void options.warn(\n                        \"[ICM] OpenCode auto-compaction detected;",
-    "to": "await options.warn(\n                        \"[ICM] OpenCode auto-compaction detected;",
-    "tests": ["tests/host-v2-compaction-warning.test.ts"],
-    "pattern": "^M2a compaction warning: a held operator promise never blocks peer preparation or duplicates admission$",
-    "expect": "killed"
-  },
-  {
-    "id": "COMPACTION_WARNING_EMITS_ON_HUMAN_PORT",
-    "file": "lib/host/v2/request-driver.ts",
-    "from": "void options.warn(\n                        \"[ICM] OpenCode auto-compaction detected;",
-    "to": "void Promise.resolve(\n                        \"[ICM] OpenCode auto-compaction detected;",
-    "tests": ["tests/host-v2-compaction-warning.test.ts"],
-    "pattern": "^M2a compaction warning: actual native sink, once through compaction; false stays silent and cold scope is fresh$",
-    "expect": "killed"
-  },
-  {
     "id": "POSTFLOOR_RETAINS_UNWOUND_TERMINAL",
     "file": "lib/host/v2/request-driver.ts",
     "from": "capture(event, facts, entry, true, draft.terminal)",
@@ -1280,8 +1226,8 @@
   {
     "id": "F1_C9_REQUIRES_LIVE_SLOT",
     "file": "lib/host/v2/policy-event.ts",
-    "from": "authority.getSlot(sessionID) === entry && !entry.released",
-    "to": "true && !entry.released",
+    "from": "authority.active() && authority.getSlot(sessionID) === entry",
+    "to": "authority.active()",
     "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
     "pattern": "^F1 C9: missed release delivery still loses the live slot on reenrollment$",
     "expect": "killed"
@@ -1293,15 +1239,6 @@
     "to": "authority.getSlot(sessionID) === entry",
     "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
     "pattern": "^F1 C9: unchanged current rows do no IO but a closed activation grants no unchanged success$",
-    "expect": "killed"
-  },
-  {
-    "id": "F1_C9_RELEASED_ENTRY_IS_NOT_CURRENT",
-    "file": "lib/host/v2/policy-event.ts",
-    "from": "authority.getSlot(sessionID) === entry && !entry.released",
-    "to": "authority.getSlot(sessionID) === entry",
-    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
-    "pattern": "^F1 C9: a released current-looking slot grants no unchanged success or extra read$",
     "expect": "killed"
   },
   {
@@ -1496,8 +1433,8 @@
   {
     "id": "R88_CURRENT_RESTORE_PRUNING",
     "file": "lib/host/v2/accounting-facts.ts",
-    "from": "await restoreRetirementFacts(draft.accounting!, view, enrollmentReading(view, facts.reading))",
-    "to": "await restoreRetirementFacts(draft.accounting!, view, facts.reading)",
+    "from": "await restoreRetirementFacts(draft.accounting!, scoped, enrollmentReading(view, facts.reading))",
+    "to": "await restoreRetirementFacts(draft.accounting!, scoped, facts.reading)",
     "tests": ["tests/host-v2-driver-services.test.ts"],
     "pattern": "^R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E modern reading \\(raw first enrollment\\)$",
     "expect": "killed"
@@ -1613,7 +1550,7 @@
   {
     "id": "CLI_F1_ORIGINAL_ENTRY_LIFETIME",
     "file": "lib/host/v2/command-services.ts",
-    "from": "activation.closed || options.getSlot(id as Session.ID) !== entry || entry.released || entry.policy !== policy",
+    "from": "activation.closed || options.getSlot(id as Session.ID) !== entry || entry.policy !== policy",
     "to": "activation.closed || entry.policy !== policy",
     "tests": ["tests/host-v2-cli-lifetime.test.ts"],
     "pattern": "^CLI-F1 IPC: replacement during author proof cannot authorize the surviving raw invoker for A$",
