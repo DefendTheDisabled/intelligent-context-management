@@ -150,7 +150,7 @@ export async function ensureAccountingFacts(
     draft.accounting!.reasoning = old?.reasoning
     draft.accounting!.template = old?.template
     observeAccountingTemplate(draft.accounting!, view.template, view.revision, view.state)
-    await restoreRetirementFacts(draft.accounting!, view, admitIcmV2Reading(view, facts.reading))
+    await restoreRetirementFacts(draft.accounting!, view, enrollmentReading(view, facts.reading))
     if (old) debug("ICM accounting revision refresh", {
         expected: old.expectedRevision, observed: facts.revision, loaded: view.revision,
     })

@@ -21,7 +21,7 @@ import type { SelectAppliedCalls } from "./applied-call-policy"
 import { canonicalCountingView, policyAnchor } from "./canonical-counting"
 import { mapRows, type StoredRow } from "./evidence"
 import { loadContextRuntime } from "./capability"
-import { admitIcmV2Reading, enrollmentReading, loadIcmV2State, pendingIcmV2Normalizations } from "./loaded-state"
+import { enrollmentReading, loadIcmV2State, pendingIcmV2Normalizations } from "./loaded-state"
 import type { IcmV2OwnerSession } from "./owner"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, View } from "./owner-contract"
 import { readPolicyView } from "./policy-view"
@@ -39,7 +39,7 @@ import { forkRegionCensus, retireForkRegions } from "./fork-regions"
 import { refreshAccountingFacts, observeAccountingTemplate } from "./accounting-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
 import { createWithholdingRecovery, type SessionChanges } from "./withholding-recovery"
-import { storedWithholdingRegion } from "./withholding"
+import { storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
 import { applyPolicyHistory } from "./lifecycle"
 
 export { IcmV2RestoreSelectionRefusal } from "./cold-selection"
@@ -51,6 +51,8 @@ export interface IcmV2ComposedDriverServices extends IcmV2DriverServices {
     floor: IcmV2Floor
     floorFacts: IcmV2Floor["facts"]
     toolBridge: ReturnType<typeof recordsToolBridge>
+    /** Same activation-owned fence used by both publication adapters. */
+    publicationFence: WithholdingPublicationFence
     getState(sessionID: string): NonNullable<IcmV2OwnerSession["policy"]>
     /** Context checks are installed here; parent supplies the typed lifecycle/raw-view call. */
     resetDelivery: ReturnType<typeof createIcmV2ResetDelivery>
@@ -256,7 +258,8 @@ export function createIcmV2DriverServices(options: {
                 return prepared
             }
             const slot = options.getSlot(facts.sessionID)
-            const result = await retireForkRegions(context, facts, view, slot?.forkRegionLaunches ?? new Map(), logger, current, operation)
+            const result = await retireForkRegions(context, facts, view, slot?.forkRegionLaunches ?? new Map(), logger, current, operation,
+                withholding.publication)
             current()
             if (slot) slot.forkRegionLaunches = result.launches
             if (slot?.accounting && result.view.revision > slot.accounting.expectedRevision) {
@@ -265,7 +268,7 @@ export function createIcmV2DriverServices(options: {
                 slot.accounting!.reasoning = old.reasoning
                 slot.accounting!.template = old.template
                 observeAccountingTemplate(slot.accounting!, result.view.template, result.view.revision, result.view.state)
-                await restoreRetirementFacts(slot.accounting!, result.view, admitIcmV2Reading(result.view, facts.reading))
+                await restoreRetirementFacts(slot.accounting!, result.view, enrollmentReading(result.view, facts.reading))
                 current()
             }
             const prepared = (await withholding.run(facts, result.view, operation, current)) ?? result.view
@@ -280,7 +283,8 @@ export function createIcmV2DriverServices(options: {
         restoreSelection.invalidate(args[0])
         options.applied(...args)
     }
-    const floor = createIcmV2Floor({ ...kernel, context, getSlot, config, logger, select, applied })
+    const floor = createIcmV2Floor({ ...kernel, context, getSlot, config, logger, select, applied,
+        publicationFence: withholding.publicationFence })
     const settle = async (facts: PreRenderFacts) => {
         const slot = options.getSlot(facts.sessionID)
         if (!slot) return // The existing cold-selection read owns unpublished restoration.
@@ -360,6 +364,7 @@ export function createIcmV2DriverServices(options: {
     const accounting = { ...kernel, select, applied, preRender, prepared, project, floor: floor.floor }
     const toolBridge = recordsToolBridge(context, getSlot, config, logger, {
         select, valueApplication: kernel.valueApplication, revalue: kernel.revalue, applied,
+        publicationFence: withholding.publicationFence,
     })
 
     const render = async (event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession,
@@ -448,6 +453,7 @@ export function createIcmV2DriverServices(options: {
 
     return {
         accounting, floor, preRender, settle, floorFacts: floor.facts, toolBridge, getState, select, resetDelivery,
+        publicationFence: withholding.publicationFence,
         prepareRestoreSelection: restoreSelection.prepare,
         invalidateSelection: restoreSelection.invalidate,
         forget(id) {

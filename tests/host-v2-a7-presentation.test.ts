@@ -3,6 +3,7 @@ import test from "node:test"
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { fileURLToPath } from "node:url"
+import { readFileSync } from "node:fs"
 import ts from "typescript"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
@@ -25,6 +26,17 @@ import { buildOverflowReplacementNotice, buildOverflowRegionReplacementNotice, c
 import { withholdingLocatorDigest, storedWithholdingRegion, withholdingKey, liveWithholding } from "../lib/host/v2/withholding"
 import type { OverflowWithheldRegionEntry } from "../lib/state/types"
 import { decodeIcmV2State } from "../lib/host/v2/state"
+import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
+import { createIcmV2Floor } from "../lib/host/v2/floor"
+import { createDistillTool } from "../lib/tools/distill"
+import { createExecuteTool } from "../lib/tools/execute"
+import { asyncLaunchOf, setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
+import type { ManageToolContext } from "../lib/tools/types"
+import { loadA3HostConversion } from "./host-v2-a3-phaseb-host"
+import { observeTestReadingRequest } from "./ordinary-epoch-fixture"
+import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
+import { createWithholdingRecovery } from "../lib/host/v2/withholding-recovery"
+import { createS14Fixture } from "./instruments/icm3-s14-fixture"
 
 const tool = (call: string, name: string, input: object = {}) => ({ type: "tool", id: call, name,
     state: { status: "completed", input, content: [{ type: "text", text: "completed" }] },
@@ -491,6 +503,233 @@ test("F2 S14 dependency fence rejects an obsolete clear before Core; recovery is
         await h.prepare(t.reading)
         assert.equal(h.commits.some((batch) => batch.retire?.includes("region-wh")), false)
         assert.ok(h.owner.sessions.get(SESSION))
+    } finally { await h.close() }
+})
+
+test("R89 dispatch boundary: final publication fence follows AP evidence with no intervening await", () => {
+    const source = readFileSync(new URL("../lib/host/v2/records/compile.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n")
+    const valid = (text: string) => {
+        const file = ts.createSourceFile("compile.ts", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+        let body: ts.Block | undefined
+        file.forEachChild((node) => {
+            if (ts.isFunctionDeclaration(node) && node.name?.text === "writeFinishedGraph") body = node.body
+        })
+        assert.ok(body)
+        const awaits: ts.AwaitExpression[] = []
+        const visit = (node: ts.Node) => { if (ts.isAwaitExpression(node)) awaits.push(node); node.forEachChild(visit) }
+        visit(body)
+        const one = (name: string) => {
+            const found = awaits.filter((node) => ts.isCallExpression(node.expression) && node.expression.expression.getText(file) === name)
+            assert.equal(found.length, 1, name)
+            return found[0].getStart(file)
+        }
+        const ap = one("prepareAppliedCallRestore"), fence = one("options.beforeCommit"), dispatch = one("core.commit")
+        return ap < fence && fence < dispatch && !awaits.some((node) => node.getStart(file) > fence && node.getStart(file) < dispatch)
+    }
+    assert.equal(valid(source), true)
+    const moved = source.replace("    await options.beforeCommit?.()\n", "").replace(
+        "        restoredInputs = await prepareAppliedCallRestore", "        await options.beforeCommit?.()\n        restoredInputs = await prepareAppliedCallRestore")
+    assert.notEqual(moved, source)
+    assert.equal(valid(moved), false, "the same real function with the fence before its AP await must fail")
+})
+
+for (const { tier0, restoreDuringValue, field } of [
+    ...[false, true].flatMap((tier0) => [false, true].map((restoreDuringValue) => ({ tier0, restoreDuringValue, field: "child" }))),
+    ...["description", "status", "receipt"].flatMap((field) => [false, true].map((restoreDuringValue) => ({ tier0: false, restoreDuringValue, field }))),
+])
+test(`R89 publication ${tier0 ? "real T0" : "public execute"}${field === "description" ? " callback description" : field === "child" ? "" : ` launch ${field}`}: ${restoreDuringValue ? "same-head correlation restoration refuses obsolete clear" : "stable invalid correlation commits"}`, async () => {
+    const binding = setHostToolBinding(V2_HOST_BINDING), { t } = await regionWithholding()
+    const launchSource = t.fake.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
+    launchSource.content.push(tool("call_r89_unrelated", "read")) // absent raw metadata maps to SDK {}, but is not a launch dependency
+    let release!: () => void, entered!: () => void
+    const waiting = new Promise<void>((resolve) => { entered = resolve })
+    const barrier = new Promise<void>((resolve) => { release = resolve })
+    const h = await harness((config) => {
+        config.contextAwareness.overflowProtection.safetyMargin = 0
+        config.contextAwareness.overflowProtection.operationalRoom = 0
+    }, { snapshot: t.fake.drive.snapshot(), reading: t.reading })
+    let seen = false, registration: Awaited<ReturnType<typeof h.context.register>> | undefined
+    try {
+        const f = await h.prepare(), entry = h.owner.sessions.get(SESSION)!, state = entry.policy!
+        state.contextAwareness.managementPhaseActive = true
+        await observeTestReadingRequest(state, t.reading.assistantMessageID, {
+            providerId: f.model.providerID, modelId: f.model.id, apiModelId: f.apiModelID })
+        const currentFacts = await h.prepare(t.reading, { ...f.capacity, input: 1000, ceiling: 1000 })
+        const converted = () => {
+            const presented = h.core.drive.present({}, f.model)
+            const value = loadA3HostConversion().convert(presented.rows.map((row) => row.message),
+                h.core.drive.snapshot().rows.map((row) => row.message), presented.labels, f.model)
+            return { ...value, request: { messages: value.messages, system: [], tools: [] } as unknown as Parameters<typeof h.services.accounting.project>[0]["request"] }
+        }
+        const initial = converted()
+        const frameFacts = { ...currentFacts, revision: entry.accounting!.expectedRevision,
+            assistantMessageID: id("r89_request"), attempt: 0, request: initial.request, sources: initial.sources }
+        await h.services.accounting.project(frameFacts)
+        const changeLaunch = (child: string) => {
+            if (field === "description") {
+                const callback = h.core.drive.snapshot().rows.find((row) => row.message.id === id("callback"))!.message as any
+                callback.description = child === "ses_a7_native_child" ? "native work" : "wrong native description"
+                return callback
+            }
+            const launch = h.core.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
+            const metadata = launch.content[0].state.metadata
+            if (field === "status") metadata.status = child === "ses_a7_native_child" ? "running" : "completed"
+            else if (field === "receipt") {
+                if (child === "ses_a7_native_child") delete metadata.receipt
+                else metadata.receipt = "joined-async"
+            } else metadata.sessionID = child
+            return launch
+        }
+        changeLaunch("ses_invalid_before_writer")
+        const pause = async (input: Parameters<typeof h.services.accounting.valueApplication>[0]) => {
+            assert.ok(input.finished.withholding?.rawRetire?.includes("region-wh"), "genuine raw-dependent WH retirement candidate")
+            seen = true; entered(); await barrier
+        }
+        const bridge = recordsToolBridge(h.context, () => entry, h.config, h.logger, {
+            select: h.services.select, publicationFence: h.services.publicationFence,
+            valueApplication: async (input) => { await pause(input); return h.services.accounting.valueApplication(input) },
+            revalue: h.services.accounting.revalue, applied: h.services.accounting.applied,
+        })
+        const context: ManageToolContext = { client: { session: { messages: async () => { throw new Error("unexpected SDK history") },
+            prompt: async () => {} } } as any, getState: () => state, logger: h.logger, config: h.config,
+            workingDirectory: "", ...bridge }
+        const toolContext = (name: string, callID: string) => ({ sessionID: SESSION, messageID: id(name), callID,
+            agent: "build", directory: "", worktree: "", abort: new AbortController().signal, metadata() {}, ask: async () => {} }) as any
+        await bridge.readPolicyView(SESSION)
+        const ref = [...state.manageableIdMap].find(([, call]) => call === "call_body")?.[0]
+        assert.ok(ref)
+        const args = { targets: [{ id: ref, distillation: "retained R89 evidence" }] }
+        const stageSeq = h.core.drive.snapshot().clock + 1
+        h.core.drive.append(native(stageSeq, "r89_stage", [tool("call_r89_stage", "extract-distill", args)]))
+        assert.match(String(await createDistillTool(context).execute(args, toolContext("r89_stage", "call_r89_stage"))), /Queued/)
+        const op = state.stagedOps[0], stats = structuredClone(state.stats), graph = structuredClone(state.outputAuthority)
+        const before = await h.context.view(SESSION, { presented: false, bodies: true })
+        frameFacts.revision = before.revision
+        const beforeExecute = h.core.drive.snapshot(), executeSeq = beforeExecute.clock + 1
+        const tailSeq = Math.max(...beforeExecute.rows.map((row) => row.seq))
+        const sent = converted()
+        await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("r89_execute"), attempt: 0,
+            revision: before.revision, boundary: f.model, request: sent.request })
+        h.core.drive.append(native(executeSeq, "r89_execute", [{ ...tool("call_r89_execute", "execute-management"),
+            state: { status: "running", input: {}, metadata: {} }, time: { created: executeSeq * 100 } }], { time: { created: executeSeq * 100 } }))
+        const projected = await h.services.accounting.project({ ...frameFacts, assistantMessageID: id("r89_execute"),
+            request: sent.request, sources: sent.sources })
+        let run: Promise<unknown>
+        if (tier0) {
+            const floor = createIcmV2Floor({ ...h.services.accounting, context: h.context, getSlot: () => entry,
+                config: h.config, logger: h.logger, now: () => 0, publicationFence: h.services.publicationFence,
+                valueFloorApplication: async (input, ...rest) => { await pause(input); return h.services.accounting.valueFloorApplication(input, ...rest) } })
+            registration = await h.context.register({ ...h.owner.registration, hooks: { ...h.owner.registration.hooks, floor: floor.floor } })
+            assert.ok(projected.overTrigger && projected.figure > currentFacts.capacity.input)
+            run = h.core.drive.floor({ sessionID: SESSION, revision: before.revision, projected: projected.figure,
+                tailSeq, mode: "prepare" })
+        } else run = createExecuteTool(context).execute({}, toolContext("r89_execute", "call_r89_execute"))
+        await Promise.race([waiting, run.then(() => assert.fail("writer never reached the real valuer: " + h.logs.join("; ")),
+            (error) => assert.fail("writer refused before the real valuer: " + String(error) + " " + error?.detail))])
+        assert.equal(seen, true)
+        if (restoreDuringValue) {
+            changeLaunch("ses_a7_native_child")
+            const actual = h.core.drive.snapshot().rows.find((row) => row.message.id === id(field === "description" ? "callback" : "launch"))!.message as any
+            assert.equal(field === "description" ? actual.description : actual.content[0].state.metadata.sessionID,
+                field === "description" ? "native work" : "ses_a7_native_child", "update the actual current stored row, not a detached earlier snapshot")
+            if (field !== "description") assert.equal(asyncLaunchOf(actual.content[0])?.childID, "ses_a7_native_child",
+                "the actual native receipt is again a qualified launch, including status and receipt exclusions")
+        }
+        assert.equal((await h.context.view(SESSION, { presented: false })).revision, before.revision,
+            "actual raw metadata edit leaves the Core presentation revision unchanged")
+        release()
+        try { await run } catch (error) {
+            if (!restoreDuringValue || tier0) assert.fail(String(error) + " " + (error as any)?.detail)
+            assert.ok(error instanceof CorePreInstallRefusal)
+            assert.match(error.detail, /dependencies changed/)
+        }
+        const after = await h.context.view(SESSION, { presented: false, bodies: true })
+        if (restoreDuringValue) {
+            assert.ok(after.records.find((entry) => entry.id === "region-wh" && !entry.retired))
+            assert.equal(state.stagedOps[0], op, "same pending queue object remains usable")
+            assert.deepEqual(state.stats, stats)
+            assert.deepEqual(state.outputAuthority, graph)
+            assert.equal(h.commits.some((batch) => batch.retire?.includes("region-wh")), false)
+        } else {
+            assert.ok(after.records.find((entry) => entry.id === "region-wh")?.retired)
+            if (!tier0) assert.equal(state.stagedOps.length, 0)
+            else {
+                await h.services.preRender({ ...f, revision: after.revision })
+                assert.equal(state.stagedOps.length, 0, "real own-ID/delta proof installs the accepted T0")
+            }
+        }
+    } finally { release?.(); await registration?.dispose(); await h.close(); binding() }
+})
+
+test("R89 dedicated initial delta: a launch lost before the raw read cannot reuse the earlier valid cursor", async () => {
+    const binding = setHostToolBinding(V2_HOST_BINDING), { t } = await regionWithholding()
+    const core = createFake([], { sessionID: SESSION, snapshot: t.fake.drive.snapshot() })
+    const status = (value: string) => {
+        const source = core.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
+        source.content[0].state.metadata.status = value
+    }
+    let armed = false, invalidated = false, valued = false, adopted = false, polls = 0
+    const h = await harness(undefined, { core, reading: t.reading,
+        wrapBodies: (next) => async (...args) => {
+            if (armed && !invalidated) { invalidated = true; status("completed") }
+            return next(...args)
+        } })
+    try {
+        const f = await h.prepare(), entry = h.owner.sessions.get(SESSION)!
+        const before = await h.context.view(SESSION, { presented: false, bodies: true })
+        const recovery = createWithholdingRecovery({ context: h.context, config: h.config, logger: h.logger,
+            getSlot: () => entry, changes: createS14Fixture(() => core.drive.snapshot().rows, () => { polls++ }),
+            value: async (...args) => {
+                assert.ok(args[3].rawRetire?.includes("region-wh"), "actual invalid raw basis, after the valid initial S14 observation")
+                valued = true; status("running")
+                return h.services.accounting.valueRecovery(...args)
+            }, changed: () => { adopted = true } })
+        armed = true
+        await assert.rejects(recovery.run(f), /dependencies changed/)
+        recovery.dispose()
+        assert.ok(invalidated && valued)
+        assert.equal(polls, 2, "one initial delta and the same single final fence, not an extra poll")
+        assert.equal(adopted, false)
+        const after = await h.context.view(SESSION, { presented: false, bodies: true })
+        assert.equal(after.revision, before.revision)
+        assert.ok(after.records.find((record) => record.id === "region-wh" && !record.retired))
+    } finally { await h.close(); binding() }
+})
+
+for (const restoreDuringFence of [false, true])
+test(`R89 fork raw fallback: ${restoreDuringFence ? "same-head valid correlation refuses obsolete orphan retirement" : "stable absent correlation retires"}`, async () => {
+    const { t } = await regionWithholding()
+    const session = `ses_r89_fork_${restoreDuringFence}` as typeof SESSION
+    const copied = t.fake.drive.fork({ sessionID: session, eventID: `evt_r89_fork_${restoreDuringFence}`, through: 8 })
+    const core = createFake([], { sessionID: session, snapshot: copied.snapshot })
+    const change = (child: string) => {
+        const source = core.drive.snapshot().rows.find((row) => row.message.type === "assistant" &&
+            row.message.content.some((part) => part.type === "tool" && part.id === "call_native"))!.message as any
+        source.content.find((part: any) => part.id === "call_native").state.metadata.sessionID = child
+    }
+    change("ses_wrong_fork_child")
+    let polls = 0
+    const h = await harness(undefined, { sessionID: session, core,
+        wrapChanges: (next) => (input) => {
+            if (++polls === 1 && restoreDuringFence) change("ses_a7_native_child")
+            return next(input)
+        } })
+    try {
+        const before = await core.domain.view(session, { presented: false, bodies: true })
+        const original = before.records.find(liveWithholding)!
+        assert.ok(original && !(original.meta as any)?.region?.launchSeq, "genuine opaque legacy provenance, not an immutable launch-seq case")
+        if (restoreDuringFence) {
+            await assert.rejects(h.prepare(), /dependencies changed/)
+            assert.equal((await core.domain.view(session, { presented: false })).revision, before.revision)
+            assert.equal(h.commits.length, 0)
+            await h.prepare()
+            assert.equal(h.owner.sessions.size, 1, "refusal leaves the next genuine preparation usable")
+        } else {
+            await h.prepare()
+            const after = await core.domain.view(session, { presented: false, bodies: true })
+            assert.ok(after.records.find((entry) => entry.id === original.id)?.retired)
+            assert.ok(polls > 0)
+        }
     } finally { await h.close() }
 })
 

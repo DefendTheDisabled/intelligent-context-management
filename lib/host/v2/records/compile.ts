@@ -592,6 +592,8 @@ async function writeFinishedGraph(
     author: CoreAuthor,
     options: {
         operation?: IcmV2Application
+        /** Last evidence await, after AP restoration operands and before dispatch. */
+        beforeCommit?: () => Promise<unknown>
         revalue: (view: CoreView, revision: number) => Promise<{ state: IcmV2State; delta: unknown; effects?: import("../../../state/types").AppliedEffectsRecord }>
         /** C-17: the plan already included in this application's whole-view price. */
         appliedCalls?: {
@@ -625,9 +627,13 @@ async function writeFinishedGraph(
             ...(finished.delta === undefined ? {} : { delta: finished.delta }),
         }
         restoredInputs = await prepareAppliedCallRestore(core, sessionID, basis.view, batch)
+        if (finished.withholding?.rawRetire?.length && !options.beforeCommit)
+            throw new Error("ICM raw-dependent withholding retirement lacks its publication fence")
     } catch (error) {
         throw new CorePreInstallRefusal(`ICM record compilation: ${String(error)}`)
     }
+    operation.check()
+    await options.beforeCommit?.()
     operation.check()
     operation.dispatched = true
     const result = await core.commit(sessionID, batch)

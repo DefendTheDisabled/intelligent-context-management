@@ -27,6 +27,7 @@ import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
 import { O200K_BODY_PROFILE_ID } from "../lib/accounting/model-registrations"
 import { buildOverflowDirectiveText } from "../lib/messages/overflow-protection"
 import { CoreRecordReadRefusal } from "../lib/host/v2/records/errors"
+import { readPolicyView } from "../lib/host/v2/policy-view"
 
 import { id, usage, model, body, row, initialRows, request, harness } from "./host-v2-services-fixture"
 
@@ -384,6 +385,44 @@ test("Phase B R77: actual cold GPT selection precedes publication, writes no K8,
         assert.equal(h.services.select(SESSION, { kind: "preparation", facts: next }).counter.kind, O200K_BODY_PROFILE_ID)
         assert.deepEqual(h.calls, { view: 0, allBodies: 0, targetedBodies: 0, readings: 0, changes: 0 },
             "the qualified GPT route also earns the quiet warm path")
+    } finally { await h.close() }
+})
+
+for (const reenroll of [false, true])
+test(`R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E modern reading (${reenroll ? "reenrollment" : "raw first enrollment"})`, async () => {
+    const gpt = { providerID: "openai", id: "gpt-6.1-sol" } as typeof model
+    const h = await harness((config) => { config.tools.settings.appliedCallPlaceholders = true },
+        { rows: initialRows(), model: gpt, releaseLifecycle: true })
+    try {
+        if (reenroll) {
+            await h.prepare()
+            await h.context.release(SESSION)
+            assert.equal((await h.context.reenroll(SESSION)).ok, true)
+            await h.core.drive.enroll({ ...facts(), model: gpt, apiModelID: gpt.id })
+        }
+        const view = await h.context.view(SESSION, { presented: false })
+        await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: h.reading.assistantMessageID,
+            attempt: 1, revision: view.revision, boundary: gpt, request: request([]) })
+        h.core.drive.reading({ assistantMessageID: h.reading.assistantMessageID, tokens: usage() })
+        const reading = (await h.core.domain.readings(SESSION, {})).find((row) => row.assistantMessageID === h.reading.assistantMessageID)!
+        assert.equal(reading.seq, h.reading.seq)
+        assert.ok(reading.seq < view.enrolledSeq!)
+        assert.ok(reading.revision! >= view.enrolledSeq!, "real Core late binding/usage after E, not a missing selector")
+        const f = await h.prepare(reading), entry = h.owner.sessions.get(SESSION)!
+        const selected = h.services.select(SESSION, { kind: "preparation", facts: f })
+        const current = h.services.accounting.select(SESSION, { kind: "application", projected: entry.policy!,
+            basis: (await readPolicyView(h.context, SESSION, entry, h.config, h.logger)).basis })
+        assert.equal(current.counter.kind, LEGACY_BODY_COUNTER.profileId, "the main kernel kept its real incumbent")
+        assert.equal(selected.counter.kind, current.counter.kind, "R88_CURRENT_AUXILIARY_SELECTION")
+        assert.equal(selected.counter.count(body), current.counter.count(body))
+        assert.equal(entry.policy!.contextAwareness.lastTokenCount, null)
+        assert.equal(entry.accounting!.prunedThrough, undefined, "R88_CURRENT_RETIREMENT_RESTORE")
+        await h.prepare(reading) // settle the initial AP/template observation, as on the existing quiet-path witness
+        for (let repeat = 0; repeat < 2; repeat++) {
+            h.clearCalls(); await h.prepare(reading)
+            assert.deepEqual(h.calls, { view: 0, allBodies: 0, targetedBodies: 0, readings: 0, changes: 0 },
+                "equal-head no-current-reading preparations need no metadata repair or auxiliary history read")
+        }
     } finally { await h.close() }
 })
 

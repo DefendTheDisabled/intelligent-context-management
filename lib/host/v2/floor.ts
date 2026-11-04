@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { planWithholdingRecovery, withholdingLocatorDigest } from "./withholding"
+import { planWithholdingRecovery, withholdingLocatorDigest, type WithholdingPublicationFence } from "./withholding"
 import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
 import type { SessionState, StagedOperation } from "../../state/types"
@@ -184,6 +184,7 @@ export function createIcmV2Floor(options: Accounting & {
     context: ContextDomain; getSlot: (id: string) => RecordsSession; config: PluginConfig; logger: Logger
     state?: (slot: RecordsSession) => FloorState; now?: () => number
     metadata?: (slot: RecordsSession) => View | undefined
+    publicationFence?: WithholdingPublicationFence
 }): IcmV2Floor {
     const { config, logger, getSlot } = options, clock = options.now ?? (() => performance.now())
     const state = options.state ?? ((slot: RecordsSession) => slot.floor ??= { offers: [] })
@@ -222,6 +223,7 @@ export function createIcmV2Floor(options: Accounting & {
         let valued: Awaited<ReturnType<Accounting["valueFloorApplication"]>> | undefined
         let evidence: PreApplyEvidenceCapture | undefined
         let afterQuotes = quotes
+        let publication: (() => Promise<unknown>) | undefined
         if (ops.length) try {
             basis = slot.queueBasis ?? await options.readBasis(slot, remaining(), current)
             if (!current()) return {}
@@ -242,6 +244,9 @@ export function createIcmV2Floor(options: Accounting & {
             finished = { graph: projected.outputAuthority, regions: projected.manage.regionRevisions, state: { ...slot.ownerState,
                 stats: { ...projected.stats }, blockLabelHighWater: Math.max(slot.ownerState.blockLabelHighWater, projected.outputAuthority.nextCompressBlockId - 1) } }
             finished = { ...finished, withholding: planWithholdingRecovery(basis, finished, live, config, logger) }
+            publication = options.publicationFence?.(input.sessionID, basis, finished)
+            if (finished.withholding!.rawRetire?.length && !publication)
+                throw new Error("ICM raw-dependent withholding retirement lacks its publication fence")
             plan = planApplicationAppliedCalls(basis, finished, config, selection.counter, { kind: "preparation" }, selection.suppressed)
             if (clock() - start > 100) plan = deferred(plan)
             const beforeInputs = activeInputs(basis), value = token?.valueApplication ?? options.valueFloorApplication
@@ -312,6 +317,16 @@ export function createIcmV2Floor(options: Accounting & {
                     evidence, queuePostTokens: valued!.effects.removalGuard?.count ?? projected.contextAwareness.lastTokenCount,
                     queueApplied: { opCount: ops.length, totalDelta: valued!.effects.totalDelta,
                         guardedRemoval: !!valued!.effects.removalGuard?.withheldCredit, completedReset: false } } : {}) }
+        }
+        // No evidence awaits follow this validation before returning the proposal.
+        // Refusing T0 leaves its original queue and the independently built fallback.
+        if (compiled && publication) try {
+            await publication()
+            if (!current()) return {}
+        } catch (error) {
+            logger.debug("ICM floor tier zero retained", { error: String(error) })
+            compiled = undefined; finished = undefined; plan = undefined; valued = undefined
+            afterQuotes = quotes; projected = cloneStateForValuation(live)
         }
         const commit = build(!!compiled), fallback = compiled ? build(false) : undefined
         const batches = [commit, fallback].filter((batch): batch is OfferedBatch => !!batch)

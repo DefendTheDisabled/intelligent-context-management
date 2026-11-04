@@ -1,4 +1,5 @@
 import type { Session } from "@opencode/schema/session"
+import { createHash } from "node:crypto"
 import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
 import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
@@ -7,10 +8,12 @@ import { asyncLaunchOf, asyncCallbackOf } from "../tool-binding"
 import { beginIcmApplication, type IcmV2Application } from "./state-commit"
 import { createIcmV2SessionState } from "./session-state"
 import { restorePolicyHistory } from "./lifecycle"
-import { loadIcmV2State } from "./loaded-state"
+import { enrollmentReading, loadIcmV2State } from "./loaded-state"
+import type { MappedRows } from "./evidence"
+import { stableCanonicalJson } from "../../state/fingerprints"
 import { readPolicyView, type PolicyBasis, type RecordsSession } from "./policy-view"
 import { commitFinishedGraph } from "./records/compile"
-import { liveWithholding, planWithholdingRecovery, storedWithholdingRegion } from "./withholding"
+import { liveWithholding, planWithholdingRecovery, storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
 import type { ContextDomain, PreRenderFacts, View } from "./owner-contract"
 import type { IcmV2Accounting } from "./accounting"
 import type { RecordApplicationValued } from "./records/tool-bridge"
@@ -21,25 +24,28 @@ import { restoreRetirementFacts } from "./restoration-facts"
  * Encoded rows are inspected only for dependency metadata, never retained. */
 export type SessionChanges = (input: { sessionID: Session.ID; after?: string }) => Promise<{
     revision: string; reset: boolean;
-    entries: readonly { seq: number; message: { id: string; type: string; metadata?: unknown; content?: readonly unknown[] } }[];
+    entries: readonly { seq: number; message: { id: string; type: string; description?: string; metadata?: unknown; content?: readonly unknown[] } }[];
 }>
 interface Dependencies { rows: Set<string>; children: Set<string> }
-interface Qualified extends Dependencies { cursor: string; recordRevision: number; model: string }
+interface Qualified extends Dependencies { cursor: string; recordRevision: number; model: string; metadata: ReadonlyMap<string, string> }
 const modelKey = (facts: PreRenderFacts) => JSON.stringify([facts.model.providerID, facts.model.id])
 const hasWithholding = (view: View) => view.records.some((entry) => !entry.retired && !entry.masked &&
     (entry.meta as { kind?: string } | undefined)?.kind === "withholding")
-function dependencies(basis: Pick<PolicyBasis, "mapped" | "view">, sessionID: string): Dependencies {
-    const rows = new Set<string>(), children = new Set<string>(), launches = new Map<string, { row: string; notification?: string }>()
+function dependencies(basis: Pick<PolicyBasis, "mapped" | "view">, sessionID: string, ids?: ReadonlySet<string>): Dependencies {
+    const rows = new Set<string>(), children = new Set<string>(), launches = new Map<string, { row: string; notification?: string; child?: string }>()
     for (const message of basis.mapped.messages) for (const part of message.parts)
         if (part.type === "tool") {
             const launch = asyncLaunchOf({ type: "tool", id: part.callID, name: part.tool, state: part.state } as Parameters<typeof asyncLaunchOf>[0])
-            launches.set(part.callID, { row: message.info.id, notification: launch?.notificationID })
+            launches.set(part.callID, { row: message.info.id, notification: launch?.notificationID, child: launch?.childID })
         }
     const outcomes = classifyAsyncCallbacks(basis.mapped.messages)
-    for (const entry of basis.view.records.filter(liveWithholding)) {
+    for (const entry of basis.view.records.filter((entry) => ids ? ids.has(entry.id) : liveWithholding(entry))) {
         const target = entry.record && "target" in entry.record ? entry.record.target : undefined
         if (!target) continue
         rows.add(target.messageID)
+        const callback = basis.mapped.messages.find((message) => message.info.id === target.messageID)?.host?.row
+        const child = callback && asyncCallbackOf(callback)
+        if (child?.childID) children.add(child.childID)
         const original = storedWithholdingRegion(entry, sessionID, basis.view.fork)
         if (original) children.add(original.original.childSessionId)
         const outcome = outcomes.get(target.messageID)
@@ -48,7 +54,37 @@ function dependencies(basis: Pick<PolicyBasis, "mapped" | "view">, sessionID: st
         const parent = launches.get(outcome.witness.sourceTaskCallId)
         if (parent) { rows.add(parent.row); if (parent.notification) rows.add(parent.notification) }
     }
+    for (const launch of launches.values())
+        if (launch.notification && rows.has(launch.notification) || launch.child && children.has(launch.child)) rows.add(launch.row)
     return { rows, children }
+}
+const metadataDigest = (value: unknown) => createHash("sha256").update(stableCanonicalJson(JSON.parse(JSON.stringify(value)))).digest("hex")
+const rawMetadata = (message: Awaited<ReturnType<SessionChanges>>["entries"][number]["message"]) => metadataDigest({
+    row: { id: message.id, type: message.type, description: message.description ?? null, metadata: message.metadata ?? null },
+    tools: (message.content ?? []).flatMap((value) => {
+        const part = value as any
+        const launch = part?.type === "tool" && asyncLaunchOf(part)
+        return launch ? [{ callID: part.id, ...launch }] : []
+    }),
+})
+const observedMetadata = (change: Awaited<ReturnType<SessionChanges>>, previous?: ReadonlyMap<string, string>) => {
+    const result = new Map(change.reset ? [] : previous)
+    for (const { message } of change.entries) result.set(message.id, rawMetadata(message))
+    return result
+}
+const absentMetadata = metadataDigest(null)
+const retainedMetadata = (deps: Dependencies, observed: ReadonlyMap<string, string>, complete = false) =>
+    new Map([...deps.rows].flatMap((id) => observed.has(id) ? [[id, observed.get(id)!] as const] :
+        complete ? [[id, absentMetadata] as const] : []))
+const dependencyMetadata = (mapped: MappedRows, id: string, byID?: ReadonlyMap<string, MappedRows["messages"][number]>) => {
+    const message = byID ? byID.get(id) : mapped.messages.find((message) => message.info.id === id)
+    return metadataDigest(message ? { row: { id: message.info.id, type: message.host?.row.type,
+        description: message.host?.row.description ?? null, metadata: message.host?.row.metadata ?? null },
+        tools: message.parts.flatMap((part) => {
+            const launch = part.type === "tool" && asyncLaunchOf({ type: "tool", id: part.callID, name: part.tool,
+                state: part.state } as Parameters<typeof asyncLaunchOf>[0])
+            return launch && part.type === "tool" ? [{ callID: part.callID, ...launch }] : []
+        }) } : null)
 }
 export function withholdingChangesAffect(change: Awaited<ReturnType<SessionChanges>>, known: Dependencies): boolean {
     if (change.reset) return true
@@ -65,13 +101,14 @@ export function withholdingChangesAffect(change: Awaited<ReturnType<SessionChang
     })
 }
 
-/** The only retained material is S14's cursor and live-WH dependency IDs. The
- * existing application token owns all awaited work; this is not another lane.
+/** The only retained material is S14's cursor, live-WH dependency IDs and their
+ * observed metadata digests (not bodies). The existing application token owns
+ * all awaited work; this is not another lane.
  * R89: raw launch/callback edits can leave the presentation revision, latest
  * usage and tail unchanged. Volatile events are not an awaited read barrier.
- * Hence a live-WH preparation owes one delta, plus one immediate publication
- * fence only when retiring; driver-services' recoveryPrepared hands off a cold
- * poll to that SAME preparation. No-WH returns before either view or delta. */
+ * The present facts-object handoff shares a cold poll only with that SAME object;
+ * it is not a logical-step identity or post-floor admission proof. Those separate
+ * obligations remain unresolved. No-WH returns before either view or delta. */
 export function createWithholdingRecovery(options: {
     context: ContextDomain; config: PluginConfig; logger: Logger; changes?: SessionChanges
     getSlot(id: Session.ID): RecordsSession | undefined
@@ -81,7 +118,47 @@ export function createWithholdingRecovery(options: {
 }) {
     const qualified = new Map<string, Qualified>()
     const { context, config, logger } = options
+    /** Invocation-local metadata proof using the SAME S14 cursor/dependencies.
+     * A delta may predate the caller's raw basis; reject an obsolete decision, not
+     * a stable decision whose already-observed change also appears in that delta.
+     * No body or extra cursor is retained across invocations. */
+    const publication = (id: Session.ID, basis: Pick<PolicyBasis, "mapped" | "view">,
+        ids: readonly string[], proof?: Pick<Qualified, "cursor" | "rows" | "metadata"> & { strict?: Dependencies }) => {
+        const deps = dependencies(basis, id, new Set(ids)), known = proof ?? qualified.get(id)
+        const byID = new Map(basis.mapped.messages.map((message) => [message.info.id, message]))
+        // A cursor is evidence for its observed metadata, NOT whichever raw basis
+        // happened to be read later. Missing dependency proof takes S14's reset
+        // form in this same fence call, never an additional ordinary poll.
+        // A launch that ceased qualifying may have disappeared from deps. Its
+        // earlier link proof must not silently qualify this new absence.
+        const priorLinksQualified = !known || [...known.rows].every((row) => deps.rows.has(row) ||
+            known.metadata.get(row) === dependencyMetadata(basis.mapped, row, byID))
+        const cursor = known && priorLinksQualified && [...deps.rows].every((row) => known.metadata.has(row)) ? known.cursor : undefined
+        const stamps = new Map([...deps.rows].map((row) => [row, dependencyMetadata(basis.mapped, row, byID)]))
+        return async () => {
+            if (!options.changes) throw new Error("ICM live withholding recovery requires the existing S14 session.changes capability")
+            const change = await options.changes({ sessionID: id, after: cursor })
+            if (proof?.strict && cursor && withholdingChangesAffect(change, proof.strict))
+                throw new Error("ICM withholding dependencies changed during recovery; retry from fresh evidence")
+            const observed = retainedMetadata(deps, observedMetadata(change, cursor ? known!.metadata : undefined), change.reset)
+            if ([...stamps].some(([row, stamp]) => observed.get(row) !== stamp))
+                throw new Error("ICM withholding dependencies changed during recovery; retry from fresh evidence")
+            // A newly introduced matching launch is not in the original row set.
+            // Same-target content is guarded by Core's target lifetime/CAS; only
+            // cross-row metadata is ours to prove, never replay from this feed.
+            if (change.entries.some((entry) => entry.message.type !== "compaction" && !deps.rows.has(entry.message.id) &&
+                withholdingChangesAffect({ ...change, reset: false, entries: [entry] }, deps)))
+                throw new Error("ICM withholding dependencies changed during recovery; retry from fresh evidence")
+            return change
+        }
+    }
+    const publicationFence: WithholdingPublicationFence = (id, basis, finished) => {
+        const plan = finished.withholding
+        if (!plan?.rawRetire?.length) return
+        return publication(id, basis, plan.rawRetire)
+    }
     return {
+        publication, publicationFence,
         async run(facts: PreRenderFacts, supplied?: View, admitted?: IcmV2Application, valid?: () => void): Promise<View | undefined> {
             const warm = options.getSlot(facts.sessionID)
             if (supplied ? !hasWithholding(supplied) : !warm?.accounting?.withholdingIDs?.size) {
@@ -96,15 +173,24 @@ export function createWithholdingRecovery(options: {
             try {
                 const changes = options.changes
                 if (!changes) throw new Error("ICM live withholding recovery requires the existing S14 session.changes capability")
-                const previous = qualified.get(facts.sessionID)
-                const change = await changes({ sessionID: facts.sessionID, after: previous?.cursor })
-                current()
                 const recordRevision = supplied && supplied.revision !== warm?.accounting?.expectedRevision ? supplied.revision : warm?.accounting?.recordRevision
+                const previous = qualified.get(facts.sessionID)
+                const cursor = previous?.cursor // raw change currency is session-scoped, not a record/model clock
+                const change = await changes({ sessionID: facts.sessionID, after: cursor })
+                current()
                 if (previous && previous.recordRevision === recordRevision &&
                     previous.model === modelKey(facts) && !withholdingChangesAffect(change, previous)) {
                     qualified.set(facts.sessionID, { ...previous, cursor: change.revision })
                     return supplied
                 }
+                const observed = observedMetadata(change, cursor ? previous!.metadata : undefined)
+                // Capture link IDs alongside their S14-time digests, before a
+                // later raw read can observe a receipt that no longer qualifies.
+                const observedLinks = new Set(previous?.rows)
+                for (const { message } of change.entries)
+                    if (message.type === "assistant" && (message.content ?? []).some((value) => value &&
+                        typeof value === "object" && (value as { type?: unknown }).type === "tool" &&
+                        asyncLaunchOf(value as Parameters<typeof asyncLaunchOf>[0]))) observedLinks.add(message.id)
                 const slot = createIcmV2SessionState() as RecordsSession
                 if (warm?.policy) {
                     slot.ownerState = warm.ownerState; slot.policy = cloneStateForValuation(warm.policy)
@@ -121,21 +207,29 @@ export function createWithholdingRecovery(options: {
                 const plan = planWithholdingRecovery(basis, { graph: basis.policyGraph.graph, regions: basis.policyGraph.regions }, slot.policy!, config, logger)
                 if (!plan.retire.length) {
                     qualified.set(facts.sessionID, { ...deps, cursor: change.revision,
+                        metadata: retainedMetadata(deps, observed, change.reset),
                         recordRevision: basis.revision === warm?.accounting?.expectedRevision ? warm.accounting.recordRevision ?? basis.revision : basis.revision,
                         model: modelKey(facts) })
                     return supplied
                 }
+                const proof = retainedMetadata(deps, observed, change.reset)
+                const rawPublication = plan.rawRetire?.length ? publication(facts.sessionID, basis, plan.rawRetire,
+                    { cursor: change.revision, rows: observedLinks, metadata: observed, strict: deps }) : undefined
                 const valued = await options.value(facts, basis, slot.ownerState, plan, operation, warm)
                 current()
                 // A raw/correlation edit need not move Core's record clock. Qualify
                 // the exact dependencies again before emitting a removal decision.
-                const fence = await changes({ sessionID: facts.sessionID, after: change.revision })
-                current()
-                if (withholdingChangesAffect(fence, deps)) throw new Error("ICM withholding dependencies changed during recovery; retry from fresh evidence")
+                let fence = change
                 const result = await commitFinishedGraph(context, facts.sessionID, slot, basis, {
                     graph: basis.policyGraph.graph, regions: basis.policyGraph.regions, state: valued.state,
                     delta: valued.delta, withholding: plan, purpose: "withholding-recovery",
                 }, { kind: "preparation" }, { operation,
+                    beforeCommit: async () => {
+                        fence = rawPublication ? await rawPublication() : await changes({ sessionID: facts.sessionID, after: change.revision })
+                        current()
+                        if (!rawPublication && withholdingChangesAffect(fence, deps))
+                            throw new Error("ICM withholding dependencies changed during recovery; retry from fresh evidence")
+                    },
                     revalue: async () => { throw new Error("ICM withholding-only commit unexpectedly normalized an omission") },
                 })
                 current()
@@ -143,14 +237,16 @@ export function createWithholdingRecovery(options: {
                 const view = await context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
                 current()
                 if (view.revision !== result.result.revision) throw new Error("ICM withholding recovery was overtaken before publication")
-                qualified.set(facts.sessionID, { ...dependencies({ mapped: basis.mapped, view }, facts.sessionID),
+                const nextDependencies = dependencies({ mapped: basis.mapped, view }, facts.sessionID)
+                qualified.set(facts.sessionID, { ...nextDependencies,
+                    metadata: retainedMetadata(nextDependencies, observedMetadata(fence, proof), fence.reset),
                     cursor: fence.revision, recordRevision: view.revision, model: modelKey(facts) })
                 if (warm) {
                     const draft = { accounting: warm.accounting, policy: warm.policy }
                     refreshAccountingFacts(draft, view)
                     draft.accounting!.reasoning = warm.accounting?.reasoning
                     draft.accounting!.template = warm.accounting?.template
-                    await restoreRetirementFacts(draft.accounting!, view, facts.reading)
+                    await restoreRetirementFacts(draft.accounting!, view, enrollmentReading(view, facts.reading))
                     current()
                     const head = await context.view(facts.sessionID, { presented: false, boundary: "latest" })
                     current()

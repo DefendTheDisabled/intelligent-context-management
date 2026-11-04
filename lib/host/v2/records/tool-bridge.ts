@@ -20,7 +20,7 @@ import type { PolicyBasis } from "../policy-view"
 import type { FinishedGraph } from "./compile"
 import type { CoreRecord } from "./types"
 import { beginIcmApplication, type IcmV2Application } from "../state-commit"
-import { planWithholdingRecovery } from "../withholding"
+import { planWithholdingRecovery, type WithholdingPublicationFence } from "../withholding"
 
 /** The accounting kernel prices the whole G/G' views with these ACTUAL input
  * overlays, not by re-running render-time CP-077 during its hiding lag. */
@@ -109,6 +109,7 @@ export function recordsToolBridge(
             revision: number,
         ) => Promise<{ state: IcmV2State; delta: unknown; effects?: AppliedEffectsRecord }>
         valueApplication?: (input: RecordApplicationValuation) => Promise<RecordApplicationValued>
+        publicationFence?: WithholdingPublicationFence
         applied?: (
             sessionID: Session.ID,
             plan: AppliedCallPlan,
@@ -150,8 +151,10 @@ export function recordsToolBridge(
                     post: input.effects.postAnchorDelta,
                 },
             }
+            let publication: (() => Promise<unknown>) | undefined
             const { plan, committed, effects } = await beforeWrite(async () => {
                 finished = { ...finished, withholding: planWithholdingRecovery(basis, finished, slot.policy!, config, logger) }
+                publication = options.publicationFence?.(input.sessionID as Session.ID, basis, finished)
                 const active = activeAppliedInputs(basis.view)
                 const { counter, suppressed } = options.select(input.sessionID as Session.ID, {
                     kind: "application",
@@ -207,6 +210,7 @@ export function recordsToolBridge(
                     author,
                     {
                         operation,
+                        beforeCommit: publication && (() => beforeWrite(publication!)),
                         revalue: (view, revision) => options.revalue(input.sessionID, view, revision),
                         appliedCalls: {
                             plan,

@@ -18,8 +18,8 @@ export const isForkRegionRestoration = (value: unknown): boolean =>
 /** One fork-only record census. New records carry the launch seq; old records can
  * establish the same coordinate from a caller's current raw read. No body is retained. */
 export function forkRegionCensus(view: CoreView, known: ReadonlyMap<string, ForkRegionLaunch> = new Map(), mapped?: MappedRows) {
-    const launches = new Map<string, ForkRegionLaunch>(), orphaned = new Set<string>()
-    if (!view.fork) return { launches, orphaned, unknown: false }
+    const launches = new Map<string, ForkRegionLaunch>(), orphaned = new Set<string>(), rawOrphaned = new Set<string>()
+    if (!view.fork) return { launches, orphaned, rawOrphaned, unknown: false }
     const rows = new Map(view.rows.map((row) => [row.id as string, row]))
     const assistants = new Set(view.rows.filter((row) => row.type === "assistant").map((row) => row.seq))
     let raw: {
@@ -59,30 +59,47 @@ export function forkRegionCensus(view: CoreView, known: ReadonlyMap<string, Fork
         const meta = parsed.data, target = entry.targets[0], row = target && rows.get(target)
         if (!row) continue // Core owns target lifetime; a missing callback is not an orphan launch.
         let launch: ForkRegionLaunch | undefined = meta.region?.launchSeq ?? known.get(entry.id)
+        const rawDependent = meta.region?.launchSeq === undefined && row.type === "synthetic"
+        // A cached raw absence (or a now-missing cached raw launch) cannot retire
+        // a record. Re-establish it from this invocation's actual correlation.
+        if (rawDependent && (launch === null || typeof launch === "number" && !assistants.has(launch))) launch = undefined
         if (launch === undefined && row.type !== "synthetic") launch = false
         if (launch === undefined && mapped) launch = sourceLaunch(target)
         if (launch === undefined) { unknown = true; continue }
         launches.set(entry.id, launch)
-        if (launch === null || (typeof launch === "number" && !assistants.has(launch))) orphaned.add(entry.id)
+        if (launch === null || (typeof launch === "number" && !assistants.has(launch))) {
+            orphaned.add(entry.id)
+            if (rawDependent) rawOrphaned.add(entry.id)
+        }
     }
-    return { launches, orphaned, unknown }
+    return { launches, orphaned, rawOrphaned, unknown }
 }
 
 /** R-83/R-62: retire every live sibling, including masks/withholding, together.
  * Refusal leaves Core's presentation standing; readers expose it as foreign, not owned. */
 export async function retireForkRegions(core: ContextDomain, facts: PreRenderFacts, initial: View,
-    known: ReadonlyMap<string, ForkRegionLaunch>, logger: Logger, current: () => void, operation?: IcmV2Application) {
+    known: ReadonlyMap<string, ForkRegionLaunch>, logger: Logger, current: () => void, operation?: IcmV2Application,
+    publication?: (id: PreRenderFacts["sessionID"], basis: { mapped: MappedRows; view: View },
+        ids: readonly string[]) => () => Promise<unknown>) {
     let view = initial
     for (let attempt = 0; attempt < 2; attempt++) {
         let census = forkRegionCensus(view, known)
+        let mapped: MappedRows | undefined
         if (census.unknown) {
             // Compatibility for prototypes written before launchSeq existed. This
             // exceptional read is not a cross-request raw/history cache.
             const raw = await core.bodies(facts.sessionID, undefined, { presented: false })
             current()
-            census = forkRegionCensus(view, known, mapRows(facts.sessionID, raw as unknown as StoredRow[], view.rows))
+            mapped = mapRows(facts.sessionID, raw as unknown as StoredRow[], view.rows)
+            census = forkRegionCensus(view, known, mapped)
         }
         if (!census.orphaned.size) return { view, launches: census.launches, committed: false }
+        if (census.rawOrphaned.size) {
+            if (!publication || !mapped) throw new Error("ICM raw-dependent fork retirement lacks its publication fence")
+            const ids = [...census.rawOrphaned]
+            await publication(facts.sessionID, { mapped, view }, ids)()
+            current()
+        }
         if (operation) { operation.check(); operation.dispatched = true }
         else assertIcmReady(core, facts.sessionID)
         const result = await core.commit(facts.sessionID, { base: view.revision, author: { kind: "preparation" },

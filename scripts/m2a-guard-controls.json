@@ -1474,5 +1474,86 @@
     "tests": ["tests/host-v2-m1c.test.ts"],
     "pattern": "^C0 key sets: actual compiler rejects a missing optional enrollment field$",
     "expect": "killed"
+  },
+  {
+    "id": "R88_CURRENT_COLD_READING_ADMISSION",
+    "file": "lib/host/v2/cold-selection.ts",
+    "from": "const admitted = enrollmentReading(view, facts.reading)",
+    "to": "const admitted = facts.reading",
+    "tests": ["tests/host-v2-driver-services.test.ts"],
+    "pattern": "^R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E modern reading \\(raw first enrollment\\)$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_CURRENT_QUIET_READING_ADMISSION",
+    "file": "lib/host/v2/cold-selection.ts",
+    "from": "const reading = enrollmentReading(slot.accounting, facts.reading)",
+    "to": "const reading = facts.reading",
+    "tests": ["tests/host-v2-driver-services.test.ts"],
+    "pattern": "^R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E modern reading \\(raw first enrollment\\)$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_CURRENT_RESTORE_PRUNING",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "await restoreRetirementFacts(draft.accounting!, view, enrollmentReading(view, facts.reading))",
+    "to": "await restoreRetirementFacts(draft.accounting!, view, facts.reading)",
+    "tests": ["tests/host-v2-driver-services.test.ts"],
+    "pattern": "^R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E modern reading \\(raw first enrollment\\)$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_CURRENT_EXCEPTIONAL_REPAIR_PRUNING",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "await restoreRetirementFacts(draft.accounting!, view, enrollmentReading(view, reading))",
+    "to": "await restoreRetirementFacts(draft.accounting!, view, reading)",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^R88 enrollment: raw session excludes late usage on an old row and counts the actual request$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_EXPLICIT_POST_AP_EVIDENCE_FENCE",
+    "file": "lib/host/v2/records/compile.ts",
+    "from": "await options.beforeCommit?.()",
+    "to": "",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 publication public execute: same-head correlation restoration refuses obsolete clear$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_T0_RAW_PUBLICATION_FENCE",
+    "file": "lib/host/v2/floor.ts",
+    "from": "await publication()",
+    "to": "",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 publication real T0: same-head correlation restoration refuses obsolete clear$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_FORK_RAW_PUBLICATION_FENCE",
+    "file": "lib/host/v2/fork-regions.ts",
+    "from": "            await publication(facts.sessionID, { mapped, view }, ids)()",
+    "to": "",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 fork raw fallback: same-head valid correlation refuses obsolete orphan retirement$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_FENCE_MUST_FOLLOW_AP_EVIDENCE",
+    "file": "lib/host/v2/records/compile.ts",
+    "from": "        restoredInputs = await prepareAppliedCallRestore(core, sessionID, basis.view, batch)\n        if (finished.withholding?.rawRetire?.length && !options.beforeCommit)\n            throw new Error(\"ICM raw-dependent withholding retirement lacks its publication fence\")\n    } catch (error) {\n        throw new CorePreInstallRefusal(`ICM record compilation: ${String(error)}`)\n    }\n    operation.check()\n    await options.beforeCommit?.()",
+    "to": "        await options.beforeCommit?.()\n        restoredInputs = await prepareAppliedCallRestore(core, sessionID, basis.view, batch)\n        if (finished.withholding?.rawRetire?.length && !options.beforeCommit)\n            throw new Error(\"ICM raw-dependent withholding retirement lacks its publication fence\")\n    } catch (error) {\n        throw new CorePreInstallRefusal(`ICM record compilation: ${String(error)}`)\n    }\n    operation.check()",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 dispatch boundary: final publication fence follows AP evidence with no intervening await$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_LOST_LINK_REQUALIFIES_CURSOR",
+    "file": "lib/host/v2/withholding-recovery.ts",
+    "from": "known && priorLinksQualified && [...deps.rows]",
+    "to": "known && [...deps.rows]",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 publication public execute launch status: same-head correlation restoration refuses obsolete clear$",
+    "expect": "killed"
   }
 ]

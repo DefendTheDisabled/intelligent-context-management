@@ -13,7 +13,7 @@ import { bindCapacity, readingCount, sameAccountingPresentation } from "./accoun
 import { readAccountingReading } from "./accounting"
 import { mapRows, type StoredRow } from "./evidence"
 import { loadContextRuntime } from "./capability"
-import { admitIcmV2Reading, loadIcmV2State } from "./loaded-state"
+import { enrollmentReading, loadIcmV2State } from "./loaded-state"
 import { applyPolicyHistory, resetCompactedPolicy, restorePolicyHistory } from "./lifecycle"
 import { readPolicyRecordGraph, readRecordHistory, policyRecords } from "./records/read"
 import { CorePreInstallRefusal } from "./records/errors"
@@ -86,10 +86,10 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     if (!policy) throw new IcmV2RestoreSelectionRefusal("ICM restore selection has no enrolled counting policy")
     const view = await context.view(facts.sessionID, { presented: false, boundary: facts.model, bodies: true })
     current()
-    if (view.revision !== latest.revision || view.released)
-        throw new IcmV2RestoreSelectionRefusal("ICM restore selection's Core revision moved during its read")
+    if (view.revision !== latest.revision || view.released || view.enrolledSeq !== latest.enrolledSeq)
+        throw new IcmV2RestoreSelectionRefusal("ICM restore selection's Core revision/enrollment moved during its read")
     if (!view.population) throw new IcmV2RestoreSelectionRefusal("ICM restore selection requires the serving Core population")
-    const admitted = admitIcmV2Reading(latest, facts.reading)
+    const admitted = enrollmentReading(view, facts.reading)
     const reading = admitted && admitted.seq >= view.population.boundary && !view.population.skipped.includes(admitted.seq)
         ? admitted : undefined
     const selected = await readAccountingReading(context, facts.sessionID, reading)
@@ -163,7 +163,7 @@ export function createIcmV2RestoreSelection(options: Options) {
         const known = warm.get(slot), state = slot.policy
         if (!known || known.tuple !== tuple(facts) || !sameAccountingPresentation(slot.accounting, facts.revision) ||
             known.presentation !== (slot.accounting.recordRevision ?? slot.accounting.presentationRevision)) return
-        const reading = facts.reading
+        const reading = enrollmentReading(slot.accounting, facts.reading)
         if (!reading || readingCount(reading) <= 0) return selection(state) // M2a clears the amount, not its accepted epoch.
         const saved = state.acceptedReadingBinding
         const forward = state.ordinaryRequestObservations.get(reading.assistantMessageID)

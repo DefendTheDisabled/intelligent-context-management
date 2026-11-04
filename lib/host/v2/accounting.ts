@@ -33,7 +33,7 @@ import { mapRow, type StoredRow } from "./evidence"
 import { dropsReasoning } from "./replay"
 import { shellResultSpan, USER_SHELL_PREFIX } from "./shell-rows"
 import { labelTemplateIncluded } from "./labels"
-import { admitIcmV2Reading, enrollmentReading, bindIcmV2NormalizationReader, pendingIcmV2Normalizations, type IcmV2NormalizationValue } from "./loaded-state"
+import { enrollmentReading, bindIcmV2NormalizationReader, pendingIcmV2Normalizations, type IcmV2NormalizationValue } from "./loaded-state"
 import { anchorPartSide } from "../../state/utils"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, Reading, View, LabelTemplate } from "./owner-contract"
 import type { AccountingRequest, AccountingRequestData, AccountingTokenQuote, AccountingInstallation, ValueIcmApplication, ApplicationCountingObservation } from "./accounting-contract"
@@ -136,7 +136,7 @@ export function createIcmV2Accounting(options: {
         draft.accounting!.reasoning = old?.reasoning
         draft.accounting!.template = old?.template
         observeAccountingTemplate(draft.accounting!, view.template, view.revision, view.state)
-        await restoreRetirementFacts(draft.accounting!, view, admitIcmV2Reading(view, reading))
+        await restoreRetirementFacts(draft.accounting!, view, enrollmentReading(view, reading))
         check(current); slot.accounting = draft.accounting
     }
     const inputPriceKey = (cut: Cut | undefined, counter: OverflowTokenCounter) =>

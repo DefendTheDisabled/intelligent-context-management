@@ -19,7 +19,11 @@ export interface WithholdingPlan {
     readonly retire: readonly string[]
     /** A valid fork carries withholding, but its recovery notice names the child. */
     readonly records: readonly CoreRecord[]
+    /** Only these removals depend on mutable cross-row raw correlation. */
+    readonly rawRetire?: readonly string[]
 }
+export type WithholdingPublicationFence = (id: import("./owner-contract").PreRenderFacts["sessionID"],
+    basis: PolicyBasis, finished: FinishedGraph) => (() => Promise<unknown>) | undefined
 export const withholdingKey = (record: Replacement): string => JSON.stringify([
     record.target.messageID, record.target.callID ?? record.target.ordinal ?? null, record.field,
 ])
@@ -88,17 +92,20 @@ export function planWithholdingRecovery(basis: PolicyBasis, finished: Pick<Finis
     const shown = new Map(messages.filter((message) => !isNativelyCompacted(local, message))
         .map((message) => [message.info.id, message]))
     const active = snapshot.resolveUnwithheldActive()
-    const retire: string[] = [], records: CoreRecord[] = []
+    const retire: string[] = [], records: CoreRecord[] = [], rawRetire: string[] = []
     for (const siblings of groups.values()) {
         const head = siblings.reduce((a, b) => a.createdSeq > b.createdSeq ? a : b)
         const record = head.record as Replacement, parent = shown.get(record.target.messageID)
         const callID = record.field === "tool.output" ? record.target.callID : basis.mapped.shells.get(record.target.messageID)?.callID
         let clear = !parent
+        let raw = false
         let rebind: CoreRecord | undefined
         if (parent && callID) {
             const part = parent.parts.find((part) => part.type === "tool" && part.callID === callID)
             const form = active.get(callID)
             clear = !part || part.type !== "tool" || part.state.status !== "completed" || !form || !candidateOverflowRecoverable(form)
+            // Same-target tool content/status is Core's target lifetime. The
+            // cross-row raw correlation obligation is the callback arm below.
         } else if (parent) {
             const outcome = classifications.get(record.target.messageID)
             const stored = storedWithholdingRegion(head, policy.sessionId!, basis.view.fork)
@@ -106,6 +113,7 @@ export function planWithholdingRecovery(basis: PolicyBasis, finished: Pick<Finis
             clear = outcome?.kind !== "classified" || !target ||
                 target.parentSessionId !== outcome.witness.parentSessionId || target.parentMessageId !== outcome.witness.parentMessageId ||
                 target.partId !== outcome.witness.partId || target.region !== outcome.value.regionTag || target.childSessionId !== outcome.witness.childSessionId
+            raw = !!target && clear
             if (!clear && target && outcome?.kind === "classified") {
                 const key = asyncRegionKey({ kind: "async-task-return-region", ...target, region: outcome.value.regionTag })
                 clear = (local.manage.regionRevisions[key]?.length ?? 0) > 0
@@ -117,11 +125,13 @@ export function planWithholdingRecovery(basis: PolicyBasis, finished: Pick<Finis
                         meta: { ...RecordMeta.parse(head.meta), withholdingLocator: withholdingLocatorDigest(target),
                             ...(parentSeq === undefined ? {} : { region: { seq: parentSeq, tag: outcome.value.regionTag,
                                 ...(launchSeq === undefined ? {} : { launchSeq }) } }) } } as CoreRecord
+                    raw = true
                 }
             }
         }
         if (clear || rebind) retire.push(...siblings.map((entry) => entry.id))
+        if ((clear || rebind) && raw) rawRetire.push(...siblings.map((entry) => entry.id))
         if (rebind) records.push(rebind)
     }
-    return { retire, records }
+    return { retire, records, ...(rawRetire.length ? { rawRetire } : {}) }
 }

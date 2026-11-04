@@ -84,6 +84,8 @@ test(`R88 enrollment: ${imported ? "atomic v1-shaped import" : "raw session"} ex
     await t.accounting.preRender({ ...f, reading: old })
     await t.project([...sent.messages], t.sources, { ...f, reading: old, request: sent })
     assert.equal(t.accounting.getFrame(SESSION)!.reading, undefined)
+    await t.accounting.reconcile(SESSION, await t.fake.domain.view(SESSION, { presented: false, bodies: true, boundary: f.model }), old)
+    assert.equal(t.slot.accounting!.prunedThrough, undefined, "R88_CURRENT_EXCEPTIONAL_REPAIR")
 })
 
 test("R88 fork composition: enrollment after fork point admits a fresh child row with a lower binding revision", async () => {
