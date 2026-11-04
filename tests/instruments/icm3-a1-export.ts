@@ -1,5 +1,5 @@
 // Author: Partner-GPT 2026-10-31T16:30-05:00
-// Edited by: Associate-GPT 2026-11-04T15:32-06:00 — regenerate Part 2 checkpoint classes against the accepted C0 pin.
+// Edited by: Partner-GPT 2026-11-04T16:23-06:00 — bind generation to the current production tree and the accepted capacity-fact child pin.
 // ONE instrument / ONE CaseSpec / C0's unchanged external fixture format.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
@@ -35,7 +35,7 @@ import {
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const OUTPUT = join(ROOT, "tests/fixtures/icm3-a1.json")
-const BASE = "b47827890a83eeea3eb88d58dd9671bcfa7cfee6"
+const BASE = "d61ec9dfb019ecc6dc36df41fcb1bce028261ee0"
 const C0 = JSON.parse(readFileSync(join(ROOT, "c0-pin.json"), "utf8")).commit as string
 type Step = Record<string, any> & { op: string }
 export type A1Export = {
