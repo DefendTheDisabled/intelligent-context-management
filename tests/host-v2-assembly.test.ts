@@ -232,7 +232,7 @@ test("M2b assembly: operational warnings are immediate to admit and activation-o
     assert.equal(closed, true)
 })
 
-test("M2b assembly: overlapping CP077 preparations serialize, lifecycle reasons and release forget are wired", async () => {
+test("M2b assembly: overlapping CP077 preparations serialize, lifecycle reasons and set-aside forget are wired", async () => {
     const h = await harness()
     const runtime = (await h.setup())!
     await h.core.drive.enroll(facts())
@@ -259,7 +259,8 @@ test("M2b assembly: overlapping CP077 preparations serialize, lifecycle reasons 
     runtime.appliedCalls.forget = (id) => { reasons.push("forget"); forget(id) }
     await runtime.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
     await runtime.owner.registration.hooks.lifecycle({ type: "revert", sessionID: SESSION, boundary: 1000, deletedAssistantIDs: [], droppedSyntheticIDs: [] })
-    await runtime.owner.registration.hooks.lifecycle({ type: "release", sessionID: SESSION })
+    // Part 2 has no release event: the owner's set-aside is what fans out to the applied-call forget wiring.
+    runtime.owner.setAside(SESSION)
     assert.deepEqual(reasons, ["reconcile", "revert", "forget"])
     assert.equal(runtime.owner.sessions.has(SESSION), false)
     await h.context(h.makeEvent("msg_released"))
@@ -436,18 +437,20 @@ test("M2b stored seq assembly: history metadata records the actual row, survivor
     const receipt = runtime.driver.receipts(SESSION)[0]
     rememberNoticeKey(entry.policy!, "reset", "prep:msg_seq_root", "msg_seq_root")
     entry.policy!.resetNoticeShown = true
-    h.core.drive.append({ seq: 8, message: decodeRow({ id: receipt.id, type: "synthetic", text: "notice",
-        metadata: { stored_notice: { producer: "icm", key: "prep:msg_seq_root", kind: "event" } }, time: { created: 8 } }) })
+    // Revisions share the durable clock with rows, so the stored row's seq is whatever the clock allows next.
+    const noticeSeq = h.core.drive.snapshot().clock + 1
+    h.core.drive.append({ seq: noticeSeq, message: decodeRow({ id: receipt.id, type: "synthetic", text: "notice",
+        metadata: { stored_notice: { producer: "icm", key: "prep:msg_seq_root", kind: "event" } }, time: { created: noticeSeq } }) })
     const next = h.makeEvent("msg_seq_observed")
     Object.assign(next, { notices: first.notices })
     next.messages = [{ id: receipt.id, role: "user", content: [{ type: "text", text: "notice" }] }]
     await h.context(next)
-    assert.equal(runtime.driver.receipts(SESSION).find((item) => item.id === receipt.id)?.seq, 8)
+    assert.equal(runtime.driver.receipts(SESSION).find((item) => item.id === receipt.id)?.seq, noticeSeq)
     assert.equal(entry.policy!.noticeDelivery.management?.firstResponseID, null, "raw history is not model first sight")
-    await h.core.drive.revert(9)
+    await h.core.drive.revert(noticeSeq + 1)
     assert.equal(entry.policy!.resetNoticeShown, true)
     assert.ok(runtime.driver.receipts(SESSION).some((item) => item.id === receipt.id))
-    await h.core.drive.revert(8)
+    await h.core.drive.revert(noticeSeq)
     assert.equal(entry.policy!.resetNoticeShown, false)
     assert.equal(entry.policy!.noticeDelivery.successfulKeys.reset, undefined)
     assert.equal(runtime.driver.receipts(SESSION).some((item) => item.id === receipt.id), false)

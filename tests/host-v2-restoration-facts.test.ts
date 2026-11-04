@@ -290,9 +290,15 @@ test("T-RET stale lifecycle view never overwrites a newer observed own commit", 
     assert.equal(value.accounting!.restorations?.length, 1)
 })
 
-// Retained rejection rationale, not an active requirement to reconstruct release
-// selectors. R88 instead excludes the old enrollment reading and full-counts.
-test("R88 rejected-reconstruction rationale: cold release facts cannot identify which duplicate omission was live", async (ctx) => {
+// The retained R88 rationale was that release replaced every retirement stamp, so two worlds with different true
+// exposure became one cold substrate and no function of it could recover which duplicate omission was live. Part 2
+// removed release. A handover copies the PRESENTED window and leaves every stamp alone, so the rationale restates as:
+// return re-exposes no omitted row, the worlds stay distinguishable by their own stamps, and nothing is owed.
+test("R88 handover rationale: return re-exposes no omitted row, keeps each world's own stamps and owes no restoration", async (ctx) => {
+    const origin = (message: { readonly id: string; readonly metadata?: unknown }) => {
+        const acf = (message.metadata as { acf?: { copyOf?: unknown } } | undefined)?.acf
+        return typeof acf?.copyOf === "string" ? acf.copyOf : message.id
+    }
     const world = async (dead: "one" | "two") => {
         const core = await setup()
         const born = await core.domain.commit(SESSION, {
@@ -324,30 +330,47 @@ test("R88 rejected-reconstruction rationale: cold release facts cannot identify 
         const before = await core.domain.bodies(SESSION, undefined, { presented: true, boundary: "latest" })
         const bound = (await core.domain.readings(SESSION, {}))[0]
         assert.equal(bound.revision, retired.revision)
-        await core.domain.release(SESSION)
-        assert.deepEqual(await core.domain.reenroll(SESSION), { ok: true })
-        await core.drive.enroll(facts())
+        const handed = await core.drive.handover({}, facts())
+        assert.ok(handed)
+        assert.equal(await core.drive.returned(), true)
         const after = await core.domain.bodies(SESSION, undefined, { presented: true, boundary: "latest" })
-        const visible = new Set(before.map((message) => message.id))
-        const exposed = after.filter((message) => !visible.has(message.id)).map((message) => message.id)
+        const visible = new Set<string>(before.map((message) => message.id))
+        // The window after return is the boundary row plus copies of what was presented; map each copy to its source.
+        const window = after.filter((message) => message.id !== handed.boundary.id)
+        assert.equal(after.length - window.length, 1, "exactly one marked boundary row")
+        const reexposed = window.map(origin).filter((source) => !visible.has(source))
         const snapshot = structuredClone(core.drive.snapshot())
         const cold = createFake([], { sessionID: SESSION, snapshot })
         await cold.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
         const view = await cold.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
-        const readings = await cold.domain.readings(SESSION, {})
+        // Handover copies assistant rows with zero tokens and no binding; the reading under test is the original.
+        const copied = new Set<string>(handed.copies)
+        const readings = (await cold.domain.readings(SESSION, {})).filter((item) => !copied.has(item.assistantMessageID))
         assert.deepEqual(readings, [bound])
         const values = ledger()
         await restoreRetirementFacts(values, view, readings[0])
-        return { snapshot, view, readings, after, exposed, derived: values.restorations }
+        return { snapshot, view, readings, window, sources: window.map(origin), before, reexposed, derived: values.restorations }
     }
     const a = await world("one"), b = await world("two")
-    assert.deepEqual(a.exposed, [id("two")])
-    assert.deepEqual(b.exposed, [id("one")])
-    assert.deepEqual(a.snapshot, b.snapshot, "even the cold materialized substrate is identical after stamp replacement")
-    assert.deepEqual(a.view, b.view)
-    assert.deepEqual(a.readings, b.readings)
-    assert.deepEqual(a.after, b.after)
-    assert.deepEqual(a.derived, b.derived, "a function of these equal durable inputs cannot recover the different true exposure sets")
-    ctx.diagnostic(JSON.stringify({ oracleA: a.exposed, oracleB: b.exposed, currentDerived: a.derived,
-        bound: a.readings[0].revision, release: a.view.records[0].retired?.rev, equalColdSnapshot: true }))
+    // No omitted row reappears: each world's post-return window is exactly the copy of what it had presented.
+    assert.deepEqual(a.reexposed, [])
+    assert.deepEqual(b.reexposed, [])
+    assert.deepEqual(a.sources, a.before.map((message) => message.id))
+    assert.deepEqual(b.sources, b.before.map((message) => message.id))
+    assert.ok(a.sources.includes(id("one")) && !a.sources.includes(id("two")), "world A still hides the live omission's row")
+    assert.ok(b.sources.includes(id("two")) && !b.sources.includes(id("one")), "world B still hides the live omission's rows")
+    // Release erased the difference between the worlds; a handover keeps each world's own retirement stamps.
+    const stamps = (view: typeof a.view) => view.records.filter((entry) => entry.retired)
+        .map((entry) => ({ id: entry.id, reason: entry.retired!.reason, rev: entry.retired!.rev }))
+    assert.deepEqual(stamps(a.view).map((stamp) => stamp.id).sort(), ["one-a", "one-b"])
+    assert.deepEqual(stamps(b.view).map((stamp) => stamp.id), ["two"])
+    for (const stamp of [...stamps(a.view), ...stamps(b.view)]) {
+        assert.equal(stamp.reason, "owner", "no stamp is replaced by a release")
+        assert.equal(stamp.rev, a.readings[0].revision, "every stamp is at the bound reading's revision, not after it")
+    }
+    assert.notDeepEqual(a.snapshot, b.snapshot, "the cold substrate still tells the worlds apart")
+    assert.deepEqual(a.derived, [], "no retirement is newer than the bound reading, so no restoration is owed")
+    assert.deepEqual(b.derived, [])
+    ctx.diagnostic(JSON.stringify({ sourcesA: a.sources, sourcesB: b.sources, derived: a.derived,
+        bound: a.readings[0].revision, stampsA: stamps(a.view), stampsB: stamps(b.view) }))
 })

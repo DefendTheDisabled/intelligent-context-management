@@ -208,10 +208,32 @@ test("M2b observer: a native base turn needs no body read; missing synthetic bod
     const ghost = { seq: 2, id: mid("gone"), type: "synthetic" as const, keepOnly: false }
     await assert.doesNotReject(h.observation.seed(SESSION, h.entry, { ...h.view, rows: [...h.view.rows, ghost] }))
     assert.equal(h.state.historyHoldsNotice, false)
-    h.entry.released = true
-    h.state.historyHoldsNotice = true
+})
+
+// Part 2 removed the released flag: owner.setAside fans out to observation.forget(entry), and a seed prepared before
+// that point must not publish into the set-aside entry. The sentinel `true` is what a late publish would overwrite.
+test("M2b observer: a seed in flight when its entry is forgotten does not republish; the same seed without forget does", async () => {
+    const h = await harness([row(1, "u", "user", { text: "goal" })])
     await h.observation.seed(SESSION, h.entry, h.view)
-    assert.equal(h.state.historyHoldsNotice, true, "a released entry is not republished")
+    const ghost = { seq: 2, id: mid("gone"), type: "synthetic" as const, keepOnly: false }
+    const inFlight = async (forget: boolean) => {
+        h.state.historyHoldsNotice = true
+        let release!: () => void, entered!: () => void
+        const waiting = new Promise<void>((done) => release = done)
+        const reached = new Promise<void>((done) => entered = done)
+        h.setReadGate(async () => { entered(); await waiting })
+        const late = h.observation.seed(SESSION, h.entry, { ...h.view, rows: [...h.view.rows, ghost] })
+        await reached
+        if (forget) h.observation.forget(h.entry)
+        h.setReadGate()
+        release()
+        await late
+    }
+    await inFlight(true)
+    assert.equal(h.state.historyHoldsNotice, true, "a set-aside entry is not republished by a seed prepared before it")
+    await h.observation.seed(SESSION, h.entry, h.view) // forget cleared the observation: re-establish it so both arms start alike
+    await inFlight(false)
+    assert.equal(h.state.historyHoldsNotice, false, "control: without forget the same seed publishes its observation")
 })
 
 test("M2b receipt metadata: reuse seeds and read once only for a newly observed own row, without first-sight credit", async () => {
