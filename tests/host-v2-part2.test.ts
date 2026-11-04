@@ -560,8 +560,8 @@ test("P2 auto fallback: post-floor severity uses the known input window, not nat
         const entry = h.owner.sessions.get(SESSION)!, policy = entry.policy!
         // Exercise the retained helper's explicit fallback, not a claim that a
         // healthy prepared session normally lacks both nominal/usable fields.
-        policy.modelContextLimit = null
-        policy.contextAwareness.usableCapacity = undefined
+        Reflect.deleteProperty(policy, "modelContextLimit")
+        Reflect.deleteProperty(policy.contextAwareness, "usableCapacity")
         policy.contextAwareness.criticalActive = false
         policy.overflowEventThisStep = true
         const event = h.event("input_fallback", "current input evidence ".repeat(20_000))

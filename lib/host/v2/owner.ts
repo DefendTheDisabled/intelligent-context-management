@@ -127,6 +127,9 @@ export function createIcmV2Owner(
             const call = timed("preRender", async () => {
                 ready()
                 currentFacts.set(facts.sessionID, facts)
+                // This preparation can fail at the early revision gate, before
+                // the accounting kernel's own invalidation. Never retain old N.
+                if (existing?.policy) existing.policy.nextRequestEstimate = null
                 if (existing?.accounting && refresh) {
                     const enrolledSeq = existing.accounting.enrolledSeq
                     const view = await ensureAccountingFacts(context, existing, facts, options.log,
