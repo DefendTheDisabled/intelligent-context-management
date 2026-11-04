@@ -397,9 +397,7 @@ export function createIcmV2DriverServices(options: {
         let messages = contextMessages
         const result: IcmV2PolicyRender = {
             messages,
-            // D, the kernel's ordinary/held count, governs accumulation. N/P is selected for
-            // capacity display and late entry, not silently written back over D as a new base.
-            accumulationAnchor: accumulationAnchorFor(policy, policy.contextAwareness.lastTokenCount),
+            accumulationAnchor: null, // Private until the common final publication below.
         }
         if (management || refreshFigure || (checkpoint && capabilities.anyStageTool)) {
             // Exactly one fresh M1b read per management render, also reused for regions/topology.
@@ -413,7 +411,6 @@ export function createIcmV2DriverServices(options: {
                 // Proof/adoption already happened. This is a fresh figure, not a policy
                 // reconciliation: no beginNoticePreparation, phase/step clock or grant.
                 overflowProjection(policy, config, facts, renderFigure ?? null, census)
-                result.accumulationAnchor = accumulationAnchorFor(policy, policy.contextAwareness.lastTokenCount)
             } else if (currentFigure !== undefined) overflowProjection(policy, config, facts, currentFigure, census)
             messages = view.messages
             result.messages = messages
@@ -448,6 +445,8 @@ export function createIcmV2DriverServices(options: {
             }
         }
         capturePresentationCoordinate(policy, messages)
+        // D, after every owned await, governs accumulation. N/P governs capacity only.
+        result.accumulationAnchor = accumulationAnchorFor(policy, policy.contextAwareness.lastTokenCount)
         return result
     }
 

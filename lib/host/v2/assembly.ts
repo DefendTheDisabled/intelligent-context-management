@@ -216,7 +216,7 @@ export async function assembleIcmV2Driver(
                     if (text !== undefined) event.system.push({ type: "text", text })
                     return
                 }
-                if (!activation.closed) await driver.context(event)
+                await driver.context(event)
             })
             contexts.set(event.sessionID, job)
             void job.finally(() => {

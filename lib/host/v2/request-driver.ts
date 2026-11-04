@@ -506,19 +506,9 @@ export function createIcmV2RequestDriver(options: {
                         error: String(error),
                     },
                 )
-                try {
-                    void options.warn(
-                        "ICM applied-call preparation failed; existing input may remain. See the session log.",
-                    ).catch((warning) =>
-                        logger(facts.sessionID).error("ICM applied-call operator warning failed", {
-                            error: String(warning),
-                        }),
-                    )
-                } catch (warning) {
-                    logger(facts.sessionID).error("ICM applied-call operator warning failed", {
-                        error: String(warning),
-                    })
-                }
+                void options.warn(
+                    "ICM applied-call preparation failed; existing input may remain. See the session log.",
+                )
             }
         },
         async project(input) {

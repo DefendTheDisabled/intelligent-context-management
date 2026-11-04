@@ -3,7 +3,7 @@
         "id": "r82-terminal-application-placement-is-physical",
         "file": "lib/host/v2/application-accounting.ts",
         "from": "placeCoreCarriers(messages, input.basis.view,",
-        "to": "((..._args: unknown[]) => {})(messages, input.basis.view,",
+        "to": ";((..._args: unknown[]) => {})(messages, input.basis.view,",
         "tests": ["tests/host-v2-cold-legacy-domain.test.ts"],
         "pattern": "^Legacy canonical parity: a terminal Core control retains its product at the physical tail$",
         "expect": "killed"
@@ -40,8 +40,8 @@
         "file": "lib/host/v2/async.ts",
         "from": "observeUnpaired?.(row.id, candidates?.size ?? 0)",
         "to": "void row.id",
-        "tests": ["tests/async-region-overflow.test.ts"],
-        "pattern": "^R83 withholding-only compatibility does not borrow a previously consumed same-child launch$",
+        "tests": ["tests/host-v2-a7-presentation.test.ts"],
+        "pattern": "^R89 no-WH ordinary region fork: common8d legacy producer retires the full batch without S14$",
         "expect": "killed"
     },
     {

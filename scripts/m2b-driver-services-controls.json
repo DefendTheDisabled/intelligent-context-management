@@ -279,21 +279,12 @@
         "expect": "killed"
     },
     {
-        "id": "ds-ordinary-anchor-uses-d-not-projection",
-        "file": "lib/host/v2/driver-services.ts",
-        "from": "accumulationAnchor: accumulationAnchorFor(policy, policy.contextAwareness.lastTokenCount),",
-        "to": "accumulationAnchor: accumulationAnchorFor(policy, policy.nextRequestEstimate?.count ?? null),",
-        "tests": ["tests/host-v2-driver-services.test.ts"],
-        "pattern": "^Phase B real services: C0 lifecycle entry, R58 same-view policy/transport figure, D stays the anchor currency$",
-        "expect": "killed"
-    },
-    {
         "id": "ds-post-floor-anchor-keeps-d-currency",
         "file": "lib/host/v2/driver-services.ts",
         "from": "result.accumulationAnchor = accumulationAnchorFor(policy, policy.contextAwareness.lastTokenCount)",
         "to": "result.accumulationAnchor = accumulationAnchorFor(policy, policy.nextRequestEstimate?.count ?? null)",
         "tests": ["tests/host-v2-driver-services.test.ts"],
-        "pattern": "^Phase B real services: floor proof precedes accounting adoption; reported outcomes alone grant nothing$",
+        "pattern": "^Phase B real services: (C0 lifecycle entry, R58 same-view policy/transport figure, D stays the anchor currency|floor proof precedes accounting adoption; reported outcomes alone grant nothing)$",
         "expect": "killed"
     },
     {

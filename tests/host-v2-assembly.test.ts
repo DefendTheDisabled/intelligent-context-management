@@ -363,13 +363,20 @@ test("M2b assembly: context order survives a rejected predecessor and does not a
     const live = (await queued.setup())!
     await queued.core.drive.enroll(facts())
     await live.owner.registration.hooks.preRender(facts())
-    const a = queued.context(queued.makeEvent("msg_admitted"))
+    const admitted = queued.makeEvent("msg_admitted"), waiting = queued.makeEvent("msg_queued")
+    const originalAdmitted = [...admitted.system], originalWaiting = [...waiting.system]
+    const a = queued.context(admitted)
     await reached.promise
-    const b = queued.context(queued.makeEvent("msg_queued"))
+    const b = queued.context(waiting)
     queued.activation.close()
     resume.resolve()
     await Promise.all([a, b])
-    assert.equal(queued.captures(), 1, "a previously queued job rechecks lifetime before capture")
+    assert.equal(queued.captures(), 1, "the actual driver does not capture the queued row after close")
+    assert.deepEqual(admitted.system, originalAdmitted)
+    assert.deepEqual(waiting.system, originalWaiting)
+    assert.deepEqual(admitted.tail, [])
+    assert.deepEqual(waiting.tail, [])
+    assert.deepEqual(live.driver.receipts(SESSION), [], "neither closed continuation publishes a notice")
     await live.dispose()
 })
 
