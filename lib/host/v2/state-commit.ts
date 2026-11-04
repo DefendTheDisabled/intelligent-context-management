@@ -13,7 +13,7 @@ export interface IcmV2Application {
     check(): void
     suspend(): void
     resume(): void
-    finish(): void
+    finish(reason?: string): void
 }
 const applications = new WeakMap<object, Map<string, IcmV2Application>>()
 const applyingEntries = new WeakMap<object, IcmV2Application>()
@@ -27,23 +27,24 @@ export function beginIcmApplication(context: object, sessionID: string, entry: o
     if (recover && pending && !pending.running) { pending.resume(); return pending }
     assertIcmReady(context, sessionID, entry)
     const active = applications.get(context) ?? new Map<string, IcmV2Application>()
-    let running = true
+    let running = true, revoked: string | undefined
     const operation: IcmV2Application = {
         dispatched: false,
         get running() { return running },
         check() { if (active.get(sessionID) !== operation || applyingEntries.get(entry) !== operation)
-            throw new Error("ICM application lost its session authority") },
+            throw new Error(revoked ?? "ICM application lost its session authority") },
         suspend() { operation.check(); running = false },
         resume() { operation.check(); running = true },
-        finish() { if (active.get(sessionID) === operation) active.delete(sessionID)
+        finish(reason) { revoked ??= reason
+            if (active.get(sessionID) === operation) active.delete(sessionID)
             if (applyingEntries.get(entry) === operation) applyingEntries.delete(entry) },
     }
     applications.set(context, active); active.set(sessionID, operation); applyingEntries.set(entry, operation)
     return operation
 }
 export const icmApplication = (entry: object) => applyingEntries.get(entry)
-export function releaseIcmApplication(context: object, sessionID: string, entry?: object): void {
-    ((entry && applyingEntries.get(entry)) || applications.get(context)?.get(sessionID))?.finish()
+export function releaseIcmApplication(context: object, sessionID: string, entry?: object, reason?: string): void {
+    ((entry && applyingEntries.get(entry)) || applications.get(context)?.get(sessionID))?.finish(reason)
 }
 
 /**

@@ -10,6 +10,7 @@ import { stableCanonicalJson } from "../../state/fingerprints"
 import type { OrdinaryBodyCounterDescriptor } from "../../accounting/ordinary-body-counter"
 import { ordinaryBodyCounterDescriptorsEqual } from "../../accounting/ordinary-body-counter"
 import { epochBodyDescriptor } from "../../state/ordinary-accounting"
+import { readHandoverBoundary, scopeToHandover } from "./handover"
 
 type Commit = View["commits"][number]
 export type AccountingCommitFact = Pick<Commit, "revision" | "authorSeq" | "delta" | "deltaStale"> & {
@@ -51,7 +52,7 @@ export interface AccountingSlot {
     accounting: AccountingFacts | null
     policy: SessionState | null
 }
-export type AccountingCore = Pick<ContextDomain, "view" | "readings">
+export type AccountingCore = Pick<ContextDomain, "view" | "readings" | "bodies">
 export const knownWindow = (value: number): boolean => Number.isFinite(value) && value > 0
 /** A sent load may precede our own context-hook K8 write without its bytes changing. */
 export const sameAccountingPresentation = (facts: AccountingFacts | null | undefined, revision: number): facts is AccountingFacts =>
@@ -127,16 +128,19 @@ export function refreshAccountingFacts(slot: AccountingSlot, view: View): void {
     }
 }
 /** First load is permitted; ordinary equal-revision steps perform no Core read. */
+export function accountingRefreshNeeded(old: AccountingFacts | null, facts: PreRenderFacts): boolean {
+    const reading = enrollmentReading(old ?? {}, facts.reading)
+    const regressed = old?.prunedThrough !== undefined &&
+        (reading?.revision === undefined || reading.revision < old.prunedThrough)
+    return !old || !sameAccountingPresentation(old, facts.revision) || regressed
+}
 export async function ensureAccountingFacts(
     core: AccountingCore, slot: AccountingSlot, facts: PreRenderFacts,
     debug: (message: string, detail?: unknown) => void,
     current?: () => boolean,
 ): Promise<View | undefined> {
     const old = slot.accounting
-    const reading = enrollmentReading(old ?? {}, facts.reading)
-    const regressed = old?.prunedThrough !== undefined &&
-        (reading?.revision === undefined || reading.revision < old.prunedThrough)
-    if (old && sameAccountingPresentation(old, facts.revision) && !regressed) return
+    if (!accountingRefreshNeeded(old, facts)) return
     // A delta-only commit list cannot prove which commits a missed revert deleted.
     // This remains the same ONE rare metadata read; replacement needs its full list.
     // A repair must also recover pending typed targets; the same one-time/rare
@@ -146,11 +150,12 @@ export async function ensureAccountingFacts(
         presented: false, bodies: true, boundary: facts.model,
     })
     const draft = { accounting: old, policy: slot.policy }
-    refreshAccountingFacts(draft, view)
+    const scoped = scopeToHandover(view, await readHandoverBoundary(core, facts.sessionID, view))
+    refreshAccountingFacts(draft, scoped)
     draft.accounting!.reasoning = old?.reasoning
     draft.accounting!.template = old?.template
     observeAccountingTemplate(draft.accounting!, view.template, view.revision, view.state)
-    await restoreRetirementFacts(draft.accounting!, view, enrollmentReading(view, facts.reading))
+    await restoreRetirementFacts(draft.accounting!, scoped, enrollmentReading(view, facts.reading))
     if (old) debug("ICM accounting revision refresh", {
         expected: old.expectedRevision, observed: facts.revision, loaded: view.revision,
     })

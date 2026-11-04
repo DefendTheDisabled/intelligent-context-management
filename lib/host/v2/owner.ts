@@ -21,6 +21,7 @@ import type { IcmV2SessionState } from "./session-state"
 import type { PolicyBasis } from "./policy-view"
 import type { ShellResultSpan } from "./shell-rows"
 import { createIcmV2Lifecycle, type IcmV2LifecycleReader, type LifecycleLog } from "./lifecycle"
+import { accountingRefreshNeeded, ensureAccountingFacts } from "./accounting-facts"
 export { logNonCreditingReadings } from "./lifecycle"
 
 export type IcmV2OwnerSession = IcmV2SessionState<PolicyBasis, ShellResultSpan>
@@ -41,11 +42,13 @@ export function createIcmV2Owner(
         observe?: (sessionID: Session.ID, entry: IcmV2OwnerSession, view: View) => Promise<void | (() => void)>
         reconcileResetInvoker?: (event: LifecycleEvent, entry: IcmV2OwnerSession, view: View) => Promise<void>
         observeLifecycle?: (event: LifecycleEvent) => void | (() => void)
+        /** Drop activation-local work with the lifecycle-owned slot, never Core records. */
+        forget?: (sessionID: Session.ID, entry: IcmV2OwnerSession | undefined) => void
         hooks: IcmV2RequestHooks
         /** Request-driver assembly supplies its synchronous observer here, so a
          * cold restore/label timeout cannot leave context with stale facts. */
         observeFacts?: (facts: PreRenderFacts) => void
-        /** R-77: first substantive await, before cold publication, readers and labels.
+        /** R-77: before cold publication, product readers and labels.
          * Restoring record commits need no policy entry or K-8 write. */
         restoreAppliedCalls?: (facts: PreRenderFacts, cold: boolean) => Promise<void>
         /** An unresolved own application must settle before the first later writer. */
@@ -81,6 +84,11 @@ export function createIcmV2Owner(
     const activeHooks = new Set<Promise<unknown>>()
     const currentFacts = new Map<Session.ID, PreRenderFacts>()
     const coldPreparations = new Map<Session.ID, Promise<void>>()
+    const setAside = (sessionID: Session.ID, reason?: string) => {
+        const entry = sessions.get(sessionID)
+        controller.drop(sessionID, reason)
+        options.forget?.(sessionID, entry)
+    }
     const ready = () => {
         if (!runtimeReady || closing) throw new Error("ICM owner request hooks unavailable")
     }
@@ -114,10 +122,20 @@ export function createIcmV2Owner(
     const hooks: OwnerHooks = {
         preRender: (facts) => {
             const existing = sessions.get(facts.sessionID)
-            const cold = !existing || !initializedPolicies.has(existing) || coldPreparations.has(facts.sessionID)
+            let cold = !existing || !initializedPolicies.has(existing) || coldPreparations.has(facts.sessionID)
+            const refresh = !!existing?.accounting && accountingRefreshNeeded(existing.accounting, facts)
             const call = timed("preRender", async () => {
                 ready()
                 currentFacts.set(facts.sessionID, facts)
+                if (existing?.accounting && refresh) {
+                    const enrolledSeq = existing.accounting.enrolledSeq
+                    const view = await ensureAccountingFacts(context, existing, facts, options.log,
+                        () => !closing && currentFacts.get(facts.sessionID) === facts && sessions.get(facts.sessionID) === existing)
+                    if (view && view.enrolledSeq !== enrolledSeq) {
+                        setAside(facts.sessionID)
+                        cold = true
+                    }
+                }
                 options.observeFacts?.(facts)
                 await options.beforeRestoreAppliedCalls?.(facts)
                 if (options.restoreAppliedCalls) {
@@ -190,7 +208,7 @@ export function createIcmV2Owner(
                     else checkedTemplates.add(entry)
                 }
             })
-            if (cold) {
+            if (cold || refresh) {
                 coldPreparations.set(facts.sessionID, call)
                 // A context event can arrive AFTER rejection and its cleanup microtask.
                 // Keep that rejected receipt until a new preparation replaces it, so the
@@ -237,6 +255,7 @@ export function createIcmV2Owner(
         sessions,
         registration,
         context,
+        setAside,
         /** Core's budget may stop waiting for a cold preRender. The context hook
          * must still await its initialization; warm requests do not join this lane. */
         async waitForCold(sessionID: Session.ID) {
@@ -275,7 +294,7 @@ export function createIcmV2Owner(
                         // Core, not Activation, invokes these closures. Own their
                         // outstanding calls so a late delegate cannot outlive disposal.
                         await Promise.allSettled([...activeHooks])
-                        for (const id of sessions.keys()) controller.drop(id)
+                        for (const id of sessions.keys()) setAside(id)
                         currentFacts.clear()
                         coldPreparations.clear()
                         subagents.clear()

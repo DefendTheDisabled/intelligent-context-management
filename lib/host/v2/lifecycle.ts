@@ -143,9 +143,9 @@ export function createIcmV2Lifecycle<
         entry.queueBasis = null
         entry.shellResultSpans.clear()
     }
-    const drop = (sessionID: Session.ID) => {
+    const drop = (sessionID: Session.ID, reason?: string) => {
         const entry = sessions.get(sessionID)
-        releaseIcmApplication(context, sessionID, entry)
+        releaseIcmApplication(context, sessionID, entry, reason)
         if (entry) entry.policy = null
         sessions.delete(sessionID)
     }

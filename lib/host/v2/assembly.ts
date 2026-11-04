@@ -23,6 +23,7 @@ import { registerCompactDeliveryDefault } from "./model-defaults"
 import { subscribeOwnerEvents } from "./owner-events"
 import type { loadContextRuntime } from "./capability"
 import type { FloorFacts } from "./floor"
+import { ICM_NOT_MANAGING, observeHandoverContext } from "./handover"
 
 /** Phase B services are required, not no-op production defaults. The
  * reconciler installs the transform-time figure, applies v1 policy and makes the one fresh
@@ -60,7 +61,7 @@ export async function assembleIcmV2Driver(
     options: {
         config: PluginConfig
         logger: Logger
-        services: (getSlot: (sessionID: Session.ID) => IcmV2OwnerSession | undefined) => IcmV2DriverServices
+        services: (getSlot: (sessionID: Session.ID) => IcmV2OwnerSession | undefined, context: ContextDomain) => IcmV2DriverServices
         isSubagent: (sessionID: Session.ID) => Promise<boolean>
         toast: (body: ToastMessage) => Promise<void>
         loadRuntime?: typeof loadContextRuntime
@@ -71,15 +72,20 @@ export async function assembleIcmV2Driver(
     const warning = createActivationWarning(activation, options.toast, (error) => logger.error("ICM operator warning failed", { error: String(error) }))
     const warn = (message: string) => warning({ title: "ICM", message, variant: "warning" })
     let owner!: ReturnType<typeof createIcmV2Owner>
+    const context = observeHandoverContext(ctx.context, (id) => {
+        owner?.setAside(id, ICM_NOT_MANAGING)
+        logger.forSession(id).warn(ICM_NOT_MANAGING)
+        void warn(ICM_NOT_MANAGING)
+    })
     const getSlot = (id: Session.ID) => owner?.sessions.get(id)
     const authority = { getSlot, active: () => !activation.closed }
-    const services = options.services(getSlot)
-    const observation = createIcmV2Observation(ctx.context, logger, {
+    const services = options.services(getSlot, context)
+    const observation = createIcmV2Observation(context, logger, {
         pending: (id) => driver.receipts(id).filter((receipt) => receipt.seq === undefined).map((receipt) => receipt.id),
         observed: (id, rows) => driver.observeReceiptRows(id, rows),
     })
     const appliedCalls = createAppliedCallReconciler({
-        core: ctx.context, config, select: services.select,
+        core: context, config, select: services.select,
         track: (job) => activation.track(job),
         active: () => !activation.closed,
         restored: services.restored,
@@ -117,9 +123,9 @@ export async function assembleIcmV2Driver(
             observePrepared: (input) => appliedCalls.observePrepared(input),
         },
         reconcile: async (event, facts, entry) => services.reconcile(event, facts, entry, await observation.observe(event, entry)),
-        persist: createPolicyEventWriter(ctx.context, logger, authority),
+        persist: createPolicyEventWriter(context, logger, authority),
     })
-    owner = createIcmV2Owner(ctx, {
+    owner = createIcmV2Owner({ context }, {
         config, reader: services.reader, isSubagent: options.isSubagent,
         hooks: driver.hooks, observeFacts: driver.observeFacts,
         beforeRestoreAppliedCalls: services.settle,
@@ -133,6 +139,12 @@ export async function assembleIcmV2Driver(
             })
         },
         observe: observation.prepareSeed,
+        forget(id, entry) {
+            appliedCalls.forget(id)
+            driver.forget(id)
+            services.forget?.(id)
+            if (entry) observation.forget(entry)
+        },
         reconcileResetInvoker: async (event, entry, view) => {
             if (entry.policy) await services.resetDelivery?.lifecycle(event, view, entry.policy)
         },

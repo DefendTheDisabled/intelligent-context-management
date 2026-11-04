@@ -141,7 +141,7 @@ export async function activateIcmV2Services(
             toast: options.toast,
             loadRuntime: options.loadRuntime,
             isSubagent: async (sessionID) => !!(await ctx.session.get({ sessionID })).parentID,
-            services: (getSlot) => {
+            services: (getSlot, context) => {
                 services = (options.createServices ?? createIcmV2DriverServices)({
                     context,
                     getSlot,
@@ -168,7 +168,7 @@ export async function activateIcmV2Services(
         releaseBinding = acquireBinding()
         output = await createOperatorOutput(ctx)
         const native = createIcmV2CommandServices({
-            context,
+            context: assembly.owner.context,
             getSlot: (id) => assembly!.owner.sessions.get(id),
             config,
             logger,

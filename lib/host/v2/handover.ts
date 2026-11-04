@@ -1,0 +1,75 @@
+import type { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
+import type { ContextDomain } from "./owner-contract"
+import type { CoreView, RecordCore } from "./records/types"
+
+export const ICM_NOT_MANAGING = "ICM is not managing this session now; it has been handed over to native compaction."
+type Body = { readonly id: string; readonly type: string; readonly status?: unknown; readonly metadata?: unknown }
+const object = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+
+/** The durable mark, not the serving population or enrollment, is the cut.
+ * A copied row's inherited metadata is not a newly published handover. */
+export function handoverBoundaryOf(view: Pick<CoreView, "rows">, bodies: readonly Body[]): number | null {
+    const seqs = new Map(view.rows.map((row) => [row.id as string, row.seq]))
+    let boundary: number | null = null
+    for (const body of bodies) {
+        if (body.type !== "compaction" || body.status !== "completed" || !object(body.metadata)) continue
+        const acf = body.metadata.acf
+        if (!object(acf) || acf.copyOf !== undefined || !object(acf.handover) || typeof acf.handover.owner !== "string") continue
+        const seq = seqs.get(body.id)
+        if (seq !== undefined && (boundary === null || seq > boundary)) boundary = seq
+    }
+    return boundary
+}
+
+/** Call only AFTER the unscoped K-8/high-water census. No durable data is removed. */
+export function scopeToHandover<T extends Pick<CoreView, "rows" | "records" | "commits">>(view: T, boundary: number | null): T {
+    if (boundary === null) return view
+    return { ...view,
+        rows: view.rows.filter((row) => row.seq >= boundary),
+        records: view.records.filter((record) => record.createdSeq > boundary),
+        commits: view.commits.filter((commit) => commit.revision > boundary),
+    }
+}
+
+export function scopeHandoverBodies<T extends Body>(view: Pick<CoreView, "rows">, bodies: readonly T[], boundary: number | null): readonly T[] {
+    if (boundary === null) return bodies
+    const ids = new Set(view.rows.filter((row) => row.seq >= boundary).map((row) => row.id as string))
+    return bodies.filter((body) => ids.has(body.id))
+}
+
+/** Metadata-only readers need the compaction bodies, never the transcript.
+ * With no older products/commits there is nothing to scope; explicit authority
+ * checks force the mark read even for an otherwise empty handed-over session. */
+export async function readHandoverBoundary(
+    core: Pick<RecordCore, "bodies">, sessionID: Session.ID,
+    view: Pick<CoreView, "rows" | "records" | "commits">, force = false,
+): Promise<number | null> {
+    const rows = view.rows.filter((row) => row.type === "compaction")
+    if (!rows.length) return null
+    const newest = Math.max(...rows.map((row) => row.seq))
+    if (!force && !view.records.some((record) => record.createdSeq <= newest) &&
+        !view.commits.some((commit) => commit.revision <= newest)) return null
+    return handoverBoundaryOf(view, await core.bodies(sessionID, rows.map((row) => row.id as SessionMessage.ID), { presented: false }))
+}
+
+export const isHandedOver = (view: Pick<CoreView, "enrolledSeq">, boundary: number | null): boolean =>
+    boundary !== null && (view.enrolledSeq === undefined || boundary > view.enrolledSeq)
+
+/** One activation-bound observation covers tool, CLI, timer and repair writers.
+ * Preserve Core's result unchanged; cancellation prevents stale local publication. */
+export function observeHandoverContext(core: ContextDomain, setAside: (id: Session.ID) => void): ContextDomain {
+    return { ...core, commit: async (id, batch) => {
+        const result = await core.commit(id, batch)
+        if (!result.ok && result.rejected.some((item) => item.code === "handed-over")) setAside(id)
+        return result
+    } }
+}
+
+export function commitRefusalMessage(result: { readonly rejected: readonly { readonly code: string }[] }): string {
+    if (result.rejected.some((item) => item.code === "handed-over")) return ICM_NOT_MANAGING
+    if (result.rejected.some((item) => item.code === "floor-window"))
+        return "ICM management is busy preparing a request; retry after the current preparation."
+    return `Core rejected ICM management: ${result.rejected.map((item) => item.code).join(", ")}`
+}
