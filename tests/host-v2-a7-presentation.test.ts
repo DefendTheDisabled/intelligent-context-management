@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url"
 import { readFileSync } from "node:fs"
 import ts from "typescript"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
-import { SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { SESSION, decodeRow, facts } from "../.c0/packages/core/test/acf/context/suite"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
 import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import { createSessionState } from "../lib/state/state"
@@ -467,16 +467,28 @@ test("F2 same-session locator disagreement is not repaired merely because a fork
     }
 })
 
-test("F2 native population transition clears only the excluded WH parent (native-shaped, not a native runtime)", async () => {
+test("F2 pre-enrollment native checkpoint model switch clears only the excluded WH parent", async () => {
     const t = await fixture("withholding", "old raw evidence ".repeat(1200))
-    await commit(t.fake, [{ ...withheld("old-parent", "old notice"), meta: { v: 2, kind: "withholding", tier: "rerun-safe", withheldTokens: 5000, counter: "claude2" } }])
-    t.fake.drive.append({ seq: 10, message: decodeRow({ id: id("native-cut"), type: "compaction", status: "completed", reason: "manual",
-        model: t.f.model, summary: "native fallback summary", native: { messages: [{ role: "user", content: [{ type: "text", text: "native window" }] }] }, time: { created: 1000 } }) })
-    t.fake.drive.append(native(11, "current", [tool("call_current", "read")]))
-    await commit(t.fake, [{ id: "current-parent", kind: "replace", field: "tool.output", recoverable: true,
+    // The checkpoint is INITIAL history, before this Core's first registration.
+    // A foreign model expands it, so ICM can manage the older body. Switching to
+    // its matching model selects the native window without creating a checkpoint
+    // under an owner. This is C0 composition, not a native compaction runner.
+    const core = createFake([...t.fake.drive.snapshot().rows,
+        { seq: 10, message: decodeRow({ id: id("native-cut"), type: "compaction", status: "completed", reason: "manual",
+            model: t.f.model, summary: "native fallback summary", native: { messages: [{ role: "user", content: [{ type: "text", text: "native window" }] }] }, time: { created: 1000 } }) }],
+        { sessionID: SESSION })
+    const foreign = { ...t.f.model, id: `${t.f.model.id}-expanded` as typeof t.f.model.id }
+    await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
+    await core.drive.enroll({ ...facts(), model: foreign, apiModelID: foreign.id })
+    assert.equal((await core.domain.view(SESSION, { presented: false, boundary: foreign })).population!.boundary, 0)
+    assert.ok((await core.domain.bodies(SESSION, undefined, { presented: true, boundary: foreign })).some((row) => row.id === target.messageID))
+    await commit(core, [{ ...withheld("old-parent", "old notice"), meta: { v: 2, kind: "withholding", tier: "rerun-safe", withheldTokens: 5000, counter: "claude2" } }])
+    core.drive.append(native(core.drive.snapshot().clock + 1, "current", [tool("call_current", "read")]))
+    await commit(core, [{ id: "current-parent", kind: "replace", field: "tool.output", recoverable: true,
         value: "current notice", target: { messageID: id("current"), callID: "call_current" },
         meta: { v: 2, kind: "withholding", tier: "rerun-safe", withheldTokens: 5000, counter: "claude2" } }])
-    const h = await harness(undefined, { snapshot: t.fake.drive.snapshot() })
+    assert.equal((await core.domain.view(SESSION, { presented: false, boundary: t.f.model })).population!.boundary, 10)
+    const h = await harness(undefined, { snapshot: core.drive.snapshot() })
     try {
         await assert.doesNotReject(h.prepare(),
             "existing-WH population recovery must succeed without a post-cut usage scope")
@@ -486,12 +498,12 @@ test("F2 native population transition clears only the excluded WH parent (native
         assert.ok(live(earliest, "current-parent"))
         assert.equal(decodeIcmV2State(earliest.state).stats.totalManageTokens, 0)
         assert.equal(h.owner.sessions.get(SESSION)!.policy!.contextAwareness.lastTokenCount, null)
-        h.core.drive.append(native(12, "post-cut-reading", [{ type: "text", text: "post-cut result" }], {
-            tokens: { input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
-        }))
         const head = await h.core.domain.view(SESSION, { presented: false })
         await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("post-cut-reading"), attempt: 0,
             revision: head.revision, boundary: t.f.model, request: { system: [], messages: [], tools: [] } as any })
+        h.core.drive.append(native(h.core.drive.snapshot().clock + 1, "post-cut-reading", [{ type: "text", text: "post-cut result" }], {
+            tokens: { input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+        }))
         h.core.drive.reading({ assistantMessageID: id("post-cut-reading"), tokens: { input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } })
         const reading = (await h.core.domain.readings(SESSION, {})).find((r) => r.assistantMessageID === id("post-cut-reading"))!
         assert.ok(reading)

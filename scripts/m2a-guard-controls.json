@@ -1121,7 +1121,7 @@
     "from": "if (!cuts.length && input.finished.purpose !== \"withholding-recovery\")",
     "to": "if (!cuts.length)",
     "tests": ["tests/host-v2-a7-presentation.test.ts"],
-    "pattern": "^F2 native population transition clears only the excluded WH parent \\(native-shaped, not a native runtime\\)$",
+    "pattern": "^F2 pre-enrollment native checkpoint model switch clears only the excluded WH parent$",
     "expect": "killed"
   },
   {
