@@ -41,7 +41,7 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
     ): Promise<boolean> => {
         // A fresh Core head proves neither this map slot nor this policy lifetime.
         // Capture only while owned; a revoked event never becomes successor intent.
-        const live = () => authority.active() && authority.getSlot(sessionID) === entry && !entry.released
+        const live = () => authority.active() && authority.getSlot(sessionID) === entry
         if (!live()) return false
         const policy = entry.policy
         if (!policy) return false
@@ -64,10 +64,6 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
         if (!changedFlags.length && !changedCounters.length && !anchorEvent) return current()
         const view = await core.view(sessionID, { presented: false, boundary: "latest" })
         if (!current()) return false
-        if (view.released) {
-            entry.released = true
-            return false
-        }
         const stored = view.state ? decodeIcmV2State(view.state) : createIcmV2State()
         // Consume the load-normalized marker and reset evidence/latch; an ordinary
         // writer does not re-interpret a fork/compaction or claim it applied a reset.
@@ -115,7 +111,7 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
             if (!current()) return false
             throw error
         }
-        // Acceptance may precede release while its reply arrives afterwards. Core
+        // Acceptance may precede slot replacement while its reply arrives afterwards. Core
         // keeps that fact; it grants no local publication to the revoked entry.
         if (!current()) return false
         const log = logger.forSession(sessionID)
@@ -148,7 +144,6 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
         } else {
             // The captured write is dropped, not looped. The next NEW row
             // recomposes the event from current policy and the durable state.
-            if (out.status === "released") entry.released = true
             log.warn(out.status === "rejected" ? "Commit rejected" : "Policy event deferred", {
                 status: out.status,
                 codes:

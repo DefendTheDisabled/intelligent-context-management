@@ -406,6 +406,9 @@ export function createAppliedCallReconciler(options: {
         !result.ok &&
         result.rejected.length > 0 &&
         result.rejected.every((item) => item.code === "stale-base")
+    const floorWindow = (result: Awaited<ReturnType<RecordCore["commit"]>>) =>
+        !result.ok && result.rejected.length > 0 &&
+        result.rejected.every((item) => item.code === "floor-window")
     const commit = async (
         id: Session.ID,
         state: Work,
@@ -458,7 +461,10 @@ export function createAppliedCallReconciler(options: {
         assertIcmReady(options.core, id)
         const result = await options.core.commit(id, batch)
         if (!result.ok) {
-            if (!stale(result))
+            if (floorWindow(result)) {
+                state.restorePending = true
+                options.log("ICM applied-call write deferred by floor window", { sessionID: id })
+            } else if (!stale(result))
                 defect(
                     id,
                     state,
@@ -664,8 +670,11 @@ export function createAppliedCallReconciler(options: {
                 phase === "restoring"
                     ? records.filter((record) => edges.some((edge) => edge.by === record.id))
                     : records
-            const write = (before: CoreView, batch: CoreCommit, cause: string) =>
-                commit(id, state, before, batch, run, cause, phase === "restoring")
+            const write = async (before: CoreView, batch: CoreCommit, cause: string) => {
+                const result = await commit(id, state, before, batch, run, cause, phase === "restoring")
+                if (floorWindow(result)) checked() // The unchanged optional pass must not repeat it.
+                return result
+            }
             let view: CoreView | undefined
             const read = async (bodies = false): Promise<CoreView> => {
                 if (!view || (bodies && view.records.some((entry) => !entry.record))) {
@@ -721,7 +730,7 @@ export function createAppliedCallReconciler(options: {
                         }
                         return true
                     }
-                    if (!stale(result)) return false
+                    if (!stale(result)) return false // floor-window stays pending; never retry inside its window.
                     view = undefined
                 }
                 options.log("ICM applied-call restoration deferred after two CAS races", {
@@ -1090,6 +1099,7 @@ export function createAppliedCallReconciler(options: {
                                     result = await write(fresh, batch, "deferred-reconcile")
                             }
                             if (result.ok && result.batch) accepted(result.batch, result.revision)
+                            if (floorWindow(result)) return
                             if (stale(result) && phase === "restoring") {
                                 state.restorePending = true
                                 checked()
@@ -1164,6 +1174,7 @@ export function createAppliedCallReconciler(options: {
                                 ].filter((edge) => kept.has(edge.by)),
                             }
                             const result = await write(await read(), batch, "ready-reconcile")
+                            if (floorWindow(result)) return
                             if (result.ok && result.batch) {
                                 accepted(result.batch, result.revision)
                                 if (!waiting && phase === "optional")

@@ -195,7 +195,7 @@ export function createIcmV2DriverServices(options: {
     const { context, config, logger } = options
     const getSlot = (id: string) => {
         const slot = options.getSlot(id as Session.ID)
-        if (!slot?.policy || slot.released) throw new Error(`ICM lifecycle policy unavailable: ${id}`)
+        if (!slot?.policy) throw new Error(`ICM is not managing this session now: ${id}`)
         return slot
     }
     const getState = (id: string) => getSlot(id).policy!
@@ -313,7 +313,7 @@ export function createIcmV2DriverServices(options: {
                 slot.queueBasis = null
                 operation.finish()
             } catch (error) {
-                if (slot.released || options.getSlot(facts.sessionID) !== slot) operation.finish()
+                if (options.getSlot(facts.sessionID) !== slot) operation.finish()
                 else operation.suspend()
                 throw error
             }
@@ -483,7 +483,7 @@ export function createIcmV2DriverServices(options: {
             // A restoration can commit BEFORE cold publication. Its raw operands already live
             // in Core; first ordinary accounting derives them there, never in a raw-fact cache.
             const entry = options.getSlot(id)
-            if (!entry?.policy || entry.released) return
+            if (!entry?.policy) return
             kernel.applied(id, undefined, fact.revision, fact)
         },
         queueDropped: options.queueDropped,

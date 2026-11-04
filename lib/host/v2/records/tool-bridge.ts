@@ -89,7 +89,7 @@ async function applying<T>(core: RecordCore, sessionID: string, slot: RecordsSes
     const operation = beginIcmApplication(core, sessionID, slot)
     try { return await work(operation) }
     catch (error) {
-        if (!operation.dispatched || slot.released) operation.finish()
+        if (!operation.dispatched) operation.finish()
         else { try { operation.suspend() } catch { operation.finish() } }
         throw error
     }

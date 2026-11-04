@@ -60,7 +60,6 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     const { context, config, logger } = options
     const latest = preparedView ?? await context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
     current()
-    if (latest.released) throw new IcmV2RestoreSelectionRefusal("ICM restore selection belongs to a released session")
     const loaded = await loadIcmV2State(context, facts.sessionID, latest)
     current()
     if (loaded.normalizations.length) throw new IcmV2RestoreSelectionRefusal("ICM normalization must settle before restoring applied-call inputs")
@@ -86,7 +85,7 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     if (!policy) throw new IcmV2RestoreSelectionRefusal("ICM restore selection has no enrolled counting policy")
     const view = await context.view(facts.sessionID, { presented: false, boundary: facts.model, bodies: true })
     current()
-    if (view.revision !== latest.revision || view.released || view.enrolledSeq !== latest.enrolledSeq)
+    if (view.revision !== latest.revision || view.enrolledSeq !== latest.enrolledSeq)
         throw new IcmV2RestoreSelectionRefusal("ICM restore selection's Core revision/enrollment moved during its read")
     if (!view.population) throw new IcmV2RestoreSelectionRefusal("ICM restore selection requires the serving Core population")
     const admitted = enrollmentReading(view, facts.reading)
@@ -159,7 +158,7 @@ export function createIcmV2RestoreSelection(options: Options) {
         if (slot) warm.delete(slot)
     }
     const quiet = async (facts: PreRenderFacts, slot: IcmV2OwnerSession | undefined) => {
-        if (!slot?.policy || slot.released || slot.reconcilePending) return
+        if (!slot?.policy || slot.reconcilePending) return
         const known = warm.get(slot), state = slot.policy
         if (!known || known.tuple !== tuple(facts) || !sameAccountingPresentation(slot.accounting, facts.revision) ||
             known.presentation !== (slot.accounting.recordRevision ?? slot.accounting.presentationRevision)) return
@@ -195,7 +194,7 @@ export function createIcmV2RestoreSelection(options: Options) {
             // Cold restoration has no published policy getter. This unpublished readiness
             // subject owns only this preparation's lifetime, not a second policy instance.
             if (needsRecordCheck) {
-                try { next.operation = beginIcmApplication(options.context, facts.sessionID, slot ?? { released: false }, true) }
+                try { next.operation = beginIcmApplication(options.context, facts.sessionID, slot ?? {}, true) }
                 catch (error) { return Promise.reject(error) }
             }
             pending.set(facts.sessionID, next)

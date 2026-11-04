@@ -88,7 +88,6 @@ export interface CoreViewRow {
 export interface CoreView {
     readonly revision: number
     readonly owner?: string
-    readonly released: boolean
     readonly fork?: { readonly parent: Session.ID; readonly through: number }
     readonly population?: IcmV2Population
     readonly rows: readonly CoreViewRow[]

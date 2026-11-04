@@ -138,22 +138,15 @@ export async function assembleIcmV2Driver(
         },
         observeLifecycle(event) {
             const entry = getSlot(event.sessionID)
-            if (event.type === "release") {
-                appliedCalls.forget(event.sessionID)
-                driver.forget(event.sessionID)
-                services.forget?.(event.sessionID)
-                if (entry) observation.forget(entry)
-            } else {
-                services.invalidateSelection?.(event.sessionID)
-                appliedCalls.invalidate(event.sessionID, event.type)
-                if (event.type === "revert") {
-                    if (entry) driver.revert(event)
-                    else return () => driver.revert(event) // cold reaction first publishes normalized K-8
-                }
-                if (event.type === "fork") return driver.fork(event)
+            services.invalidateSelection?.(event.sessionID)
+            appliedCalls.invalidate(event.sessionID, event.type)
+            if (event.type === "revert") {
+                if (entry) driver.revert(event)
+                else return () => driver.revert(event) // cold reaction first publishes normalized K-8
             }
+            if (event.type === "fork") return driver.fork(event)
         },
-        // The typed lifecycle observer above owns the reason (or forget on release).
+        // The typed lifecycle observer above owns the reason.
         invalidatePlaceholders: () => {},
         queueDropped: services.queueDropped,
         // The Core hook frame and pure owns predicate already exist. Native

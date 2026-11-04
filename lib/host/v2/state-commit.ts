@@ -22,7 +22,7 @@ export function assertIcmReady(context: object, sessionID: string, entry?: objec
     if (applications.get(context)?.has(sessionID) || (entry && applyingEntries.has(entry)))
         throw new IcmV2ReadinessDeclined("ICM application settlement is pending; this contribution was declined before publication")
 }
-export function beginIcmApplication(context: object, sessionID: string, entry: { released: boolean }, recover = false): IcmV2Application {
+export function beginIcmApplication(context: object, sessionID: string, entry: object, recover = false): IcmV2Application {
     const pending = applyingEntries.get(entry) ?? applications.get(context)?.get(sessionID)
     if (recover && pending && !pending.running) { pending.resume(); return pending }
     assertIcmReady(context, sessionID, entry)
@@ -31,7 +31,7 @@ export function beginIcmApplication(context: object, sessionID: string, entry: {
     const operation: IcmV2Application = {
         dispatched: false,
         get running() { return running },
-        check() { if (entry.released || active.get(sessionID) !== operation || applyingEntries.get(entry) !== operation)
+        check() { if (active.get(sessionID) !== operation || applyingEntries.get(entry) !== operation)
             throw new Error("ICM application lost its session authority") },
         suspend() { operation.check(); running = false },
         resume() { operation.check(); running = true },
@@ -170,8 +170,6 @@ export type IcmV2RebasedWrite =
     /** Nothing was written and nothing is owed: `rebase` declined, or a compaction reset is
      * owed to its own reaction. `revision` is the fresh read's. */
     | { readonly status: "unchanged"; readonly revision: number; readonly rebased: true }
-    /** The fresh read shows the session released. Nothing was written. */
-    | { readonly status: "released"; readonly rebased: true }
     /** Core refused: not a lost compare-and-set, or the single rebase lost it again. */
     | {
           readonly status: "rejected"
@@ -235,7 +233,6 @@ export async function commitIcmV2StateRebased(
     if (!first.rejected.length || first.rejected.some((item) => item.code !== "stale-base"))
         return { status: "rejected", result: first, rebased: false }
     const view = await context.view(sessionID, { presented: false, boundary: "latest" })
-    if (view.released) return { status: "released", rebased: true }
     const fresh = await loadIcmV2State(context, sessionID, view, !!write.operation)
     if (fresh.normalizations.length && !write.operation)
         throw new IcmV2ReadinessDeclined("ICM normalization must settle before rebasing another state writer")
@@ -287,7 +284,7 @@ export async function settleIcmV2Normalization<Value extends IcmV2RevaluedState>
     })
     const recovered = (view: View) => {
         const found = proof(view)
-        if (!found || !view.state || view.released) return
+        if (!found || !view.state) return
         const state = decodeIcmV2State(view.state)
         if (state.writerSessionID !== sessionID || state.normalizationsAdoptedThrough < revision) return
         return { value: { ...value, state }, revision: found.revision, head: view.revision, base }

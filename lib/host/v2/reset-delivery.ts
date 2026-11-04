@@ -63,7 +63,7 @@ export function createIcmV2ResetDelivery(options: {
                 firstRows.delete(state)
                 return reconcileResetInvoker(state, log(state), [], undefined, "compaction")
             }
-            if ((event.type !== "revert" && event.type !== "reconcile") || view.released) return "no-evidence"
+            if (event.type !== "revert" && event.type !== "reconcile") return "no-evidence"
             if (state.sessionId !== event.sessionID) throw new Error("ICM reset lifecycle session mismatch")
             const id = carrier.invoker.messageId
             let result: ResetInvokerReconciliation

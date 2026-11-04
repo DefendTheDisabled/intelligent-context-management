@@ -6,7 +6,7 @@ import {
     normalizeDisabledAgentNames,
     applyEnrollmentContextAwarenessPolicy,
 } from "../../enrollment"
-import { ICM_CONTEXT_API_VERSION, INACTIVE_REPORT, loadContextRuntime } from "./capability"
+import { ICM_CONTEXT_API_VERSION, INACTIVE_REPORT, inactiveRegistrationReport, loadContextRuntime } from "./capability"
 import { icmLabelTemplate, commitLabelTemplate } from "./labels"
 import type {
     ContextDomain,
@@ -65,6 +65,15 @@ export function createIcmV2Owner(
     const checkedTemplates = new WeakSet<IcmV2OwnerSession>()
     const initializedPolicies = new WeakSet<IcmV2OwnerSession>()
     const disabled = normalizeDisabledAgentNames(options.config.contextAwareness.disabledAgents)
+    const subagents = new Map<Session.ID, boolean>()
+    const isSubagent = async (sessionID: Session.ID) => {
+        const known = subagents.get(sessionID)
+        if (known !== undefined) return known
+        // Session parentage is immutable. A failed lookup is never memoized.
+        const value = await options.isSubagent(sessionID)
+        subagents.set(sessionID, value)
+        return value
+    }
     let runtimeReady = false
     let closing = false
     const controller = createIcmV2Lifecycle({ context, sessions, ...options, active: () => !closing })
@@ -94,10 +103,10 @@ export function createIcmV2Owner(
         return call
     }
     const owns = async (sessionID: Session.ID, agent: Agent.ID, _model: Model.Ref) => {
-        // Pure enrollment predicate. Core owns released/foreign-owner gating;
+        // Pure ownership predicate. Core owns handover/foreign-owner gating;
         // restoring here would create a negative-cache hazard and partial entry.
-        if (!options.config.enabled || !agent) return false
-        const isSubAgent = await options.isSubagent(sessionID)
+        if (!agent || !disabled.includes(agent)) return true
+        const isSubAgent = await isSubagent(sessionID)
         // v1 exempts configured names only for subagents, not a primary switched to that name.
         if (isSubAgent && disabled.includes(agent)) return false
         return true
@@ -138,9 +147,9 @@ export function createIcmV2Owner(
                     if (entry && view && entry.latestViewRevision !== view.revision)
                         view = undefined
                 }
-                if (!entry || entry.released) return
+                if (!entry?.policy) return
                 if (entry.policy && !initializedPolicies.has(entry)) {
-                    const isSubAgent = await options.isSubagent(facts.sessionID)
+                    const isSubAgent = await isSubagent(facts.sessionID)
                     if (currentFacts.get(facts.sessionID) !== facts) return
                     applyEnrollmentContextAwarenessPolicy(
                         entry.policy,
@@ -158,7 +167,7 @@ export function createIcmV2Owner(
                 if (currentFacts.get(facts.sessionID) !== facts) return
                 await options.hooks.preRender(facts)
                 if (closing) return
-                if (currentFacts.get(facts.sessionID) !== facts || sessions.get(facts.sessionID) !== entry || entry.released) return
+                if (currentFacts.get(facts.sessionID) !== facts || sessions.get(facts.sessionID) !== entry || !entry.policy) return
                 if (!checkedTemplates.has(entry)) {
                     if (view && view.revision !== entry.latestViewRevision) view = undefined
                     // A lifecycle-first cold entry already owns this template census.
@@ -266,18 +275,14 @@ export function createIcmV2Owner(
                         // Core, not Activation, invokes these closures. Own their
                         // outstanding calls so a late delegate cannot outlive disposal.
                         await Promise.allSettled([...activeHooks])
-                        for (const id of sessions.keys()) controller.release(id)
+                        for (const id of sessions.keys()) controller.drop(id)
                         currentFacts.clear()
                         coldPreparations.clear()
+                        subagents.clear()
                         runtimeReady = false
                     }
                 },
             }
-        },
-        async reenroll(sessionID: Session.ID) {
-            const result = await context.reenroll(sessionID) // Core enforces released-only, N4.
-            if (result.ok) sessions.delete(sessionID)
-            return result
         },
     }
 }
@@ -295,13 +300,9 @@ export async function registerIcmV2Owner(
     try {
         return await owner.register()
     } catch (error) {
-        if (
-            error &&
-            typeof error === "object" &&
-            "_tag" in error &&
-            error._tag === "ContextApiIncompatible"
-        ) {
-            await report(INACTIVE_REPORT)
+        const message = inactiveRegistrationReport(error)
+        if (message !== undefined) {
+            await report(message)
             return undefined
         }
         throw error

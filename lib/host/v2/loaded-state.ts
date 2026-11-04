@@ -53,7 +53,8 @@ export async function loadIcmV2State(
     operation?: IcmV2Application,
 ) {
     const state = view.state ? decodeIcmV2State(view.state) : createIcmV2State()
-    // Release clears K-8, not historical blocks. Never reuse a live/retired bN.
+    // Handover/return keeps historical records. Never reuse a live/retired bN;
+    // this census must precede handover scoping of the record reader.
     for (const record of view.records) {
         const meta = record.meta
         if (

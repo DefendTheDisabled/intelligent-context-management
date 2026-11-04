@@ -161,7 +161,7 @@ export function createIcmV2RequestDriver(options: {
     const entryFor = (id: Session.ID) => {
         if (!options.active()) return undefined
         const entry = options.getSlot(id)
-        return entry?.policy && !entry.released ? entry : undefined
+        return entry?.policy ? entry : undefined
     }
     const current = (id: Session.ID, entry: IcmV2OwnerSession, policy: SessionState) =>
         entryFor(id) === entry && entry.policy === policy

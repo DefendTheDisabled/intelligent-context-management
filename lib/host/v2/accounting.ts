@@ -762,7 +762,7 @@ export function createIcmV2Accounting(options: {
             slot.policy.toolParameters = new Map([...slot.policy.toolParameters].map(([id, entry]) => [id, { ...entry }]))
             slot.policy.countedProfileIds = new Set(slot.policy.countedProfileIds)
             slot.policy.countedProjectionBasisIds = new Set(slot.policy.countedProjectionBasisIds)
-            const request = source.request, current = () => !live.released && (cold || getSlot(sessionID) === live && preparations.get(live) === source) && source.request === request &&
+            const request = source.request, current = () => (cold || getSlot(sessionID) === live && preparations.get(live) === source) && source.request === request &&
                 Math.max(live.latestViewRevision ?? 0, live.accounting?.expectedRevision ?? 0) <= view.revision
             const fresh = await readPolicyView(context, sessionID as Session.ID, slot, config, logger, undefined, current, cold?.operation ?? icmApplication(live), true)
             if (fresh.basis.revision !== view.revision) throw new Error("ICM correction basis moved")

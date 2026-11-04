@@ -174,7 +174,7 @@ export function createWithholdingRecovery(options: {
             if (supplied ? !hasWithholding(supplied) : !warm?.accounting?.withholdingIDs?.size) {
                 qualified.delete(facts.sessionID); return supplied
             }
-            const subject = warm ?? { released: false }
+            const subject = warm ?? {}
             const operation = admitted ?? beginIcmApplication(context, facts.sessionID, subject)
             const current = () => {
                 operation.check(); valid?.()
@@ -260,14 +260,14 @@ export function createWithholdingRecovery(options: {
                     current()
                     const head = await context.view(facts.sessionID, { presented: false, boundary: "latest" })
                     current()
-                    if (head.released || head.revision !== view.revision) throw new Error("ICM withholding publication was overtaken")
+                    if (head.revision !== view.revision) throw new Error("ICM withholding publication was overtaken")
                     options.changed(facts.sessionID, view, valued, draft.accounting!)
                 }
                 logger.forSession(facts.sessionID).debug("ICM withholding recovery committed", { retired: plan.retire, rebound: plan.records.map((r) => r.id), revision: view.revision })
                 return view
             } catch (error) {
                 qualified.delete(facts.sessionID)
-                if (!admitted && operation.dispatched && warm && !warm.released && options.getSlot(facts.sessionID) === warm) operation.suspend()
+                if (!admitted && operation.dispatched && warm && options.getSlot(facts.sessionID) === warm) operation.suspend()
                 throw error
             } finally {
                 if (!admitted && operation.running) operation.finish()
