@@ -70,6 +70,9 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     synthetic?: Parameters<typeof createIcmV2RequestDriver>[0]["synthetic"]
     snapshot?: Parameters<typeof createFake>[1]["snapshot"]
     core?: ReturnType<typeof createFake>
+    /** Mirror assembly.ts's lifecycle ports: invalidate selection and AP work at the START of each lifecycle event
+     * and never at the end of a reconcile. The default invalidates at the end of each successful reconcile. */
+    assemblyLifecycle?: true
     reading?: Reading
     wrapCommit?: (commit: ContextDomain["commit"]) => ContextDomain["commit"]
     wrapView?: (view: ContextDomain["view"]) => ContextDomain["view"]
@@ -158,7 +161,11 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
             applied.forget(sessionID); driver.forget(sessionID); services.forget(sessionID)
             if (entry) observation.forget(entry)
         },
-        invalidatePlaceholders: (sessionID) => { applied.invalidate(sessionID); services.invalidateSelection(sessionID) },
+        observeLifecycle: inputs.assemblyLifecycle
+            ? (event) => { applied.invalidate(event.sessionID); services.invalidateSelection(event.sessionID) } : undefined,
+        invalidatePlaceholders: (sessionID) => {
+            if (!inputs.assemblyLifecycle) { applied.invalidate(sessionID); services.invalidateSelection(sessionID) }
+        },
         queueDropped: services.queueDropped,
         log: (text, data) => { logs.push(text); details.push({ text, data }) }, warn: (text) => logs.push(text),
     })

@@ -38,6 +38,7 @@ import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
 import { commitIcmV2State, commitIcmV2StateRebased, settleIcmV2Normalization, beginIcmApplication } from "../lib/host/v2/state-commit"
 import { commitLabelTemplate, icmLabelTemplate } from "../lib/host/v2/labels"
 import { observeStateOnlyAccountingCommit } from "../lib/host/v2/accounting-facts"
+import { ICM_NOT_MANAGING } from "../lib/host/v2/handover"
 import { applicationPrice, applicationPartition, priceApplicationChange, renderApplicationViews } from "../lib/host/v2/application-accounting"
 import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation"
 import { recordsToolBridge, type RecordApplicationValued } from "../lib/host/v2/records/tool-bridge"
@@ -563,7 +564,8 @@ test("C9 real stage/commit/install then floor install saves token anchors across
         rebase: ({ state }) => ({ ...state, accumulationAnchor: 10000 }) })
     assert.equal(zero.status, "committed"); if (zero.status !== "committed") return
     t.slot.ownerState = zero.state; observeStateOnlyAccountingCommit(t.slot, initial.revision, { ok: true, revision: zero.revision })
-    const grow = async (seq: number, name: string, count: number) => {
+    const grow = async (name: string, count: number) => {
+        const seq = t.core.drive.snapshot().clock + 1 // revisions share the durable sequence, so the next row is not a fixed literal
         t.core.drive.append(raw(seq, name, [{ type: "text", text: name }]))
         const revision = (await t.core.domain.view(SESSION, { presented: false })).revision
         await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id(name), attempt: 0, revision, boundary: t.f().model, request: (await t.shown()).request })
@@ -571,17 +573,19 @@ test("C9 real stage/commit/install then floor install saves token anchors across
         const reading = (await t.core.domain.readings(SESSION, {})).find((reading) => reading.assistantMessageID === id(name))!
         Object.assign(t.f(), { reading })
         await t.project(name)
+        return seq
     }
-    await grow(6, "grow1", 13000)
+    await grow("grow1", 13000)
     assert.equal(live.accumulationCounter, 3000, JSON.stringify({ anchor: live.accumulationAnchor, owner: t.slot.ownerState.accumulationAnchor, reading: t.f().reading, logs: t.logs }))
     await t.stage()
-    t.core.drive.append(raw(7, "execute", [tool("call_execute", "executed", "execute-management")]))
+    const executeSeq = t.core.drive.snapshot().clock + 1
+    t.core.drive.append(raw(executeSeq, "execute", [tool("call_execute", "executed", "execute-management")]))
     await t.project("execute")
     const current = await readPolicyView(t.core.domain, SESSION, t.slot, t.c, logger), messages = current.basis.mapped.messages
     const local = cloneStateForValuation(live), prepared = prepareStagedQueue(local, messages, logger, measureMessageTokensFor(local, new Set()))
     const counter = t.accounting.select(SESSION, { kind: "application", projected: local, basis: current.basis }).counter
     const bound = bindPreparedQueue({ state: local, messages, prepared, currency: resolveQueueCurrencyIdentity(local, t.c, messages),
-        commitBoundary: toolCallBoundaryFromKey(authoredAt(current.basis.mapped, 7, "call_execute")), countSummaryTokens: (text) => counter.count(text), path: "execute-management" })
+        commitBoundary: toolCallBoundaryFromKey(authoredAt(current.basis.mapped, executeSeq, "call_execute")), countSummaryTokens: (text) => counter.count(text), path: "execute-management" })
     assert.ok(bound)
     const ready = prepareDegradedCommitCandidate(local, prepared, bound), effects = valueQueueApplication(ready, bound)
     const projected = projectPostInstallState(local, ready, bound, Date.now(), capturePreApplyEvidence(local, 90, "explicit"), t.c, messages, effects)
@@ -595,22 +599,22 @@ test("C9 real stage/commit/install then floor install saves token anchors across
         { graph: projected.outputAuthority, regions: projected.manage.regionRevisions, state: valued.state, delta: valued.delta },
         { kind: "tool-call", messageID: id("execute"), callID: "call_execute" }, { revalue: (view, revision) => t.accounting.revalue(SESSION, view, revision) })
     assert.ok(accepted.result.ok); if (!accepted.result.ok) return
-    t.accounting.observeCommit(SESSION, batch, accepted.result, 7); t.accounting.applied(SESSION, undefined, accepted.result.revision)
+    t.accounting.observeCommit(SESSION, batch, accepted.result, executeSeq); t.accounting.applied(SESSION, undefined, accepted.result.revision)
     installStagedQueue(live, ready, bound, valued.effects)
     armPostManagementBaseline(live, after.view.messages, valued.effects.removalGuard!.count, 0, valued.effects.removalGuard)
     assert.equal(live.stagedOps.length, 0, "the real installer, not only a manual arm, consumed the staged application")
     assert.equal(decodeIcmV2State(batch.state).accumulationAnchor, effectiveAccumulationAnchor(live))
-    await grow(8, "grow2", valued.effects.removalGuard!.count + 2000)
+    const grow2Seq = await grow("grow2", valued.effects.removalGuard!.count + 2000)
     assert.equal(live.accumulationCounter, 5000)
     await t.stage("tiny", "call_spare")
     const before = (await t.core.domain.view(SESSION, { presented: false })).commits.length
-    const outcome = await t.core.drive.floor({ ...await t.inputFor(), tailSeq: 8 })
+    const outcome = await t.core.drive.floor({ ...await t.inputFor(), tailSeq: grow2Seq })
     assert.equal(outcome.floor.accepted, "commit", JSON.stringify(t.logs))
     await t.settle(outcome, "floor_next")
     const own = await t.core.domain.view(SESSION, { presented: false, boundary: "latest" })
     assert.equal(own.commits.length, before + 1, "the floor's record batch owns its token anchor, without a companion write")
     assert.equal(decodeIcmV2State(own.state).accumulationAnchor, effectiveAccumulationAnchor(live))
-    await grow(9, "grow3", live.contextAwareness.lastTokenCount! + 1000)
+    await grow("grow3", live.contextAwareness.lastTokenCount! + 1000)
     assert.equal(live.accumulationCounter, 6000)
     const loaded = await loadIcmV2State(t.core.domain, SESSION, await t.core.domain.view(SESSION, { presented: false, boundary: "latest" }))
     const cold = createIcmV2SessionState() as RecordsSession
@@ -974,7 +978,7 @@ for (const active of [false, true]) test(`F1 withholding entry saves the actual 
     assert.equal(live.accumulationCounter, active ? 3000 : 0)
     assert.equal(effectiveAccumulationAnchor(live), encoded.accumulationAnchor)
     assert.equal(live.assessmentCheckpointActive, false)
-    t.core.drive.append(raw(6, "after_entry", [{ type: "text", text: "new measured response" }]))
+    t.core.drive.append(raw(t.core.drive.snapshot().clock + 1, "after_entry", [{ type: "text", text: "new measured response" }]))
     const revision = (await t.core.domain.view(SESSION, { presented: false })).revision
     await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("after_entry"), attempt: 0,
         revision, boundary: t.f().model, request: (await t.shown()).request })
@@ -1082,7 +1086,7 @@ test("F3B the underlying stale policy-view read cannot overwrite newer warm stat
     assert.equal(changed.status, "committed"); if (changed.status !== "committed") return
     t.slot.ownerState = changed.state; t.slot.latestViewRevision = changed.revision
     observeStateOnlyAccountingCommit(t.slot, t.f().revision, { ok: true, revision: changed.revision })
-    t.core.drive.append({ seq: 6, message: decodeRow({ id: id("new_shell"), type: "synthetic", time: { created: 600 },
+    t.core.drive.append({ seq: t.core.drive.snapshot().clock + 1, message: decodeRow({ id: id("new_shell"), type: "synthetic", time: { created: 600 },
         text: 'The following shell command was executed by the user:\n<shell id="new" state="completed" command="echo hi">\nnew output\n</shell>',
         metadata: { source: "shell", shellID: "new", state: "completed" } }) })
     const facts = { ...t.f(), revision: changed.revision }
@@ -1209,10 +1213,14 @@ async function normalizedAcceptedFixture(mixedWithholding = false, qualifiedProj
         assert.equal(older.floor.accepted, "commit")
         await t.settle(older)
     }
-    t.core.drive.append({ seq: 6, message: decodeRow({ id: goal, type: "user", text: "important source goal ".repeat(1500), time: { created: 600 } }) })
-    t.core.drive.append(raw(7, "compress_stage", [tool("call_compress", "staged", "compress", { state: { status: "completed",
+    // Revisions share the durable sequence (a mixed-withholding floor above already consumed some), so no literal row seqs.
+    const goalSeq = t.core.drive.snapshot().clock + 1
+    t.core.drive.append({ seq: goalSeq, message: decodeRow({ id: goal, type: "user", text: "important source goal ".repeat(1500), time: { created: 600 } }) })
+    const stageSeq = t.core.drive.snapshot().clock + 1
+    t.core.drive.append(raw(stageSeq, "compress_stage", [tool("call_compress", "staged", "compress", { state: { status: "completed",
         input: { content: { startId: "msg0005", endId: "msg0005", summary } }, content: [{ type: "text", text: "staged" }] } })]))
-    t.core.drive.append(raw(8, "normalization_reading", [{ type: "text", text: "answer" }], modernReading ? { model: outgoing } : {}))
+    const readingSeq = t.core.drive.snapshot().clock + 1
+    t.core.drive.append(raw(readingSeq, "normalization_reading", [{ type: "text", text: "answer" }], modernReading ? { model: outgoing } : {}))
     await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("normalization_reading"), attempt: 0,
         revision: t.f().revision, boundary: t.f().model, request: (await t.shown()).request })
     t.core.drive.reading({ assistantMessageID: id("normalization_reading"), tokens: usage() })
@@ -1220,7 +1228,7 @@ async function normalizedAcceptedFixture(mixedWithholding = false, qualifiedProj
     if (qualifiedProjection) {
         // A genuine still-unmeasured B row is prepared BEFORE X. Its later usage
         // must price X in B, not erase the original A epoch or claim P was E.
-        t.core.drive.append(raw(9, "late_qualified_reading", [], { model: outgoing }))
+        t.core.drive.append(raw(t.core.drive.snapshot().clock + 1, "late_qualified_reading", [], { model: outgoing }))
         await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("late_qualified_reading"), attempt: 0,
             revision: t.f().revision, boundary: outgoing, request: (await t.shown()).request })
     }
@@ -1234,7 +1242,7 @@ async function normalizedAcceptedFixture(mixedWithholding = false, qualifiedProj
         consumedBlockIds: [], manageableToolIds: [], manageableMessageIds: [goal], preserveCallIds: [],
         outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] }, guardCurrentTurn: false, newSummaryTokens: counter.count(summary),
         liveRemoved: counter.count("important source goal ".repeat(1500)), plannedDelta: 1000, origins: new Map(),
-        authoredKey: authoredAt(current.basis.mapped, 7, "call_compress") }).operation
+        authoredKey: authoredAt(current.basis.mapped, stageSeq, "call_compress") }).operation
     t.slot.queueBasis = current.basis
     let a!: Awaited<ReturnType<typeof t.accounting.valueFloorApplication>>, b!: typeof a
     const floor = createIcmV2Floor({ ...t.accounting, valueFloorApplication: async (input, observe, guard) => {
@@ -1244,7 +1252,7 @@ async function normalizedAcceptedFixture(mixedWithholding = false, qualifiedProj
             effects: { ...input.effects, totalDelta: 0, preAnchorDelta: 0, postAnchorDelta: 0, credit: 0 } }, undefined, guard)
         return a
     }, context: t.core.domain, getSlot: () => t.slot, config: t.c, logger })
-    const before = t.accounting.getFrame(SESSION)!, offered = await floor.floor({ ...await t.inputFor(), tailSeq: 8 })
+    const before = t.accounting.getFrame(SESSION)!, offered = await floor.floor({ ...await t.inputFor(), tailSeq: readingSeq })
     assert.ok(offered.commit?.records.some((record) => record.kind === "omit"), JSON.stringify(t.logs))
     assert.equal(offered.commit!.records.some((record) => (record.meta as any)?.kind === "withholding"), mixedWithholding)
     assert.notDeepEqual(a.delta, b.delta)
@@ -1843,7 +1851,7 @@ test("NORMALIZED accepted A repairs changed model-visible mass, not the distingu
     assert.equal(decodeIcmV2State(final.state).stats.totalManageTokens, 0)
     assert.equal(decodeAccountingDelta((correction.delta as any).value, ordinary.kind)!.raw!.total, actualE)
     assert.equal(decodeAccountingDelta((correction.delta as any).value, before.counter.kind)!.raw!.total, actualP)
-    const nextSeq = Math.max(...t.core.drive.snapshot().rows.map((row) => row.seq)) + 1
+    const nextSeq = t.core.drive.snapshot().clock + 1 // the durable clock also counts commit revisions, not just rows
     t.core.drive.append(raw(nextSeq, "normalization_cover", [{ type: "text", text: "covered corrected presentation" }]))
     await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("normalization_cover"), attempt: 0,
         revision: final.revision, boundary: t.f().model, request: (await t.shown()).request })
@@ -2048,9 +2056,10 @@ async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" 
     // No unused empty "next" row: explicit valuation includes missing raw rows,
     // whereas shown() omits an empty row. This fixture supplies its own executor.
     const t = await setup({ noNext: true, body: options.body, actualLabels: options.actualLabels }), state = t.slot.policy!, goal = id("public_goal")
-    const offset = options.priorEpoch || options.qualified ? 1 : 0
-    const goalSeq = (mixed ? 7 : 6) + offset, stageSeq = (mixed ? 10 : 7) + offset,
-        readingSeq = (mixed ? 11 : 8) + offset + (options.multi ? 2 : 0), executeSeq = (mixed ? 12 : 9) + offset + (options.multi ? 2 : 0)
+    // Row seqs are taken at append time: commit revisions share the durable sequence with rows, so no fixed layout
+    // exists. The row order is unchanged: [kickoff, left,] goal [, right [, newer]], stage [, b, d], reading, execute.
+    const nextSeq = () => t.core.drive.snapshot().clock + 1
+    let goalSeq = 0, stageSeq = 0, readingSeq = 0, executeSeq = 0
     const goalKept = mixed === "kept", range = mixed ? [id("mixed_left"), goal, id("mixed_right")] : [goal]
     t.c.manageNotification = "off"; t.c.protectedUserMessages = false
     t.c.contextAwareness.stepProtection = 0; t.c.stepProtection.enabled = false
@@ -2109,7 +2118,7 @@ async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" 
         const model = { providerID: "openai", id: "gpt-6.1-sol" } as ReturnType<typeof facts>["model"]
         Object.assign(t.f(), { model, apiModelID: model.id })
         identity = { providerId: model.providerID, modelId: model.id, apiModelId: model.id }
-        t.core.drive.append(raw(6, "epoch_b_reading", [{ type: "text", text: "new model response" }], { model }))
+        t.core.drive.append(raw(nextSeq(), "epoch_b_reading", [{ type: "text", text: "new model response" }], { model }))
         await t.hooks.preRender(t.f())
         await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("epoch_b_reading"), attempt: 0,
             revision: t.f().revision, boundary: model, request: (await t.shown()).request })
@@ -2133,7 +2142,7 @@ async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" 
         author.content[0].state.input = structuredClone(priorArgs)
         await observeTestReadingRequest(state, id("stage"), identity)
         assert.match(String(await createDistillTool(context).execute(priorArgs, toolContext("stage", "call_stage"))), /Queued/)
-        t.core.drive.append(raw(5, "prior_execute", [tool("call_prior_execute", "", "execute-management", {
+        t.core.drive.append(raw(nextSeq(), "prior_execute", [tool("call_prior_execute", "", "execute-management", {
             state: { status: "running", input: {}, metadata: {} }, time: { created: 500 },
         })], { time: { created: 500 } }))
         const sent = await t.project("prior_execute")
@@ -2158,15 +2167,16 @@ async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" 
     }
     const metadata = { source: "goal", goalID: "mixed-preservation" }
     if (mixed) {
-        t.core.drive.append({ seq: 5, message: decodeRow({ id: id("mixed_kickoff"), type: "user", text: "goal kickoff outside range", metadata, time: { created: 500 } }) })
-        t.core.drive.append(raw(6, "mixed_left", [tool("call_mixed_left", "ordinary left source ".repeat(100))]))
+        t.core.drive.append({ seq: nextSeq(), message: decodeRow({ id: id("mixed_kickoff"), type: "user", text: "goal kickoff outside range", metadata, time: { created: 500 } }) })
+        t.core.drive.append(raw(nextSeq(), "mixed_left", [tool("call_mixed_left", "ordinary left source ".repeat(100))]))
     }
+    goalSeq = nextSeq()
     const goalRow = decodeRow({ id: goal, type: "user", text: "important source goal ".repeat(1500), time: { created: goalSeq * 100 },
         ...(mixed && mixed !== "ordinary" ? { metadata } : {}) })
     const goalBefore = structuredClone(goalRow)
     t.core.drive.append({ seq: goalSeq, message: goalRow })
-    if (mixed) t.core.drive.append(raw(8, "mixed_right", [tool("call_mixed_right", "ordinary right source ".repeat(100))]))
-    if (mixed === "old-goal") t.core.drive.append({ seq: 9, message: decodeRow({ id: id("mixed_newer"), type: "user",
+    if (mixed) t.core.drive.append(raw(nextSeq(), "mixed_right", [tool("call_mixed_right", "ordinary right source ".repeat(100))]))
+    if (mixed === "old-goal") t.core.drive.append({ seq: nextSeq(), message: decodeRow({ id: id("mixed_newer"), type: "user",
         text: "newer goal outside range", metadata, time: { created: 900 } }) })
     state.contextAwareness.managementPhaseActive = true
     const current = await bridge.readPolicyView(SESSION), startRef = state.messageRefs.byRawId.get(range[0]), endRef = state.messageRefs.byRawId.get(range.at(-1)!)
@@ -2175,6 +2185,7 @@ async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" 
     const args = { topic: "Goal predicate normalization", content: { startId: startRef, endId: endRef,
         summary: options.growthHeavy ? "growth-heavy public summary ".repeat(1600) : "small selected public summary A" } }
     const storedArgs = structuredClone(args)
+    stageSeq = nextSeq()
     const authoredStage = raw(stageSeq, "public_stage", [tool("call_public_compress", "queued", "compress", {
         state: { status: "completed", input: storedArgs, content: [{ type: "text", text: "queued" }] },
     })], { model: t.f().model }), stageBefore = structuredClone(authoredStage.message)
@@ -2193,7 +2204,7 @@ async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" 
         t.c.manageNotification = "detailed"; t.c.manageNotificationType = "toast"
         const b = state.messageRefs.byRawId.get(id("spare"))!
         const bArgs = { topic: "Unaffected evidence B", content: { startId: b, endId: b, summary: "Independent B evidence retained." } }
-        t.core.drive.append(raw(stageSeq + 1, "public_stage_b", [tool("call_public_b", "queued", "compress", {
+        t.core.drive.append(raw(nextSeq(), "public_stage_b", [tool("call_public_b", "queued", "compress", {
             state: { status: "completed", input: bArgs, content: [{ type: "text", text: "queued" }] } })], { model: t.f().model }))
         await observeTestReadingRequest(state, id("public_stage_b"), identity)
         assert.match(String(await createCompressTool(context).execute(bArgs, toolContext("public_stage_b", "call_public_b"))), /Queued compress/)
@@ -2201,7 +2212,7 @@ async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" 
         const target = [...state.manageableIdMap].find(([, call]) => call === "call_body")?.[0]
         assert.ok(target)
         const dArgs = { targets: [{ id: target, distillation: "Growth-heavy retained detailed evidence. ".repeat(700) }] }
-        t.core.drive.append(raw(stageSeq + 2, "public_stage_d", [tool("call_public_d", "queued", "extract-distill", {
+        t.core.drive.append(raw(nextSeq(), "public_stage_d", [tool("call_public_d", "queued", "extract-distill", {
             state: { status: "completed", input: dArgs, content: [{ type: "text", text: "queued" }] } })], { model: t.f().model }))
         await observeTestReadingRequest(state, id("public_stage_d"), identity)
         assert.match(String(await createDistillTool(context).execute(dArgs, toolContext("public_stage_d", "call_public_d"))), /Queued/)
@@ -2209,6 +2220,7 @@ async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" 
         multiOps.push(...structuredClone(state.stagedOps))
     }
     assert.equal(state.stats.totalManageTokens, prior?.stats.totalManageTokens ?? 0)
+    readingSeq = nextSeq()
     t.core.drive.append(raw(readingSeq, "public_reading", [{ type: "text", text: "answer" }], { model: t.f().model }))
     await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("public_reading"), attempt: 0,
         revision: t.f().revision, boundary: t.f().model, request: (await t.shown()).request })
@@ -2219,6 +2231,7 @@ async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" 
     const sent = await t.project("public_execute")
     await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("public_execute"), attempt: 0,
         revision: t.f().revision, boundary: t.f().model, request: sent.request })
+    executeSeq = nextSeq()
     t.core.drive.append(raw(executeSeq, "public_execute", [tool("call_public_execute", "", "execute-management", {
         state: { status: "running", input: {}, metadata: {} }, time: { created: executeSeq * 100 },
     })], { model: t.f().model, time: { created: executeSeq * 100 } }))
@@ -2276,7 +2289,8 @@ async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" 
     assert.deepEqual(goalAfter, { ...goalBefore, ...(drift ? { metadata: { source: "goal", goalID: "predicate-drift" } } : {}) },
         "normalization changed no source body, identity, time or authored input")
     return { t, state, goal, before, ordinary, reading, calls, revalues, valued, live, stored, saved, report, refusal,
-        staged, goalBefore, goalKept, range, args, current, unpromoted, prior, multiOps, notices, preExecuteB, executionEpoch, context, toolContext }
+        staged, goalBefore, goalKept, range, args, current, unpromoted, prior, multiOps, notices, preExecuteB, executionEpoch, context, toolContext,
+        goalSeq, stageSeq, readingSeq, executeSeq }
 }
 
 for (const qualified of [false, true])
@@ -2341,7 +2355,9 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
         const originalCall = originalAuthor.content.find((part) => part.type === "tool" && part.id === callID)!
         assert.ok(originalCall.type === "tool")
         const full = structuredClone(originalCall.state.input)
+        // Each appended row takes the next durable seq; commit revisions share that sequence, so max(row seq) + 1 is not it.
         let tail = Math.max(...core.drive.snapshot().rows.map((row) => row.seq))
+        const advance = () => (tail = core.drive.snapshot().clock + 1)
         const change = (config: typeof t.c, enabled: boolean) => {
             Object.assign(config, structuredClone(t.c))
             config.contextAwareness.mode = "optimize"; config.contextAwareness.modelModes = {}
@@ -2377,14 +2393,14 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
         warm.services.getState(SESSION).contextAwareness.managementPhaseActive = true // deliberate tool-phase fixture only
         const bArgs = { topic: "Historical author membership", content: { startId: bRef, endId: bRef, summary: "B retained evidence." } }
         await prepared(warm, factsNow, "tuple_b_stage")
-        core.drive.append(raw(++tail, "tuple_b_stage", [tool("call_tuple_b", "queued", "compress", {
+        core.drive.append(raw(advance(), "tuple_b_stage", [tool("call_tuple_b", "queued", "compress", {
             state: { status: "completed", input: bArgs, content: [{ type: "text", text: "queued" }] } })]))
         assert.match(String(await createCompressTool(tools(warm)).execute(bArgs, f.toolContext("tuple_b_stage", "call_tuple_b"))), /Queued compress/)
         core.drive.reading({ assistantMessageID: id("tuple_b_stage"), tokens: usage() })
         const bReading = (await core.domain.readings(SESSION, {})).find((reading) => reading.assistantMessageID === id("tuple_b_stage"))!
         factsNow = await warm.prepare(bReading)
         await prepared(warm, factsNow, "tuple_b_execute")
-        core.drive.append(raw(++tail, "tuple_b_execute", [tool("call_tuple_b_execute", "", "execute-management", {
+        core.drive.append(raw(advance(), "tuple_b_execute", [tool("call_tuple_b_execute", "", "execute-management", {
             state: { status: "running", input: {}, metadata: {} }, time: { created: tail * 100 },
         })], { time: { created: tail * 100 } }))
         assert.match(String(await createExecuteTool(tools(warm)).execute({}, f.toolContext("tuple_b_execute", "call_tuple_b_execute"))), /Executed: 1 op/)
@@ -2394,7 +2410,7 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
         assert.equal(historical.records.some((entry) => (entry.meta as any)?.kind === "applied-call"), false)
         factsNow = await warm.prepare(bReading)
         await prepared(warm, factsNow, "tuple_initial_reading")
-        core.drive.append(raw(++tail, "tuple_initial_reading", [{ type: "text", text: "observed before enabled activation" }]))
+        core.drive.append(raw(advance(), "tuple_initial_reading", [{ type: "text", text: "observed before enabled activation" }]))
         core.drive.reading({ assistantMessageID: id("tuple_initial_reading"), tokens: usage(80_000) })
         const initialReading = (await core.domain.readings(SESSION, {})).find((reading) => reading.assistantMessageID === id("tuple_initial_reading"))!
         await warm.close(); warm = undefined
@@ -2405,7 +2421,7 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
         const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve }), freshGate = new Promise<void>((resolve) => { releaseFresh = resolve })
         const writes: { input: PublicCommit; result: PublicResult }[] = []
         edge = "enabled activation and original ready birth"
-        h = await servicesHarness((config) => change(config, true), { core, reading: initialReading, releaseLifecycle: true,
+        h = await servicesHarness((config) => change(config, true), { core, reading: initialReading, assemblyLifecycle: true,
             wrapView: (view) => async (...args) => { const result = await view(...args)
                 if (args[1]?.bodies && args[1]?.boundary === undefined) lastBodyHead = result.revision
                 return result },
@@ -2463,13 +2479,13 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
         assert.equal(initialFloor.floor.accepted, "none")
         await core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("tuple_q"), attempt: 0,
             revision: beforeContext.loadedRevision, boundary: factsNow.model, request: initialRequest, floor: initialFloor.floor })
-        core.drive.append(raw(++tail, "tuple_q", [tool("call_tuple_q", "queued", "extract-distill", {
+        core.drive.append(raw(advance(), "tuple_q", [tool("call_tuple_q", "queued", "extract-distill", {
             state: { status: "completed", input: qArgs, content: [{ type: "text", text: "queued" }] } })]))
         assert.match(String(await createDistillTool(tools(h)).execute(qArgs, f.toolContext("tuple_q", "call_tuple_q"))), /Queued/)
         core.drive.reading({ assistantMessageID: id("tuple_q"), tokens: usage(80_000) })
         const reading = (await core.domain.readings(SESSION, {})).find((item) => item.assistantMessageID === id("tuple_q"))!
         assert.equal(reading.revision, beforeContext.loadedRevision)
-        core.drive.append({ seq: ++tail, message: decodeRow({ id: id("tuple_growth"), type: "user", text: "actual post-R growth ".repeat(1400), time: { created: tail * 100 } }) })
+        core.drive.append({ seq: advance(), message: decodeRow({ id: id("tuple_growth"), type: "user", text: "actual post-R growth ".repeat(1400), time: { created: tail * 100 } }) })
         holdFresh = true
         const attemptStart = writes.length
         edge = "next preparation stale ready attempt"
@@ -2510,18 +2526,22 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
             "the floor must freshly plan H, never rebase the rejected ready record")
         edge = "accepted floor publication"
         factsNow = await h.prepare(reading, capacity)
-        await render(h, factsNow, "tuple_floor")
+        const published = await render(h, factsNow, "tuple_floor")
+        // Core closes a prepare-mode floor window only when the final request reaches its prepared hook; a window left
+        // open correctly refuses every later presentation-changing write (code floor-window).
+        await core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("tuple_floor"), attempt: 0,
+            revision: published.loadedRevision, boundary: factsNow.model, request: published.sent.request, floor: outcome.floor })
         const afterFrame = h.services.accounting.getFrame(SESSION)!
         assert.equal(afterFrame.view.messages.some((message) => message.info.id === authorID), !omitAuthor)
         assert.equal(entry.policy!.stagedOps.length, 0, "actual floor acceptance must publish the real queue install")
         assert.equal(h.services.floorFacts(SESSION)?.recordIDs.includes(head.id), true)
         const readingsBeforeRelease = await core.domain.readings(SESSION, {})
         const writesBeforeRelease = writes.length
-        let releaseRevision: number
+        let releaseRevision: number, handed: Awaited<ReturnType<typeof core.drive.handover>>
         if (!options.wholeFrame) {
             edge = "same-enrollment real AP feature-off retirement"
             releaseFresh(); await h.close()
-            h = await servicesHarness((config) => change(config, false), { core, reading, releaseLifecycle: true,
+            h = await servicesHarness((config) => change(config, false), { core, reading, assemblyLifecycle: true,
                 wrapCommit: (commit) => async (session, input) => { const result = await commit(session, input)
                     writes.push({ input: structuredClone(input), result: structuredClone(result) }); return result } })
             factsNow = await h.prepare(reading, capacity)
@@ -2562,24 +2582,33 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
                 assert.deepEqual(call.state.input, full)
             }
         } else {
-            edge = "operator release and reenroll"
-            await core.domain.release(SESSION)
-            const released = await core.domain.view(SESSION, { presented: false, bodies: true })
-            assert.equal(released.released, true); assert.equal(released.state, undefined); assert.equal(released.template, null)
-            assert.ok(released.records.every((record) => record.retired?.reason === "released"))
-            releaseRevision = released.revision
+            edge = "operator handover and return"
+            // Part 2 has no release and no event: Core hands the session over, then returns it. Both KEEP the records,
+            // owner state and template; the return advances E, which is what makes the old reading pre-E (R88).
+            handed = await core.drive.handover({}, { ...facts(), model: factsNow.model, apiModelID: factsNow.apiModelID })
+            assert.ok(handed, "Core handed the session over")
+            assert.equal(core.drive.status().mode, "native")
+            const handedView = await core.domain.view(SESSION, { presented: false, bodies: true })
+            assert.ok(handedView.state && handedView.template && handedView.records.some((record) => !record.retired),
+                "a handover keeps the owner state, template and live records")
+            releaseRevision = handed.boundary.seq
             if (options.cold) {
-            releaseFirst(); releaseFresh()
-            await h.close()
-            h = await servicesHarness((config) => change(config, true), { core, reading, releaseLifecycle: true,
-                wrapCommit: (commit) => async (session, input) => { const result = await commit(session, input)
-                    writes.push({ input: structuredClone(input), result: structuredClone(result) }); return result } })
-            assert.equal(h.owner.sessions.size, 0, "a cold activation has no prior entry, retirement ledger or prepared accounting")
-            assert.equal((await core.domain.view(SESSION, { presented: false })).released, true)
+                releaseFirst(); releaseFresh()
+                await h.close()
+                // The new activation's own enroll is the real owns-true path that returns the handed-over session.
+                h = await servicesHarness((config) => change(config, true), { core, reading, assemblyLifecycle: true,
+                    wrapCommit: (commit) => async (session, input) => { const result = await commit(session, input)
+                        writes.push({ input: structuredClone(input), result: structuredClone(result) }); return result } })
+                assert.equal(h.owner.sessions.size, 0, "a cold activation has no prior entry, retirement ledger or prepared accounting")
+                assert.equal(core.drive.status().mode, "managed", "the new activation's enrollment returned the session")
+            } else {
+                h.owner.setAside(SESSION, ICM_NOT_MANAGING)
+                assert.equal(await core.drive.returned(), true)
             }
-            assert.deepEqual(await core.domain.reenroll(SESSION), { ok: true })
-            await core.drive.enroll({ ...facts(), model: factsNow.model, apiModelID: factsNow.apiModelID })
         }
+        // Copies of assistant rows are readings with zero usage and no binding; the originals must be untouched.
+        const copied = new Set<string>(handed?.copies ?? [])
+        const originalReadings = async () => (await core.domain.readings(SESSION, {})).filter((item) => !copied.has(item.assistantMessageID))
         factsNow = await h.prepare(reading, capacity)
         const restored = h.owner.sessions.get(SESSION)!
         assert.notEqual(restored, entry)
@@ -2587,7 +2616,9 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
         const view = await core.domain.view(SESSION, { presented: false, bodies: true })
         assert.equal(view.fork, undefined)
         if (!options.wholeFrame) assert.equal(view.enrolledSeq, applied.enrolledSeq, "the boundary witness never crosses an enrollment")
-        assert.deepEqual(await core.domain.readings(SESSION, {}), readingsBeforeRelease, "release/reenroll must preserve the actual bound R with no new usage")
+        assert.deepEqual(await originalReadings(), readingsBeforeRelease, "handover/return must preserve the actual bound R with no new usage")
+        assert.ok((await core.domain.readings(SESSION, {})).filter((item) => copied.has(item.assistantMessageID))
+            .every((item) => readingCount(item) === 0), "copied assistants carry no usage")
         assert.equal(view.commits.find((commit) => commit.revision === r)!.deltaStale, false)
         const freshPrice = accountingPriceIndex(restored.accounting!, counter.kind).get(r)!
         assert.equal(freshPrice.revision, r); assert.deepEqual(freshPrice.value, price)
@@ -2630,7 +2661,7 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
             assert.ok(actual.projected > capacity.input && projected.overTrigger,
                 "the whole counted FINAL request, not an invented missing-selector sum, exceeds the boundary")
             assert.equal(restored.policy!.nextRequestEstimate!.count, projected.figure)
-            assert.deepEqual(await core.domain.readings(SESSION, {}), readingsBeforeRelease, "no provider usage is fabricated for the full count")
+            assert.deepEqual(await originalReadings(), readingsBeforeRelease, "no provider usage is fabricated for the full count")
 
             edge = "R88 first genuinely current reading resumes ordinary arithmetic and new own credit"
             const ample = { ...capacity, context: 1_000_000, input: 1_000_000, ceiling: 968_000 }
@@ -2996,7 +3027,7 @@ test(`S7 PUBLIC mixed Core preservation: ${variant}`, async (ctx) => {
         assert.equal(staged.authoredKey?.messageId, id("public_stage")); assert.equal(staged.authoredKey?.callId, "call_public_compress")
         const rawRows = await t.core.domain.bodies(SESSION, undefined, { presented: false }) as unknown as readonly StoredRow[]
         const mapped = mapRows(SESSION, rawRows, stored.rows), graph = readRecordHistory(stored, mapped).graph
-        assert.deepEqual(staged.authoredKey, authoredAt(mapped, 10, "call_public_compress"))
+        assert.deepEqual(staged.authoredKey, authoredAt(mapped, f.stageSeq, "call_public_compress"))
         assert.deepEqual(publicPartition(graph), { selected: removed, removable: removed, retained: [], omitted: removed })
         assert.deepEqual(publicPartition(f.live.graph), publicPartition(graph))
         const exact = graph.records.find((record) => record.kind === "exact-compress")!
@@ -3009,9 +3040,12 @@ test(`S7 PUBLIC mixed Core preservation: ${variant}`, async (ctx) => {
         assert.deepEqual(x.input.author, { kind: "tool-call", messageID: id("public_execute"), callID: "call_public_execute" })
         const carrier = x.input.records.find((record) => record.kind === "carrier")!
         assert.ok(carrier.kind === "carrier")
-        assert.deepEqual((carrier.meta as any).direct, goalKept ? [[6, 6], [8, 8]] : [[6, 8]])
+        const seqOf = (name: string) => t.core.drive.snapshot().rows.find((row) => row.message.id === id(name))!.seq
+        const left = seqOf("mixed_left"), right = seqOf("mixed_right")
+        assert.deepEqual([left, f.goalSeq, right], [f.goalSeq - 1, f.goalSeq, f.goalSeq + 1], "the left, goal and right rows are adjacent")
+        assert.deepEqual((carrier.meta as any).direct, goalKept ? [[left, left], [right, right]] : [[left, right]])
         assert.deepEqual((carrier.meta as any).preserve, [])
-        assert.equal((carrier.meta as any).authored.seq, 10)
+        assert.equal((carrier.meta as any).authored.seq, f.stageSeq)
         const omits = stored.records.filter((record) => record.kind === "omit")
         assert.deepEqual(omits.flatMap((record) => record.targets), removed)
         const presented = await t.core.domain.view(SESSION, { presented: true, boundary: t.f().model })
@@ -3019,7 +3053,7 @@ test(`S7 PUBLIC mixed Core preservation: ${variant}`, async (ctx) => {
         assert.equal(presented.rows.some((row) => row.id === id("mixed_left") || row.id === id("mixed_right")), false)
         assert.ok(presented.rows.some((row) => row.id === `ctx_${carrier.id}`), "the replacement block is actually presented")
         if (goalKept) {
-            assert.equal(presented.rows.find((row) => row.id === goal)!.seq, 7)
+            assert.equal(presented.rows.find((row) => row.id === goal)!.seq, f.goalSeq)
             assert.deepEqual(bodies.find((row) => row.id === goal), f.goalBefore, "the goal remains unchanged at its original Core position")
         } else assert.equal(presented.rows.some((row) => row.id === goal), false)
         if (variant === "old-goal") {
@@ -3141,13 +3175,14 @@ test(`F3 composed after-figure: ${preserveR ? "preserved R excludes post-R resto
         t.core.drive.reading({ assistantMessageID: id("reading"), tokens: usage() })
         Object.assign(t.f(), { reading: (await t.core.domain.readings(SESSION, {})).find((r) => r.assistantMessageID === id("reading"))! })
         const boundR = structuredClone(t.f().reading!)
-        t.core.drive.append(raw(5, "f3_target", [tool("call_f3_target", "original post-R source", "read")], { model }))
+        const targetSeq = t.core.drive.snapshot().clock + 1
+        t.core.drive.append(raw(targetSeq, "f3_target", [tool("call_f3_target", "original post-R source", "read")], { model }))
         const head = await t.core.domain.commit(SESSION, { base: (await t.core.domain.view(SESSION, { presented: false })).revision,
             author: { kind: "preparation" }, records: [{ id: "f3_old_head", kind: "replace", field: "tool.output",
                 target: { messageID: id("f3_target"), callID: "call_f3_target" }, value: "old summarized head" }] })
         assert.ok(head.ok)
         const restoredBody = "Changed post-reading evidence. ".repeat(300)
-        const target = t.core.drive.snapshot().rows.find((row) => row.seq === 5)!.message as any
+        const target = t.core.drive.snapshot().rows.find((row) => row.seq === targetSeq)!.message as any
         target.content[0].state.content = [{ type: "text", text: restoredBody }]
         await t.core.drive.retire(["f3_old_head"])
         const retired = await t.core.domain.view(SESSION, { presented: false, bodies: true, boundary: model })
@@ -3164,7 +3199,8 @@ test(`F3 composed after-figure: ${preserveR ? "preserved R excludes post-R resto
         assert.ok(leftRef && rRef)
         const args = { topic: "Earlier analysis", content: { startId: leftRef, endId: rRef, summary: "Retained after-figure synthesis." },
             ...(preserveR ? { preserve: [rRef] } : {}) }
-        t.core.drive.append(raw(6, "f3_stage", [tool("call_f3_compress", "queued", "compress", {
+        const stageSeq = t.core.drive.snapshot().clock + 1 // the head commit and retirement above already consumed revisions
+        t.core.drive.append(raw(stageSeq, "f3_stage", [tool("call_f3_compress", "queued", "compress", {
             state: { status: "completed", input: structuredClone(args), content: [{ type: "text", text: "queued" }] },
         })], { model }))
         const context: ManageToolContext = { client: { session: { messages: async () => { throw new Error("unexpected SDK read") } } } as any,
@@ -3185,7 +3221,7 @@ test(`F3 composed after-figure: ${preserveR ? "preserved R excludes post-R resto
         await t.core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true, hooks: t.hooks })
         await t.project("f3_floor_request")
         const before = t.accounting.getFrame(SESSION)!, tailSeq = Math.max(...t.core.drive.snapshot().rows.map((row) => row.seq))
-        assert.equal(tailSeq, 6); assert.equal(before.counter.kind, "o200kBaseLiteral")
+        assert.equal(tailSeq, stageSeq); assert.equal(before.counter.kind, "o200kBaseLiteral")
         assert.deepEqual(before.reading, boundR)
         assert.ok(before.view.anchorIndex >= 0)
         assert.ok(t.slot.accounting!.restorations!.some((r) => r.targets.some((target) => target.messageID === id("f3_target"))))

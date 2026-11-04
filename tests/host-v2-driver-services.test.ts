@@ -410,7 +410,7 @@ for (const afterReturn of [false, true])
 test(`R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E modern reading (${afterReturn ? "return after handover" : "raw first enrollment"})`, async () => {
     const gpt = { providerID: "openai", id: "gpt-6.1-sol" } as typeof model
     const h = await harness((config) => { config.tools.settings.appliedCallPlaceholders = true },
-        { rows: initialRows(), model: gpt })
+        { rows: initialRows(), model: gpt, assemblyLifecycle: true })
     try {
         if (afterReturn) {
             await h.prepare()

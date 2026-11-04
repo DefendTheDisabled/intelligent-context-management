@@ -68,7 +68,7 @@ async function commandFixture(factory = createIcmV2CommandServices, session = fa
     const h = await harness((config) => {
         config.contextAwareness.reset.enabled = true
         config.contextAwareness.accumulationInterval.optimize = interval
-    })
+    }, { assemblyLifecycle: true })
     // This is the fixture-owned forwarding object, never Core's readonly domain.
     const context = h.context as { -readonly [K in keyof ServicesFixture["context"]]: ServicesFixture["context"][K] }
     h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "cli_user", "user", { text: "Refine the earlier investigation" }))
