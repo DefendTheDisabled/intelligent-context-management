@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import ts from "typescript"
-import { SESSION, facts } from "../.c0/packages/core/test/acf/context/suite"
+import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
+import { ICM_NOT_MANAGING } from "../lib/host/v2/handover"
 import { createIcmIpcServer, type IpcPayload } from "../lib/ipc-server"
 import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
 import { commitIcmV2StateRebased } from "../lib/host/v2/state-commit"
@@ -67,7 +68,7 @@ async function commandFixture(factory = createIcmV2CommandServices, session = fa
     const h = await harness((config) => {
         config.contextAwareness.reset.enabled = true
         config.contextAwareness.accumulationInterval.optimize = interval
-    }, { releaseLifecycle: true })
+    })
     // This is the fixture-owned forwarding object, never Core's readonly domain.
     const context = h.context as { -readonly [K in keyof ServicesFixture["context"]]: ServicesFixture["context"][K] }
     h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "cli_user", "user", { text: "Refine the earlier investigation" }))
@@ -121,14 +122,21 @@ function ipc(t: CommandFixture) {
     } }
 }
 
+/** Part 2 replacement of the owned lifetime; Core emits no event for either transition.
+ * Core hands the session over (the deliberate owns=false / proven-removal path), the host sets
+ * A aside through the real owner.setAside (the seam the owner and observeHandoverContext use),
+ * Core returns the session (owner state, records and template are kept), and the next
+ * preparation cold-restores B from them. The raw invoker row survives all of it. */
 async function replace(t: CommandFixture) {
     const raw = await t.h.core.domain.bodies(SESSION, [messageID], { presented: false })
     assert.equal(raw.length, 1, "a still-live raw invoker does not transfer command authority")
-    await t.h.core.domain.release(SESSION)
-    assert.equal(t.entry.released, true)
-    assert.equal(t.h.owner.sessions.has(SESSION), false, "real release removed A from the lifecycle-owned map")
-    assert.equal((await t.h.owner.reenroll(SESSION)).ok, true)
-    assert.equal(await t.h.core.drive.enroll(facts()), true)
+    assert.ok(await t.h.core.drive.handover(), "Core handed the session over")
+    assert.equal(t.h.core.drive.status().mode, "native")
+    t.h.owner.setAside(SESSION, ICM_NOT_MANAGING)
+    assert.equal(t.entry.policy, null, "set-aside A lost its policy lifetime")
+    assert.equal(t.h.owner.sessions.has(SESSION), false, "set-aside removed A from the lifecycle-owned map")
+    assert.equal(await t.h.core.drive.returned(), true)
+    assert.equal(t.h.core.drive.status().mode, "managed")
     await t.h.prepare()
     const next = t.h.owner.sessions.get(SESSION)!
     assert.ok(next?.policy)
@@ -402,7 +410,7 @@ for (const command of ["init-management", "reset"] as const) {
             assert.match(result.message, accepted)
             assert.doesNotMatch(result.message, /nothing was changed|nothing was applied|could not durably record/)
             assert.equal(controlWrites(t).length, 1)
-            // Release itself intentionally clears K8. It does NOT erase the accepted commit fact.
+            // Handover, set-aside and return drop only A's local lifetime; Core keeps the accepted commit fact.
             assert.ok((await t.h.core.domain.view(SESSION, { presented: false })).commits.some((item) => item.revision === revision))
         } finally { pause.resume(); server.stop(); await t.h.close() }
     })
@@ -448,40 +456,48 @@ test("CLI-F1 IPC diagnostics: status and enumerate do not acquire command author
 test("CLI-F1 IPC reply: owner revocation after synchronous installation reports an accepted but revoked command", async () => {
     for (const turns of [1, 2]) {
         const t = await commandFixture(), server = ipc(t), authorize = t.native.authorize.bind(t.native)
-        let release: Promise<void> | undefined
         const responses: { installed: boolean; revoked: boolean }[] = []
+        // owner.setAside is the synchronous host-side revocation (Core emits no event for a
+        // handover), so the order against the reply is placed, not counted in promise turns:
+        // 1: queued from the handler's own install-time check, so it runs after the handler's
+        //    synchronous installation and before the IPC reply check and Response construction;
+        // 2: the confusable twin, taken only AFTER the valid response is constructed.
+        const revoke = () => t.h.owner.setAside(SESSION, ICM_NOT_MANAGING)
         const Response = globalThis.Response
         // Observe actual response construction independently of the guard under test.
         globalThis.Response = class extends Response {
             constructor(...args: ConstructorParameters<typeof Response>) {
                 super(...args)
-                responses.push({ installed: t.state.initManagementUsedThisEpoch, revoked: t.entry.released })
+                responses.push({ installed: t.state.initManagementUsedThisEpoch, revoked: t.h.owner.sessions.get(SESSION) !== t.entry })
+                if (turns === 2) revoke()
             }
         }
         t.native.authorize = async (...args) => {
             const authority = await authorize(...args)
-            return { ...authority, async persistCandidate(...input) {
-                const persisted = await authority.persistCandidate(...input)
-                assert.equal(persisted, true)
-                const revoke = () => { release = t.h.core.domain.release(SESSION) }
-                // The actual C0/owner lifecycle supplies the remaining promise turns.
-                // The confusable twin revokes only AFTER the valid response is constructed.
-                queueMicrotask(() => { if (turns === 2) queueMicrotask(revoke); else revoke() })
-                return persisted
-            } }
+            return { ...authority,
+                async persistCandidate(...input) {
+                    const persisted = await authority.persistCandidate(...input)
+                    assert.equal(persisted, true, "the actual Core transaction accepted BEFORE any revocation")
+                    return persisted
+                },
+                beforeInstall() {
+                    const installation = authority.beforeInstall()
+                    if (turns === 1) queueMicrotask(revoke)
+                    return installation
+                } }
         }
         try {
             const result = await server.invoke()
-            await release
             assert.deepEqual(responses, [{ installed: true, revoked: turns === 1 }],
-                "calibrate actual installation/revocation order at response construction, not test resumption")
-            assert.equal(t.entry.released, true)
-            assert.equal(t.state.initManagementUsedThisEpoch, true, "a later release does not cancel a completed synchronous installation")
+                "the placed installation/revocation order is observed at response construction, not test resumption")
+            assert.equal(t.h.owner.sessions.has(SESSION), false)
+            assert.equal(t.entry.policy, null)
+            assert.equal(t.state.initManagementUsedThisEpoch, true, "a later set-aside does not cancel a completed synchronous installation")
             assert.equal(result.success, turns === 2)
             if (turns === 1) assert.match(result.message, accepted)
             assert.equal(controlWrites(t).length, 1)
             assert.doesNotMatch(result.message, /nothing was changed|nothing was applied/)
-        } finally { globalThis.Response = Response; await release; server.stop(); await t.h.close() }
+        } finally { globalThis.Response = Response; server.stop(); await t.h.close() }
     }
 })
 
@@ -515,7 +531,6 @@ function checkpointProof(t: CommandFixture, epoch: number) {
     assert.equal(t.h.owner.sessions.get(SESSION), t.entry)
     assert.equal(t.entry.policy, t.state)
     assert.equal(t.activation.closed, false)
-    assert.equal(t.entry.released, false)
     assert.equal(t.state.checkpointEpoch, epoch + 1, "the real context producer advanced the same policy")
     assert.equal(t.state.isNewTurnThisStep, false)
     assert.equal(t.state.assessmentCheckpointActive, true)

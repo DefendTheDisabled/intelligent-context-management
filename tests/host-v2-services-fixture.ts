@@ -70,7 +70,6 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     synthetic?: Parameters<typeof createIcmV2RequestDriver>[0]["synthetic"]
     snapshot?: Parameters<typeof createFake>[1]["snapshot"]
     core?: ReturnType<typeof createFake>
-    releaseLifecycle?: true
     reading?: Reading
     wrapCommit?: (commit: ContextDomain["commit"]) => ContextDomain["commit"]
     wrapView?: (view: ContextDomain["view"]) => ContextDomain["view"]
@@ -152,18 +151,14 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
             return (async () => { await services.prepareRestoreSelection(f); await restore() })()
         },
         observeFacts: driver.observeFacts, observe: observation.seed, enrollmentReady: () => true,
-        // Operator lifetime tests mirror assembly.ts's release-forgetting ports,
-        // rather than retaining the released lifetime's AP work in the new entry.
-        observeLifecycle: inputs.releaseLifecycle ? (event) => {
-            const entry = owner.sessions.get(event.sessionID)
-            if (event.type === "release") {
-                applied.forget(event.sessionID); driver.forget(event.sessionID); services.forget(event.sessionID)
-                if (entry) observation.forget(entry)
-            } else { applied.invalidate(event.sessionID); services.invalidateSelection(event.sessionID) }
-        } : undefined,
-        invalidatePlaceholders: (sessionID) => {
-            if (!inputs.releaseLifecycle) { applied.invalidate(sessionID); services.invalidateSelection(sessionID) }
+        // Mirrors assembly.ts: owner.setAside (a Core handover the host reacted to, or a
+        // refused handed-over write) drops the lifetime and then forgets its activation-local
+        // work, so a returned entry never inherits the old lifetime's AP, driver or observation state.
+        forget: (sessionID, entry) => {
+            applied.forget(sessionID); driver.forget(sessionID); services.forget(sessionID)
+            if (entry) observation.forget(entry)
         },
+        invalidatePlaceholders: (sessionID) => { applied.invalidate(sessionID); services.invalidateSelection(sessionID) },
         queueDropped: services.queueDropped,
         log: (text, data) => { logs.push(text); details.push({ text, data }) }, warn: (text) => logs.push(text),
     })
