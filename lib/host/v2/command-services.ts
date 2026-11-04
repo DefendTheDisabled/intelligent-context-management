@@ -2,8 +2,13 @@ import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
-import type { IcmIpcServerOptions, IpcPayload, IcmNativeCommandAuthority } from "../../ipc-server"
-import type { ToolCallBoundary } from "../../state/types"
+import type {
+    IcmIpcServerOptions,
+    IpcPayload,
+    IcmNativeCommandAuthority,
+    IcmNativeCommandInvocation,
+} from "../../ipc-server"
+import type { SessionState, ToolCallBoundary } from "../../state/types"
 import { v2ToolRow } from "../tool-binding"
 import type { Activation } from "./activation"
 import type { ContextDomain, View } from "./owner-contract"
@@ -45,7 +50,7 @@ export function createIcmV2CommandServices(options: {
             throw new Error("ICM has no runtime state for this session.")
         return slot
     }
-    const prove = async (payload: IpcPayload, expected?: Proof, view?: View): Promise<Proof> => {
+    const prove = async (payload: IpcPayload, check: () => void, expected?: Proof, view?: View): Promise<Proof> => {
         const id = payload.sessionId as Session.ID
         if (!payload.messageID || !payload.shellSource) throw new Error(unresolved)
         if (payload.shellSource === "tool" && !payload.invokerCallId)
@@ -54,16 +59,18 @@ export function createIcmV2CommandServices(options: {
         const deadline = now() + (payload.shellSource === "session" && !expected ? 2000 : 0)
         let rows
         do {
-            slotFor(id)
+            check()
             rows = await context.bodies(id, [payload.messageID as SessionMessage.ID], {
                 presented: false,
             })
+            check()
             if (rows.length || now() >= deadline) break
             await sleep(50)
         } while (true)
         if (rows.length !== 1 || rows[0].id !== payload.messageID) throw new Error(unresolved)
         const row = rows[0]
         view ??= await context.view(id, { presented: false, boundary: "latest" })
+        check()
         if (view.owner !== "icm" || view.released) throw new Error(unresolved)
         const metadata = view.rows.find((item) => item.id === row.id)
         if (!metadata || (expected && metadata.seq !== expected.seq)) throw new Error(unresolved)
@@ -95,13 +102,122 @@ export function createIcmV2CommandServices(options: {
             invoker,
         }
     }
+    const capture = (id: string, expected?: SessionState): IcmNativeCommandInvocation => {
+        const entry = slotFor(id), policy = expected ?? entry.policy!
+        let acceptedRevision: number | undefined
+        const check = () => {
+            if (activation.closed || options.getSlot(id as Session.ID) !== entry || entry.released || entry.policy !== policy)
+                throw new Error(acceptedRevision === undefined
+                    ? "ICM command authorization is no longer current. Check the current phase before retrying."
+                    : "Core accepted this command's durable write, but its authorization is no longer current. Check the current phase before retrying.")
+        }
+        check()
+        return {
+            check,
+            async authorize(payload): Promise<IcmNativeCommandAuthority> {
+                if (payload.sessionId !== id) throw new Error(unresolved)
+                check()
+                const proof = await prove(payload, check)
+                check()
+                return {
+                    check,
+                    invoker: proof.invoker,
+                    async persistCandidate(command, candidate) {
+                        check()
+                        const sessionID = id as Session.ID
+                        const epoch = policy.checkpointEpoch
+                        const used = policy.initManagementUsedThisEpoch
+                        const cycles = policy.contextAwareness.managementCycleCount
+                        const phase = policy.contextAwareness.managementPhaseActive
+                        const applied = policy.phaseHadManagementTool
+                        const awareness = candidate.session.contextAwareness as
+                            | { activated?: boolean; managementCycleCount?: number }
+                            | undefined
+                        if (!awareness || typeof awareness.activated !== "boolean") return false
+                        const delta = command === "reset" && phase && applied ? 1 : 0
+                        const current = () => {
+                            check()
+                            return policy.checkpointEpoch === epoch &&
+                                policy.initManagementUsedThisEpoch === used &&
+                                policy.contextAwareness.managementCycleCount === cycles &&
+                                policy.contextAwareness.managementPhaseActive === phase &&
+                                policy.phaseHadManagementTool === applied
+                        }
+                        const compose = async (view: View, state: IcmV2State) => {
+                            if (!current() || state.checkpointEpoch !== epoch) return null
+                            await prove(payload, check, proof, view)
+                            if (!current()) return null
+                            // Preserve fresh stats, anchor, template facts, import provenance and marker.
+                            // The command owns ONLY these history slots; live phase/grants stay transient.
+                            return command === "init-management"
+                                ? {
+                                      ...state,
+                                      activated: state.activated || awareness.activated!,
+                                      initManagementUsedThisEpoch: true,
+                                      initControlRecord: {
+                                          source: proof.source,
+                                          messageID: proof.messageID,
+                                          seq: proof.seq,
+                                          ...(proof.callID ? { callID: proof.callID } : {}),
+                                          epoch,
+                                          used,
+                                      },
+                                  }
+                                : {
+                                      ...state,
+                                      managementCycleCount: state.managementCycleCount + delta,
+                                      initControlRecord: null,
+                                  }
+                        }
+                        const view = await context.view(sessionID, { presented: false, boundary: "latest" })
+                        check()
+                        if (view.owner !== "icm" || view.released) return false
+                        const loaded = await loadIcmV2State(context, sessionID, view)
+                        check()
+                        if (loaded.resetOwed || loaded.normalizations.length) return false // lifecycle/settlement owns the owed repair
+                        const state = await compose(view, loaded.state)
+                        if (!state) return false
+                        const result = await commitIcmV2StateRebased(context, sessionID, {
+                            base: view.revision,
+                            author:
+                                proof.source === "tool"
+                                    ? {
+                                          kind: "tool-call",
+                                          messageID: proof.messageID as SessionMessage.ID,
+                                          callID: proof.callID!,
+                                      }
+                                    : { kind: "operator" },
+                            state,
+                            check,
+                            accepted: (receipt) => { acceptedRevision = receipt.revision },
+                            rebase: ({ view, state }) => compose(view, state),
+                        })
+                        check()
+                        if (result.status !== "committed") return false
+                        if ((entry.latestViewRevision ?? -1) <= result.revision) {
+                            entry.ownerState = result.state
+                            entry.latestViewRevision = result.revision
+                        }
+                        logger.forSession(id).debug("Commit accepted", {
+                            revision: result.revision,
+                            authorKind: proof.source === "tool" ? "tool-call" : "operator",
+                            records: 0,
+                        })
+                        return true
+                    },
+                }
+            },
+        }
+    }
     return {
         getState(id) {
             if (activation.closed) return undefined
             const entry = options.getSlot(id as Session.ID)
             return entry?.released ? undefined : (entry?.policy ?? undefined)
         },
-        async readMessages(id) {
+        capture,
+        async readMessages(id, check) {
+            check?.()
             const entry = slotFor(id)
             const view = await readPolicyView(
                 context,
@@ -110,94 +226,14 @@ export function createIcmV2CommandServices(options: {
                 config,
                 logger.forSession(id),
                 "latest",
+                check ? () => { check(); return true } : undefined,
             )
+            check?.()
             if (slotFor(id) !== entry) throw new Error("ICM policy entry was replaced")
             return view.rawMessages
         },
-        async authorize(payload): Promise<IcmNativeCommandAuthority> {
-            const proof = await prove(payload)
-            return {
-                invoker: proof.invoker,
-                async persistCandidate(command, candidate) {
-                    const id = payload.sessionId as Session.ID
-                    const entry = slotFor(id),
-                        policy = entry.policy!
-                    const epoch = policy.checkpointEpoch
-                    const used = policy.initManagementUsedThisEpoch
-                    const cycles = policy.contextAwareness.managementCycleCount
-                    const phase = policy.contextAwareness.managementPhaseActive
-                    const applied = policy.phaseHadManagementTool
-                    const awareness = candidate.session.contextAwareness as
-                        | { activated?: boolean; managementCycleCount?: number }
-                        | undefined
-                    if (!awareness || typeof awareness.activated !== "boolean") return false
-                    const delta = command === "reset" && phase && applied ? 1 : 0
-                    const current = () =>
-                        slotFor(id) === entry &&
-                        entry.policy === policy &&
-                        policy.checkpointEpoch === epoch &&
-                        policy.initManagementUsedThisEpoch === used &&
-                        policy.contextAwareness.managementCycleCount === cycles &&
-                        policy.contextAwareness.managementPhaseActive === phase &&
-                        policy.phaseHadManagementTool === applied
-                    const compose = async (view: View, state: IcmV2State) => {
-                        if (!current() || state.checkpointEpoch !== epoch) return null
-                        await prove(payload, proof, view)
-                        if (!current()) return null
-                        // Preserve fresh stats, anchor, template facts, import provenance and marker.
-                        // The command owns ONLY these history slots; live phase/grants stay transient.
-                        return command === "init-management"
-                            ? {
-                                  ...state,
-                                  activated: state.activated || awareness.activated!,
-                                  initManagementUsedThisEpoch: true,
-                                  initControlRecord: {
-                                      source: proof.source,
-                                      messageID: proof.messageID,
-                                      seq: proof.seq,
-                                      ...(proof.callID ? { callID: proof.callID } : {}),
-                                      epoch,
-                                      used,
-                                  },
-                              }
-                            : {
-                                  ...state,
-                                  managementCycleCount: state.managementCycleCount + delta,
-                                  initControlRecord: null,
-                              }
-                    }
-                    const view = await context.view(id, { presented: false, boundary: "latest" })
-                    if (view.owner !== "icm" || view.released) return false
-                    const loaded = await loadIcmV2State(context, id, view)
-                    if (loaded.resetOwed || loaded.normalizations.length) return false // lifecycle/settlement owns the owed repair
-                    const state = await compose(view, loaded.state)
-                    if (!state) return false
-                    const result = await commitIcmV2StateRebased(context, id, {
-                        base: view.revision,
-                        author:
-                            proof.source === "tool"
-                                ? {
-                                      kind: "tool-call",
-                                      messageID: proof.messageID as SessionMessage.ID,
-                                      callID: proof.callID!,
-                                  }
-                                : { kind: "operator" },
-                        state,
-                        rebase: ({ view, state }) => compose(view, state),
-                    })
-                    if (result.status !== "committed") return false
-                    if ((entry.latestViewRevision ?? -1) <= result.revision) {
-                        entry.ownerState = result.state
-                        entry.latestViewRevision = result.revision
-                    }
-                    logger.forSession(id).debug("Commit accepted", {
-                        revision: result.revision,
-                        authorKind: proof.source === "tool" ? "tool-call" : "operator",
-                        records: 0,
-                    })
-                    return true
-                },
-            }
+        async authorize(payload, invocation) {
+            return (invocation ?? capture(payload.sessionId)).authorize(payload)
         },
     }
 }

@@ -61,6 +61,8 @@ export interface ResetContext {
     persistCandidate?: (
         candidate: ReturnType<typeof snapshotPersistedSessionState>,
     ) => Promise<boolean>
+    /** Native lifetime authority, independent of the persister's pre-return check. */
+    check?: () => void
 }
 
 /**
@@ -139,6 +141,8 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
         if (!(await ctx.persistCandidate(candidate)))
             throw new Error("ICM reset control candidate could not be persisted")
     }
+
+    ctx.check?.()
 
     // === STATE TRANSITION (§5.1) ===
     // The predicate has already guaranteed the queue is empty, so nothing below can destroy

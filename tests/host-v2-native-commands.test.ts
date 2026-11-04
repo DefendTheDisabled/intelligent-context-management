@@ -210,6 +210,7 @@ async function harness(
                 sessionId: SESSION,
                 messages: [],
                 invoker: authority.invoker,
+                check: authority.check,
                 persistCandidate: (candidate) =>
                     authority.persistCandidate("init-management", candidate),
             }),
@@ -452,6 +453,7 @@ test("native reset: real handler and Core writer retire the control and settle o
                 sessionId: SESSION,
                 messages: [],
                 invoker: authority.invoker,
+                check: authority.check,
                 persistCandidate: (candidate) => authority.persistCandidate("reset", candidate),
             }),
         )

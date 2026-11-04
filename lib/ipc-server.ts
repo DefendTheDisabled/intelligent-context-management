@@ -49,8 +49,9 @@ export interface IcmIpcServerOptions {
      * Omission retains the v1 fence, save queue and dispatch semantics unchanged. */
     native?: {
         getState(sessionID: string): SessionState | undefined
-        readMessages(sessionID: string): Promise<WithParts[]>
-        authorize(payload: IpcPayload): Promise<IcmNativeCommandAuthority>
+        capture(sessionID: string, state: SessionState): IcmNativeCommandInvocation
+        readMessages(sessionID: string, check?: () => void): Promise<WithParts[]>
+        authorize(payload: IpcPayload, invocation?: IcmNativeCommandInvocation): Promise<IcmNativeCommandAuthority>
     }
     config: PluginConfig
     logger: Logger
@@ -67,8 +68,14 @@ export interface IpcPayload {
     shellSource?: "tool" | "session"
 }
 
+export interface IcmNativeCommandInvocation {
+    readonly check: () => void
+    authorize(payload: IpcPayload): Promise<IcmNativeCommandAuthority>
+}
+
 export interface IcmNativeCommandAuthority {
     invoker?: ToolCallBoundary
+    readonly check: () => void
     persistCandidate(
         command: "init-management" | "reset",
         candidate: ReturnType<typeof import("./state/persistence").snapshotPersistedSessionState>,
@@ -220,13 +227,20 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     // catch both log to this session's per-session daily file.
                     slog = logger.forSession(payload.sessionId)
 
+                    const isAuthorityCommand = AUTHORITY_COMMANDS.has(payload.command)
+                    // Capture A synchronously, before either raw-history or invoker-proof I/O.
+                    // The local mutation lane does not serialize owner/lifecycle replacement.
+                    const nativeInvocation = isAuthorityCommand
+                        ? options.native?.capture(payload.sessionId, state)
+                        : undefined
                     const messagesResponse = options.native
-                        ? AUTHORITY_COMMANDS.has(payload.command)
-                            ? await options.native.readMessages(payload.sessionId)
+                        ? isAuthorityCommand
+                            ? await options.native.readMessages(payload.sessionId, nativeInvocation!.check)
                             : []
                         : await client.session.messages({
                               path: { id: payload.sessionId },
                           })
+                    nativeInvocation?.check()
                     const messages = (messagesResponse.data || messagesResponse) as WithParts[]
 
                     // === CP-038 §2.6 QF-2 / §3.7 — the invoker-boundary fence ===
@@ -254,9 +268,9 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     // time inside the handler would risk the two answers disagreeing.
                     let invokerBoundary: ToolCallBoundary | null = null
                     let nativeAuthority: IcmNativeCommandAuthority | undefined
-                    const isAuthorityCommand = AUTHORITY_COMMANDS.has(payload.command)
                     if (isAuthorityCommand && options.native) {
-                        nativeAuthority = await options.native.authorize(payload)
+                        nativeAuthority = await options.native.authorize(payload, nativeInvocation)
+                        nativeInvocation!.check()
                         invokerBoundary = nativeAuthority.invoker ?? null
                     } else if (isAuthorityCommand) {
                         if (!payload.invokerCallId) {
@@ -295,6 +309,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     }
 
                     const dispatch = async (): Promise<CommandResult> => {
+                        nativeInvocation?.check()
                         if (payload.command === "init-management") {
                             return await handleInitManagement({
                                 client,
@@ -308,6 +323,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                                 invoker: invokerBoundary ?? undefined,
                                 ...(nativeAuthority
                                     ? {
+                                          check: nativeAuthority.check,
                                           persistCandidate: (candidate) =>
                                               nativeAuthority!.persistCandidate(
                                                   "init-management",
@@ -340,6 +356,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                                 invoker: invokerBoundary ?? undefined,
                                 ...(nativeAuthority
                                     ? {
+                                          check: nativeAuthority.check,
                                           persistCandidate: (candidate) =>
                                               nativeAuthority!.persistCandidate("reset", candidate),
                                       }
@@ -408,6 +425,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                         ? await runLocalMutation(payload.sessionId, dispatch)
                         : await dispatch()
 
+                    nativeInvocation?.check()
                     return jsonResponse(result, result.success ? 200 : 400)
                 }
                 return options.runSession

@@ -46,6 +46,8 @@ export interface InitManagementContext {
     persistCandidate?: (
         candidate: ReturnType<typeof snapshotPersistedSessionState>,
     ) => Promise<boolean>
+    /** Native lifetime authority, independent of the persister's pre-return check. */
+    check?: () => void
 }
 
 export async function handleInitManagement(ctx: InitManagementContext): Promise<CommandResult> {
@@ -205,6 +207,8 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
             ),
         }
     }
+
+    ctx.check?.()
 
     // === INSTALL — no fallible work past this point (ML-3) ===
 

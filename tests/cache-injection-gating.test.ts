@@ -2216,7 +2216,8 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         // no legacy sidecar persistence or fabricated eligibility/phase verdict.
         const resetResult = await handleReset({
             client: h.toolContext.client, state, config: h.config, logger: h.toolContext.logger,
-            sessionId: h.sid, messages: await commands.readMessages(h.sid), invoker: authority.invoker,
+            sessionId: h.sid, messages: await commands.readMessages(h.sid, authority.check), invoker: authority.invoker,
+            check: authority.check,
             persistCandidate: (candidate) => authority.persistCandidate("reset", candidate),
         })
         assert.equal(resetResult.success, true, "reset accepted")

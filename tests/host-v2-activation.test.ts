@@ -734,6 +734,9 @@ test("native IPC explicit reporter seam: real log-sweep delivery and failed-deli
             getState: () => {
                 throw new Error("maintenance must not inspect a session")
             },
+            capture: () => {
+                throw new Error("maintenance must not capture command authority")
+            },
             readMessages: async () => {
                 throw new Error("maintenance must not read history")
             },

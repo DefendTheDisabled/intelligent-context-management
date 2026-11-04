@@ -1609,5 +1609,104 @@
     "tests": ["tests/host-v2-a7-presentation.test.ts"],
     "pattern": "^R89 publication public execute launch participant-child: stable invalid correlation commits$",
     "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_ORIGINAL_ENTRY_LIFETIME",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "activation.closed || options.getSlot(id as Session.ID) !== entry || entry.released || entry.policy !== policy",
+    "to": "activation.closed || entry.policy !== policy",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 IPC: replacement during author proof cannot authorize the surviving raw invoker for A$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_EXACT_POLICY_LIFETIME",
+    "file": "lib/host/v2/command-services.ts",
+    "from": " || entry.policy !== policy",
+    "to": "",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 adapter contract: exact policy identity is required even when the entry object stays$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_ACTIVATION_LIFETIME",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "if (activation.closed || options.getSlot(id as Session.ID) !== entry",
+    "to": "if (options.getSlot(id as Session.ID) !== entry",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 adapter: closing activation revokes an author proof already awaiting raw storage$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_RAW_READ_ADOPTION_CHECK",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "check ? () => { check(); return true } : undefined,",
+    "to": "undefined,",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 IPC raw reader: revocation fences the original entry's policy-view adoption$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_BOTH_CAS_CHECKS",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "                            check,\n                            accepted: (receipt)",
+    "to": "                            accepted: (receipt)",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 adapter contract: revoked (initial|rebased) common CAS is not dispatched$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_ACCEPTED_REPLY_INSTALL_CHECK",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "                        check()\n                        if (result.status !== \"committed\") return false",
+    "to": "                        if (result.status !== \"committed\") return false",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 accepted (init-management|reset): a delayed receipt preserves the Core fact without revoked local adoption$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_ACCEPTED_RECEIPT_REPORTING",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "accepted: (receipt) => { acceptedRevision = receipt.revision }",
+    "to": "accepted: () => {}",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 accepted (init-management|reset): a delayed receipt preserves the Core fact without revoked local adoption$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_INIT_SYNCHRONOUS_INSTALL_CHECK",
+    "file": "lib/commands/init-management.ts",
+    "from": "    ctx.check?.()\n\n    // === INSTALL",
+    "to": "    // === INSTALL",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 handler contract: init-management independently fences installation after the persister's final check$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_RESET_SYNCHRONOUS_INSTALL_CHECK",
+    "file": "lib/commands/reset.ts",
+    "from": "    ctx.check?.()\n\n    // === STATE TRANSITION",
+    "to": "    // === STATE TRANSITION",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 handler contract: reset independently fences installation after the persister's final check$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_LANE_ADMISSION_CHECK",
+    "file": "lib/ipc-server.ts",
+    "from": "const dispatch = async (): Promise<CommandResult> => {\n                        nativeInvocation?.check()",
+    "to": "const dispatch = async (): Promise<CommandResult> => {",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 IPC lane: (promote|queue-clear) rechecks its original capture on admission$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_REPLY_AUTHORITY_CHECK",
+    "file": "lib/ipc-server.ts",
+    "from": "                    nativeInvocation?.check()\n                    return jsonResponse(result, result.success ? 200 : 400)",
+    "to": "                    return jsonResponse(result, result.success ? 200 : 400)",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 IPC reply: owner revocation after synchronous installation reports an accepted but revoked command$",
+    "expect": "killed"
   }
 ]

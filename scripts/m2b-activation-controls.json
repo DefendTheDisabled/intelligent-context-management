@@ -101,8 +101,8 @@
     {
         "id": "activation-native-tool-author",
         "file": "lib/host/v2/command-services.ts",
-        "from": "author:\n                            proof.source === \"tool\"",
-        "to": "author:\n                            proof.source !== \"tool\"",
+        "from": "author:\n                                proof.source === \"tool\"",
+        "to": "author:\n                                proof.source !== \"tool\"",
         "tests": ["tests/host-v2-native-commands.test.ts"],
         "pattern": "^native init: real handler",
         "expect": "killed"

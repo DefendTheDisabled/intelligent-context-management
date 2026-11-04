@@ -37,8 +37,9 @@ export async function nativeResetScene(mode: "optimize" | "cyclic" | "compact", 
         const authority = await commands.authorize({ command: "reset", args: [], sessionId: h.sid,
             messageID, shellSource: "tool", invokerCallId: callID })
         const result = await handleReset({ client: h.toolContext.client, state, config: h.config,
-            logger: h.toolContext.logger, sessionId: h.sid, messages: await commands.readMessages(h.sid),
-            invoker: authority.invoker, persistCandidate: (candidate) => authority.persistCandidate("reset", candidate) })
+            logger: h.toolContext.logger, sessionId: h.sid, messages: await commands.readMessages(h.sid, authority.check),
+            invoker: authority.invoker, check: authority.check,
+            persistCandidate: (candidate) => authority.persistCandidate("reset", candidate) })
         assert.equal(result.success, true, result.message)
         const after: any = { tool: "shell", status: "completed", sessionID: h.sid, id: callID,
             result: { content: result.message, metadata: { truncated: false } } }
