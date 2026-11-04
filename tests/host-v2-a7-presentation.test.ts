@@ -327,7 +327,7 @@ test(`R89 no-WH ordinary region fork: ${immutable ? "immutable coordinate" : "co
         h = await harness(undefined, { sessionID, snapshot: fork.snapshot })
         assert.equal((await h.core.domain.view(sessionID, { presented: false, bodies: true })).records.length, 2 + older.length,
             "the orphan products really survive the native-shaped fork")
-        await h.prepare()
+        await assert.doesNotReject(h.prepare(), "supported historical fork products must load and restore without a record-read refusal")
         const after = await h.core.domain.view(sessionID, { presented: false, bodies: true })
         assert.ok(after.records.find((entry) => entry.id === first)?.retired)
         assert.ok(after.records.find((entry) => entry.id === head)?.retired)
