@@ -1,6 +1,6 @@
 # Intelligent Context Management (ICM)
 
-Edited by: Partner-GPT 2026-10-26T05:14-05:00 — CP-ctx-077 Revision 6: token-shorter qualification and startup restored-input pricing; candidate, not deployed.
+Edited by: Partner-GPT 2026-11-04T15:36-06:00 — ICM 3.x Part 2: explicit global installation, handover/return, per-project removal and inactive reporting; no deployment claim.
 
 Edited by: Partner-GPT 2026-10-25T19:33-05:00 — CP-ctx-078 revision 3 candidate: scope the guidance promise to staging tools, disclose execute-only denial, and include later config hooks. No deployment or unrelated README refresh.
 Edited by: Partner-GPT 2026-10-25T13:04-05:00 — CP-ctx-075 revision 3 candidate: document the per-agent guidance limit alongside registration-only permissions and normalized host writes; no production adoption or unrelated README refresh.
@@ -24,7 +24,7 @@ Edited by: Partner-Opus 2026-09-18T16:49:06-05:00 — CP-ctx-058 L10c: the user 
 Edited by: Partner-Opus 2026-09-19T19:11:48-05:00 — CP-ctx-058 B-L5: the coverage table restated for THIS branch at `45e7fb7` (five open-weight routes now exact on measured hosted parity; Fable and the GPT routes are NOT promoted here and the note says so rather than borrowing the combined build's state), the route-level/position-fitness bounds stated, the two deliberately-unpromoted routes explained, and the cost paragraph corrected — four vocabularies DO ship on this branch, so the "no model vocabulary ships inside it" claim and its 594-file figure were both false here
 Edited by: Partner-Opus 2026-09-20T02:06-05:00 — CP-ctx-058 Phase-B MERGE: ONE coverage table for the merged line (eleven exact routes — Opus 5, Sonnet 5 and Fable 5.1 at the model level, `gpt-6-astra` and `gpt-5.6-sol` at the route level, and the six Phase-B routes; `gpt-5.6-terra` alone on the class policy; `gemini-3.1-pro` the only unregistered roster route). B-L5's "state of *this branch*" caveat is DELETED rather than merged — it became false the moment both sides' promotions entered one table. The tool-result half of the position bound is restated as B-L6d measured it (three roster routes clean on the raw body, Gemini 3.8 CR-stripping) instead of as unmeasured
 
-> **Status: v1.0.0 — In Development.** Feature-complete, pending runtime testing and initial release. Not yet published as a package.
+> **Status: ICM 3.x / OpenCode 2.x port — In Development.** Not published or deployed. The installation and ownership guidance below targets Core's Part 2 context subsystem. Other sections retain earlier-line documentation pending their scoped port refresh; this is not yet a release-ready 3.x manual.
 
 A conservation-first context management plugin for [OpenCode](https://github.com/anomalyco/opencode). Forked from [Dynamic Context Pruning (DCP) v2.0.0](https://github.com/Tarquinen/opencode-dynamic-context-pruning), redesigned with a fundamentally different philosophy: context is cognitive architecture, not debt.
 
@@ -104,31 +104,64 @@ ICM shares DCP's tools but replaces its automatic strategies with deliberate, in
 
 ## Installation
 
-> **Not yet published.** ICM is under active development and not yet available as an npm package. The package name and publication details will be determined before initial release. The instructions below describe the intended installation once published.
+> **Candidate instructions, not a deployment authorization.** ICM 3.x requires an OpenCode build carrying CP-ocp-097 Part 2: global context ownership, handover/return and the floor window, with context API **major 1**. The package's `>=2.2.5` engine floor alone does not establish that these pre-publication changes are present. Paired-Core native qualification and release/cutover are separate gates. The package is not yet published.
 
-Add to your OpenCode config:
+Install with an **explicit entry in OpenCode's global configuration**, not only a project configuration or an auto-discovered plugin folder. For a published package, the entry will be:
 
 ```jsonc
-// opencode.jsonc
+// GLOBAL opencode.jsonc — OpenCode 2.x uses "plugins", not v1's "plugin"
 {
-    "plugin": ["<package-name>@latest"]  // Package name TBD
+    "plugins": ["@defendthedisabled/intelligent-context-management"]
 }
 ```
 
-Restart OpenCode. ICM activates automatically based on your configured mode and thresholds.
+The explicit global entry avoids handing sessions back and forth as projects change. Keep the plugin's declared ID, `icm`, stable across upgrades. There is **no context-owner selector setting**: installing and registering ICM makes it the context-management owner. Only one owner can register in a Location; a different plugin cannot displace the first one.
+
+### Context management replaces native compaction
+
+For sessions ICM accepts, OpenCode's automatic, overflow and manual **native compaction are disabled by Core**. ICM's own management phases and autonomous transport floor govern those sessions. Do **not** carry v1's `compaction.auto: false` requirement into an ICM 3.x installation: leave native compaction available for sessions ICM declines or hands over. ICM's `compact` management mode is not native compaction.
+
+`/compact` remains listed and dispatchable, so entering it never becomes an accidental model prompt. In a managed session it answers:
+
+> /compact is disabled while a context-management plugin is active.
+
+An excluded subagent is a deliberate exception: it uses native compaction. Excluding an already-enrolled subagent hands it over; removing the exclusion returns it to ICM at the next registration and use. A primary agent with the same excluded name is still managed, and a missing agent name alone does not decline a session.
+
+### Switching to compaction, and returning to ICM
+
+Choose the scope you intend:
+
+- **Everywhere:** remove ICM's explicit global plugin entry and any other requested installation of ICM; or keep it installed and set `"enabled": false` in the effective `icm.jsonc`. The disabled plugin registers a minimal declining owner, with no labels, management tools, IPC, shell environment or context-runtime import.
+- **One project:** add a removal directive to that project's OpenCode 2.x configuration:
+
+  ```jsonc
+  { "plugins": ["-icm"] }
+  ```
+
+  `"-*"` removes all plugins in that project, not just ICM. ICM is not loaded there; Core treats the explicit removal as deliberate and hands its sessions over. Remove the directive to enable ICM there again.
+- **Selected subagents:** use ICM's existing agent-exclusion configuration rather than a per-session release command. Release and re-enroll commands no longer exist.
+
+The switch takes effect **when each session is next used**, not as an immediate rewrite of every saved session. Core writes one materialized local, model-neutral presentation after a marked handover boundary, then native compaction continues from it. The copy keeps presented text and edits; it is not a promise of identical next-provider bytes, native checkpoint reuse or signed-reasoning continuity. A handover costs one copied presented window of rows. Native compaction may subsequently summarize that window.
+
+When ICM is enabled and registered again, accepting the session returns management from the latest boundary. Core retains its historical records, owner state and label template; ICM starts a fresh transient management lifetime rather than restoring an old staged queue or phase. The next enrollment advances its revision. A session that compacted natively before ICM's first registration is also enrollable; that checkpoint is a pre-enrollment boundary, not compaction running under ICM.
+
+**Removing is not failing.** An upgrade, reload, setup failure, incompatible API or temporarily missing explicit installation does not prove uninstall. Deleting a listed local folder without removing its entry therefore leaves its sessions managed and reports the failure; repair the installation or remove its entry deliberately. An auto-discovered folder has no such explicit intent signal, which is another reason to use the global entry. For a source Core cannot identify, such as a Git URL, removal cannot prove uninstall; use `enabled:false` while ICM can still load. After a crash mid-stream, the first `/compact` can show the disabled line once while the resumed attempt finishes; a subsequent step can perform the owed handover.
+
+### Inactive reports
+
+Without the supported context API, ICM reports that it needs the Part 2 context subsystem and is **inactive in this Location**. An ownership conflict instead reports that another context-management plugin is already registered; that first owner stays in place. An inactive or failing ICM is not an uninstall signal and must not silently switch an already-managed session to raw native history. Core's status explains the absent, incompatible or failing owner; repair or deliberately disable/remove the installation to choose compaction.
 
 ### Linux
 
-Linux is supported; macOS is untested. The package declares `icm-cmd` as its command and sets
-`engines.opencode` to `>=1.3.14`, the command-installer floor; the final published host-compatibility
-range still needs release qualification. The launcher selects Bun mode for its own CLI run, whether
+The package declares `icm-cmd` as its command and sets `engines.opencode` to `>=2.2.5`;
+the Part 2 requirement above and native platform qualification still apply. The launcher selects Bun mode for its own CLI run, whether
 OpenCode runs from Bun source or as a compiled executable. No global `BUN_BE_BUN` setting or manual
 launcher setup is needed. For a local `file:` installation on POSIX, keep `:` out of the install
 pathname so the CLI's directory remains one `PATH` entry.
 
 Linux logs stay under `$XDG_CONFIG_HOME/opencode/logs/icm` (default
-`~/.config/opencode/logs/icm`); they have not moved to `XDG_STATE_HOME`. ICM state stays under
-`$XDG_DATA_HOME/opencode/storage/plugin/icm` (default `~/.local/share/opencode/storage/plugin/icm`).
+`~/.config/opencode/logs/icm`); they have not moved to `XDG_STATE_HOME`. ICM 3.x presentation
+records and owner state belong to Core's context subsystem, not the v1 plugin's JSON sidecar.
 The log-root and permission rules are described under **Log retention and `icm-cmd log-sweep`**.
 
 If the default `icm.jsonc` template cannot be created, ICM prints one `[ICM]` warning naming its
@@ -137,32 +170,22 @@ A read-only global config directory therefore does not require a pre-existing te
 config files still receive normal parsing and validation; this fallback applies only to creation
 of the optional template.
 
-It is recommended to disable OpenCode's built-in `compaction.prune` when using ICM, as prune() is cache-destructive and redundant when ICM handles context management:
-
-```jsonc
-// opencode.jsonc
-{
-    "compaction": { "prune": false }
-}
-```
-
-Auto-compaction remains active as a failsafe.
-
 ### For Development / Local Testing
 
 Clone the repo and link locally:
 
 ```bash
-cd intelligent-context-management-v1.0.0
-npm install && npm run build
+cd intelligent-context-management
+npm ci --ignore-scripts --legacy-peer-deps
+npm run build
 ```
 
-Then reference the local path in your OpenCode config:
+After the paired-Core qualification and deployment authorization, reference an explicit absolute local path in the **global** configuration:
 
 ```jsonc
-// opencode.jsonc
+// GLOBAL opencode.jsonc
 {
-    "plugin": ["./path/to/intelligent-context-management-v1.0.0"]
+    "plugins": ["file:///absolute/path/to/intelligent-context-management"]
 }
 ```
 

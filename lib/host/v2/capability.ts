@@ -33,7 +33,7 @@ export interface ContextCapability {
 }
 
 export const INACTIVE_REPORT =
-    `ICM 3.x needs OpenCode built from acf-main-v2 with the context subsystem (context API major ${ICM_CONTEXT_API_VERSION}). ` +
+    `ICM 3.x needs OpenCode built from acf-main-v2 with the Part 2 context subsystem (context API major ${ICM_CONTEXT_API_VERSION}). ` +
     "ICM is inactive in this Location."
 
 /** Conflict is an inactive activation, not a reason to replace the first owner.
