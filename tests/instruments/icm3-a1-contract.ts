@@ -1,5 +1,5 @@
 // Author: Partner-GPT 2026-11-01T01:05-05:00
-// Edited by: Partner-GPT 2026-11-01T01:49-05:00 — supplied/compiled input-only C0 reference; never v1 policy evidence.
+// Edited by: Associate-GPT 2026-11-04T15:56-06:00 — independently replay Part 2 handover/return/status contract inputs.
 // Contract-only oracle: unmodified pinned C0, never ICM's reader or a historical golden.
 import assert from "node:assert/strict"
 import { createFake } from "../../.c0/packages/core/test/acf/context/fake"
@@ -131,6 +131,14 @@ export async function contractExpected(
             assert.ok(row, `${spec.name}: unknown contract append ${step.id}`)
             host.drive.append(row)
         } else if (step.op === "revert") await host.drive.revert(step.boundary)
+        else if (step.op === "handover") {
+            const result = await host.drive.handover(step.input)
+            assert.ok(result, `${spec.name}: reference handover must materialize`)
+            step.expect = result
+        } else if (step.op === "return") {
+            step.expect = await host.drive.returned()
+            assert.equal(step.expect, true, `${spec.name}: reference return required`)
+        } else if (step.op === "status") step.expect = host.drive.status()
         else if (step.op === "restart") host = await make([], host.drive.snapshot())
         else if (step.op === "fork") {
             const forked = host.drive.fork(step.input)

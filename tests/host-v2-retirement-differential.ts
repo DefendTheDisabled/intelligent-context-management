@@ -1,5 +1,5 @@
 // Author: Assistant-Sonnet 2026-10-31T23:25-05:00
-// Edited by: Partner-GPT 2026-11-01T06:30-06:00 — discriminate partial-unit projection floor and induced-revision conversion.
+// Edited by: Associate-GPT 2026-11-04T15:56-06:00 — allocate the retirement/revert witness above the durable sequence clock.
 // R74 owner-retirement semantics as a permanent semantic differential. The test that runs these
 // subcases is appended to host-v2-lineage-differential.test.ts; this module is not a *.test.ts.
 //
@@ -1132,7 +1132,8 @@ async function revertAndContrast() {
 
     // The bound row is appended AFTER the management authors, so the preparation commit is
     // attributed to it and reverting it cannot delete the original authors' records.
-    core.drive.append(row(15, "bound", "user", { text: "Row the retiring commit binds to." }))
+    const boundSeq = core.drive.snapshot().clock + 1
+    core.drive.append(row(boundSeq, "bound", "user", { text: "Row the retiring commit binds to." }))
     await ownerRetire(core, ["u1"])
     const commits = (await core.domain.view(SESSION, { presented: false })).commits
     assert.equal(commits.at(-1)!.authorKind, "preparation")
@@ -1143,7 +1144,7 @@ async function revertAndContrast() {
         ["u1-omit"],
     )
 
-    await core.drive.revert(15)
+    await core.drive.revert(boundSeq)
     assert.equal(await stamp(core, "u1"), undefined, "Core un-retires the carrier")
     assert.deepEqual(await orphans(core), [], "no orphan remains")
     const restored = await verify(core, ledger, "after reverting the retiring commit", FIRST_BLOCK)

@@ -1,5 +1,5 @@
 // Author: Partner-GPT 2026-10-31T16:30-05:00
-// Edited by: Partner-GPT 2026-11-01T07:35-06:00 — integrate M1g under the independent expected producer and accepted C0 v0.32 pin.
+// Edited by: Associate-GPT 2026-11-04T15:32-06:00 — regenerate Part 2 checkpoint classes against the accepted C0 pin.
 // ONE instrument / ONE CaseSpec / C0's unchanged external fixture format.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
@@ -35,8 +35,8 @@ import {
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const OUTPUT = join(ROOT, "tests/fixtures/icm3-a1.json")
-const BASE = "6a1737e6c2c5c6b8e5234d71e1e816a2f6181c05"
-const C0 = "87b2780bdae35da835973af379dcb9a4fffe8a6f"
+const BASE = "b47827890a83eeea3eb88d58dd9671bcfa7cfee6"
+const C0 = JSON.parse(readFileSync(join(ROOT, "c0-pin.json"), "utf8")).commit as string
 type Step = Record<string, any> & { op: string }
 export type A1Export = {
     source: { commit: string; note: string }
@@ -49,6 +49,7 @@ export type A1Export = {
         steps: Step[]
         enroll?: false
         note: string
+        checkpointClass?: CaseSpec["checkpointClass"]
     }[]
 }
 
@@ -186,6 +187,7 @@ async function build() {
             rows: form.initial.map((row) => row.message.id),
             steps: expanded,
             ...(spec.enroll === false ? { enroll: false as const } : {}),
+            ...(spec.checkpointClass ? { checkpointClass: spec.checkpointClass } : {}),
             note: `${spec.oracle}: ${spec.reason ?? "Actual archived v1 constructors, handlers, queue/execute and render on independently authored native content."} ${spec.note ?? ""}`,
         })
     }
@@ -198,7 +200,7 @@ async function build() {
     const data: A1Export = {
         source: {
             commit: BASE,
-            note: `Independent A1 rebuild. ICM lib at ${BASE} produces ONLY commit inputs; expected roots are import-guarded. V1 ${bindings.v1}, native host ${bindings.v1Host}; C0 ${C0}; actual v2 converter ${bindings.converter}. Frozen 9776782 input content/explicit Core contract inputs only; all historical expected fields discarded. Case notes distinguish v1-parity UNDER DECLARED HOST BINDINGS from contract-only. A C0 contract checks application of supplied/compiled inputs, not their policy values. Fixture config: stepProtection=0, protected body/command/compress tools=[], protectedFilePatterns=[], M1 appliedCallPlaceholders=false (v1 default=true); M2 supplied-worker cases external. Bindings: ${JSON.stringify(bindings)} Convert projection is optional id, role and content[{type,text?,toolCallId=part.id,output=WHOLE part.result}]; tool input/name, providerExecuted/providerMetadata, message metadata and top-level media data excluded. Nested stored file items remain, not converted media (56e72 TODO). Boundary object supplies model, otherwise test/model. C0 match uses exact array lengths and expected keys only. Real Core alone executes convert; M2/M3 do not count at M1. Real use of summary-hide/wrapper cases remains gated on Core D-1.`,
+            note: `Independent A1 rebuild. Actual ICM produces ONLY commit inputs; expected roots are import-guarded. V1 ${bindings.v1}, native host ${bindings.v1Host}; C0 ${C0}; actual v2 converter ${bindings.converter}. Frozen 9776782 input content/explicit Core contract inputs only; all historical expected fields discarded. Four unreachable native /compact-after-ICM kept-cut stories are retired, not coverage. Checkpoint cases identify native-before-enrollment versus real handover/return. Case notes distinguish v1-parity UNDER DECLARED HOST BINDINGS from contract-only. A C0 contract checks application of supplied/compiled inputs, not their policy values. Fixture config: stepProtection=0, protected body/command/compress tools=[], protectedFilePatterns=[], M1 appliedCallPlaceholders=false (v1 default=true); M2 supplied-worker cases external. Bindings: ${JSON.stringify(bindings)} Convert projection is optional id, role and content[{type,text?,toolCallId=part.id,output=WHOLE part.result}]; tool input/name, providerExecuted/providerMetadata, message metadata and top-level media data excluded. Nested stored file items remain, not converted media (56e72 TODO). Boundary object supplies model, otherwise test/model. C0 match uses exact array lengths and expected keys only. Real Core alone executes convert; M2/M3 do not count at M1.`,
         },
         template,
         rows: [...all.values()],
@@ -239,6 +241,7 @@ export async function fakeRun(data: A1Export, runExternal = false) {
                 external.push(fixture.name)
                 continue
             }
+            const sources = new WeakMap<Harness, ReturnType<typeof createFake>>()
             const adapter: ContractAdapter = {
                 create: async (rows, enroll) =>
                     wrap(createFake(rows, { sessionID: SESSION }), enroll, SESSION),
@@ -246,7 +249,7 @@ export async function fakeRun(data: A1Export, runExternal = false) {
                     wrap(
                         createFake([], {
                             sessionID: host.sessionID,
-                            snapshot: (host as any).snapshot(),
+                            snapshot: sources.get(host)!.drive.snapshot(),
                         }),
                         false,
                         host.sessionID,
@@ -278,11 +281,10 @@ export async function fakeRun(data: A1Export, runExternal = false) {
                     },
                 })
                 if (enroll) await core.drive.enroll(facts(0, sessionID))
-                return {
+                const harness: Harness = {
                     sessionID,
                     domain: core.domain,
                     asOwner: core.asOwner,
-                    snapshot: core.drive.snapshot,
                     scriptFloor: (value: any) => {
                         floor = value
                     },
@@ -291,6 +293,9 @@ export async function fakeRun(data: A1Export, runExternal = false) {
                     notices: () => notices,
                     drive: {
                         ...core.drive,
+                        configure: async () => {
+                            throw new Error("A1 has no registration-reconfiguration input")
+                        },
                         fork: async (input: any) => {
                             const fork = core.drive.fork(input)
                             return wrap(
@@ -303,7 +308,9 @@ export async function fakeRun(data: A1Export, runExternal = false) {
                             )
                         },
                     },
-                } as Harness
+                }
+                sources.set(harness, core)
+                return harness
             }
             try {
                 await runContracts(adapter, undefined, [
