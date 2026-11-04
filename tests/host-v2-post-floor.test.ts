@@ -23,7 +23,7 @@ import type { IcmV2OwnerSession } from "../lib/host/v2/owner"
 import type { ContextDomain, OwnerHooks, PreRenderFacts } from "../lib/host/v2/owner-contract"
 import { setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
 import { preparationNoticeKey, readTransformInput } from "../lib/request-context"
-import { buildOverflowDirectiveText } from "../lib/messages/overflow-protection"
+import { buildOverflowDirectiveText, buildOverflowReplacementNotice } from "../lib/messages/overflow-protection"
 import { createS14Fixture } from "./instruments/icm3-s14-fixture"
 
 const id = (name: string) => `msg_post_${name}` as NonNullable<IcmV2ContextEvent["assistantMessageID"]>
@@ -76,7 +76,7 @@ async function harness(options: {
             (message: string, data: any) => logs.push({ message, data })])), savePreparedRequest: async () => {},
     }
     let proofReads = 0, bodyViews = 0, ordinary = 0, postFloor = 0, previous: string | undefined, seq = 0
-    let viewCalls = 0, bodyCalls = 0
+    let viewCalls = 0, bodyCalls = 0, withholdingPulls = 0
     const context: ContextDomain = { ...core.domain, view: async (session, viewOptions) => {
         viewCalls++
         if (!viewOptions.presented && viewOptions.bodies) bodyViews++
@@ -86,7 +86,7 @@ async function harness(options: {
     let applied!: ReturnType<typeof createAppliedCallReconciler>
     const ordinaryCounters = await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger })
     const services = createIcmV2DriverServices({ context, getSlot: () => entry, config, logger, ordinaryCounters,
-        changes: createS14Fixture(() => core.drive.snapshot().rows),
+        changes: createS14Fixture(() => core.drive.snapshot().rows, () => { withholdingPulls++ }),
         applied: (session, plan, revision) => { if (plan && revision !== undefined) applied?.applied(session, plan, revision) }, queueDropped: () => {} })
     const tracked: Promise<unknown>[] = []
     applied = createAppliedCallReconciler({ core: context, config, select: services.select,
@@ -221,6 +221,7 @@ async function harness(options: {
     ordinary = postFloor = proofReads = bodyViews = 0
     return { core, context, driver, services, entry, state, config, logs, notices, writes, prepare, stage, floor,
         window: (limit: number) => { Object.assign(f.capacity, { input: limit, ceiling: limit }) },
+        pulls: () => withholdingPulls,
         io: () => ({ viewCalls, bodyCalls }),
         counts: () => ({ ordinary, postFloor, proofReads, bodyViews }), drain: () => Promise.all(tracked) }
 }
@@ -240,6 +241,65 @@ function fullCarrier(value: string) {
     assert.match(value, /call_spare|call_body/)
     assert.doesNotMatch(value, /No text tool output was withheld/)
 }
+
+test("R90 live WH: accepted prepare-floor rerender polls once per preRender call with new facts on the same ID/attempt", async () => {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    try {
+        const h = await harness({ body: "rerender source evidence ".repeat(3000) })
+        assert.equal(h.pulls(), 0, "the no-WH seed preparation is a negative control for the same S14 observer")
+        const spare = h.core.drive.snapshot().rows.find((row) => row.message.id === id("spare"))!.message as any
+        assert.equal(spare.content[0].id, "call_spare")
+        const counter = activeOrdinaryCounter(h.state), estimatedTokens = counter.count(spare.content[0].state.content[0].text)
+        const before = await h.core.domain.view(SESSION, { presented: false })
+        const held = await h.core.domain.commit(SESSION, { base: before.revision, author: { kind: "operator" }, records: [{
+            id: "r90-held", kind: "replace", target: { messageID: id("spare"), callID: "call_spare" },
+            field: "tool.output", recoverable: true,
+            value: buildOverflowReplacementNotice("call_spare", { tool: "read", tier: "rerun-safe", estimatedTokens }),
+            meta: { v: 2, kind: "withholding", tier: "rerun-safe", withheldTokens: estimatedTokens, counter: counter.profileId },
+        }] })
+        assert.ok(held.ok, JSON.stringify(held))
+        const liveHeld = async () => (await h.core.domain.view(SESSION, { presented: false })).records.some((entry) =>
+            entry.id === "r90-held" && !entry.retired && !entry.masked)
+        const initialPulls = h.pulls(), first = await h.prepare()
+        assert.equal(h.pulls() - initialPulls, 1, "the same-facts selection-to-warm handoff shares its ordinary poll")
+        assert.ok(await liveHeld())
+        assert.equal(first.projection.overTrigger, true, "the real kernel, not a supplied figure, triggers the floor")
+        const firstFrame = h.services.accounting.getFrame(SESSION)!
+        assert.equal(firstFrame.assistantMessageID, id("next"))
+        assert.equal(firstFrame.attempt, 0)
+        const outcome = await h.floor(first)
+        assert.equal(outcome.floor.mode, "prepare")
+        assert.equal(outcome.floor.accepted, "commit", JSON.stringify(h.logs))
+        assert.equal(outcome.accepted, 1)
+        assert.ok(outcome.results[0].ok)
+        assert.ok(await liveHeld(), "the pre-existing live WH survives the genuine accepted floor")
+        const accepted = await h.core.domain.view(SESSION, { presented: false })
+        assert.ok(accepted.revision > first.current.revision)
+        assert.ok(accepted.records.some((entry) => entry.id !== "r90-held" && !entry.retired && !entry.masked &&
+            (entry.meta as any)?.kind === "withholding"), "the actual floor added another withholding record")
+        assert.equal(h.pulls() - initialPulls, 1, "this ordinary-tool case has no raw-retirement fence or extra floor poll")
+        const rerender = await h.prepare()
+        assert.notEqual(rerender.current, first.current, "the accepted-floor reload supplies a genuinely new facts object")
+        assert.equal(rerender.current.revision, accepted.revision)
+        assert.equal(rerender.prepared.assistantMessageID, first.prepared.assistantMessageID)
+        assert.equal(rerender.prepared.attempt, first.prepared.attempt)
+        assert.equal(h.pulls() - initialPulls, 2, "the new preRender call earns its own single ordinary S14 pull")
+        assert.ok(await liveHeld(), "the rerender did not retire WH just to obtain the no-WH path")
+        const secondFrame = h.services.accounting.getFrame(SESSION)!
+        assert.equal(secondFrame.assistantMessageID, firstFrame.assistantMessageID)
+        assert.equal(secondFrame.attempt, firstFrame.attempt)
+        assert.notEqual(secondFrame.request, firstFrame.request)
+        const prepared = await h.core.drive.prepared({ sessionID: SESSION,
+            assistantMessageID: rerender.prepared.assistantMessageID, attempt: rerender.prepared.attempt,
+            revision: rerender.prepared.revision, boundary: rerender.prepared.boundary,
+            request: rerender.prepared.request, floor: outcome.floor })
+        assert.equal(prepared?.floor?.accepted, "commit")
+        assert.deepEqual(h.core.drive.snapshot().bindings.find((binding) => binding.assistantMessageID === id("next")), {
+            assistantMessageID: id("next"), revision: rerender.current.revision, attempt: 0,
+        })
+        await h.drain()
+    } finally { restore() }
+})
 
 for (const delivery of ["allow", "refuse"] as const) test(`post-floor complete ${delivery} suffix: real accept, same row and retry`, async () => {
     const restore = setHostToolBinding(V2_HOST_BINDING)

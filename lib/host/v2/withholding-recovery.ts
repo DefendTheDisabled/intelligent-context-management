@@ -114,9 +114,11 @@ export function withholdingChangesAffect(change: Awaited<ReturnType<SessionChang
  * all awaited work; this is not another lane.
  * R89: raw launch/callback edits can leave the presentation revision, latest
  * usage and tail unchanged. Volatile events are not an awaited read barrier.
- * The present facts-object handoff shares a cold poll only with that SAME object;
- * it is not a logical-step identity or post-floor admission proof. Those separate
- * obligations remain unresolved. No-WH returns before either view or delta. */
+ * R90: at most one ordinary S14 pull per preRender call while WH is live. The
+ * facts-object handoff shares a cold poll with that invocation's warm continuation;
+ * a re-render with new facts gets its own pull. The immediate pre-retirement fence
+ * is separate. Post-floor changes remain an accepted interim residual, not a
+ * barrier this coordinator supplies. No-WH returns before either view or delta. */
 export function createWithholdingRecovery(options: {
     context: ContextDomain; config: PluginConfig; logger: Logger; changes?: SessionChanges
     getSlot(id: Session.ID): RecordsSession | undefined
