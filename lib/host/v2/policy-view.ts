@@ -11,7 +11,7 @@ import { buildManagementActiveView } from "../../messages/target-classification"
 import { growManageableIdMap } from "../../messages/inject"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../../messages/async-task-return"
 import { loadIcmV2State, pendingIcmV2Normalizations, observeBlockHighWater } from "./loaded-state"
-import { handoverBoundaryOf, scopeToHandover, scopeHandoverBodies, rejectHandedOver } from "./handover"
+import { handoverBoundaryOf, scopeToHandover, scopeHandoverBodies, rejectHandedOver, captureHandoverRefusal } from "./handover"
 import { decodeIcmV2State } from "./state"
 import { buildToolIdList, generateStableId, stripIcmMessageIdTags } from "../../messages/utils"
 import { formatMessageRef } from "../../ref-grammar"
@@ -178,6 +178,7 @@ export async function readPolicyView(
     const ready = () => operation ? operation.check() : assertIcmReady(core, sessionID, slot)
     ready()
     if (!slot.policy) throw new Error("ICM policy state must be initialized by the session owner")
+    const refuse = captureHandoverRefusal(core, sessionID)
     const started = performance.now()
     const raw = await core.bodies(sessionID, undefined, { presented: false })
     const bodies = raw as unknown as readonly StoredRow[]
@@ -193,7 +194,7 @@ export async function readPolicyView(
         bodies: true,
     })
     const handover = handoverBoundaryOf(unscoped, bodies)
-    rejectHandedOver(core, sessionID, unscoped, handover)
+    rejectHandedOver(unscoped, handover, refuse)
     const view = scopeToHandover(unscoped, handover)
     if (!view.population) throw new Error("ICM Core view omitted its named population")
     // Keep inherited, memory-only normalization until the child's first write.

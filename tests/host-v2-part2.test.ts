@@ -7,13 +7,20 @@ import { Activation } from "../lib/host/v2/activation"
 import { activateIcmV2Services } from "../lib/host/v2/activation-services"
 import { createIcmV2Owner, registerIcmV2Owner } from "../lib/host/v2/owner"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
-import { encodeIcmV2State } from "../lib/host/v2/state"
-import { readPolicyView } from "../lib/host/v2/policy-view"
-import { loadIcmV2State } from "../lib/host/v2/loaded-state"
+import { createIcmV2State, decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
+import { readPolicyView, type PolicyBasis } from "../lib/host/v2/policy-view"
+import { bindIcmV2NormalizationReader, loadIcmV2State, pendingIcmV2Normalizations } from "../lib/host/v2/loaded-state"
 import { readAppliedCallAccounting } from "../lib/host/v2/applied-call-restorations"
+import { createAppliedCallReconciler } from "../lib/host/v2/applied-calls"
+import { createIcmV2SessionState } from "../lib/host/v2/session-state"
+import { createSessionState } from "../lib/state/state"
+import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
+import { commitIcmV2State } from "../lib/host/v2/state-commit"
+import type { ShellResultSpan } from "../lib/host/v2/shell-rows"
+import { correctedManagementState, type AccountingDelta } from "../lib/host/v2/accounting-facts"
 import {
     handoverBoundaryOf, scopeToHandover, scopeHandoverBodies, readHandoverBoundary,
-    observeHandoverContext, rejectHandedOver, ICM_NOT_MANAGING, commitRefusalMessage,
+    observeHandoverContext, rejectHandedOver, captureHandoverRefusal, ICM_NOT_MANAGING, commitRefusalMessage,
 } from "../lib/host/v2/handover"
 import { harness, id, initialRows, request } from "./host-v2-services-fixture"
 
@@ -77,6 +84,50 @@ test("P2 W1 read control: equal revision adds no ordinary metadata or all-body r
         assert.equal(h.owner.sessions.get(SESSION), before)
         assert.equal(h.calls.view, 0)
         assert.equal(h.calls.allBodies, 0)
+    } finally { await h.close() }
+})
+
+test("P2 W1 cold join: a slow rare refresh is joined before context can use the old slot", async () => {
+    let release!: () => void, entered!: () => void, hold = false, held = false
+    const gate = new Promise<void>((resolve) => { entered = resolve })
+    const barrier = new Promise<void>((resolve) => { release = resolve })
+    const h = await harness(undefined, { wrapView: (view) => async (...args) => {
+        if (hold && !held && args[1].bodies) { held = true; entered(); await barrier }
+        return view(...args)
+    } })
+    try {
+        await h.prepare(); await h.prepare()
+        const before = h.owner.sessions.get(SESSION)!
+        await h.core.drive.handover(); await h.core.drive.returned()
+        hold = true
+        const preparation = h.prepare()
+        await gate
+        let joined = false
+        const context = h.owner.waitForCold(SESSION).then(() => { joined = true })
+        await Promise.resolve(); await Promise.resolve()
+        assert.equal(joined, false, "the rare refresh can become cold; it cannot be treated as an ordinary warm no-op")
+        assert.equal(h.owner.sessions.get(SESSION), before)
+        release(); await preparation; await context
+        assert.equal(joined, true)
+        assert.notEqual(h.owner.sessions.get(SESSION), before)
+    } finally { release?.(); await h.close() }
+})
+
+test("P2 enrollment: native compaction before any owner is retained when ICM first enrolls", async () => {
+    const checkpoint = { seq: 0, message: decodeRow({ id: id("before_enrollment"), type: "compaction", status: "completed",
+        reason: "auto", summary: "Earlier native work", time: { created: 0 } }) }
+    const core = createFake([checkpoint, ...initialRows()], { sessionID: SESSION })
+    assert.equal(core.drive.status().mode, "native")
+    const h = await harness(undefined, { core })
+    try {
+        await h.prepare()
+        const entry = h.owner.sessions.get(SESSION)!, view = await core.domain.view(SESSION, { presented: false })
+        assert.equal(core.drive.status().mode, "managed")
+        assert.ok(view.enrolledSeq! > checkpoint.seq)
+        assert.equal(entry.ownerState.compactionProcessedSeq, 0)
+        const read = await readPolicyView(h.context, SESSION, entry, h.config, h.logger)
+        assert.equal(handoverBoundaryOf(view, await core.domain.bodies(SESSION, undefined, { presented: false })), null)
+        assert.ok(read.basis.mapped.messages.some((message) => message.info.id === checkpoint.message.id))
     } finally { await h.close() }
 })
 
@@ -313,12 +364,13 @@ test("P2 W5: real handed-over refusal cancels its slot, and the marker refuses a
       try {
         await h.prepare()
         const stale = h.owner.sessions.get(SESSION)!
-        const core = observeHandoverContext(h.context, (sessionID) => h.owner.setAside(sessionID, ICM_NOT_MANAGING))
+        const core = observeHandoverContext(h.context, (sessionID) => h.owner.setAside(sessionID, ICM_NOT_MANAGING),
+            (sessionID) => h.owner.sessions.get(sessionID)?.policy ?? undefined)
         const handover = (await h.core.drive.handover())!
         const view = await core.view(SESSION, { presented: false })
         const boundary = await readHandoverBoundary(core, SESSION, view, true)
         assert.equal(boundary, handover.boundary.seq)
-        if (via === "browse") assert.throws(() => rejectHandedOver(core, SESSION, view, boundary), /not managing this session now/)
+        if (via === "browse") assert.throws(() => rejectHandedOver(view, boundary, captureHandoverRefusal(core, SESSION)), /not managing this session now/)
         else {
             const result = await core.commit(SESSION, { base: view.revision, author: { kind: "operator" }, records: [] })
             assert.equal(result.ok, false)
@@ -328,7 +380,7 @@ test("P2 W5: real handed-over refusal cancels its slot, and the marker refuses a
         assert.equal(stale.policy, null, via)
         assert.equal(await h.core.drive.returned(), true)
         const returned = await core.view(SESSION, { presented: false })
-        assert.doesNotThrow(() => rejectHandedOver(core, SESSION, returned, boundary))
+        assert.doesNotThrow(() => rejectHandedOver(returned, boundary, captureHandoverRefusal(core, SESSION)))
       } finally { await h.close() }
     }
 })
@@ -336,10 +388,85 @@ test("P2 W5: real handed-over refusal cancels its slot, and the marker refuses a
 test("P2 W5 control: floor-window is busy/retry, never a handover", async () => {
     const core = createFake([], { sessionID: SESSION })
     let drops = 0
-    const context = observeHandoverContext({ ...core.domain, commit: async () => ({ ok: false, rejected: [{ code: "floor-window" }] }) }, () => { drops++ })
+    const context = observeHandoverContext({ ...core.domain, commit: async () => ({ ok: false, rejected: [{ code: "floor-window" }] }) }, () => { drops++ }, () => undefined)
     const result = await context.commit(SESSION, { base: 0, author: { kind: "operator" }, records: [] })
     assert.equal(drops, 0)
     if (!result.ok) assert.match(commitRefusalMessage(result), /busy.*retry/)
+})
+
+test("P2 W5 late refusal: a delayed old rejection cannot discard the returned lifetime", async () => {
+    const h = await harness()
+    let release!: () => void
+    let pending: Promise<unknown> | undefined
+    try {
+        await h.prepare()
+        const old = h.owner.sessions.get(SESSION)!
+        await h.core.drive.handover()
+        let entered!: () => void
+        const enteredGate = new Promise<void>((resolve) => { entered = resolve })
+        const barrier = new Promise<void>((resolve) => { release = resolve })
+        const context = observeHandoverContext({ ...h.context, commit: async (sessionID, batch) => {
+            const result = await h.core.domain.commit(sessionID, batch)
+            assert.equal(result.ok, false)
+            entered(); await barrier
+            return result
+        } }, (sessionID) => h.owner.setAside(sessionID, ICM_NOT_MANAGING), (sessionID) => h.owner.sessions.get(sessionID)?.policy ?? undefined)
+        const view = await context.view(SESSION, { presented: false })
+        pending = context.commit(SESSION, { base: view.revision, author: { kind: "operator" }, records: [] })
+        await enteredGate
+        await h.core.drive.returned(); await h.prepare()
+        const returned = h.owner.sessions.get(SESSION)!
+        assert.notEqual(returned, old)
+        returned.policy!.contextAwareness.managementPhaseActive = true
+        returned.policy!.stagedOps.push({ tool: "prune", seq: 1, callIDs: ["new_lifetime_call"], origins: new Map(), plannedDelta: 1, counterEpoch: "test" })
+        release(); await pending
+        assert.equal(h.owner.sessions.get(SESSION), returned, "a refusal belongs to the lifetime that dispatched it, not a later return")
+        assert.equal(returned.policy!.contextAwareness.managementPhaseActive, true)
+        assert.equal(returned.policy!.stagedOps.length, 1)
+    } finally { release?.(); await pending; await h.close() }
+})
+
+test("P2 W5 late browse: a delayed native view cannot discard the returned lifetime", async () => {
+    const h = await harness()
+    let release!: () => void
+    let reading: Promise<void> | undefined
+    try {
+        await h.prepare()
+        const old = h.owner.sessions.get(SESSION)!
+        await h.core.drive.handover()
+        let entered!: () => void
+        const enteredGate = new Promise<void>((resolve) => { entered = resolve })
+        const barrier = new Promise<void>((resolve) => { release = resolve })
+        const context = observeHandoverContext({ ...h.context, view: async (...args) => {
+            const view = await h.core.domain.view(...args)
+            entered(); await barrier
+            return view
+        } }, (sessionID) => h.owner.setAside(sessionID, ICM_NOT_MANAGING), (sessionID) => h.owner.sessions.get(sessionID)?.policy ?? undefined)
+        reading = assert.rejects(readPolicyView(context, SESSION, old, h.config, h.logger), /not managing this session now/)
+        await enteredGate
+        await h.core.drive.returned(); await h.prepare()
+        const returned = h.owner.sessions.get(SESSION)!
+        assert.notEqual(returned, old)
+        release(); await reading
+        assert.equal(h.owner.sessions.get(SESSION), returned)
+        assert.ok(returned.policy, "the refusal acts only on the lifetime captured before the metadata awaits")
+    } finally { release?.(); await reading; await h.close() }
+})
+
+test("P2 W5 command browse: native refusal parks the current slot and a return reads again", async () => {
+    const h = await harness(), activation = new Activation()
+    try {
+        await h.prepare()
+        const context = observeHandoverContext(h.context, (sessionID) => h.owner.setAside(sessionID, ICM_NOT_MANAGING),
+            (sessionID) => h.owner.sessions.get(sessionID)?.policy ?? undefined)
+        const native = createIcmV2CommandServices({ context, activation, config: h.config, logger: h.logger,
+            getSlot: (sessionID) => h.owner.sessions.get(sessionID) })
+        await h.core.drive.handover()
+        await assert.rejects(native.readMessages(SESSION), /not managing this session now/)
+        assert.equal(h.owner.sessions.has(SESSION), false)
+        await h.core.drive.returned(); await h.prepare()
+        await assert.doesNotReject(native.readMessages(SESSION))
+    } finally { await activation.dispose(); await h.close() }
 })
 
 test("P2 auto: owned true and false both use the non-degraded input boundary without warning", async () => {
@@ -357,4 +484,134 @@ test("P2 auto: owned true and false both use the non-degraded input boundary wit
             assert.equal(h.logs.some((text) => /auto-compaction detected|compaction operator warning/.test(text)), false)
         } finally { await h.close() }
     }
+})
+
+test("P2 QAL: real floor window defers an input restoration until the next preparation", async () => {
+    const fullInput = { targets: [{ id: "msg0001-abcdef", distillation: "retained findings and their warrant ".repeat(100) }] }
+    const call = (callID: string, name: string, input: object) => ({ type: "tool", id: callID, name,
+        state: { status: "completed", input, content: [{ type: "text", text: "body" }] }, time: { created: 1, completed: 2 } })
+    const rows = [
+        { seq: 1, message: decodeRow({ id: id("window_user"), type: "user", text: "goal", time: { created: 1 } }) },
+        { seq: 2, message: decodeRow({ id: id("window_stage"), type: "assistant", agent: "build", model: facts().model,
+            content: [call("call_WINDOWSTAGE", "extract-distill", fullInput)], time: { created: 2, completed: 3 } }) },
+        { seq: 3, message: decodeRow({ id: id("window_tail"), type: "assistant", agent: "build", model: facts().model,
+            content: [call("call_WINDOWTAIL", "read", {})], time: { created: 3, completed: 4 } }) },
+    ]
+    const core = createFake(rows, { sessionID: SESSION }), cfg = config()
+    cfg.tools.settings.appliedCallPlaceholders = false
+    const entry = createIcmV2SessionState<PolicyBasis, ShellResultSpan>(); entry.policy = createSessionState(); entry.policy.sessionId = SESSION
+    const attempts: Array<{ batch: any; result: any }> = [], warnings: unknown[] = [], logs: unknown[] = [], restored: unknown[] = []
+    const context = { ...core.domain, commit: async (sessionID: typeof SESSION, batch: any) => {
+        const result = await core.domain.commit(sessionID, batch); attempts.push({ batch, result }); return result
+    } }
+    const reconciler = createAppliedCallReconciler({ core: context, config: cfg,
+        select: () => ({ counter: { kind: "test", count: (text) => text.length, countBatch: (texts) => texts.join(" ").length }, suppressed: new Set() }),
+        track() {}, restored: (_id, value) => { restored.push(value) }, log: (...args) => logs.push(args), warn: (...args) => warnings.push(args) })
+    const handle = await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true, hooks: {
+        ...FOUNDATION_OWNER.hooks, preRender: (input) => reconciler.preRender(input, entry),
+        floor: async (input) => ({ commit: { base: input.revision, records: [{ id: "window_floor", kind: "replace", field: "tool.output",
+            target: { messageID: id("window_tail"), callID: "call_WINDOWTAIL" }, value: "withheld by floor", recoverable: true,
+            meta: { v: 2, kind: "withholding", counter: "test", tier: "reproducible", withheldTokens: 10 } }] } }),
+    } })
+    try {
+        await core.drive.enroll(facts())
+        const start = await core.domain.view(SESSION, { presented: false })
+        assert.ok((await core.domain.commit(SESSION, { base: start.revision, author: { kind: "operator" }, records: [{
+            id: "window_input", kind: "replace", field: "tool.input", target: { messageID: id("window_stage"), callID: "call_WINDOWSTAGE" },
+            value: { targets: [{ id: "msg0001-abcdef", distillation: "applied product placeholder" }] },
+            meta: { v: 2, kind: "applied-call", counter: "old", basis: "character" },
+        }] })).ok)
+        const before = await core.domain.view(SESSION, { presented: false })
+        const floor = await core.drive.floor({ sessionID: SESSION, revision: before.revision, projected: 100_000, tailSeq: 3, mode: "prepare" })
+        assert.equal(floor.floor.accepted, "commit", "the actual private floor batch opens and survives the window")
+        await core.drive.preRender(facts())
+        assert.equal(attempts.length, 1, "no futile immediate reread/retry inside the same window")
+        assert.deepEqual(attempts[0].result.rejected.map((item: any) => item.code), ["floor-window"])
+        assert.equal(reconciler.status(SESSION).blocked, false)
+        assert.equal(reconciler.status(SESSION).pending, true)
+        assert.equal(warnings.length, 0)
+        assert.equal(restored.length, 0, "a refused write emits no accounting fact")
+        assert.match(JSON.stringify(logs), /deferred by floor window/)
+        const current = await core.domain.view(SESSION, { presented: false })
+        const stateOnly = await commitIcmV2State(context, SESSION, { base: current.revision, author: { kind: "preparation" }, state: entry.ownerState })
+        assert.ok(stateOnly.ok, "K-8-only writes remain admissible in the same real window")
+        assert.equal(Object.hasOwn(attempts.at(-1)!.batch, "labels"), false, "state-only means no labels key, even null")
+        const prepared = await core.domain.view(SESSION, { presented: false })
+        await core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("window_tail"), attempt: 0,
+            revision: prepared.revision, boundary: "latest", request: request([]) })
+        await core.drive.preRender(facts())
+        assert.equal(attempts.filter((attempt) => attempt.batch.retire?.includes("window_input")).length, 2, "exactly one refused and one later accepted restoration")
+        assert.ok(attempts.at(-1)!.result.ok)
+        assert.equal(restored.length, 1)
+        assert.equal(warnings.length, 0)
+        const final = await core.domain.view(SESSION, { presented: false, bodies: true })
+        assert.equal(final.records.find((record) => record.id === "window_input")!.retired?.reason, "owner")
+        assert.equal(final.records.find((record) => record.id === "window_floor")!.retired, undefined)
+        const shown = await core.domain.bodies(SESSION, undefined, { presented: true, boundary: "latest" })
+        const stage: any = shown.find((body) => body.id === id("window_stage"))
+        assert.deepEqual(stage.content[0].state.input, fullInput)
+    } finally { reconciler.dispose(); await handle.dispose() }
+})
+
+test("P2 B2 normalization: pre-H pending pricing cannot wedge return, and neither proof nor original credit is deleted", async () => {
+    // A decoded owner/commit fixture isolates admission, not the accuracy of the
+    // original estimator. Real Core supplies the keep-only normalization receipt.
+    const rows = initialRows()
+    Object.assign(rows[0].message, { metadata: { source: "goal", goalID: "p2-normalization" } })
+    const core = createFake(rows, { sessionID: SESSION })
+    const handle = await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
+    const initial = { ...createIcmV2State(), writerSessionID: SESSION, stats: { manageTokenCounter: 0, totalManageTokens: 11_000 } }
+    const original: AccountingDelta = { counter: "test", total: 1500, pre: 1500, post: 0,
+        raw: { total: 1500, pre: 1500, post: 0 }, management: { total: 1000, epoch: null } }
+    let reads = 0
+    const unbind = bindIcmV2NormalizationReader(core.domain, async () => { reads++; throw new Error("unsettled normalization probe") })
+    try {
+        await core.drive.enroll(facts())
+        const start = await core.domain.view(SESSION, { presented: false })
+        const applied = await core.domain.commit(SESSION, { base: start.revision, author: { kind: "preparation" }, records: [{
+            id: "old_normalized", kind: "omit", intervals: [{ lo: 1, hi: 1 }], keep: [],
+        }], delta: original, state: encodeIcmV2State(initial) })
+        assert.ok(applied.ok && applied.normalized?.length)
+        if (!applied.ok) return
+        const old = await core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
+        assert.deepEqual(pendingIcmV2Normalizations(old, initial).map((commit) => commit.revision), [applied.revision])
+        await assert.rejects(loadIcmV2State(core.domain, SESSION, old), /unsettled normalization probe/)
+        assert.equal(reads, 1, "positive control really enters the live normalization reader")
+        const handover = (await core.drive.handover())!
+        await core.drive.returned()
+        const returned = await core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
+        const loaded = await loadIcmV2State(core.domain, SESSION, returned)
+        assert.equal(reads, 1, "materialized historical products never invoke today's pricer")
+        assert.deepEqual(loaded.normalizations, [])
+        assert.equal(loaded.state.stats.totalManageTokens, 11_000, "the original estimated lifetime credit is retained, not silently claimed corrected")
+        assert.equal(loaded.state.normalizationsAdoptedThrough, initial.normalizationsAdoptedThrough)
+        assert.deepEqual(returned.commits.find((commit) => commit.revision === applied.revision), old.commits.find((commit) => commit.revision === applied.revision))
+        assert.deepEqual(returned.records.find((record) => record.id === "old_normalized"), old.records.find((record) => record.id === "old_normalized"))
+        assert.deepEqual(pendingIcmV2Normalizations(returned, loaded.state, handover.boundary.seq), [])
+        const cold = await harness(undefined, { snapshot: core.drive.snapshot() })
+        try {
+            await cold.prepare()
+            const slot = cold.owner.sessions.get(SESSION)!
+            assert.equal(slot.ownerState.compactionProcessedSeq, handover.boundary.seq)
+            assert.equal(slot.ownerState.stats.totalManageTokens, 11_000)
+            assert.equal(slot.ownerState.normalizationsAdoptedThrough, initial.normalizationsAdoptedThrough)
+        } finally { await cold.close() }
+        // A post-H normalization is not accidentally excused with the historical one.
+        const newSeq = core.drive.snapshot().clock + 1, nextGoal = id("normalization_next_goal")
+        core.drive.append({ seq: newSeq, message: decodeRow({ id: nextGoal, type: "user", text: "new protected goal",
+            metadata: { source: "goal", goalID: "p2-next" }, time: { created: newSeq } }) })
+        const next = await core.domain.commit(SESSION, { base: returned.revision, author: { kind: "preparation" }, records: [{
+            id: "new_normalized", kind: "omit", intervals: [{ lo: newSeq, hi: newSeq }], keep: [],
+        }], delta: original, state: encodeIcmV2State(loaded.state) })
+        assert.ok(next.ok && next.normalized?.length)
+        if (!next.ok) return
+        const newer = await core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
+        assert.deepEqual(pendingIcmV2Normalizations(newer, loaded.state, handover.boundary.seq).map((commit) => commit.revision), [next.revision])
+        assert.doesNotThrow(() => correctedManagementState(loaded.state, original,
+            { counter: "test", total: 0, pre: 0, post: 0, management: { total: 0, epoch: null } },
+            next.revision, true, scopeToHandover(newer, handover.boundary.seq).commits),
+        "a historical pre-H credit cannot block a later in-scope adoption prefix")
+        await assert.rejects(loadIcmV2State(core.domain, SESSION, newer), /unsettled normalization probe/)
+        assert.equal(reads, 2)
+    } finally { unbind(); await handle.dispose() }
 })

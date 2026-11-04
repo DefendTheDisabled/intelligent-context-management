@@ -72,12 +72,12 @@ export async function assembleIcmV2Driver(
     const warning = createActivationWarning(activation, options.toast, (error) => logger.error("ICM operator warning failed", { error: String(error) }))
     const warn = (message: string) => warning({ title: "ICM", message, variant: "warning" })
     let owner!: ReturnType<typeof createIcmV2Owner>
+    const getSlot = (id: Session.ID) => owner?.sessions.get(id)
     const context = observeHandoverContext(ctx.context, (id) => {
         owner?.setAside(id, ICM_NOT_MANAGING)
         logger.forSession(id).warn(ICM_NOT_MANAGING)
         void warn(ICM_NOT_MANAGING)
-    })
-    const getSlot = (id: Session.ID) => owner?.sessions.get(id)
+    }, (id) => getSlot(id)?.policy ?? undefined)
     const authority = { getSlot, active: () => !activation.closed }
     const services = options.services(getSlot, context)
     const observation = createIcmV2Observation(context, logger, {

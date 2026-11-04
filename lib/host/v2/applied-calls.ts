@@ -555,7 +555,6 @@ export function createAppliedCallReconciler(options: {
             reason:
                 | "revert"
                 | "fork"
-                | "compaction"
                 | "import"
                 | "retired"
                 | "reconcile" = "reconcile",

@@ -19,7 +19,7 @@ import { loadIcmV2State } from "./loaded-state"
 import { commitIcmV2StateRebased } from "./state-commit"
 import type { IcmV2State } from "./state"
 import { MISSING_INVOKER_MESSAGE } from "./shell"
-import { readHandoverBoundary, rejectHandedOver, scopeToHandover, commitRefusalMessage } from "./handover"
+import { readHandoverBoundary, rejectHandedOver, scopeToHandover, commitRefusalMessage, captureHandoverRefusal } from "./handover"
 
 type Proof = {
     source: "tool" | "session"
@@ -54,6 +54,7 @@ export function createIcmV2CommandServices(options: {
     }
     const prove = async (payload: IpcPayload, check: () => void, expected?: Proof, view?: View): Promise<Proof> => {
         const id = payload.sessionId as Session.ID
+        const refuse = captureHandoverRefusal(context, id)
         if (!payload.messageID || !payload.shellSource) throw new Error(unresolved)
         if (payload.shellSource === "tool" && !payload.invokerCallId)
             throw new Error(MISSING_INVOKER_MESSAGE)
@@ -74,7 +75,7 @@ export function createIcmV2CommandServices(options: {
         view ??= await context.view(id, { presented: false, boundary: "latest" })
         check()
         const handover = await readHandoverBoundary(context, id, view, true)
-        rejectHandedOver(context, id, view, handover)
+        rejectHandedOver(view, handover, refuse)
         view = scopeToHandover(view, handover)
         check()
         if (view.owner !== "icm") throw new Error(unresolved)

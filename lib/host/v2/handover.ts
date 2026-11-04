@@ -57,24 +57,35 @@ export async function readHandoverBoundary(
 export const isHandedOver = (view: Pick<CoreView, "enrolledSeq">, boundary: number | null): boolean =>
     boundary !== null && (view.enrolledSeq === undefined || boundary > view.enrolledSeq)
 
-// Activation wiring only, like the normalization-reader binding: no owner facts,
-// raw bodies or additional lifecycle are retained here.
-const handoverObservers = new WeakMap<object, (id: Session.ID) => void>()
-export function rejectHandedOver(core: object, id: Session.ID, view: Pick<CoreView, "enrolledSeq">, boundary: number | null): void {
+// Activation wiring only, like the normalization-reader binding. A local action
+// captures the existing policy identity, never raw bodies or an ownership ledger.
+const handoverObservers = new WeakMap<object, {
+    current(id: Session.ID): object | undefined
+    setAside(id: Session.ID): void
+}>()
+export function captureHandoverRefusal(core: object, id: Session.ID): (() => void) | undefined {
+    const observer = handoverObservers.get(core)
+    if (!observer) return
+    const lifetime = observer.current(id)
+    return () => { if (observer.current(id) === lifetime) observer.setAside(id) }
+}
+export function rejectHandedOver(view: Pick<CoreView, "enrolledSeq">, boundary: number | null, refuse: (() => void) | undefined): void {
     if (!isHandedOver(view, boundary)) return
-    handoverObservers.get(core)?.(id)
+    refuse?.()
     throw new Error(ICM_NOT_MANAGING)
 }
 
 /** One activation-bound observation covers tool, CLI, timer and repair writers.
  * Preserve Core's result unchanged; cancellation prevents stale local publication. */
-export function observeHandoverContext(core: ContextDomain, setAside: (id: Session.ID) => void): ContextDomain {
+export function observeHandoverContext(core: ContextDomain, setAside: (id: Session.ID) => void,
+    current: (id: Session.ID) => object | undefined): ContextDomain {
     const context: ContextDomain = { ...core, commit: async (id, batch) => {
+        const refuse = captureHandoverRefusal(context, id)
         const result = await core.commit(id, batch)
-        if (!result.ok && result.rejected.some((item) => item.code === "handed-over")) setAside(id)
+        if (!result.ok && result.rejected.some((item) => item.code === "handed-over")) refuse?.()
         return result
     } }
-    handoverObservers.set(context, setAside)
+    handoverObservers.set(context, { current, setAside })
     return context
 }
 
