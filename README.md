@@ -1,6 +1,6 @@
 # Intelligent Context Management (ICM)
 
-Edited by: Partner-GPT 2026-11-04T15:36-06:00 — ICM 3.x Part 2: explicit global installation, handover/return, per-project removal and inactive reporting; no deployment claim.
+Edited by: Partner-GPT 2026-11-04T17:44-06:00 — ICM 3.x Part 2: explicit global installation, handover/return, per-project removal and inactive reporting; remove obsolete compaction-survival and warning claims; no deployment claim.
 
 Edited by: Partner-GPT 2026-10-25T19:33-05:00 — CP-ctx-078 revision 3 candidate: scope the guidance promise to staging tools, disclose execute-only denial, and include later config hooks. No deployment or unrelated README refresh.
 Edited by: Partner-GPT 2026-10-25T13:04-05:00 — CP-ctx-075 revision 3 candidate: document the per-agent guidance limit alongside registration-only permissions and normalized host writes; no production adoption or unrelated README refresh.
@@ -362,15 +362,11 @@ ICM is designed to minimize cache invalidation — zero at the system tier, mini
 - **Operational injection**: Targets recent messages (typically already `cache.write`). Minimal cache impact — content before the injection point remains `cache.read`.
 - **Management operations**: Only cause message-tier invalidation from the modification point forward. Tools + system + earlier messages remain cached.
 
-### Compaction Survival
-
-The `activated` flag persists across OpenCode auto-compaction. If compaction fires, ICM remains activated and resumes threshold-aware injection on the next turn. The system prompt, living in `output.system[]` (not in messages), is architecturally immune to compaction.
-
 ### Subagents
 
-ICM manages primary and subagent sessions by default. `contextAwareness.disabledAgents` is a subagent-only hard-off list: a listed subagent receives no ICM context management, and `agentOverrides` cannot re-enable it. The primary session is always managed.
+While enabled, ICM manages primary and subagent sessions by default. `contextAwareness.disabledAgents` is a subagent-only hard-off list: a listed subagent receives no ICM context management, and `agentOverrides` cannot re-enable it. The list does not exclude primary sessions with the same agent name.
 
-If OpenCode automatic compaction is explicitly disabled (`compaction.auto: false`), every name in `disabledAgents` has neither ICM management nor native automatic continuation. ICM emits a one-shot error diagnostic for that configuration, but the diagnostic itself does not provide protection.
+Declined sessions use native compaction; do not disable it globally as a requirement of ICM 3.x. The installation section explains how disabling or removing ICM hands sessions over and how re-enabling it returns them to management. ICM no longer emits the earlier-line automatic-compaction warning.
 
 ## Configuration
 
