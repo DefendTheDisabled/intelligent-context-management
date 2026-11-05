@@ -31,6 +31,7 @@ import { readPolicyView } from "../lib/host/v2/policy-view"
 import { ICM_NOT_MANAGING } from "../lib/host/v2/handover"
 
 import { id, usage, model, body, row, initialRows, request, harness } from "./host-v2-services-fixture"
+import { createA3Fixture, initialInputs } from "./host-v2-a3-phaseb-fixture"
 
 for (const retired of [true, false])
 test(`P2 cold retirement: warm equals cold for the same reading and request (${retired ? "content-changed" : "no retirement"})`, async () => {
@@ -375,6 +376,135 @@ test("Phase B real services: raw history below a pre-enrollment checkpoint is no
         assert.equal(await h.services.reader.operationSurvives(SESSION, operation(2, "call_read"), view), false,
             "raw history below the actual Core population is not a surviving policy target")
     } finally { await h.close() }
+})
+
+async function servingPopulationScene() {
+    const a = { ...model, id: "population-model-A" as typeof model.id }
+    const b = { ...model, id: "population-model-B" as typeof model.id }
+    const serving = { ...a }
+    // A valid native B window is already stored before any ICM owner enrolls.
+    // Core, not the test or ICM, selects whether it bounds each model's population.
+    const inputs = initialInputs().map((input) => input.type === "assistant" ? { ...input, model: a } : input)
+    const cut = row(inputs.length + 1, "population_B_cut", "compaction", {
+        status: "completed", reason: "manual", summary: "Model B checkpoint", model: b,
+        native: { messages: [{ role: "user", content: [{ type: "text", text: "Model B window" }] }] },
+    })
+    const core = createFake([...inputs.map((input, index) => ({ seq: index + 1, message: decodeRow(input) })), cut],
+        { sessionID: SESSION })
+    const h = await createA3Fixture({ snapshot: core.drive.snapshot(), carrier: "allow", model: serving })
+    try {
+        h.window(100000)
+        await h.prepare("msg_population_reading")
+        await h.complete("msg_population_reading", 90000)
+        const ready = await h.prepare("msg_population_ready")
+        assert.equal(h.state().phaseReason, "capacity-threshold", "real bound usage earns management")
+        assert.equal(h.state().contextAwareness.managementPhaseActive, true)
+        assert.ok(ready.rows.some((entry) => entry.message.id === "msg_body"), "A actually sees the old normal target")
+        const ref = h.state().messageRefs.byRawId.get("msg_body")
+        assert.ok(ref)
+        const staged = await h.stage("Keep the model A evidence decision.", ref, "_population_A")
+        assert.ok(staged.operation.tool === "compress")
+        assert.ok(staged.operation.manageableMessageIds.includes("msg_body"))
+        assert.ok(staged.operation.authoredKey, "the real management tool supplied its current author")
+        const neutral = await h.core.domain.view(h.sid, { presented: false, boundary: "latest" })
+        const underA = await h.core.domain.view(h.sid, { presented: false, boundary: a })
+        assert.equal(neutral.revision, underA.revision)
+        assert.equal(neutral.population!.boundary, cut.seq)
+        assert.equal(underA.population!.boundary, 0)
+        assert.ok(underA.population!.skipped.includes(cut.seq))
+        assert.ok(cut.seq <= neutral.enrolledSeq!, "the B checkpoint predates this enrollment")
+        assert.equal(h.entry().ownerState.compactionProcessedSeq, cut.seq)
+        assert.equal(decodeIcmV2State(neutral.state!).compactionProcessedSeq, cut.seq,
+            "the model-neutral reset marker is already settled before the membership reaction")
+        assert.ok(underA.rows.some((entry) => entry.id === staged.operation.authoredKey!.messageId && entry.seq > cut.seq))
+        return { h, a, b, cut, preparedFacts: ready.f, operation: staged.operation }
+    } catch (error) { await h.close(); throw error }
+}
+
+for (const switchToB of [false, true]) test(`Phase B serving population: a real staged A decision ${switchToB ? "leaves the window after an actual B preRender" : "survives a B-only native checkpoint"}`, async () => {
+    const { h, a, b, cut, preparedFacts, operation } = await servingPopulationScene()
+    try {
+        if (switchToB) {
+            // The actual owned preRender supplies B; never edit the entry's boundary. The
+            // older A3 wire converter deliberately cannot decode NativeWindow, so this is
+            // a preRender/membership witness, not a claim about B's final request bytes.
+            await h.core.drive.preRender({ ...preparedFacts, model: b, apiModelID: b.id,
+                revision: h.core.drive.snapshot().revision, reading: await h.reading() })
+        }
+        assert.deepEqual(h.entry().boundary, switchToB ? b : a)
+        assert.equal(h.state().stagedOps[0], operation, "the original real tool decision still awaits lifecycle")
+        const raw = await h.core.domain.bodies(h.sid, undefined, { presented: false })
+        assert.ok(raw.some((entry) => entry.id === "msg_body"))
+        assert.ok(raw.some((entry) => entry.id === operation.authoredKey!.messageId), "the actual author also survives")
+        assert.equal(h.entry().ownerState.compactionProcessedSeq, cut.seq)
+        assert.equal(h.state().phaseReason, "capacity-threshold", "no orphan-checkpoint end bypasses membership")
+        const observations = h.logs.filter((entry) => entry.message === "Lifecycle reconcile").length
+        await h.core.drive.lifecycle({ type: "reconcile", sessionID: h.sid })
+        assert.equal(h.core.drive.status().status, "active")
+        assert.equal(h.entry().reconcilePending, false, "the actual reaction completed, rather than silently deferring")
+        assert.equal(h.logs.filter((entry) => entry.message === "Lifecycle reconcile").length, observations + 1)
+        if (switchToB) {
+            assert.equal(h.state().stagedOps.includes(operation), false, "B's own native window excludes the original target")
+            assert.equal(h.logs.filter((entry) => entry.message === "A3 queue dropped").at(-1)?.data.count, 1)
+        } else {
+            assert.equal(h.state().stagedOps[0], operation,
+                "another model's completed native window must not discard the current model's queued decision")
+            assert.equal(h.logs.some((entry) => entry.message === "A3 queue dropped"), false)
+        }
+    } finally { await h.close() }
+})
+
+test("Phase B serving population: a same-revision model change defers the old dead set until next preRender", async () => {
+    const { h, a, b, cut, preparedFacts, operation } = await servingPopulationScene()
+    let release!: () => void, observed!: () => void
+    const blocked = new Promise<void>((done) => { release = done })
+    const selected = new Promise<void>((done) => { observed = done })
+    let reaction: Promise<void> | undefined, paused = false
+    try {
+        await h.core.drive.preRender({ ...preparedFacts, model: b, apiModelID: b.id,
+            revision: h.core.drive.snapshot().revision, reading: await h.reading() })
+        assert.deepEqual(h.entry().boundary, b)
+        const revision = h.core.drive.snapshot().revision
+        const completed = h.logs.filter((entry) => entry.message === "Lifecycle reconcile").length
+        h.faults.view = async (id, input) => {
+            const view = await h.core.domain.view(id, input)
+            if (!paused && typeof input.boundary === "object" && input.boundary.id === b.id) {
+                paused = true
+                assert.equal(view.revision, revision)
+                assert.equal(view.population!.boundary, cut.seq, "the held answer really excludes A's target")
+                observed()
+                await blocked
+            }
+            return view
+        }
+        // Await the actual registered hook directly so a failed call cannot be mistaken for
+        // a successful defer by the fake Core's separate missed-callback recovery policy.
+        reaction = h.runtime.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: h.sid })
+        await Promise.race([selected, reaction.then(() => assert.fail("the real B population read must be observed"))])
+        assert.equal(h.entry().reconcilePending, false)
+        await h.core.drive.preRender({ ...preparedFacts, model: a, apiModelID: a.id,
+            revision, reading: await h.reading() })
+        assert.deepEqual(h.entry().boundary, a, "the owned warm preparation, not a private field edit, supplies A")
+        assert.equal(h.core.drive.snapshot().revision, revision, "a head check alone cannot detect this scope change")
+        release()
+        await assert.doesNotReject(reaction, "the supported model race defers publication without losing the decision")
+        assert.equal(h.state().stagedOps[0], operation)
+        assert.equal(h.entry().reconcilePending, true)
+        assert.equal(h.logs.filter((entry) => entry.message === "Lifecycle reconcile").length, completed)
+        assert.equal(h.logs.some((entry) => entry.message === "A3 queue dropped"), false)
+        await h.core.drive.preRender({ ...preparedFacts, model: a, apiModelID: a.id,
+            revision, reading: await h.reading() })
+        assert.equal(h.entry().reconcilePending, false, "the actual NEXT preRender retries the owed reaction")
+        assert.equal(h.state().stagedOps[0], operation)
+        assert.equal(h.logs.filter((entry) => entry.message === "Lifecycle reconcile").length, completed + 1)
+        assert.equal(h.entry().ownerState.compactionProcessedSeq, cut.seq)
+        assert.equal(h.core.drive.snapshot().revision, revision)
+    } finally {
+        release()
+        h.faults.view = undefined
+        await Promise.allSettled(reaction ? [reaction] : [])
+        await h.close()
+    }
 })
 
 test("Phase B real services: empty-memory lifecycle restore rebuilds the saved token anchor from D, not N/P", async () => {

@@ -29,18 +29,19 @@ export async function loadA3V1(root: string) {
         "messages/target-classification", "messages/topology-adapter", "messages/async-task-return",
         "messages/overflow-protection", "messages/utils", "state/reading-provenance", "state/tool-cache", "tools/prune",
         "accounting/registry", "accounting/legacy-body-counter", "state/staged-queue",
+        "state/phase-lifecycle", "state/context-count",
     ].map((path) => import(pathToFileURL(`${root}/lib/${path}.ts`).href)))
     const [factory, configuration, sync, hooks, delivery, inject, stored, notice, shared,
         persistence, mode, epoch, ordinary, chronology, ids, compression, targets, topology,
-        callbacks, overflow, messageUtils, provenance, toolCache, prune, registry, legacy, queue] = modules
+        callbacks, overflow, messageUtils, provenance, toolCache, prune, registry, legacy, queue, lifecycle, capacity] = modules
     const text = git("show", `${A3_V1_PIN}:lib/hooks.ts`)
     // Execute exact, qualified transform glue instead of reimplementing its turn flags,
     // post-injection cleanup or the first-sight/store ordering in this test oracle.
-    const span = (start: string, end: string) => {
-        assert.equal(text.split(start).length, 2, `unique start: ${start}`)
-        const lo = text.indexOf(start), hi = text.indexOf(end, lo)
+    const span = (start: string, end: string, source = text) => {
+        assert.equal(source.split(start).length, 2, `unique start: ${start}`)
+        const lo = source.indexOf(start), hi = source.indexOf(end, lo)
         assert.ok(hi > lo, `ordered end: ${end}`)
-        return text.slice(lo, hi)
+        return source.slice(lo, hi)
     }
     const compile = (body: string, bindings: Record<string, unknown>) => {
         const js = ts.transpileModule(`async function run(state, config, slog, output) { ${body} }`, {
@@ -78,10 +79,23 @@ export async function loadA3V1(root: string) {
     const settleOverflowFailure = new Function("settleFailedManagementAttempt", `return function(state, logger, error) {
         ${span('settleFailedManagementAttempt(state, logger, { stage: "overflow-commit", error })', "\n        return null")}
     }`)(queue.settleFailedManagementAttempt) as (state: any, logger: any, error: unknown) => void
+    const injection = git("show", `${A3_V1_PIN}:lib/messages/inject.ts`)
+    const disposition = ts.transpileModule(
+        span("const getThresholdPct = ", "\n// Compute remaining tokens", injection) +
+        span("const resolvePostOverflowDisposition = (", "\nexport const insertManagementContext", injection), {
+            compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+        }).outputText
+    // The exact private v1 resolver, with its actual threshold/PATH A/lifecycle dependencies.
+    // No native producer flag is replaced by this separate oracle's declared input state.
+    const resolveDisposition = new Function("getCapacityThresholdPct", "capacityPathAHolds",
+        "stayOpenManagementPhase", "clearTurnBoundary", `${disposition}; return resolvePostOverflowDisposition`)(
+        capacity.getCapacityThresholdPct, inject.capacityPathAHolds,
+        lifecycle.stayOpenManagementPhase, lifecycle.clearTurnBoundary,
+    ) as (state: any, policy: any, logger: any) => void
     let comparisons = 0
     return {
         evidence: { pin: A3_V1_PIN, root, hashes, hostPin: A3_HOST_PIN },
-        configuration, factory, persistence, settleOverflowFailure,
+        configuration, factory, persistence, settleOverflowFailure, resolveDisposition,
         // Actual pinned public entry points for the small full-transform floor witness. The
         // existing prepare/prepareHistory slices above are NOT a floor-application oracle.
         transform: hooks.createChatMessageTransformHandler,

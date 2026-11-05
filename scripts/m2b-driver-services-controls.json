@@ -347,7 +347,7 @@
         "from": "row.seq >= population.boundary &&",
         "to": "true &&",
         "tests": ["tests/host-v2-driver-services.test.ts"],
-        "pattern": "^Phase B real services: actual lifecycle reader removes dead queue targets, retains live identities$",
+        "pattern": "^Phase B (real services: (actual lifecycle reader removes dead queue targets, retains live identities|raw history below a pre-enrollment checkpoint is not a surviving policy target)|serving population: a real staged A decision leaves the window after an actual B preRender)$",
         "expect": "killed"
     },
     {

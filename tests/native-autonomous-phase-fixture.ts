@@ -1,8 +1,10 @@
 /** R47/CP073: actual queue/floor/proof, then a genuine later bound usage.
  * Counter and scheduling inputs are C0 fixtures, not provider/Native acceptance. */
 import assert from "node:assert/strict"
+import type { Message } from "@opencode/ai/effect"
 import { createA3Fixture, tool, phaseTrace, usage } from "./host-v2-a3-phaseb-fixture"
 import { createPruneTool } from "../lib/tools/prune"
+import type { SessionState } from "../lib/state/types"
 
 export async function nativeAutonomousPhase() {
     const h = await createA3Fixture({ carrier: "allow", initialTotal: 18200,
@@ -57,6 +59,7 @@ export async function nativeTerminalFloorScene(options: {
     critical?: number
     floorFault?: "both" | "commit"
     toast?: NonNullable<Parameters<typeof createA3Fixture>[0]>["toast"]
+    finalContribution?: (request: { messages: Message[] }, state: SessionState) => void
 }) {
     const { initialTotal, terminal } = options
     const h = await createA3Fixture({ carrier: options.carrier ?? "allow", initialTotal, floorFault: options.floorFault, toast: options.toast,
@@ -91,7 +94,8 @@ export async function nativeTerminalFloorScene(options: {
         await h.prepare("msg_voluntary_terminal")
         await h.complete("msg_voluntary_terminal", undefined, [{ type: "text", text: "work complete" }],
             { finish: terminal.finish ?? "stop", tokens: usage(terminal.total, terminal.reasoning) })
-        const before = await h.prepare("msg_voluntary_floor", 0, { finish: false })
+        const before = await h.prepare("msg_voluntary_floor", 0, { finish: false,
+            mutate: options.finalContribution ? (request) => options.finalContribution!(request, state) : undefined })
         const observed = h.logs.findLast((line) => line.message === "Terminal assistant observed" &&
             line.data?.assistantId === "msg_voluntary_terminal")
         assert.ok(observed)

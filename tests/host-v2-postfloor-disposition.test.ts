@@ -232,6 +232,88 @@ test("post-floor native retry: withholding does not erase a real failed action's
     }
 })
 
+test("post-floor captured retry: a completed final contribution cannot erase consumed retry evidence", async (t) => {
+    const oracle = await loadA3V1(process.env.ICM_V1_PHASE_ORACLE!)
+    const config = oracle.configuration.deepCloneConfig(oracle.configuration.defaultConfig)
+    config.contextAwareness.mode = "optimize"
+    config.contextAwareness.modelModes = {}
+    config.contextAwareness.thresholds = { advisory: 0, managementPhase: 90, critical: 0 }
+    const expected = []
+    const registry = await oracle.registry({ legacyCounter: oracle.legacyCounter, logger: { debug() {}, warn() {} } })
+    for (const retry of [true, false]) {
+        const logs: any[] = [], logger: any = { debug: (message: string, data: any) => logs.push({ message, data }), warn() {} }
+        const state = oracle.factory.createSessionState(registry)
+        Object.assign(state, { sessionId: "ses_captured_retry_oracle", agentName: "build", modelId: "gpt-6.1-sol",
+            resolvedMode: "optimize", phaseReason: "capacity-threshold", cooldownPending: true,
+            lastExitTier: 2, turnBoundaryVoluntary: true, turnHasUnresolvedManagementRetry: retry })
+        Object.assign(state.contextAwareness, { usableCapacity: 20000, lastTokenCount: 11000,
+            lastUsagePct: 55, managementPhaseActive: true })
+        const policy = oracle.configuration.ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness, () => {})
+        assert.ok(policy)
+        oracle.resolveDisposition(state, policy, logger)
+        const decision = logs.findLast((line) => line.message === "Tier-2 post-overflow disposition resolved")!
+        assert.ok(decision, "the actual resolver reached the non-PATH-A disposition, not capacity masking")
+        expected.push({ keepOpen: !state.cooldownPending, retry: state.turnHasUnresolvedManagementRetry,
+            reason: decision.data.reason, applied: decision.data.applied, queued: decision.data.queued })
+    }
+    assert.deepEqual(expected, [
+        { keepOpen: true, retry: false, reason: "retry", applied: false, queued: false },
+        { keepOpen: false, retry: false, reason: null, applied: false, queued: false },
+    ], "actual pinned inject.ts:957–985 distinguishes preserved retry from the close control")
+    const peer = "final peer growth ".repeat(2400)
+    let early: { governing: number; generation: number } | undefined
+    const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200, carrier: "allow", stage: "failed",
+        terminal: { total: 11000, reasoning: 0, finish: "stop" }, withholding: true,
+        finalContribution(request, live) {
+            assert.equal(live.contextAwareness.managementPhaseActive, true)
+            assert.equal(live.turnHasUnresolvedManagementRetry, false, "the real early disposition already consumed live R")
+            assert.equal(live.stagedOps.length, 0)
+            assert.equal(live.phaseHadManagementTool, false)
+            assert.equal(live.contextAwareness.managementCycleCount, 0)
+            assert.ok(live.lastOverflowProjection!.projectedTokens < 18000, "R91 did not defer this below-trigger context")
+            early = { governing: live.lastOverflowProjection!.projectedTokens, generation: live.queueApplicationGeneration }
+            request.messages.push({ role: "user", content: [{ type: "text", text: peer }] } as any)
+        } })
+    try {
+        assert.ok(early)
+        assert.equal(h.services.accounting.getFrame(h.sid)!.counter.kind, "o200kBaseLiteral")
+        const tokenUtils = await pinnedV1(["lib/token-utils.ts"])
+        const counter = tokenUtils.overflowCounterForKind("o200k")
+        assert.equal(counter.kind, "o200k")
+        const price = await counter.countBatch([peer])
+        assert.ok(price > 0)
+        assert.ok(before.projection.overTrigger, JSON.stringify({ governing: early.governing, peer: price, final: before.projection.figure }))
+        assert.equal(h.logs.findLast((line) => line.message === "Tier-2 post-overflow disposition resolved")?.data.reason, "retry")
+        const clock = h.calls.reconcile, generation = state.queueApplicationGeneration
+        assert.equal(generation, early.generation)
+        assert.equal((await h.floor(before)).floor.accepted, "commit")
+        const after = await h.prepare("msg_voluntary_floor", 0, { promote: false })
+        const receipt = h.services.floorFacts(h.sid)!.acceptedReceipts.at(-1)!
+        assert.equal(receipt.tier0Applied, false, "WH-only recovery cannot advance the captured application generation")
+        assert.equal(receipt.queueApplied, undefined)
+        assert.ok(receipt.census)
+        assert.ok(receipt.census.selectedCount > 0)
+        assert.equal(state.queueApplicationGeneration, generation)
+        assert.ok(after.projection.figure < 18000, "post-WH PATH A cannot mask a lost captured retry")
+        assert.equal(state.contextAwareness.managementPhaseActive, expected[0].keepOpen)
+        assert.equal(state.turnHasUnresolvedManagementRetry, expected[0].retry)
+        assert.equal(h.logs.findLast((line) => line.message === "Tier-2 post-overflow disposition resolved")?.data.reason, expected[0].reason)
+        assert.equal(state.stepsSinceManagement, 0)
+        assert.equal(state.contextAwareness.managementCycleCount, 0)
+        assert.equal(state.phaseHadManagementTool, false)
+        assert.equal(state.executeCompletedPendingExit, false)
+        const dispositions = h.logs.filter((line) => line.message === "Tier-2 post-overflow disposition resolved").length
+        await h.prepare("msg_voluntary_floor", 1, { promote: false })
+        assert.equal(h.calls.reconcile, clock)
+        assert.equal(state.queueApplicationGeneration, generation)
+        assert.equal(h.logs.filter((line) => line.message === "Tier-2 post-overflow disposition resolved").length, dispositions)
+        t.diagnostic(JSON.stringify({ pin: A3_V1_PIN, counter: "o200kBaseLiteral", input: 20000, trigger: 18000,
+            governing: early.governing, pinnedPeerPrice: price, final: before.projection.figure,
+            after: after.projection.figure, selected: receipt.census.selectedCount,
+            generation, clock, liveRetryConsumed: !state.turnHasUnresolvedManagementRetry }))
+    } finally { await h.close() }
+})
+
 test("M2fix R91 terminal close: pinned v1 applies the staged queue before the overflowing row can close", async () => {
     const oracle = await pinnedFloor(18200, "allow", { safetyMargin: 5000, stagingTotal: 5000, recoverySpare: true })
     assert.equal(oracle.state.stagedOps.length, 0)

@@ -1211,7 +1211,7 @@
     "from": "retry: retained.value.retry && retained.application === state.queueApplicationGeneration",
     "to": "retry: false",
     "tests": ["tests/host-v2-postfloor-disposition.test.ts"],
-    "pattern": "^post-floor native retry: withholding does not erase a real failed action's R$",
+    "pattern": "^(post-floor native retry: withholding does not erase a real failed action's R|post-floor captured retry: a completed final contribution cannot erase consumed retry evidence)$",
     "expect": "killed"
   },
   {
@@ -1580,7 +1580,7 @@
     "from": "check ? () => { check(); return true } : undefined,",
     "to": "undefined,",
     "tests": ["tests/host-v2-cli-lifetime.test.ts"],
-    "pattern": "^CLI-F1 IPC raw reader: revocation fences the original entry's policy-view adoption$",
+    "pattern": "^CLI-F1 IPC raw reader: (revocation fences the original entry's policy-view adoption|adapter closure fences adoption with the original entry and policy intact)$",
     "expect": "killed"
   },
   {

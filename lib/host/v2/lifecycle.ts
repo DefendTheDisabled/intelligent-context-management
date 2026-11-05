@@ -20,7 +20,9 @@ import type { CoreResult as CommitResult } from "./records/types"
  * graph nor mapper internals. In M1c tests this is a stub, never a second reader. */
 export interface IcmV2LifecycleReader<Entry> {
     restore(sessionID: Session.ID, entry: Entry, view: View): Promise<void>
-    operationSurvives(sessionID: Session.ID, op: StagedOperation, view: View): Promise<boolean>
+    /** One invocation-local serving population; K-8/reset reads keep their neutral view. */
+    queuePopulation?(sessionID: Session.ID, entry: Entry, view: View): Promise<NonNullable<View["population"]>>
+    operationSurvives(sessionID: Session.ID, op: StagedOperation, view: View, population?: View["population"]): Promise<boolean>
 }
 export interface LifecycleLog {
     (message: string, detail?: unknown): void
@@ -250,11 +252,13 @@ export function createIcmV2Lifecycle<
     const findDeadQueue = async (sessionID: Session.ID, entry: Entry, view: View) => {
         const policy = entry.policy
         if (!policy || !policy.stagedOps.length) return
+        const operations = [...policy.stagedOps], boundary = canonical(entry.boundary)
+        const population = reader.queuePopulation ? await reader.queuePopulation(sessionID, entry, view) : undefined
         const dead = new Set<StagedOperation>()
-        for (const op of [...policy.stagedOps]) {
-            if (!(await reader.operationSurvives(sessionID, op, view))) dead.add(op)
+        for (const op of operations) {
+            if (!(await reader.operationSurvives(sessionID, op, view, population))) dead.add(op)
         }
-        return dead
+        return { operations: dead, current: () => entry.policy === policy && canonical(entry.boundary) === boundary }
     }
     const dropDeadQueue = (sessionID: Session.ID, entry: Entry, dead: Set<StagedOperation> | undefined) => {
         const policy = entry.policy
@@ -510,6 +514,7 @@ export function createIcmV2Lifecycle<
                 return
             }
             assertPublication(sessionID, previous, target, revision, head)
+            if (dead && !dead.current()) { target.reconcilePending = true; return }
             const held = cold ? undefined : target.ownerState
             if (!cold && !installed && resetOwed && target.policy) resetCompactedPolicy(target.policy)
             target.latestViewRevision = revision
@@ -518,7 +523,7 @@ export function createIcmV2Lifecycle<
                 exitManagementPhase(target.policy)
                 if (dropped) options.queueDropped(sessionID, dropped)
             }
-            dropDeadQueue(sessionID, target, dead)
+            dropDeadQueue(sessionID, target, dead?.operations)
             target.ownerState = next
             if (target.policy) applyPolicyHistory(target.policy, next, held)
             dropPopulation(target)

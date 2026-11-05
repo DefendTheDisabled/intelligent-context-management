@@ -24,7 +24,7 @@ import { loadContextRuntime } from "./capability"
 import { enrollmentReading, loadIcmV2State, pendingIcmV2Normalizations } from "./loaded-state"
 import type { IcmV2OwnerSession } from "./owner"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, View } from "./owner-contract"
-import { readPolicyView } from "./policy-view"
+import { readPolicyView, selectPolicyBoundary } from "./policy-view"
 import { reconcileIcmV2Phases, refreshIcmV2CriticalOnOverflowFigure } from "./phases"
 import { policyRecords, readPolicyRecordGraph } from "./records/read"
 import { recordsToolBridge } from "./records/tool-bridge"
@@ -129,6 +129,7 @@ async function operationSurvives(
     sessionID: Session.ID,
     operation: StagedOperation,
     original: View,
+    selectedPopulation?: View["population"],
 ): Promise<boolean> {
     const unscoped = original.records.some((record) => !record.retired && !record.record)
         ? await context.view(sessionID, { presented: false, bodies: true, boundary: "latest" })
@@ -148,8 +149,9 @@ async function operationSurvives(
     const author = operation.authoredKey
     if (author && !mapped.messages.some((message) => message.info.id === author.messageId &&
         message.parts.some((part) => part.id === author.partId && part.type === "tool" && part.callID === author.callId))) return false
-    if (!view.population) throw new Error("ICM lifecycle survival requires Core's named population")
-    const population = view.population, skipped = new Set(population.skipped)
+    const population = selectedPopulation ?? view.population
+    if (!population) throw new Error("ICM lifecycle survival requires Core's named population")
+    const skipped = new Set(population.skipped)
     const rowsByID = new Map(view.rows.map((row) => [String(row.id), row]))
     // shared-utils::isNativelyCompacted's Core population rule, over the same raw IDs.
     // Raw survival alone cannot keep a queued target outside the current model's window.
@@ -490,7 +492,23 @@ export function createIcmV2DriverServices(options: {
                 await restoreRetirementFacts(entry.accounting!, read.basis.view, enrollmentReading(read.basis.view, facts?.reading))
                 if (facts) await kernel.restoreWork({ ...facts, reading: enrollmentReading(read.basis.view, facts.reading) }, entry, read)
             },
-            operationSurvives: (id, operation, view) => operationSurvives(context, id, operation, view),
+            async queuePopulation(id, entry, original) {
+                // The neutral lifecycle snapshot still owns K-8, reset and graph reconstruction.
+                // Select ONLY membership through the policy reader's current-model precedence,
+                // once per nonempty reaction, never through a cached prepared population.
+                const boundary = entry.boundary
+                const newest = boundary == null ? (await context.bodies(id, undefined, { presented: false }))
+                    .findLast((row) => row.type === "assistant")?.model : undefined
+                const selectedBoundary = selectPolicyBoundary(boundary, newest as PreRenderFacts["model"] | undefined)
+                const selected = selectedBoundary === "latest" ? original : await context.view(id, {
+                    presented: false, boundary: typeof selectedBoundary === "object" ? { ...selectedBoundary } : selectedBoundary,
+                })
+                if (selected.revision !== original.revision)
+                    throw new Error("ICM lifecycle model population moved; retry reconciliation")
+                if (!selected.population) throw new Error("ICM lifecycle survival requires Core's named population")
+                return selected.population
+            },
+            operationSurvives: (id, operation, view, population) => operationSurvives(context, id, operation, view, population),
         },
         restored(id, fact) {
             // A restoration can commit BEFORE cold publication. Its raw operands already live

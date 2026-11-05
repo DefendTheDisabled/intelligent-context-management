@@ -251,6 +251,48 @@ test("CLI-F1 IPC raw reader: revocation fences the original entry's policy-view 
     } finally { pause.resume(); server.stop(); await t.h.close() }
 })
 
+test("CLI-F1 IPC raw reader: adapter closure fences adoption with the original entry and policy intact", async () => {
+    // Pick<Activation, "closed"> is the actual adapter capability. Unlike handover,
+    // changing this contract input leaves policy-view's independent ready() guard live.
+    for (const closed of [false, true]) {
+        const t = await commandFixture(), pause = gate(), server = ipc(t)
+        const bodies = t.h.context.bodies.bind(t.h.context)
+        t.context.bodies = async (...args) => {
+            const value = await bodies(...args)
+            if (args[1] === undefined) await pause.pause()
+            return value
+        }
+        try {
+            const pending = server.invoke()
+            await pause.entered
+            const ownerState = t.entry.ownerState, revision = t.entry.latestViewRevision,
+                refs = t.state.messageRefs, graph = t.state.outputAuthority
+            const history = structuredClone(ownerState), products = structuredClone(graph)
+            t.activation.closed = closed
+            assert.equal(t.h.owner.sessions.get(SESSION), t.entry)
+            assert.equal(t.entry.policy, t.state, "the reader's nonnull policy identity still qualifies")
+            assert.equal(t.h.core.drive.status().mode, "managed", "no handover masks the adapter check")
+            pause.resume()
+            const result = await pending
+            if (closed) {
+                assert.equal(t.state.messageRefs, refs, "internal adoption must not precede an outer command rejection")
+                assert.equal(t.entry.ownerState, ownerState)
+                assert.deepEqual(t.entry.ownerState, history)
+                assert.equal(t.entry.latestViewRevision, revision)
+                assert.equal(t.state.outputAuthority, graph)
+                assert.deepEqual(t.state.outputAuthority, products)
+                assert.equal(result.success, false)
+                assert.match(result.message, revoked)
+                assert.equal(controlWrites(t).length, 0)
+            } else {
+                assert.equal(result.success, true, result.message)
+                assert.notEqual(t.state.messageRefs, refs, "positive: this same reader really publishes its view")
+                assert.equal(controlWrites(t).length, 1)
+            }
+        } finally { pause.resume(); server.stop(); await t.h.close() }
+    }
+})
+
 test("CLI-F1 IPC: lifecycle restore during author proof fences the still-nonnull original policy", async () => {
     // The component exposes restore on an existing slot. No invented import or
     // return callback, and no reassignment that revives a deliberately dropped A.

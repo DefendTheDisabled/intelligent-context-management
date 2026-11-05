@@ -123,7 +123,7 @@ function spy(core: Core, before?: (n: number) => Promise<void> | void) {
 }
 const preparation: IcmV2StateAuthor = { kind: "preparation" }
 const noRebase = () => {
-    throw new Error("rebase must not be called")
+    assert.fail("rebase must not be called")
 }
 
 test("W-HELPER: an accepted write returns Core's revision as the next base; the load revision is stale", async () => {
