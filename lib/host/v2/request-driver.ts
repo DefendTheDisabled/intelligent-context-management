@@ -340,12 +340,13 @@ export function createIcmV2RequestDriver(options: {
         state.noticeDelivery.phaseLine = null
         state.noticeDelivery.footer = undefined
     }
-    const captureFailed = (event: IcmV2ContextEvent, entry: IcmV2OwnerSession, afterFloor = false) => (error: unknown): RowDraft => {
-        logger(event.sessionID).error("ICM row capture failed; row consumed", {
+    const captureFailed = (event: IcmV2ContextEvent, entry: IcmV2OwnerSession, policy: SessionState, afterFloor = false) => (error: unknown): RowDraft => {
+        const live = current(event.sessionID, entry, policy)
+        if (live) logger(event.sessionID).error("ICM row capture failed; row consumed", {
             error: String(error), afterFloor,
         })
         return { id: event.assistantMessageID!, tail: [],
-            snapshot: shouldSaveContextSnapshot(options.config.snapshots, entry.policy!),
+            snapshot: live && shouldSaveContextSnapshot(options.config.snapshots, policy),
             storedAttempted: true, persistAttempted: true }
     }
     const context = async (event: IcmV2ContextEvent) => {
@@ -421,7 +422,7 @@ export function createIcmV2RequestDriver(options: {
             // the contrary, consume this row rather than double-spend on retry.
             row = {
                 id,
-                value: capture(event, facts, entry).catch(captureFailed(event, entry)),
+                value: capture(event, facts, entry).catch(captureFailed(event, entry, state)),
             }
             drafts.set(entry, row)
         }
@@ -437,7 +438,7 @@ export function createIcmV2RequestDriver(options: {
             state.observationSpine = null
             // A second context after acceptance reuses ordinary policy/text, adding just this
             // once-captured event. A retry after P10 failure consumes the same suffix too.
-            row.suffix = capture(event, facts, entry, true, draft.terminal).catch(captureFailed(event, entry, true))
+            row.suffix = capture(event, facts, entry, true, draft.terminal).catch(captureFailed(event, entry, state, true))
         }
         const parts = [draft, ...(row.suffix ? [await row.suffix] : [])]
         for (const part of parts) {

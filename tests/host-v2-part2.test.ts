@@ -452,6 +452,43 @@ test("P2 W5: real handed-over refusal cancels its slot, and the marker refuses a
     }
 })
 
+for (const snapshots of ["off", "management", "all"] as const) test(`P2 W5 canceled capture: ${snapshots} snapshots never dereference or report the revoked policy`, async () => {
+    const h = await harness((cfg) => { cfg.snapshots = snapshots })
+    try {
+        await h.prepare()
+        const entry = h.owner.sessions.get(SESSION)!, policy = entry.policy!
+        // The native trace takes this same cancellation path through the W5 observer.
+        // Keep the real Core handover and lifecycle drop; inject only the failing callback.
+        h.services.reconcile = async () => {
+            assert.ok(await h.core.drive.handover())
+            h.owner.setAside(SESSION, ICM_NOT_MANAGING)
+            throw new Error(ICM_NOT_MANAGING)
+        }
+        const event = h.event("revoked_capture")
+        await assert.doesNotReject(() => h.driver.context(event))
+        assert.equal(h.core.drive.status().mode, "native")
+        assert.equal(h.owner.sessions.has(SESSION), false)
+        assert.equal(entry.policy, null)
+        assert.ok(policy, "the captured lifetime existed before its revocation")
+        assert.equal(event.system.length, 1, "no ICM system part from the revoked lifetime")
+        assert.deepEqual(event.tail, [])
+        assert.equal(h.logs.includes("ICM row capture failed; row consumed"), false)
+    } finally { await h.close() }
+})
+
+test("P2 W5 capture control: a genuine current-lifetime failure is still reported", async () => {
+    const h = await harness((cfg) => { cfg.snapshots = "management" })
+    try {
+        await h.prepare()
+        const entry = h.owner.sessions.get(SESSION)!
+        h.services.reconcile = async () => { throw new Error("current capture defect") }
+        await assert.doesNotReject(() => h.driver.context(h.event("current_capture_defect")))
+        assert.equal(h.owner.sessions.get(SESSION), entry)
+        assert.ok(entry.policy)
+        assert.ok(h.logs.includes("ICM row capture failed; row consumed"))
+    } finally { await h.close() }
+})
+
 test("P2 W5 control: floor-window is busy/retry, never a handover", async () => {
     const core = createFake([], { sessionID: SESSION })
     let drops = 0
