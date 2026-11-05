@@ -599,7 +599,7 @@
     "from": "fresh.resetOwed && !write.ownsReset",
     "to": "false",
     "tests": ["tests/host-v2-state-commit.test.ts"],
-    "pattern": "^K-8 rebased writer does not own an actual native-compaction reset$",
+    "pattern": "^K-8 rebased writer does not own the reset owed by a handover and return$",
     "expect": "killed"
   },
   {
