@@ -41,6 +41,7 @@ import { restoreRetirementFacts } from "./restoration-facts"
 import { createWithholdingRecovery, type SessionChanges } from "./withholding-recovery"
 import { storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
 import { applyPolicyHistory } from "./lifecycle"
+import { handoverBoundaryOf, readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
 
 export { IcmV2RestoreSelectionRefusal } from "./cold-selection"
 
@@ -105,7 +106,7 @@ function overflowMetadata(state: SessionState, view: Awaited<ReturnType<typeof r
  * warning rather than guessing eligibility from committed items or walking candidates. */
 function overflowProjection(state: SessionState, config: PluginConfig, facts: PreRenderFacts, figure: number | null,
     census?: FloorSelectionCensus) {
-    const boundary = getEffectiveInputBoundary(state, { ...config, compactionAuto: facts.capacity.auto })
+    const boundary = getEffectiveInputBoundary(state, { ...config, compactionAuto: false })
     if (figure === null || boundary === null) { state.lastOverflowProjection = undefined; return }
     const cfg = config.contextAwareness.overflowProtection
     const triggerThreshold = Math.max(0, boundary - cfg.safetyMargin)
@@ -129,13 +130,16 @@ async function operationSurvives(
     operation: StagedOperation,
     original: View,
 ): Promise<boolean> {
-    const view = original.records.some((record) => !record.retired && !record.record)
+    const unscoped = original.records.some((record) => !record.retired && !record.record)
         ? await context.view(sessionID, { presented: false, bodies: true, boundary: "latest" })
         : original
-    if (view.revision !== original.revision) throw new Error("ICM lifecycle target view moved; retry reconciliation")
-    const loaded = await loadIcmV2State(context, sessionID, view)
+    if (unscoped.revision !== original.revision) throw new Error("ICM lifecycle target view moved; retry reconciliation")
+    const loaded = await loadIcmV2State(context, sessionID, unscoped)
     const raw = await context.bodies(sessionID, undefined, { presented: false })
-    const mapped = mapRows(sessionID, raw as unknown as readonly StoredRow[], view.rows, loaded.state.importedCompanions)
+    const handover = handoverBoundaryOf(unscoped, raw)
+    const view = scopeToHandover(unscoped, handover)
+    const mapped = mapRows(sessionID, scopeHandoverBodies(unscoped, raw, handover) as unknown as readonly StoredRow[], view.rows,
+        loaded.state.importedCompanions.filter((seq) => handover === null || seq >= handover))
     const foreign = forkRegionCensus(view, undefined, mapped).orphaned
     const graph = readPolicyRecordGraph({ ...view, records: view.records.filter((entry) => !foreign.has(entry.id)) },
         mapped, loaded.state.blockLabelHighWater,
@@ -195,7 +199,7 @@ export function createIcmV2DriverServices(options: {
     const { context, config, logger } = options
     const getSlot = (id: string) => {
         const slot = options.getSlot(id as Session.ID)
-        if (!slot?.policy || slot.released) throw new Error(`ICM lifecycle policy unavailable: ${id}`)
+        if (!slot?.policy) throw new Error(`ICM is not managing this session now: ${id}`)
         return slot
     }
     const getState = (id: string) => getSlot(id).policy!
@@ -223,6 +227,8 @@ export function createIcmV2DriverServices(options: {
     const resetDelivery = createIcmV2ResetDelivery({ context, config, logger })
     const normalizeRecords = async (facts: PreRenderFacts, view: View, current: () => void, operation: IcmV2Application) => {
         if (!view.state || !pendingIcmV2Normalizations(view, decodeIcmV2State(view.state)).length) return view
+        if (!pendingIcmV2Normalizations(view, decodeIcmV2State(view.state),
+            await readHandoverBoundary(context, facts.sessionID, view)).length) return view
         const loaded = await loadIcmV2State(context, facts.sessionID, view, false, operation)
         current()
         const cold = !options.getSlot(facts.sessionID)
@@ -264,11 +270,12 @@ export function createIcmV2DriverServices(options: {
             if (slot) slot.forkRegionLaunches = result.launches
             if (slot?.accounting && result.view.revision > slot.accounting.expectedRevision) {
                 const old = slot.accounting
-                refreshAccountingFacts(slot, result.view)
+                const scoped = scopeToHandover(result.view, await readHandoverBoundary(context, facts.sessionID, result.view))
+                refreshAccountingFacts(slot, scoped)
                 slot.accounting!.reasoning = old.reasoning
                 slot.accounting!.template = old.template
                 observeAccountingTemplate(slot.accounting!, result.view.template, result.view.revision, result.view.state)
-                await restoreRetirementFacts(slot.accounting!, result.view, enrollmentReading(result.view, facts.reading))
+                await restoreRetirementFacts(slot.accounting!, scoped, enrollmentReading(result.view, facts.reading))
                 current()
             }
             const prepared = (await withholding.run(facts, result.view, operation, current)) ?? result.view
@@ -313,7 +320,7 @@ export function createIcmV2DriverServices(options: {
                 slot.queueBasis = null
                 operation.finish()
             } catch (error) {
-                if (slot.released || options.getSlot(facts.sessionID) !== slot) operation.finish()
+                if (options.getSlot(facts.sessionID) !== slot) operation.finish()
                 else operation.suspend()
                 throw error
             }
@@ -384,7 +391,7 @@ export function createIcmV2DriverServices(options: {
             // v1's post-withholding severity refresh, after own-record acceptance proof.
             // N/P governs this disclosure only: do not write it over D or spend a policy step.
             refreshIcmV2CriticalOnOverflowFigure(policy, config, log, renderFigure,
-                getEffectiveInputBoundary(policy, { ...config, compactionAuto: facts.capacity.auto }))
+                getEffectiveInputBoundary(policy, { ...config, compactionAuto: false }))
         }
         const contextMessages = canonicalCountingView({ messages: event.messages }, facts.reading, policyAnchor, undefined,
             { sessionID: event.sessionID, model: policy.replayedRequestModel ?? undefined }).messages
@@ -474,6 +481,9 @@ export function createIcmV2DriverServices(options: {
                 refreshAccountingFacts(entry, read.basis.view)
                 observeAccountingTemplate(entry.accounting!, read.basis.view.template, read.basis.revision, read.basis.view.state)
                 const facts = restoreSelection.preparation(id)
+                // The equal-revision preparation will not repair these facts again.
+                // Reuse the cold reader's scoped product metadata, not another Core read.
+                await restoreRetirementFacts(entry.accounting!, read.basis.view, enrollmentReading(read.basis.view, facts?.reading))
                 if (facts) await kernel.restoreWork({ ...facts, reading: enrollmentReading(read.basis.view, facts.reading) }, entry, read)
             },
             operationSurvives: (id, operation, view) => operationSurvives(context, id, operation, view),
@@ -482,7 +492,7 @@ export function createIcmV2DriverServices(options: {
             // A restoration can commit BEFORE cold publication. Its raw operands already live
             // in Core; first ordinary accounting derives them there, never in a raw-fact cache.
             const entry = options.getSlot(id)
-            if (!entry?.policy || entry.released) return
+            if (!entry?.policy) return
             kernel.applied(id, undefined, fact.revision, fact)
         },
         queueDropped: options.queueDropped,

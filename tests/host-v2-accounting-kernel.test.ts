@@ -41,7 +41,8 @@ import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
 import { createIcmV2Floor } from "../lib/host/v2/floor"
 import { readAppliedCallAccounting } from "../lib/host/v2/applied-call-restorations"
-import { transitionKey } from "../lib/host/v2/restoration-pricing"
+import { transitionKey, restorationPricer } from "../lib/host/v2/restoration-pricing"
+import { pendingRestorations } from "../lib/host/v2/restoration-facts"
 import { setup, logger, id, usage, canonical, request, native } from "./instruments/icm3-accounting-fixture"
 
 for (const imported of [false, true])
@@ -134,6 +135,61 @@ test("R88 fork composition: copied in-enrollment reading still crosses the one R
     const transferred = await transfer.domain.view(SESSION, { presented: false })
     assert.equal(transferred.enrolledSeq, parent.enrolledSeq)
     assert.deepEqual(enrollmentReading(transferred, (await transfer.domain.readings(SESSION, {}))[0]), t.reading)
+})
+
+test("R88 full-view quote owes no retirement-restoration debt while a current reading does", async () => {
+    const run = async (history: { beforeEnrollment?: true }) => {
+        const t = await setup({}, "current raw evidence ".repeat(1600), { path: "source" }, [], "read", history)
+        const head = (await t.fake.domain.view(SESSION, { presented: false })).revision
+        const omitted = await t.fake.domain.commit(SESSION, { base: head, author: { kind: "operator" },
+            records: [{ id: "r88_omit", kind: "omit", intervals: [{ lo: 1, hi: 1 }] }] })
+        assert.ok(omitted.ok, JSON.stringify(omitted))
+        await t.fake.drive.retire(["r88_omit"])
+        const revision = (await t.fake.domain.view(SESSION, { presented: false })).revision
+        const f = { ...t.f, revision }
+        await t.accounting.preRender(f); await t.project([t.a, t.b, t.r], t.sources, f)
+        const frame = t.accounting.getFrame(SESSION)!
+        const quote = await t.accounting.quote(t.slot, frame.counter, 10_000)
+        assert.ok(quote)
+        const pending = pendingRestorations(t.slot.accounting!, frame.reading)
+        assert.equal(pending.length, 1, "the real content-changed retirement remains unobserved by R")
+        const exposed = restorationPricer({ pending, facts: t.slot.accounting!, counter: frame.counter,
+            reading: frame.reading, covered: null })(quote.view.messages)
+        return { frame, exposed, owed: quote.restoration(quote.view.messages) }
+    }
+    const fullView = await run({ beforeEnrollment: true })
+    assert.equal(fullView.frame.reading, undefined)
+    assert.ok(fullView.exposed > 0, "control: there is genuine restoration to charge without the full-view exception")
+    assert.equal(fullView.owed, 0, "R88_FLOOR_QUOTE_HAS_NO_HISTORICAL_RESTORATION_DEBT")
+    const current = await run({})
+    assert.ok(current.frame.reading)
+    assert.ok(current.owed > 0, "an admitted old reading still owes the exposed bytes")
+})
+
+test("R88 revert past H keeps the price as historical credit, never current debit", async () => {
+    // Admission-only evidence, not a claim about the accuracy of a token estimator.
+    const t = await setup(), kind = "r88-admission", relief = 4_000, reading = t.reading
+    const delta = { counter: kind, total: relief, pre: relief, post: 0,
+        scopes: [{ assistantMessageID: reading.assistantMessageID, revision: reading.revision, pre: relief, post: 0 }] }
+    const rev = async () => (await t.fake.domain.view(SESSION, { presented: false })).revision
+    const priced = await t.fake.domain.commit(SESSION, { base: await rev(), author: { kind: "operator" }, records: [], delta })
+    assert.ok(priced.ok); if (!priced.ok) throw new Error("admission prerequisite refused")
+    const refresh = async () => { await t.accounting.preRender({ ...t.f, revision: await rev() }); return t.slot.accounting! }
+    assert.equal(creditAfterReading(await refresh(), reading, kind).pre, relief, "control: same-enrollment credit is admitted")
+    const handed = await t.fake.drive.handover({}, facts())
+    assert.ok(handed)
+    assert.equal(await t.fake.drive.returned(), true)
+    assert.equal((await refresh()).commits.has(priced.revision), false, "B2 excludes the pre-H price after return")
+    const unscoped = await t.fake.domain.view(SESSION, { presented: false, bodies: true, boundary: t.f.model })
+    assert.ok(unscoped.commits.some((commit) => commit.revision === priced.revision), "Core's rare repair operand is unscoped")
+    await t.accounting.reconcile(SESSION, unscoped, reading)
+    assert.equal(t.slot.accounting!.commits.has(priced.revision), false, "the exceptional repair independently applies B2")
+    await t.fake.drive.revert(handed.boundary.seq)
+    const reverted = await refresh()
+    assert.ok(reverted.enrolledSeq! > priced.revision && reverted.commits.has(priced.revision))
+    assert.equal(creditAfterReading(reverted, reading, kind).pre, 0, "R88_HISTORICAL_PRICE_IS_NOT_CURRENT_DEBIT")
+    assert.equal(creditAfterReading(reverted, reading, kind, undefined, undefined, undefined, "historical").pre, relief,
+        "R88_HISTORICAL_VALUATION_REMAINS_AVAILABLE")
 })
 
 test("T-ACC kernel: D includes all headers; only the actual suffix grows, with v1 framing", async () => {
@@ -545,7 +601,8 @@ test("T-ACC labels: actual pre-anchor first-enrollment bytes; shorter/off never 
 test("T-ACC prepared cut: usage arriving after application receives its own bound scope", async () => {
     const t = await setup({}, "a large source ".repeat(300))
     await t.project([t.a, t.b, t.r])
-    t.fake.drive.append(native(3, "execute", [{ type: "text", text: "finish" }]))
+    const executeSeq = t.fake.drive.snapshot().clock + 1 // the operator commit below is authored by this row
+    t.fake.drive.append(native(executeSeq, "execute", [{ type: "text", text: "finish" }]))
     const prepared = await t.fake.drive.prepared({ sessionID: SESSION, assistantMessageID: id("execute"), attempt: 0,
         revision: t.f.revision, boundary: t.f.model, request: request([t.a, t.b, t.r]) })
     await t.accounting.prepared(prepared!)
@@ -558,7 +615,7 @@ test("T-ACC prepared cut: usage arriving after application receives its own boun
         meta: { v: ICM_RECORD_META_VERSION, kind: "tool", source: "extract-distill", form: "extract-distill" } }], delta: valued.delta }
     const committed = await t.fake.domain.commit(SESSION, batch)
     assert.ok(committed.ok)
-    t.accounting.observeCommit(SESSION, batch, committed, 3)
+    t.accounting.observeCommit(SESSION, batch, committed, executeSeq)
     t.fake.drive.reading({ assistantMessageID: id("execute"), tokens: usage(49999) })
     const reading = (await t.fake.domain.readings(SESSION, {})).find((reading) => reading.assistantMessageID === id("execute"))!
     assert.equal(reading.revision, t.f.revision)
@@ -772,8 +829,8 @@ test("T-CB4 management read is admitted BEFORE I/O from its last measured durati
 test("T-LATE throwing project retains real request/source proof and same-valuation token observations, never a fabricated figure", async () => {
     const t = await setup({}, "managed source ".repeat(300)), shellID = id("late_shell")
     const text = 'The following shell command was executed by the user:\n<shell id="late" state="completed" command="echo hi">\nRAW\n</shell>'
-    t.fake.drive.append({ seq: 3, message: decodeRow({ id: shellID, type: "synthetic", text, metadata: { source: "shell", shellID: "late", state: "completed" }, time: { created: 300 } }) })
-    t.fake.drive.append(native(4, "late_request"))
+    t.fake.drive.append({ seq: t.fake.drive.snapshot().clock + 1, message: decodeRow({ id: shellID, type: "synthetic", text, metadata: { source: "shell", shellID: "late", state: "completed" }, time: { created: 300 } }) })
+    t.fake.drive.append(native(t.fake.drive.snapshot().clock + 1, "late_request"))
     const context: ContextDomain = { ...t.fake.domain, bodies: async (...args) => {
         if (args[1]?.includes(shellID)) throw new Error("synthetic evidence failed")
         return t.fake.domain.bodies(...args)
@@ -813,8 +870,8 @@ test("T-LATE throwing project retains real request/source proof and same-valuati
 for (const newRow of [false, true]) test(`T-LATE held project cannot publish over ${newRow ? "a newer logical row" : "the second project on its own row"}`, async () => {
     const t = await setup(), shellID = id("held_shell")
     const text = 'The following shell command was executed by the user:\n<shell id="held" state="completed" command="echo hi">\nRAW\n</shell>'
-    t.fake.drive.append({ seq: 3, message: decodeRow({ id: shellID, type: "synthetic", text, metadata: { source: "shell", shellID: "held", state: "completed" }, time: { created: 300 } }) })
-    t.fake.drive.append(native(4, "first_request"))
+    t.fake.drive.append({ seq: t.fake.drive.snapshot().clock + 1, message: decodeRow({ id: shellID, type: "synthetic", text, metadata: { source: "shell", shellID: "held", state: "completed" }, time: { created: 300 } }) })
+    t.fake.drive.append(native(t.fake.drive.snapshot().clock + 1, "first_request"))
     let release!: () => void, entered!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve }), started = new Promise<void>((resolve) => { entered = resolve })
     const context: ContextDomain = { ...t.fake.domain, bodies: async (...args) => {
@@ -828,7 +885,7 @@ for (const newRow of [false, true]) test(`T-LATE held project cannot publish ove
     const rejected = assert.rejects(old, /superseded/)
     await started
     assert.equal(accounting.request(t.slot)!.figure, undefined)
-    if (newRow) { t.fake.drive.append(native(5, "second_request")); await accounting.preRender(t.f); assert.equal(accounting.request(t.slot), undefined) }
+    if (newRow) { t.fake.drive.append(native(t.fake.drive.snapshot().clock + 1, "second_request")); await accounting.preRender(t.f); assert.equal(accounting.request(t.slot), undefined) }
     const tail = canonical("user", undefined, [{ type: "text", text: "current hook suffix" }]), sent = request([t.a, t.b, t.r, tail])
     const answer = await accounting.project({ ...t.f, assistantMessageID: id(newRow ? "second_request" : "first_request"), attempt: 0, request: sent, sources: t.sources })
     const current = accounting.getFrame(SESSION)!
@@ -1126,10 +1183,10 @@ test("T-ACC ordinary synthetic reads are bounded; native task correlation is a l
     try {
         const t = await setup(), child = "ses_lazy_child", callbackID = id("lazy_callback")
         const input = { description: "work" }, receipt = "started"
-        t.fake.drive.append(native(3, "lazy_launch", [{ type: "tool", id: "call_lazy", name: "subagent", time: { created: 300, completed: 301 },
+        t.fake.drive.append(native(t.fake.drive.snapshot().clock + 1, "lazy_launch", [{ type: "tool", id: "call_lazy", name: "subagent", time: { created: 300, completed: 301 },
             state: { status: "completed", input, content: [{ type: "text", text: receipt }], metadata: { status: "running", sessionID: child, notificationID: callbackID } } }]))
         const text = `<subagent sessionID="${child}" state="completed" description="work">\n${"result ".repeat(500)}\n</subagent>`
-        t.fake.drive.append({ seq: 4, message: decodeRow({ id: callbackID, type: "synthetic", text, description: "work",
+        t.fake.drive.append({ seq: t.fake.drive.snapshot().clock + 1, message: decodeRow({ id: callbackID, type: "synthetic", text, description: "work",
             metadata: { source: "subagent", childID: child, state: "completed" }, time: { created: 400 } }) })
         const launch = canonical("assistant", id("lazy_launch"), [{ type: "tool-call", id: "call_lazy", name: "subagent", input }])
         const done = canonical("tool", undefined, [{ type: "tool-result", id: "call_lazy", name: "subagent", result: { type: "text", value: receipt } }])
@@ -1217,7 +1274,8 @@ test("T-C9 zero -> grow -> accepted removal -> grow -> restart saves v1's effect
         author: { kind: "preparation" }, state, rebase: ({ state: fresh }) => ({ ...fresh, accumulationAnchor: state.accumulationAnchor }) })
     assert.equal(zero.status, "committed"); if (zero.status !== "committed") return
     t.slot.ownerState = zero.state; observeStateOnlyAccountingCommit(t.slot, initial.revision, { ok: true, revision: zero.revision })
-    const advance = async (seq: number, name: string, count: number, revision: number, shown: Message[], sources: Sources) => {
+    const advance = async (name: string, count: number, revision: number, shown: Message[], sources: Sources) => {
+        const seq = t.fake.drive.snapshot().clock + 1 // later commits name this row as their author
         t.fake.drive.append(native(seq, name, [{ type: "text", text: name }]))
         await t.fake.drive.prepared({ sessionID: SESSION, assistantMessageID: id(name), attempt: 0,
             revision, boundary: t.f.model, request: request(shown) })
@@ -1227,9 +1285,9 @@ test("T-C9 zero -> grow -> accepted removal -> grow -> restart saves v1's effect
         const map = new Map(sources); map.set(answer, { row: id(name) })
         const f = { ...t.f, revision, reading }
         await t.accounting.preRender(f); await t.project([...shown, answer], map, f)
-        return { f, answer, sources: map, shown: [...shown, answer] }
+        return { f, answer, sources: map, shown: [...shown, answer], seq }
     }
-    const grown = await advance(3, "growth_one", 13_000, zero.revision, [t.a, t.b, t.r], t.sources)
+    const grown = await advance("growth_one", 13_000, zero.revision, [t.a, t.b, t.r], t.sources)
     assert.equal(policy.accumulationCounter, 3_000)
     const preliminary = await application(t, "small"), counter = t.accounting.select(SESSION,
         { kind: "application", projected: policy, basis: preliminary.basis }).counter
@@ -1249,12 +1307,12 @@ test("T-C9 zero -> grow -> accepted removal -> grow -> restart saves v1's effect
     assert.ok(committed.result.ok); if (!committed.result.ok) return
     assert.equal(writes, 1, "the application's K8 is atomic; no companion/no-op state write")
     assert.equal(decodeIcmV2State(batch.state).accumulationAnchor, effectiveAccumulationAnchor(v1))
-    t.accounting.observeCommit(SESSION, batch, committed.result, 3)
+    t.accounting.observeCommit(SESSION, batch, committed.result, grown.seq) // the operator commit is authored by growth_one
     t.accounting.applied(SESSION, undefined, committed.result.revision)
     armPostManagementBaseline(policy, after.view.messages, adjustment.count, 0, adjustment)
     assert.equal(policy.accumulationCounter, v1.accumulationCounter)
     ;(t.b.content[0] as any).result.value = "small"
-    const final = await advance(4, "growth_two", adjustment.count + 2_000, committed.result.revision, grown.shown, grown.sources)
+    const final = await advance("growth_two", adjustment.count + 2_000, committed.result.revision, grown.shown, grown.sources)
     assert.equal(policy.accumulationCounter, 5_000)
     const raw = await t.fake.domain.view(SESSION, { presented: false, boundary: "latest" })
     const loaded = await loadIcmV2State(t.fake.domain, SESSION, raw)

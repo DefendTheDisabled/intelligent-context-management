@@ -29,15 +29,15 @@ async function harness(rows: ReturnType<typeof row>[]) {
     entry.policy = createSessionState()
     entry.policy.sessionId = SESSION
     const reads: readonly string[][] = []
-    const calls = reads as string[][]
+    const calls = reads as string[][], publications: string[][] = []
     let readGate: (() => Promise<void>) | undefined
     const observation = createIcmV2Observation({ ...core.domain, bodies: async (...args) => {
         calls.push([...(args[1] ?? [])])
         await readGate?.()
         return core.domain.bodies(...args)
-    } }, log as Logger)
+    } }, log as Logger, { pending: () => [], observed: (_id, rows) => publications.push(rows.map((row) => row.id)) })
     const view = await core.domain.view(SESSION, { presented: false, boundary: "latest" })
-    return { core, entry, state: entry.policy, observation, reads, view,
+    return { core, entry, state: entry.policy, observation, reads, publications, view,
         setReadGate: (gate?: () => Promise<void>) => { readGate = gate } }
 }
 
@@ -208,10 +208,57 @@ test("M2b observer: a native base turn needs no body read; missing synthetic bod
     const ghost = { seq: 2, id: mid("gone"), type: "synthetic" as const, keepOnly: false }
     await assert.doesNotReject(h.observation.seed(SESSION, h.entry, { ...h.view, rows: [...h.view.rows, ghost] }))
     assert.equal(h.state.historyHoldsNotice, false)
-    h.entry.released = true
-    h.state.historyHoldsNotice = true
+})
+
+// Part 2 removed the released flag: owner.setAside fans out to observation.forget(entry), and a seed prepared before
+// that point must not publish into the set-aside entry. The sentinel `true` is what a late publish would overwrite.
+test("M2b observer: a seed in flight when its entry is forgotten does not republish; the same seed without forget does", async () => {
+    const h = await harness([row(1, "u", "user", { text: "goal" })])
     await h.observation.seed(SESSION, h.entry, h.view)
-    assert.equal(h.state.historyHoldsNotice, true, "a released entry is not republished")
+    const ghost = { seq: 2, id: mid("gone"), type: "synthetic" as const, keepOnly: false }
+    const inFlight = async (forget: boolean) => {
+        h.state.historyHoldsNotice = true
+        let release!: () => void, entered!: () => void
+        const waiting = new Promise<void>((done) => release = done)
+        const reached = new Promise<void>((done) => entered = done)
+        h.setReadGate(async () => { entered(); await waiting })
+        const late = h.observation.seed(SESSION, h.entry, { ...h.view, rows: [...h.view.rows, ghost] })
+        await reached
+        if (forget) h.observation.forget(h.entry)
+        h.setReadGate()
+        release()
+        await late
+    }
+    await inFlight(true)
+    assert.equal(h.state.historyHoldsNotice, true, "a set-aside entry is not republished by a seed prepared before it")
+    await h.observation.seed(SESSION, h.entry, h.view) // forget cleared the observation: re-establish it so both arms start alike
+    await inFlight(false)
+    assert.equal(h.state.historyHoldsNotice, false, "control: without forget the same seed publishes its observation")
+})
+
+test("M2b observer: a cold seed in flight with a dropped policy publishes nothing; the live control publishes", async () => {
+    for (const dropped of [true, false]) {
+        const h = await harness([row(1, "u", "user", { text: "goal" })])
+        // No preceding seed: both the captured and current observation are
+        // undefined even after forget. The policy guard has an independent duty.
+        h.state.historyHoldsNotice = true
+        const ghost = { seq: 2, id: mid("gone"), type: "synthetic" as const, keepOnly: false }
+        let release!: () => void, entered!: () => void
+        const waiting = new Promise<void>((done) => release = done)
+        const reached = new Promise<void>((done) => entered = done)
+        h.setReadGate(async () => { entered(); await waiting })
+        const late = h.observation.seed(SESSION, h.entry, { ...h.view, rows: [...h.view.rows, ghost] })
+        await reached
+        if (dropped) {
+            h.entry.policy = null // exact publication-contract value installed by lifecycle.drop
+            h.observation.forget(h.entry)
+        }
+        h.setReadGate(); release()
+        await assert.doesNotReject(late, "a revoked seed must be a quiet non-publication, not a null-policy crash")
+        assert.equal(h.publications.length, dropped ? 0 : 1)
+        assert.equal(h.state.historyHoldsNotice, dropped,
+            "only a live seed may replace the captured policy's sentinel observation")
+    }
 })
 
 test("M2b receipt metadata: reuse seeds and read once only for a newly observed own row, without first-sight credit", async () => {

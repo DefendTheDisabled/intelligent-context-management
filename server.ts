@@ -56,7 +56,6 @@ const plugin: Plugin = {
                 defer: activation.defer,
                 readHostPermissions: false,
             })
-            if (!config.enabled) return cleanup
             const logger = new Logger(config.debug, config.snapshots, false)
             registration = await activateIcmV2Services(ctx, {
                 activation,

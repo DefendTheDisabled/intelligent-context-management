@@ -5,6 +5,7 @@ import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context
 import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { createIcmV2DriverServices } from "../lib/host/v2/driver-services"
 import { createIcmV2Owner } from "../lib/host/v2/owner"
+import { createIcmV2Lifecycle } from "../lib/host/v2/lifecycle"
 import { createIcmV2RequestDriver, type IcmV2ContextEvent } from "../lib/host/v2/request-driver"
 import { createIcmV2Observation } from "../lib/host/v2/observation"
 import { createAppliedCallReconciler } from "../lib/host/v2/applied-calls"
@@ -30,6 +31,21 @@ export const initialRows = () => [
     row(3, "reading", "assistant", { content: [{ type: "text", text: "findings" }], tokens: usage() }),
 ]
 export const request = (messages: Message[]): LLMRequest => ({ messages, system: [], tools: [] } as unknown as LLMRequest)
+
+/** Exercise the lifecycle component's existing warm-restore contract, not a Core
+ * return event. Unlike drop/return, restore publishes a successor without mutating
+ * the captured entry's policy. This isolates slot identity from policy identity. */
+export async function restoreLifetime(h: ServicesFixture) {
+    const previous = h.owner.sessions.get(SESSION)!
+    const policy = previous.policy
+    const lifecycle = createIcmV2Lifecycle({ context: h.context, sessions: h.owner.sessions,
+        reader: h.services.reader, invalidatePlaceholders() {}, queueDropped() {}, log() {} })
+    const next = await lifecycle.restore(SESSION, await h.context.view(SESSION, { presented: false, boundary: "latest" }))
+    assert.ok(next?.policy)
+    assert.notEqual(next, previous)
+    assert.equal(previous.policy, policy, "warm restore does not revoke by nulling the old policy")
+    return next
+}
 
 export interface ServicesFixture {
     config: ReturnType<typeof deepCloneConfig>
@@ -70,7 +86,9 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     synthetic?: Parameters<typeof createIcmV2RequestDriver>[0]["synthetic"]
     snapshot?: Parameters<typeof createFake>[1]["snapshot"]
     core?: ReturnType<typeof createFake>
-    releaseLifecycle?: true
+    /** Mirror assembly.ts's lifecycle ports: invalidate selection and AP work at the START of each lifecycle event
+     * and never at the end of a reconcile. The default invalidates at the end of each successful reconcile. */
+    assemblyLifecycle?: true
     reading?: Reading
     wrapCommit?: (commit: ContextDomain["commit"]) => ContextDomain["commit"]
     wrapView?: (view: ContextDomain["view"]) => ContextDomain["view"]
@@ -152,17 +170,17 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
             return (async () => { await services.prepareRestoreSelection(f); await restore() })()
         },
         observeFacts: driver.observeFacts, observe: observation.seed, enrollmentReady: () => true,
-        // Operator lifetime tests mirror assembly.ts's release-forgetting ports,
-        // rather than retaining the released lifetime's AP work in the new entry.
-        observeLifecycle: inputs.releaseLifecycle ? (event) => {
-            const entry = owner.sessions.get(event.sessionID)
-            if (event.type === "release") {
-                applied.forget(event.sessionID); driver.forget(event.sessionID); services.forget(event.sessionID)
-                if (entry) observation.forget(entry)
-            } else { applied.invalidate(event.sessionID); services.invalidateSelection(event.sessionID) }
-        } : undefined,
+        // Mirrors assembly.ts: owner.setAside (a Core handover the host reacted to, or a
+        // refused handed-over write) drops the lifetime and then forgets its activation-local
+        // work, so a returned entry never inherits the old lifetime's AP, driver or observation state.
+        forget: (sessionID, entry) => {
+            applied.forget(sessionID); driver.forget(sessionID); services.forget(sessionID)
+            if (entry) observation.forget(entry)
+        },
+        observeLifecycle: inputs.assemblyLifecycle
+            ? (event) => { applied.invalidate(event.sessionID); services.invalidateSelection(event.sessionID) } : undefined,
         invalidatePlaceholders: (sessionID) => {
-            if (!inputs.releaseLifecycle) { applied.invalidate(sessionID); services.invalidateSelection(sessionID) }
+            if (!inputs.assemblyLifecycle) { applied.invalidate(sessionID); services.invalidateSelection(sessionID) }
         },
         queueDropped: services.queueDropped,
         log: (text, data) => { logs.push(text); details.push({ text, data }) }, warn: (text) => logs.push(text),

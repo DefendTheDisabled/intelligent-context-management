@@ -540,20 +540,16 @@ test("C-5: readiness and v1 enrollment rules; primary disabled name still enroll
 })
 
 test("C-5: each ownership gate discriminates independently", async () => {
-    const cfg = config()
-    cfg.enabled = false
-    const disabled = harness(undefined, { cfg })
-    for (const candidate of [disabled]) {
-        assert.equal(
-            await candidate.owner.registration.owns(SESSION, facts().agent, facts().model),
-            false,
-        )
-        assert.equal(candidate.owner.sessions.size, 0)
-    }
+    // Part 2: `enabled: false` is no longer a term of this regular owner's predicate. A disabled
+    // activation never builds this owner; it registers the minimal declining owner instead
+    // (activation-services.ts, via FOUNDATION_OWNER), so the old "enabled gate" case has no subject here.
+    // A missing agent is OWNED: Core passes the agent through unchanged and an empty value must never
+    // hand an enrolled session over (the old expectation, `false`, is exactly the W-3 defect).
     assert.equal(
         await harness().owner.registration.owns(SESSION, "" as never, facts().model),
-        false,
+        true,
     )
+    // Control for the case above: a configured disabled name still declines, so `true` is not vacuous.
     const cfg2 = config()
     cfg2.contextAwareness.disabledAgents = ["build"]
     assert.equal(
@@ -617,9 +613,19 @@ test("C-5: first preRender changes the init-only template once, not on every rev
 test("C-5: per-plugin ctx identity, API failure, ordinary failure and absent capability", async () => {
     const h = harness()
     const wrong = harness(h.core, { context: h.core.asOwner("other-plugin") })
-    await wrong.owner.register()
-    await h.core.drive.enroll(facts())
+    // Part 2: Core binds the register caller to the declared owner identity, so offering the ICM owner
+    // through another plugin's context is a defect rejected AT REGISTRATION (ContextOwnerMismatch), not
+    // an inactive report and not an owner that is later outvoted at commit time.
+    await assert.rejects(
+        wrong.owner.register(),
+        (error: any) => error?._tag === "ContextOwnerMismatch" && error.caller === "other-plugin" && error.owner === "icm",
+    )
+    // The real owner registers through its own context and enrolls, so the foreign refusal below is
+    // discriminating (an unenrolled session would also say not-owner, which would prove nothing).
+    await h.owner.register()
+    assert.equal(await h.core.drive.enroll(facts()), true)
     const view = await h.core.domain.view(SESSION, { presented: false })
+    assert.equal(view.owner, "icm")
     assert.deepEqual(
         await wrong.owner.context.commit(SESSION, {
             base: view.revision,
@@ -721,7 +727,9 @@ test("C-5: dispatch all four request hooks, first-process template sync, budget 
     await assert.rejects(h.owner.register(), /already registered/)
     await h.registrationHandle.dispose()
     assert.equal(h.owner.sessions.size, 0)
-    assert.equal(h.core.drive.status(), "absent")
+    // The enrolled session stays Core-gated as managed while its owner is absent: neither native
+    // compaction nor an ICM hook runs (Part 2 status object, not the old bare string).
+    assert.deepEqual(h.core.drive.status(), { enrolled: true, owner: "icm", status: "absent", mode: "managed" })
 })
 
 test("C-5: typed bus filter handles move only, abort owns its subscription", async () => {
@@ -823,7 +831,7 @@ test("T-LIFE: revert repairs only deleted invoker; records die with author, poli
     assert.ok(h.invalidations.length > 0)
 })
 
-test("T-LIFE: revert before/after author boundaries and released retirement never revives", async () => {
+test("T-LIFE: revert before/after author boundaries and a stored released retirement never revives", async () => {
     const h = await enrolled()
     const view = await h.core.domain.view(SESSION, { presented: false })
     assert.equal(
@@ -848,27 +856,64 @@ test("T-LIFE: revert before/after author boundaries and released retirement neve
     assert.equal((await h.core.domain.view(SESSION, { presented: false })).records.length, 1)
     await h.core.drive.revert(3)
     assert.equal((await h.core.domain.view(SESSION, { presented: false })).records.length, 0)
-    const other = await enrolled()
-    const current = await other.core.domain.view(SESSION, { presented: false })
-    await other.core.domain.commit(SESSION, {
-        base: current.revision,
-        author: { kind: "operator" },
-        records: [
-            {
-                kind: "replace",
-                id: "released",
-                field: "text",
-                target: { messageID: id("msg_user") },
-                value: "managed",
-            },
-        ],
-    })
-    await other.core.domain.release(SESSION)
-    await other.core.drive.revert(8)
-    assert.equal(
-        (await other.core.domain.view(SESSION, { presented: false })).records[0]?.retired?.reason,
-        "released",
-    )
+    // Part 2 has no release operation, but a stored `released` stamp must stay decodable and never revive. Only a stored
+    // snapshot can carry one, so the stamp is written into the snapshot an owner produced. The record survives the
+    // revert (its author is kept) while the commit that retired it is deleted: the `owner` control arm is revived by
+    // exactly that revert, which is what makes the `released` arm discriminate.
+    for (const reason of ["owner", "released"] as const) {
+        const writer = await enrolled()
+        const tail = writer.core.drive.snapshot().clock + 1
+        writer.core.drive.append({
+            seq: tail,
+            message: decodeRow({ id: "msg_retirer", type: "synthetic", text: "retirer", time: { created: tail } }),
+        })
+        const base = await writer.core.domain.view(SESSION, { presented: false })
+        const born = await writer.core.domain.commit(SESSION, {
+            base: base.revision,
+            author: { kind: "tool-call", messageID: id("msg_tools"), callID: "c1" },
+            records: [
+                {
+                    kind: "replace",
+                    id: "kept",
+                    field: "text",
+                    target: { messageID: id("msg_user") },
+                    value: "managed",
+                },
+            ],
+        })
+        assert.ok(born.ok)
+        const retired = await writer.core.domain.commit(SESSION, {
+            base: born.revision,
+            author: { kind: "operator" },
+            records: [],
+            retire: ["kept"],
+        })
+        assert.ok(retired.ok)
+        const snapshot = writer.core.drive.snapshot()
+        const core = createFake([], {
+            sessionID: SESSION,
+            snapshot:
+                reason === "owner"
+                    ? snapshot
+                    : {
+                          ...snapshot,
+                          entries: snapshot.entries.map((entry) =>
+                              entry.retired ? { ...entry, retired: { ...entry.retired, reason } } : entry,
+                          ),
+                      },
+        })
+        await enrolled(harness(core)) // an owner on the stored snapshot, so the revert event reaches a real reaction
+        assert.equal(
+            (await core.domain.view(SESSION, { presented: false })).records.find((record) => record.id === "kept")?.retired?.reason,
+            reason,
+            "the stamp is stored before the revert",
+        )
+        await core.drive.revert(tail)
+        assert.equal(
+            (await core.domain.view(SESSION, { presented: false })).records.find((record) => record.id === "kept")?.retired?.reason,
+            reason === "owner" ? undefined : "released",
+        )
+    }
 })
 
 test("T-LIFE: surviving/stale-epoch invoker, session shell and queue pruning without phase close", async () => {
@@ -924,7 +969,7 @@ test("T-LIFE: surviving/stale-epoch invoker, session shell and queue pruning wit
     assert.ok(h.owner.sessions.get(SESSION)!.ownerState.initControlRecord)
 })
 
-test("T-LIFE: compaction resets policy only; records, labels and high-water continue", async () => {
+test("T-LIFE: a handover and return reset policy only; records, labels and high-water continue", async () => {
     const h = await enrolled()
     const state = createIcmV2State()
     state.blockLabelHighWater = 42
@@ -942,13 +987,14 @@ test("T-LIFE: compaction resets policy only; records, labels and high-water cont
     entry.policy!.stagedOps = [op(1)]
     entry.policy!.promotedCallIds.add("call")
     entry.policy!.allPromoted = true
-    h.core.drive.append({ ...row("msg_compaction"), seq: 8 })
     const before = await h.core.domain.view(SESSION, { presented: false })
-    await h.owner.registration.hooks.lifecycle({
-        type: "compaction",
-        sessionID: SESSION,
-        boundary: 8,
-    })
+    // Native compaction is off under an accepted owner. The boundary that owes K-8 a reset is the one a real handover
+    // writes and the return keeps (owner, records and template stay). Core emits no event for either, so the reaction
+    // under test is the reconcile Core owes after a missed callback.
+    const handed = await h.core.drive.handover({}, facts())
+    assert.ok(handed)
+    assert.equal(await h.core.drive.returned(), true)
+    await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
     assert.strictEqual(entry.policy!.outputAuthority, graph)
     assert.notStrictEqual(entry.policy!.compressSummaries, summaries)
     assert.deepEqual(entry.policy!.compressSummaries, [])
@@ -959,9 +1005,11 @@ test("T-LIFE: compaction resets policy only; records, labels and high-water cont
     const after = await h.core.domain.view(SESSION, { presented: false })
     assert.deepEqual(after.template, before.template)
     assert.deepEqual(
-        after.rows.map((row) => row.ordinal),
+        after.rows.slice(0, before.rows.length).map((row) => row.ordinal),
         before.rows.map((row) => row.ordinal),
+        "the rows that existed before keep their ordinals; the boundary and its copies come after them",
     )
+    assert.equal(entry.ownerState.compactionProcessedSeq, handed.boundary.seq)
     assert.equal(entry.ownerState.blockLabelHighWater, 42)
     assert.equal(entry.ownerState.managementCycleCount, 5)
     assert.equal(entry.ownerState.resetCount, 4)
@@ -1010,7 +1058,7 @@ test("T-LIFE: invoker is exact by seq, source class and call ID; capacity phase 
     }
 })
 
-test("T-LIFE: release drops session, reenroll is released-only and starts fresh", async () => {
+test("T-LIFE: set-aside drops the session; handover and return start a fresh entry that keeps block IDs", async () => {
     const h = await enrolled()
     const entry = h.owner.sessions.get(SESSION)!
     const seed = await h.core.domain.view(SESSION, { presented: false })
@@ -1039,21 +1087,21 @@ test("T-LIFE: release drops session, reenroll is released-only and starts fresh"
         ).ok,
         true,
     )
-    const before = await h.core.domain.view(SESSION, { presented: false })
-    assert.deepEqual(await h.owner.reenroll(SESSION), { ok: false, reason: "not-released" })
-    assert.deepEqual(await h.core.domain.view(SESSION, { presented: false }), before)
-    assert.strictEqual(h.owner.sessions.get(SESSION), entry)
-    await h.core.domain.release(SESSION)
-    assert.equal(entry.released, true)
+    // Part 2 has no release or reenroll. Leaving ICM is a handover, the owner's set-aside drops the entry, and Core's
+    // enroll is the return once owns answers true again. Records are KEPT across all of it, so the block-ID census
+    // that bounds the next block ID still sees b5 (and ignores the malformed non-numeric one).
+    assert.ok(await h.core.drive.handover({}, facts()))
+    assert.equal(h.core.drive.status().mode, "native")
+    h.owner.setAside(SESSION)
+    assert.equal(entry.policy, null)
     assert.equal(h.owner.sessions.size, 0)
-    assert.equal(await h.core.drive.enroll(facts()), false) // Core, not owns, gates release
-    assert.deepEqual(await h.owner.reenroll(SESSION), { ok: true })
-    await h.core.drive.enroll(facts())
+    assert.equal(await h.core.drive.enroll(facts()), true, "owns answers true again, so Core's enroll is the return")
+    assert.equal(h.core.drive.status().mode, "managed")
     await h.owner.registration.hooks.preRender(facts())
     assert.notStrictEqual(h.owner.sessions.get(SESSION), entry)
     assert.equal(h.owner.sessions.get(SESSION)?.ownerState.blockLabelHighWater, 5)
     assert.equal(h.owner.sessions.get(SESSION)?.policy?.outputAuthority.nextCompressBlockId, 6)
-    assert.deepEqual(await harness().owner.reenroll(SESSION), { ok: false, reason: "not-released" })
+    assert.doesNotThrow(() => harness().owner.setAside(SESSION), "setting aside a session the owner never held is a no-op")
 })
 
 test("T-LIFE: fork remaps K-8, child seq gaps; missed callback repairs by seq, writes only on change", async () => {
@@ -1071,23 +1119,25 @@ test("T-LIFE: fork remaps K-8, child seq gaps; missed callback repairs by seq, w
     }
     state.importedCompanions = [2, 6]
     await writeState(h, state)
+    // Revisions share the durable clock with rows, so the appended rows take the next seqs the clock allows.
+    const unsettledSeq = h.core.drive.snapshot().clock + 1, plainSeq = unsettledSeq + 1
     h.core.drive.append({
-        seq: 8,
+        seq: unsettledSeq,
         message: decodeRow({
             id: "msg_unsettled",
             type: "assistant",
             agent: "build",
             model: facts().model,
             content: [{ type: "text", text: "unfinished" }],
-            time: { created: 8 },
+            time: { created: unsettledSeq },
         }),
     })
-    h.core.drive.append(plainRow(9))
+    h.core.drive.append(plainRow(plainSeq))
     for (const missed of [false, true]) {
         const forked = h.core.drive.fork({
             sessionID: sid(`ses_child_${missed}`),
             eventID: `evt_fork_${missed}`,
-            through: 9,
+            through: plainSeq,
         })
         const childCore = createFake([], {
             sessionID: forked.event.sessionID,
@@ -1100,11 +1150,11 @@ test("T-LIFE: fork remaps K-8, child seq gaps; missed callback repairs by seq, w
         )
         const view = await childCore.domain.view(forked.event.sessionID, { presented: false })
         assert.equal(
-            view.rows.some((row) => row.seq === 8),
+            view.rows.some((row) => row.seq === unsettledSeq),
             false,
         )
         assert.equal(
-            view.rows.some((row) => row.seq === 9),
+            view.rows.some((row) => row.seq === plainSeq),
             true,
         )
         const mapped = new Map(forked.event.rows).get(id("msg_tools"))
@@ -1125,7 +1175,7 @@ test("T-LIFE: fork remaps K-8, child seq gaps; missed callback repairs by seq, w
     }
 })
 
-test("T-LIFE: reconcile missed revert/release, write rejection stays pending without optimistic K-8 install", async () => {
+test("T-LIFE: reconcile missed revert/handover-return, write rejection stays pending without optimistic K-8 install", async () => {
     const h = await enrolled()
     const state = createIcmV2State()
     state.initManagementUsedThisEpoch = true
@@ -1166,18 +1216,21 @@ test("T-LIFE: reconcile missed revert/release, write rejection stays pending wit
     )
     await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
     assert.equal(h.owner.sessions.get(SESSION)?.ownerState.initControlRecord, null)
-    await h.core.domain.release(SESSION)
-    // Restore an intentionally stale in-memory entry to model a missed release.
-    h.owner.sessions.set(SESSION, entry)
+    // A missed handover and return. Core emits no event for either, so the owner's entry is stale by construction; the
+    // reconcile Core owes repairs it in place. The return boundary owes K-8 a reset and the same entry is kept.
+    const handed = await h.core.drive.handover({}, facts())
+    assert.ok(handed)
+    assert.equal(await h.core.drive.returned(), true)
     const error = await h.owner.registration.hooks
         .lifecycle({ type: "reconcile", sessionID: SESSION })
         .catch((error: unknown) => error)
     assert.equal(
         error,
         undefined,
-        "missed-release reconciliation succeeds without a callback error",
+        "missed handover-and-return reconciliation succeeds without a callback error",
     )
-    assert.equal(h.owner.sessions.size, 0)
+    assert.strictEqual(h.owner.sessions.get(SESSION), entry)
+    assert.equal(entry.ownerState.compactionProcessedSeq, handed.boundary.seq)
 })
 
 test("T-LIFE: restart/import never restores transient phases, grants, queue or load population", async () => {
@@ -1468,9 +1521,12 @@ test("S-4: rejected template commits remain unchecked but never skip M2 preRende
     )
 })
 
-test("S-3 bounded repair: rejected compaction state write does not install its local reset", async () => {
+test("S-3 bounded repair: rejected return-boundary state write does not install its local reset", async () => {
     const h = await enrolled()
-    h.core.drive.append({ ...row("msg_compaction"), seq: 8 })
+    // Native compaction is off under an accepted owner: the boundary that owes K-8 a reset is a real handover's, kept
+    // by the return. Core emits no event for it, so the reaction under test is the reconcile Core owes.
+    assert.ok(await h.core.drive.handover({}, facts()))
+    assert.equal(await h.core.drive.returned(), true)
     const failing = harness(h.core, {
         context: {
             ...h.core.domain,
@@ -1483,11 +1539,7 @@ test("S-3 bounded repair: rejected compaction state write does not install its l
     entry.policy!.stagedOps = [op(1)]
     failing.owner.sessions.set(SESSION, entry)
     await assert.rejects(
-        failing.owner.registration.hooks.lifecycle({
-            type: "compaction",
-            sessionID: SESSION,
-            boundary: 8,
-        }),
+        failing.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION }),
         IcmV2CommitRejected,
     )
     assert.equal(entry.policy!.contextAwareness.managementPhaseActive, true)
@@ -1652,26 +1704,33 @@ for (const newer of [false, true]) test(`R62: no-write reconcile ${newer ? "pres
     assert.deepEqual(actual, expected, "an old no-write continuation must not roll back accepted Core-derived state")
 })
 
-for (const mode of ["release", "dispose"] as const) test(`R62: ${mode} during a held no-write reconcile cannot republish`, async (t) => {
+// Part 2 has no release: leaving ICM is a handover, and the owner's set-aside (assembly's answer to Core's handed-over
+// refusal, or the preRender W-1 check) is what drops the entry the held reaction still points at.
+for (const mode of ["set-aside", "dispose"] as const) test(`R62: ${mode} during a held no-write reconcile cannot republish`, async (t) => {
     const core = createFake(nativeRows(), { sessionID: SESSION }), gate = r62ReadingsGate(core)
     const h = await enrolled(harness(core, { context: gate.context }))
     gate.arm()
     const pending = h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
     await gate.reached
     const invalidations = h.invalidations.length
-    const stopping = mode === "release" ? core.domain.release(SESSION) : h.registrationHandle.dispose()
-    let released = false
+    const stopping = mode === "set-aside"
+        ? (async () => {
+            assert.ok(await core.drive.handover({}, facts()))
+            h.owner.setAside(SESSION)
+        })()
+        : h.registrationHandle.dispose()
+    let native = false
     try {
         await new Promise<void>((resolve) => setImmediate(resolve))
-        released = (await core.domain.view(SESSION, { presented: false })).released
+        native = core.drive.status().mode === "native"
     } finally { gate.resume() }
     const results = await Promise.allSettled([pending, stopping])
     const published = h.invalidations.length - invalidations
-    t.diagnostic(JSON.stringify({ mode, released, results, published, retained: h.owner.sessions.has(SESSION) }))
-    if (mode === "release") assert.equal(released, true, "the real Core release precedes resuming the old read")
+    t.diagnostic(JSON.stringify({ mode, native, results, published, retained: h.owner.sessions.has(SESSION) }))
+    if (mode === "set-aside") assert.equal(native, true, "the real Core handover precedes resuming the old read")
     assert.equal(results[1].status, "fulfilled")
     assert.equal(h.owner.sessions.has(SESSION), false)
-    assert.equal(published, 0, "even publication subsequently erased by release/disposal is forbidden")
+    assert.equal(published, 0, "even publication subsequently erased by set-aside/disposal is forbidden")
 })
 
 test("R-3: queue staging during a lifecycle reader await is preserved by identity", async () => {

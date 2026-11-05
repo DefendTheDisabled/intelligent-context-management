@@ -1295,7 +1295,6 @@ const rv = (r: Record<string, unknown>): any => ({
 })
 const metaView = (boundary: number, records: any[]): any => ({
     revision: 1,
-    released: false,
     population: { boundary, skipped: [] },
     rows: [],
     records,

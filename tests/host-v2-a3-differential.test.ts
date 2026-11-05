@@ -214,7 +214,7 @@ async function assembled(c: Case) {
             const prepared = await core.drive.prepared({ sessionID: SESSION, assistantMessageID: id as any, attempt,
                 revision: loaded.revision, boundary: "latest", request })
             assert.ok(prepared)
-            assert.equal(core.drive.status(), "active", "fake hook failure/timeout is not a passing empty observation")
+            assert.equal(core.drive.status().status, "active", "fake hook failure/timeout is not a passing empty observation")
             causal.push(`prepared:${id}:${attempt}`)
             return { request, tail: textOf(event.tail!), visible: [...inbox.values()]
                 .filter((notice) => request.messages.some((message: Message) => message.id === notice.id))

@@ -21,6 +21,7 @@ import type { FinishedGraph } from "./compile"
 import type { CoreRecord } from "./types"
 import { beginIcmApplication, type IcmV2Application } from "../state-commit"
 import { planWithholdingRecovery, type WithholdingPublicationFence } from "../withholding"
+import { commitRefusalMessage } from "../handover"
 
 /** The accounting kernel prices the whole G/G' views with these ACTUAL input
  * overlays, not by re-running render-time CP-077 during its hiding lag. */
@@ -89,7 +90,7 @@ async function applying<T>(core: RecordCore, sessionID: string, slot: RecordsSes
     const operation = beginIcmApplication(core, sessionID, slot)
     try { return await work(operation) }
     catch (error) {
-        if (!operation.dispatched || slot.released) operation.finish()
+        if (!operation.dispatched) operation.finish()
         else { try { operation.suspend() } catch { operation.finish() } }
         throw error
     }
@@ -224,10 +225,11 @@ export function recordsToolBridge(
                         },
                     },
                 )
-            if (!result.ok)
-                throw new CorePreInstallRefusal(
-                    `ICM Core refused records: ${JSON.stringify(result.rejected)}`,
-                )
+            if (!result.ok) {
+                const refusal = new CorePreInstallRefusal(`Core rejected ICM management: ${JSON.stringify(result.rejected)}`)
+                refusal.message = commitRefusalMessage(result, refusal.message)
+                throw refusal
+            }
             if (correction && !correction.ok)
                 logger.warn("ICM normalization correction rejected; initial commit is applied", {
                     rejected: correction.rejected,

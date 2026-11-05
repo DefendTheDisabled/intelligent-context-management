@@ -20,6 +20,7 @@ import type { IcmV2Accounting } from "./accounting"
 import type { RecordApplicationValued } from "./records/tool-bridge"
 import { refreshAccountingFacts, type AccountingFacts } from "./accounting-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
+import { readHandoverBoundary, scopeToHandover, commitRefusalMessage } from "./handover"
 
 /** Existing ACF S14 wire subset. Revisions are opaque; reset replaces the baseline.
  * Encoded rows are inspected only for dependency metadata, never retained. */
@@ -30,6 +31,8 @@ export type SessionChanges = (input: { sessionID: Session.ID; after?: string }) 
 interface Dependencies { rows: Set<string>; children: Set<string> }
 interface Qualified extends Dependencies { cursor: string; recordRevision: number; model: string; metadata: ReadonlyMap<string, string> }
 const modelKey = (facts: PreRenderFacts) => JSON.stringify([facts.model.providerID, facts.model.id])
+const scopeChanges = (change: Awaited<ReturnType<SessionChanges>>, boundary: number | null | undefined) =>
+    boundary == null ? change : { ...change, entries: change.entries.filter((entry) => entry.seq >= boundary) }
 const hasWithholding = (view: View) => view.records.some((entry) => !entry.retired && !entry.masked &&
     (entry.meta as { kind?: string } | undefined)?.kind === "withholding")
 function dependencies(basis: Pick<PolicyBasis, "mapped" | "view">, sessionID: string, ids?: ReadonlySet<string>): Dependencies {
@@ -132,7 +135,7 @@ export function createWithholdingRecovery(options: {
      * A delta may predate the caller's raw basis; reject an obsolete decision, not
      * a stable decision whose already-observed change also appears in that delta.
      * No body or extra cursor is retained across invocations. */
-    const publication = (id: Session.ID, basis: Pick<PolicyBasis, "mapped" | "view">,
+    const publication = (id: Session.ID, basis: Pick<PolicyBasis, "mapped" | "view" | "handoverBoundary">,
         ids: readonly string[], proof?: Pick<Qualified, "cursor" | "rows" | "metadata"> & { strict?: Dependencies }) => {
         const deps = dependencies(basis, id, new Set(ids)), known = proof ?? qualified.get(id)
         const byID = new Map(basis.mapped.messages.map((message) => [message.info.id, message]))
@@ -147,7 +150,7 @@ export function createWithholdingRecovery(options: {
         const stamps = new Map([...deps.rows].map((row) => [row, dependencyMetadata(basis.mapped, row, byID)]))
         return async () => {
             if (!options.changes) throw new Error("ICM live withholding recovery requires the existing S14 session.changes capability")
-            const change = await options.changes({ sessionID: id, after: cursor })
+            const change = scopeChanges(await options.changes({ sessionID: id, after: cursor }), basis.handoverBoundary)
             if (proof?.strict && cursor && withholdingChangesAffect(change, proof.strict))
                 throw new Error("ICM withholding dependencies changed during recovery; retry from fresh evidence")
             const observed = retainedMetadata(deps, observedMetadata(change, cursor ? known!.metadata : undefined), change.reset)
@@ -171,10 +174,11 @@ export function createWithholdingRecovery(options: {
         publication, publicationFence,
         async run(facts: PreRenderFacts, supplied?: View, admitted?: IcmV2Application, valid?: () => void): Promise<View | undefined> {
             const warm = options.getSlot(facts.sessionID)
-            if (supplied ? !hasWithholding(supplied) : !warm?.accounting?.withholdingIDs?.size) {
+            const scoped = supplied && scopeToHandover(supplied, await readHandoverBoundary(context, facts.sessionID, supplied))
+            if (scoped ? !hasWithholding(scoped) : !warm?.accounting?.withholdingIDs?.size) {
                 qualified.delete(facts.sessionID); return supplied
             }
-            const subject = warm ?? { released: false }
+            const subject = warm ?? {}
             const operation = admitted ?? beginIcmApplication(context, facts.sessionID, subject)
             const current = () => {
                 operation.check(); valid?.()
@@ -186,16 +190,16 @@ export function createWithholdingRecovery(options: {
                 const recordRevision = supplied && supplied.revision !== warm?.accounting?.expectedRevision ? supplied.revision : warm?.accounting?.recordRevision
                 const previous = qualified.get(facts.sessionID)
                 const cursor = previous?.cursor // raw change currency is session-scoped, not a record/model clock
-                const change = await changes({ sessionID: facts.sessionID, after: cursor })
+                let change = await changes({ sessionID: facts.sessionID, after: cursor })
                 current()
                 if (previous && previous.recordRevision === recordRevision &&
                     previous.model === modelKey(facts) && !withholdingChangesAffect(change, previous)) {
                     qualified.set(facts.sessionID, { ...previous, cursor: change.revision })
                     return supplied
                 }
+                // Capture the S14-time proof before a later raw read can change
+                // its mutable operands. Scoping below removes history, not recaptures it.
                 const observed = observedMetadata(change, cursor ? previous!.metadata : undefined)
-                // Capture link IDs alongside their S14-time digests, before a
-                // later raw read can observe a receipt that no longer qualifies.
                 const observedLinks = new Set(previous?.rows)
                 for (const { message } of change.entries)
                     if (message.type === "assistant" && (message.content ?? []).some((value) => value &&
@@ -214,6 +218,11 @@ export function createWithholdingRecovery(options: {
                 const read = await readPolicyView(context, facts.sessionID, slot, config, logger, facts.model, () => { current(); return true }, operation)
                 current()
                 const basis = read.basis, deps = dependencies(basis, facts.sessionID)
+                // Keep the physical cursor/reset protocol, but qualify only this
+                // basis's raw segment. The response was captured before the raw read.
+                if (basis.handoverBoundary != null) for (const entry of change.entries)
+                    if (entry.seq < basis.handoverBoundary) { observed.delete(entry.message.id); observedLinks.delete(entry.message.id) }
+                change = scopeChanges(change, basis.handoverBoundary)
                 const plan = planWithholdingRecovery(basis, { graph: basis.policyGraph.graph, regions: basis.policyGraph.regions }, slot.policy!, config, logger)
                 if (!plan.retire.length) {
                     qualified.set(facts.sessionID, { ...deps, cursor: change.revision,
@@ -235,7 +244,7 @@ export function createWithholdingRecovery(options: {
                     delta: valued.delta, withholding: plan, purpose: "withholding-recovery",
                 }, { kind: "preparation" }, { operation,
                     beforeCommit: async () => {
-                        fence = rawPublication ? await rawPublication() : await changes({ sessionID: facts.sessionID, after: change.revision })
+                        fence = rawPublication ? await rawPublication() : scopeChanges(await changes({ sessionID: facts.sessionID, after: change.revision }), basis.handoverBoundary)
                         current()
                         if (!rawPublication && withholdingChangesAffect(fence, deps))
                             throw new Error("ICM withholding dependencies changed during recovery; retry from fresh evidence")
@@ -243,31 +252,41 @@ export function createWithholdingRecovery(options: {
                     revalue: async () => { throw new Error("ICM withholding-only commit unexpectedly normalized an omission") },
                 })
                 current()
-                if (!result.result.ok) throw new Error(`ICM withholding recovery refused: ${JSON.stringify(result.result.rejected)}`)
+                if (!result.result.ok) {
+                    if (result.result.rejected.length && result.result.rejected.every((item) => item.code === "floor-window" || item.code === "stale-base")) {
+                        // Keep the prior qualification/cursor: this recovery is still owed.
+                        // The next preparation re-derives it; never retry inside the window
+                        // or turn an expected temporary refusal into a failed owner hook.
+                        logger.forSession(facts.sessionID).debug("ICM withholding recovery deferred; retrying next preparation", { rejected: result.result.rejected })
+                        return supplied
+                    }
+                    throw new Error(commitRefusalMessage(result.result))
+                }
                 const view = await context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
                 current()
                 if (view.revision !== result.result.revision) throw new Error("ICM withholding recovery was overtaken before publication")
-                const nextDependencies = dependencies({ mapped: basis.mapped, view }, facts.sessionID)
+                const currentView = scopeToHandover(view, await readHandoverBoundary(context, facts.sessionID, view))
+                const nextDependencies = dependencies({ mapped: basis.mapped, view: currentView }, facts.sessionID)
                 qualified.set(facts.sessionID, { ...nextDependencies,
                     metadata: retainedMetadata(nextDependencies, observedMetadata(fence, proof), fence.reset),
                     cursor: fence.revision, recordRevision: view.revision, model: modelKey(facts) })
                 if (warm) {
                     const draft = { accounting: warm.accounting, policy: warm.policy }
-                    refreshAccountingFacts(draft, view)
+                    refreshAccountingFacts(draft, currentView)
                     draft.accounting!.reasoning = warm.accounting?.reasoning
                     draft.accounting!.template = warm.accounting?.template
-                    await restoreRetirementFacts(draft.accounting!, view, enrollmentReading(view, facts.reading))
+                    await restoreRetirementFacts(draft.accounting!, currentView, enrollmentReading(view, facts.reading))
                     current()
                     const head = await context.view(facts.sessionID, { presented: false, boundary: "latest" })
                     current()
-                    if (head.released || head.revision !== view.revision) throw new Error("ICM withholding publication was overtaken")
+                    if (head.revision !== view.revision) throw new Error("ICM withholding publication was overtaken")
                     options.changed(facts.sessionID, view, valued, draft.accounting!)
                 }
                 logger.forSession(facts.sessionID).debug("ICM withholding recovery committed", { retired: plan.retire, rebound: plan.records.map((r) => r.id), revision: view.revision })
                 return view
             } catch (error) {
                 qualified.delete(facts.sessionID)
-                if (!admitted && operation.dispatched && warm && !warm.released && options.getSlot(facts.sessionID) === warm) operation.suspend()
+                if (!admitted && operation.dispatched && warm && options.getSlot(facts.sessionID) === warm) operation.suspend()
                 throw error
             } finally {
                 if (!admitted && operation.running) operation.finish()

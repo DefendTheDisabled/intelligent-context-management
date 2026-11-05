@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { Message } from "@opencode/ai/effect"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts, fixtureRows, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
-import { id, row, model, request, usage, harness } from "./host-v2-services-fixture"
+import { id, row, model, request, usage, harness, initialRows } from "./host-v2-services-fixture"
 import { deepCloneConfig, defaultConfig } from "../lib/config"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
@@ -52,7 +52,11 @@ test("fork reset policy: first factory context clears inherited evidence; restar
             return core
         }
         const writes: Array<{ sessionID: typeof SESSION; state: boolean }> = []
+        const [anyCore] = cores.values()
+        assert.ok(anyCore, "an adapter needs at least one C0 backend")
         const context: ContextDomain = {
+            // Every fake exposes the same frozen Core API constants; this adapter only routes sessions.
+            api: anyCore.domain.api,
             register: async (input) => {
                 registered = input
                 for (const core of cores.values()) handles.push(await core.domain.register(input))
@@ -65,8 +69,6 @@ test("fork reset policy: first factory context clears inherited evidence; restar
                 writes.push({ sessionID: sid, state: input.state !== undefined })
                 return coreFor(sid).domain.commit(sid, input)
             },
-            release: (sid) => coreFor(sid).domain.release(sid),
-            reenroll: (sid) => coreFor(sid).domain.reenroll(sid),
         }
         let onContext!: (event: IcmV2ContextEvent) => Promise<void>
         const captures: string[] = []
@@ -291,15 +293,22 @@ test("fork reset policy: first factory context clears inherited evidence; restar
 // Direct normalizer boundary cases: schema-valid K8 seeds, but every population,
 // fork horizon and seq-0 status comes from public C0 rows/drive/snapshot/view.
 // These do not claim an actual reset command or capacity-application producer.
+//
+// Boundary provenance. Native compaction is off under an accepted owner, so no case appends a native
+// compaction row beneath one. A boundary that already exists in the parent (completedAt, runningZero) is a
+// checkpoint stored BEFORE enrollment: these are pure loadIcmV2State verdicts that need a boundary at a
+// chosen sequence (20, 50 and the seq-0 status proof), which a real handover, always written at the
+// session's next sequence, cannot supply. The one boundary that exists only in the child's own history
+// ("handover") is a real handover and return in the child, so its expected marker is the real boundary seq.
 const normalizationCases: Array<{
     name: string
     kind: "own" | "immediate" | "multi-hop" | "transfer"
     marker: number | null
     completedAt?: number
     runningZero?: boolean
-    append?: number
+    handover?: true
     reset: boolean
-    normalized: number | null
+    normalized: number | null | "handover"
 }> = [
     { name: "own processed marker", kind: "own", marker: 20, completedAt: 20, reset: false, normalized: 20 },
     { name: "own later processed marker", kind: "own", marker: 100, completedAt: 20, reset: false, normalized: 100 },
@@ -308,7 +317,7 @@ const normalizationCases: Array<{
     { name: "immediate no compaction", kind: "immediate", marker: 100, reset: false, normalized: null },
     { name: "immediate covered compaction", kind: "immediate", marker: 100, completedAt: 20, reset: false, normalized: 20 },
     { name: "immediate unprocessed marker", kind: "immediate", marker: null, completedAt: 20, reset: true, normalized: 20 },
-    { name: "immediate newer than horizon", kind: "immediate", marker: 100, append: 20, reset: true, normalized: 20 },
+    { name: "immediate newer than horizon", kind: "immediate", marker: 100, handover: true, reset: true, normalized: "handover" },
     { name: "multi-hop no compaction", kind: "multi-hop", marker: 100, reset: false, normalized: null },
     { name: "multi-hop conservative reset", kind: "multi-hop", marker: 100, completedAt: 20, reset: true, normalized: 20 },
     { name: "non-fork foreign transfer", kind: "transfer", marker: 100, reset: false, normalized: null },
@@ -322,10 +331,10 @@ for (const scenario of normalizationCases) test(`fork reset normalization: ${sce
         return { seq, message: decodeRow({ ...source.message, id: id(`fork_compaction_${seq}`),
             time: { ...source.message.time, created: seq } }) }
     }
-    const h = await harness()
+    const checkpoint = scenario.completedAt !== undefined ? [compaction(scenario.completedAt, true)]
+        : scenario.runningZero ? [compaction(0, false)] : []
+    const h = await harness(undefined, checkpoint.length ? { rows: [...initialRows(), ...checkpoint] } : {})
     try {
-        if (scenario.completedAt !== undefined) h.core.drive.append(compaction(scenario.completedAt, true))
-        if (scenario.runningZero) h.core.drive.append(compaction(0, false))
         const seed = { ...createIcmV2State(), writerSessionID: SESSION, activated: true,
             checkpointEpoch: 7, managementCycleCount: 9, resetCount: 3, blockLabelHighWater: 42,
             capacityManagementOccurred: true, resetNoticeShown: true, initManagementUsedThisEpoch: true,
@@ -350,7 +359,15 @@ for (const scenario of normalizationCases) test(`fork reset normalization: ${sce
             sessionID = "ses_reset_normalization_transfer" as typeof SESSION
             core = createFake([], { sessionID, snapshot: h.core.drive.snapshot() })
         }
-        if (scenario.append !== undefined) core.drive.append(compaction(scenario.append, true))
+        let handed: Awaited<ReturnType<typeof core.drive.handover>>
+        if (scenario.handover) {
+            // The child copied the owner state, so it can really hand over and return. The boundary is newer
+            // than the fork horizon (the parent's through), the property this case is about.
+            handed = await core.drive.handover({}, facts())
+            assert.ok(handed, "the forked child must have owner state to hand over")
+            assert.equal(await core.drive.returned(), true)
+        }
+        const expectedMarker = scenario.normalized === "handover" ? handed!.boundary.seq : scenario.normalized
         const view = await core.domain.view(sessionID, { presented: false, boundary: "latest" })
         const frozen = structuredClone(view)
         const forked = scenario.kind === "immediate" || scenario.kind === "multi-hop"
@@ -363,7 +380,7 @@ for (const scenario of normalizationCases) test(`fork reset normalization: ${sce
         } }, sessionID, view)
         assert.equal(loaded.resetOwed, scenario.reset, "R50 marker/horizon verdict stays independent of the fork clamp")
         assert.deepEqual(loaded.state, { ...seed, writerSessionID: sessionID,
-            compactionProcessedSeq: scenario.normalized,
+            compactionProcessedSeq: expectedMarker,
             capacityManagementOccurred: !(forked || scenario.reset), resetNoticeShown: !(forked || scenario.reset),
             initManagementUsedThisEpoch: !scenario.reset, accumulationAnchor: scenario.reset ? null : 4321 },
             "only the two fork flags clear without an owed compaction; epoch, diagnostic, stats and anchor survive")

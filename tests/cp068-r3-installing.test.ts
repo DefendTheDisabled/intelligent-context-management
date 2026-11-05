@@ -16,7 +16,7 @@ import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { establishExactAcceptedReading } from "./ordinary-epoch-fixture.js"
 import { hostSessionClient } from "./host-session-fixture.js"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
-import { SESSION, facts, fixtureRows, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { SESSION, facts } from "../.c0/packages/core/test/acf/context/suite"
 import { harness, id, row, model, request, usage, type ServicesFixture } from "./host-v2-services-fixture"
 import { createIcmV2Owner } from "../lib/host/v2/owner"
 import { createIcmV2DriverServices } from "../lib/host/v2/driver-services"
@@ -83,12 +83,6 @@ async function nativeForkOwner(core: ReturnType<typeof createFake>, h: ServicesF
     return { owner, close: async () => { await registration.dispose(); services.dispose() } }
 }
 
-function nativeCompaction(seq: number) {
-    const source = fixtureRows().find((item) => item.message.id === "msg_compaction")!
-    return { seq, message: decodeRow({ ...source.message, id: id(`r3_compaction_${seq}`),
-        time: { created: seq * 100 } }) }
-}
-
 describe("CP-ctx-068 R3 — native fork policy and record retention (T13, T13b, T13c)", () => {
     // PORT_M: CP074 §2.13/R46/R50 separates policy reset from record lifetime.
     // T13's old journalCount===0 becomes retained-but-unshown pre-boundary records;
@@ -97,6 +91,14 @@ describe("CP-ctx-068 R3 — native fork policy and record retention (T13, T13b, 
     // User1100 clears ONLY the child's capacity/reset-notice evidence independently.
     // Source rows/usage and the re-armed K8 latches below are fixture preconditions,
     // not a real model, compaction runner, command or management-application claim.
+    //
+    // CP-ocp-097 Part 2: native compaction is off under an accepted owner and Core emits no `compaction`, handover or
+    // return event. The boundaries below are therefore REAL handovers kept by their returns (owner, K-8 and records
+    // stay), and the "processed" step explicitly invokes the retained reconciliation component. It is not a
+    // callback promised at return; P2 W1 separately covers ordinary preRender detection. Both effects are asserted:
+    // a handover FREEZES the managed window as copies, so a pre-boundary summary survives as plain copied text instead
+    // of disappearing from presentation; and the owner's reader is scoped at the latest marked boundary (B-2), so
+    // records created before it are out of the owner's scope. Retention of the records themselves is unchanged.
     const cases = [
         { name: "T13 unprocessed compaction resets policy, not retained records", processed: false, post: false, prefix: false, empty: false },
         { name: "T13b processed full fork retains its post-summary product", processed: true, post: true, prefix: false, empty: false },
@@ -121,29 +123,40 @@ describe("CP-ctx-068 R3 — native fork policy and record retention (T13, T13b, 
             ]
             await write(c.empty ? [] : unit("old", id("body"), 2, 1),
                 { ...createIcmV2State(), writerSessionID: SESSION, activated: true })
-            h.core.drive.append(nativeCompaction(20))
+            const first = await h.core.drive.handover({}, facts(0, SESSION))
+            assert.ok(first)
+            assert.equal(await h.core.drive.returned(), true)
             if (c.processed) {
-                await h.core.drive.lifecycle({ type: "compaction", sessionID: SESSION, boundary: 20 })
-                assert.equal(decodeIcmV2State((await h.core.domain.view(SESSION, { presented: false })).state).compactionProcessedSeq, 20,
-                    "the actual lifecycle producer, not a manually assigned processed marker")
+                await h.core.drive.lifecycle({ type: "reconcile", sessionID: SESSION })
+                assert.equal(decodeIcmV2State((await h.core.domain.view(SESSION, { presented: false })).state).compactionProcessedSeq, first.boundary.seq,
+                    "the explicitly invoked lifecycle component, not a manually assigned processed marker")
             }
-            h.core.drive.append(row(30, "r3_post", "assistant", { content: [{ type: "text", text: "post-compaction work" }] }))
-            if (c.post) await write(unit("post", id("r3_post"), 30, 2))
-            h.core.drive.append(row(70, "r3_late_reading", "assistant", { content: [{ type: "text", text: "late findings" }], tokens: usage() }))
+            const postSeq = h.core.drive.snapshot().clock + 1
+            h.core.drive.append(row(postSeq, "r3_post", "assistant", { content: [{ type: "text", text: "post-compaction work" }] }))
+            if (c.post) await write(unit("post", id("r3_post"), postSeq, 2))
+            const readingSeq = h.core.drive.snapshot().clock + 1
+            h.core.drive.append(row(readingSeq, "r3_late_reading", "assistant", { content: [{ type: "text", text: "late findings" }], tokens: usage() }))
             await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("r3_late_reading"), attempt: 0,
                 revision: (await h.core.domain.view(SESSION, { presented: false })).revision, boundary: model, request: request([]) })
+            let laterBoundary = -1
             if (c.prefix) {
-                h.core.drive.append(nativeCompaction(100))
-                await h.core.drive.lifecycle({ type: "compaction", sessionID: SESSION, boundary: 100 })
+                // The parent's LATER boundary, which the prefix fork excludes but whose marker its K-8 copy carries.
+                const second = await h.core.drive.handover({}, facts(0, SESSION))
+                assert.ok(second)
+                assert.equal(await h.core.drive.returned(), true)
+                await h.core.drive.lifecycle({ type: "reconcile", sessionID: SESSION })
+                laterBoundary = second.boundary.seq
             }
             const processed = decodeIcmV2State((await h.core.domain.view(SESSION, { presented: false })).state)
             await write([], { ...processed, checkpointEpoch: 2, initManagementUsedThisEpoch: true,
                 capacityManagementOccurred: true, resetNoticeShown: true, resetCount: 3, accumulationAnchor: 4321 })
             const parent = structuredClone(await h.core.domain.view(SESSION, { presented: false, boundary: "latest" }))
             const sessionID = `ses_r3_${c.name.split(" ")[0]}_${c.prefix}_${c.empty}` as typeof SESSION
-            const fork = h.core.drive.fork({ sessionID, eventID: `evt_${sessionID}`, through: c.prefix ? (c.empty ? 20 : 30) : 70 })
+            const fork = h.core.drive.fork({ sessionID, eventID: `evt_${sessionID}`,
+                through: c.prefix ? (c.empty ? first.boundary.seq : postSeq) : readingSeq })
             const copied = structuredClone(fork.snapshot)
-            assert.equal(decodeIcmV2State(copied.state).compactionProcessedSeq, c.prefix ? 100 : c.processed ? 20 : null)
+            assert.equal(decodeIcmV2State(copied.state).compactionProcessedSeq,
+                c.prefix ? laterBoundary : c.processed ? first.boundary.seq : null)
             for (const delivered of [true, false]) {
                 const core = createFake([], { sessionID, snapshot: structuredClone(copied) })
                 const child = await nativeForkOwner(core, h)
@@ -153,8 +166,8 @@ describe("CP-ctx-068 R3 — native fork policy and record retention (T13, T13b, 
                     else await core.drive.preRender(facts((await core.domain.view(sessionID, { presented: false })).revision, sessionID))
                     const entry = child.owner.sessions.get(sessionID)!
                     assert.ok(entry, "the actual lifecycle/cold load must publish the child")
-                    assert.equal(core.drive.status(), "active")
-                    assert.equal(entry.ownerState.compactionProcessedSeq, 20, "R50 normalizes against the child's actual horizon")
+                    assert.equal(core.drive.status().status, "active")
+                    assert.equal(entry.ownerState.compactionProcessedSeq, first.boundary.seq, "R50 normalizes against the child's actual horizon")
                     assert.equal(entry.ownerState.initManagementUsedThisEpoch, c.processed, "only an owed compaction resets this latch")
                     assert.equal(entry.ownerState.accumulationAnchor, c.processed ? 4321 : null)
                     assert.equal(entry.ownerState.capacityManagementOccurred, false, "User1100: no parent reset authority")
@@ -165,22 +178,26 @@ describe("CP-ctx-068 R3 — native fork policy and record retention (T13, T13b, 
                     assert.deepEqual(view.records.map((r) => r.id).sort(), c.empty ? [] : c.post
                         ? ["old_omit", "old_summary", "post_omit", "post_summary"] : ["old_omit", "old_summary"],
                         "R46 resets no Core presentation record")
-                    const policy = await readPolicyView(core.domain, sessionID, entry, h.config, h.logger)
-                    assert.equal(policy.basis.history.graph.records.length, c.empty ? 0 : c.post ? 2 : 1,
-                        "historical graph survives; it is not a v1 deleted journal")
-                    assert.equal(policy.snapshot.view.activeBlocks.size, c.post ? 1 : 0,
-                        "the actual ICM reader excludes the old unit from the current policy population")
-                    const policyText = JSON.stringify(policy.messages)
-                    assert.equal(policyText.includes("old synthesis"), false)
-                    assert.equal(policyText.includes("post synthesis"), c.post)
+                    // Core-level presentation first (independent of the owner's reader). The handover froze the managed
+                    // window as copies, so the old unit's summary survives as ordinary copied text: it is shown once,
+                    // not hidden. The post-boundary unit still presents its own product.
                     const shown = JSON.stringify(await core.domain.bodies(sessionID, undefined, { presented: true, boundary: model }))
-                    assert.equal(shown.includes("old synthesis"), false)
+                    assert.equal(shown.includes("old synthesis"), !c.empty, "frozen as plain copied text, not an active block")
                     assert.equal(shown.includes("post synthesis"), c.post)
-                    assert.equal((await core.domain.readings(sessionID, {})).some((r) => r.seq === 70), !c.prefix,
+                    assert.equal((await core.domain.readings(sessionID, {})).some((r) => r.seq === readingSeq), !c.prefix,
                         "the prefix truly drops the latest prepared reading")
                     const revision = view.revision
                     await core.drive.lifecycle({ type: "reconcile", sessionID })
                     assert.equal((await core.domain.view(sessionID, { presented: false })).revision, revision, "no repeated reset write")
+                    // B-2-dependent: the owner's reader is scoped at the child's latest marked boundary (the first
+                    // handover). The old unit was created before it, so it is out of the reader's scope; only the
+                    // post-boundary unit is a block. Unscoped (the base), this read refuses on the repeated call IDs.
+                    const policy = await readPolicyView(core.domain, sessionID, entry, h.config, h.logger)
+                    assert.equal(policy.basis.history.graph.records.length, c.post ? 1 : 0,
+                        "records created before the marked boundary are outside the owner's scope")
+                    assert.equal(policy.snapshot.view.activeBlocks.size, c.post ? 1 : 0,
+                        "only the post-boundary unit is an active block")
+                    assert.equal(JSON.stringify(policy.messages).includes("post synthesis"), c.post)
                 } finally { await child.close() }
             }
             assert.deepEqual(await h.core.domain.view(SESSION, { presented: false, boundary: "latest" }), parent,

@@ -592,12 +592,13 @@ test("R77 F1: fresh positive qualification cancels a stale candidate whose input
 
 test("R77 F1: revert reviving an accepted head revokes its effect proof until a new restoration lands", async () => {
     const f = await fixture()
-    f.core.drive.append(row(6, "restore-author", "user", { text: "new author boundary" }))
+    const authorSeq = f.core.drive.snapshot().clock + 1 // the revert below deletes exactly this row
+    f.core.drive.append(row(authorSeq, "restore-author", "user", { text: "new author boundary" }))
     f.config.tools.settings.appliedCallPlaceholders = false
     f.m.time(10)
     await f.driver.restoreFirst(facts())
     const accepted = (await f.core.domain.view(SESSION, { presented: false })).revision
-    await f.core.drive.revert(6)
+    await f.core.drive.revert(authorSeq)
     f.driver.invalidate(SESSION, "revert")
     const revived = await f.core.domain.view(SESSION, { presented: false })
     assert.ok(revived.revision >= accepted)

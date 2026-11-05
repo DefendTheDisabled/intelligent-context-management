@@ -1,18 +1,93 @@
 // Author: Assistant-Flash 2026-11-01T00:28-05:00
+// Edited by: Associate-GPT 2026-11-04T15:56-06:00 — retain owned pinned sources; use host git show only for converter construction.
 // CP-ctx-074 S-71. Pure host converter instrument; imports only Node builtins.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
-import { pathToFileURL } from "node:url"
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 export const V2_PIN = "56e72bb8c8"
 export const V2 = V2_PIN
 export const HOST = "C:/ai-work/DTD/opencode-pr/opencode_main"
-export const CONVERTER = "C:/Users/Sean/AppData/Local/Temp/opencode/icm3-a1-converter"
+export const A1_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
+export const CONVERTER = join(A1_ROOT, ".c0/a1-converter")
 export const BUN = "C:/ai-work/testing/runtime/bun-1.4.2/bun.exe"
 export const sha = (value: Buffer | string) => createHash("sha256").update(value).digest("hex")
+
+/** Owned, retained test assets. Host access is git show only: no mutable checkout
+ * reads and no second host archive exception. Every materialized file is checked
+ * against its immutable blob on every setup, never trusted from a marker alone. */
+export function ownedGitSource(
+    name: string,
+    repository: string,
+    pin: string,
+    paths: readonly string[],
+) {
+    assert.match(name, /^a1-[a-z-]+$/)
+    const parent = join(A1_ROOT, ".c0")
+    assert.ok(
+        existsSync(parent) && !lstatSync(parent).isSymbolicLink(),
+        "export C0 into this checkout first",
+    )
+    const destination = join(parent, name)
+    const owner = { producer: "ICM A1 instrument", worktree: A1_ROOT, commit: pin }
+    if (!existsSync(destination)) {
+        mkdirSync(destination)
+        writeFileSync(join(destination, "owner.json"), JSON.stringify(owner) + "\n")
+    }
+    assert.ok(!lstatSync(destination).isSymbolicLink(), "refuse a linked A1 asset root")
+    assert.deepEqual(JSON.parse(readFileSync(join(destination, "owner.json"), "utf8")), owner)
+    const source = join(destination, "source")
+    if (!existsSync(source)) mkdirSync(source)
+    assert.ok(!lstatSync(source).isSymbolicLink())
+    const hashes: { path: string; sha256: string }[] = []
+    const pull = (path: string) => {
+        assert.ok(
+            !path
+                .split("/")
+                .some((part) => !part || part === "." || part === ".." || part.startsWith(".env")),
+            `unsafe source path: ${path}`,
+        )
+        const blob = execFileSync("git", ["-C", repository, "show", `${pin}:${path}`], {
+            maxBuffer: 64 * 1024 * 1024,
+        })
+        const text = blob.toString("utf8")
+        if (text.startsWith(`tree ${pin}:${path}\n`)) {
+            const children = text
+                .slice(text.indexOf("\n\n") + 2)
+                .trimEnd()
+                .split("\n")
+            assert.ok(children.length && children.every(Boolean), `empty source tree: ${path}`)
+            for (const child of children) {
+                const name = child.replace(/\/$/, "")
+                assert.ok(
+                    !name.includes("/") && !name.includes("\\"),
+                    `unsafe tree entry: ${child}`,
+                )
+                pull(`${path}/${name}`)
+            }
+            return
+        }
+        const target = join(source, path)
+        mkdirSync(dirname(target), { recursive: true })
+        if (!existsSync(target)) writeFileSync(target, blob)
+        assert.equal(sha(readFileSync(target)), sha(blob), `pinned source changed: ${path}`)
+        hashes.push({ path, sha256: sha(blob) })
+    }
+    paths.forEach(pull)
+    const receipt =
+        JSON.stringify(
+            { commit: pin, files: hashes.sort((a, b) => a.path.localeCompare(b.path)) },
+            null,
+            2,
+        ) + "\n"
+    const marker = join(destination, "source-sha256.json")
+    if (!existsSync(marker)) writeFileSync(marker, receipt)
+    assert.equal(readFileSync(marker, "utf8"), receipt)
+    return { source, destination }
+}
 
 export type ConversionJob = {
     name: string
@@ -28,9 +103,14 @@ export type Conversion = ConversionJob & {
 
 /** An independent scratch install; none of the archived host source is patched. */
 export function converterSetup() {
-    const owner = JSON.parse(readFileSync(join(CONVERTER, "owner.json"), "utf8"))
-    assert.equal(owner.commit, V2)
-    assert.equal(owner.owner, "Partner-GPT@context-management:ses_e6c24ddf3ffeiaSl8y02b25GdT")
+    const packages = ["core", "ai", "schema", "util"]
+    const paths = [
+        "package.json",
+        "bun.lock",
+        "patches",
+        ...packages.flatMap((name) => [`packages/${name}/package.json`, `packages/${name}/src`]),
+    ]
+    const { source } = ownedGitSource("a1-converter", HOST, V2, paths)
     const env: NodeJS.ProcessEnv = {
         SystemRoot: process.env.SystemRoot,
         ComSpec: process.env.ComSpec,
@@ -63,50 +143,6 @@ export function converterSetup() {
     ])
         mkdirSync(env[key]!, { recursive: true })
     assert.equal(execFileSync(BUN, ["--version"], { env, encoding: "utf8" }).trim(), "1.4.2")
-    const packages = ["core", "ai", "schema", "util"]
-    const paths = [
-        "package.json",
-        "bun.lock",
-        "patches",
-        ...packages.flatMap((name) => [`packages/${name}/package.json`, `packages/${name}/src`]),
-    ]
-    const archive = execFileSync(
-        "git",
-        ["-C", HOST, "-c", "core.autocrlf=false", "archive", V2, "--", ...paths],
-        { maxBuffer: 128 * 1024 * 1024 },
-    )
-    const names = execFileSync("tar", ["-tf", "-"], {
-        input: archive,
-        encoding: "utf8",
-        maxBuffer: 8 * 1024 * 1024,
-    })
-        .trim()
-        .split(/\r?\n/)
-        .filter((name) => !name.endsWith("/"))
-    for (const name of names)
-        assert.ok(
-            !name.split("/").some((part) => !part || part === ".." || part.startsWith(".env")),
-            `unsafe archive path: ${name}`,
-        )
-    const source = join(CONVERTER, "source")
-    const marker = join(CONVERTER, "archive-sha256.json")
-    if (!existsSync(marker)) {
-        assert.equal(existsSync(source), false, "refuse pre-existing unverified converter source")
-        mkdirSync(source)
-        execFileSync("tar", ["-xf", "-", "-C", source], { input: archive })
-        writeFileSync(marker, JSON.stringify({ commit: V2, archive: sha(archive) }) + "\n")
-    }
-    assert.equal(JSON.parse(readFileSync(marker, "utf8")).archive, sha(archive))
-    for (const name of names)
-        assert.equal(
-            sha(readFileSync(join(source, name))),
-            sha(
-                execFileSync("git", ["-C", HOST, "show", `${V2}:${name}`], {
-                    maxBuffer: 64 * 1024 * 1024,
-                }),
-            ),
-            `converter source changed: ${name}`,
-        )
     const root = JSON.parse(readFileSync(join(source, "package.json"), "utf8"))
     const dependencies: Record<string, string> = {}
     for (const name of packages) {

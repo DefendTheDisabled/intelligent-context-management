@@ -13,7 +13,7 @@ export interface IcmV2Application {
     check(): void
     suspend(): void
     resume(): void
-    finish(): void
+    finish(reason?: string): void
 }
 const applications = new WeakMap<object, Map<string, IcmV2Application>>()
 const applyingEntries = new WeakMap<object, IcmV2Application>()
@@ -22,28 +22,29 @@ export function assertIcmReady(context: object, sessionID: string, entry?: objec
     if (applications.get(context)?.has(sessionID) || (entry && applyingEntries.has(entry)))
         throw new IcmV2ReadinessDeclined("ICM application settlement is pending; this contribution was declined before publication")
 }
-export function beginIcmApplication(context: object, sessionID: string, entry: { released: boolean }, recover = false): IcmV2Application {
+export function beginIcmApplication(context: object, sessionID: string, entry: object, recover = false): IcmV2Application {
     const pending = applyingEntries.get(entry) ?? applications.get(context)?.get(sessionID)
     if (recover && pending && !pending.running) { pending.resume(); return pending }
     assertIcmReady(context, sessionID, entry)
     const active = applications.get(context) ?? new Map<string, IcmV2Application>()
-    let running = true
+    let running = true, revoked: string | undefined
     const operation: IcmV2Application = {
         dispatched: false,
         get running() { return running },
-        check() { if (entry.released || active.get(sessionID) !== operation || applyingEntries.get(entry) !== operation)
-            throw new Error("ICM application lost its session authority") },
+        check() { if (active.get(sessionID) !== operation || applyingEntries.get(entry) !== operation)
+            throw new Error(revoked ?? "ICM application lost its session authority") },
         suspend() { operation.check(); running = false },
         resume() { operation.check(); running = true },
-        finish() { if (active.get(sessionID) === operation) active.delete(sessionID)
+        finish(reason) { revoked ??= reason
+            if (active.get(sessionID) === operation) active.delete(sessionID)
             if (applyingEntries.get(entry) === operation) applyingEntries.delete(entry) },
     }
     applications.set(context, active); active.set(sessionID, operation); applyingEntries.set(entry, operation)
     return operation
 }
 export const icmApplication = (entry: object) => applyingEntries.get(entry)
-export function releaseIcmApplication(context: object, sessionID: string, entry?: object): void {
-    ((entry && applyingEntries.get(entry)) || applications.get(context)?.get(sessionID))?.finish()
+export function releaseIcmApplication(context: object, sessionID: string, entry?: object, reason?: string): void {
+    ((entry && applyingEntries.get(entry)) || applications.get(context)?.get(sessionID))?.finish(reason)
 }
 
 /**
@@ -170,8 +171,6 @@ export type IcmV2RebasedWrite =
     /** Nothing was written and nothing is owed: `rebase` declined, or a compaction reset is
      * owed to its own reaction. `revision` is the fresh read's. */
     | { readonly status: "unchanged"; readonly revision: number; readonly rebased: true }
-    /** The fresh read shows the session released. Nothing was written. */
-    | { readonly status: "released"; readonly rebased: true }
     /** Core refused: not a lost compare-and-set, or the single rebase lost it again. */
     | {
           readonly status: "rejected"
@@ -235,7 +234,6 @@ export async function commitIcmV2StateRebased(
     if (!first.rejected.length || first.rejected.some((item) => item.code !== "stale-base"))
         return { status: "rejected", result: first, rebased: false }
     const view = await context.view(sessionID, { presented: false, boundary: "latest" })
-    if (view.released) return { status: "released", rebased: true }
     const fresh = await loadIcmV2State(context, sessionID, view, !!write.operation)
     if (fresh.normalizations.length && !write.operation)
         throw new IcmV2ReadinessDeclined("ICM normalization must settle before rebasing another state writer")
@@ -287,7 +285,7 @@ export async function settleIcmV2Normalization<Value extends IcmV2RevaluedState>
     })
     const recovered = (view: View) => {
         const found = proof(view)
-        if (!found || !view.state || view.released) return
+        if (!found || !view.state) return
         const state = decodeIcmV2State(view.state)
         if (state.writerSessionID !== sessionID || state.normalizationsAdoptedThrough < revision) return
         return { value: { ...value, state }, revision: found.revision, head: view.revision, base }

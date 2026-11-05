@@ -1,5 +1,5 @@
 // Author: Partner-GPT 2026-11-01T00:14-05:00
-// Edited by: Partner-GPT 2026-11-01T09:17-06:00 — pass the normalized R70 entry to the commit-side label writer; packet and independent expectations unchanged.
+// Edited by: Associate-GPT 2026-11-04T15:56-06:00 — execute real Part 2 handover/return/status inputs without a removed API cast.
 // Deliberately lib-dependent, commit-only half of A1. Never imported by the expected producer.
 import assert from "node:assert/strict"
 import { createFake } from "../../.c0/packages/core/test/acf/context/fake"
@@ -446,6 +446,20 @@ export async function compileSpec(spec: CaseSpec, stableIDs = true): Promise<Com
                         ...facts(0, sessionID),
                         ...(step.notices ? { notices: step.notices } : {}),
                     })
+                } else if (step.op === "handover") {
+                    assert.ok(
+                        await fake.drive.handover(step.input),
+                        `${label}: real handover must materialize a boundary`,
+                    )
+                } else if (step.op === "return") {
+                    assert.equal(
+                        await fake.drive.returned(),
+                        true,
+                        `${label}: real return required`,
+                    )
+                    if (realOperations) await reload()
+                } else if (step.op === "status") {
+                    fake.drive.status()
                 } else throw new Error(`${label}: unsupported explicit Core input ${step.op}`)
                 steps.push(step) // preserve declarative expectCodes; never derive them from the result
             }

@@ -374,6 +374,16 @@ async function harness(
     }
 }
 
+/**
+ * This harness has a driver and a slot map but no owner, so it applies owner.setAside's observable effects directly:
+ * lifecycle.drop nulls the entry's policy and deletes the slot, and options.forget reaches driver.forget.
+ */
+const setAside = (h: Pick<Awaited<ReturnType<typeof harness>>, "entry" | "slots" | "driver">) => {
+    h.entry.policy = null
+    h.slots.delete(SESSION)
+    h.driver.forget(SESSION)
+}
+
 test("M2b XR5: own late and prepare proposals survive Core's late-only floor outcome without implying acceptance", async () => {
     assert.ok(process.env.XDG_CONFIG_HOME, "the reported test command installs xdg-isolate")
     const relativeHome = relative(tmpdir(), process.env.XDG_CONFIG_HOME!)
@@ -409,7 +419,7 @@ test("M2b XR5: own late and prepare proposals survive Core's late-only floor out
     h.driver.forget(SESSION)
     h.slots.clear()
     await h.driver.hooks.prepared({ ...a.prepared, attempt: 2 })
-    assert.deepEqual(parse(h.logs.filter((line) => line.message === "Prepared observed").at(-1)!.data.ownFloorReturns), [], "release drops pending log metadata even without an entry")
+    assert.deepEqual(parse(h.logs.filter((line) => line.message === "Prepared observed").at(-1)!.data.ownFloorReturns), [], "set-aside drops pending log metadata even without an entry")
     await h.driver.hooks.floor({ sessionID: SESSION, revision: 33, projected: 1, tailSeq: 7, mode: "prepare" })
     h.driver.dispose()
     await h.driver.hooks.prepared({ ...a.prepared, attempt: 3 })
@@ -831,14 +841,20 @@ test("M2b C9: two conflicts drop the write, and a later event can recompose it",
     assert.equal(h.entry.ownerState.checkpointEpoch, 1)
 })
 
-test("M2b C9: released sessions stop event writes", async () => {
+// Part 2 has no release flag: Core refuses a state write on a handed-over session, and the writer drops the captured
+// event without publishing it locally. (Assembly then answers the refusal with owner.setAside.)
+test("M2b C9: a handed-over session's event writes are refused by Core and publish nothing", async () => {
     const h = await harness()
-    await h.core.domain.release(SESSION)
+    assert.ok(await h.core.drive.handover({}, h.f), "the owner is enrolled and not yet handed over")
     h.state.checkpointEpoch = 1
     const before = (await h.core.domain.view(SESSION, { presented: false })).revision
-    await h.persist(SESSION, h.entry, null)
-    assert.equal(h.entry.released, true)
+    assert.equal(await h.persist(SESSION, h.entry, null), false)
     assert.equal((await h.core.domain.view(SESSION, { presented: false })).revision, before)
+    assert.equal(h.entry.ownerState.checkpointEpoch, 0, "nothing was published locally")
+    assert.deepEqual(
+        h.logs.filter((line) => line.message === "Commit rejected").map((line) => line.data.codes),
+        [["handed-over"]],
+    )
 })
 
 test("M2b C9: a phase write does not overwrite the kernel's unstored stats", async () => {
@@ -916,7 +932,7 @@ test("M2b context admission: missing bookkeeping skips capture without failing t
     const foreignFacts = { ...h.f, sessionID: "ses_foreign" as any }
     h.driver.observeFacts(foreignFacts)
     await assert.doesNotReject(h.driver.hooks.preRender(foreignFacts))
-    h.entry.released = true
+    setAside(h) // a set-aside entry has no policy: the driver skips it silently, like an unknown session
     await assert.doesNotReject(h.driver.context(event))
     assert.deepEqual(h.counts(), { captures: 0, writes: 0, warnings: 0 })
     assert.equal(event.system.length, 2, "known system text survives both skips")
@@ -1163,8 +1179,10 @@ test("M2b stored seq D1: a later preparation invalidates waiting certainty befor
     const writes = h.counts().writes
     await h.core.drive.revert(8)
     assert.equal(h.state.noticeDelivery.checkpoint?.key, "prep:msg_promotable", "no later preparation: a known waiting survivor remains consumed")
-    h.core.drive.append({ seq: 8, message: decodeRow({ id: receipt.id, type: "synthetic", text: "notice",
-        metadata: { stored_notice: { producer: "icm", key: "prep:msg_promotable", kind: "event" } }, time: { created: 8 } }) })
+    // Revisions share the durable clock with rows, so the stored row takes the next seq the clock allows.
+    const noticeSeq = h.core.drive.snapshot().clock + 1
+    h.core.drive.append({ seq: noticeSeq, message: decodeRow({ id: receipt.id, type: "synthetic", text: "notice",
+        metadata: { stored_notice: { producer: "icm", key: "prep:msg_promotable", kind: "event" } }, time: { created: noticeSeq } }) })
     h.driver.observeFacts(h.f) // owner's synchronous preparation entry, before any restore await
     await h.driver.hooks.preRender(h.f)
     assert.equal(h.driver.receipts(SESSION)[0].kind, "unknown")
@@ -1193,7 +1211,7 @@ test("M2b stored seq: wrong-type or malformed metadata does not manufacture a st
         h.driver.observeReceiptRows(SESSION, [{ id: receipt.id, seq, type, keepOnly: false }] as any)
     assert.deepEqual(h.driver.receipts(SESSION), [receipt])
     assert.doesNotThrow(() => h.driver.observeReceiptRows(SESSION, [{ id: "msg_foreign", seq: 9, type: "synthetic", keepOnly: false }] as any))
-    h.entry.released = true
+    setAside(h)
     assert.doesNotThrow(() => h.driver.observeReceiptRows(SESSION, []))
     assert.doesNotThrow(() => h.driver.observeReceiptRows("ses_unknown" as any, []))
 })

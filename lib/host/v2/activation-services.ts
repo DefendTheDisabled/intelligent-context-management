@@ -17,7 +17,7 @@ import { setHostToolBinding, V2_HOST_BINDING } from "../tool-binding"
 import type { NotificationSink, ToastMessage } from "../notifications"
 import type { Activation } from "./activation"
 import type { ContextDomain } from "./owner-contract"
-import { INACTIVE_REPORT, type loadContextRuntime } from "./capability"
+import { FOUNDATION_OWNER, INACTIVE_REPORT, inactiveRegistrationReport, type loadContextRuntime } from "./capability"
 import { assembleIcmV2Driver } from "./assembly"
 import { createIcmV2DriverServices, type IcmV2ComposedDriverServices } from "./driver-services"
 import { createIcmV2CommandServices } from "./command-services"
@@ -78,6 +78,7 @@ export async function activateIcmV2Services(
     let ipc: ReturnType<typeof createIcmIpcServer> | undefined
     let tools: Awaited<ReturnType<typeof registerManagementTools>> | undefined
     let shell: { dispose(): Promise<void> } | undefined
+    let decliningOwner: { dispose(): Promise<void> } | undefined
     let releaseBinding: (() => void) | undefined
     let closing: Promise<void> | undefined
     const dispose = () =>
@@ -98,7 +99,10 @@ export async function activateIcmV2Services(
             }
             try {
                 if (assembly) await assembly.dispose()
-                else await activation.dispose()
+                else {
+                    await decliningOwner?.dispose()
+                    await activation.dispose()
+                }
             } catch (error) {
                 errors.push(error)
             } finally {
@@ -111,10 +115,6 @@ export async function activateIcmV2Services(
             }
             if (errors.length) throw errors[0]
         })())
-    if (!config.enabled) {
-        await dispose()
-        return { dispose }
-    }
     const context = (ctx as Context & { context?: ContextDomain }).context
     if (typeof context?.register !== "function") {
         try {
@@ -125,6 +125,12 @@ export async function activateIcmV2Services(
         return { dispose }
     }
     try {
+        if (!config.enabled) {
+            // Deliberate registered decline, not a missing/failing owner. No labels,
+            // runtime import, policy services, tools, IPC, model hooks or shell env.
+            decliningOwner = await context.register(FOUNDATION_OWNER)
+            return { dispose }
+        }
         const ordinaryCounters = await createOrdinaryCounterRegistry({
             legacyCounter: LEGACY_BODY_COUNTER,
             logger,
@@ -135,7 +141,7 @@ export async function activateIcmV2Services(
             toast: options.toast,
             loadRuntime: options.loadRuntime,
             isSubagent: async (sessionID) => !!(await ctx.session.get({ sessionID })).parentID,
-            services: (getSlot) => {
+            services: (getSlot, context) => {
                 services = (options.createServices ?? createIcmV2DriverServices)({
                     context,
                     getSlot,
@@ -162,7 +168,7 @@ export async function activateIcmV2Services(
         releaseBinding = acquireBinding()
         output = await createOperatorOutput(ctx)
         const native = createIcmV2CommandServices({
-            context,
+            context: assembly.owner.context,
             getSlot: (id) => assembly!.owner.sessions.get(id),
             config,
             logger,
@@ -234,7 +240,7 @@ export async function activateIcmV2Services(
             (event) =>
                 shellMayReceiveIpc(event, (id) => {
                     const slot = assembly!.owner.sessions.get(id as Session.ID)
-                    return !activation.closed && !!slot?.policy && !slot.released
+                    return !activation.closed && !!slot?.policy
                 }),
         )
         shell = await ctx.shell.hook("create.before", env)
@@ -243,13 +249,9 @@ export async function activateIcmV2Services(
         await dispose().catch((cleanupError) =>
             logger.error("ICM setup cleanup failed", { error: String(cleanupError) }),
         )
-        if (
-            error &&
-            typeof error === "object" &&
-            "_tag" in error &&
-            error._tag === "ContextApiIncompatible"
-        ) {
-            await options.reportInactive(INACTIVE_REPORT)
+        const message = inactiveRegistrationReport(error)
+        if (message !== undefined) {
+            await options.reportInactive(message)
             return { dispose }
         }
         throw error

@@ -161,7 +161,7 @@ export function createIcmV2RequestDriver(options: {
     const entryFor = (id: Session.ID) => {
         if (!options.active()) return undefined
         const entry = options.getSlot(id)
-        return entry?.policy && !entry.released ? entry : undefined
+        return entry?.policy ? entry : undefined
     }
     const current = (id: Session.ID, entry: IcmV2OwnerSession, policy: SessionState) =>
         entryFor(id) === entry && entry.policy === policy
@@ -340,12 +340,13 @@ export function createIcmV2RequestDriver(options: {
         state.noticeDelivery.phaseLine = null
         state.noticeDelivery.footer = undefined
     }
-    const captureFailed = (event: IcmV2ContextEvent, entry: IcmV2OwnerSession, afterFloor = false) => (error: unknown): RowDraft => {
-        logger(event.sessionID).error("ICM row capture failed; row consumed", {
+    const captureFailed = (event: IcmV2ContextEvent, entry: IcmV2OwnerSession, policy: SessionState, afterFloor = false) => (error: unknown): RowDraft => {
+        const live = current(event.sessionID, entry, policy)
+        if (live) logger(event.sessionID).error("ICM row capture failed; row consumed", {
             error: String(error), afterFloor,
         })
         return { id: event.assistantMessageID!, tail: [],
-            snapshot: shouldSaveContextSnapshot(options.config.snapshots, entry.policy!),
+            snapshot: live && shouldSaveContextSnapshot(options.config.snapshots, policy),
             storedAttempted: true, persistAttempted: true }
     }
     const context = async (event: IcmV2ContextEvent) => {
@@ -421,7 +422,7 @@ export function createIcmV2RequestDriver(options: {
             // the contrary, consume this row rather than double-spend on retry.
             row = {
                 id,
-                value: capture(event, facts, entry).catch(captureFailed(event, entry)),
+                value: capture(event, facts, entry).catch(captureFailed(event, entry, state)),
             }
             drafts.set(entry, row)
         }
@@ -437,7 +438,7 @@ export function createIcmV2RequestDriver(options: {
             state.observationSpine = null
             // A second context after acceptance reuses ordinary policy/text, adding just this
             // once-captured event. A retry after P10 failure consumes the same suffix too.
-            row.suffix = capture(event, facts, entry, true, draft.terminal).catch(captureFailed(event, entry, true))
+            row.suffix = capture(event, facts, entry, true, draft.terminal).catch(captureFailed(event, entry, state, true))
         }
         const parts = [draft, ...(row.suffix ? [await row.suffix] : [])]
         for (const part of parts) {
@@ -478,20 +479,6 @@ export function createIcmV2RequestDriver(options: {
             if (!entry || factsBySession.get(facts.sessionID) !== facts) return
             const policy = entry.policy!
             entry.boundary = facts.model
-            if (facts.capacity.auto === true && !entry.policy!.compactionMisconfigWarned) {
-                // Human-only observability of the boundary Core actually supplied. Mark before
-                // admission so retries cannot duplicate it; ordinary compaction keeps this flag.
-                entry.policy!.compactionMisconfigWarned = true
-                try {
-                    void options.warn(
-                        "[ICM] OpenCode auto-compaction detected; it needs to be disabled for ICM to function optimally. If left enabled, it will reduce agent context windows and degrade ICM performance.",
-                    ).catch((warning) =>
-                        logger(facts.sessionID).error("ICM compaction operator warning failed", { error: String(warning) }),
-                    )
-                } catch (warning) {
-                    logger(facts.sessionID).error("ICM compaction operator warning failed", { error: String(warning) })
-                }
-            }
             await options.accounting.preRender?.(facts)
             if (!current(facts.sessionID, entry, policy)) return
             try {

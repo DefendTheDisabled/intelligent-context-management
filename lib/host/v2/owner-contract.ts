@@ -10,8 +10,34 @@ import type { TokenUsage } from "@opencode/schema/token-usage"
  * .c0 export. Bidirectional type checks against the accepted C0 pin verify every public
  * type used here. There are no runtime host implementations in this module. */
 export const ICM_HOOK_BUDGETS = {
-    preRender: 50, project: 100, floor: 100, prepared: 25, lifecycle: 1000,
+    owns: 50, preRender: 50, project: 100, floor: 100, prepared: 25, lifecycle: 1000,
 } as const
+export interface ContextApi {
+    readonly major: number
+    readonly features: readonly string[]
+}
+export interface ContextStatus {
+    readonly enrolled: boolean
+    readonly owner?: string
+    readonly status: "active" | "absent" | "incompatible" | "failing"
+    readonly mode: "managed" | "native"
+}
+export interface ContextApiIncompatible {
+    readonly _tag: "ContextApiIncompatible"
+    readonly core: number
+    readonly plugin: number
+    readonly missing?: readonly string[]
+}
+export interface ContextOwnerMismatch {
+    readonly _tag: "ContextOwnerMismatch"
+    readonly caller: string
+    readonly owner: string
+}
+export interface ContextOwnerConflict {
+    readonly _tag: "ContextOwnerConflict"
+    readonly owner: string
+    readonly current: string
+}
 type Revision = number
 interface SeqInterval { readonly lo: number; readonly hi: number }
 export interface LabelTemplate {
@@ -76,7 +102,7 @@ interface ImportCommitInput extends Omit<CommitInput, "author"> {
     readonly labelMap?: readonly { readonly messageID: SessionMessage.ID; readonly ordinal: number }[]
     readonly dryRun?: boolean
 }
-type RejectionCode = "stale-base" | "released" | "not-owner" | "unknown-author" |
+type RejectionCode = "stale-base" | "handed-over" | "floor-window" | "not-owner" | "unknown-author" |
     "unknown-target" | "not-settled" | "after-author" | "keep-only-target" |
     "not-local-terminal" | "split-row" | "duplicate-id" | "duplicate-sibling" |
     "anchor-absent" | "empty-carrier" | "import-not-empty" | "schema"
@@ -104,7 +130,6 @@ export interface View {
     readonly revision: Revision
     readonly owner?: string
     readonly enrolledSeq?: number
-    readonly released: boolean
     readonly fork?: { readonly parent: Session.ID; readonly through: number }
     readonly population?: Population
     readonly rows: readonly {
@@ -159,6 +184,9 @@ export interface PreRenderFacts {
         readonly context: number
         readonly input: number
         readonly output: number
+        /** Whether native automatic or overflow compaction can run for this session.
+         * Always false for a session an owner manages (CP-ocp-097 §17.3 gate); the host's `compaction.auto`
+         * setting does not change it. */
         readonly auto: boolean
         readonly buffer?: number | Percent
         readonly ceiling: number
@@ -200,9 +228,7 @@ interface PreparedInput {
 export type LifecycleEvent =
     | { readonly type: "fork"; readonly sessionID: Session.ID; readonly parentID: Session.ID; readonly rows: ReadonlyArray<readonly [SessionMessage.ID, SessionMessage.ID]> }
     | { readonly type: "revert"; readonly sessionID: Session.ID; readonly boundary: number; readonly deletedAssistantIDs: readonly SessionMessage.ID[]; readonly droppedSyntheticIDs: readonly SessionMessage.ID[] }
-    | { readonly type: "compaction"; readonly sessionID: Session.ID; readonly boundary: number }
     | { readonly type: "retired"; readonly sessionID: Session.ID; readonly ids: readonly string[]; readonly reason: "content-changed" }
-    | { readonly type: "release"; readonly sessionID: Session.ID }
     | { readonly type: "import"; readonly sessionID: Session.ID; readonly revision: Revision }
     | { readonly type: "reconcile"; readonly sessionID: Session.ID }
 export interface OwnerHooks {
@@ -215,6 +241,7 @@ export interface OwnerHooks {
 export interface RegisterInput {
     readonly owner: string
     readonly api: number
+    readonly requires?: readonly string[]
     readonly owns: (session: Session.ID, agent: Agent.ID, model: Model.Ref) => Promise<boolean>
     readonly labels?: LabelTemplate | null
     readonly hooks: OwnerHooks
@@ -226,12 +253,11 @@ type ViewOptions = { readonly since?: Revision; readonly bodies?: boolean } & (
     | { readonly presented: false; readonly boundary?: Boundary }
 )
 export interface ContextDomain {
+    readonly api: ContextApi
     readonly register: (input: RegisterInput) => Promise<{ readonly dispose: () => Promise<void> }>
     readonly view: (sessionID: Session.ID, options: ViewOptions) => Promise<View>
     readonly bodies: (sessionID: Session.ID, ids: readonly SessionMessage.ID[] | undefined,
         options: { readonly presented: true; readonly boundary: Boundary } | { readonly presented: false }) => Promise<readonly PresentedMessage[]>
     readonly commit: (sessionID: Session.ID, input: CommitInput | ImportCommitInput) => Promise<CommitResult>
     readonly readings: (sessionID: Session.ID, options: { readonly since?: number }) => Promise<readonly Reading[]>
-    readonly release: (sessionID: Session.ID) => Promise<void>
-    readonly reenroll: (sessionID: Session.ID) => Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: "not-released" }>
 }

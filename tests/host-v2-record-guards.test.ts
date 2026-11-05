@@ -239,14 +239,26 @@ const rows = () => [
         ],
     }),
 ]
-async function fixture(source = rows()) {
+/** `unseen` names a row Core holds that the basis read does not show: the stale-read half of a normalization
+ * scenario. Core's append-only clock cannot fill a gap BETWEEN existing rows after enrollment, so an "interior
+ * raw arrival" is a row present from the start that the compiler's read missed. */
+async function fixture(source = rows(), unseen?: string) {
     const core = createFake(source, { sessionID: SESSION })
     await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true, labels: null })
     await core.drive.enroll(facts())
     const slot = newSlot()
+    const seen: RecordCore = unseen === undefined ? core.domain : {
+        ...core.domain,
+        view: async (session, options) => {
+            const view = await core.domain.view(session, options)
+            return { ...view, rows: view.rows.filter((item) => item.id !== mid(unseen)) }
+        },
+        bodies: async (session, ids, options) =>
+            (await core.domain.bodies(session, ids, options)).filter((item) => item.id !== mid(unseen)),
+    }
     let read!: Awaited<ReturnType<typeof readPolicyView>>
     await assert.doesNotReject(async () => {
-        read = await readPolicyView(core.domain, SESSION, slot, cfg(), logger)
+        read = await readPolicyView(seen, SESSION, slot, cfg(), logger)
     })
     return { core, slot, basis: read.basis }
 }
@@ -819,7 +831,13 @@ test("bridge high-water contract: durable label 7 survives a policy graph with n
 
 test("bridge normalization contract: failed correction or missing accepted effects cannot install, although X is durable", async () => {
     for (const mode of ["accept", "reject", "throw"] as const) {
-        const h = await fixture(rows().filter((entry) => entry.seq !== 3))
+        // Real Core normalization: a protected goal row between the two compressed rows was absent from the
+        // compiler's valuation. Core holds it from the start and the basis read does not show it (see fixture);
+        // readers through `domain` below also do not see it until the first commit, where it "arrives".
+        const h = await fixture([
+            ...rows().filter((entry) => entry.seq !== 3),
+            row(3, "late-goal", "synthetic", { text: "new goal", metadata: { source: "goal", goalID: "g1" } }),
+        ], "late-goal")
         h.slot.ownerState = { ...h.slot.ownerState, checkpointEpoch: 4 }
         const finished = finishExact(h, [mid("body"), mid("other")])
         const warnings: { message: string; detail: any }[] = []
@@ -828,19 +846,21 @@ test("bridge normalization contract: failed correction or missing accepted effec
             warn: (message: string, detail: any) => warnings.push({ message, detail }),
         }
         const failure = new Error("injected correction write failure")
-        let commits = 0
+        let commits = 0, arrived = false
         const domain: RecordCore = {
             ...h.core.domain,
+            view: async (session, options) => {
+                const view = await h.core.domain.view(session, options)
+                return arrived ? view : { ...view, rows: view.rows.filter((item) => item.id !== mid("late-goal")) }
+            },
+            bodies: async (session, ids, options) => {
+                const bodies = await h.core.domain.bodies(session, ids, options)
+                return arrived ? bodies : bodies.filter((item) => item.id !== mid("late-goal"))
+            },
             async commit(session, input) {
                 commits++
                 if (commits === 1) {
-                    // Real Core normalization: a same-revision raw arrival was absent from valuation.
-                    h.core.drive.append(
-                        row(3, "late-goal", "synthetic", {
-                            text: "new goal",
-                            metadata: { source: "goal", goalID: "g1" },
-                        }),
-                    )
+                    arrived = true
                     const first = await h.core.domain.commit(session, input)
                     assert.ok(first.ok && first.normalized?.length === 1)
                     return first

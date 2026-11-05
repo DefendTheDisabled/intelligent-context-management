@@ -577,7 +577,7 @@ export async function commitFinishedGraph(...args: Parameters<typeof writeFinish
         return result
     } finally {
         if (!options.operation) {
-            if (settled || !operation.dispatched || slot.released) operation.finish()
+            if (settled || !operation.dispatched) operation.finish()
             else { try { operation.suspend() } catch { operation.finish() } }
         }
     }

@@ -1,4 +1,5 @@
 import type { Session } from "@opencode/schema/session"
+import { commitRefusalMessage } from "./handover"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionState, StagedOperation } from "../../state/types"
 import { createSessionState } from "../../state/state"
@@ -106,7 +107,7 @@ export function resetCompactedPolicy(policy: SessionState): void {
 export class IcmV2CommitRejected extends Error {
     constructor(readonly result: Extract<CommitResult, { ok: false }>) {
         super(
-            `ICM lifecycle state commit rejected: ${result.rejected.map((r) => r.code).join(", ")}`,
+            commitRefusalMessage(result),
         )
     }
 }
@@ -143,21 +144,20 @@ export function createIcmV2Lifecycle<
         entry.queueBasis = null
         entry.shellResultSpans.clear()
     }
-    const release = (sessionID: Session.ID) => {
+    const drop = (sessionID: Session.ID, reason?: string) => {
         const entry = sessions.get(sessionID)
-        if (entry) entry.released = true
-        releaseIcmApplication(context, sessionID, entry)
+        releaseIcmApplication(context, sessionID, entry, reason)
+        if (entry) entry.policy = null
         sessions.delete(sessionID)
     }
     const assertOwned = (sessionID: Session.ID, previous: Entry | undefined) => {
         assertIcmReady(context, sessionID, previous)
-        if (options.active?.() === false || sessions.get(sessionID) !== previous || previous?.released)
+        if (options.active?.() === false || sessions.get(sessionID) !== previous)
             throw new Error("ICM lifecycle observation lost authority before publication")
     }
     const assertPublication = (sessionID: Session.ID, previous: Entry | undefined, entry: Entry | undefined, revision: number, head: View) => {
         assertOwned(sessionID, previous)
-        if (entry?.released ||
-            head.released || head.revision !== revision || (previous?.latestViewRevision ?? 0) > revision ||
+        if (head.revision !== revision || (previous?.latestViewRevision ?? 0) > revision ||
             (entry?.latestViewRevision ?? 0) > revision)
             throw new Error("ICM lifecycle observation lost authority before publication")
     }
@@ -191,7 +191,6 @@ export function createIcmV2Lifecycle<
         if (outcome.rebased)
             options.log("Lifecycle state write rebased", { sessionID, status: outcome.status })
         if (outcome.status === "rejected") throw new IcmV2CommitRejected(outcome.result)
-        if (outcome.status === "released") return null
         return {
             derived,
             view: current,
@@ -323,7 +322,6 @@ export function createIcmV2Lifecycle<
     }
     const restore = async (sessionID: Session.ID, view: View): Promise<Entry | null> => {
         const previous = sessions.get(sessionID)
-        if (view.released) { release(sessionID); return null }
         assertPublication(sessionID, previous, previous, view.revision, view)
         const loaded = await loadIcmV2State(context, sessionID, view)
         if (loaded.normalizations.length) throw new Error("ICM normalization must settle before lifecycle publication")
@@ -339,10 +337,6 @@ export function createIcmV2Lifecycle<
                 async (fresh) => ({ loaded: fresh, invoker: "absent", changed: fresh.resetOwed }),
                 previous,
             )
-            if (!written) {
-                release(sessionID)
-                return null
-            }
             // The rebase may have adopted a fresher read; the entry restores from that one.
             ;({ view: current, revision, resetOwed } = written)
             state = written.derived.loaded.state
@@ -359,16 +353,11 @@ export function createIcmV2Lifecycle<
     }
     const react = async (event: LifecycleEvent): Promise<void> => {
         const sessionID = event.sessionID
-        if (event.type === "release") { release(sessionID); return }
         const previous = sessions.get(sessionID)
         let entry = previous
         try {
             assertIcmReady(context, sessionID, entry)
             let view = await context.view(sessionID, { presented: false, boundary: "latest" })
-            if (view.released) {
-                release(sessionID)
-                return
-            }
             const reconcileReset = async (current: View) => {
                 if (entry) await options.reconcileResetInvoker?.(event, entry, current)
             }
@@ -396,10 +385,6 @@ export function createIcmV2Lifecycle<
                     await reconcileReset(fresh.view)
                     return derive(event, sessionID, fresh.view, fresh)
                 }, previous)
-                if (!written) {
-                    release(sessionID)
-                    return
-                }
                 // After a rebase these are the surviving attempt's, from the fresher read.
                 ;({ derived, view, resetOwed, revision, wrote, rebased } = written)
             }
@@ -432,7 +417,7 @@ export function createIcmV2Lifecycle<
             // Last await before any live state/queue publication; this is not a Core lease.
             const head = await context.view(sessionID, { presented: false, boundary: "latest" })
             if (options.active?.() === false) return
-            if (sessions.get(sessionID) === previous && !target.released && !head.released &&
+            if (sessions.get(sessionID) === previous &&
                 (head.revision !== revision || (target.latestViewRevision ?? 0) > revision)) {
                 if ((target.latestViewRevision ?? 0) < head.revision) target.reconcilePending = true
                 return
@@ -483,5 +468,5 @@ export function createIcmV2Lifecycle<
         return current
     }
     const lifecycle = (event: LifecycleEvent) => runSession(event.sessionID, () => react(event))
-    return { lifecycle, restore, release, runSession }
+    return { lifecycle, restore, drop, runSession }
 }

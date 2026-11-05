@@ -68,8 +68,6 @@ export interface IcmV2SessionState<
     queueBasis: QueueBasis | null
     /** C-6/C-12 (M1b/M2): recognized result spans; lifecycle drops them (§2.9). */
     shellResultSpans: Map<SessionMessage.ID, ShellSpan>
-    /** C-10 (M1c): release observation, not a reason to retain a dropped session entry. */
-    released: boolean
     /** C-10 (M1c): row pairs for the current fork reaction, not a deferred-work queue. */
     forkRemap: ReadonlyArray<readonly [SessionMessage.ID, SessionMessage.ID]> | null
     /** C-10 (M1c): ICM-local repair bookkeeping, not Core's missed-callback delivery flag. */
@@ -96,7 +94,6 @@ export function createIcmV2SessionState<
         preparedPopulation: null,
         queueBasis: null,
         shellResultSpans: new Map(),
-        released: false,
         forkRemap: null,
         reconcilePending: false,
         lastPolicyReadMs: null,

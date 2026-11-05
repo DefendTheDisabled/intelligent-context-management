@@ -317,10 +317,7 @@ describe("CP-ctx-067 T13/T14/T17 — qualified current-context figure", () => {
                 author: { kind: "operator" }, records: [], state: view.state })
             assert.ok(changed.ok, "a real Core revision invalidates the quiet same-tuple selection")
             let failedReads = 0
-            Object.defineProperty(h.context, "view", {
-                value: async () => { failedReads++; throw new Error("fixture Core read refused") },
-                configurable: true,
-            })
+            h.faults.view = async () => { failedReads++; throw new Error("fixture Core read refused") }
             await assert.rejects(h.prepare("msg_n_abort", 0, { finish: false }))
             assert.ok(failedReads > 0, "the real current request reached the failing Core source")
             assert.equal(state.nextRequestEstimate, null)
@@ -343,7 +340,7 @@ async function transformCase(
             h.core.drive.reading({ assistantMessageID: id("reading"), tokens: { ...usage(), input: 79999 } })
             const reading = (await h.context.readings(enrolled.sessionID, {})).at(-1)!
             const first = await h.prepare(reading)
-            h.core.drive.append(row(4, "frozen_growth", "assistant", { model: selected,
+            h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "frozen_growth", "assistant", { model: selected,
                 content: [{ type: "text", text: "growth ".repeat(11000) }], time: { created: 400 } }))
             const facts = { ...first, model: serving, apiModelID: serving.id,
                 capacity: { ...first.capacity, input: 100000, ceiling: 100000 } }

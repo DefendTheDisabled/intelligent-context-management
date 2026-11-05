@@ -1859,9 +1859,9 @@ describe("hooks: overflow warning emission and input-boundary display retarget",
         assert.equal(state.contextAwareness.managementPhaseActive, false)
     })
 
-    it("emits the compaction-on warning once per session, and never when compactionAuto is false", async () => {
-        const { witnessCompactionWarning } = await import("./native-compaction-warning-fixture")
-        await witnessCompactionWarning()
+    it("sends no auto-compaction warning, whether Core reports capacity.auto or the legacy setup key is on", async () => {
+        const { witnessNoCompactionWarning } = await import("./native-compaction-warning-fixture")
+        await witnessNoCompactionWarning()
     })
 
     it("runs overflow preflight accounting when contextAwareness is disabled", async () => {

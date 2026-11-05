@@ -28,8 +28,54 @@ import { O200K_BODY_PROFILE_ID } from "../lib/accounting/model-registrations"
 import { buildOverflowDirectiveText } from "../lib/messages/overflow-protection"
 import { CoreRecordReadRefusal } from "../lib/host/v2/records/errors"
 import { readPolicyView } from "../lib/host/v2/policy-view"
+import { ICM_NOT_MANAGING } from "../lib/host/v2/handover"
 
 import { id, usage, model, body, row, initialRows, request, harness } from "./host-v2-services-fixture"
+
+for (const retired of [true, false])
+test(`P2 cold retirement: warm equals cold for the same reading and request (${retired ? "content-changed" : "no retirement"})`, async () => {
+    let h = await harness()
+    try {
+        const first = await h.prepare(), core = h.core
+        if (retired) {
+            const view = await core.domain.view(SESSION, { presented: false })
+            const result = await core.domain.commit(SESSION, { base: view.revision, author: { kind: "operator" }, records: [{
+                id: "cold_retirement_body", kind: "replace", field: "tool.output",
+                target: { messageID: id("body"), callID: "call_read" }, value: "short observed body",
+            }] })
+            assert.ok(result.ok)
+        }
+        const measured = await core.domain.view(SESSION, { presented: false })
+        await core.drive.prepared({ sessionID: SESSION, assistantMessageID: h.reading.assistantMessageID,
+            attempt: 1, revision: measured.revision, boundary: first.model, request: request([]) })
+        core.drive.reading({ assistantMessageID: h.reading.assistantMessageID, tokens: usage() })
+        const reading = (await core.domain.readings(SESSION, {})).find((value) => value.assistantMessageID === h.reading.assistantMessageID)!
+        assert.ok(reading.seq > measured.enrolledSeq!, "this is an admitted current-enrollment reading, not R88's full-view fallback")
+        await h.prepare(reading)
+        if (retired) await core.drive.retire(["cold_retirement_body"])
+        const event = h.event("cold_retirement_next")
+        // Reuse these exact canonical messages and Sources across activation; no
+        // result-dependent request or fake restoration amount is supplied.
+        const native = { ...request(event.messages), system: event.system }, sources = h.sources(event)
+        const observe = async () => {
+            const facts = await h.prepare(reading), entry = h.owner.sessions.get(SESSION)!
+            const projected = await h.owner.registration.hooks.project({ ...facts,
+                assistantMessageID: event.assistantMessageID!, attempt: 0, request: native, sources })
+            assert.equal(h.services.accounting.getFrame(SESSION)!.counter.kind, "bytelen")
+            return { projected, restorations: structuredClone(entry.accounting!.restorations),
+                enrollment: entry.accounting!.enrolledSeq, revision: entry.accounting!.expectedRevision }
+        }
+        const warm = await observe(), durable = core.drive.snapshot()
+        assert.equal(warm.restorations?.length, retired ? 1 : 0)
+        if (retired) assert.ok(warm.projected.figure > 20_000, "the real warm pricer includes the exposed body")
+        else assert.ok(warm.projected.figure < 11_000, "no restoration debt is manufactured")
+        await h.close()
+        h = await harness(undefined, { core, reading })
+        const cold = await observe()
+        assert.deepEqual(cold, warm, "COLD_RETIREMENT_PROJECTION_EQUAL")
+        assert.deepEqual(core.drive.snapshot(), durable, "activation and projection leave the same durable state intact")
+    } finally { await h.close() }
+})
 
 test("Phase B real services: C0 lifecycle entry, R58 same-view policy/transport figure, D stays the anchor currency", async () => {
     const h = await harness()
@@ -304,12 +350,29 @@ test("Phase B real services: actual lifecycle reader removes dead queue targets,
         assert.deepEqual(policy.stagedOps, [live])
         assert.equal(policy.stagedOps[0], live)
         assert.deepEqual(h.dropped, [1])
-        const cutSeq = h.core.drive.snapshot().clock + 1
-        h.core.drive.append(row(cutSeq, "native_cut", "compaction", { status: "completed", reason: "manual", summary: "checkpoint", model,
-            native: { messages: [{ role: "user", content: [{ type: "text", text: "current window" }] }] } }))
-        const cut = await h.context.view(SESSION, { presented: false, boundary: model })
-        assert.equal(cut.population!.boundary, cutSeq)
-        assert.equal(await h.services.reader.operationSurvives(SESSION, live, cut), false,
+    } finally { await h.close() }
+})
+
+test("Phase B real services: raw history below a pre-enrollment checkpoint is not a surviving policy target", async () => {
+    // Part 2 forbids a manual native compaction beneath an active owner, so the Core population
+    // boundary here is a checkpoint stored BEFORE ICM enrolls. A real handover would not serve:
+    // its copies repeat the call IDs above the new boundary, which is B-2's scoping subject.
+    const cut = row(4, "native_cut", "compaction", { status: "completed", reason: "manual", summary: "checkpoint", model,
+        native: { messages: [{ role: "user", content: [{ type: "text", text: "current window" }] }] } })
+    const after = row(5, "after_cut", "assistant", { content: [{ type: "tool", id: "call_after", name: "read",
+        state: { status: "completed", input: { path: "after.ts" }, content: [{ type: "text", text: "after the checkpoint" }] },
+        time: { created: 500, completed: 501 } }] })
+    const h = await harness(undefined, { rows: [...initialRows(), cut, after] })
+    try {
+        await h.prepare()
+        const policy = h.services.getState(SESSION)
+        const operation = (seq: number, callID: string): StagedOperation => ({ tool: "prune", seq,
+            callIDs: [callID], origins: new Map(), plannedDelta: 0, counterEpoch: policy.ordinaryCounterEpoch! })
+        const view = await h.context.view(SESSION, { presented: false, boundary: model })
+        assert.equal(view.population!.boundary, cut.seq)
+        assert.equal(await h.services.reader.operationSurvives(SESSION, operation(1, "call_after"), view), true,
+            "positive control: a target inside the actual Core population survives")
+        assert.equal(await h.services.reader.operationSurvives(SESSION, operation(2, "call_read"), view), false,
             "raw history below the actual Core population is not a surviving policy target")
     } finally { await h.close() }
 })
@@ -393,24 +456,28 @@ test("Phase B R77: actual cold GPT selection precedes publication, writes no K8,
     } finally { await h.close() }
 })
 
-for (const reenroll of [false, true])
-test(`R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E modern reading (${reenroll ? "reenrollment" : "raw first enrollment"})`, async () => {
+for (const afterReturn of [false, true])
+test(`R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E modern reading (${afterReturn ? "return after handover" : "raw first enrollment"})`, async () => {
     const gpt = { providerID: "openai", id: "gpt-6.1-sol" } as typeof model
     const h = await harness((config) => { config.tools.settings.appliedCallPlaceholders = true },
-        { rows: initialRows(), model: gpt, releaseLifecycle: true })
+        { rows: initialRows(), model: gpt, assemblyLifecycle: true })
     try {
-        if (reenroll) {
+        if (afterReturn) {
             await h.prepare()
-            await h.context.release(SESSION)
-            assert.equal((await h.context.reenroll(SESSION)).ok, true)
-            await h.core.drive.enroll({ ...facts(), model: gpt, apiModelID: gpt.id })
+            // Part 2 re-enrollment is a handover and return, with no Core event: the return advances E
+            // past the original reading, which is therefore pre-E again, exactly as release/reenroll did.
+            assert.ok(await h.core.drive.handover({}, { ...facts(), model: gpt, apiModelID: gpt.id }), "Core handed the session over")
+            h.owner.setAside(SESSION, ICM_NOT_MANAGING)
+            assert.equal(await h.core.drive.returned(), true)
         }
         // The existing Core fixture models a content-mismatch retirement. Its
         // genuine pending restoration predates this old row's later binding.
+        const targetMessageID = afterReturn ? h.core.drive.snapshot().rows.find((row) =>
+            (row.message.metadata as any)?.acf?.copyOf === id("body"))!.message.id : id("body")
         const bornAt = await h.core.domain.view(SESSION, { presented: false })
         assert.ok((await h.core.domain.commit(SESSION, { base: bornAt.revision, author: { kind: "operator" }, records: [{
             id: "r88-refresh-retired", kind: "replace", field: "tool.output",
-            target: { messageID: id("body"), callID: "call_read" }, value: "temporary representation",
+            target: { messageID: targetMessageID, callID: "call_read" }, value: "temporary representation",
         }] })).ok)
         await h.core.drive.retire(["r88-refresh-retired"])
         const view = await h.context.view(SESSION, { presented: false })
@@ -446,7 +513,7 @@ test(`R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E moder
         assert.ok(h.logs.filter((line) => line === "ICM accounting revision refresh").length > refreshes)
         assert.equal(entry.accounting!.prunedThrough, undefined, "the refresh also rejects pre-E pruning")
         assert.deepEqual(entry.accounting!.restorations, [{ revision: retired.retired.rev,
-            targets: [{ messageID: id("body"), callID: "call_read", field: "tool.output" }], carriers: [] }],
+            targets: [{ messageID: targetMessageID, callID: "call_read", field: "tool.output" }], carriers: [] }],
         "the actual refresh reconstructs rather than discharges the native content-changed restoration")
         await h.prepare(reading) // let the existing AP/selection observer consume the new record census once
         for (let repeat = 0; repeat < 2; repeat++) {
@@ -519,7 +586,7 @@ test("Phase B R77: a warm counter switch derives from current facts without muta
 })
 
 test("Phase B R77: consumed/population graphs match the warm selector; suppression failures never become empty cold success", async () => {
-    for (const scenario of ["consumed", "suppressed", "native-population"] as const) {
+    for (const scenario of ["consumed", "suppressed", "returned-population"] as const) {
         const h = await harness((config) => { config.tools.settings.appliedCallPlaceholders = true })
         try {
             await h.prepare()
@@ -537,9 +604,13 @@ test("Phase B R77: consumed/population graphs match the warm selector; suppressi
             if (scenario === "suppressed")
                 await assert.rejects(h.services.toolBridge.readPolicyView(SESSION), CoreRecordReadRefusal,
                     "M1b rejects this Core-valid collision during v1 graph certification, before suppression rendering")
-            if (scenario === "native-population") h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "selector_cut", "compaction", {
-                status: "completed", reason: "manual", summary: "current native window", model,
-                native: { messages: [{ role: "user", content: [{ type: "text", text: "current native window" }] }] } }))
+            if (scenario === "returned-population") {
+                // Part 2 has no native compaction beneath an owner; the presented population moves only when
+                // Core hands the session over and returns it, leaving the carriers behind the new boundary.
+                assert.ok(await h.core.drive.handover({}, facts()), "Core handed the session over")
+                h.owner.setAside(SESSION, ICM_NOT_MANAGING)
+                assert.equal(await h.core.drive.returned(), true)
+            }
             h.services.forget(SESSION)
             h.owner.sessions.clear()
             const revision = (await h.core.domain.view(SESSION, { presented: false })).revision
@@ -557,7 +628,7 @@ test("Phase B R77: consumed/population graphs match the warm selector; suppressi
             await h.services.prepareRestoreSelection(f)
             const cold = h.services.select(SESSION, { kind: "preparation", facts: f })
             assert.equal(cold.suppressed.size, 0, scenario)
-            assert.equal(h.commits.length, before, "even a native-cut reset is MEMORY-ONLY during selection")
+            assert.equal(h.commits.length, before, "even a return-boundary reset is MEMORY-ONLY during selection")
             assert.equal(h.owner.sessions.has(SESSION), false)
             await h.owner.registration.hooks.preRender(f)
             const actual = createIcmV2Accounting({ context: h.context, config: h.config,
@@ -708,7 +779,7 @@ test("Phase B real services: retained tools commit the real valuer's delta/state
         const args = { topic: "evidence", content: { startId: "msg0001", endId: "msg0001", summary: "The source establishes the needed evidence." } }
         h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "stage", "assistant", { content: [{ type: "tool", id: "call_compress", name: "compress",
             state: { status: "completed", input: args, content: [{ type: "text", text: "staged" }] }, time: { created: 400, completed: 401 } }] }))
-        h.core.drive.append(row(5, "execute", "assistant", { time: { created: 500 }, content: [{ type: "tool", id: "call_execute", name: "execute-management",
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "execute", "assistant", { time: { created: 500 }, content: [{ type: "tool", id: "call_execute", name: "execute-management",
             state: { status: "running", input: {}, metadata: {} }, time: { created: 500 } }] }))
         await h.prepare()
         const policy = h.services.getState(SESSION)

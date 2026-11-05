@@ -445,7 +445,7 @@ export function createIcmV2Floor(options: Accounting & {
         return guard(head())
         } finally {
             if (operation) {
-                if (unsettled && getSlot(sessionID) === slot && !slot.released) operation.suspend()
+                if (unsettled && getSlot(sessionID) === slot) operation.suspend()
                 else operation.finish()
             }
         }

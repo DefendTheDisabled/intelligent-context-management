@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
-import { facts, fixtureRows, SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { facts, fixtureRows, SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import type {
     Author,
     CommitInput,
@@ -260,31 +260,47 @@ for (const [name, rejected] of [
     assert.equal(writes, 1); assert.equal(reads, 0); assert.equal(rebases, 0)
 })
 
-test("K-8 rebased writer observes release between stale refusal and fresh read", async () => {
+// Part 2 has no release: Core emits no handover event and the View does not expose the mode, so the helper can only
+// meet a handover as a new native boundary row (a reset owed) or as Core's own `handed-over` refusal of a state write.
+for (const ownsReset of [false, true]) test(`K-8 rebased writer meets a handover between stale refusal and fresh read (${ownsReset ? "owns" : "does not own"} the reset)`, async () => {
     const t = await rebasedFixture()
     let writes = 0, rebases = 0
+    const boundary: number[] = []
     const result = await commitIcmV2StateRebased({ ...t.core.domain, commit: async (session, input) => {
         writes++
         const answer = await t.core.domain.commit(session, input)
+        if (writes > 1) return answer // the second attempt is Core's own verdict, observed below
         assert.deepEqual(answer, { ok: false, rejected: [{ code: "stale-base" }] })
-        await t.core.domain.release(SESSION)
+        const handed = await t.core.drive.handover({}, facts())
+        assert.ok(handed, "the owner is enrolled and not yet handed over")
+        boundary.push(handed.boundary.seq)
         return answer
-    } }, SESSION, { base: t.view.revision - 1, author: { kind: "preparation" }, state: t.state,
-        rebase: ({ state }) => { rebases++; return state } })
-    assert.deepEqual(result, { status: "released", rebased: true })
-    assert.equal(writes, 1); assert.equal(rebases, 0)
+    } }, SESSION, { base: t.view.revision - 1, author: { kind: "preparation" }, state: t.state, ownsReset,
+        rebase: ({ state, resetOwed }) => { rebases++; assert.equal(resetOwed, true)
+            assert.equal(state.compactionProcessedSeq, boundary[0]); return { ...state, checkpointEpoch: 9 } } })
+    assert.equal(boundary.length, 1)
+    assert.deepEqual(result, ownsReset
+        ? { status: "rejected", result: { ok: false, rejected: [{ code: "handed-over" }] }, rebased: true }
+        : { status: "unchanged", revision: boundary[0], rebased: true })
+    assert.equal(writes, ownsReset ? 2 : 1); assert.equal(rebases, ownsReset ? 1 : 0)
+    // Neither path wrote: Core's saved state is still the seeded one.
+    const saved = decodeIcmV2State((await t.core.domain.view(SESSION, { presented: false })).state)
+    assert.equal(saved.checkpointEpoch, 4)
 })
 
-for (const ownsReset of [false, true]) test(`K-8 rebased writer ${ownsReset ? "owns" : "does not own"} an actual native-compaction reset`, async () => {
+// Native compaction is off beneath an accepted owner, so a post-enrollment native boundary exists only as a real
+// handover; the return keeps the owner and K-8, leaving the handover boundary row as the latest population boundary.
+for (const ownsReset of [false, true]) test(`K-8 rebased writer ${ownsReset ? "owns" : "does not own"} the reset owed by a handover and return`, async () => {
     const t = await rebasedFixture()
-    t.core.drive.append({ seq: 200, message: decodeRow({ id: messageID("msg_rebase_compaction"), type: "compaction",
-        status: "completed", reason: "manual", summary: "The new native checkpoint", time: { created: 2000 } }) })
+    const handed = await t.core.drive.handover({}, facts())
+    assert.ok(handed)
+    assert.equal(await t.core.drive.returned(), true)
     let writes = 0, rebases = 0
     const result = await commitIcmV2StateRebased({ ...t.core.domain, commit: (session, input) => {
         writes++; return t.core.domain.commit(session, input)
     } }, SESSION, { base: t.view.revision - 1, author: { kind: "preparation" }, state: t.state, ownsReset,
         rebase: ({ state, resetOwed }) => { rebases++; assert.equal(resetOwed, true)
-            assert.equal(state.compactionProcessedSeq, 200); return { ...state, checkpointEpoch: 9 } } })
+            assert.equal(state.compactionProcessedSeq, handed.boundary.seq); return { ...state, checkpointEpoch: 9 } } })
     assert.equal(result.status, ownsReset ? "committed" : "unchanged")
     assert.equal(writes, ownsReset ? 2 : 1); assert.equal(rebases, ownsReset ? 1 : 0)
     const saved = decodeIcmV2State((await t.core.domain.view(SESSION, { presented: false })).state)

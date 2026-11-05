@@ -10,7 +10,8 @@ import { applyManagement } from "../../messages/apply-management"
 import { buildManagementActiveView } from "../../messages/target-classification"
 import { growManageableIdMap } from "../../messages/inject"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../../messages/async-task-return"
-import { loadIcmV2State, pendingIcmV2Normalizations } from "./loaded-state"
+import { loadIcmV2State, pendingIcmV2Normalizations, observeBlockHighWater } from "./loaded-state"
+import { handoverBoundaryOf, scopeToHandover, scopeHandoverBodies, rejectHandedOver, captureHandoverRefusal } from "./handover"
 import { decodeIcmV2State } from "./state"
 import { buildToolIdList, generateStableId, stripIcmMessageIdTags } from "../../messages/utils"
 import { formatMessageRef } from "../../ref-grammar"
@@ -31,7 +32,7 @@ import { CorePreInstallRefusal, CoreRecordReadRefusal } from "./records/errors"
 import { loadContextRuntime } from "./capability"
 import { applyPolicyHistory } from "./lifecycle"
 import { isSummaryCompaction } from "./source"
-import { assertIcmReady, type IcmV2Application } from "./state-commit"
+import { assertIcmReady, IcmV2ReadinessDeclined, type IcmV2Application } from "./state-commit"
 import { forkRegionCensus } from "./fork-regions"
 
 const reportedReadRefusals = new Set<string>()
@@ -40,6 +41,8 @@ export interface PolicyBasis {
     readonly revision: number
     readonly boundary: IcmV2Boundary
     readonly view: CoreView
+    /** Derived from the same raw read, never a stored field or another read. */
+    readonly handoverBoundary?: number | null
     readonly mapped: ReturnType<typeof mapRows>
     readonly history: DecodedRecordHistory
     readonly policyGraph: RecordGraph
@@ -174,9 +177,16 @@ export async function readPolicyView(
     operation?: IcmV2Application,
     pricing = false,
 ) {
-    const ready = () => operation ? operation.check() : assertIcmReady(core, sessionID, slot)
+    const policy = slot.policy
+    const ready = () => {
+        if (operation) operation.check()
+        else assertIcmReady(core, sessionID, slot)
+        if (slot.policy !== policy)
+            throw new IcmV2ReadinessDeclined("ICM policy read authorization is no longer current; retry the action")
+    }
     ready()
-    if (!slot.policy) throw new Error("ICM policy state must be initialized by the session owner")
+    if (!policy) throw new Error("ICM policy state must be initialized by the session owner")
+    const refuse = captureHandoverRefusal(core, sessionID)
     const started = performance.now()
     const raw = await core.bodies(sessionID, undefined, { presented: false })
     const bodies = raw as unknown as readonly StoredRow[]
@@ -186,15 +196,18 @@ export async function readPolicyView(
         slot.boundary ??
         (newestAssistant?.model as IcmV2Boundary | undefined) ??
         "latest"
-    const view = await core.view(sessionID, {
+    const unscoped = await core.view(sessionID, {
         presented: false,
         boundary: selectedBoundary,
         bodies: true,
     })
+    const handover = handoverBoundaryOf(unscoped, bodies)
+    rejectHandedOver(unscoped, handover, refuse)
+    const view = scopeToHandover(unscoped, handover)
     if (!view.population) throw new Error("ICM Core view omitted its named population")
     // Keep inherited, memory-only normalization until the child's first write.
     // Thereafter use the stored value from this CAS read, not stale entry memory.
-    const stored = view.state ? decodeIcmV2State(view.state) : null
+    const stored = unscoped.state ? decodeIcmV2State(unscoped.state) : null
     if (!operation && !pricing && stored && pendingIcmV2Normalizations(view, stored).length)
         throw new CorePreInstallRefusal("ICM normalization must settle before publishing a policy view")
     const ownerState =
@@ -204,14 +217,17 @@ export async function readPolicyView(
                       core,
                       sessionID,
                       selectedBoundary === "latest"
-                          ? view
+                           ? unscoped
                           : await core.view(sessionID, { presented: false, boundary: "latest" }),
                   )
               ).state
             : stored?.writerSessionID === sessionID
               ? stored
               : slot.ownerState
-    const mapped = mapRows(sessionID, bodies, view.rows, ownerState.importedCompanions)
+    ready()
+    observeBlockHighWater(ownerState, unscoped)
+    const mapped = mapRows(sessionID, scopeHandoverBodies(unscoped, bodies, handover), view.rows,
+        ownerState.importedCompanions.filter((seq) => handover === null || seq >= handover))
     for (const seq of mapped.skippedCompanions)
         logger.warn("ICM imported companion skipped; its current row shape does not prove a pair", {
             seq,
@@ -220,7 +236,6 @@ export async function readPolicyView(
         logger.warn("ICM user shell result stays message-scale; its body span is not exact", {
             rowID,
         })
-    const policy = slot.policy
     const model =
         typeof selectedBoundary === "object" ? selectedBoundary : (newestAssistant?.model as any)
     for (const message of mapped.messages) {
@@ -438,6 +453,7 @@ export async function readPolicyView(
     )
     const basis: PolicyBasis = {
         revision: view.revision,
+        handoverBoundary: handover,
         boundary: selectedBoundary,
         view,
         mapped,

@@ -19,6 +19,7 @@ import { loadIcmV2State } from "./loaded-state"
 import { commitIcmV2StateRebased } from "./state-commit"
 import type { IcmV2State } from "./state"
 import { MISSING_INVOKER_MESSAGE } from "./shell"
+import { readHandoverBoundary, rejectHandedOver, scopeToHandover, commitRefusalMessage, captureHandoverRefusal } from "./handover"
 
 type Proof = {
     source: "tool" | "session"
@@ -47,12 +48,13 @@ export function createIcmV2CommandServices(options: {
     const slotFor = (id: string) => {
         if (activation.closed) throw new Error("ICM activation is closed")
         const slot = options.getSlot(id as Session.ID)
-        if (!slot?.policy || slot.released)
-            throw new Error("ICM has no runtime state for this session.")
+        if (!slot?.policy)
+            throw new Error("ICM is not managing this session now; no runtime state is available.")
         return slot
     }
     const prove = async (payload: IpcPayload, check: () => void, expected?: Proof, view?: View): Promise<Proof> => {
         const id = payload.sessionId as Session.ID
+        const refuse = captureHandoverRefusal(context, id)
         if (!payload.messageID || !payload.shellSource) throw new Error(unresolved)
         if (payload.shellSource === "tool" && !payload.invokerCallId)
             throw new Error(MISSING_INVOKER_MESSAGE)
@@ -72,7 +74,11 @@ export function createIcmV2CommandServices(options: {
         const row = rows[0]
         view ??= await context.view(id, { presented: false, boundary: "latest" })
         check()
-        if (view.owner !== "icm" || view.released) throw new Error(unresolved)
+        const handover = await readHandoverBoundary(context, id, view, true)
+        rejectHandedOver(view, handover, refuse)
+        view = scopeToHandover(view, handover)
+        check()
+        if (view.owner !== "icm") throw new Error(unresolved)
         const metadata = view.rows.find((item) => item.id === row.id)
         if (!metadata || (expected && metadata.seq !== expected.seq)) throw new Error(unresolved)
         if (payload.shellSource === "session") {
@@ -107,7 +113,7 @@ export function createIcmV2CommandServices(options: {
         const entry = slotFor(id), policy = expected ?? entry.policy!
         let acceptedRevision: number | undefined
         const check = () => {
-            if (activation.closed || options.getSlot(id as Session.ID) !== entry || entry.released || entry.policy !== policy)
+            if (activation.closed || options.getSlot(id as Session.ID) !== entry || entry.policy !== policy)
                 throw new Error(acceptedRevision === undefined
                     ? "ICM command authorization is no longer current. Check the current phase before retrying."
                     : "Core accepted this command's durable write, but its authorization is no longer current. Check the current phase before retrying.")
@@ -199,7 +205,7 @@ export function createIcmV2CommandServices(options: {
                         }
                         const view = await context.view(sessionID, { presented: false, boundary: "latest" })
                         check()
-                        if (view.owner !== "icm" || view.released) return false
+                        if (view.owner !== "icm") return false
                         const loaded = await loadIcmV2State(context, sessionID, view)
                         check()
                         if (loaded.resetOwed || loaded.normalizations.length) return false // lifecycle/settlement owns the owed repair
@@ -220,6 +226,10 @@ export function createIcmV2CommandServices(options: {
                             accepted: (receipt) => { acceptedRevision = receipt.revision },
                             rebase: ({ view, state }) => compose(view, state),
                         })
+                        if (result.status === "rejected") {
+                            const message = commitRefusalMessage(result.result, "")
+                            if (message) throw new Error(message)
+                        }
                         if (result.status === "committed") acceptedState = result.state
                         checkCommand()
                         if (result.status !== "committed") return false
@@ -249,7 +259,7 @@ export function createIcmV2CommandServices(options: {
         getState(id) {
             if (activation.closed) return undefined
             const entry = options.getSlot(id as Session.ID)
-            return entry?.released ? undefined : (entry?.policy ?? undefined)
+            return entry?.policy ?? undefined
         },
         capture,
         async readMessages(id, check) {
