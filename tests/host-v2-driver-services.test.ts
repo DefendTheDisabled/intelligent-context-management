@@ -20,6 +20,9 @@ import type { AppliedEffectsRecord, StagedOperation } from "../lib/state/types"
 import type { ManageToolContext } from "../lib/tools/types"
 import { createCompressTool } from "../lib/tools/compress"
 import { createExecuteTool } from "../lib/tools/execute"
+import { createPruneTool } from "../lib/tools/prune"
+import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compression"
+import { loadContextRuntime } from "../lib/host/v2/capability"
 import { V2_HOST_BINDING, V1_HOST_BINDING, setHostToolBinding } from "../lib/host/tool-binding"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
@@ -31,7 +34,7 @@ import { readPolicyView } from "../lib/host/v2/policy-view"
 import { ICM_NOT_MANAGING } from "../lib/host/v2/handover"
 
 import { id, usage, model, body, row, initialRows, request, harness } from "./host-v2-services-fixture"
-import { createA3Fixture, initialInputs } from "./host-v2-a3-phaseb-fixture"
+import { createA3Fixture, initialInputs, tool as a3Tool } from "./host-v2-a3-phaseb-fixture"
 
 for (const retired of [true, false])
 test(`P2 cold retirement: warm equals cold for the same reading and request (${retired ? "content-changed" : "no retirement"})`, async () => {
@@ -505,6 +508,107 @@ test("Phase B serving population: a same-revision model change defers the old de
         await Promise.allSettled(reaction ? [reaction] : [])
         await h.close()
     }
+})
+
+async function servingBlockPopulationScene(action: "prune" | "consume") {
+    const scene = await servingPopulationScene()
+    const { h, a, cut } = scene
+    try {
+        assert.equal(h.config.contextAwareness.stepProtection, 0)
+        assert.equal(h.config.stepProtection.enabled, false, "this fixture's declared hold configuration permits the next action")
+        assert.equal(h.config.protectedCompressedBlocks, false)
+        const execution = await h.execute("_population_block")
+        await h.complete("msg_execute_population_block", 90000,
+            [a3Tool("call_execute_population_block", String(execution), "execute-management", {})])
+        assert.equal(h.state().stagedOps.length, 0)
+        const read = await h.services.toolBridge.readPolicyView(h.sid)
+        const snapshot = deriveCurrentCompressionSnapshot({ outputAuthority: read.basis.policyGraph.graph }, read.rawMessages)
+        const blocks = [...snapshot.view.activeBlocks.keys()]
+        assert.equal(blocks.length, 1, `the actual execute must create one addressable block: ${String(execution)}`)
+        const blockId = blocks[0]!
+        assert.ok(snapshot.view.omittedMessageIds.has("msg_body"), "A's actual compression omits its old raw source")
+        const underA = await h.core.domain.view(h.sid, { presented: false, bodies: true, boundary: a })
+        const neutral = await h.core.domain.view(h.sid, { presented: false, bodies: true, boundary: "latest" })
+        assert.equal(underA.revision, neutral.revision)
+        const carrier = underA.records.find((record) => record.kind === "carrier" && !record.retired && !record.masked)
+        assert.ok(carrier?.record?.kind === "carrier")
+        assert.equal(carrier.record.anchor, "msg_body")
+        assert.ok(carrier.anchorSeq! < cut.seq, "the real compiler anchors the carrier before B's native cut")
+        assert.ok(carrier.createdSeq > cut.seq)
+        const accepted = underA.commits.find((commit) => commit.revision === carrier.createdSeq)
+        assert.equal(accepted?.authorKind, "tool-call")
+        assert.equal(accepted?.authorMessageID, "msg_execute_population_block")
+        const submitted = h.commits.find((batch) => batch.records.some((record: any) => record.id === carrier.id))
+        assert.equal(submitted?.author.kind, "tool-call")
+        assert.equal(submitted?.author.callID, "call_execute_population_block")
+        const runtime = await loadContextRuntime()
+        const applicable = (view: typeof underA) => runtime.lineage(view.records.filter((record) => !record.retired),
+            { lo: view.population!.boundary, hi: Number.MAX_SAFE_INTEGER }).get(carrier.id)
+        assert.equal(applicable(underA), true, "Core's actual serving population admits this installed carrier")
+        assert.equal(applicable(neutral), false, "the neutral/latest projection cannot supply A's active-block policy")
+        const messageID = `msg_stage_population_${action}_block`, callID = `call_stage_population_${action}_block`
+        const ready = await h.prepare(messageID)
+        assert.equal(h.state().contextAwareness.managementPhaseActive, true)
+        const target = `b${blockId}`
+        if (action === "prune") {
+            const args = { ids: [target] }
+            await h.complete(messageID, 90000, [a3Tool(callID, "staging", "prune", args)])
+            await createPruneTool(h.toolContext).execute(args, h.invocation(messageID, callID))
+        } else {
+            const args = { topic: "refined model A evidence", content: { startId: target, endId: target,
+                summary: "Refined model A conclusions retain the evidence and its rationale." }, replace: [target] }
+            await h.complete(messageID, 90000, [a3Tool(callID, "staging", "compress", args)])
+            await createCompressTool(h.toolContext).execute(args, h.invocation(messageID, callID))
+        }
+        assert.equal(h.state().stagedOps.length, 1)
+        const operation = h.state().stagedOps[0]!
+        assert.equal(operation.authoredKey?.messageId, messageID)
+        assert.equal(operation.authoredKey?.callId, callID)
+        if (action === "prune") {
+            assert.ok(operation.tool === "prune" && "blocks" in operation)
+            assert.deepEqual(operation.blocks.map((block) => block.blockId), [blockId])
+        } else {
+            assert.equal(operation.tool, "compress")
+            assert.ok(operation.tool === "compress" && operation.consumedBlockIds.includes(blockId))
+            assert.ok(operation.manageableMessageIds.every((id) => snapshot.view.omittedMessageIds.has(id) ||
+                !underA.rows.some((row) => row.id === id)), "A's source rows cannot substitute for the consumed active block")
+            assert.ok(operation.manageableToolIds.every((id) => {
+                const target = snapshot.raw.toolsByCallId.get(id)
+                return !target || snapshot.view.omittedMessageIds.has(target.parentMessageId)
+            }), "the selected omission policy also governs raw call fallbacks")
+        }
+        assert.equal(h.entry().ownerState.compactionProcessedSeq, cut.seq)
+        assert.equal(h.entry().ownerState.blockLabelHighWater, blockId)
+        return { ...scene, operation, preparedFacts: ready.f, blockId, carrier }
+    } catch (error) { await h.close(); throw error }
+}
+
+for (const action of ["prune", "consume"] as const) for (const switchToB of [false, true])
+test(`Policy graph serving population: real ${action} block decision ${switchToB ? "leaves B's population" : "survives under A"}`, async () => {
+    const { h, a, b, cut, operation, preparedFacts, blockId, carrier } = await servingBlockPopulationScene(action)
+    try {
+        if (switchToB) await h.core.drive.preRender({ ...preparedFacts, model: b, apiModelID: b.id,
+            revision: h.core.drive.snapshot().revision, reading: await h.reading() })
+        assert.deepEqual(h.entry().boundary, switchToB ? b : a)
+        assert.equal(h.state().stagedOps[0], operation)
+        const raw = await h.core.domain.bodies(h.sid, undefined, { presented: false })
+        assert.ok(raw.some((row) => row.id === operation.authoredKey!.messageId), "the real stage author remains raw-present")
+        assert.ok(raw.some((row) => row.id === "msg_body"), "the old anchor was not deleted")
+        const view = await h.core.domain.view(h.sid, { presented: false, bodies: true, boundary: a })
+        assert.ok(view.records.some((record) => record.id === carrier.id && !record.retired && !record.masked))
+        assert.equal(decodeIcmV2State(view.state!).compactionProcessedSeq, cut.seq)
+        assert.equal(h.entry().ownerState.blockLabelHighWater, blockId)
+        const completed = h.logs.filter((line) => line.message === "Lifecycle reconcile").length
+        await h.core.drive.lifecycle({ type: "reconcile", sessionID: h.sid })
+        assert.equal(h.core.drive.status().status, "active")
+        assert.equal(h.entry().reconcilePending, false, "the complete reaction must qualify, not mask loss as a pending read")
+        assert.equal(h.logs.filter((line) => line.message === "Lifecycle reconcile").length, completed + 1)
+        if (switchToB) assert.equal(h.state().stagedOps.includes(operation), false)
+        else assert.equal(h.state().stagedOps[0], operation,
+            "a latest-only policy graph must not erase the original real block decision visible under A")
+        assert.equal(h.entry().ownerState.compactionProcessedSeq, cut.seq)
+        assert.equal(h.entry().ownerState.blockLabelHighWater, blockId)
+    } finally { await h.close() }
 })
 
 test("Phase B real services: empty-memory lifecycle restore rebuilds the saved token anchor from D, not N/P", async () => {

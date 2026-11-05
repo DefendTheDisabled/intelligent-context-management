@@ -142,15 +142,19 @@ async function operationSurvives(
     const mapped = mapRows(sessionID, scopeHandoverBodies(unscoped, raw, handover) as unknown as readonly StoredRow[], view.rows,
         loaded.state.importedCompanions.filter((seq) => handover === null || seq >= handover))
     const foreign = forkRegionCensus(view, undefined, mapped).orphaned
-    const graph = readPolicyRecordGraph({ ...view, records: view.records.filter((entry) => !foreign.has(entry.id)) },
+    const population = selectedPopulation ?? view.population
+    if (!population) throw new Error("ICM lifecycle survival requires Core's named population")
+    // Keep the raw/K-8/high-water and handover census above neutral. Policy lineage,
+    // active blocks and omissions all need this SAME serving population. Spread the
+    // already H-scoped view so an unscoped population reply cannot restore old rows/records.
+    const policyView = { ...view, population }
+    const graph = readPolicyRecordGraph({ ...policyView, records: policyView.records.filter((entry) => !foreign.has(entry.id)) },
         mapped, loaded.state.blockLabelHighWater,
-        policyRecords(view, await loadContextRuntime()).filter((entry) => !foreign.has(entry.id)))
+        policyRecords(policyView, await loadContextRuntime()).filter((entry) => !foreign.has(entry.id)))
     const snapshot = deriveCurrentCompressionSnapshot({ outputAuthority: graph.graph }, mapped.messages)
     const author = operation.authoredKey
     if (author && !mapped.messages.some((message) => message.info.id === author.messageId &&
         message.parts.some((part) => part.id === author.partId && part.type === "tool" && part.callID === author.callId))) return false
-    const population = selectedPopulation ?? view.population
-    if (!population) throw new Error("ICM lifecycle survival requires Core's named population")
     const skipped = new Set(population.skipped)
     const rowsByID = new Map(view.rows.map((row) => [String(row.id), row]))
     // shared-utils::isNativelyCompacted's Core population rule, over the same raw IDs.
@@ -493,8 +497,8 @@ export function createIcmV2DriverServices(options: {
                 if (facts) await kernel.restoreWork({ ...facts, reading: enrollmentReading(read.basis.view, facts.reading) }, entry, read)
             },
             async queuePopulation(id, entry, original) {
-                // The neutral lifecycle snapshot still owns K-8, reset and graph reconstruction.
-                // Select ONLY membership through the policy reader's current-model precedence,
+                // The neutral lifecycle snapshot still owns K-8, reset and historical evidence.
+                // Select the serving population for every policy projection and membership check,
                 // once per nonempty reaction, never through a cached prepared population.
                 const boundary = entry.boundary
                 const newest = boundary == null ? (await context.bodies(id, undefined, { presented: false }))
