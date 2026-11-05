@@ -167,7 +167,7 @@ async function setup(options: { body?: string; spare?: string; extra?: unknown[]
             boundary: f.model, request: sent.request, floor: outcome.floor })
         return { ...sent, prepared }
     }
-    return { core, slot, c, accounting, floor, hooks, project, shown, stage, inputFor, settle, logs, f: () => f, reads: () => reads }
+    return { core, context, slot, c, accounting, floor, hooks, project, shown, stage, inputFor, settle, logs, f: () => f, reads: () => reads }
 }
 
 test("late arithmetic: native margin precedes ratio; provider/effective limit outranks catalog", () => {
@@ -403,13 +403,14 @@ test("M2fix S1 CB4 boundary contract: an empty request prefix differs from an em
 
 /** The expected application is the pinned kernel, with its OWN declared legacy
  * counter. Port state/messages are fixture INPUT, never expected implementation. */
-async function pinnedQueueAttempt(t: Awaited<ReturnType<typeof setup>>) {
+async function pinnedQueueAttempt(t: Awaited<ReturnType<typeof setup>>, stats?: SessionState["stats"],
+    suppliedMessages?: Parameters<typeof prepareStagedQueue>[1]) {
     const v1 = await pinnedV1(["lib/tools/projection-queue-valuation.ts", "lib/accounting/legacy-body-counter.ts",
         "lib/state/reset-eligibility.ts"])
-    const expected = v1.cloneStateForValuation({ ...t.slot.policy!, ordinaryCounters: v1.LEGACY_ONLY_REGISTRY })
+    const expected = v1.cloneStateForValuation({ ...t.slot.policy!, ...(stats ? { stats } : {}), ordinaryCounters: v1.LEGACY_ONLY_REGISTRY })
     const counter = v1.activeOrdinaryCounter(expected)
     assert.equal(counter.profileId, "legacy-claude2", "pin expected counter identity before any expected arithmetic")
-    const messages = t.slot.queueBasis!.mapped.messages
+    const messages = suppliedMessages ?? t.slot.queueBasis!.mapped.messages
     const logger = { debug() {}, info() {}, warn() {}, error() {} }
     const prepared = v1.prepareStagedQueue(expected, messages, logger, v1.measureMessageTokensFor(expected, new Set()))
     const boundary = v1.resolveRequestTailBoundary(messages)
@@ -444,8 +445,7 @@ test("M2fix S1 genuine null bind: a keyless staged output takes pinned v1's degr
     assert.equal(t.slot.policy!.lastManagementSucceeded, false, "the separately adopted autonomous flag decision remains")
 })
 
-for (const withholding of [true, false])
-test(`M2fix S1 all excluded ${withholding ? "with" : "without"} withholding: pinned zero-operation consumption earns no application credit`, async () => {
+async function excludedQueue(withholding = false, manage = 13, total = 17) {
     const t = await setup(), live = t.slot.policy!, clock = t.core.drive.snapshot().clock
     Object.assign(t.f().capacity, { input: 20000, ceiling: 10000 })
     if (!withholding) t.c.contextAwareness.overflowProtection.excludedTools = ["read"]
@@ -469,7 +469,22 @@ test(`M2fix S1 all excluded ${withholding ? "with" : "without"} withholding: pin
     live.turnHasUnresolvedManagementRetry = true
     assert.ok(live.ordinaryCounterEpoch)
     live.stats.counterEpoch = live.ordinaryCounterEpoch
-    live.stats.manageTokenCounter = 13; live.stats.totalManageTokens = 17 // controlled current-epoch input bucket
+    live.stats.manageTokenCounter = manage; live.stats.totalManageTokens = total
+    // A real stored input bucket, not dirty local state that an unknown receipt
+    // could not subsequently reconcile against its held durable predecessor.
+    const view = await t.core.domain.view(SESSION, { presented: false, boundary: "latest" })
+    const seeded = { ...(await loadIcmV2State(t.core.domain, SESSION, view)).state, stats: structuredClone(live.stats) }
+    const receipt = await commitIcmV2State(t.core.domain, SESSION, { base: view.revision, author: { kind: "operator" }, state: seeded })
+    assert.ok(receipt.ok)
+    if (!receipt.ok) throw new Error("zero-result fixture input did not persist")
+    observeStateOnlyAccountingCommit(t.slot, view.revision, receipt)
+    t.slot.ownerState = seeded; t.slot.latestViewRevision = receipt.revision
+    return { t, live, clock, goal, summary, input: { ...await t.inputFor(), tailSeq: clock + 2 } }
+}
+
+for (const withholding of [true, false])
+test(`M2fix S1 all excluded ${withholding ? "with" : "without"} withholding: pinned zero-operation consumption earns no application credit`, async () => {
+    const { t, live, summary, input } = await excludedQueue(withholding)
     const oracle = await pinnedQueueAttempt(t)
     assert.equal(oracle.prepared.effectiveOps.length, 0)
     assert.equal(oracle.bound, null)
@@ -485,23 +500,22 @@ test(`M2fix S1 all excluded ${withholding ? "with" : "without"} withholding: pin
         assert.equal(oracle.v1.qualifiesForResetCompletion(oracle.evidence, 0, 0, 0), false)
         assert.equal(oracle.v1.qualifiesForResetCompletion(oracle.evidence, 1, 0, 0), true)
     }
-    const result = await t.core.drive.floor({ ...await t.inputFor(), tailSeq: clock + 2 })
-    assert.equal(result.floor.accepted, "commit", JSON.stringify(result))
+    const cut = { reading: t.f().reading!.revision, loaded: t.accounting.getFrame(SESSION)!.revision,
+        presentation: t.slot.accounting!.presentationRevision }
+    const result = await t.core.drive.floor(input)
+    assert.equal(result.floor.accepted, withholding ? "commit" : "none", JSON.stringify(result))
     if (!withholding) {
-        const batch = t.slot.floor!.offers.at(-1)!.batches[0]
-        assert.equal(batch.appliedCount, 0)
-        assert.equal(batch.batch.records.length, 0)
-        assert.equal(batch.batch.retire?.length ?? 0, 0)
-        assert.equal(batch.batch.supersede?.length ?? 0, 0)
-        const receipt = result.results.find((value) => value.ok)!
-        assert.ok(receipt?.ok)
+        assert.deepEqual(result.results, [], "a direct state receipt is not a fictitious accepted floor batch")
         const view = await t.core.domain.view(SESSION, { presented: false, bodies: true })
-        const actual = view.commits.find((commit) => commit.revision === receipt.revision)!
-        assert.equal(actual.authorKind, "preparation")
-        assert.equal(actual.authorSeq, clock + 2)
-        assert.deepEqual(actual.delta, batch.batch.delta)
-        const { decodeIcmV2State } = await import("../lib/host/v2/state")
+        const actual = view.commits.at(-1)!
         assert.equal(decodeIcmV2State(view.state).stats.totalManageTokens, oracle.expected.stats.totalManageTokens)
+        assert.equal(actual.authorKind, "preparation")
+        assert.equal(actual.delta, undefined, "no invented transport delta accompanies a zero-result state write")
+        assert.equal(t.slot.accounting!.expectedRevision, actual.revision)
+        assert.deepEqual({ reading: t.f().reading!.revision, loaded: t.accounting.getFrame(SESSION)!.revision,
+            presentation: t.slot.accounting!.presentationRevision }, cut)
+        assert.equal(decodeIcmV2State(view.state).stats.manageTokenCounter, 0)
+        assert.equal(live.stagedOps.length, 0, "the actual receipt completes the captured zero-result attempt now")
     }
     await t.project()
     assert.equal(live.stagedOps.length, oracle.expected.stagedOps.length)
@@ -514,9 +528,216 @@ test(`M2fix S1 all excluded ${withholding ? "with" : "without"} withholding: pin
     assert.equal(live.resetActive, !withholding)
     assert.equal(live.managementAppliedSinceNotice, false)
     assert.equal(live.overflowQueueAppliedThisStep, undefined)
-    assert.equal(t.floor.facts(SESSION)!.acceptedReceipts.at(-1)!.tier0Applied, false)
+    assert.equal(t.floor.facts(SESSION)?.acceptedReceipts.some((receipt) => receipt.tier0Applied) ?? false, false)
     assert.equal((await t.core.domain.bodies(SESSION, undefined, { presented: true, boundary: t.f().model }))
         .some((row) => "text" in row && row.text === summary), false)
+})
+
+test("M2fix S1 zero-result unchanged durable state completes locally with zero extra CAS", async () => {
+    const { t, live, input } = await excludedQueue(false, 0, 17), oracle = await pinnedQueueAttempt(t)
+    assert.deepEqual(oracle.expected.stats, live.stats, "the actual pinned installer proves this bucket is already stable")
+    const before = await t.core.domain.view(SESSION, { presented: false, bodies: true })
+    let writes = 0
+    const commit = t.context.commit
+    Object.assign(t.context, { commit: (...args: Parameters<ContextDomain["commit"]>) => { writes++; return commit(...args) } })
+    const result = await t.core.drive.floor(input)
+    assert.equal(result.floor.accepted, "none")
+    assert.deepEqual(result.results, [])
+    assert.equal(writes, 0, "transient queue/generation/attempt changes do not earn a durable write")
+    assert.equal((await t.core.domain.view(SESSION, { presented: false })).revision, before.revision)
+    assert.deepEqual(live.stats, oracle.expected.stats)
+    assert.equal(live.stagedOps.length, 0)
+    assert.equal(live.queueApplicationGeneration, oracle.expected.queueApplicationGeneration)
+    assert.equal(live.phaseHadManagementTool, true)
+    assert.equal(live.turnHasUnresolvedManagementRetry, false)
+    assert.equal(t.floor.facts(SESSION), undefined)
+})
+
+test("M2fix S1 genuine CB4: real empty Core prefix retains the captured queue without a failed attempt", async () => {
+    const t = await setup(), op = await t.stage()
+    // This component's foundation owner deliberately leaves the actual revert
+    // callback to its separate lifecycle suite. It is not a Native missed-callback claim.
+    await t.core.drive.revert(0)
+    assert.equal(t.core.drive.snapshot().rows.length, 0)
+    Object.assign(t.f(), { reading: (await t.core.domain.readings(SESSION, {})).at(-1) })
+    assert.equal(t.f().reading, undefined, "the reverted reading is absent in Core, not a stale supplied in-epoch R")
+    Object.assign(t.f().capacity, { input: 20000, ceiling: 10000 })
+    const sent = await t.shown()
+    Object.assign(sent.request, { system: [{ type: "text", text: "large system input ".repeat(3000) }] })
+    const projected = await t.project("cb4_empty_prefix", 0, sent)
+    assert.equal(projected.result.overTrigger, true, "a real full request projection, not an invented overflow figure")
+    const current = await readPolicyView(t.core.domain, SESSION, t.slot, t.c, { debug() {}, info() {}, warn() {} } as any)
+    t.slot.queueBasis = current.basis
+    const v1 = await pinnedV1()
+    assert.equal(v1.resolveRequestTailBoundary(current.basis.mapped.messages), null)
+    const result = await t.core.drive.floor({ ...await t.inputFor("prepare", projected.result.figure), tailSeq: 0 })
+    assert.equal(result.floor.accepted, "none")
+    assert.equal(t.slot.policy!.stagedOps[0], op)
+    assert.equal(t.slot.policy!.turnHasUnresolvedManagementRetry, false)
+    assert.equal(t.slot.floor?.offers.some((offer) => offer.failure) ?? false, false)
+})
+
+test("M2fix S1 zero-result stale CAS recomputes the pinned fold on fresh stats and preserves newer owned history", async () => {
+    const { t, live, input } = await excludedQueue(), freshStats = { ...live.stats, manageTokenCounter: 7, totalManageTokens: 101 }
+    const oracle = await pinnedQueueAttempt(t, freshStats)
+    assert.equal(oracle.applied.opCount, 0)
+    assert.equal(oracle.expected.stats.totalManageTokens, 108)
+    const base = t.slot.accounting!.expectedRevision, cut = t.slot.accounting!.presentationRevision, reading = t.f().reading!.revision
+    const commit = t.context.commit
+    let writes = 0, freshRevision = -1
+    Object.assign(t.context, { async commit(...args: Parameters<ContextDomain["commit"]>) {
+        writes++
+        if (writes === 1) {
+            const other = await commitIcmV2State(t.core.domain, SESSION, { base, author: { kind: "operator" },
+                state: { ...t.slot.ownerState, stats: freshStats, blockLabelHighWater: 88, resetNoticeShown: true } })
+            assert.ok(other.ok)
+            if (!other.ok) throw new Error("fresh history writer was refused")
+            freshRevision = other.revision
+        }
+        return commit(...args)
+    } })
+    const result = await t.core.drive.floor(input)
+    assert.equal(result.floor.accepted, "none")
+    assert.equal(writes, 2, "the existing common writer has exactly its one pure-stale retry")
+    const view = await t.core.domain.view(SESSION, { presented: false, bodies: true }), stored = decodeIcmV2State(view.state)
+    assert.ok(view.revision > freshRevision && freshRevision > base)
+    assert.equal(stored.blockLabelHighWater, 88)
+    assert.equal(stored.resetNoticeShown, true)
+    assert.deepEqual(stored.stats, oracle.expected.stats)
+    assert.deepEqual(live.stats, oracle.expected.stats)
+    assert.equal(live.stagedOps.length, 0)
+    assert.equal(t.slot.accounting!.expectedRevision, view.revision)
+    assert.equal(t.slot.accounting!.presentationRevision, cut)
+    assert.equal(t.f().reading!.revision, reading)
+})
+
+test("M2fix S1 zero-result stale CAS re-evaluates a genuinely new current instruction instead of consuming its now-effective target", async () => {
+    const { t, live, input } = await excludedQueue(), original = live.stagedOps[0], base = t.slot.accounting!.expectedRevision
+    const commit = t.context.commit
+    let writes = 0
+    Object.assign(t.context, { async commit(...args: Parameters<ContextDomain["commit"]>) {
+        writes++
+        if (writes === 1) {
+            const seq = t.core.drive.snapshot().clock + 1
+            t.core.drive.append({ seq, message: decodeRow({ id: id("s1_new_instruction"), type: "user", text: "A genuinely new instruction is now current.",
+                time: { created: seq * 100 } }) })
+            assert.ok((await commitIcmV2State(t.core.domain, SESSION, { base, author: { kind: "operator" },
+                state: { ...t.slot.ownerState, blockLabelHighWater: 42 } })).ok)
+            const view = await t.core.domain.view(SESSION, { presented: false, bodies: true })
+            const rows = await t.core.domain.bodies(SESSION, undefined, { presented: false })
+            const mapped = mapRows(SESSION, rows as unknown as readonly StoredRow[], view.rows)
+            const oracle = await pinnedQueueAttempt(t, undefined, mapped.messages)
+            assert.equal(oracle.prepared.effectiveOps.length, 1, "the actual pinned current-instruction selector refutes the old zero result")
+            assert.equal(oracle.applied.opCount, 1)
+        }
+        return commit(...args)
+    } })
+    assert.equal((await t.core.drive.floor(input)).floor.accepted, "none")
+    assert.equal(writes, 1, "no second CAS may store the old zero candidate")
+    assert.equal(live.stagedOps[0], original)
+    assert.equal(live.stats.totalManageTokens, 17)
+    assert.equal(decodeIcmV2State((await t.core.domain.view(SESSION, { presented: false })).state).blockLabelHighWater, 42)
+})
+
+test("M2fix S1 zero-result accepted settlement consumes captured objects only and invalidates the surviving new preview", async () => {
+    const { t, live, input } = await excludedQueue(), original = live.stagedOps[0]
+    const commit = t.context.commit
+    let later: typeof original | undefined
+    Object.assign(t.context, { async commit(...args: Parameters<ContextDomain["commit"]>) {
+        later = await t.stage("new independently staged decision")
+        assert.ok(live.stagedOps.includes(original) && live.stagedOps.includes(later))
+        return commit(...args)
+    } })
+    assert.equal((await t.core.drive.floor(input)).floor.accepted, "none")
+    assert.deepEqual(live.stagedOps, [later])
+    assert.equal(live.stagedOps[0], later)
+    assert.equal(live.composedPlan?.valid, false)
+    assert.equal(live.stats.totalManageTokens, 30)
+    assert.equal(live.managementAppliedSinceNotice, false)
+})
+
+test("M2fix S1 zero-result valuation rechecks exact policy lifetime before dispatch", async () => {
+    const { t, live, input } = await excludedQueue(), original = live.stagedOps[0], replacement = createSessionState()
+    const floor = createIcmV2Floor({ ...t.accounting, context: t.context, getSlot: () => t.slot, config: t.c,
+        logger: { debug() {}, info() {}, warn() {}, error() {} } as any,
+        valueFloorApplication: async (...args) => {
+            const result = await t.accounting.valueFloorApplication(...args)
+            t.slot.policy = replacement
+            return result
+        } })
+    let writes = 0
+    const commit = t.context.commit
+    Object.assign(t.context, { commit: (...args: Parameters<ContextDomain["commit"]>) => { writes++; return commit(...args) } })
+    assert.deepEqual(await floor.floor(input), {})
+    assert.equal(writes, 0)
+    assert.equal(live.stagedOps[0], original)
+    assert.equal(replacement.queueApplicationGeneration, 0)
+    assert.equal(replacement.stats.totalManageTokens, 0)
+})
+
+test("M2fix S1 zero-result actual accepted receipt cannot publish into a revoked policy", async () => {
+    const { t, live, input } = await excludedQueue(), original = live.stagedOps[0], replacement = createSessionState()
+    const commit = t.context.commit
+    let accepted = false
+    Object.assign(t.context, { async commit(...args: Parameters<ContextDomain["commit"]>) {
+        const result = await commit(...args)
+        accepted = result.ok
+        t.slot.policy = replacement
+        return result
+    } })
+    assert.equal((await t.core.drive.floor(input)).floor.accepted, "none")
+    assert.equal(accepted, true)
+    assert.equal(decodeIcmV2State((await t.core.domain.view(SESSION, { presented: false })).state).stats.totalManageTokens, 30)
+    assert.equal(live.stagedOps[0], original)
+    assert.equal(replacement.stats.totalManageTokens, 0)
+    assert.equal(replacement.queueApplicationGeneration, 0)
+})
+
+test("M2fix S1 zero-result Core refusal is neither acceptance nor cancellation of the captured queue", async () => {
+    const { t, live, input } = await excludedQueue(), original = live.stagedOps[0]
+    const commit = t.context.commit
+    let refused = false
+    Object.assign(t.context, { async commit(...args: Parameters<ContextDomain["commit"]>) {
+        await t.core.domain.release(SESSION)
+        const result = await commit(...args)
+        refused = !result.ok
+        return result
+    } })
+    assert.equal((await t.core.drive.floor(input)).floor.accepted, "none")
+    assert.equal(refused, true, "Core itself supplies the released refusal")
+    assert.equal(live.stagedOps[0], original)
+    assert.equal(live.stats.totalManageTokens, 17)
+    assert.equal(live.queueApplicationGeneration, 0)
+})
+
+test("M2fix S1 zero-result unknown receipt retains Q and existing reconciliation prevents a double fold", async () => {
+    const { t, live, input } = await excludedQueue(), original = live.stagedOps[0]
+    const commit = t.context.commit
+    let writes = 0
+    Object.assign(t.context, { async commit(...args: Parameters<ContextDomain["commit"]>) {
+        writes++
+        const result = await commit(...args)
+        assert.ok(result.ok)
+        throw new Error("the real Core acceptance returned no transport receipt")
+    } })
+    assert.equal((await t.core.drive.floor(input)).floor.accepted, "none")
+    assert.equal(writes, 1)
+    assert.equal(live.stagedOps[0], original)
+    assert.equal(live.stats.totalManageTokens, 17)
+    assert.equal(decodeIcmV2State((await t.core.domain.view(SESSION, { presented: false })).state).stats.totalManageTokens, 30)
+    Object.assign(t.context, { commit })
+    await t.project()
+    const current = await readPolicyView(t.core.domain, SESSION, t.slot, t.c, { debug() {}, info() {}, warn() {} } as any)
+    t.slot.queueBasis = current.basis
+    assert.equal(live.stats.totalManageTokens, 30)
+    assert.equal(live.stats.manageTokenCounter, 0)
+    const oracle = await pinnedQueueAttempt(t)
+    let recoveryWrites = 0
+    Object.assign(t.context, { commit: (...args: Parameters<ContextDomain["commit"]>) => { recoveryWrites++; return commit(...args) } })
+    assert.equal((await t.core.drive.floor({ ...input, revision: current.basis.revision })).floor.accepted, "none")
+    assert.equal(recoveryWrites, 0)
+    assert.equal(live.stagedOps.length, oracle.expected.stagedOps.length)
+    assert.deepEqual(live.stats, oracle.expected.stats)
 })
 
 test("floor stale-member valuation retains the WHOLE queue while withholding continues", async () => {
