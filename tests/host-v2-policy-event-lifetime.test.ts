@@ -14,7 +14,7 @@ import { createIcmV2Owner } from "../lib/host/v2/owner"
 import type { ContextDomain } from "../lib/host/v2/owner-contract"
 import { createPolicyEventWriter } from "../lib/host/v2/policy-event"
 import { createIcmV2State, decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
-import { harness as serviceHarness } from "./host-v2-services-fixture"
+import { harness as serviceHarness, restoreLifetime } from "./host-v2-services-fixture"
 import { restorePolicyHistory } from "../lib/host/v2/lifecycle"
 import { beginIcmApplication, icmApplication, IcmV2ReadinessDeclined } from "../lib/host/v2/state-commit"
 
@@ -416,6 +416,37 @@ test("F1 driver: a notice await spanning handover and return fences remaining ol
         assert.deepEqual(h.driver.receipts(SESSION), [], "the successor inherits no old receipt")
         assert.equal((await h.context.view(SESSION, { presented: false })).revision, revision,
             "remaining old persistence is fenced, not rebased onto the successor")
+    } finally { g.release(); await work.catch(() => {}); await h.close() }
+})
+
+test("F1 driver: lifecycle restore fences a notice await even while the old policy remains nonnull", async () => {
+    const g = gate(), sent: string[] = []
+    const h = await serviceHarness((config) => {
+        config.contextAwareness.thresholds = { advisory: 0, managementPhase: 0.5, critical: 0 }
+    }, { delivery: "refuse", synthetic: async (input) => {
+        sent.push(input.metadata.stored_notice.key)
+        g.enter(); await g.waiting
+        return { id: "msg_superseded_slot_notice", kind: "stored" }
+    } })
+    await h.prepare()
+    const entry = h.owner.sessions.get(SESSION)!, state = entry.policy!
+    const event = h.event("f1_restored_slot"), system = [...event.system]
+    const work = h.driver.context(event)
+    try {
+        await Promise.race([g.entered, work.then(() => { throw new Error("the notice producer never dispatched") })])
+        const keys = structuredClone(state.noticeDelivery.successfulKeys)
+        const next = await restoreLifetime(h)
+        assert.equal(entry.policy, state, "only the current map slot changed, not the captured policy")
+        const revision = (await h.context.view(SESSION, { presented: false })).revision
+        g.release(); await work
+        assert.deepEqual(event.system, system)
+        assert.equal(event.tail!.length, 0)
+        assert.equal(sent.length, 1)
+        assert.deepEqual(state.noticeDelivery.successfulKeys, keys)
+        assert.ok(!h.logs.includes("ICM notice stored"))
+        assert.deepEqual(h.driver.receipts(SESSION), [])
+        assert.equal(h.owner.sessions.get(SESSION), next)
+        assert.equal((await h.context.view(SESSION, { presented: false })).revision, revision)
     } finally { g.release(); await work.catch(() => {}); await h.close() }
 })
 

@@ -1274,7 +1274,7 @@
     "from": "entryFor(id) === entry && entry.policy === policy",
     "to": "entry.policy === policy",
     "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
-    "pattern": "^F1 driver: a notice await spanning handover and return fences remaining old contributions$",
+    "pattern": "^F1 driver: lifecycle restore fences a notice await even while the old policy remains nonnull$",
     "expect": "killed"
   },
   {
@@ -1354,8 +1354,8 @@
     "file": "lib/host/v2/accounting.ts",
     "from": "if (prep.fullViewRequired) return () => 0",
     "to": "if (false) return () => 0",
-    "tests": ["tests/host-v2-floor.test.ts"],
-    "pattern": "^R2 RELEASE whole-frame restores pre-R row and Q output after same-process reenrollment$",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^R88 full-view quote owes no retirement-restoration debt while a current reading does$",
     "expect": "killed"
   },
   {
@@ -1363,8 +1363,8 @@
     "file": "lib/host/v2/accounting-facts.ts",
     "from": "if (enrollment !== undefined && revision <= enrollment) continue",
     "to": "if (false) continue",
-    "tests": ["tests/host-v2-floor.test.ts"],
-    "pattern": "^R2 RELEASE whole-frame restores pre-R row and Q output after same-process reenrollment$",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^R88 revert past H keeps the price as historical credit, never current debit$",
     "expect": "killed"
   },
   {
@@ -1372,8 +1372,8 @@
     "file": "lib/host/v2/accounting-facts.ts",
     "from": "const enrollment = scope === \"current\" ? facts.enrolledSeq : undefined",
     "to": "const enrollment = facts.enrolledSeq",
-    "tests": ["tests/host-v2-floor.test.ts"],
-    "pattern": "^R2 RELEASE whole-frame restores pre-R row and Q output after same-process reenrollment$",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^R88 revert past H keeps the price as historical credit, never current debit$",
     "expect": "killed"
   },
   {
@@ -1553,7 +1553,7 @@
     "from": "activation.closed || options.getSlot(id as Session.ID) !== entry || entry.policy !== policy",
     "to": "activation.closed || entry.policy !== policy",
     "tests": ["tests/host-v2-cli-lifetime.test.ts"],
-    "pattern": "^CLI-F1 IPC: replacement during author proof cannot authorize the surviving raw invoker for A$",
+    "pattern": "^CLI-F1 IPC: lifecycle restore during author proof fences the still-nonnull original policy$",
     "expect": "killed"
   },
   {

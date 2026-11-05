@@ -5,6 +5,7 @@ import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context
 import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { createIcmV2DriverServices } from "../lib/host/v2/driver-services"
 import { createIcmV2Owner } from "../lib/host/v2/owner"
+import { createIcmV2Lifecycle } from "../lib/host/v2/lifecycle"
 import { createIcmV2RequestDriver, type IcmV2ContextEvent } from "../lib/host/v2/request-driver"
 import { createIcmV2Observation } from "../lib/host/v2/observation"
 import { createAppliedCallReconciler } from "../lib/host/v2/applied-calls"
@@ -30,6 +31,21 @@ export const initialRows = () => [
     row(3, "reading", "assistant", { content: [{ type: "text", text: "findings" }], tokens: usage() }),
 ]
 export const request = (messages: Message[]): LLMRequest => ({ messages, system: [], tools: [] } as unknown as LLMRequest)
+
+/** Exercise the lifecycle component's existing warm-restore contract, not a Core
+ * return event. Unlike drop/return, restore publishes a successor without mutating
+ * the captured entry's policy. This isolates slot identity from policy identity. */
+export async function restoreLifetime(h: ServicesFixture) {
+    const previous = h.owner.sessions.get(SESSION)!
+    const policy = previous.policy
+    const lifecycle = createIcmV2Lifecycle({ context: h.context, sessions: h.owner.sessions,
+        reader: h.services.reader, invalidatePlaceholders() {}, queueDropped() {}, log() {} })
+    const next = await lifecycle.restore(SESSION, await h.context.view(SESSION, { presented: false, boundary: "latest" }))
+    assert.ok(next?.policy)
+    assert.notEqual(next, previous)
+    assert.equal(previous.policy, policy, "warm restore does not revoke by nulling the old policy")
+    return next
+}
 
 export interface ServicesFixture {
     config: ReturnType<typeof deepCloneConfig>

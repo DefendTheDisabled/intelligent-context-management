@@ -41,7 +41,8 @@ import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
 import { createIcmV2Floor } from "../lib/host/v2/floor"
 import { readAppliedCallAccounting } from "../lib/host/v2/applied-call-restorations"
-import { transitionKey } from "../lib/host/v2/restoration-pricing"
+import { transitionKey, restorationPricer } from "../lib/host/v2/restoration-pricing"
+import { pendingRestorations } from "../lib/host/v2/restoration-facts"
 import { setup, logger, id, usage, canonical, request, native } from "./instruments/icm3-accounting-fixture"
 
 for (const imported of [false, true])
@@ -134,6 +135,57 @@ test("R88 fork composition: copied in-enrollment reading still crosses the one R
     const transferred = await transfer.domain.view(SESSION, { presented: false })
     assert.equal(transferred.enrolledSeq, parent.enrolledSeq)
     assert.deepEqual(enrollmentReading(transferred, (await transfer.domain.readings(SESSION, {}))[0]), t.reading)
+})
+
+test("R88 full-view quote owes no retirement-restoration debt while a current reading does", async () => {
+    const run = async (history: { beforeEnrollment?: true }) => {
+        const t = await setup({}, "current raw evidence ".repeat(1600), { path: "source" }, [], "read", history)
+        const head = (await t.fake.domain.view(SESSION, { presented: false })).revision
+        const omitted = await t.fake.domain.commit(SESSION, { base: head, author: { kind: "operator" },
+            records: [{ id: "r88_omit", kind: "omit", intervals: [{ lo: 1, hi: 1 }] }] })
+        assert.ok(omitted.ok, JSON.stringify(omitted))
+        await t.fake.drive.retire(["r88_omit"])
+        const revision = (await t.fake.domain.view(SESSION, { presented: false })).revision
+        const f = { ...t.f, revision }
+        await t.accounting.preRender(f); await t.project([t.a, t.b, t.r], t.sources, f)
+        const frame = t.accounting.getFrame(SESSION)!
+        const quote = await t.accounting.quote(t.slot, frame.counter, 10_000)
+        assert.ok(quote)
+        const pending = pendingRestorations(t.slot.accounting!, frame.reading)
+        assert.equal(pending.length, 1, "the real content-changed retirement remains unobserved by R")
+        const exposed = restorationPricer({ pending, facts: t.slot.accounting!, counter: frame.counter,
+            reading: frame.reading, covered: null })(quote.view.messages)
+        return { frame, exposed, owed: quote.restoration(quote.view.messages) }
+    }
+    const fullView = await run({ beforeEnrollment: true })
+    assert.equal(fullView.frame.reading, undefined)
+    assert.ok(fullView.exposed > 0, "control: there is genuine restoration to charge without the full-view exception")
+    assert.equal(fullView.owed, 0, "R88_FLOOR_QUOTE_HAS_NO_HISTORICAL_RESTORATION_DEBT")
+    const current = await run({})
+    assert.ok(current.frame.reading)
+    assert.ok(current.owed > 0, "an admitted old reading still owes the exposed bytes")
+})
+
+test("R88 revert past H keeps the price as historical credit, never current debit", async () => {
+    // Admission-only evidence, not a claim about the accuracy of a token estimator.
+    const t = await setup(), kind = "r88-admission", relief = 4_000, reading = t.reading
+    const delta = { counter: kind, total: relief, pre: relief, post: 0,
+        scopes: [{ assistantMessageID: reading.assistantMessageID, revision: reading.revision, pre: relief, post: 0 }] }
+    const rev = async () => (await t.fake.domain.view(SESSION, { presented: false })).revision
+    const priced = await t.fake.domain.commit(SESSION, { base: await rev(), author: { kind: "operator" }, records: [], delta })
+    assert.ok(priced.ok); if (!priced.ok) throw new Error("admission prerequisite refused")
+    const refresh = async () => { await t.accounting.preRender({ ...t.f, revision: await rev() }); return t.slot.accounting! }
+    assert.equal(creditAfterReading(await refresh(), reading, kind).pre, relief, "control: same-enrollment credit is admitted")
+    const handed = await t.fake.drive.handover({}, facts())
+    assert.ok(handed)
+    assert.equal(await t.fake.drive.returned(), true)
+    assert.equal((await refresh()).commits.has(priced.revision), false, "B2 excludes the pre-H price after return")
+    await t.fake.drive.revert(handed.boundary.seq)
+    const reverted = await refresh()
+    assert.ok(reverted.enrolledSeq! > priced.revision && reverted.commits.has(priced.revision))
+    assert.equal(creditAfterReading(reverted, reading, kind).pre, 0, "R88_HISTORICAL_PRICE_IS_NOT_CURRENT_DEBIT")
+    assert.equal(creditAfterReading(reverted, reading, kind, undefined, undefined, undefined, "historical").pre, relief,
+        "R88_HISTORICAL_VALUATION_REMAINS_AVAILABLE")
 })
 
 test("T-ACC kernel: D includes all headers; only the actual suffix grows, with v1 framing", async () => {

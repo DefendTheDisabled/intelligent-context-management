@@ -15,7 +15,7 @@ import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
 import type { OwnerHooks, Reading, ContextDomain, PreRenderFacts } from "../lib/host/v2/owner-contract"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
-import { decodeAccountingDelta, creditAfterReading, readingCount, accountingPriceIndex, type AccountingDelta } from "../lib/host/v2/accounting-facts"
+import { decodeAccountingDelta, creditAfterReading, readingCount, accountingPriceIndex, refreshAccountingFacts, type AccountingSlot, type AccountingDelta } from "../lib/host/v2/accounting-facts"
 import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
 import { setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
 import { buildOverflowReplacementNotice, presentedPartContribution, projectOverflow } from "../lib/messages/overflow-protection"
@@ -2620,16 +2620,26 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
         assert.ok((await core.domain.readings(SESSION, {})).filter((item) => copied.has(item.assistantMessageID))
             .every((item) => readingCount(item) === 0), "copied assistants carry no usage")
         assert.equal(view.commits.find((commit) => commit.revision === r)!.deltaStale, false)
-        const freshPrice = accountingPriceIndex(restored.accounting!, counter.kind).get(r)!
-        assert.equal(freshPrice.revision, r); assert.deepEqual(freshPrice.value, price)
+        const freshPrice = accountingPriceIndex(restored.accounting!, counter.kind).get(r)
+        if (options.wholeFrame) {
+            assert.equal(freshPrice, undefined, "B2 does not index a pre-handover price after return")
+            assert.ok([...restored.accounting!.commits.keys()].every((revision) => revision > handed!.boundary.seq))
+            assert.equal(restored.accounting!.enrolledSeq, view.enrolledSeq)
+            // Discriminator: Core kept the exact same old price. Only ICM's
+            // current-view scope excludes it; no history or proof was deleted.
+            const unscoped: AccountingSlot = { accounting: null, policy: null }
+            refreshAccountingFacts(unscoped, view)
+            const kept = accountingPriceIndex(unscoped.accounting!, counter.kind).get(r)!
+            assert.equal(kept.revision, r); assert.deepEqual(kept.value, price)
+        } else { assert.equal(freshPrice!.revision, r); assert.deepEqual(freshPrice!.value, price) }
         assert.equal(writes.slice(writesBeforeRelease).some(({ input, result }) => result.ok && input.records.some((record) =>
             record.kind === "replace" && record.field === "tool.input" && record.target.messageID === authorID)), false)
         const currentCounter = activeOrdinaryCounter(restored.policy!)
         assert.deepEqual([currentCounter.profileId, currentCounter.algorithmRevision, currentCounter.assetId],
             [ordinary.profileId, ordinary.algorithmRevision, ordinary.assetId])
         if (options.wholeFrame) {
-            edge = "R88 complete actual final request after reenrollment"
-            assert.ok(view.enrolledSeq! > reading.seq)
+            edge = "R88 complete materialized managed request after return"
+            assert.ok(view.enrolledSeq! > reading.seq && view.enrolledSeq! > handed!.boundary.seq)
             await h.driver.context(restoredProjection.event)
             const actualRequest = { ...restoredProjection.sent.request, system: restoredProjection.event.system,
                 messages: [...restoredProjection.event.messages, ...restoredProjection.event.tail] }
@@ -2638,18 +2648,25 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
             const frame = h.services.accounting.getFrame(SESSION)!
             assert.equal(frame.reading, undefined)
             assert.equal(frame.view.anchorIndex, -1)
-            assert.equal(frame.restoration(frame.view.messages), 0, "actual raw bytes get no extra release-reconstruction debt")
+            assert.equal(frame.restoration(frame.view.messages), 0, "full-counted current bytes get no historical reconstruction debt")
             const fullQuote = await h.services.accounting.quote(restored, frame.counter, 10_000)
             assert.ok(fullQuote)
             assert.equal(fullQuote.restoration(fullQuote.view.messages), 0, "full-view floor quotes must not double-charge historical AP input")
             assert.equal(creditAfterReading(restored.accounting!, reading, frame.counter.kind).pre, 0)
             const historical = creditAfterReading(restored.accounting!, reading, frame.counter.kind,
                 undefined, undefined, undefined, "historical")
-            assert.ok(historical.pre > 0, "R88 excludes genuine old removal from current debit, not from historical price admission")
-            const source = frame.view.messages.find((message) => message.info.id === id("body"))!.parts
+            assert.equal(historical.pre, 0, "the scoped current facts contain no pre-H price, even for historical admission")
+            const marks = core.drive.snapshot().rows
+            const copyOf = (source: string) => marks.find((row) => (row.message.metadata as any)?.acf?.copyOf === source)?.message.id
+            const bodyCopy = copyOf(id("body"))
+            assert.ok(bodyCopy)
+            assert.equal(copyOf(authorID), undefined, "an omitted author is neither copied nor re-exposed by handover")
+            const source = frame.view.messages.find((message) => message.info.id === bodyCopy)!.parts
                 .find((part) => part.type === "tool" && part.callID === "call_body")!
-            assert.ok(source.type === "tool" && source.state.status === "completed" && source.state.output.includes("source material ".repeat(3000)))
-            assert.ok(frame.view.messages.some((message) => message.info.id === authorID), "the pre-R omitted row is now in the actual request")
+            assert.ok(source.type === "tool" && source.state.status === "completed")
+            assert.equal(source.state.output.includes("source material ".repeat(3000)), false)
+            assert.ok(source.state.output.includes("Q retained evidence"), "the copy keeps the managed output, not the hidden original")
+            assert.equal(frame.view.messages.some((message) => message.info.id === authorID), false)
             const counted = cloneStateForValuation(restored.policy!)
             counted.contextAwareness.lastTokenCount = 0; counted.contextAwareness.overflowReasoningCarry = 0
             counted.contextCountBasis = null; counted.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 0 }
@@ -2657,14 +2674,14 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
                 actualPresentation: true, offCharge: 0, anchorIndex: -1,
                 prefixTexts: [...actualRequest.system.map((part) => part.text), ...(actualRequest.tools.length ? [JSON.stringify(actualRequest.tools)] : [])],
             })!
-            assert.ok(projected.figure >= actual.projected)
-            assert.ok(actual.projected > capacity.input && projected.overTrigger,
-                "the whole counted FINAL request, not an invented missing-selector sum, exceeds the boundary")
+            assert.equal(projected.figure, actual.projected, "R88 counts the complete actual request with its real headers")
+            assert.equal(projected.overTrigger, projected.figure > capacity.input)
             assert.equal(restored.policy!.nextRequestEstimate!.count, projected.figure)
             assert.deepEqual(await originalReadings(), readingsBeforeRelease, "no provider usage is fabricated for the full count")
 
             edge = "R88 first genuinely current reading resumes ordinary arithmetic and new own credit"
             const ample = { ...capacity, context: 1_000_000, input: 1_000_000, ceiling: 968_000 }
+            core.drive.append(raw(core.drive.snapshot().clock + 1, "tuple_post_body", [tool("call_postbody", "post-return source ".repeat(2000))]))
             await prepared(h, factsNow, "tuple_current_reading")
             core.drive.append(raw(core.drive.snapshot().clock + 1, "tuple_current_reading", [{ type: "text", text: "current enrollment response" }]))
             core.drive.reading({ assistantMessageID: id("tuple_current_reading"), tokens: usage(80_000) })
@@ -2676,7 +2693,7 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
             const live = h.services.getState(SESSION)
             live.contextAwareness.managementPhaseActive = true
             await h.services.toolBridge.readPolicyView(SESSION)
-            const target = [...live.manageableIdMap].find(([, call]) => call === "call_body")?.[0]
+            const target = [...live.manageableIdMap].find(([, call]) => call === "call_postbody")?.[0]
             assert.ok(target)
             const args = { targets: [{ id: target, distillation: "new enrollment retained evidence" }] }
             await prepared(h, factsNow, "tuple_current_stage")
@@ -2699,6 +2716,7 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
             await render(h, factsNow, "tuple_current_after")
             const credits = creditAfterReading(h.owner.sessions.get(SESSION)!.accounting!, cut, accepted.counter)
             assert.equal(credits.total, accepted.total, "only the genuine new-enrollment application is spent")
+            assert.equal(accountingPriceIndex(h.owner.sessions.get(SESSION)!.accounting!, accepted.counter).has(r), false)
             assert.deepEqual(currentView.commits.find((commit) => commit.revision === r)!.delta, original.delta,
                 "historical prices/products are not rewritten to implement current admission")
             ctx.diagnostic(JSON.stringify({ r88: true, cold: !!options.cold, enrolledSeq: view.enrolledSeq,
@@ -2767,7 +2785,7 @@ test(omitAuthor ? "F2 native-retirement contract: omitted AP author keeps its fu
 async (ctx) => releaseHeadScenario(omitAuthor, ctx))
 
 for (const cold of [false, true])
-test(`R2 RELEASE whole-frame restores pre-R row and Q output after ${cold ? "cold activation" : "same-process reenrollment"}`,
+test(`R88 RETURN whole-frame counts the materialized managed request in full after ${cold ? "cold activation" : "warm return"}`,
     { timeout: 30_000 }, async (ctx) => releaseHeadScenario(true, ctx, { wholeFrame: true, cold }))
 
 test("R81 actual labels + old/new WH + AP hide compose in the final source-executed request", async () => {

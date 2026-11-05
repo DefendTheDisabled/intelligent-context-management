@@ -19,7 +19,7 @@ import { handleInitManagement } from "../lib/commands/init-management"
 import { handleReset } from "../lib/commands/reset"
 import { runLocalMutation } from "../lib/state/mutation-lane"
 import { stageOperation } from "../lib/state/staged-queue"
-import { harness, id, row, type ServicesFixture } from "./host-v2-services-fixture"
+import { harness, id, row, restoreLifetime, type ServicesFixture } from "./host-v2-services-fixture"
 
 const callID = "call_cli_f1"
 const messageID = id("cli_f1")
@@ -243,6 +243,27 @@ test("CLI-F1 IPC raw reader: revocation fences the original entry's policy-view 
         assert.equal(result.success, false)
         assert.match(result.message, revoked)
         assert.equal(controlWrites(t).length, 0)
+    } finally { pause.resume(); server.stop(); await t.h.close() }
+})
+
+test("CLI-F1 IPC: lifecycle restore during author proof fences the still-nonnull original policy", async () => {
+    // The component exposes restore on an existing slot. No invented import or
+    // return callback, and no reassignment that revives a deliberately dropped A.
+    const t = await commandFixture(), pause = gate(), server = ipc(t)
+    const bodies = t.h.context.bodies.bind(t.h.context)
+    t.context.bodies = async (...args) => { const value = await bodies(...args); if (args[1]?.includes(messageID)) await pause.pause(); return value }
+    try {
+        const pending = server.invoke()
+        await pause.entered
+        const next = await restoreLifetime(t.h)
+        assert.equal(t.entry.policy, t.state)
+        pause.resume()
+        const result = await pending
+        assert.equal(controlWrites(t).length, 0)
+        assert.equal(result.success, false)
+        assert.match(result.message, revoked)
+        assert.equal(t.state.initManagementUsedThisEpoch, false)
+        assert.equal(next.policy!.initManagementUsedThisEpoch, false)
     } finally { pause.resume(); server.stop(); await t.h.close() }
 })
 
