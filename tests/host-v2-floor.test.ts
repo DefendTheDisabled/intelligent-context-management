@@ -55,6 +55,9 @@ import { formatTokenCount } from "../lib/ui/utils"
 import { readAppliedCallAccounting } from "../lib/host/v2/applied-call-restorations"
 import { priceAppliedInputs, restorationPricer, transitionKey } from "../lib/host/v2/restoration-pricing"
 import { pendingRestorations } from "../lib/host/v2/restoration-facts"
+import { classifyAsyncCallbacks } from "../lib/messages/async-task-return"
+import { createWithholdingRecovery } from "../lib/host/v2/withholding-recovery"
+import { createS14Fixture } from "./instruments/icm3-s14-fixture"
 
 const id = (name: string) => `msg_floor_${name}` as Reading["assistantMessageID"]
 const usage = (n = 10000) => ({ input: n - 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } })
@@ -548,6 +551,86 @@ for (const kind of ["shell", "subagent"] as const) test(`real ${kind} text withh
         assert.equal(record.recoverable, true)
         assert.equal((record.meta as any).tier, kind === "shell" ? "caution" : "storage-only")
     } finally { restore() }
+})
+
+for (const race of [undefined, false, true])
+test(`P2 async handover: copied callback stays a real floor candidate with its envelope${race === undefined ? "" : race ? "; changed current proof refuses recovery" : "; historical proof cannot veto recovery"}`, async () => {
+    const binding = setHostToolBinding(V2_HOST_BINDING)
+    let h: Awaited<ReturnType<typeof servicesHarness>> | undefined
+    try {
+        const t = await setup(), body = "copied callback recovery ".repeat(2000), child = "ses_floor_copy_child"
+        const text = `<subagent sessionID="${child}" state="completed" description="work">\n${body}\n</subagent>`
+        t.core.drive.append(raw(6, "copy_launch", [tool("call_copy_launch", "started", "subagent", {
+            state: { status: "completed", input: {}, content: [{ type: "text", text: "started" }],
+                metadata: { status: "running", sessionID: child, notificationID: id("copy_callback") } },
+        })]))
+        t.core.drive.append({ seq: 7, message: decodeRow({ id: id("copy_callback"), type: "synthetic", text,
+            description: "work", time: { created: 700 }, metadata: { source: "subagent", childID: child, state: "completed" } }) })
+        const handover = await t.core.drive.handover({}, { ...t.f(), revision: (await t.core.domain.view(SESSION, { presented: false })).revision })
+        assert.ok(handover)
+        t.core.drive.returned()
+        const copy = t.core.drive.snapshot().rows.find((row) => (row.message.metadata as any)?.acf?.copyOf === id("copy_callback"))!
+        assert.ok(copy && copy.message.id !== id("copy_callback"))
+        const returned = await t.core.domain.view(SESSION, { presented: false })
+        await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("copy_reading"), attempt: 0,
+            revision: returned.revision, boundary: t.f().model, request: (await t.shown()).request })
+        t.core.drive.append(raw(t.core.drive.snapshot().clock + 1, "copy_reading", [{ type: "text", text: "post-return reading" }]))
+        t.core.drive.reading({ assistantMessageID: id("copy_reading"), tokens: usage() })
+        Object.assign(t.f(), { reading: (await t.core.domain.readings(SESSION, {})).find((reading) => reading.assistantMessageID === id("copy_reading")) })
+        t.c.contextAwareness.overflowProtection.excludedTools = ["read"]
+        const policy = await readPolicyView(t.core.domain, SESSION, t.slot, t.c, { debug() {}, info() {}, warn() {} } as any)
+        assert.equal(classifyAsyncCallbacks(policy.basis.mapped.messages).get(copy.message.id)?.kind, "classified")
+        await t.project()
+        assert.equal((await t.accounting.getFrame(SESSION)!.classify()).get(copy.message.id)?.kind, "classified",
+            "the floor and policy reader must correlate the same copied callback")
+        const result = await t.core.drive.floor({ ...await t.inputFor(), tailSeq: copy.seq })
+        assert.equal(result.floor.accepted, "commit", JSON.stringify({ result, logs: t.logs }))
+        const view = await t.core.domain.view(SESSION, { presented: false, bodies: true })
+        const record = view.records.map((entry) => entry.record).find((record) => record?.kind === "replace" && record.target.messageID === copy.message.id)
+        assert.ok(record && record.kind === "replace" && record.field === "text")
+        assert.equal(record.recoverable, true)
+        assert.ok(record.value.startsWith(text.slice(0, text.indexOf(body))))
+        assert.ok(record.value.endsWith(text.slice(text.indexOf(body) + body.length)))
+        assert.equal(record.value.includes(body), false)
+        if (race !== undefined) {
+            const product = view.records.find((entry) => entry.record === record)!
+            let armed = false, polls = 0
+            const launch = t.core.drive.snapshot().rows.find((row) => (row.message.metadata as any)?.acf?.copyOf === id("copy_launch"))!.message as any
+            h = await servicesHarness(undefined, { core: t.core, reading: t.f().reading,
+                wrapChanges: (next) => async (input) => {
+                    if (armed && ++polls === 2 && race) launch.content[0].state.metadata.sessionID = child
+                    return next(input)
+                } })
+            await h.prepare(t.f().reading)
+            const old = t.core.drive.snapshot().rows.find((row) => row.message.id === id("copy_launch"))!.message as any
+            old.content[0].state.metadata.sessionID = "ses_historical_only"
+            await assert.doesNotReject(h.prepare(t.f().reading), "a physical pre-H edit cannot veto current qualification")
+            assert.equal(h.commits.some((batch) => batch.retire?.includes(product.id)), false)
+            launch.content[0].state.metadata.sessionID = "ses_current_invalid"
+            if (!race) {
+                const basis = await h.services.toolBridge.readPolicyView(SESSION)
+                const fresh = createWithholdingRecovery({ context: h.context, config: h.config, logger: h.logger,
+                    getSlot: (sid) => h!.owner.sessions.get(sid), changes: createS14Fixture(() => t.core.drive.snapshot().rows),
+                    value: h.services.accounting.valueRecovery, changed() {} })
+                try {
+                    await assert.doesNotReject(async () => {
+                        const reset = await fresh.publication(SESSION, basis.basis, [product.id])()
+                        assert.equal(reset.reset, true, "public/floor publication without an earlier qualification really reads a reset")
+                        assert.ok(reset.entries.every((entry) => entry.seq >= basis.basis.handoverBoundary!), "the physical reset cursor carries only current-segment proof")
+                    }, "physical originals cannot veto a fresh current-segment publication proof")
+                } finally { fresh.dispose() }
+            }
+            armed = true
+            if (race) {
+                await assert.rejects(h.prepare(t.f().reading), /dependencies changed/)
+                assert.equal(h.commits.some((batch) => batch.retire?.includes(product.id)), false, "changed current proof still blocks an obsolete clear")
+                await assert.doesNotReject(h.prepare(t.f().reading))
+            } else {
+                await assert.doesNotReject(h.prepare(t.f().reading), "physical originals must not repeatedly reject a current recovery")
+                assert.equal(h.commits.filter((batch) => batch.retire?.includes(product.id)).length, 1)
+            }
+        }
+    } finally { await h?.close(); binding() }
 })
 
 test("C9 real stage/commit/install then floor install saves token anchors across growth and restart", async () => {

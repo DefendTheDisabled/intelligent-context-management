@@ -24,6 +24,7 @@ import { bindCapacity, creditAfterReading, ensureAccountingFacts, knownWindow, o
 import { pricedAccountingCommit, accountingPriceIndex, observeAccountingTemplate, sameAccountingPresentation } from "./accounting-facts"
 import { accountingDelta, correctedManagementState } from "./accounting-facts"
 import { pendingRestorations, restoreRetirementFacts } from "./restoration-facts"
+import { scopeOrderedHandoverBodies } from "./handover"
 import { canonicalCountingView, policyAnchor, transportAnchor, labelSuffix, type CountingView, type Sources } from "./canonical-counting"
 import { applicationCountingView, applicationPartition, applicationPrice, priceApplicationChange, applicationBasisAt, renderApplicationViews } from "./application-accounting"
 import { priceAppliedInputs, applicationInputPrices, restorationPricer, transitionKey, type PricedAppliedInputs } from "./restoration-pricing"
@@ -474,10 +475,11 @@ export function createIcmV2Accounting(options: {
             classify: async () => {
                 const callback = input.request.messages.some((message) => message.content.some((part) =>
                     part.type === "text" && part.text.startsWith("<subagent ")))
-                // Only a callback floor needs this pull. Pair over complete raw history:
+                // Only a callback floor needs this pull. Pair over the complete raw segment:
                 // an omitted launch and an already-consumed hidden callback still govern
                 // one-to-one correlation. The final request governs candidate membership.
-                const raw = callback ? await context.bodies(input.sessionID, undefined, { presented: false }) : []
+                const physical = callback ? await context.bodies(input.sessionID, undefined, { presented: false }) : []
+                const raw = scopeOrderedHandoverBodies(physical)
                 const evidence = new Map<string, WithParts>(raw.flatMap((row) => {
                     const mapped = mapRow(input.sessionID, row as StoredRow)
                     if (mapped) mapped.host = { row: { id: row.id, type: row.type, metadata: row.metadata,

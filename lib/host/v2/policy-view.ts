@@ -41,6 +41,8 @@ export interface PolicyBasis {
     readonly revision: number
     readonly boundary: IcmV2Boundary
     readonly view: CoreView
+    /** Derived from the same raw read, never a stored field or another read. */
+    readonly handoverBoundary?: number | null
     readonly mapped: ReturnType<typeof mapRows>
     readonly history: DecodedRecordHistory
     readonly policyGraph: RecordGraph
@@ -451,6 +453,7 @@ export async function readPolicyView(
     )
     const basis: PolicyBasis = {
         revision: view.revision,
+        handoverBoundary: handover,
         boundary: selectedBoundary,
         view,
         mapped,

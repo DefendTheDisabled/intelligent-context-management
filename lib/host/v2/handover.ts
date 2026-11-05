@@ -7,6 +7,12 @@ export const ICM_NOT_MANAGING = "ICM is not managing this session now; it has be
 type Body = { readonly id: string; readonly type: string; readonly status?: unknown; readonly metadata?: unknown }
 const object = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value)
+function markedHandover(body: Body): boolean {
+    if (body.type !== "compaction" || body.status !== "completed" || !object(body.metadata)) return false
+    const acf = body.metadata.acf
+    if (!object(acf) || acf.copyOf !== undefined || !object(acf.handover) || typeof acf.handover.owner !== "string") return false
+    return true
+}
 
 /** The durable mark, not the serving population or enrollment, is the cut.
  * A copied row's inherited metadata is not a newly published handover. */
@@ -14,13 +20,18 @@ export function handoverBoundaryOf(view: Pick<CoreView, "rows">, bodies: readonl
     const seqs = new Map(view.rows.map((row) => [row.id as string, row.seq]))
     let boundary: number | null = null
     for (const body of bodies) {
-        if (body.type !== "compaction" || body.status !== "completed" || !object(body.metadata)) continue
-        const acf = body.metadata.acf
-        if (!object(acf) || acf.copyOf !== undefined || !object(acf.handover) || typeof acf.handover.owner !== "string") continue
+        if (!markedHandover(body)) continue
         const seq = seqs.get(body.id)
         if (seq !== undefined && (boundary === null || seq > boundary)) boundary = seq
     }
     return boundary
+}
+
+/** Core raw bodies are in durable-seq order (also required by callback pairing).
+ * Keep the full segment, including management-omitted correlation operands. */
+export function scopeOrderedHandoverBodies<T extends Body>(bodies: readonly T[]): readonly T[] {
+    const boundary = bodies.findLastIndex(markedHandover)
+    return boundary < 0 ? bodies : bodies.slice(boundary)
 }
 
 /** Call only AFTER the unscoped K-8/high-water census. No durable data is removed. */
