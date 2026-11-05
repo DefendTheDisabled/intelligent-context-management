@@ -3,6 +3,11 @@ export interface CommandResult {
     message: string
 }
 
+/** Native history already accepted by Core; installation assigns, never re-earns it. */
+export interface CommandInstallation {
+    readonly managementCycleCount: number
+}
+
 export const ICM_CLI_COMMANDS = [
     "init-management",
     "promote",

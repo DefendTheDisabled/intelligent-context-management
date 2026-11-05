@@ -4,9 +4,9 @@ import { beforeEach, describe, it } from "node:test"
 import { handleReset } from "../lib/commands/reset"
 import { handleInitManagement } from "../lib/commands/init-management"
 import { deepCloneConfig, defaultConfig } from "../lib/config"
-import { createChatMessageTransformHandler } from "../lib/hooks"
-import { isFullStoredHistory } from "../lib/message-ids"
-import { createResetCarrierHandler, reconcileResetInvoker } from "../lib/messages/reset-carrier"
+import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
+import { findLatestCompletedCompaction } from "../lib/state/compaction-timestamp"
+import { checkResetFirstPresentation, createResetCarrierHandler, reconcileResetInvoker } from "../lib/messages/reset-carrier"
 import {
     evaluateResetEligibility,
     resolveManagementCapabilities,
@@ -16,6 +16,7 @@ import { __resetLanesForTests } from "../lib/state/mutation-lane"
 import type { NoticeStoreInput } from "../lib/request-context"
 import { createTestSessionState } from "./ordinary-epoch-fixture"
 import { withLegacyProtection } from "./legacy-protection-fixture"
+import { reconcileInitControlRecord } from "../lib/state/init-control"
 
 const SES = "ses_cp065_reset_delivery"
 const CALL = "call_reset_delivery"
@@ -119,6 +120,11 @@ function setup() {
         config,
     )
     const prepare = async (responseID: string, messages: any[]) => {
+        // Explicit retained peer-policy/composer case. No native lifecycle, floor or first-sight
+        // ordering is inferred from this sequence; those use the native joined fixtures.
+        reconcileResetInvoker(state, logger, messages, undefined, "prompt")
+        reconcileInitControlRecord(state, messages, logger)
+        checkResetFirstPresentation(state, config, logger, messages, "prompt")
         const before = writes.length
         await handler(
             {
@@ -307,7 +313,12 @@ describe("CP065 merged reset disclosures through the stored composer", () => {
         it(`${compaction}: the same completed-native-compaction predicate controls BOTH independent undo rows`, async () => {
             const { state, config, prepare } = setup()
             const method = await start(state, config)
-            await prepare("r_initial", [user(), assistant("a_reset", [resetPart(method)])])
+            const initial = [user(), assistant("a_reset", [resetPart(method)])]
+            // Pure shared-predicate/composer case, not Native first-presentation
+            // ordering acceptance: invoke the actual retained checker explicitly.
+            // Native ordering remains the Parent's separate reset-delivery gate.
+            checkResetFirstPresentation(state, config, logger, initial)
+            await prepare("r_initial", initial)
             assert.ok(
                 state.noticeDelivery.successfulKeys.phase,
                 "successful notice dependency exists",
@@ -327,7 +338,7 @@ describe("CP065 merged reset disclosures through the stored composer", () => {
             marker.parts = [{ id: "compaction_marker", type: "compaction" }]
             const raw = [marker, summary, user("u_after_undo")]
             assert.equal(
-                isFullStoredHistory(raw),
+                findLatestCompletedCompaction(raw) === null,
                 compaction !== "completed",
                 "central qualification premise",
             )

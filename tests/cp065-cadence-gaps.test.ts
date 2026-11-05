@@ -5,7 +5,8 @@ import {
     defaultConfig,
     resolveEnrolledContextAwarenessPolicy,
 } from "../lib/config"
-import { createChatMessageTransformHandler, updateContextUsage } from "../lib/hooks"
+import { updateContextUsage } from "../lib/hooks"
+import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { createExecuteTool } from "../lib/tools/execute"
 import { createPruneTool } from "../lib/tools/prune"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence"
@@ -16,6 +17,7 @@ import {
 } from "./ordinary-epoch-fixture"
 import type { NoticeStoreInput, RequestOnlyPolicy } from "../lib/request-context"
 import { compoundRefFragmentKind } from "../lib/messages/utils"
+import { witnessStoredOverflowAsOf } from "./native-stored-overflow-fixture"
 
 const model = { providerID: "unknown-provider", modelID: "unknown-model" }
 const identity = { providerId: model.providerID, modelId: model.modelID, apiModelId: model.modelID }
@@ -546,100 +548,12 @@ describe("CP065 §12.1 ICM cadence gaps", () => {
     })
 
     it("OV1: real overflow captures an open-phase directive, then empty execute closes before first delivery; delivered claims stay as-of", async () => {
+        // R47: retired v1 reapply/transport is replaced by the actual assembly,
+        // Core floor/proof, empty execute and stored first-sight chain. The helper
+        // retains every retrospective/queue/licensure/order/byte-inclusion control;
+        // host-v2-r47-stored-overflow names each native component arm separately.
         for (const closes of [true, false]) {
-            const h = harness(`ov1_${closes}`)
-            const stageResponse = await openBelowCapacity(h)
-            const stage = await beginPruneAwait(h, stageResponse.id)
-            stage.release()
-            const staged = await stage.pending
-            stage.toolPart.state = {
-                status: "completed",
-                input: { ids: [stage.ref] },
-                output: staged,
-                time: { start: 4, end: 5 },
-            }
-            h.pauseFetch(null)
-            assert.equal(h.state.stagedOps.length, 1)
-            const tail = response(`large_${h.state.sessionId}`, h.state.sessionId!)
-            const largeCall = `toolu_01TAIL${h.state.sessionId!.replace(/[^A-Za-z0-9]/g, "")}`
-            tail.parts = [
-                { id: `large_step_${h.state.sessionId}`, type: "step-start" },
-                {
-                    id: `large_part_${h.state.sessionId}`,
-                    type: "tool",
-                    tool: "read",
-                    callID: largeCall,
-                    state: {
-                        status: "completed",
-                        input: { filePath: "public-large-fixture.md" },
-                        output: "one two three four five six seven eight nine ten\n".repeat(20_000),
-                        time: { start: 4, end: 5 },
-                    },
-                },
-            ]
-            h.raw.push(tail)
-            h.config.contextAwareness.overflowProtection.enabled = true
-            const captured = await h.prepare()
-            assert.equal(captured.notices.length, 1)
-            assert.match(
-                captured.notices[0].text,
-                /OVERFLOW-THRESHOLD\./,
-                "the real flow captured overflow",
-            )
-            assert.equal(
-                h.state.overflowWithheldCallIds.has(largeCall),
-                true,
-                "actual withholding, not a builder-only fixture",
-            )
-            assert.equal(
-                h.state.stagedOps.length,
-                0,
-                "overflow really applied the queued prune first",
-            )
-            assert.equal(
-                h.state.contextAwareness.managementPhaseActive,
-                true,
-                "capture predates close",
-            )
-            assert.ok(
-                h.state.contextAwareness.lastTokenCount! < 866_360,
-                "recovery permits an empty compact close",
-            )
-            assert.ok(
-                !captured.messages.some((m) => m.info.notice?.key === captured.notices[0].key),
-                "captured notice is not delivered in its writing request",
-            )
-            if (closes) assert.equal(await h.execute(), "Queue is empty — management phase closed.")
-            assert.equal(h.state.contextAwareness.managementPhaseActive, !closes)
-            captured.complete(500_000)
-            const firstDelivery = await h.prepare()
-            const delivered = firstDelivery.messages.find(
-                (m) => m.info.notice?.key === captured.notices[0].key,
-            )
-            assert.ok(delivered, "the next preparation actually loads the complete stored notice")
-            const text = delivered.parts.map((p: any) => p.text ?? "").join("\n")
-            assert.ok(
-                text.includes(captured.notices[0].text),
-                "delivered text is the captured event, not rebuilt from current state",
-            )
-            assert.match(text, /was applied first, leaving nothing staged\./)
-            assert.ok(!text.includes("nothing remains staged"), "no current queue claim")
-            assert.ok(
-                !text.includes("Management tools are licensed;"),
-                "no current licensing claim",
-            )
-            assert.match(text, /When ICM wrote this, management tools were licensed;/)
-            assert.match(text, /placed the request it was then preparing/, "headroom is as-of too")
-            const liveCheck = text.indexOf(
-                "All of this is as of that request; base what you do next on your current phase and headroom, which `icm-cmd context-status` reports.",
-            )
-            const choices = text.indexOf("What to do with the withheld output(s) is your call:")
-            assert.ok(liveCheck >= 0 && choices > liveCheck, "live check precedes action choices")
-            assert.equal(
-                h.state.contextAwareness.managementPhaseActive,
-                !closes,
-                "negative control remains live; positive delivery does not reopen",
-            )
+            await witnessStoredOverflowAsOf(closes)
         }
     })
 })

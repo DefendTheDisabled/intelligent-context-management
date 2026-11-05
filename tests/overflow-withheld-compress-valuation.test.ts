@@ -9,7 +9,6 @@ import type {
 } from "../lib/state/types.js"
 import { sumRemovedMessages } from "../lib/tools/compress.js"
 import {
-    applyOverflowProtection,
     buildOverflowReplacementNotice,
     projectOverflow,
 } from "../lib/messages/overflow-protection.js"
@@ -54,15 +53,10 @@ async function stagedCase(registry: Awaited<ReturnType<typeof counters>>, withhe
 
     const presented = structuredClone(f.raw)
     if (withheld) {
-        // Exercise the real request-presentation reapply path. It must project from certified
-        // unwithheld authority while leaving the host-raw fixture body untouched.
-        const presentationConfig = structuredClone(f.config)
-        presentationConfig.contextAwareness.overflowProtection.enabled = false
-        applyOverflowProtection(f.state, f.logger, presentationConfig, presented, new Set())
-        assert.equal(
-            (toolPart(presented).part.state as any).output,
-            buildOverflowReplacementNotice("bodyBB", ENTRY),
-        )
+        // COMPONENT oracle data, not a replacement request writer. The real stager below
+        // resolves the declared withholding independently; this array prices the expected form.
+        // Core acceptance/replay is covered by host-v2-floor and native-region-floor-fixture.
+        toolPart(presented).part.state.output = buildOverflowReplacementNotice("bodyBB", ENTRY)
         assert.equal(located.part.state.output, RAW_BODY)
     }
 

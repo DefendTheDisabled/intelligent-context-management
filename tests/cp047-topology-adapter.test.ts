@@ -30,7 +30,7 @@ import {
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { buildTopologyBlock } from "../lib/messages/topology-adapter.js"
 import { buildManagementActiveView } from "../lib/messages/target-classification.js"
-import { assignMessageRefs } from "../lib/message-ids.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { rm } from "node:fs/promises"

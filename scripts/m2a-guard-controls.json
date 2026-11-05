@@ -1,0 +1,1802 @@
+[
+  {
+    "id": "CAL_EQUIVALENT_FINITE_POSITIVE_ORDER",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "export const knownWindow = (value: number): boolean => Number.isFinite(value) && value > 0",
+    "to": "export const knownWindow = (value: number): boolean => value > 0 && Number.isFinite(value)",
+    "tests": ["tests/host-v2-accounting.test.ts"],
+    "pattern": "^T-ACC capacity: finite-positive rule, unknown ceiling never opens capacity$",
+    "expect": "survived"
+  },
+  {
+    "id": "CAL_ASSERTION_KILL_ZERO_CAPACITY",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "export const knownWindow = (value: number): boolean => Number.isFinite(value) && value > 0",
+    "to": "export const knownWindow = (value: number): boolean => Number.isFinite(value) && value >= 0",
+    "tests": ["tests/host-v2-accounting.test.ts"],
+    "pattern": "^T-ACC capacity: finite-positive rule, unknown ceiling never opens capacity$",
+    "expect": "killed"
+  },
+  {
+    "id": "REVISION_REPAIR_REPLACES_DEAD_COMMITS",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "        commits,",
+    "to": "        commits: new Map([...(slot.accounting?.commits ?? []), ...commits]),",
+    "tests": ["tests/host-v2-accounting.test.ts"],
+    "pattern": "^T-ACC revision repair: a missed revert drops dead commit credits$",
+    "expect": "killed"
+  },
+  {
+    "id": "OWN_COMMIT_MUST_MATCH_OBSERVED_BASE",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "if (commit.base !== facts.expectedRevision) return",
+    "to": "if (false) return",
+    "tests": ["tests/host-v2-accounting.test.ts"],
+    "pattern": "^T-ACC own commit: a mismatched base cannot hide an intervening Core revision$",
+    "expect": "killed"
+  },
+  {
+    "id": "UNBOUND_READING_EARNS_NO_REMOVAL_CREDIT",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "if (reading?.revision === undefined) return result",
+    "to": "if (!reading) return result",
+    "tests": ["tests/host-v2-accounting.test.ts"],
+    "pattern": "^T-ACC reading binding: unbound fork/import reading earns no removal credit$",
+    "expect": "killed"
+  },
+  {
+    "id": "ABSENT_ANCHOR_FULL_FALLBACK_HAS_NO_PRE_DEBIT",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (view.anchorIndex >= 0) transaction.base = Math.max(0, transaction.base - credit.pre - (change?.delta.pre ?? 0))",
+    "to": "if (true) transaction.base = Math.max(0, transaction.base - credit.pre - (change?.delta.pre ?? 0))",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-ACC missing-anchor fallback retains v1's full-view recount WITHOUT pre-anchor debit$",
+    "expect": "killed"
+  },
+  {
+    "id": "R76_FORK_HORIZON_IS_INCLUSIVE",
+    "file": "lib/host/v2/loaded-state.ts",
+    "from": "if (!reading || !view.fork || reading.seq > view.fork.through) return reading",
+    "to": "if (!reading || !view.fork || reading.seq >= view.fork.through) return reading",
+    "tests": ["tests/host-v2-restoration-pricing.test.ts"],
+    "pattern": "^R76 one origin admission governs removal, retirement ending and AP pricing, not three clock heuristics$",
+    "expect": "killed"
+  },
+  {
+    "id": "CAPACITY_REJECTS_NONFINITE_WINDOW",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "export const knownWindow = (value: number): boolean => Number.isFinite(value) && value > 0",
+    "to": "export const knownWindow = (value: number): boolean => value > 0",
+    "tests": ["tests/host-v2-accounting.test.ts"],
+    "pattern": "^T-ACC capacity: finite-positive rule, unknown ceiling never opens capacity$",
+    "expect": "killed"
+  },
+  {
+    "id": "CAPACITY_USES_CORE_CEILING_NOT_INPUT_LIMIT",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "policy.contextAwareness.usableCapacity = knownWindow(capacity.ceiling) ? capacity.ceiling : Infinity",
+    "to": "policy.contextAwareness.usableCapacity = knownWindow(capacity.input) ? capacity.input : Infinity",
+    "tests": ["tests/host-v2-accounting.test.ts"],
+    "pattern": "^T-ACC capacity: Core ceiling wins over both token and percent buffers$",
+    "expect": "killed"
+  },
+  {
+    "id": "R70_READING_MUST_STRICTLY_EXCEED_CAS_BASE",
+    "file": "lib/host/v2/labels.ts",
+    "from": "return readingRevision > base",
+    "to": "return readingRevision >= base",
+    "tests": ["tests/host-v2-label-accounting.test.ts"],
+    "pattern": "^R70 late template commit cannot credit a load at its CAS base$",
+    "expect": "killed"
+  },
+  {
+    "id": "R70_PERSISTED_PROOF_REQUIRES_TEMPLATE_HASH",
+    "file": "lib/host/v2/labels.ts",
+    "from": "state.writerSessionID === sessionID && state.labelTemplateHash === hash &&",
+    "to": "state.writerSessionID === sessionID &&",
+    "tests": ["tests/host-v2-label-accounting.test.ts"],
+    "pattern": "^R70 unknown hash and missing fields use only the matching first observation$",
+    "expect": "killed"
+  },
+  {
+    "id": "R70_UNKNOWN_PROOF_STRICTLY_EXCEEDS_OBSERVED_BASE",
+    "file": "lib/host/v2/labels.ts",
+    "from": "return observed?.hash === hash && readingRevision > observed.observedBase",
+    "to": "return observed?.hash === hash && readingRevision >= observed.observedBase",
+    "tests": ["tests/host-v2-label-accounting.test.ts"],
+    "pattern": "^R70 unknown hash and missing fields use only the matching first observation$",
+    "expect": "killed"
+  },
+  {
+    "id": "R70_PENDING_ENROLLMENT_CANNOT_SKIP_ATOMIC_FACT",
+    "file": "lib/host/v2/labels.ts",
+    "from": "if (sameLabelTemplate(view.template, labels) && !entry.labelEnrollmentPending) return null",
+    "to": "if (sameLabelTemplate(view.template, labels)) return null",
+    "tests": ["tests/host-v2-label-accounting.test.ts"],
+    "pattern": "^R70 enrollment writes labels and their normalized K8 fact in one CAS$",
+    "expect": "killed"
+  },
+  {
+    "id": "LOADED_R_LABEL_BYTES_SURVIVE_LATE_EMIT_OFF",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (!anchorText && (included || !template?.emit)) continue",
+    "to": "if (included || !template?.emit) continue",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-ACC late template overrun prices the already-loaded anchor label even when latest emission is off$",
+    "expect": "killed"
+  },
+  {
+    "id": "AP_TRANSITION_PROOF_IS_COUNTER_SPECIFIC",
+    "file": "lib/host/v2/restoration-pricing.ts",
+    "from": "const value = pricedAccountingCommit(facts, revision, counter.kind)",
+    "to": "const value = pricedAccountingCommit(facts, revision, undefined as any)",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^F2 genuine E-priced AP restoration remains owed in an unpriced generic quote currency$",
+    "expect": "killed"
+  },
+  {
+    "id": "AP_TRANSITION_PROOF_REQUIRES_EXACT_HEAD_TUPLE",
+    "file": "lib/host/v2/restoration-pricing.ts",
+    "from": "return value?.inputTransitions?.includes(key) === true",
+    "to": "return !!value",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F2 native-retirement contract: omitted AP author keeps its full assumption within the same enrollment$",
+    "expect": "killed"
+  },
+  {
+    "id": "AP_UNCHANGED_OPERANDS_DO_NOT_REPULL",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "return old?.activity !== activity || old.proof !== proof",
+    "to": "return true",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-ACC AP admission retains numeric operands, not raw heads across ordinary/state-only/unrelated revisions$",
+    "expect": "killed"
+  },
+  {
+    "id": "RESTORATION_RESPECTS_CORE_POPULATION_APPLICABILITY",
+    "file": "lib/host/v2/restoration-facts.ts",
+    "from": "runtime.applies(entry, population, lineage) &&",
+    "to": "true &&",
+    "tests": ["tests/host-v2-restoration-facts.test.ts"],
+    "pattern": "^T-RET facts: shared population gate excludes an inapplicable retired unit$",
+    "expect": "killed"
+  },
+  {
+    "id": "RESTORATION_REWIND_EXCLUDES_LATER_BIRTHS",
+    "file": "lib/host/v2/restoration-facts.ts",
+    "from": "const future = view.records.filter((entry) => entry.createdSeq <= revision).map((entry) =>",
+    "to": "const future = view.records.filter(() => true).map((entry) =>",
+    "tests": ["tests/host-v2-restoration-facts.test.ts"],
+    "pattern": "^T-RET cold rewind: a later-created omit and its owner retirement are not applied at the earlier event$",
+    "expect": "killed"
+  },
+  {
+    "id": "R72_READING_DELTA_COMPOSES_RESTORATION_CHANGE",
+    "file": "lib/host/v2/restoration-pricing.ts",
+    "from": "const pre = raw.pre + restoredAfter - restoredBefore",
+    "to": "const pre = raw.pre",
+    "tests": ["tests/host-v2-restoration-pricing.test.ts"],
+    "pattern": "^T-RET R72: 39950 raw removal composes with 40000->50 restoration, conservatively D\\+50$",
+    "expect": "killed"
+  },
+  {
+    "id": "RESTORATION_POST_ANCHOR_DOMAIN_IS_NOT_DOUBLE_CHARGED",
+    "file": "lib/host/v2/restoration-pricing.ts",
+    "from": "const inside = (id: string) => pricing.covered === null || pricing.covered.has(id)",
+    "to": "const inside = (_id: string) => true",
+    "tests": ["tests/host-v2-restoration-pricing.test.ts"],
+    "pattern": "^T-RET pricer: post-anchor is growth only; absent anchor retains conservative extra$",
+    "expect": "killed"
+  },
+  {
+    "id": "HOLD_ABSORBS_ITS_ACCEPTED_RESTORATION",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (held && view.anchorIndex >= 0 && absorbed && baseline?.active && baseline.baselineCount === absorbed.adjustment.baselineCount &&",
+    "to": "if (false && held && view.anchorIndex >= 0 && absorbed && baseline?.active && baseline.baselineCount === absorbed.adjustment.baselineCount &&",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-RET accepted ordinary HOLD absorbs its own restoration once, not later retirements$",
+    "expect": "killed"
+  },
+  {
+    "id": "ORDINARY_SYNTHETIC_READS_EXCLUDE_OLD_PREFIX",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "return index > anchor && anchor >= 0 && id && !shells.has(id) && message.role === \"user\" &&",
+    "to": "return anchor >= 0 && id && !shells.has(id) && message.role === \"user\" &&",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-ACC ordinary synthetic reads are bounded; native task correlation is a lazy floor read$",
+    "expect": "killed"
+  },
+  {
+    "id": "CB4_MEASURED_COST_ADMISSION_PRECEDES_IO",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (!id || !(budgetRemainingMs > 0) || measured === null || !Number.isFinite(measured) || measured < 0 || measured > budgetRemainingMs) return null",
+    "to": "if (!id || !(budgetRemainingMs > 0)) return null",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-CB4 management read is admitted BEFORE I/O from its last measured duration$",
+    "expect": "killed"
+  },
+  {
+    "id": "R67_POST_VALUATION_OVERRUN_DISCARDS_AND_REVALUES_HIDES",
+    "file": "lib/host/v2/floor.ts",
+    "from": "if (plan.records.length && clock() - start > 100) { plan = deferred(plan); valued = await run() }",
+    "to": "if (false) { plan = deferred(plan); valued = await run() }",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R67 an over-budget first valuation discards hides and revalues the full-input branch$",
+    "expect": "killed"
+  },
+  {
+    "id": "T0_SIGNED_GROWTH_INCREASES_RESIDUAL_NEED",
+    "file": "lib/host/v2/floor.ts",
+    "from": "data.figure - afterFigure",
+    "to": "Math.max(0, data.figure - afterFigure)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^A2 growth-heavy actual tier zero increases residual withholding need instead of clamping away growth$",
+    "expect": "killed"
+  },
+  {
+    "id": "ORPHAN_RESULT_REQUIRES_A_REAL_CALL_PAIR",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "addressable: !!pair && matched!.addressable && source.item !== undefined &&",
+    "to": "addressable: (!pair || matched!.addressable) && source.item !== undefined &&",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-ACC adapter: row\\+call identity, nearest unsourced, raw IDs and nonlocal exclusions$",
+    "expect": "killed"
+  },
+  {
+    "id": "READING_MUST_BELONG_TO_SERVING_POPULATION",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "return admitted && population && admitted.seq >= population.boundary && !population.skipped.includes(admitted.seq) ? admitted : undefined",
+    "to": "return admitted && population && !population.skipped.includes(admitted.seq) ? admitted : undefined",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^A2 actual serving population rejects a latest raw pre-compaction reading, but not another model's fallback$",
+    "expect": "killed"
+  },
+  {
+    "id": "CONVERTED_ERROR_STATUS_IS_NOT_ADDRESSABLE_OUTPUT",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "value.resultType !== \"error\" && mapped.state.status === \"completed\" &&",
+    "to": "value.resultType !== \"error\" && mapped.state.status !== \"running\" &&",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-ACC error-result adapter separates native error text from attached media$",
+    "expect": "killed"
+  },
+  {
+    "id": "COUNTS_ONLY_RECOVERY_USES_TOKEN_QUOTE_NOT_BYTES",
+    "file": "lib/host/v2/floor.ts",
+    "from": "const recovery = token?.counter ?? data.counter",
+    "to": "const recovery = data.counter",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^no-base/no-counts and missing frame return no batch; counts-only uses a token quote, never bytes$",
+    "expect": "killed"
+  },
+  {
+    "id": "RECEIPT_REQUIRES_WHOLE_DELTA_EQUALITY",
+    "file": "lib/host/v2/floor.ts",
+    "from": "commit.authorSeq !== offer.tail || !equal(commit.delta, batch.batch.delta)",
+    "to": "commit.authorSeq !== offer.tail",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^whole-delta receipt proof refuses same IDs and amount with altered scope split$",
+    "expect": "killed"
+  },
+  {
+    "id": "RETIRE_ONLY_RECEIPT_NEEDS_A_FRESH_EFFECT",
+    "file": "lib/host/v2/floor.ts",
+    "from": "if (!ids.size && !batch.freshRetire.length) return []",
+    "to": "if (false) return []",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^retire-only receipt uses fresh owner stamps; repeated dead roots are not a new witness$",
+    "expect": "killed"
+  },
+  {
+    "id": "OLD_ACCEPTED_BIRTH_CANNOT_REINSTALL_OBSOLETE_PRODUCTS",
+    "file": "lib/host/v2/floor.ts",
+    "from": "const installable = (!!actual || !commit.deltaStale) && !view.records.some((record) => record.createdSeq > commit.revision || (record.retired?.rev ?? 0) > commit.revision)",
+    "to": "const installable = true",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^birth still proves a subsequently retired accepted record, but cannot reinstall its obsolete graph/HOLD$",
+    "expect": "killed"
+  },
+  {
+    "id": "PREPARED_CLEAR_RETAINS_NEW_STAGING",
+    "file": "lib/host/v2/floor.ts",
+    "from": "live.stagedOps = live.stagedOps.filter((op) => !remove.has(op)); rebuildStagedPrimaryTargets(live)",
+    "to": "live.stagedOps = []; rebuildStagedPrimaryTargets(live)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^post-await new staging survives the matching original operation clear$",
+    "expect": "killed"
+  },
+  {
+    "id": "ASYNC_RECEIPT_REQUIRES_SAME_SLOT",
+    "file": "lib/host/v2/floor.ts",
+    "from": "getSlot(sessionID) === slot && (options.state ? state(slot) : slot.floor) === s",
+    "to": "(options.state ? state(slot) : slot.floor) === s",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F3A held receipt metadata cannot publish over a replaced slot$",
+    "expect": "killed"
+  },
+  {
+    "id": "ASYNC_RECEIPT_REQUIRES_UNCHANGED_KNOWN_HEAD",
+    "file": "lib/host/v2/floor.ts",
+    "from": "s.offers === offers && head() === known",
+    "to": "s.offers === offers",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F3A held receipt metadata cannot publish over a newer state-only head$",
+    "expect": "killed"
+  },
+  {
+    "id": "ASYNC_RECEIPT_REQUIRES_SAME_OFFER_GENERATION",
+    "file": "lib/host/v2/floor.ts",
+    "from": "(options.state ? state(slot) : slot.floor) === s && s.offers === offers && head() === known",
+    "to": "(options.state ? state(slot) : slot.floor) === s && head() === known",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F3A held prepared receipt cannot clear a successor offer at the SAME known head$",
+    "expect": "killed"
+  },
+  {
+    "id": "ASYNC_BASIS_READ_FORWARDS_PUBLICATION_AUTHORITY",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "const result = await readPolicyView(context, id as Session.ID, slot, config, logger, undefined, current)",
+    "to": "const result = await readPolicyView(context, id as Session.ID, slot, config, logger)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F3B a same-head superseded basis read cannot overwrite the next genuine preparation$",
+    "expect": "killed"
+  },
+  {
+    "id": "DISABLED_OVERFLOW_DOES_NO_FLOOR_WORK",
+    "file": "lib/host/v2/floor.ts",
+    "from": "if (!config.contextAwareness.overflowProtection.enabled) return {}",
+    "to": "if (false) return {}",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F4 disabled overflow performs no floor work for late P=(10000|0)$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLONE_WITHHELD_CALL_SET_CONTAINER",
+    "file": "lib/tools/projection-queue-valuation.ts",
+    "from": "overflowWithheldCallIds: new Set(state.overflowWithheldCallIds),",
+    "to": "overflowWithheldCallIds: state.overflowWithheldCallIds,",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^AM6 real valuation settles obsolete withholding locally, never through borrowed policy containers$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLONE_WITHHELD_OUTPUT_MAP_CONTAINER",
+    "file": "lib/tools/projection-queue-valuation.ts",
+    "from": "overflowWithheldOutputs: new Map([...state.overflowWithheldOutputs].map(([id, entry]) => [id, { ...entry }])),",
+    "to": "overflowWithheldOutputs: state.overflowWithheldOutputs,",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^AM6 real valuation settles obsolete withholding locally, never through borrowed policy containers$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLONE_WITHHELD_REGION_SET_CONTAINER",
+    "file": "lib/tools/projection-queue-valuation.ts",
+    "from": "overflowWithheldRegionKeys: new Set(state.overflowWithheldRegionKeys),",
+    "to": "overflowWithheldRegionKeys: state.overflowWithheldRegionKeys,",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^AM6 real valuation settles obsolete withholding locally, never through borrowed policy containers$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLONE_WITHHELD_REGION_MAP_CONTAINER",
+    "file": "lib/tools/projection-queue-valuation.ts",
+    "from": "overflowWithheldRegions: new Map([...state.overflowWithheldRegions].map(([id, entry]) => [id, { ...entry }])),",
+    "to": "overflowWithheldRegions: state.overflowWithheldRegions,",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^AM6 real valuation settles obsolete withholding locally, never through borrowed policy containers$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLONE_SUPPRESSION_WARNED_SET",
+    "file": "lib/tools/projection-queue-valuation.ts",
+    "from": "unrenderableBlocksWarned: new Set(state.unrenderableBlocksWarned),",
+    "to": "unrenderableBlocksWarned: state.unrenderableBlocksWarned,",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^AM6 real valuation reports suppression locally; warned Set and pending ARRAY never alias$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLONE_PENDING_SUPPRESSION_ARRAY",
+    "file": "lib/tools/projection-queue-valuation.ts",
+    "from": "pendingUnrenderableBlockIds: [...state.pendingUnrenderableBlockIds],",
+    "to": "pendingUnrenderableBlockIds: state.pendingUnrenderableBlockIds,",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^AM6 real valuation reports suppression locally; warned Set and pending ARRAY never alias$",
+    "expect": "killed"
+  },
+  {
+    "id": "APPLICATION_RENDER_USES_DETACHED_POLICY_STATE",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "const state = cloneStateForValuation(policy)",
+    "to": "const state = policy",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^AM6 real valuation reports suppression locally; warned Set and pending ARRAY never alias$",
+    "expect": "killed"
+  },
+  {
+    "id": "FLOOR_REPLACEMENT_USES_DETACHED_COUNTING_MESSAGES",
+    "file": "lib/host/v2/floor.ts",
+    "from": "function cloneView(view: CountingView): CountingView { return { ...view, messages: structuredClone(view.messages) } }",
+    "to": "function cloneView(view: CountingView): CountingView { return { ...view, messages: view.messages } }",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^floor replacement valuation changes detached output, never the retained counting view$",
+    "expect": "killed"
+  },
+  {
+    "id": "R81_COLD_CORRECTION_CANNOT_RAISE_OLD_CREDIT",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "const change = (cold ? Math.min(previous, supported) : supported) - previous",
+    "to": "const change = supported - previous",
+    "tests": ["tests/host-v2-r81-credit.test.ts"],
+    "pattern": "^R81 credit: cold never raises, P cannot buy E credit, absent prices do not earn credit$",
+    "expect": "killed"
+  },
+  {
+    "id": "R81_ADOPTION_PREFIX_CANNOT_SKIP_EARLIER_CREDITED_NORMALIZATION",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "if (commits.some((c) => c.revision > state.normalizationsAdoptedThrough && c.revision < revision &&",
+    "to": "if (false && commits.some((c) => c.revision > state.normalizationsAdoptedThrough && c.revision < revision &&",
+    "tests": ["tests/host-v2-r81-credit.test.ts"],
+    "pattern": "^R81 credit: a lower unresolved credited normalization prevents advancing the adoption prefix$",
+    "expect": "killed"
+  },
+  {
+    "id": "R81_FORK_CLAMPS_ADOPTION_TO_CHILD_CLOCK",
+    "file": "lib/host/v2/loaded-state.ts",
+    "from": "if (view.fork) state.normalizationsAdoptedThrough = Math.min(state.normalizationsAdoptedThrough, view.revision)",
+    "to": "if (false) state.normalizationsAdoptedThrough = Math.min(state.normalizationsAdoptedThrough, view.revision)",
+    "tests": ["tests/host-v2-r81-credit.test.ts"],
+    "pattern": "^R81 C0 fork: r survives Y's author; copied adjusted K8 clamps A>C before stamping, transfer retains its clock$",
+    "expect": "killed"
+  },
+  {
+    "id": "CAL_PINNED_ORACLE_GIT_ROOT_IN_ISOLATED_COPY",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "export const knownWindow = (value: number): boolean => Number.isFinite(value) && value > 0",
+    "to": "export const knownWindow = (value: number): boolean => value > 0 && Number.isFinite(value)",
+    "tests": ["tests/host-v2-a2-accounting.test.ts"],
+    "pattern": "^A2 R55 inverted timestamps retain stored-position ordinary HOLD growth$",
+    "expect": "survived"
+  },
+  {
+    "id": "R81_READER_CURRENT_KEEPER_IS_AN_INDEPENDENT_MANDATE",
+    "file": "lib/host/v2/records/read.ts",
+    "from": "(row.keepOnly || view.commits.some((c) =>",
+    "to": "(false || view.commits.some((c) =>",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 reader Core-mandated keep safety net is narrow and preserves historical D/O refusals$",
+    "expect": "killed"
+  },
+  {
+    "id": "R81_READER_CANNOT_TREAT_ARBITRARY_KEEP_AS_CORE_MANDATE",
+    "file": "lib/host/v2/records/read.ts",
+    "from": "(row.keepOnly || view.commits.some((c) =>",
+    "to": "(true || view.commits.some((c) =>",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 reader Core-mandated keep safety net is narrow and preserves historical D/O refusals$",
+    "expect": "killed"
+  },
+  {
+    "id": "R81_NORMALIZATION_RECEIPT_REQUIRES_CREATION_REVISION",
+    "file": "lib/host/v2/records/read.ts",
+    "from": "c.revision === item.createdSeq && c.normalized?.some((n) =>",
+    "to": "c.normalized?.some((n) =>",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 reader Core-mandated keep safety net is narrow and preserves historical D/O refusals$",
+    "expect": "killed"
+  },
+  {
+    "id": "R81_NORMALIZATION_RECEIPT_REQUIRES_ITS_OWN_OMIT_ID",
+    "file": "lib/host/v2/records/read.ts",
+    "from": "n.record === item.id && n.kept.includes(id as any)",
+    "to": "n.kept.includes(id as any)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 reader Core-mandated keep safety net is narrow and preserves historical D/O refusals$",
+    "expect": "killed"
+  },
+  {
+    "id": "R81_CORE_KEEP_MUST_BELONG_TO_THE_SAME_UNIT",
+    "file": "lib/host/v2/records/read.ts",
+    "from": "if (item.unit !== entry.id || omit?.kind !== \"omit\") return false",
+    "to": "if (omit?.kind !== \"omit\") return false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 reader Core-mandated keep safety net is narrow and preserves historical D/O refusals$",
+    "expect": "killed"
+  },
+  {
+    "id": "R81_CORE_KEEP_MUST_BE_COVERED_BY_THIS_OMIT",
+    "file": "lib/host/v2/records/read.ts",
+    "from": "omit.intervals.some((r) => r.lo <= row.seq && row.seq <= r.hi)",
+    "to": "true",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 reader Core-mandated keep safety net is narrow and preserves historical D/O refusals$",
+    "expect": "killed"
+  },
+  {
+    "id": "R81_KEEP_CANNOT_OVERRIDE_AN_APPLICABLE_ACTIVE_OMISSION",
+    "file": "lib/host/v2/records/read.ts",
+    "from": "!applicable.some((item) => !item.retired && !item.masked && item.kind === \"omit\" && item.targets.includes(id as any))",
+    "to": "true",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 reader Core-mandated keep safety net is narrow and preserves historical D/O refusals$",
+    "expect": "killed"
+  },
+  {
+    "id": "ATTACHED_OUTPUT_IS_NOT_A_WITHHOLDING_ADDRESS",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "!mapped.state.attachments?.length,",
+    "to": "true,",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-FLOOR direct address proof rejects attachments, either hosted half, and a call missing its source$",
+    "expect": "killed"
+  },
+  {
+    "id": "HOSTED_CALL_FLAG_ALONE_DENIES_LOCAL_WITHHOLDING",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "addressable: !!local && canonical.id === row && value.providerExecuted !== true",
+    "to": "addressable: !!local && canonical.id === row",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-FLOOR direct address proof rejects attachments, either hosted half, and a call missing its source$",
+    "expect": "killed"
+  },
+  {
+    "id": "HOSTED_RESULT_FLAG_ALONE_DENIES_LOCAL_WITHHOLDING",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "message.info.id === row && value.providerExecuted !== true &&",
+    "to": "message.info.id === row &&",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-FLOOR direct address proof rejects attachments, either hosted half, and a call missing its source$",
+    "expect": "killed"
+  },
+  {
+    "id": "A_SOURCED_RESULT_CANNOT_AUTHORIZE_AN_UNSOURCED_CALL",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "addressable: !!local && canonical.id === row && value.providerExecuted !== true",
+    "to": "addressable: value.providerExecuted !== true",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-FLOOR direct address proof rejects attachments, either hosted half, and a call missing its source$",
+    "expect": "killed"
+  },
+  {
+    "id": "R67_EARLY_OVERRUN_REMOVES_HIDES_BEFORE_FIRST_VALUATION",
+    "file": "lib/host/v2/floor.ts",
+    "from": "if (clock() - start > 100) plan = deferred(plan)",
+    "to": "if (false) plan = deferred(plan)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R67 actual planner",
+    "expect": "killed"
+  },
+  {
+    "id": "PREPARED_ACKNOWLEDGES_OBJECTS_NOT_SAME_SCALAR_REPLACEMENTS",
+    "file": "lib/host/v2/floor.ts",
+    "from": "!remove.has(op)",
+    "to": "![...remove].some((captured) => captured.seq === op.seq)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^prepared clearing acknowledges exact captured objects, not a same-scalar replacement$",
+    "expect": "killed"
+  },
+  {
+    "id": "REBASE_EMPTY_REFUSAL_IS_NOT_STALE_PROOF",
+    "file": "lib/host/v2/state-commit.ts",
+    "from": "!first.rejected.length",
+    "to": "false",
+    "tests": ["tests/host-v2-state-commit.test.ts"],
+    "pattern": "^K-8 rebased writer declines empty refusal without a fresh read$",
+    "expect": "killed"
+  },
+  {
+    "id": "REBASE_REQUIRES_EXCLUSIVELY_STALE_REFUSALS",
+    "file": "lib/host/v2/state-commit.ts",
+    "from": "first.rejected.some((item) => item.code !== \"stale-base\")",
+    "to": "false",
+    "tests": ["tests/host-v2-state-commit.test.ts"],
+    "pattern": "^K-8 rebased writer declines (non-stale|mixed) refusal without a fresh read$",
+    "expect": "killed"
+  },
+  {
+    "id": "REBASE_RELEASED_VIEW_NEVER_INVOKES_RECOMPUTATION",
+    "file": "lib/host/v2/state-commit.ts",
+    "from": "if (view.released) return { status: \"released\", rebased: true }",
+    "to": "if (view.released) { await write.rebase({ view, state: write.state, resetOwed: false }); return { status: \"released\", rebased: true } }",
+    "tests": ["tests/host-v2-state-commit.test.ts"],
+    "pattern": "^K-8 rebased writer observes release between stale refusal and fresh read$",
+    "expect": "killed"
+  },
+  {
+    "id": "REBASE_DOES_NOT_OVERWRITE_AN_UNOWNED_RESET",
+    "file": "lib/host/v2/state-commit.ts",
+    "from": "fresh.resetOwed && !write.ownsReset",
+    "to": "false",
+    "tests": ["tests/host-v2-state-commit.test.ts"],
+    "pattern": "^K-8 rebased writer does not own an actual native-compaction reset$",
+    "expect": "killed"
+  },
+  {
+    "id": "REBASE_DECLINED_STATE_IS_NOT_REPORTED_COMMITTED",
+    "file": "lib/host/v2/state-commit.ts",
+    "from": "if (next === null) return { status: \"unchanged\", revision: view.revision, rebased: true }",
+    "to": "if (next === null) return { status: \"committed\", revision: view.revision, state: fresh.state, rebased: true }",
+    "tests": ["tests/host-v2-state-commit.test.ts"],
+    "pattern": "^K-8 rebased writer nullable recomputation declines without another write$",
+    "expect": "killed"
+  },
+  {
+    "id": "REBASE_NEVER_CARRIES_THE_FIRST_BASIS_DELTA",
+    "file": "lib/host/v2/state-commit.ts",
+    "from": "const nextDelta = repriced ? next.delta : undefined",
+    "to": "const nextDelta = repriced ? next.delta : write.delta",
+    "tests": ["tests/host-v2-state-commit.test.ts"],
+    "pattern": "^K-8 rebased writer stale CAS recomputes on fresh normalized state and never carries first delta$",
+    "expect": "killed"
+  },
+  {
+    "id": "REBASE_SECOND_REFUSAL_CANNOT_START_ANOTHER_RETRY",
+    "file": "lib/host/v2/state-commit.ts",
+    "from": ": { status: \"rejected\", result: second, rebased: true }",
+    "to": ": await commitIcmV2StateRebased(context, sessionID, { ...write, base: (await context.view(sessionID, { presented: false, boundary: \"latest\" })).revision, state: next })",
+    "tests": ["tests/host-v2-state-commit.test.ts"],
+    "pattern": "^K-8 rebased writer second real stale refusal is final and preserves the competing writer$",
+    "expect": "killed"
+  },
+  {
+    "id": "RECEIPT_MATCHES_IDS_NOT_ONLY_BIRTH_CARDINALITY",
+    "file": "lib/host/v2/floor.ts",
+    "from": "born.length !== ids.size || born.some((r) => !ids.has(r.id))",
+    "to": "born.length !== ids.size",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^receipt proof rejects a real same-cardinality transaction with different birth IDs$",
+    "expect": "killed"
+  },
+  {
+    "id": "RECEIPT_BIRTHS_BELONG_TO_THE_MATCHED_REVISION",
+    "file": "lib/host/v2/floor.ts",
+    "from": "view.records.filter((r) => r.createdSeq === commit.revision)",
+    "to": "view.records",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^receipt proof binds births to the accepted revision, not a later state-only delta lookalike$",
+    "expect": "killed"
+  },
+  {
+    "id": "RECEIPT_REQUIRES_PREPARATION_AUTHOR_EVEN_AT_THE_SAME_TAIL",
+    "file": "lib/host/v2/floor.ts",
+    "from": "commit.authorKind !== \"preparation\"",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^receipt proof rejects an operator with matching tail, birth IDs and whole delta$",
+    "expect": "killed"
+  },
+  {
+    "id": "RETIREMENT_RECEIPT_REQUIRES_OWNER_REASON",
+    "file": "lib/host/v2/floor.ts",
+    "from": "stamp?.reason !== \"owner\"",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^retire-only receipt rejects a wrong reason at an otherwise matching acceptance$",
+    "expect": "killed"
+  },
+  {
+    "id": "RETIREMENT_RECEIPT_REQUIRES_THE_MATCHED_REVISION",
+    "file": "lib/host/v2/floor.ts",
+    "from": "stamp.rev !== commit.revision",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^retire-only receipt rejects a wrong revision at an otherwise matching acceptance$",
+    "expect": "killed"
+  },
+  {
+    "id": "RECEIPT_REQUIRES_THE_OFFER_AUTHOR_POSITION",
+    "file": "lib/host/v2/floor.ts",
+    "from": "commit.authorSeq !== offer.tail",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^receipt proof rejects matching products from a different stored preparation author position$",
+    "expect": "killed"
+  },
+  {
+    "id": "FALLBACK_CANNOT_PUBLISH_TIER_ZERO_QUEUE_PRODUCTS",
+    "file": "lib/host/v2/floor.ts",
+    "from": "...(tier0 ? { products: { graph: finished!.graph, regions: finished!.regions }, plan,",
+    "to": "...((tier0 || !!compiled) ? { products: { graph: finished!.graph, regions: finished!.regions }, plan,",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^T0 refusal falls back to independently priced withholding and keeps staged object$",
+    "expect": "killed"
+  },
+  {
+    "id": "MISSING_APPLICATION_CURRENCY_IS_NOT_AN_UNCHANGED_BEFORE_QUOTE",
+    "file": "lib/host/v2/floor.ts",
+    "from": "if (!observed.has(counter.kind)) throw new Error(\"ICM floor application omitted a priced currency\")",
+    "to": "if (!observed.has(counter.kind)) observed.set(counter.kind, quotes.get(counter.kind)!)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^CB4 omitted valuation currency cannot be replaced by its before-application quote$",
+    "expect": "killed"
+  },
+  {
+    "id": "PART_PRICE_RETAINS_COMPLETE_JOINED_INPUT_OUTPUT",
+    "file": "lib/tools/projection-queue-valuation.ts",
+    "from": "priceInP(counter, contribution.texts, `a part of the ${view}-view`)",
+    "to": "priceInP(counter, contribution.texts.slice(-1), `a part of the ${view}-view`)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^3B actual floor whole-tool pricing: WH-only, no restoration$",
+    "expect": "killed"
+  },
+  {
+    "id": "COUNT_FAILURE_RETRY_REQUIRES_FINITE_MEASURED_BASE",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "base === null || !Number.isFinite(base)",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^3B retry identity/budget contract: (no-base|infinite-base)$",
+    "expect": "killed"
+  },
+  {
+    "id": "COUNT_FAILURE_RETRY_REQUIRES_EXPLICIT_PERMISSION",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "!saved?.retryUnchanged?.()",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^3B retry identity/budget contract: not-enabled$",
+    "expect": "killed"
+  },
+  {
+    "id": "COUNT_FAILURE_CANCELLATION_ADMITS_ONLY_PRE_IDENTITIES",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "if (side === \"pre\") commonPre.add(identity(key, side, kind))",
+    "to": "commonPre.add(identity(key, side, kind))",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^3B retry identity/budget contract: post$",
+    "expect": "killed"
+  },
+  {
+    "id": "COUNT_FAILURE_CANCELLATION_REQUIRES_EXACT_CONTENT_IDENTITY",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "JSON.stringify([key, side, kind])",
+    "to": "JSON.stringify([side, kind])",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^3B retry identity/budget contract: (equal-pre|changed-body)$",
+    "expect": "killed"
+  },
+  {
+    "id": "COUNT_FAILURE_RETRY_RETAINS_COUNTABLE_PRE_OPERANDS",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "commonPre.has(id) && !tryCountBatch(counter, [...texts]).ok",
+    "to": "commonPre.has(id)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^3B retry identity/budget contract: equal-pre$",
+    "expect": "killed"
+  },
+  {
+    "id": "COUNT_FAILURE_RETRY_OBSERVES_BUDGET_DURING_WALKS",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "const check = () => { if (!saved.retryUnchanged!()) throw error }",
+    "to": "const check = () => {}",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^3B retry identity/budget contract: expired-during$",
+    "expect": "killed"
+  },
+  {
+    "id": "COUNT_FAILURE_RETRY_CHECKS_AFTER_FINAL_SYNCHRONOUS_PRICE",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "before = price(beforeMessages, mask); after = price(afterMessages, mask); check()",
+    "to": "before = price(beforeMessages, mask); after = price(afterMessages, mask)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^3B retry identity/budget contract: expired-after-price$",
+    "expect": "killed"
+  },
+  {
+    "id": "COUNT_FAILURE_MASK_IS_USED_BY_THE_REAL_PART_PRICER",
+    "file": "lib/tools/projection-queue-valuation.ts",
+    "from": "if (mask?.(key, partSide, kind, contribution.texts)) continue",
+    "to": "if (false) continue",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^3B counter failure isolation: skip unpriceable A and recover with B$",
+    "expect": "killed"
+  },
+  {
+    "id": "CORE_KEEP_ONLY_EXCLUDES_SOURCE_MESSAGE_BEFORE_VALUATION",
+    "file": "lib/tools/compress.ts",
+    "from": "preserveMessageIds.has(msgId) || coreKeptMessageIds.has(msgId)",
+    "to": "preserveMessageIds.has(msgId)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^S7 PUBLIC mixed Core preservation: kept$",
+    "expect": "killed"
+  },
+  {
+    "id": "CORE_RETENTION_USES_CORE_FACT_NOT_POSITION_HEURISTIC",
+    "file": "lib/tools/compress.ts",
+    "from": "return row.keepOnly && !(reference && isSummaryCompaction(reference))",
+    "to": "return (row.keepOnly || row.seq === 7) && !(reference && isSummaryCompaction(reference))",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^S7 PUBLIC mixed Core preservation: (ordinary|old-goal)$",
+    "expect": "killed"
+  },
+  {
+    "id": "CORE_RETENTION_IS_NOT_FABRICATED_AUTHORED_PRESERVE",
+    "file": "lib/tools/compress.ts",
+    "from": "messagePreserveIds: [...preserveMessageIds],",
+    "to": "messagePreserveIds: [...preserveMessageIds, ...coreKeptMessageIds],",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^S7 PUBLIC mixed Core preservation: kept$",
+    "expect": "killed"
+  },
+  {
+    "id": "CORE_ROW_HOLD_DOES_NOT_SWALLOW_SUMMARY_FIELD_REF",
+    "file": "lib/tools/compress.ts",
+    "from": "!(reference && isSummaryCompaction(reference))",
+    "to": "true",
+    "tests": ["tests/host-v2-m1f-summary.test.ts"],
+    "pattern": "^Q-AF As-only:",
+    "expect": "killed"
+  },
+  {
+    "id": "HOLD_ABSORPTION_USES_WHOLE_COUNT_NOT_TAIL_OFFSET",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "absorbed.adjustment.count - absorbed.adjustment.postCount",
+    "to": "baseline.baselineCount - absorbed.adjustment.postCount",
+    "tests": ["tests/host-v2-held-projection.test.ts"],
+    "pattern": "^HOLD tail discriminator: same stored user tail before installation$",
+    "expect": "killed"
+  },
+  {
+    "id": "ZERO_CREDIT_ACCEPTS_RETAINED_STATISTICS_EPOCH",
+    "file": "lib/state/ordinary-counter-epoch.ts",
+    "from": "acceptedEpoch === undefined || acceptedEpoch === state.stats.counterEpoch",
+    "to": "acceptedEpoch === undefined",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^PUBLIC stats epoch discriminator: normalized zero credit retains A after genuine B transition$",
+    "expect": "killed"
+  },
+  {
+    "id": "AFTER_FIGURE_INCLUDES_OWN_PLANNED_INSTALLATION_BASE",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "else if (change?.installedBase !== undefined) transaction.base = change.installedBase",
+    "to": "else if (false) transaction.base = change!.installedBase!",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F3 composed after-figure: removed R keeps full-fallback restoration EXTRA$",
+    "expect": "killed"
+  },
+  {
+    "id": "AFTER_FIGURE_DOES_NOT_INVENT_A_ZERO_INSTALLATION",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "else if (change?.installedBase !== undefined) transaction.base = change.installedBase",
+    "to": "else transaction.base = change?.installedBase ?? 0",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-ACC kernel: missing source anchor full-projects; unbound reading earns no credit$",
+    "expect": "killed"
+  },
+  {
+    "id": "AFTER_FIGURE_USES_AFTER_ANCHOR_RESTORATION_COVERAGE",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "covered: afterView.anchorIndex < 0 ? null :\n                                new Set([...afterPartition.preAnchorMessageIds, ...afterPartition.preAnchorSummaryCarrierIds])",
+    "to": "covered: scope.covered",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F3 composed after-figure: removed R keeps full-fallback restoration EXTRA$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_OLD_M2_MISSING_DIGEST_IS_NOT_CLEAR_INTENT",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "if (!same && (!fork || original.parentSessionId === sessionID)) return",
+    "to": "if (!same && (!fork || original.parentSessionId === sessionID || proof !== digest)) return",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 old M2 producer no-digest fork recovery ",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_PRESENT_DIGEST_MUST_MATCH_CREATION_PRODUCT",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "if (proof !== undefined && proof !== digest) return",
+    "to": "if (false) return",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 no-digest same-session retention and present-wrong-digest rejection remain distinct$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_FORK_DOES_NOT_AUTHORIZE_SAME_SESSION_DISAGREEMENT",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "if (!same && (!fork || original.parentSessionId === sessionID)) return",
+    "to": "if (!same && !fork) return",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 same-session locator disagreement is not repaired merely because a fork exists$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_REBIND_PRESERVES_SUBAGENT_IDENTITY",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "current: { ...original, ...parent }",
+    "to": "current: { ...original, ...parent, childSessionId: sessionID }",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 old M2 producer no-digest fork recovery ",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_ORIGINAL_CHILD_IS_INDEPENDENT_OF_FRESH_CLASSIFICATION",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "target.childSessionId !== outcome.witness.childSessionId",
+    "to": "false",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 original region locator is independent of fresh classification: childSessionId",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_RETIRE_EVERY_LIVE_UNMASKED_SIBLING",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "retire.push(...siblings.map((entry) => entry.id))",
+    "to": "retire.push(head.id)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F2 public compress/execute retires all eligible siblings before valuation and the original bound installs once$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_MASKED_RECORD_IS_NOT_A_LIVE_SIBLING",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "!entry.retired && !entry.masked &&",
+    "to": "!entry.retired &&",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 withholding scope uses the full message/item/field key and excludes retired, masked and nonrecoverable entries$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_RETIRED_RECORD_IS_NOT_A_LIVE_SIBLING",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "!entry.retired && !entry.masked &&",
+    "to": "!entry.masked &&",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 withholding scope uses the full message/item/field key and excludes retired, masked and nonrecoverable entries$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_RECOVERABLE_IS_AN_ADMISSION_CONDITION",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "entry.record?.kind === \"replace\" && entry.record.recoverable === true",
+    "to": "entry.record?.kind === \"replace\"",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 withholding scope uses the full message/item/field key and excludes retired, masked and nonrecoverable entries$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_SIBLING_KEY_INCLUDES_FIELD",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "record.target.messageID, record.target.callID ?? record.target.ordinal ?? null, record.field,",
+    "to": "record.target.messageID, record.target.callID ?? record.target.ordinal ?? null, \"tool.output\",",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 withholding scope uses the full message/item/field key and excludes retired, masked and nonrecoverable entries$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_ZERO_ORDINAL_IS_NOT_ABSENT_ITEM",
+    "file": "lib/host/v2/withholding.ts",
+    "from": "record.target.callID ?? record.target.ordinal ?? null",
+    "to": "record.target.callID ?? record.target.ordinal ?? 0",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 withholding scope uses the full message/item/field key and excludes retired, masked and nonrecoverable entries$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_PUBLIC_INITIAL_RETIREMENT_PRECEDES_VALUATION",
+    "file": "lib/host/v2/records/tool-bridge.ts",
+    "from": "finished = { ...finished, withholding: planWithholdingRecovery(basis, finished, slot.policy!, config, logger) }",
+    "to": "finished = { ...finished, withholding: { retire: [], records: [] } }",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F2 public compress/execute retires all eligible siblings before valuation and the original bound installs once$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_T0_INITIAL_RETIREMENT_PRECEDES_VALUATION",
+    "file": "lib/host/v2/floor.ts",
+    "from": "finished = { ...finished, withholding: planWithholdingRecovery(basis, finished, live, config, logger) }",
+    "to": "finished = { ...finished, withholding: { retire: [], records: [] } }",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F2 T0 initial retirement and independent fallback \\(accepted primary\\)$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_FALLBACK_STARTS_FROM_ORIGINAL_QUOTES",
+    "file": "lib/host/v2/floor.ts",
+    "from": "const scopes = tier0 ? afterQuotes : quotes, view = scopes.get(recovery.kind)!.view",
+    "to": "const scopes = afterQuotes, view = scopes.get(recovery.kind)!.view",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^F2 T0 initial retirement and independent fallback \\(rejected primary\\)$",
+    "expect": "killed"
+  },
+  {
+    "id": "F2_RETIREMENT_ONLY_EARNS_ZERO_MANAGEMENT_CREDIT",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "management = input.finished.purpose === \"withholding-recovery\" ? 0 : raw.total",
+    "to": "management = raw.total",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 real pre-load writer retires every restored WH sibling:",
+    "expect": "killed"
+  },
+  {
+    "id": "ACTIVATION_CORE_HANDSHAKE_BEFORE_NATIVE_HOOKS",
+    "file": "lib/host/v2/assembly.ts",
+    "from": "ownerRegistration = await owner.register()",
+    "to": "ownerRegistration = undefined",
+    "tests": ["tests/host-v2-runtime.test.ts"],
+    "pattern": "^A-1 packet: a missing external host module loads inactive, with a supported-host countercontrol$",
+    "expect": "killed"
+  },
+  {
+    "id": "ACTIVATION_OWNER_CALLBACK_FRAME_READY_DURING_REGISTRATION",
+    "file": "lib/host/v2/assembly.ts",
+    "from": "enrollmentReady: () => !activation.closed,",
+    "to": "enrollmentReady: () => false,",
+    "tests": ["tests/host-v2-activation.test.ts"],
+    "pattern": "^activation: real enrollment, lifecycle-owned policy, native tools/permission, CLI Core commit and exact-once cleanup$",
+    "expect": "killed"
+  },
+  {
+    "id": "ACTIVATION_DISPOSAL_CLOSES_OWNER_BEFORE_NATIVE_CALLBACKS",
+    "file": "lib/host/v2/assembly.ts",
+    "from": "            ownerRegistration?.dispose() ?? Promise.resolve(),\n            ...resources.reverse().map((resource) => resource.dispose()),",
+    "to": "            ...resources.reverse().map((resource) => resource.dispose()),\n            ownerRegistration?.dispose() ?? Promise.resolve(),",
+    "tests": ["tests/host-v2-activation.test.ts"],
+    "pattern": "^activation: real enrollment, lifecycle-owned policy, native tools/permission, CLI Core commit and exact-once cleanup$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_ORIGINAL_ASSET_PROOF",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "if (body ? !after.body || !ordinaryBodyCounterDescriptorsEqual(body, after.body) : !!after.body) return null",
+    "to": "if (false) return null",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 producer-fault correction refuses incomplete original asset proof before Y$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_ORIGINAL_EPOCH_PROOF",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "after.management.epoch !== original.management.epoch",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 producer-fault correction refuses incomplete original epoch proof before Y$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_ORIGINAL_SCOPE_PROOF",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "stableCanonicalJson(scope(before) ?? null) !== stableCanonicalJson(scope(after) ?? null)",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 producer-fault correction refuses incomplete original scope proof before Y$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_ORIGINAL_AP_PROOF",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "stableCanonicalJson(before.inputTransitions ?? []) !== stableCanonicalJson(after.inputTransitions ?? [])",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 producer-fault correction refuses incomplete original AP proof before Y$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_PENDING_USES_CONSUMED_CORRECTION",
+    "file": "lib/host/v2/loaded-state.ts",
+    "from": "(prices.get(commit.revision)?.revision ?? 0) <= commit.revision",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 price selection and pending admission use the SAME latest correction, not an older matching price$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_Y_CHECKS_PRICE_BEFORE_DISPATCH",
+    "file": "lib/host/v2/state-commit.ts",
+    "from": "if (!original || !admittedAccountingCorrection(original, value.delta))",
+    "to": "if (!original)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 producer-fault correction refuses incomplete original AP proof before Y$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_MISSING_HISTORICAL_P_PRESERVES_E",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (!counter) continue // Missing historical P is not missing supported E.",
+    "to": "if (!counter) throw new Error(\"unsupported counterpart blocks E\")",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 original E differs from qualified P: cold settles supported E and later bound B usage reprices missing P$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_COLD_ADOPTS_COUNT_AND_ABSORBED_BASIS",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "adoptInstallation(facts.sessionID, count, last?.[1].value, last?.[0] ?? prep.facts.reading!.revision!, slot)",
+    "to": "void count",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 lifecycle before preparation keeps effective-E work coherent through context, growth and second restart$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_LIFECYCLE_PENDING_WORK_PRECEDES_RAW_D",
+    "file": "lib/host/v2/driver-services.ts",
+    "from": "if (slot.policy!.accumulationNeedsDerive && currentReading?.revision !== undefined &&",
+    "to": "if (false && currentReading?.revision !== undefined &&",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 lifecycle before preparation keeps effective-E work coherent through context, growth and second restart$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_ZEROING_USES_ACTUAL_RECONCILIATION_DECISION",
+    "file": "lib/hooks.ts",
+    "from": "resetsAccumulation: outcome.diagnostics.resetsAccumulation,",
+    "to": "resetsAccumulation: outcome.transition.ordinary.epochRelation !== \"same\",",
+    "tests": ["tests/host-v2-accumulation-zeroing.test.ts"],
+    "pattern": "cold establishment preserves resume work without announcing a zero; a later real transition still records",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_NO_SCOPE_RECOVERY_CLEAR_REMAINS_AVAILABLE",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (!cuts.length && input.finished.purpose !== \"withholding-recovery\")",
+    "to": "if (!cuts.length)",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^F2 native population transition clears only the excluded WH parent \\(native-shaped, not a native runtime\\)$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_NO_SCOPE_SEMANTIC_APPLICATION_STILL_REFUSES",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (!cuts.length && input.finished.purpose !== \"withholding-recovery\")",
+    "to": "if (false)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 no-scope exception is recovery-only: ordinary application and T0 pricing still refuse without a base$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_COLD_REUSES_CURRENT_EMPTY_AP_CENSUS",
+    "file": "lib/host/v2/applied-calls.ts",
+    "from": "census?.expectedRevision === facts.revision && census.appliedIDs?.size === 0",
+    "to": "false",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 lifecycle before preparation keeps effective-E work coherent through context, growth and second restart$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_COLD_REUSES_CURRENT_LABEL_METADATA",
+    "file": "lib/host/v2/owner.ts",
+    "from": "const labelView = view ?? observed ?? await context.view(facts.sessionID, {",
+    "to": "const labelView = view ?? await context.view(facts.sessionID, {",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 lifecycle before preparation keeps effective-E work coherent through context, growth and second restart$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_MIXED_REPORT_RETAINS_UNAFFECTED_COMPRESS",
+    "file": "lib/host/v2/records/tool-bridge.ts",
+    "from": "perIntentSummaryAfter: new Map([...effects.perIntentSummaryAfter, ...acceptedEffects.perIntentSummaryAfter]),",
+    "to": "perIntentSummaryAfter: acceptedEffects.perIntentSummaryAfter,",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 PUBLIC qualified GPT mixed-intent normalization retains B's real-ID report price$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_NONCOMPRESS_GROWTH_ROW_KEEPS_ITS_PAIR",
+    "file": "lib/state/staged-queue.ts",
+    "from": "beforeTokens: distillApplied ? op.originalTokens : 0,",
+    "to": "beforeTokens: Math.max(0, ordinaryDelta),",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 PUBLIC mixed-intent normalized report keeps unaffected compress B and growth-heavy noncompress rows$",
+    "expect": "killed"
+  },
+  {
+    "id": "REPAIR_COLD_OPERAND_FAILURE_RETAINS_WORK_OBLIGATION",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (!restored && state.accumulationAnchor === anchor && state.accumulationZeroing === zeroing)",
+    "to": "if (false)",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R81 lifecycle cold work remains owed after a real post-count AP operand failure and retries$",
+    "expect": "killed"
+  },
+  {
+    "id": "COMPACTION_WARNING_REQUIRES_OBSERVED_AUTO_ON",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "facts.capacity.auto === true && !entry.policy!.compactionMisconfigWarned",
+    "to": "!entry.policy!.compactionMisconfigWarned",
+    "tests": ["tests/host-v2-compaction-warning.test.ts"],
+    "pattern": "^M2a compaction warning: stale facts and released owners cannot warn; observed false is not setup configuration$",
+    "expect": "killed"
+  },
+  {
+    "id": "COMPACTION_WARNING_CHECKS_EXISTING_ONESHOT",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "facts.capacity.auto === true && !entry.policy!.compactionMisconfigWarned",
+    "to": "facts.capacity.auto === true",
+    "tests": ["tests/host-v2-compaction-warning.test.ts"],
+    "pattern": "^M2a compaction warning: actual native sink, once through compaction; false stays silent and cold scope is fresh$",
+    "expect": "killed"
+  },
+  {
+    "id": "COMPACTION_WARNING_MARKS_BEFORE_ADMISSION",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "entry.policy!.compactionMisconfigWarned = true",
+    "to": "entry.policy!.compactionMisconfigWarned = false",
+    "tests": ["tests/host-v2-compaction-warning.test.ts"],
+    "pattern": "^M2a compaction warning: a held operator promise never blocks peer preparation or duplicates admission$",
+    "expect": "killed"
+  },
+  {
+    "id": "COMPACTION_WARNING_DOES_NOT_WAIT_FOR_OPERATOR",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "void options.warn(\n                        \"[ICM] OpenCode auto-compaction detected;",
+    "to": "await options.warn(\n                        \"[ICM] OpenCode auto-compaction detected;",
+    "tests": ["tests/host-v2-compaction-warning.test.ts"],
+    "pattern": "^M2a compaction warning: a held operator promise never blocks peer preparation or duplicates admission$",
+    "expect": "killed"
+  },
+  {
+    "id": "COMPACTION_WARNING_EMITS_ON_HUMAN_PORT",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "void options.warn(\n                        \"[ICM] OpenCode auto-compaction detected;",
+    "to": "void Promise.resolve(\n                        \"[ICM] OpenCode auto-compaction detected;",
+    "tests": ["tests/host-v2-compaction-warning.test.ts"],
+    "pattern": "^M2a compaction warning: actual native sink, once through compaction; false stays silent and cold scope is fresh$",
+    "expect": "killed"
+  },
+  {
+    "id": "POSTFLOOR_RETAINS_UNWOUND_TERMINAL",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "capture(event, facts, entry, true, draft.terminal)",
+    "to": "capture(event, facts, entry, true)",
+    "tests": ["tests/host-v2-postfloor-disposition.test.ts"],
+    "pattern": "^post-floor native stop/allow: retained decision, immutable draft and once-only suffix$",
+    "expect": "killed"
+  },
+  {
+    "id": "POSTFLOOR_REQUIRES_CURRENT_PHASE_SCOPE",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "state.lastExitTier === null && retained.scope.every((value, index) => value === currentScope![index])",
+    "to": "state.lastExitTier === null",
+    "tests": ["tests/host-v2-postfloor-disposition.test.ts"],
+    "pattern": "^post-floor native stale phase: actual exit cleanup before receipt adoption cannot be overwritten$",
+    "expect": "killed"
+  },
+  {
+    "id": "POSTFLOOR_PRESERVES_ADMITTED_GRADE",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "voluntary: retained.value.voluntary,",
+    "to": "voluntary: true,",
+    "tests": ["tests/host-v2-postfloor-disposition.test.ts"],
+    "pattern": "^post-floor native I fallback: actual accepted withholding retains the unapplied Q$",
+    "expect": "killed"
+  },
+  {
+    "id": "POSTFLOOR_PRESERVES_UNRESOLVED_RETRY",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "retry: retained.value.retry && retained.application === state.queueApplicationGeneration",
+    "to": "retry: false",
+    "tests": ["tests/host-v2-postfloor-disposition.test.ts"],
+    "pattern": "^post-floor native retry: withholding does not erase a real failed action's R$",
+    "expect": "killed"
+  },
+  {
+    "id": "POSTFLOOR_RETRY_REQUIRES_ACTUAL_EVIDENCE",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "retry: retained.value.retry && retained.application === state.queueApplicationGeneration",
+    "to": "retry: true",
+    "tests": ["tests/host-v2-postfloor-disposition.test.ts"],
+    "pattern": "^post-floor native retry: withholding does not erase a real failed action's R$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_C9_REQUIRES_LIVE_SLOT",
+    "file": "lib/host/v2/policy-event.ts",
+    "from": "authority.getSlot(sessionID) === entry && !entry.released",
+    "to": "true && !entry.released",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 C9: missed release delivery still loses the live slot on reenrollment$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_C9_REQUIRES_ACTIVE_ACTIVATION",
+    "file": "lib/host/v2/policy-event.ts",
+    "from": "authority.active() && authority.getSlot(sessionID) === entry",
+    "to": "authority.getSlot(sessionID) === entry",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 C9: unchanged current rows do no IO but a closed activation grants no unchanged success$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_C9_RELEASED_ENTRY_IS_NOT_CURRENT",
+    "file": "lib/host/v2/policy-event.ts",
+    "from": "authority.getSlot(sessionID) === entry && !entry.released",
+    "to": "authority.getSlot(sessionID) === entry",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 C9: a released current-looking slot grants no unchanged success or extra read$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_C9_REQUIRES_CAPTURED_POLICY",
+    "file": "lib/host/v2/policy-event.ts",
+    "from": "const current = () => live() && entry.policy === policy",
+    "to": "const current = () => live()",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 C9: a replacement policy object is not the captured intent even on the same slot$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_C9_COMMON_RETRY_CHECK",
+    "file": "lib/host/v2/policy-event.ts",
+    "from": "                check,\n                rebase:",
+    "to": "                rebase:",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 C9: the common writer checks lifetime again between rebase and retry CAS$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_C9_RECEIPT_REQUIRES_CURRENT_LIFETIME",
+    "file": "lib/host/v2/policy-event.ts",
+    "from": "// keeps that fact; it grants no local publication to the revoked entry.\n        if (!current()) return false",
+    "to": "// keeps that fact; it grants no local publication to the revoked entry.\n        if (false) return false",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 C9: an accepted old write with a late reply publishes no revoked local receipt$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_DRIVER_REQUIRES_CURRENT_ENTRY",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "entryFor(id) === entry && entry.policy === policy",
+    "to": "entry.policy === policy",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 driver: a notice await spanning release and reenrollment fences remaining old contributions$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_DRIVER_REQUIRES_CAPTURED_POLICY",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "entryFor(id) === entry && entry.policy === policy",
+    "to": "entryFor(id) === entry",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 driver: a different policy on the same entry cannot adopt the awaited notice$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_DRIVER_REQUIRES_ACTIVE_ACTIVATION",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (!options.active()) return undefined",
+    "to": "if (false) return undefined",
+    "tests": ["tests/host-v2-assembly.test.ts"],
+    "pattern": "^F1 assembly: activation close fences context capture already in flight$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_DRIVER_SYNTHETIC_RECEIPT_FENCE",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (!current(id, entry, policy)) throw new Error(\"ICM notice receipt lost its entry authority\")",
+    "to": "if (false) throw new Error(\"ICM notice receipt lost its entry authority\")",
+    "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
+    "pattern": "^F1 driver: a notice await spanning release and reenrollment fences remaining old contributions$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_ASSEMBLY_ACTIVATION_AUTHORITY",
+    "file": "lib/host/v2/assembly.ts",
+    "from": "const authority = { getSlot, active: () => !activation.closed }",
+    "to": "const authority = { getSlot, active: () => true }",
+    "tests": ["tests/host-v2-assembly.test.ts"],
+    "pattern": "^F1 assembly: activation close fences context capture already in flight$",
+    "expect": "killed"
+  },
+  {
+    "id": "F1_ASSEMBLY_COLD_FAILURE_REQUIRES_ACTIVE",
+    "file": "lib/host/v2/assembly.ts",
+    "from": "catch (error) {\n                    if (activation.closed) return\n                    logger.forSession(event.sessionID).error(\"ICM cold preparation failed\"",
+    "to": "catch (error) {\n                    if (false) return\n                    logger.forSession(event.sessionID).error(\"ICM cold preparation failed\"",
+    "tests": ["tests/host-v2-assembly.test.ts"],
+    "pattern": "^F1 assembly: a late cold failure after close adds no fallback system contribution$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_OLD_READING_REUSE",
+    "file": "lib/host/v2/loaded-state.ts",
+    "from": "return view.enrolledSeq !== undefined && reading && reading.seq > view.enrolledSeq",
+    "to": "return view.enrolledSeq !== undefined && reading",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^R88 enrollment: raw session excludes late usage on an old row and counts the actual request$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_MEMBERSHIP_IS_ROW_NOT_BINDING_REVISION",
+    "file": "lib/host/v2/loaded-state.ts",
+    "from": "reading.seq > view.enrolledSeq",
+    "to": "(reading.revision ?? -1) > view.enrolledSeq",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^R88 fork composition: enrollment after fork point admits a fresh child row with a lower binding revision$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_FRESH_ENROLLMENT_REQUIRES_FULL_COUNT",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (!prep.fullViewRequired) return { counter, restoration: charge, figure: 0, projection: null }",
+    "to": "if (true) return { counter, restoration: charge, figure: 0, projection: null }",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^R88 enrollment: raw session excludes late usage on an old row and counts the actual request$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_FLOOR_QUOTE_HAS_NO_HISTORICAL_RESTORATION_DEBT",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "if (prep.fullViewRequired) return () => 0",
+    "to": "if (false) return () => 0",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R2 RELEASE whole-frame restores pre-R row and Q output after same-process reenrollment$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_HISTORICAL_PRICE_IS_NOT_CURRENT_DEBIT",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "if (enrollment !== undefined && revision <= enrollment) continue",
+    "to": "if (false) continue",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R2 RELEASE whole-frame restores pre-R row and Q output after same-process reenrollment$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_HISTORICAL_VALUATION_REMAINS_AVAILABLE",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "const enrollment = scope === \"current\" ? facts.enrolledSeq : undefined",
+    "to": "const enrollment = facts.enrolledSeq",
+    "tests": ["tests/host-v2-floor.test.ts"],
+    "pattern": "^R2 RELEASE whole-frame restores pre-R row and Q output after same-process reenrollment$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_FULL_VIEW_INCLUDES_ACTUAL_HEADERS",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "        appliedCalls.prefixTexts,",
+    "to": "        undefined,",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^R88 enrollment: raw session excludes late usage on an old row and counts the actual request$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_READING_RELATIVE_HEADER_IS_NOT_RECOUNTED",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "prefixTexts: prep.fullViewRequired && request ? [",
+    "to": "prefixTexts: request ? [",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^T-ACC kernel: D includes all headers; only the actual suffix grows, with v1 framing$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_FULL_VIEW_INCLUDES_ACTUAL_TOOLS",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "...(request.tools.length ? [JSON.stringify(request.tools)] : []),",
+    "to": "...[],",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^R88 enrollment: raw session excludes late usage on an old row and counts the actual request$",
+    "expect": "killed"
+  },
+  {
+    "id": "C0_OPTIONAL_ENROLLMENT_KEYSET_IS_COMPILER_CHECKED",
+    "file": "lib/host/v2/owner-contract.ts",
+    "from": "    readonly enrolledSeq?: number",
+    "to": "",
+    "tests": ["tests/host-v2-m1c.test.ts"],
+    "pattern": "^C0 key sets: actual compiler rejects a missing optional enrollment field$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_CURRENT_COLD_READING_ADMISSION",
+    "file": "lib/host/v2/cold-selection.ts",
+    "from": "const admitted = enrollmentReading(view, facts.reading)",
+    "to": "const admitted = facts.reading",
+    "tests": ["tests/host-v2-driver-services.test.ts"],
+    "pattern": "^R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E modern reading \\(raw first enrollment\\)$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_CURRENT_QUIET_READING_ADMISSION",
+    "file": "lib/host/v2/cold-selection.ts",
+    "from": "const reading = enrollmentReading(slot.accounting, facts.reading)",
+    "to": "const reading = facts.reading",
+    "tests": ["tests/host-v2-driver-services.test.ts"],
+    "pattern": "^R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E modern reading \\(raw first enrollment\\)$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_CURRENT_RESTORE_PRUNING",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "await restoreRetirementFacts(draft.accounting!, view, enrollmentReading(view, facts.reading))",
+    "to": "await restoreRetirementFacts(draft.accounting!, view, facts.reading)",
+    "tests": ["tests/host-v2-driver-services.test.ts"],
+    "pattern": "^R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E modern reading \\(raw first enrollment\\)$",
+    "expect": "killed"
+  },
+  {
+    "id": "R88_CURRENT_EXCEPTIONAL_REPAIR_PRUNING",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "await restoreRetirementFacts(draft.accounting!, view, enrollmentReading(view, reading))",
+    "to": "await restoreRetirementFacts(draft.accounting!, view, reading)",
+    "tests": ["tests/host-v2-accounting-kernel.test.ts"],
+    "pattern": "^R88 enrollment: raw session excludes late usage on an old row and counts the actual request$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_EXPLICIT_POST_AP_EVIDENCE_FENCE",
+    "file": "lib/host/v2/records/compile.ts",
+    "from": "await options.beforeCommit?.()",
+    "to": "",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 publication public execute: same-head correlation restoration refuses obsolete clear$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_T0_RAW_PUBLICATION_FENCE",
+    "file": "lib/host/v2/floor.ts",
+    "from": "await publication()",
+    "to": "",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 publication real T0: same-head correlation restoration refuses obsolete clear$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_FORK_RAW_PUBLICATION_FENCE",
+    "file": "lib/host/v2/fork-regions.ts",
+    "from": "            await publication(facts.sessionID, { mapped, view }, ids)()",
+    "to": "",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 fork raw fallback: same-head valid correlation refuses obsolete orphan retirement$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_FENCE_MUST_FOLLOW_AP_EVIDENCE",
+    "file": "lib/host/v2/records/compile.ts",
+    "from": "        restoredInputs = await prepareAppliedCallRestore(core, sessionID, basis.view, batch)\n        if (finished.withholding?.rawRetire?.length && !options.beforeCommit)\n            throw new Error(\"ICM raw-dependent withholding retirement lacks its publication fence\")\n    } catch (error) {\n        throw new CorePreInstallRefusal(`ICM record compilation: ${String(error)}`)\n    }\n    operation.check()\n    await options.beforeCommit?.()",
+    "to": "        await options.beforeCommit?.()\n        restoredInputs = await prepareAppliedCallRestore(core, sessionID, basis.view, batch)\n        if (finished.withholding?.rawRetire?.length && !options.beforeCommit)\n            throw new Error(\"ICM raw-dependent withholding retirement lacks its publication fence\")\n    } catch (error) {\n        throw new CorePreInstallRefusal(`ICM record compilation: ${String(error)}`)\n    }\n    operation.check()",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 dispatch boundary: final publication fence follows AP evidence with no intervening await$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_LOST_LINK_REQUALIFIES_CURSOR",
+    "file": "lib/host/v2/withholding-recovery.ts",
+    "from": "known && priorLinksQualified && [...deps.rows]",
+    "to": "known && [...deps.rows]",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 publication public execute launch status: same-head correlation restoration refuses obsolete clear$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_FORK_RAW_FENCE_IS_LIVE_WH_ONLY",
+    "file": "lib/host/v2/fork-regions.ts",
+    "from": "if (rawDependent && meta.kind === \"withholding\" && !entry.masked) rawOrphaned.add(entry.id)",
+    "to": "if (rawDependent) rawOrphaned.add(entry.id)",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 no-WH ordinary region fork: common8d legacy producer retires the full batch without S14$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_FORK_MASKED_WH_IS_NOT_LIVE",
+    "file": "lib/host/v2/fork-regions.ts",
+    "from": "if (rawDependent && meta.kind === \"withholding\" && !entry.masked) rawOrphaned.add(entry.id)",
+    "to": "if (rawDependent && meta.kind === \"withholding\") rawOrphaned.add(entry.id)",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 no-WH ordinary region fork: common8d legacy producer with masked WH predecessor retires the full batch without S14$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_CALLBACK_OPERAND_PROOF_IS_INCLUDED",
+    "file": "lib/host/v2/withholding-recovery.ts",
+    "from": "const outcomes = classifyAsyncCallbacks(basis.mapped.messages, operands)",
+    "to": "const outcomes = classifyAsyncCallbacks(basis.mapped.messages)",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 publication public execute launch participant-child: same-head correlation restoration refuses obsolete clear$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_CALLBACK_OPERAND_CHILD_CONNECTIVITY",
+    "file": "lib/host/v2/async.ts",
+    "from": "if (callback.childID !== undefined) link(`r:${callback.row}`, `c:${callback.childID}`)",
+    "to": "if (false) link(`r:${callback.row}`, `c:${callback.childID}`)",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 publication public execute launch participant-child: same-head correlation restoration refuses obsolete clear$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_CALLBACK_OPERAND_EXACT_RESERVATIONS",
+    "file": "lib/host/v2/async.ts",
+    "from": "if (launch.notificationID !== undefined) link(`r:${launch.row}`, `r:${launch.notificationID}`)",
+    "to": "if (false) link(`r:${launch.row}`, `r:${launch.notificationID}`)",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 publication public execute launch participant-reservation: same-head correlation restoration refuses obsolete clear$",
+    "expect": "killed"
+  },
+  {
+    "id": "R89_CALLBACK_PROOF_IS_NOT_TRANSCRIPT_WIDE",
+    "file": "lib/host/v2/withholding-recovery.ts",
+    "from": "const closure = callbackOperandClosure(operands, regionRows, children)",
+    "to": "const closure = callbackOperandClosure(operands, new Set(basis.mapped.messages.map((message) => message.info.id)), children)",
+    "tests": ["tests/host-v2-a7-presentation.test.ts"],
+    "pattern": "^R89 publication public execute launch participant-child: stable invalid correlation commits$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_ORIGINAL_ENTRY_LIFETIME",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "activation.closed || options.getSlot(id as Session.ID) !== entry || entry.released || entry.policy !== policy",
+    "to": "activation.closed || entry.policy !== policy",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 IPC: replacement during author proof cannot authorize the surviving raw invoker for A$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_EXACT_POLICY_LIFETIME",
+    "file": "lib/host/v2/command-services.ts",
+    "from": " || entry.policy !== policy",
+    "to": "",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 adapter contract: exact policy identity is required even when the entry object stays$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_ACTIVATION_LIFETIME",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "if (activation.closed || options.getSlot(id as Session.ID) !== entry",
+    "to": "if (options.getSlot(id as Session.ID) !== entry",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 adapter: closing activation revokes an author proof already awaiting raw storage$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_RAW_READ_ADOPTION_CHECK",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "check ? () => { check(); return true } : undefined,",
+    "to": "undefined,",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 IPC raw reader: revocation fences the original entry's policy-view adoption$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_BOTH_CAS_CHECKS",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "                            check: checkCommand,\n                            accepted: (receipt)",
+    "to": "                            accepted: (receipt)",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 adapter contract: revoked (initial|rebased) common CAS is not dispatched$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_ACCEPTED_REPLY_INSTALL_CHECK",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "                        checkCommand()\n                        if (result.status !== \"committed\") return false",
+    "to": "                        if (result.status !== \"committed\") return false",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 accepted (init-management|reset): a delayed receipt preserves the Core fact without revoked local adoption$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_ACCEPTED_RECEIPT_REPORTING",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "accepted: (receipt) => { acceptedRevision = receipt.revision }",
+    "to": "accepted: () => {}",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 accepted (init-management|reset): a delayed receipt preserves the Core fact without revoked local adoption$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_INIT_SYNCHRONOUS_INSTALL_CHECK",
+    "file": "lib/commands/init-management.ts",
+    "from": "    ctx.check?.()\n\n    // === INSTALL",
+    "to": "    // === INSTALL",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 handler contract: init-management independently fences installation after the persister's final check$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_RESET_SYNCHRONOUS_INSTALL_CHECK",
+    "file": "lib/commands/reset.ts",
+    "from": "    const installation = ctx.check?.()\n\n    // === STATE TRANSITION",
+    "to": "    const installation = undefined as import(\"./types\").CommandInstallation | void\n\n    // === STATE TRANSITION",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 handler contract: reset independently fences installation after the persister's final check$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_LANE_ADMISSION_CHECK",
+    "file": "lib/ipc-server.ts",
+    "from": "const dispatch = async (): Promise<CommandResult> => {\n                        nativeInvocation?.check()",
+    "to": "const dispatch = async (): Promise<CommandResult> => {",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 IPC lane: (promote|queue-clear) rechecks its original capture on admission$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_REPLY_AUTHORITY_CHECK",
+    "file": "lib/ipc-server.ts",
+    "from": "                    nativeInvocation?.check()\n                    return jsonResponse(result, result.success ? 200 : 400)",
+    "to": "                    return jsonResponse(result, result.success ? 200 : 400)",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 IPC reply: owner revocation after synchronous installation reports an accepted but revoked command$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_COMMAND_CHECKPOINT_BASIS",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "const samePhase = policy.checkpointEpoch === epoch &&",
+    "to": "const samePhase = true &&",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic post-accept: next checkpoint before its C9 write survives a delayed old init receipt$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_SEMANTIC_BOTH_CAS_CHECKS",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "                            check: checkCommand,\n                            accepted: (receipt)",
+    "to": "                            check,\n                            accepted: (receipt)",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic pre-CAS: (initial|rebased) write refuses a real same-pair checkpoint transition$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_SEMANTIC_ACCEPTED_REPLY_CHECK",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "                        checkCommand()\n                        if (result.status !== \"committed\") return false",
+    "to": "                        check()\n                        if (result.status !== \"committed\") return false",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic post-accept: next checkpoint before its C9 write survives a delayed old init receipt$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_SEMANTIC_PREINSTALL_BASIS",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "beforeInstall() { check(); return installation?.() },",
+    "to": "beforeInstall() { check() },",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic (preinstall: a checkpoint after the persister returns cannot be closed by old init|reset preinstall: accepted settlement does not retarget a phase that ordinarily ended)$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_ALLOWS_OWN_HISTORY_ADOPTION",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "(!acceptedState && !current())",
+    "to": "!current()",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic own-adoption positive: (init-management|reset) installs once after reading its accepted K8$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_RESET_INSTALLS_ACCEPTED_CYCLE_TOTAL",
+    "file": "lib/commands/reset.ts",
+    "from": "    if (installation) state.contextAwareness.managementCycleCount = installation.managementCycleCount",
+    "to": "    if (installation && state.contextAwareness.managementPhaseActive && state.phaseHadManagementTool) state.contextAwareness.managementCycleCount = installation.managementCycleCount",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic reset history positive: a genuine stale rebase adopts fresh history without unearned credit$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_RESET_OWN_CREDIT_IS_NOT_REEARNED",
+    "file": "lib/commands/reset.ts",
+    "from": "        if (!installation) state.contextAwareness.managementCycleCount++",
+    "to": "        state.contextAwareness.managementCycleCount++",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic own-adoption positive: reset installs once after reading its accepted K8$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_REPLY_REMAINS_LIFETIME_ONLY",
+    "file": "lib/ipc-server.ts",
+    "from": "                    nativeInvocation?.check()\n                    return jsonResponse(result, result.success ? 200 : 400)",
+    "to": "                    nativeAuthority?.beforeInstall()\n                    return jsonResponse(result, result.success ? 200 : 400)",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 IPC positive: current init and reset keep durable-before-live ordering$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_HISTORY_LATCH_BELONGS_TO_CURRENT_EPOCH",
+    "file": "lib/host/v2/lifecycle.ts",
+    "from": "    if (policy.checkpointEpoch === state.checkpointEpoch &&\n        follows(policy.initManagementUsedThisEpoch, held?.initManagementUsedThisEpoch))",
+    "to": "    if (follows(policy.initManagementUsedThisEpoch, held?.initManagementUsedThisEpoch))",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic post-accept: next checkpoint before its C9 write survives a delayed old init receipt$",
+    "expect": "killed"
+  },
+  {
+    "id": "CLI_F1_CHECKPOINT_WRITE_INCLUDES_ITS_LATCH",
+    "file": "lib/host/v2/policy-event.ts",
+    "from": "(key === \"initManagementUsedThisEpoch\" && wanted.checkpointEpoch !== before.checkpointEpoch)",
+    "to": "false",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "^CLI-F1 semantic post-accept: next checkpoint before its C9 write survives a delayed old init receipt$",
+    "expect": "killed"
+  }
+]

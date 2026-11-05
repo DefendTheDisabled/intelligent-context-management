@@ -99,6 +99,24 @@ function produce(overlay: boolean, tag = overlay ? "old" : "new"): Produced {
 }
 
 describe("CP-ctx-058 L6c — §5.6 population (e): the bound-fingerprint domain hop", () => {
+    it("historical resolution admits the retired pinned helper and refuses a confusable new-at-pin module", () => {
+        for (const modernDependency of [false, true]) {
+            const child = spawnSync(process.execPath, ["--import", "tsx", "--import", "./tests/xdg-isolate.mjs",
+                "--import", "./tests/cp058-bound-v6-overlay.mjs", "--input-type=module", "--eval",
+                `const ids = await import('./lib/message-ids.ts');
+                 await import('./lib/accounting/qualified-inventory.ts');
+                 ${modernDependency ? "await import('./lib/state/accumulation-zeroing.ts');" : ""}
+                 console.log(typeof ids.assignMessageRefs);`], {
+                cwd: new URL("../", import.meta.url), encoding: "utf8", maxBuffer: 8 * 1024 * 1024,
+                env: { ...process.env, CP058_BOUND_V6_OVERLAY: "1" },
+            })
+            assert.equal(child.stdout.trim(), "function", "the same child genuinely loaded the retired pinned ref producer")
+            assert.equal(child.status, modernDependency ? 91 : 0, child.stderr)
+            if (modernDependency) assert.match(child.stderr, /1 module\(s\) unexpectedly new-at-pin: lib\/state\/accumulation-zeroing\.ts/)
+            else assert.match(child.stderr, /[1-9]\d* pinned source module\(s\), 0 new-at-pin, 1 pinned data input\(s\)/)
+        }
+    })
+
     it("the hop is REAL and the instrument DISCRIMINATES: same script, two builds, two digests", async () => {
         // ⚠ THE DETERMINISM CONTROL COMES FIRST, because without it "old differs from new" is not
         // evidence of anything. The fixture mints a random session id per run, so if session

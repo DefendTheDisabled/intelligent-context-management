@@ -15,7 +15,7 @@ import { createDistillTool } from "../lib/tools/distill.js"
 import { analyzeTokens } from "../lib/commands/context.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { deriveAsyncRegionListEntries } from "../lib/messages/inject.js"
-import { assignMessageRefs } from "../lib/message-ids.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
 import { calculateTokensSaved } from "../lib/token-utils.js"
 
 type Fixture = ReturnType<typeof productionFixture>

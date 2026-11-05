@@ -136,7 +136,8 @@ function runPreloaded(
     script: string,
     extraEnv: NodeJS.ProcessEnv = {},
 ): PreloadedReport {
-    const env: NodeJS.ProcessEnv = { ...process.env, ...extraEnv }
+    // Verify ordinary cleanup even when this enclosing evidence run retains its own roots.
+    const env: NodeJS.ProcessEnv = { ...process.env, ICM_TEST_RETAIN_ROOTS: "0", ...extraEnv }
     if (sandbox !== null) {
         Object.assign(env, { TEMP: sandbox, TMP: sandbox, TMPDIR: sandbox })
         delete env.ICM_TEST_TMP_ORIGINAL
@@ -178,6 +179,19 @@ function exitedPid(): number {
 const REPORT_OWN = `console.log(JSON.stringify({ own: (await import("node:os")).tmpdir() }))`
 
 describe("test-process temp isolation (runner preload)", () => {
+    it("an explicit evidence-retention run keeps its owned root and skips the stale-root sweep", () => {
+        const sandbox = mkdtempSync(join(tmpdir(), "retain-"))
+        const stale = join(sandbox, TEMP_ROOT_NAME, `${exitedPid()}`)
+        mkdirSync(stale, { recursive: true })
+        writeFileSync(join(stale, "evidence.txt"), "retained")
+        const old = new Date(Date.now() - 60 * 60 * 1000)
+        utimesSync(stale, old, old)
+        const report = runPreloaded(sandbox, REPORT_OWN, { ICM_TEST_RETAIN_ROOTS: "1" })
+        assert.ok(existsSync(report.own), "the owned process root survives exit")
+        assert.equal(readFileSync(join(stale, "evidence.txt"), "utf8"), "retained",
+            "retaining this run must not sweep earlier evidence")
+    })
+
     it("fixtures land in this process's own folder under icm-test", () => {
         const original = process.env.ICM_TEST_TMP_ORIGINAL
         assert.ok(original && isAbsolute(original), `ICM_TEST_TMP_ORIGINAL is ${original}`)
@@ -356,7 +370,7 @@ describe("test-process temp isolation (runner preload)", () => {
             ],
             {
                 encoding: "utf8",
-                env: { ...process.env, TEMP: sandbox, TMP: sandbox, TMPDIR: sandbox },
+                env: { ...process.env, ICM_TEST_RETAIN_ROOTS: "0", TEMP: sandbox, TMP: sandbox, TMPDIR: sandbox },
             },
         )
         assert.equal(result.status, 0, result.stderr)

@@ -15,7 +15,7 @@ import { validateOutputAuthorityCandidateGraph } from "../../../state/output-aut
 import type { AuthoredMutationKey, ToolRevision, WithParts } from "../../../state/types"
 import type { PolicyBasis, RecordsSession } from "../policy-view"
 import { decodeIcmV2State, type IcmV2State } from "../state"
-import { commitIcmV2State, encodeIcmV2StateForSession } from "../state-commit"
+import { settleIcmV2Normalization, IcmV2NormalizationRefused, encodeIcmV2StateForSession, beginIcmApplication, type IcmV2Application } from "../state-commit"
 import { spliceShellBody } from "../shell-rows"
 import { isSummaryCompaction } from "../source"
 import type { CoreAuthor, CoreCommit, CoreRecord, CoreResult, CoreView, RecordCore } from "./types"
@@ -34,6 +34,8 @@ export interface FinishedGraph {
     readonly regions: AsyncRegionJournal
     readonly state: IcmV2State
     readonly delta?: unknown
+    readonly withholding?: import("../withholding").WithholdingPlan
+    readonly purpose?: "withholding-recovery"
 }
 export interface CompiledRecords {
     readonly records: readonly CoreRecord[]
@@ -80,12 +82,14 @@ export function compileRecordChange(
             (field) => identity([record.target.messageID, target ?? null, field]),
         )
     }
-    const currentBodies = new Map<string, string>()
+    const currentBodies = new Map<string, Set<string>>()
     const unitOmits = new Map<string, string[]>(),
         unitMembers = new Map<string, string[]>()
+    const withholdingRetire = new Set(finished.withholding?.retire)
     for (const entry of basis.view.records)
-        if (!entry.retired && !entry.masked && entry.record) {
-            for (const key of bodyKeys(entry.record)) currentBodies.set(key, entry.id)
+        if (!entry.retired && !entry.masked && entry.record && !withholdingRetire.has(entry.id)) {
+            for (const key of bodyKeys(entry.record))
+                currentBodies.set(key, (currentBodies.get(key) ?? new Set()).add(entry.id))
             if (entry.kind === "omit" && entry.unit)
                 unitOmits.set(entry.unit, [...(unitOmits.get(entry.unit) ?? []), entry.id])
         }
@@ -149,13 +153,11 @@ export function compileRecordChange(
         const keys = bodyKeys(record),
             predecessors = [
                 ...new Set(
-                    keys.flatMap((key) =>
-                        currentBodies.has(key) ? [currentBodies.get(key)!] : [],
-                    ),
+                    keys.flatMap((key) => [...(currentBodies.get(key) ?? [])]),
                 ),
             ]
         if (predecessors.length) supersede.push({ by: record.id, ids: predecessors })
-        for (const key of keys) currentBodies.set(key, record.id)
+        for (const key of keys) currentBodies.set(key, new Set([record.id]))
         if (unit) {
             unitMembers.get(unit)!.push(record.id)
             if (record.kind === "omit")
@@ -536,7 +538,8 @@ export function compileRecordChange(
                     authored: authored(revision.authoredKey),
                     source: revision.source,
                     form: revision.representation.kind,
-                    region: { seq: seq(message.info.id), tag: region },
+                    region: { seq: seq(message.info.id), tag: region,
+                        launchSeq: seq(raw.toolsByCallId.get(classification.value.sourceTaskCallId)!.parentMessageId) },
                     bodyStart: classification.value.bodyStart,
                     bodyEnd: classification.value.bodyEnd,
                 } satisfies IcmRecordMeta,
@@ -554,15 +557,33 @@ export function compileRecordChange(
             ...appliedCalls.supersede.map((edge) => ({ by: edge.by, ids: [...edge.ids] })),
         )
     }
+    records.push(...finished.withholding?.records ?? [])
+    const retire = [...new Set([...appliedCalls?.retire ?? [], ...withholdingRetire])]
     return {
         records,
         supersede,
         units,
-        ...(appliedCalls?.retire.length ? { retire: appliedCalls.retire } : {}),
+        ...(retire.length ? { retire } : {}),
     }
 }
 
-export async function commitFinishedGraph(
+export async function commitFinishedGraph(...args: Parameters<typeof writeFinishedGraph>) {
+    const [core, sessionID, slot, basis, finished, author, options] = args
+    const operation = options.operation ?? beginIcmApplication(core, sessionID, slot)
+    let settled = false
+    try {
+        const result = await writeFinishedGraph(core, sessionID, slot, basis, finished, author, { ...options, operation })
+        settled = !result.result.ok || !result.result.normalized?.length || result.correctionRevision !== undefined
+        return result
+    } finally {
+        if (!options.operation) {
+            if (settled || !operation.dispatched || slot.released) operation.finish()
+            else { try { operation.suspend() } catch { operation.finish() } }
+        }
+    }
+}
+
+async function writeFinishedGraph(
     core: RecordCore,
     sessionID: Session.ID,
     slot: RecordsSession,
@@ -570,7 +591,10 @@ export async function commitFinishedGraph(
     finished: FinishedGraph,
     author: CoreAuthor,
     options: {
-        revalue: (view: CoreView) => Promise<{ state: IcmV2State; delta: unknown }>
+        operation?: IcmV2Application
+        /** Last evidence await, after AP restoration operands and before dispatch. */
+        beforeCommit?: () => Promise<unknown>
+        revalue: (view: CoreView, revision: number) => Promise<{ state: IcmV2State; delta: unknown; effects?: import("../../../state/types").AppliedEffectsRecord }>
         /** C-17: the plan already included in this application's whole-view price. */
         appliedCalls?: {
             plan: AppliedCallPlan
@@ -580,11 +604,14 @@ export async function commitFinishedGraph(
 ): Promise<{
     result: CoreResult
     correction?: CoreResult
+    correctionRevision?: number
+    effects?: import("../../../state/types").AppliedEffectsRecord
     normalizationError?: unknown
     notificationError?: unknown
     restoration?: AppliedCallRestore
     compiled: CompiledRecords
 }> {
+    const operation = options.operation!
     let compiled: CompiledRecords
     let batch: CoreCommit
     let restoredInputs: readonly AppliedCallRestoredInput[]
@@ -600,48 +627,50 @@ export async function commitFinishedGraph(
             ...(finished.delta === undefined ? {} : { delta: finished.delta }),
         }
         restoredInputs = await prepareAppliedCallRestore(core, sessionID, basis.view, batch)
+        if (finished.withholding?.rawRetire?.length && !options.beforeCommit)
+            throw new Error("ICM raw-dependent withholding retirement lacks its publication fence")
     } catch (error) {
         throw new CorePreInstallRefusal(`ICM record compilation: ${String(error)}`)
     }
+    operation.check()
+    await options.beforeCommit?.()
+    operation.check()
+    operation.dispatched = true
     const result = await core.commit(sessionID, batch)
-    if (!result.ok) return { result, compiled } // Neither queue nor policy state is touched.
+    operation.check()
+    if (!result.ok) { operation.dispatched = false; return { result, compiled } } // Neither queue nor policy state is touched.
     slot.ownerState = decodeIcmV2State(batch.state)
     slot.latestViewRevision = result.revision
     slot.queueBasis = null
     const restoration = acceptedAppliedCallRestore(result.revision, restoredInputs, batch)
-    let notificationError: unknown
-    try {
-        options.appliedCalls?.accepted(result.revision, restoration)
-    } catch (error) {
-        notificationError = error
+    const notify = () => {
+        try { options.appliedCalls?.accepted(result.revision, restoration); return {} }
+        catch (notificationError) { return { notificationError } }
     }
     const accepted = {
         result,
         compiled,
         ...(restoration ? { restoration } : {}),
-        ...(notificationError ? { notificationError } : {}),
     }
-    if (!result.normalized?.length) return accepted
+    if (!result.normalized?.length) return { ...accepted, ...notify() }
     try {
         const view = await core.view(sessionID, {
             presented: false,
             bodies: true,
             boundary: basis.boundary,
         })
-        const valued = await options.revalue(view)
-        const correction = await commitIcmV2State(core, sessionID, {
-            base: view.revision,
-            author,
-            state: valued.state,
-            delta: { correctsRevision: result.revision, value: valued.delta },
+        const settled = await settleIcmV2Normalization(core, sessionID, {
+            view, revision: result.revision, author, operation, revalue: options.revalue,
         })
-        if (correction.ok) {
-            slot.ownerState = decodeIcmV2State(encodeIcmV2StateForSession(sessionID, valued.state))
-            slot.latestViewRevision = correction.revision
-        }
-        return { ...accepted, correction }
+        operation.check()
+        slot.ownerState = decodeIcmV2State(encodeIcmV2StateForSession(sessionID, settled.value.state))
+        slot.latestViewRevision = settled.head
+        return { ...accepted, correction: settled.receipt, correctionRevision: settled.revision,
+            effects: settled.value.effects, ...notify() }
     } catch (normalizationError) {
         // The first commit has applied. A later failure cannot become a pre-install refusal.
+        if (normalizationError instanceof IcmV2NormalizationRefused)
+            return { ...accepted, correction: normalizationError.result }
         return { ...accepted, normalizationError }
     }
 }

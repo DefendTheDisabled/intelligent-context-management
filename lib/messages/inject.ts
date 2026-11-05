@@ -6,7 +6,6 @@ import type {
     WithParts,
     PhaseReason,
     ManagementMode,
-    RequestPresentationOperation,
 } from "../state"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
@@ -43,14 +42,14 @@ import {
     type ManagementCapabilities,
 } from "../state/reset-eligibility"
 import { buildOverflowDirectiveText } from "./overflow-protection"
-import { applyRequestPresentation } from "./request-presentation"
+import { applyRequestPresentation, type RequestTailOperation } from "./request-presentation"
 import { TASK_FOLD_LINE } from "./task-fold-line"
 import { buildStarvationFooter, buildStarvationClearingLine, type EligiblePopulation, type EnabledBodyOperations } from "./starvation-footer"
 import { formatTopologyTokens } from "./topology-surface"
 import { reRefinementGrantRequired } from "./body-protected"
 import { getCapacityFigure, getCapacityThresholdPct } from "../state/context-count"
 import { capacityThresholdHolds, resolveCapacityThreshold } from "../compact-threshold"
-import { effectiveDelivery } from "../request-context"
+import { effectiveDelivery, preparationNoticeKey } from "../request-context"
 import { recordRequestOnlyPresentation, rememberNoticeKey } from "../state/notice-delivery"
 import type { NoticeCacheSlot } from "../state/notice-delivery"
 import { composeStoredNotice, warnStoredEveryStep, type PreparedIcmNotice } from "./stored-notices"
@@ -930,11 +929,19 @@ export const capacityPathAHolds = (
     return thresholds.managementPhase > 0 && getThresholdPct(state) >= thresholds.managementPhase
 }
 
+/** Only operands of an actually unwound, already-admitted Tier-2 decision. Native keeps
+ * these in its ordinary row draft until that row's proved floor can finish the decision. */
+export interface UnwoundTerminalDisposition {
+    readonly voluntary: boolean
+    readonly retry: boolean
+}
+
 /** Resolve every provisional exit against the freshest post-overflow lifecycle state. */
 const resolvePostOverflowDisposition = (
     state: SessionState,
     policy: EnrolledContextAwarenessPolicy,
     logger: Logger,
+    onTerminalUnwind?: (value: UnwoundTerminalDisposition) => void,
 ): void => {
     const exitTier = state.lastExitTier
     const terminalGrade = exitTier === 2 ? (state.turnBoundaryVoluntary ? "V" : "I") : null
@@ -946,6 +953,7 @@ const resolvePostOverflowDisposition = (
         // B3 PATH A holds on EVERY high-figure step, not just when unwinding an exit.
         state.stepsSinceManagement = 0
         if (!state.cooldownPending) return
+        if (exitTier === 2) onTerminalUnwind?.({ voluntary: terminalGrade === "V", retry: state.turnHasUnresolvedManagementRetry })
         stayOpenManagementPhase(state)
         if (exitTier === 2) {
             // The terminal turn ended even though capacity authority keeps the phase open.
@@ -977,6 +985,7 @@ const resolvePostOverflowDisposition = (
         }
 
         if (stayOpenReason) {
+            onTerminalUnwind?.({ voluntary: terminalGrade === "V", retry })
             stayOpenManagementPhase(state)
         } else {
             // The candidate remains live for the cooldown executor; only its grade carrier clears.
@@ -1029,13 +1038,22 @@ export const insertManagementContext = (
      * caller already holds would move the pipeline-point knowledge to the wrong module.
      */
     topologyBlock?: string,
+    /** Native v2 owns the tail carrier; this callback receives only the unchanged U1/U2 text.
+     * It avoids inventing a stored user row merely to donate v1's carrier metadata. */
+    nativeTail?: (text: readonly string[]) => void,
+    /** Native orchestration only. Resume is admitted by the row's own accepted-floor proof;
+     * it does not observe termination, evaluate a new exit tier, or replay a policy clock. */
+    terminal?: {
+        resume?: UnwoundTerminalDisposition
+        onUnwind?: (value: UnwoundTerminalDisposition) => void
+    },
 ): PreparedIcmNotice | undefined => {
     const delivery = effectiveDelivery(state.requestContext)
     const storedDelivery = delivery === "refuse"
     const notice = state.noticeDelivery
     const shown: Array<() => void> = []
     const responseID = state.requestContext.responseID
-    const storedKey = responseID ? `prep:${responseID}` : null
+    const storedKey = preparationNoticeKey(state.requestContext)
     const remember = (slot: NoticeCacheSlot) => {
         if (storedKey && responseID) shown.push(() => rememberNoticeKey(state, slot, storedKey, responseID))
     }
@@ -1111,7 +1129,13 @@ export const insertManagementContext = (
 
     // CP-042: finalize the provisional exit only after overflow queue application and
     // withholding have updated the canonical threshold field, and before any injection gate.
-    resolvePostOverflowDisposition(state, enrolledPolicy, logger)
+    if (terminal?.resume) {
+        state.cooldownPending = true
+        state.lastExitTier = 2
+        state.turnBoundaryVoluntary = terminal.resume.voluntary
+        state.turnHasUnresolvedManagementRetry ||= terminal.resume.retry
+    }
+    resolvePostOverflowDisposition(state, enrolledPolicy, logger, terminal?.onUnwind)
 
     const shouldInjectCritical = thresholds.critical > 0 && state.contextAwareness.criticalActive
     const shouldInjectManagementPhase =
@@ -1607,7 +1631,7 @@ export const insertManagementContext = (
             } else {
                 const capacityLabel =
                     state.phaseReason === "capacity-threshold" ? " — capacity" : ""
-                const taskFoldLine = config.tools.compress.protectedTools.includes("task")
+                const taskFoldLine = semanticToolInList(config.tools.compress.protectedTools, "task")
                     ? ""
                     : TASK_FOLD_LINE
                 const promoteClause = config.contextAwareness.promotion.enabled
@@ -1787,6 +1811,12 @@ export const insertManagementContext = (
         return composeStoredNotice(state, u1Parts, u2Parts, shown)
     }
 
+    if (nativeTail) {
+        nativeTail([u1Parts, u2Parts].filter((parts) => parts.length).map((parts) => "\n" + parts.join("\n")))
+        recordRequestOnlyPresentation(state)
+        return
+    }
+
     // Capture the base ONCE, before appending anything — so it resolves the real last user
     // message, never an ICM-injected U1/U2 (the M-3 synthetic-skip in isIgnoredUserMessage
     // also guards this). §4.2.
@@ -1812,7 +1842,7 @@ export const insertManagementContext = (
     // but NOT for the cache reason this comment used to give. Breakpoints land on durable
     // messages because OpenCode excludes ephemeral ones from selection (grounding 6.6), so
     // U2's absence protects no breakpoint; cadence is a fresh-input cost, not cache safety.
-    const operations: RequestPresentationOperation[] = []
+    const operations: RequestTailOperation[] = []
 
     if (u1Parts.length > 0) {
         const u1Content = "\n" + u1Parts.join("\n")

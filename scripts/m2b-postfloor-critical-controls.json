@@ -1,0 +1,74 @@
+[
+    {
+        "id": "postfloor-critical-refresh-call",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "refreshIcmV2CriticalOnOverflowFigure(policy, config, log, renderFigure,\n                getEffectiveInputBoundary(policy, { ...config, compactionAuto: facts.capacity.auto }))",
+        "to": "void 0",
+        "tests": ["tests/host-v2-postfloor-critical.test.ts"],
+        "pattern": "^post-floor critical: a proved late batch",
+        "expect": "killed"
+    },
+    {
+        "id": "postfloor-critical-proven-event-only",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "if (policy.overflowEventThisStep) {",
+        "to": "if (true) {",
+        "tests": ["tests/host-v2-postfloor-critical.test.ts"],
+        "pattern": "^post-floor critical: unaccepted projection",
+        "expect": "killed"
+    },
+    {
+        "id": "postfloor-critical-late-new-row",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "if (policy.overflowEventThisStep) {",
+        "to": "if (refreshFigure && policy.overflowEventThisStep) {",
+        "tests": ["tests/host-v2-postfloor-critical.test.ts"],
+        "pattern": "^post-floor critical: a proved late batch",
+        "expect": "killed"
+    },
+    {
+        "id": "postfloor-critical-N-not-D",
+        "file": "lib/host/v2/driver-services.ts",
+        "from": "refreshIcmV2CriticalOnOverflowFigure(policy, config, log, renderFigure,",
+        "to": "refreshIcmV2CriticalOnOverflowFigure(policy, config, log, policy.contextAwareness.lastTokenCount,",
+        "tests": ["tests/host-v2-postfloor-critical.test.ts"],
+        "pattern": "^post-floor critical: a proved late batch",
+        "expect": "killed"
+    },
+    {
+        "id": "postfloor-critical-unavailable-is-not-zero",
+        "file": "lib/host/v2/phases.ts",
+        "from": "if (figure == null) return",
+        "to": "if (false) return",
+        "tests": ["tests/host-v2-postfloor-critical.test.ts"],
+        "pattern": "^post-floor critical component: unavailable N",
+        "expect": "killed"
+    },
+    {
+        "id": "postfloor-critical-disabled-threshold",
+        "file": "lib/host/v2/phases.ts",
+        "from": "policy && policy.thresholds.critical > 0",
+        "to": "policy && policy.thresholds.critical >= 0",
+        "tests": ["tests/host-v2-postfloor-critical.test.ts"],
+        "pattern": "^post-floor critical: disabled enrolled critical",
+        "expect": "killed"
+    },
+    {
+        "id": "postfloor-critical-rounded-percentage",
+        "file": "lib/host/v2/phases.ts",
+        "from": "Math.round((figure / usable) * 100) >= policy.thresholds.critical",
+        "to": "Math.floor((figure / usable) * 100) >= policy.thresholds.critical",
+        "tests": ["tests/host-v2-postfloor-critical.test.ts"],
+        "pattern": "^post-floor critical: production rounding",
+        "expect": "killed"
+    },
+    {
+        "id": "postfloor-critical-enrolled-not-global",
+        "file": "lib/host/v2/phases.ts",
+        "from": "Math.round((figure / usable) * 100) >= policy.thresholds.critical",
+        "to": "Math.round((figure / usable) * 100) >= config.contextAwareness.thresholds.critical",
+        "tests": ["tests/host-v2-postfloor-critical.test.ts"],
+        "pattern": "^post-floor critical: a proved late batch",
+        "expect": "killed"
+    }
+]

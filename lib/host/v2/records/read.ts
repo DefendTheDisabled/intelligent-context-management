@@ -53,6 +53,25 @@ export interface DecodedRecordHistory {
 /** Only the strict/projected readers below certify this as an ordinary v1 policy graph. */
 export interface RecordGraph extends DecodedRecordHistory {}
 
+/** The newer stored withholding commit presents; history and other kinds stay intact. */
+export function selectWithholdingHeads(entries: readonly CoreRecordView[]): CoreRecordView[] {
+    const live = entries.filter((entry) => !entry.retired && !entry.masked)
+    const heads = new Map<string, CoreRecordView>(), discarded = new Set<CoreRecordView>()
+    for (const entry of live) {
+        const record = entry.record
+        if (record?.kind !== "replace" || record.recoverable !== true ||
+            (entry.meta as IcmRecordMeta | undefined)?.kind !== "withholding") continue
+        const key = JSON.stringify([record.target.messageID, record.field,
+            record.field === "tool.output" ? record.target.callID : record.target.ordinal ?? null])
+        const old = heads.get(key)
+        if (!old || entry.createdSeq > old.createdSeq) {
+            if (old) discarded.add(old)
+            heads.set(key, entry)
+        } else discarded.add(entry)
+    }
+    return live.filter((entry) => !discarded.has(entry))
+}
+
 /** CP-077 needs historical products and their staging rows, not source-history
  * presentation. Masks are included; Core retirement alone removes this evidence. */
 export function readAppliedCallEvidence(
@@ -204,6 +223,7 @@ function decodeRecordFacts(
     highWater: number,
     entries: readonly CoreRecordView[],
     destination: "history" | "strict" | "population",
+    applicable: readonly CoreRecordView[] = entries,
 ): { decoded: DecodedRecordHistory; raw: RawMessageIndex } {
     const live = entries.filter((entry) => !entry.retired)
     const retiredCarriers = new Set(
@@ -309,6 +329,17 @@ function decodeRecordFacts(
         return row.info.id
     }
     const rowIndexBySeq = new Map(view.rows.map((row, index) => [row.seq, index]))
+    // R-82: a live physical carrier target is present even when the v1-shaped
+    // mapper omits its control row. Reuse a real logical row, never fabricate one.
+    // A terminal control uses the last real row; policy presentation restores the
+    // carrier's physical placement after the unchanged v1 renderer has run.
+    const logicalAnchors = new Map<string, string>()
+    let nextLogical = mapped.messages.at(-1)?.info.id
+    for (let index = view.rows.length - 1; index >= 0; index--) {
+        const row = view.rows[index], message = mapped.bySeq.get(row.seq)
+        if (message) nextLogical = message.info.id
+        logicalAnchors.set(row.id, nextLogical ?? row.id)
+    }
     const edges = (entry: CoreRecordView) =>
         entry.supersedes.flatMap((id) => {
             const predecessor = built.get(id)
@@ -376,7 +407,7 @@ function decodeRecordFacts(
                         isSummaryCompaction(start) &&
                         omitsByUnit.get(entry.id)?.has(start.info.id)
                             ? start.info.id
-                            : record.anchor,
+                            : logicalAnchors.get(record.anchor) ?? record.anchor,
                     storedSummary: record.text,
                     consumedBlocks,
                     commit,
@@ -392,14 +423,14 @@ function decodeRecordFacts(
                     const value: CandidateCompressionRecord = {
                         ...common,
                         kind: "legacy-compress",
-                        // A summary-only projection keeps Core's physical carrier placement.
-                        anchorMessageId: record.anchor,
+                        // Legacy and exact projections share the same logical presence.
+                        anchorMessageId: common.anchorMessageId,
                         commit: { kind: "legacy-unanchored" },
                         originProof: {
                             kind: "legacy-migration",
                             originMigrationFingerprint: computeOriginMigrationFingerprint({
                                 legacyBlockId: common.createdBlockId,
-                                anchorMessageId: record.anchor,
+                                anchorMessageId: common.anchorMessageId,
                                 storedSummary: record.text,
                                 legacyFloorEvidence: [],
                             }),
@@ -426,9 +457,23 @@ function decodeRecordFacts(
                         for (let index = start; index <= end; index++)
                             direct.push(rowID(view.rows[index].seq))
                     }
-                    const removable = orderedIDs(direct)
+                    // R81b: only Core-mandated keeps change D's readback partition.
+                    // The durable receipt survives a goal ceasing to be newest; an
+                    // arbitrary explicit keep is not evidence of that mandate.
+                    const kept = direct.filter((id) => !omitted.has(id) &&
+                        !applicable.some((item) => !item.retired && !item.masked && item.kind === "omit" && item.targets.includes(id as any)) &&
+                        live.some((item) => {
+                            const omit = item.record
+                            if (item.unit !== entry.id || omit?.kind !== "omit") return false
+                            const row = mapped.rowByID.get(id)
+                            return row && omit.intervals.some((r) => r.lo <= row.seq && row.seq <= r.hi) &&
+                                !item.targets.includes(id as any) && (row.keepOnly || view.commits.some((c) =>
+                                    c.revision === item.createdSeq && c.normalized?.some((n) =>
+                                        n.record === item.id && n.kept.includes(id as any))))
+                        }))
+                    const removable = orderedIDs(direct.filter((id) => !kept.includes(id)))
                     const retained = orderedIDs(
-                        (meta.preserve ?? []).map((item) => rowID(item.parentSeq)),
+                        [...kept, ...(meta.preserve ?? []).map((item) => rowID(item.parentSeq))],
                     )
                     const selected = orderedIDs([...removable, ...retained])
                     const outputEffects: CompressOutputEffect[] = (meta.effects ?? []).map(
@@ -653,8 +698,9 @@ export function readRecordHistory(
     view: CoreView,
     mapped: MappedRows,
     highWater = 0,
+    applicable: readonly CoreRecordView[] = view.records,
 ): DecodedRecordHistory {
-    return decodeRecordFacts(view, mapped, highWater, view.records, "history").decoded
+    return decodeRecordFacts(view, mapped, highWater, view.records, "history", applicable).decoded
 }
 
 function certifyRecords(

@@ -1,0 +1,47 @@
+[
+  {
+    "id": "ir-live-request-context-identity",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "Object.assign(state.requestContext, { sessionID: facts.sessionID,\n            servingModel: state.replayedRequestModel, requestOnly: facts.notices.requestOnly })",
+    "to": "state.requestContext = { ...state.requestContext, sessionID: facts.sessionID,\n            servingModel: state.replayedRequestModel, requestOnly: facts.notices.requestOnly }",
+    "tests": ["tests/host-v2-driver-services.test.ts"],
+    "pattern": "requestContext",
+    "expect": "killed"
+  },
+  {
+    "id": "ir-overflow-surviving-queue-truth",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "const stagedRemainder = state.stagedOps.length",
+    "to": "const stagedRemainder = 0",
+    "tests": ["tests/host-v2-overflow-queue-truth.test.ts"],
+    "pattern": "proved snapshot",
+    "expect": "killed"
+  },
+  {
+    "id": "ir-reset-raw-reaction-binding",
+    "file": "lib/host/v2/lifecycle.ts",
+    "from": "await reconcileReset(view)",
+    "to": "await Promise.resolve()",
+    "tests": ["tests/host-v2-reset-lifecycle-join.test.ts"],
+    "pattern": "actual typed revert ends",
+    "expect": "killed"
+  },
+  {
+    "id": "ir-reset-fresh-rebase-proof",
+    "file": "lib/host/v2/lifecycle.ts",
+    "from": "await reconcileReset(fresh.view)",
+    "to": "await Promise.resolve()",
+    "tests": ["tests/host-v2-reset-lifecycle-join.test.ts"],
+    "pattern": "warm evidence runs",
+    "expect": "killed"
+  },
+  {
+    "id": "ir-reset-cold-entry-exclusion",
+    "file": "lib/host/v2/lifecycle.ts",
+    "from": "if (entry) await options.reconcileResetInvoker?.(event, entry, current)",
+    "to": "if (true) await options.reconcileResetInvoker?.(event, entry!, current)",
+    "tests": ["tests/host-v2-reset-lifecycle-join.test.ts"],
+    "pattern": "cold reaction has no warm reset",
+    "expect": "killed"
+  }
+]

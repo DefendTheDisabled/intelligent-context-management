@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { execFileSync } from "node:child_process"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
+import ts from "typescript"
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { Context } from "@opencode-v2/plugin"
@@ -32,7 +35,9 @@ import {
 import { createIcmV2State, encodeIcmV2State, decodeIcmV2State } from "../lib/host/v2/state"
 import { registerTextCompletion, type CompletedText } from "../lib/host/v2/text"
 import { subscribeOwnerEvents } from "../lib/host/v2/owner-events"
-import { IcmV2CommitRejected } from "../lib/host/v2/lifecycle"
+import { IcmV2CommitRejected, restorePolicyHistory } from "../lib/host/v2/lifecycle"
+import { readPolicyView } from "../lib/host/v2/policy-view"
+import { commitIcmV2State } from "../lib/host/v2/state-commit"
 import type { StagedOperation } from "../lib/state/types"
 import { stripIcmMessageIdTags } from "../lib/messages/utils"
 import * as Local from "../lib/host/v2/owner-contract"
@@ -41,6 +46,7 @@ import { HOOK_BUDGETS } from "../.c0/packages/plugin/src/promise/acf-context"
 import type * as Public from "@opencode/plugin/promise/acf-context"
 
 type Both<A, B> = [[A] extends [B] ? true : false, [B] extends [A] ? true : false]
+type SameKeys<A, B> = [Exclude<keyof A, keyof B> | Exclude<keyof B, keyof A>] extends [never] ? true : false
 type ExtraEvent =
     | Core.LifecycleEvent
     | { readonly type: "invented"; readonly sessionID: Session.ID }
@@ -50,38 +56,54 @@ const unionWrong: Both<Core.LifecycleEvent, ExtraEvent> = [true, true]
 void [unionNegative, unionWrong]
 const contractTypes: [
     Both<Local.ContextDomain, Core.ContextDomain>,
+    SameKeys<Local.ContextDomain, Core.ContextDomain>,
     Both<Local.RegisterInput, Core.RegisterInput>,
+    SameKeys<Local.RegisterInput, Core.RegisterInput>,
     Both<Local.OwnerHooks, Core.OwnerHooks>,
+    SameKeys<Local.OwnerHooks, Core.OwnerHooks>,
     Both<Local.View, Core.View>,
+    SameKeys<Local.View, Core.View>,
     Both<Local.LabelTemplate, Core.LabelTemplate>,
+    SameKeys<Local.LabelTemplate, Core.LabelTemplate>,
     Both<Local.LifecycleEvent, Core.LifecycleEvent>,
+    SameKeys<Local.LifecycleEvent, Core.LifecycleEvent>,
     Both<Local.Reading, Core.Reading>,
+    SameKeys<Local.Reading, Core.Reading>,
     Both<Local.CommitResult, Core.CommitResult>,
+    SameKeys<Local.CommitResult, Core.CommitResult>,
     Both<Local.PreRenderFacts, Core.PreRenderFacts>,
+    SameKeys<Local.PreRenderFacts, Core.PreRenderFacts>,
     Both<Local.Lineage, Core.Lineage>,
+    SameKeys<Local.Lineage, Core.Lineage>,
     Both<Local.LineageEntry, Core.LineageEntry>,
+    SameKeys<Local.LineageEntry, Core.LineageEntry>,
     Both<typeof Local.lineage, typeof Core.lineage>,
+    SameKeys<typeof Local.lineage, typeof Core.lineage>,
     Both<typeof Local.applies, typeof Core.applies>,
+    SameKeys<typeof Local.applies, typeof Core.applies>,
     Both<typeof Local.contains, typeof Core.contains>,
+    SameKeys<typeof Local.contains, typeof Core.contains>,
     Both<Public.LineageEntry, Core.LineageEntry>,
+    SameKeys<Public.LineageEntry, Core.LineageEntry>,
     Both<typeof Public.lineage, typeof Core.lineage>,
+    SameKeys<typeof Public.lineage, typeof Core.lineage>,
 ] = [
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
-    [true, true],
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
 ]
 const { notices: _requiredNotices, ...withoutNotices } = facts()
 // @ts-expect-error Required serving-request notice policy cannot be omitted locally.
@@ -99,6 +121,38 @@ void sharedRuntimeTypeNegatives
 test("C0: local Promise types are bidirectional and hook budgets equal the frozen export", () => {
     assert.ok(contractTypes.flat().every(Boolean))
     assert.deepEqual(Local.ICM_HOOK_BUDGETS, HOOK_BUDGETS)
+})
+
+test("C0 key sets: actual compiler rejects a missing optional enrollment field", { timeout: 90_000 }, () => {
+    const file = resolve("tests/host-v2-m1c.test.ts"), owner = resolve("lib/host/v2/owner-contract.ts")
+    const configFile = ts.readConfigFile("tsconfig.typecheck.json", ts.sys.readFile)
+    assert.equal(configFile.error, undefined)
+    const config = ts.parseJsonConfigFileContent(configFile.config, ts.sys, process.cwd())
+    const compile = (source?: string) => {
+        const host = ts.createCompilerHost(config.options), original = host.getSourceFile.bind(host)
+        host.getSourceFile = (name, language, onError, fresh) => source !== undefined && resolve(name) === owner
+            ? ts.createSourceFile(name, source, language, true) : original(name, language, onError, fresh)
+        const program = ts.createProgram([file], config.options, host)
+        const parsed = program.getSourceFile(file)!
+        const matrix = parsed.statements.find((node) => ts.isVariableStatement(node) &&
+            node.declarationList.declarations.some((decl) => ts.isIdentifier(decl.name) && decl.name.text === "contractTypes"))!
+        const diagnostics = ts.getPreEmitDiagnostics(program)
+        const keys = diagnostics.filter((d) => d.code === 2322 && d.file && resolve(d.file.fileName) === file &&
+            d.start !== undefined && d.start >= matrix.pos && d.start < matrix.end &&
+            ts.flattenDiagnosticMessageText(d.messageText, " ").includes("'true' is not assignable to type 'false'"))
+        return { diagnostics, keys, text: ts.formatDiagnostics(diagnostics, {
+            getCurrentDirectory: () => process.cwd(), getCanonicalFileName: (name) => name, getNewLine: () => "\n",
+        }) }
+    }
+    const actual = compile()
+    // Compiler diagnostics are data at this assertion boundary, never an import
+    // failure classified as a mutation kill. Optional-key drift must hit the matrix.
+    assert.equal(actual.keys.length, 0, actual.text)
+    assert.equal(actual.diagnostics.length, 0, actual.text)
+    const source = readFileSync(owner, "utf8"), field = "    readonly enrolledSeq?: number"
+    assert.equal(source.split(field).length, 2)
+    const missing = compile(source.replace(field, ""))
+    assert.ok(missing.keys.length > 0, `missing expected key-set TS2322 diagnostic:\n${missing.text}`)
 })
 
 test("S-5: production compiler program includes the local contract and no ignored C0 source", () => {
@@ -172,6 +226,7 @@ function harness(
             invalidatePlaceholders: (sessionID) => invalidations.push(sessionID),
             queueDropped: (_sessionID, count) => dropped.push(count),
             log: (message, detail) => log.push([message, detail]),
+            warn: () => {},
             now: overrides.now,
         },
     )
@@ -421,11 +476,12 @@ test("T-LAB: template update is exactly one CAS commit; no-op writes nothing, re
     }
     const view = await h.core.domain.view(SESSION, { presented: false })
     const changed = { ...label(), emit: false }
-    assert.equal((await commitLabelTemplate(context, SESSION, view, changed))?.ok, true)
+    const entry = h.owner.sessions.get(SESSION)!
+    assert.equal((await commitLabelTemplate(context, SESSION, view, changed, entry))?.ok, true)
     const current = await h.core.domain.view(SESSION, { presented: false })
-    assert.equal(await commitLabelTemplate(context, SESSION, current, changed), null)
+    assert.equal(await commitLabelTemplate(context, SESSION, current, changed, entry), null)
     assert.equal(calls, 1)
-    assert.deepEqual(await commitLabelTemplate(context, SESSION, view, changed), {
+    assert.deepEqual(await commitLabelTemplate(context, SESSION, view, changed, entry), {
         ok: false,
         rejected: [{ code: "stale-base" }],
     })
@@ -550,9 +606,11 @@ test("C-5: first preRender changes the init-only template once, not on every rev
     const next = harness(original.core, { cfg, context })
     await next.owner.register()
     await next.owner.registration.hooks.preRender(facts())
+    const coldReads = reads
+    assert.ok(coldReads > 0 && coldReads <= 2, "R87 admits one cold metadata read plus its final HEAD check")
     await next.owner.registration.hooks.preRender(facts())
     assert.equal(commits, 1)
-    assert.equal(reads, 1) // reuse cold restore view; no second-step read
+    assert.equal(reads, coldReads, "ordinary preparation adds no metadata reads")
     assert.equal((await context.view(SESSION, { presented: false })).template?.emit, false)
 })
 
@@ -875,6 +933,7 @@ test("T-LIFE: compaction resets policy only; records, labels and high-water cont
     state.capacityManagementOccurred = true
     state.resetCount = 4
     state.initManagementUsedThisEpoch = true
+    state.accumulationAnchor = 6000
     await writeState(h, state)
     const entry = h.owner.sessions.get(SESSION)!
     const graph = entry.policy!.outputAuthority
@@ -907,7 +966,10 @@ test("T-LIFE: compaction resets policy only; records, labels and high-water cont
     assert.equal(entry.ownerState.managementCycleCount, 5)
     assert.equal(entry.ownerState.resetCount, 4)
     assert.equal(entry.ownerState.activated, true)
-    assert.equal(entry.ownerState.accumulationEpochStart, 8)
+    assert.equal(entry.ownerState.accumulationAnchor, null, "R-50: no figure to re-anchor from")
+    assert.equal(entry.policy!.accumulationAnchorNeedsReset, true, "v1's deferred re-anchor")
+    assert.equal(entry.policy!.accumulationNeedsDerive, false)
+    assert.equal(entry.policy!.accumulationCounter, 0)
 })
 
 test("T-LIFE: invoker is exact by seq, source class and call ID; capacity phase is not orphan-closed", async () => {
@@ -1086,11 +1148,12 @@ test("T-LIFE: reconcile missed revert/release, write rejection stays pending wit
         },
     }
     const failing = harness(h.core, { context })
+    await failing.owner.register()
     await assert.rejects(
         failing.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION }),
         IcmV2CommitRejected,
     )
-    assert.equal(commits, 1)
+    assert.equal(commits, 2)
     assert.equal(
         failing.owner.sessions.has(SESSION),
         false,
@@ -1294,6 +1357,55 @@ test("M-3/S-1: proposed in-place reconcile retains phase/grants/policy and rebui
     assert.deepEqual(h.dropped, [1])
 })
 
+test("M2a/M2b merge: a policy read installs template facts without clobbering unsaved policy or block high-water", async () => {
+    const h = await enrolled()
+    const entry = h.owner.sessions.get(SESSION)!
+    const policy = entry.policy!
+    const held = structuredClone(entry.ownerState)
+    policy.resetNoticeShown = !held.resetNoticeShown
+    policy.stats.manageTokenCounter++
+    const liveStats = structuredClone(policy.stats)
+    policy.accumulationAnchor = 900
+    policy.accumulationCounter = 30
+    policy.outputAuthority.nextCompressBlockId = 77
+    const view = await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })
+    const next = {
+        ...held,
+        resetCount: held.resetCount + 1,
+        blockLabelHighWater: 9,
+        accumulationAnchor: 4000,
+        stats: { manageTokenCounter: 17, totalManageTokens: 81 },
+        labelTemplateBase: view.revision,
+        labelTemplateHash: "merged-template-fact",
+    }
+    assert.equal(
+        (
+            await h.core.domain.commit(SESSION, {
+                base: view.revision,
+                author: { kind: "operator" },
+                records: [],
+                state: encodeIcmV2State(next),
+            })
+        ).ok,
+        true,
+    )
+    const { readPolicyView } = await import("../lib/host/v2/policy-view")
+    const read = await readPolicyView(h.core.domain, SESSION, entry, defaultConfig, {
+        info() {},
+        debug() {},
+        warn() {},
+        error() {},
+    } as any)
+    assert.deepEqual(entry.ownerState, next, "the durable template, stats and anchor facts coexist")
+    assert.equal(policy.resetCount, next.resetCount, "unchanged held history follows the new read")
+    assert.equal(policy.resetNoticeShown, !held.resetNoticeShown, "the unsaved receipt latch stays")
+    assert.deepEqual(policy.stats, liveStats, "unsaved kernel totals are not overwritten")
+    assert.equal(policy.accumulationAnchor, 900)
+    assert.equal(policy.accumulationCounter, 30)
+    assert.strictEqual(policy.outputAuthority, read.basis.policyGraph.graph)
+    assert.equal(policy.outputAuthority.nextCompressBlockId, 77, "an unsaved allocation is not reused")
+})
+
 test("M-4/S-2: compact used:true orphan closes despite an unchanged latch and announces all queue loss", async () => {
     const h = await enrolled()
     const state = createIcmV2State()
@@ -1365,6 +1477,7 @@ test("S-3 bounded repair: rejected compaction state write does not install its l
             commit: async () => ({ ok: false, rejected: [{ code: "stale-base" }] }),
         },
     })
+    await failing.owner.register()
     const entry = h.owner.sessions.get(SESSION)!
     entry.policy!.contextAwareness.managementPhaseActive = true
     entry.policy!.stagedOps = [op(1)]
@@ -1478,6 +1591,87 @@ test("R-1: per-session lifecycle serialization and no duplicate preRender reconc
     await Promise.all([first, second])
     assert.equal(probes, 2)
     assert.equal(entry.reconcilePending, false)
+})
+
+// A one-shot await gate over the existing harness, not a second lifecycle lane.
+function r62ReadingsGate(core: ReturnType<typeof createFake>) {
+    let entered!: () => void, resume!: () => void, armed = false
+    const reached = new Promise<void>((resolve) => { entered = resolve })
+    const held = new Promise<void>((resolve) => { resume = resolve })
+    const context: ContextDomain = {
+        ...core.domain,
+        async readings(...args) {
+            const readings = await core.domain.readings(...args)
+            if (armed) { armed = false; entered(); await held }
+            return readings
+        },
+    }
+    return { context, reached, resume, arm: () => { armed = true } }
+}
+
+for (const newer of [false, true]) test(`R62: no-write reconcile ${newer ? "preserves a newer Core-reader adoption" : "adopts an unchanged captured head"}`, async (t) => {
+    const core = createFake(nativeRows(), { sessionID: SESSION }), gate = r62ReadingsGate(core)
+    const h = await enrolled(harness(core, { context: gate.context }))
+    const entry = h.owner.sessions.get(SESSION)!, before = await core.domain.view(SESSION, { presented: false })
+    // Opaque history markers, not a claimed management application or arithmetic epoch.
+    const marker = { ...entry.ownerState, checkpointEpoch: entry.ownerState.checkpointEpoch + 1,
+        stats: { ...entry.ownerState.stats, totalManageTokens: entry.ownerState.stats.totalManageTokens + 17 } }
+    const write = () => commitIcmV2State(gate.context, SESSION, { base: before.revision, author: { kind: "operator" }, state: marker })
+    let accepted: Awaited<ReturnType<typeof write>> | undefined
+    if (!newer) { accepted = await write(); assert.ok(accepted.ok) }
+    gate.arm()
+    const pending = h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+    await gate.reached // react has already captured and decoded its view.
+    try {
+        if (newer) {
+            accepted = await write()
+            assert.ok(accepted.ok)
+            const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
+            await readPolicyView(gate.context, SESSION, entry, config(), logger)
+            // The actual exported K8 policy restorer; no hand-written revision/stat adoption.
+            entry.policy = restorePolicyHistory(entry.ownerState, SESSION)
+            assert.equal(entry.latestViewRevision, accepted.revision)
+            assert.equal(entry.policy.checkpointEpoch, marker.checkpointEpoch)
+            assert.equal(entry.policy.stats.totalManageTokens, marker.stats.totalManageTokens)
+        }
+    } finally { gate.resume() }
+    const [reaction] = await Promise.allSettled([pending])
+    const durable = await core.domain.view(SESSION, { presented: false })
+    const saved = decodeIcmV2State(durable.state)
+    const actual = { revision: entry.latestViewRevision, checkpoint: entry.ownerState.checkpointEpoch,
+        total: entry.ownerState.stats.totalManageTokens, policyCheckpoint: entry.policy!.checkpointEpoch,
+        policyTotal: entry.policy!.stats.totalManageTokens }
+    const expected = { revision: durable.revision, checkpoint: saved.checkpointEpoch,
+        total: saved.stats.totalManageTokens, policyCheckpoint: saved.checkpointEpoch,
+        policyTotal: saved.stats.totalManageTokens }
+    t.diagnostic(JSON.stringify({ newer, reaction, actual, expected }))
+    assert.ok(accepted?.ok)
+    assert.equal(durable.revision, accepted.revision, "the held reaction must remain state-write-free")
+    assert.equal(saved.checkpointEpoch, marker.checkpointEpoch)
+    if (!newer) assert.equal(reaction.status, "fulfilled", "an unchanged head remains adoptable")
+    assert.deepEqual(actual, expected, "an old no-write continuation must not roll back accepted Core-derived state")
+})
+
+for (const mode of ["release", "dispose"] as const) test(`R62: ${mode} during a held no-write reconcile cannot republish`, async (t) => {
+    const core = createFake(nativeRows(), { sessionID: SESSION }), gate = r62ReadingsGate(core)
+    const h = await enrolled(harness(core, { context: gate.context }))
+    gate.arm()
+    const pending = h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+    await gate.reached
+    const invalidations = h.invalidations.length
+    const stopping = mode === "release" ? core.domain.release(SESSION) : h.registrationHandle.dispose()
+    let released = false
+    try {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        released = (await core.domain.view(SESSION, { presented: false })).released
+    } finally { gate.resume() }
+    const results = await Promise.allSettled([pending, stopping])
+    const published = h.invalidations.length - invalidations
+    t.diagnostic(JSON.stringify({ mode, released, results, published, retained: h.owner.sessions.has(SESSION) }))
+    if (mode === "release") assert.equal(released, true, "the real Core release precedes resuming the old read")
+    assert.equal(results[1].status, "fulfilled")
+    assert.equal(h.owner.sessions.has(SESSION), false)
+    assert.equal(published, 0, "even publication subsequently erased by release/disposal is forbidden")
 })
 
 test("R-3: queue staging during a lifecycle reader await is preserved by identity", async () => {

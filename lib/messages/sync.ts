@@ -62,6 +62,12 @@ export interface ReconciliationInput {
     /** CP-ctx-051 §4.4 boundary-1 replay result; required for every whole-model-view walk. */
     compressionOmittedMessageIds: ReadonlySet<string>
     isNewTurn: boolean
+    /** Core's preRender binds accounting; its row-identified context hook owns policy. */
+    deferPhasePolicy?: boolean
+    /** V2's normalized K-8 has a token anchor but no restored live epoch. */
+    resumeUnestablished?: boolean
+    /** Canonical v2 row ordering is authoritative, including inverted timestamps. */
+    positionGrowth?: boolean
     selectedReading?: ProviderReadingSelection | null
     ordinaryCurrency: {
         identity: OrdinaryReadingIdentity
@@ -120,6 +126,8 @@ export interface ReconciliationDiagnostics {
     advisoryRearmed: boolean
     managementPhaseRearmed: boolean
     criticalRearmed: boolean
+    /** The accounting decision, including CP-068's resume-establishment exception. */
+    resetsAccumulation: boolean
 }
 
 /**
@@ -251,8 +259,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     const currencyTransition = ordinaryCurrency.relation === "transition"
     const establishingCurrency = ordinaryCurrency.relation === "unestablished"
     const baselineAllowed =
-        !currencyTransition &&
-        (!establishingCurrency || ordinaryCurrency.preserveLegacyBaseline)
+        !currencyTransition && (!establishingCurrency || ordinaryCurrency.preserveLegacyBaseline)
     const baseline = baselineAllowed ? state.contextAwareness.postManagementBaseline : null
     let nextBaseline: PostManagementBaseline | null = baseline
     let resumedGuardOccupancy: number | null = null
@@ -320,6 +327,8 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
                         baseline,
                         compressionOmittedMessageIds,
                         ordinaryCounter,
+                        false,
+                        input.positionGrowth ? messages.findIndex((message) => message.info.id === baseline.anchorMessageId) : undefined,
                     ),
                 }
             } catch (cause) {
@@ -402,7 +411,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // growth before the release was lost (closure C-M1). The anchor CAPTURES - deferred
     // re-anchor after a reset or compaction, session-start seed - still need a clean total.
     // Precedence: currency reset > resume rebuild > deferred re-anchor > session-start seed.
-    const resetsAccumulation = currencyTransition || establishingCurrency
+    const resetsAccumulation = currencyTransition || (establishingCurrency && !input.resumeUnestablished)
     const derivedThisStep = !resetsAccumulation && state.accumulationNeedsDerive
     let nextCounter = state.accumulationCounter
     let nextAnchor = state.accumulationAnchor
@@ -447,30 +456,14 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         if (delta > 0 && !(baseline?.removalGuard && diagBaseline?.released)) nextCounter += delta
     }
 
-    // --- mode / interval / capacity precedence ----------------------------
-    // Defence-in-depth: resolve "auto" here too. If hook ordering leaves resolvedMode
-    // unset, "auto" would fall through to the cyclic interval (0) and disable checkpoints
-    // permanently — a deadlock.
-    let effectiveMode: ManagementMode = state.resolvedMode ?? policy.configuredMode
-    if (effectiveMode === "auto") {
-        effectiveMode =
-            contextLimit >= config.contextAwareness.modeAutoThreshold ? "optimize" : "cyclic"
-    }
-    const accumulationInterval =
-        effectiveMode === "compact"
-            ? policy.accumulationInterval.compact
-            : effectiveMode === "optimize"
-              ? policy.accumulationInterval.optimize
-              : policy.accumulationInterval.cyclic
-
-    const freezeOrdinaryDecisions = ordinaryCurrency.requestMismatch
+    const freezeOrdinaryDecisions = ordinaryCurrency.requestMismatch || input.deferPhasePolicy === true
     // Freeze ordinary accumulation consumption, not mandatory currency sanitation.
     // A newly accepted epoch must never inherit the preceding epoch's anchor/counter.
     // CP-ctx-068 R2: the freeze KEEPS a resume rebuild (the rebuilt counter and the cleared flag)
     // and restores everything else. A frozen step still publishes its count; leaving the rebuild
     // pending would let its eventual net change charge every frozen step's growth, which the
     // running process deliberately excludes (closure C3-M1).
-    if (freezeOrdinaryDecisions && !resetsAccumulation) {
+    if (ordinaryCurrency.requestMismatch && !resetsAccumulation) {
         if (!derivedThisStep) {
             nextCounter = state.accumulationCounter
             nextNeedsDerive = state.accumulationNeedsDerive
@@ -479,207 +472,58 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         nextAnchorNeedsReset = state.accumulationAnchorNeedsReset
     }
 
-    const managementPhaseThreshold = policy.thresholds.managementPhase
-    const capacity = resolveCapacityThreshold(state, policy)
-    const capacityHeld = capacityThresholdHolds(capacity, count, usable)
-    const wouldCapacityFire = capacityHeld === true && !state.contextAwareness.managementPhaseActive
-
-    // --- assessment checkpoint trigger ------------------------------------
-    let nextActivated = state.contextAwareness.activated
-    let nextCheckpointActive = state.assessmentCheckpointActive
-    let nextAssessmentStepCounter = state.assessmentStepCounter
-    let nextAssessmentCompletePending = state.assessmentCompletePending
-    let nextCheckpointEpoch = state.checkpointEpoch
-    let nextInitManagementUsedThisEpoch = state.initManagementUsedThisEpoch
-    let activationReason: ReconciliationDiagnostics["activationReason"] = null
-    let checkpointFired = false
-    let assessmentClosed: ReconciliationDiagnostics["assessmentClosed"] = null
-
-    if (
-        !freezeOrdinaryDecisions &&
-        !resetsAccumulation &&
-        accumulationInterval > 0 &&
-        !state.contextAwareness.managementPhaseActive &&
-        !state.assessmentCheckpointActive &&
-        !isNewTurn && // C2: defer checkpoint to next step at a turn boundary
-        !wouldCapacityFire // M2: capacity takes priority (§3.3)
-    ) {
-        if (nextCounter >= accumulationInterval) {
-            if (!nextActivated) {
-                nextActivated = true
-                activationReason = "assessment-checkpoint"
-            }
-            nextCheckpointActive = true
-            nextAssessmentStepCounter = 0
-            nextAssessmentCompletePending = false
-            nextCheckpointEpoch = state.checkpointEpoch + 1
-            nextCounter = 0
-            nextAnchor = count // DD-1/B5: re-anchor at the live zeroing
-            nextNeedsDerive = false // CP-ctx-068 R2: a re-zeroing cancels a pending rebuild
-            nextInitManagementUsedThisEpoch = false
-            checkpointFired = true
-            durableReasons.push("checkpoint-fire")
-        }
-    }
-
-    // --- assessment closure -----------------------------------------------
-    // Reads the POST-fire value, exactly as the pre-extraction source did: a checkpoint
-    // firing this step immediately advances its own step counter 0 → 1.
-    const storedNoticeDelivery = effectiveDelivery(state.requestContext) === "refuse"
-    // Lifetime origin survives a serving-model/policy switch. First sight on an allowing
-    // request still cannot credit the response that preceded that presentation.
-    const checkpointNoticeGated = state.noticeDelivery.checkpoint?.requestOnly === false ||
-        state.noticeDelivery.checkpointRestatement || (storedNoticeDelivery && checkpointFired)
-    const managementEntryNoticePending = storedNoticeDelivery &&
-        state.contextAwareness.managementPhaseActive && !state.managementPhaseActiveLastStep
-    const managementNoticeGated = state.noticeDelivery.management?.requestOnly === false ||
-        state.noticeDelivery.managementRestatement || managementEntryNoticePending
-    if (nextCheckpointActive && !freezeOrdinaryDecisions &&
-        (!checkpointNoticeGated || state.noticeDelivery.checkpointEvidence || checkpointFired)) {
-        nextAssessmentStepCounter++
-        // A newly fired stored checkpoint reserves counter 1 for its one-time directive, but
-        // cannot close on the response or user boundary that preceded first presentation.
-        if (checkpointNoticeGated && checkpointFired) {
-            // First-sight evidence is sampled by the transform, not manufactured here.
-        } else if (isNewTurn) {
-            nextCheckpointActive = false
-            nextAssessmentCompletePending = true
-            assessmentClosed = "turn-boundary"
-        } else if (nextAssessmentStepCounter >= config.contextAwareness.assessmentStepLimit) {
-            nextCheckpointActive = false
-            nextAssessmentCompletePending = true
-            assessmentClosed = "step-limit"
-        }
-    }
-
-    // --- critical active ---------------------------------------------------
-    const criticalThreshold = policy.thresholds.critical
-    let nextCriticalActive = state.contextAwareness.criticalActive
-    if (!freezeOrdinaryDecisions && criticalThreshold > 0) {
-        nextCriticalActive = thresholdPct >= criticalThreshold
-    }
-
-    // --- capacity-threshold entry ------------------------------------------
-    let nextManagementPhaseActive = state.contextAwareness.managementPhaseActive
-    let nextPhaseReason = state.phaseReason
-    let capacityEntered = false
-
-    if (!freezeOrdinaryDecisions && (capacity.kind === "reserve" || capacity.enabled)) {
-        if (capacityHeld === true && !state.contextAwareness.managementPhaseActive) {
-            // §3.3: capacity threshold overrides an open assessment checkpoint.
-            if (nextCheckpointActive) {
-                nextCheckpointActive = false
-                nextAssessmentStepCounter = 0
-                assessmentClosed = "capacity-override"
-            }
-            // C3: unconditionally clear a pending assessment notice — turn-boundary
-            // closure may have set it before capacity entry runs.
-            nextAssessmentCompletePending = false
-            if (!nextActivated) {
-                nextActivated = true
-                activationReason = "capacity-threshold"
-            }
-            nextManagementPhaseActive = true
-            nextPhaseReason = "capacity-threshold"
-            // H6: cycle count increments at EXIT (inject.ts), not entry (§3.6).
-            nextCounter = 0
-            nextAnchor = count // DD-1/B5: re-anchor at the live zeroing
-            nextNeedsDerive = false // CP-ctx-068 R2: a re-zeroing cancels a pending rebuild
-            nextInitManagementUsedThisEpoch = false
-            capacityEntered = true
-            durableReasons.push("capacity-entry")
-        }
-    }
-
-    // --- exit evaluation ---------------------------------------------------
-    // C3 (defect 13): a SIBLING of the capacity-entry gate, not nested inside it, so an
-    // active phase exits regardless of managementPhaseThreshold.
-    let nextStepsSinceManagement =
-        isNewTurn && !freezeOrdinaryDecisions ? 0 : state.stepsSinceManagement
-    let nextTurnBoundaryExit = state.turnBoundaryExit
-    let nextTurnBoundaryGeneration = state.turnBoundaryGeneration
-    let nextTurnBoundaryVoluntary = state.turnBoundaryVoluntary
-    let nextExecuteCompletedPendingExit = state.executeCompletedPendingExit
-    let nextCooldownPending = state.cooldownPending
-    let nextLastExitTier = state.lastExitTier
-    let nextCliManagementOccurredLastStep = state.cliManagementOccurredLastStep
-    let stickyBaselineAvertedPathAPin = false
-    let exitTier: ExitTier = null
-    let exited = false
-
-    if (nextManagementPhaseActive && !freezeOrdinaryDecisions) {
-        // C1 (§3.5): consume the promote-management signal for this step before exit
-        // evaluation. Its clear is part of the exit computation, not a separate write.
-        const cliManaged = state.cliManagementOccurredLastStep
-        nextCliManagementOccurredLastStep = false
-        // Surface 7 (observability only): the sticky baseline suppressed a stale-high
-        // reading that WOULD have hit PATH A on the raw scan. Not a discriminator.
-        stickyBaselineAvertedPathAPin =
-            managementPhaseThreshold > 0 &&
-            rawThresholdPct >= managementPhaseThreshold &&
-            capacityHeld === false
-
-        const exitResult = evaluateExitCondition({
-            compact: effectiveMode === "compact",
-            noticeEvidence: !managementEntryNoticePending &&
-                (!managementNoticeGated || state.noticeDelivery.managementEvidence),
-            capacityHeld,
-            thresholdPct,
-            managementPhaseThreshold,
-            turnBoundaryExit: state.turnBoundaryExit,
-            turnBoundaryGeneration: state.turnBoundaryGeneration,
-            turnBoundaryVoluntary: state.turnBoundaryVoluntary,
-            managementActivityGeneration: state.managementActivityGeneration,
-            lastStepHadManagementTool: state.lastStepHadManagementTool,
-            lastManagementSucceeded: state.lastManagementSucceeded,
-            stepsSinceManagement: nextStepsSinceManagement,
-            sunsetTurns: config.contextAwareness.sunsetSteps,
-            cliManagementOccurred: cliManaged,
-            executeCompleted: state.executeCompletedPendingExit,
-            stagedOpsEmpty: state.stagedOps.length === 0,
-        })
-
-        nextStepsSinceManagement = exitResult.newStepsSinceManagement
-        if (exitResult.turnBoundaryConsumed) {
-            nextTurnBoundaryExit = false
-            nextTurnBoundaryGeneration = null
-            // A matching Tier-2 candidate carries its grade through overflow to inject;
-            // stale / non-Tier-2 signals are fully cleared now.
-            nextTurnBoundaryVoluntary = exitResult.admittedTurnBoundaryGrade === "V"
-        }
-        if (exitResult.executeCompletedConsumed) nextExecuteCompletedPendingExit = false
-        if (exitResult.shouldExit) {
-            // Phase preservation: managementPhaseActive stays true while cooldownPending
-            // is set, so inject.ts's threshold gate can fire the cooldown and clear it.
-            nextCooldownPending = true
-            nextLastExitTier = exitResult.exitTier
-        }
-        exitTier = exitResult.exitTier
-        exited = exitResult.shouldExit
-    }
-
-    // --- surfacing latch re-arming (all use thresholdPct) -------------------
-    let nextAdvisoryShown = state.contextAwareness.advisoryShown
-    const advisoryRearmed =
-        !freezeOrdinaryDecisions &&
-        nextAdvisoryShown && policy.thresholds.advisory > 0 && thresholdPct < policy.thresholds.advisory
-    if (advisoryRearmed) nextAdvisoryShown = false
-
-    let nextManagementPhaseShown = state.contextAwareness.managementPhaseShown
-    const managementPhaseRearmed =
-        !freezeOrdinaryDecisions &&
-        nextManagementPhaseShown &&
-        (capacity.kind === "reserve" || capacity.enabled) &&
-        capacityHeld === false
-    if (managementPhaseRearmed) nextManagementPhaseShown = false
-
-    let nextCriticalShown = state.contextAwareness.criticalShown
-    const criticalRearmed =
-        !freezeOrdinaryDecisions &&
-        nextCriticalShown &&
-        criticalThreshold > 0 &&
-        thresholdPct < criticalThreshold
-    if (criticalRearmed) nextCriticalShown = false
+    const phase = reconcilePhaseOnFigure({
+        state,
+        config,
+        policy,
+        contextLimit,
+        count,
+        usable,
+        thresholdPct,
+        rawThresholdPct,
+        isNewTurn,
+        freezeOrdinaryDecisions,
+        resetsAccumulation,
+        accumulation: { counter: nextCounter, anchor: nextAnchor, needsDerive: nextNeedsDerive },
+    })
+    ;({ nextCounter, nextAnchor, nextNeedsDerive } = phase)
+    const {
+        effectiveMode,
+        accumulationInterval,
+        managementPhaseThreshold,
+        criticalThreshold,
+        nextActivated,
+        nextCriticalActive,
+        nextManagementPhaseActive,
+        nextAdvisoryShown,
+        nextManagementPhaseShown,
+        nextCriticalShown,
+        nextCheckpointActive,
+        nextCheckpointEpoch,
+        nextInitManagementUsedThisEpoch,
+        nextAssessmentStepCounter,
+        nextAssessmentCompletePending,
+        nextPhaseReason,
+        nextStepsSinceManagement,
+        nextTurnBoundaryExit,
+        nextTurnBoundaryGeneration,
+        nextTurnBoundaryVoluntary,
+        nextExecuteCompletedPendingExit,
+        nextCooldownPending,
+        nextLastExitTier,
+        nextCliManagementOccurredLastStep,
+        stickyBaselineAvertedPathAPin,
+        activationReason,
+        checkpointFired,
+        assessmentClosed,
+        capacityEntered,
+        exitTier,
+        exited,
+        advisoryRearmed,
+        managementPhaseRearmed,
+        criticalRearmed,
+    } = phase
+    durableReasons.push(...phase.durableReasons)
 
     // --- assemble ----------------------------------------------------------
     const stepFinish = selectLastStepFinishIdentity(selected)
@@ -942,6 +786,291 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             advisoryRearmed,
             managementPhaseRearmed,
             criticalRearmed,
+            resetsAccumulation,
         },
+    }
+}
+
+/** The unchanged v1 phase policy, separated from provider accounting so v2 can
+ * feed Core's usage figure without inventing a synthetic provider reading.
+ * Pure: the caller applies its candidate, and settles provisional exits later. */
+export function reconcilePhaseOnFigure(input: {
+    state: SessionState
+    config: PluginConfig
+    policy: EnrolledContextAwarenessPolicy
+    contextLimit: number
+    count: number
+    usable: number
+    thresholdPct: number
+    rawThresholdPct: number
+    isNewTurn: boolean
+    freezeOrdinaryDecisions: boolean
+    resetsAccumulation: boolean
+    accumulation: { counter: number; anchor: number | undefined; needsDerive: boolean }
+}) {
+    const {
+        state,
+        config,
+        policy,
+        contextLimit,
+        count,
+        usable,
+        thresholdPct,
+        rawThresholdPct,
+        isNewTurn,
+        freezeOrdinaryDecisions,
+        resetsAccumulation,
+    } = input
+    let {
+        counter: nextCounter,
+        anchor: nextAnchor,
+        needsDerive: nextNeedsDerive,
+    } = input.accumulation
+    const durableReasons: string[] = []
+    // Defence-in-depth: resolve "auto" here too. If hook ordering leaves resolvedMode
+    // unset, "auto" would fall through to the cyclic interval (0) and disable checkpoints
+    // permanently — a deadlock.
+    let effectiveMode: ManagementMode = state.resolvedMode ?? policy.configuredMode
+    if (effectiveMode === "auto") {
+        effectiveMode =
+            contextLimit >= config.contextAwareness.modeAutoThreshold ? "optimize" : "cyclic"
+    }
+    const accumulationInterval =
+        effectiveMode === "compact"
+            ? policy.accumulationInterval.compact
+            : effectiveMode === "optimize"
+              ? policy.accumulationInterval.optimize
+              : policy.accumulationInterval.cyclic
+    const managementPhaseThreshold = policy.thresholds.managementPhase
+    const capacity = resolveCapacityThreshold(state, policy)
+    const capacityHeld = capacityThresholdHolds(capacity, count, usable)
+    const wouldCapacityFire = capacityHeld === true && !state.contextAwareness.managementPhaseActive
+    let nextActivated = state.contextAwareness.activated
+    let nextCheckpointActive = state.assessmentCheckpointActive
+    let nextAssessmentStepCounter = state.assessmentStepCounter
+    let nextAssessmentCompletePending = state.assessmentCompletePending
+    let nextCheckpointEpoch = state.checkpointEpoch
+    let nextInitManagementUsedThisEpoch = state.initManagementUsedThisEpoch
+    let activationReason: ReconciliationDiagnostics["activationReason"] = null
+    let checkpointFired = false
+    let assessmentClosed: ReconciliationDiagnostics["assessmentClosed"] = null
+    if (
+        !freezeOrdinaryDecisions &&
+        !resetsAccumulation &&
+        accumulationInterval > 0 &&
+        !state.contextAwareness.managementPhaseActive &&
+        !state.assessmentCheckpointActive &&
+        !isNewTurn && // C2: defer checkpoint to next step at a turn boundary
+        !wouldCapacityFire && // M2: capacity takes priority (§3.3)
+        nextCounter >= accumulationInterval
+    ) {
+        if (!nextActivated) {
+            nextActivated = true
+            activationReason = "assessment-checkpoint"
+        }
+        nextCheckpointActive = true
+        nextAssessmentStepCounter = 0
+        nextAssessmentCompletePending = false
+        nextCheckpointEpoch = state.checkpointEpoch + 1
+        nextCounter = 0
+        nextAnchor = count // DD-1/B5: re-anchor at the live zeroing
+        nextNeedsDerive = false // CP-ctx-068 R2: a re-zeroing cancels a pending rebuild
+        nextInitManagementUsedThisEpoch = false
+        checkpointFired = true
+        durableReasons.push("checkpoint-fire")
+    }
+    // Reads the POST-fire value, exactly as the pre-extraction source did: a checkpoint
+    // firing this step immediately advances its own step counter 0 → 1.
+    const storedNoticeDelivery = effectiveDelivery(state.requestContext) === "refuse"
+    // Lifetime origin survives a serving-model/policy switch. First sight on an allowing
+    // request still cannot credit the response that preceded that presentation.
+    const checkpointNoticeGated =
+        state.noticeDelivery.checkpoint?.requestOnly === false ||
+        state.noticeDelivery.checkpointRestatement ||
+        (storedNoticeDelivery && checkpointFired)
+    const managementEntryNoticePending =
+        storedNoticeDelivery &&
+        state.contextAwareness.managementPhaseActive &&
+        !state.managementPhaseActiveLastStep
+    const managementNoticeGated =
+        state.noticeDelivery.management?.requestOnly === false ||
+        state.noticeDelivery.managementRestatement ||
+        managementEntryNoticePending
+    if (
+        nextCheckpointActive &&
+        !freezeOrdinaryDecisions &&
+        (!checkpointNoticeGated || state.noticeDelivery.checkpointEvidence || checkpointFired)
+    ) {
+        nextAssessmentStepCounter++
+        // A newly fired stored checkpoint reserves counter 1 for its one-time directive, but
+        // cannot close on the response or user boundary that preceded first presentation.
+        if (checkpointNoticeGated && checkpointFired) {
+            // First-sight evidence is supplied by the caller, never manufactured.
+        } else if (isNewTurn) {
+            nextCheckpointActive = false
+            nextAssessmentCompletePending = true
+            assessmentClosed = "turn-boundary"
+        } else if (nextAssessmentStepCounter >= config.contextAwareness.assessmentStepLimit) {
+            nextCheckpointActive = false
+            nextAssessmentCompletePending = true
+            assessmentClosed = "step-limit"
+        }
+    }
+    const criticalThreshold = policy.thresholds.critical
+    let nextCriticalActive = state.contextAwareness.criticalActive
+    if (!freezeOrdinaryDecisions && criticalThreshold > 0)
+        nextCriticalActive = thresholdPct >= criticalThreshold
+    let nextManagementPhaseActive = state.contextAwareness.managementPhaseActive
+    let nextPhaseReason = state.phaseReason
+    let capacityEntered = false
+    if (!freezeOrdinaryDecisions && (capacity.kind === "reserve" || capacity.enabled)) {
+        if (capacityHeld === true && !state.contextAwareness.managementPhaseActive) {
+            // §3.3: capacity threshold overrides an open assessment checkpoint.
+            if (nextCheckpointActive) {
+                nextCheckpointActive = false
+                nextAssessmentStepCounter = 0
+                assessmentClosed = "capacity-override"
+            }
+            // C3: unconditionally clear a pending assessment notice — turn-boundary
+            // closure may have set it before capacity entry runs.
+            nextAssessmentCompletePending = false
+            if (!nextActivated) {
+                nextActivated = true
+                activationReason = "capacity-threshold"
+            }
+            nextManagementPhaseActive = true
+            nextPhaseReason = "capacity-threshold"
+            // H6: cycle count increments at EXIT (inject.ts), not entry (§3.6).
+            nextCounter = 0
+            nextAnchor = count // DD-1/B5: re-anchor at the live zeroing
+            nextNeedsDerive = false // CP-ctx-068 R2: a re-zeroing cancels a pending rebuild
+            nextInitManagementUsedThisEpoch = false
+            capacityEntered = true
+            durableReasons.push("capacity-entry")
+        }
+    }
+    // C3 (defect 13): a SIBLING of the capacity-entry gate, not nested inside it, so an
+    // active phase exits regardless of managementPhaseThreshold.
+    let nextStepsSinceManagement =
+        isNewTurn && !freezeOrdinaryDecisions ? 0 : state.stepsSinceManagement
+    let nextTurnBoundaryExit = state.turnBoundaryExit
+    let nextTurnBoundaryGeneration = state.turnBoundaryGeneration
+    let nextTurnBoundaryVoluntary = state.turnBoundaryVoluntary
+    let nextExecuteCompletedPendingExit = state.executeCompletedPendingExit
+    let nextCooldownPending = state.cooldownPending
+    let nextLastExitTier = state.lastExitTier
+    let nextCliManagementOccurredLastStep = state.cliManagementOccurredLastStep
+    let stickyBaselineAvertedPathAPin = false
+    let exitTier: ExitTier = null
+    let exited = false
+    if (nextManagementPhaseActive && !freezeOrdinaryDecisions) {
+        // C1 (§3.5): consume the promote-management signal for this step before exit
+        // evaluation. Its clear is part of the exit computation, not a separate write.
+        const cliManaged = state.cliManagementOccurredLastStep
+        nextCliManagementOccurredLastStep = false
+        // Surface 7 (observability only): the sticky baseline suppressed a stale-high
+        // reading that WOULD have hit PATH A on the raw scan. Not a discriminator.
+        stickyBaselineAvertedPathAPin =
+            managementPhaseThreshold > 0 &&
+            rawThresholdPct >= managementPhaseThreshold &&
+            capacityHeld === false
+        const exitResult = evaluateExitCondition({
+            compact: effectiveMode === "compact",
+            noticeEvidence:
+                !managementEntryNoticePending &&
+                (!managementNoticeGated || state.noticeDelivery.managementEvidence),
+            capacityHeld,
+            thresholdPct,
+            managementPhaseThreshold,
+            turnBoundaryExit: state.turnBoundaryExit,
+            turnBoundaryGeneration: state.turnBoundaryGeneration,
+            turnBoundaryVoluntary: state.turnBoundaryVoluntary,
+            managementActivityGeneration: state.managementActivityGeneration,
+            lastStepHadManagementTool: state.lastStepHadManagementTool,
+            lastManagementSucceeded: state.lastManagementSucceeded,
+            stepsSinceManagement: nextStepsSinceManagement,
+            sunsetTurns: config.contextAwareness.sunsetSteps,
+            cliManagementOccurred: cliManaged,
+            executeCompleted: state.executeCompletedPendingExit,
+            stagedOpsEmpty: state.stagedOps.length === 0,
+        })
+        nextStepsSinceManagement = exitResult.newStepsSinceManagement
+        if (exitResult.turnBoundaryConsumed) {
+            nextTurnBoundaryExit = false
+            nextTurnBoundaryGeneration = null
+            // A matching Tier-2 candidate carries its grade through overflow to inject;
+            // stale / non-Tier-2 signals are fully cleared now.
+            nextTurnBoundaryVoluntary = exitResult.admittedTurnBoundaryGrade === "V"
+        }
+        if (exitResult.executeCompletedConsumed) nextExecuteCompletedPendingExit = false
+        if (exitResult.shouldExit) {
+            // Phase preservation: managementPhaseActive stays true while cooldownPending
+            // is set, so inject.ts's threshold gate can fire the cooldown and clear it.
+            nextCooldownPending = true
+            nextLastExitTier = exitResult.exitTier
+        }
+        exitTier = exitResult.exitTier
+        exited = exitResult.shouldExit
+    }
+    let nextAdvisoryShown = state.contextAwareness.advisoryShown
+    const advisoryRearmed =
+        !freezeOrdinaryDecisions &&
+        nextAdvisoryShown &&
+        policy.thresholds.advisory > 0 &&
+        thresholdPct < policy.thresholds.advisory
+    if (advisoryRearmed) nextAdvisoryShown = false
+    let nextManagementPhaseShown = state.contextAwareness.managementPhaseShown
+    const managementPhaseRearmed =
+        !freezeOrdinaryDecisions &&
+        nextManagementPhaseShown &&
+        (capacity.kind === "reserve" || capacity.enabled) &&
+        capacityHeld === false
+    if (managementPhaseRearmed) nextManagementPhaseShown = false
+    let nextCriticalShown = state.contextAwareness.criticalShown
+    const criticalRearmed =
+        !freezeOrdinaryDecisions &&
+        nextCriticalShown &&
+        criticalThreshold > 0 &&
+        thresholdPct < criticalThreshold
+    if (criticalRearmed) nextCriticalShown = false
+    return {
+        effectiveMode,
+        accumulationInterval,
+        managementPhaseThreshold,
+        criticalThreshold,
+        nextCounter,
+        nextAnchor,
+        nextNeedsDerive,
+        nextActivated,
+        nextCriticalActive,
+        nextManagementPhaseActive,
+        nextAdvisoryShown,
+        nextManagementPhaseShown,
+        nextCriticalShown,
+        nextCheckpointActive,
+        nextCheckpointEpoch,
+        nextInitManagementUsedThisEpoch,
+        nextAssessmentStepCounter,
+        nextAssessmentCompletePending,
+        nextPhaseReason,
+        nextStepsSinceManagement,
+        nextTurnBoundaryExit,
+        nextTurnBoundaryGeneration,
+        nextTurnBoundaryVoluntary,
+        nextExecuteCompletedPendingExit,
+        nextCooldownPending,
+        nextLastExitTier,
+        nextCliManagementOccurredLastStep,
+        stickyBaselineAvertedPathAPin,
+        activationReason,
+        checkpointFired,
+        assessmentClosed,
+        capacityEntered,
+        exitTier,
+        exited,
+        advisoryRearmed,
+        managementPhaseRearmed,
+        criticalRearmed,
+        durableReasons,
     }
 }

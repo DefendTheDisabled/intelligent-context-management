@@ -12,11 +12,11 @@ import { applyManagement } from "../lib/messages/apply-management.js"
 import { buildManagementActiveView } from "../lib/messages/target-classification.js"
 import { buildRawMessageIndex, getCanonicalBody } from "../lib/messages/active-representation.js"
 import { validateOutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph.js"
-import { createSessionForkedHandler } from "../lib/fork.js"
 import type { OrdinaryCounterRegistry } from "../lib/accounting/ordinary-body-counter.js"
 import type { ManageToolContext } from "../lib/tools/types.js"
-import type { OrdinaryReadingIdentity, SessionState, WithParts } from "../lib/state/types.js"
+import type { OrdinaryReadingIdentity, WithParts } from "../lib/state/types.js"
 import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
 
 // The v6 subprocess overlays the real pinned producer. CP-ctx-053's ordinary-currency helpers
 // did not exist at that pin and are not a dependency of the historical producer, so do not pull
@@ -134,6 +134,9 @@ export function productionFixture(options: {
     }
     const ready = () => {
         state.contextAwareness.managementPhaseActive = true
+        // R47: standalone kernel fixtures seed addresses before invoking the real tools.
+        // Production receives these addresses from Core, not this test allocator.
+        assignMessageRefs(state, raw)
         state.currentStep = stepChronology(state, raw, new Set()).total
         syncToolCache(state, config, logger, raw, new Set())
     }
@@ -247,24 +250,9 @@ export async function cold(f: ReturnType<typeof productionFixture>, raw = f.raw)
     return { state, config: f.config, logger: f.logger }
 }
 
-export async function forkAndCold(f: Pick<ReturnType<typeof productionFixture>, "state" | "config" | "logger">, raw: WithParts[]) {
-    const targetSessionID = `${f.state.sessionId}-child-${randomUUID()}`
-    const childRaw = structuredClone(raw)
-    const messageIDMap: Record<string, string> = {}
-    const partIDMap: Record<string, string> = {}
-    for (const m of childRaw) {
-        messageIDMap[m.info.id] = `child-${m.info.id}`
-        m.info.id = messageIDMap[m.info.id]
-        for (const p of m.parts) { partIDMap[p.id] = `child-${p.id}`; p.id = partIDMap[p.id] }
-    }
-    const sessions = new Map<string, SessionState>([[f.state.sessionId!, f.state]])
-    const client: any = { session: { messages: async ({ path }: any) => ({ data: path.id === targetSessionID ? childRaw : raw }) } }
-    await createSessionForkedHandler(client, sessions, f.logger)({ sourceSessionID: f.state.sessionId!, targetSessionID,
-        messageIDMap, partIDMap, copiedCallIDs: raw.flatMap((m) => m.parts.flatMap((p) => p.type === "tool" ? [p.callID] : [])),
-    })
-    const child = createSessionState()
-    child.sessionId = targetSessionID
-    assert.ok(await restoreFromPersistence(child, targetSessionID, f.logger, childRaw), "real fork handler published a loadable child")
-    assert.equal(child.persistedStateUnreadable, null)
-    return { state: child, config: f.config, logger: f.logger, raw: childRaw }
+/** R47: a graph-only projection/serializer fixture, NOT Core fork or custody acceptance.
+ * Lazy so the independent pinned-v6 producer never loads current graph dependencies. */
+export async function projectedForkAndCold(f: Pick<ReturnType<typeof productionFixture>, "state" | "config" | "logger">, raw: WithParts[]) {
+    const { projectGraphAndCold } = await import("./cp054-projected-fork-fixture.js")
+    return projectGraphAndCold(f, raw)
 }

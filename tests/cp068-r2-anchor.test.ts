@@ -13,10 +13,8 @@ import assert from "node:assert/strict"
 import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
 import { settleAppliedReset } from "../lib/state/phase-lifecycle.js"
-import { applyOverflowProtection } from "../lib/messages/overflow-protection.js"
-import { createChatMessageTransformHandler, preflightOverflowAccounting, updateContextUsage } from "../lib/hooks.js"
-import { createSessionForkedHandler } from "../lib/fork.js"
-import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
+import { enterOverflowPhase, projectOverflow } from "../lib/messages/overflow-protection.js"
+import { enterCapacityPhaseOnFigure, preflightOverflowAccounting, updateContextUsage } from "../lib/hooks.js"
 import { LEGACY_BODY_PROFILE_ID } from "../lib/state/ordinary-counter-epoch.js"
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
@@ -240,12 +238,16 @@ describe("CP-ctx-068 R2 - re-zeroing cancels the rebuild (T9d, T9f)", () => {
         overflowConfig.contextAwareness.overflowProtection = { enabled: true, safetyMargin: 2_000, operationalRoom: 4_000,
             deprioritizeBelowTokens: 100, maxWithheldOutputs: 16, reRunSafeTools: ["read", "grep", "glob", "list"],
             excludedTools: [] }
-        const result = applyOverflowProtection(fresh, p.logger, overflowConfig, [...p.msgs], new Set())
-        assert.equal(result.triggered, true, "premise: overflow triggered")
+        // R47: this is the retained entry/anchor KERNEL, not a v1 request writer.
+        // Actual Native floor/proof/directive joins are exercised separately by
+        // host-v2-r47-reset-floor; do not fabricate an O writeback here.
+        const projection = projectOverflow(fresh, overflowConfig, [...p.msgs], new Set())!
+        assert.ok(projection.projected > projection.triggerThreshold, "premise: overflow triggered")
+        enterOverflowPhase(fresh, projection.projected, p.logger)
         assert.equal(fresh.phaseReason, "overflow", "premise: overflow entered its phase")
         assert.equal(fresh.accumulationNeedsDerive, false)
         assert.equal(fresh.accumulationCounter, 0)
-        assert.equal(fresh.accumulationAnchor, result.projectedAfter)
+        assert.equal(fresh.accumulationAnchor, projection.projected)
         assert.equal(savedAnchor(fresh), fresh.contextAwareness.lastTokenCount,
             "the save follows the zeroed counter, not the restored 30,011")
     })
@@ -312,12 +314,14 @@ describe("CP-ctx-068 R2 - frozen steps (T9g)", () => {
     }
 })
 
-describe("CP-ctx-068 R2 - declined first step and overflow writeback (T9h boundary)", () => {
-    it("T9h: a declined first step in an open phase, an overflow writeback, then a counted step - difference recorded", async () => {
-        // A step whose HOLD walk cannot count declines (`sync.ts` readingUsable:false), writes no
-        // count and so postpones the rebuild. Overflow then writes its projection as the count and,
-        // with a phase already open, does not re-zero. The running process counts from that
-        // projection; the rebuild nets across it. CP residual (a)'s boundary: recorded, not owed.
+describe("CP-ctx-068 R2 - declined first counted step (T9h kernel)", () => {
+    it("T9h: declined HOLD steps preserve the rebuild; the first countable step rebuilds once", async () => {
+        // RETIRE_H: the former case invoked v1's projection-to-D writer and recorded
+        // its accepted O-writeback residual, not a promised equality. R47 deletes that
+        // producer; CP074 §2.8 keeps D separate from native N/P. Do not emulate it with
+        // a scalar write. This retains the SAME declined-reading/rebuild kernel only.
+        // Actual application-anchor/cold-rebuild coverage is separately named in
+        // host-v2-a3-phaseb-c14: "C14 real M2a application anchor" (both routes).
         const BOOM = "BOOM-UNCOUNTABLE"
         let failing = false
         const { registry } = await injectedModernRegistry({ primitive: (text) => {
@@ -332,43 +336,40 @@ describe("CP-ctx-068 R2 - declined first step and overflow writeback (T9h bounda
             s.contextAwareness.activated = true
             s.contextAwareness.managementPhaseActive = true
             s.phaseReason = "optimization-checkpoint"
-            s.modelContextLimit = s.modelInputLimit = 105_000
-            s.contextAwareness.usableCapacity = 105_000
         }
         p.n++
         p.msgs.push(userMessage(p.sid, `w${p.n}`, p.n * 100,
             [{ id: `w${p.n}-text`, type: "text", text: `${BOOM} ${"growth ".repeat(3_000)}` }]))
-        const overflowConfig: any = deepCloneConfig(defaultConfig)
-        overflowConfig.contextAwareness.overflowProtection = { enabled: true, safetyMargin: 2_000, operationalRoom: 4_000,
-            deprioritizeBelowTokens: 100, maxWithheldOutputs: 16, reRunSafeTools: ["read"], excludedTools: ["read"] }
         failing = true
-        for (const s of [p.state, fresh]) {
-            accept(s, p.logger, [...p.msgs])
-            assert.equal(s.contextAwareness.lastTokenCount, 100_019, "the declined step writes no count")
-            assert.equal(s.overflowBoundEffects.fullProjectionRequired, true, "premise: the step declined")
-            const result = applyOverflowProtection(s, p.logger, overflowConfig, [...p.msgs], new Set())
-            assert.equal(result.triggered, true, "premise: overflow wrote its projection")
-            assert.equal(s.phaseReason, "optimization-checkpoint", "an open phase is not re-zeroed")
-        }
-        assert.equal(fresh.accumulationNeedsDerive, true, "the declined step postponed the rebuild")
-        const projection = fresh.contextAwareness.lastTokenCount!
-        assert.equal(p.state.contextAwareness.lastTokenCount, projection)
-        assert.ok(projection > 100_019, "premise: the projection is above the held count")
+        for (let attempt = 0; attempt < 2; attempt++)
+            for (const s of [p.state, fresh]) {
+                accept(s, p.logger, [...p.msgs])
+                assert.equal(s.contextAwareness.lastTokenCount, 100_019, "a declined step writes no count")
+                assert.equal(s.overflowBoundEffects.fullProjectionRequired, true, "premise: the step declined")
+                assert.equal(s.phaseReason, "optimization-checkpoint", "decline does not re-zero the open phase")
+                assert.equal(s.accumulationCounter, s === fresh ? 0 : 50_008)
+            }
+        assert.equal(fresh.accumulationNeedsDerive, true, "declined steps postpone the rebuild")
+        assert.equal(savedAnchor(fresh), 50_011, "a save while declined retains the pending anchor")
         failing = false
         for (const s of [p.state, fresh]) accept(s, p.logger, [...p.msgs])
         const count = fresh.contextAwareness.lastTokenCount!
         assert.equal(p.state.contextAwareness.lastTokenCount, count)
-        assert.ok(count > 100_019 && count < projection, `premise: the counted step lands between (${count})`)
+        assert.ok(count > 100_019, `premise: the first countable HOLD walk includes growth (${count})`)
         assert.equal(fresh.accumulationNeedsDerive, false)
-        assert.equal(p.state.accumulationCounter, 50_008, "the running process ignores the fall from the projection")
-        assert.equal(fresh.accumulationCounter, count - 50_011, "the rebuild nets across the writeback")
-        assert.equal(fresh.accumulationCounter - p.state.accumulationCounter, count - 100_019,
-            "recorded difference: the held count's rise to the counted step")
+        assert.equal(p.state.accumulationCounter, 50_008 + count - 100_019)
+        assert.equal(fresh.accumulationCounter, count - 50_011, "the rebuild includes the formerly declined growth once")
+        assert.equal(fresh.accumulationCounter, p.state.accumulationCounter)
+        for (const s of [p.state, fresh]) {
+            accept(s, p.logger, [...p.msgs])
+            assert.equal(s.accumulationCounter, count - 50_011, "re-reading the same held step adds no second charge")
+            assert.equal(savedAnchor(s), 50_011)
+        }
     })
 })
 
 describe("CP-ctx-068 R2 - late capacity entry over a pending rebuild (T9f)", () => {
-    it("T9f: the transform's late capacity entry clears a pending rebuild; the save follows the zeroed counter", async () => {
+    it("T9f: retained late capacity entry clears a pending rebuild; the save follows the zeroed counter", async () => {
         // The late entry (`enterCapacityPhaseOnFigure`) fires on the next-request figure N after
         // accounting. Accounting reaches the rebuild on any counted step, so the rebuild is still
         // pending at the entry only when the step declined: here, a HOLD walk that cannot count.
@@ -401,16 +402,19 @@ describe("CP-ctx-068 R2 - late capacity entry over a pending rebuild (T9f)", () 
         c.contextAwareness.thresholds = { advisory: 0, managementPhase: 90, critical: 99 }
         c.contextAwareness.overflowProtection = { enabled: true, safetyMargin: 2_000, operationalRoom: 4_000,
             deprioritizeBelowTokens: 100, maxWithheldOutputs: 16, reRunSafeTools: ["read"], excludedTools: ["read"] }
-        const client: any = {
-            session: { messages: async () => ({ data: p.msgs }), prompt: async () => {}, get: async () => ({ data: {} }) },
-            tui: { showToast: async () => {} },
-            config: { providers: async () => ({ data: { default: {}, providers: [{ id: A.providerId, models: {
-                [A.modelId]: { id: A.modelId, providerID: A.providerId, api: { id: A.apiModelId },
-                    limit: { context: LIMIT, input: LIMIT, output: 1_000 } } } }] } }) },
-        }
         failing = true
-        await createChatMessageTransformHandler(client, new Map([[p.sid, fresh]]), p.logger, c)({},
-            { messages: structuredClone(p.msgs) })
+        accept(fresh, p.logger, [...p.msgs])
+        assert.equal(fresh.accumulationNeedsDerive, true, "the real declined accounting step leaves entry work to do")
+        const projection = projectOverflow(fresh, c, [...p.msgs], new Set())!
+        const figure = projection.projected - projection.components.futureIcmInjection - projection.components.messageIdTags
+        assert.ok(figure >= LIMIT * .9 && projection.projected <= projection.triggerThreshold,
+            "the actual projection crosses capacity, not overflow")
+        // Explicit input to the RETAINED ENTRY KERNEL, not a Native N publisher
+        // or an O-count adoption. Native publication is separately exercised in
+        // cp067-capacity-figure's actual A3/Core projections.
+        fresh.nextRequestEstimate = { count: figure, currency: "r2-entry-kernel-fixture",
+            requiresPValuation: false, imageMediaTokens: projection.components.imageMediaTokens }
+        enterCapacityPhaseOnFigure(fresh, c, p.logger, false)
         const entry = p.logger.events.find((e: any) => e.message === "Management cycle entered")
         assert.equal(entry?.fields.source, "capacity-figure", "premise: the LATE entry fired, not accounting's")
         assert.equal(fresh.contextAwareness.lastTokenCount, 100_019, "premise: the declined step wrote no count")
@@ -446,52 +450,10 @@ describe("CP-ctx-068 R2 - awareness disabled (T9h)", () => {
     })
 })
 
-/** OpenCode's fork copy (`session.ts:985-1020`): fresh IDs, remapped parentID. */
-function forkCopy(raw: readonly WithParts[]) {
-    const copied = structuredClone(raw) as WithParts[]
-    const messageIDMap: Record<string, string> = {}
-    const partIDMap: Record<string, string> = {}
-    for (const m of copied) messageIDMap[m.info.id] = `child-${m.info.id}`
-    for (const m of copied) {
-        m.info.id = messageIDMap[m.info.id]
-        const info = m.info as any
-        info.sessionID = `${info.sessionID}-child`
-        if (info.parentID && messageIDMap[info.parentID]) info.parentID = messageIDMap[info.parentID]
-        for (const part of m.parts as any[]) {
-            partIDMap[part.id] = `child-${part.id}`
-            part.id = partIDMap[part.id]
-        }
-    }
-    const copiedCallIDs = copied.flatMap((m) => m.parts.flatMap((part: any) => (part.type === "tool" ? [part.callID] : [])))
-    return { childRaw: copied, messageIDMap, partIDMap, copiedCallIDs }
-}
-
-describe("CP-ctx-068 Fork (T19)", () => {
-    for (const kind of KINDS) {
-        it(`T19 (${kind}): a full fork transfers an active hold and its reasoning carry; the child restores both`, async () => {
-            const p = await start(kind, [50_003, 100_011])
-            p.state.contextAwareness.overflowReasoningCarry = 321
-            armPostManagementBaseline(p.state, p.msgs, 90_017, 9)
-            assert.equal(p.state.contextAwareness.postManagementBaseline?.overflowReasoningCarry, 321, "premise")
-            const targetSessionID = `${p.sid}-child`
-            const copy = forkCopy(p.msgs)
-            const client: any = { session: { messages: async ({ path }: any) =>
-                ({ data: path.id === targetSessionID ? copy.childRaw : p.msgs }) } }
-            await createSessionForkedHandler(client, new Map([[p.sid, p.state]]), p.logger)({
-                sourceSessionID: p.sid, targetSessionID, messageIDMap: copy.messageIDMap,
-                partIDMap: copy.partIDMap, copiedCallIDs: copy.copiedCallIDs })
-            const child = createSessionState(p.state.ordinaryCounters)
-            child.sessionId = targetSessionID
-            assert.ok(await restoreFromPersistence(child, targetSessionID, p.logger, copy.childRaw), "premise: child sidecar")
-            assert.equal(child.persistedStateUnreadable, null)
-            assert.equal(child.ordinaryCounterEpoch, p.state.ordinaryCounterEpoch, "premise: the child keeps the epoch")
-            const hold = child.contextAwareness.postManagementBaseline
-            assert.equal(hold?.active, true, "the hold transferred and restored")
-            assert.equal(hold?.baselineCount, 90_017)
-            assert.equal(hold?.anchorMessageId, "child-a2")
-            assert.equal(hold?.overflowReasoningCarry, 321, "its carry travels with it")
-            assert.equal(child.contextAwareness.overflowReasoningCarry, 321)
-            assert.equal(child.accumulationAnchor, undefined, "a fork starts its accumulation afresh")
-        })
-    }
-})
+// RETIRE_H (T19 legacy + modern): live v1 fork custody's bound HOLD/carry copy is
+// not a native duty. CP074 §2.8/R76 unbinds every copied reading; §2.14 stores no
+// HOLD; §2.15 recomputes readings/baseline and explicitly loses the sticky HOLD.
+// Native current-epoch/stats + no-HOLD fork coverage lives in cp065-epoch-compatibility;
+// actual removal-credit discrimination is host-v2-accounting-kernel's two "R76"
+// cases. Historical conversion remains M3's input/report boundary, not an owed
+// six-API custody facade. The pure same-currency HOLD/restart kernels above remain.

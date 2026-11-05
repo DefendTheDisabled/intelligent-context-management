@@ -6,7 +6,6 @@ import { createTestSessionState as createSessionState } from "./ordinary-epoch-f
 import { computeOrderedPartIdsFingerprint } from "../lib/state/fingerprints.js"
 import { buildManagementActiveView } from "../lib/messages/target-classification.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
-import { applyOverflowProtection } from "../lib/messages/overflow-protection.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { createCompressTool } from "../lib/tools/compress.js"
 import { defaultConfig } from "../lib/config.js"
@@ -70,7 +69,7 @@ it("actual whole-message promotion shares one body view across every part", asyn
     assert.equal(hashes, 1, "inner compound promotion must not rebuild or rehash the same view")
 })
 
-it("overflow uses the render snapshot's original raw and shared prefix memo, independently of withholding", async () => {
+it("the render snapshot reuses original raw and one prefix memo independently of withholding", async () => {
     const { state, messages, calls } = fixture()
     state.overflowWithheldCallIds.add(calls[0])
     state.overflowWithheldOutputs.set(calls[0], { tool: "read", tokenCount: 10, family: "read", recovery: "rerun", tier: 1 } as any)
@@ -99,9 +98,9 @@ it("overflow uses the render snapshot's original raw and shared prefix memo, ind
         assert.equal(independent.get(calls[0])?.kind, "journal-body")
         assert.equal(independent.get(calls[2])?.kind, "raw-terminal")
         assert.strictEqual(snapshot.resolveUnwithheldActive(), independent)
-        let resolved = 0
-        applyOverflowProtection(state, logger, config, messages, snapshot.view.omittedMessageIds, undefined, () => { resolved++; return snapshot.resolveUnwithheldActive() })
-        assert.equal(resolved, 1, "real withheld reapply resolves the supplied authority")
+        // R47 retires the v1 request writer and its resolver-callback invocation.
+        // The retained render/resolver and in-memory settlement remain component
+        // subjects here; this does not claim Core record retirement or native bytes.
         assert.equal(state.overflowWithheldCallIds.has(calls[0]), false, "managed body retires withholding")
         assert.equal(state.overflowWithheldCallIds.has(calls[2]), true, "an unmanaged withheld output stays withheld")
         assert.equal((raw[0].parts[1] as any).state.output, "RAW")

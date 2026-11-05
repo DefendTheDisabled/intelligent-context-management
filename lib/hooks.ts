@@ -12,15 +12,12 @@ import {
     type RemovalAdjustment,
     type ScopedRemovalAccounting,
 } from "./accounting/removal-guard"
-import { selectReplayedRequestModel } from "./messages/replayed-reasoning"
 import type { OpencodeClient } from "@opencode-ai/sdk"
-import { refreshToolCacheValuation } from "./state/tool-cache"
 import type {
     ContextUsageTransition,
     EnrolledContextAwarenessPolicy,
     ModelLimitIdentity,
     OrdinaryReadingIdentity,
-    OverflowWarning,
     OverflowProjectionProfile,
     SessionState,
     WithParts,
@@ -29,7 +26,6 @@ import type { PluginInput } from "@opencode-ai/plugin"
 import type { ConfigProvidersResponses, Model, Provider } from "@opencode-ai/sdk/v2"
 import type { Logger } from "./logger"
 import type { PluginConfig } from "./config"
-import { deriveEffectiveProtection } from "./effective-protection"
 import {
     bodyProtectedColumnApplies,
     compressedBlocksProtected,
@@ -40,18 +36,10 @@ import {
     resolveEnrolledContextAwarenessPolicy,
 } from "./config"
 import { logEnrolledContextAwarenessPolicy, normalizeDisabledAgentNames } from "./enrollment"
-import { syncToolCache } from "./state/tool-cache"
-import {
-    applyManagement,
-    applyOverflowProtection,
-    deriveCurrentCompressionSnapshot,
-    insertManagementContext,
-} from "./messages"
 import {
     projectOverflow,
     resolveOverflowAnchorIndex,
     resolveOverflowCounterIdentity,
-    resolveStepOverflowCounter,
     resolveQueueCurrencyIdentity,
 } from "./messages/overflow-protection"
 import {
@@ -65,11 +53,6 @@ import {
 import { LEGACY_BODY_PROFILE_ID } from "./accounting/legacy-body-counter"
 import { computeJournalReconciliation } from "./messages/journal-reconciliation"
 import { createCertifiedSiblingValuer } from "./messages/certified-closure-valuation"
-import {
-    buildToolIdList,
-    capturePresentationCoordinate,
-    stripHallucinations,
-} from "./messages/utils"
 import {
     computeReconciliation,
     selectProviderReading,
@@ -85,15 +68,9 @@ import {
 } from "./state/ordinary-counter-epoch"
 import { observeReadingCurrency, sameAcceptedReadingBinding } from "./state/reading-provenance"
 import { recomposeStagedPlan } from "./state/bind"
-import { reconcileInitControlRecord } from "./state/init-control"
 import { renderSystemPrompt } from "./prompts"
-import {
-    checkResetFirstPresentation,
-    corroboratePendingResetInvoker,
-    reconcileResetInvoker,
-} from "./messages/reset-carrier"
-import { readTransformInput, effectiveDelivery } from "./request-context"
-import { refreshTransformRequestMode, resolveRequestMode } from "./request-mode"
+import { effectiveDelivery } from "./request-context"
+import { resolveRequestMode } from "./request-mode"
 import { capacityThresholdHolds, resolveCapacityThreshold } from "./compact-threshold"
 import { handleStatsCommand } from "./commands/stats"
 import { handleContextCommand } from "./commands/context"
@@ -101,7 +78,6 @@ import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
 import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
-import { stepChronology, toolStepsByPartKey } from "./state/utils"
 import {
     capturePreApplyEvidence,
     postApplyThresholdPct,
@@ -109,9 +85,8 @@ import {
     qualifiesForResetCompletion,
     resolveManagementCapabilities,
 } from "./state/reset-eligibility"
-import { flushPendingPersistence, markPersistPending } from "./state/persistence"
+import { markPersistPending } from "./state/persistence"
 import {
-    clearStagedOps,
     installStagedQueue,
     logQueueExecuted,
     prepareDegradedCommitCandidate,
@@ -121,23 +96,10 @@ import {
     type ApplyStagedQueueResult,
     type RealSummaryValuation,
 } from "./state/staged-queue"
-import { clearLanePoison, isLanePoisoned } from "./state/mutation-lane"
-import {
-    classifyAsyncCallbacks,
-    isClassifiedAsyncCallback,
-    reconcileRestoredRegionEvidence,
-    type ActiveAsyncRegion,
-} from "./messages/async-task-return"
-import { buildAsyncRegionContext, materializeRegionAt } from "./messages/target-classification"
-import type { AsyncRegionListInput } from "./messages/inject"
-import { buildTopologyView, callbackVerdictsFrom } from "./messages/topology-adapter"
 import {
     bindPreparedQueue,
     COMMIT_BOUNDARY_UNRESOLVED,
-    COMMIT_DEGRADED_USER_WARNING,
-    resolveRequestTailBoundary,
 } from "./state/bind"
-import { buildUnrenderableBlocksWarning } from "./state/compress-journal"
 import { measureMessageTokensFor } from "./tools/compress"
 import {
     projectionBindInputsFor,
@@ -145,13 +107,13 @@ import {
     valueStagedQueueInProjectionCurrency,
     type ProjectionQueueEffect,
 } from "./tools/projection-queue-valuation"
-import {
-    activeOrdinaryCounter,
-    countBody,
-    prepareOrdinaryDependencies,
-} from "./state/ordinary-accounting"
-import { evaluateExitCondition } from "./state/phase-transitions"
+import { activeOrdinaryCounter } from "./state/ordinary-accounting"
 import { clearTurnBoundary, completeAppliedReset } from "./state/phase-lifecycle"
+import {
+    recordAccumulationZeroing,
+    recordPhaseZeroings,
+    type PhaseZeroingEvents,
+} from "./state/accumulation-zeroing"
 import {
     armPostManagementBaseline,
     estimatePostAnchorGrowth,
@@ -159,32 +121,15 @@ import {
     // reimplemented so the binder's lineage decision cannot drift from the producer that
     // actually performs the release.
     isAtOrBeforeAnchor,
-    maxRealMessageCreatedAt,
-    resolvePostManagementUsage,
-    validateRestoredBaseline,
 } from "./state/post-management-baseline"
-import {
-    assignMessageRefs,
-    insertMessageIdContext,
-    reconcileTransformNumbering,
-} from "./message-ids"
-import { historyHoldsNotice } from "./messages/notice"
-import { beginNoticePreparation, observeNoticePresentation } from "./state/notice-delivery"
-import { storePreparedNotice } from "./messages/stored-notices"
-import { MESSAGE_REF_PATTERN_SOURCE } from "./ref-grammar"
-import { getLastUserMessage, getDisplayCeiling } from "./shared-utils"
+import { getDisplayCeiling } from "./shared-utils"
 import { sendIgnoredMessage } from "./ui/notification"
 import {
     getCurrentParams,
-    getAssistantReasoningTokens,
     hasTokenizedAssistantUsage,
     observeAppliedCallFirstTransform,
-    resolveOverflowTokenCounter,
     type OverflowTokenCounter,
 } from "./token-utils"
-
-const COMPACTION_AUTO_ON_WARNING =
-    "[ICM] OpenCode auto-compaction detected; it needs to be disabled for ICM to function optimally. If left enabled, it will reduce agent context windows and degrade ICM performance."
 
 export type TerminalAssistantGrade = "V" | "I" | null
 
@@ -970,27 +915,6 @@ export function applyQueueOnOverflowPreflight(
     return applied
 }
 
-async function emitUserFacingWarnings(
-    client: any,
-    sessionID: string,
-    state: SessionState,
-    messages: WithParts[],
-    logger: Logger,
-    warnings: Pick<OverflowWarning, "message">[],
-): Promise<void> {
-    if (warnings.length === 0) return
-    if (typeof client?.session?.prompt !== "function") {
-        logger.debug("ICM warning emission skipped — client.session.prompt unavailable", {
-            count: warnings.length,
-        })
-        return
-    }
-    const params = getCurrentParams(state, messages, logger)
-    for (const warning of warnings) {
-        await sendIgnoredMessage(client, sessionID, warning.message, params, logger)
-    }
-}
-
 /**
  * Extract token usage from the last assistant message and update context awareness state.
  *
@@ -1101,6 +1025,13 @@ export function updateContextUsage(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     isNewTurn: boolean,
+    binding?: {
+        selected: import("./messages/sync").ProviderReadingSelection | null
+        deferPhasePolicy?: boolean
+        resumeUnestablished?: boolean
+        positionGrowth?: boolean
+        journalReconciliation?: import("./messages/sync").ReconciliationInput["journalReconciliation"]
+    },
 ): boolean {
     observeAppliedCallFirstTransform(state, config)
     // C-4 — retire LAST step's counter identity before any guard can return.
@@ -1144,7 +1075,9 @@ export function updateContextUsage(
     // Currency observation is shared with overflow-only operation. It establishes no ordinary
     // phase decision by itself; the enabled path below hands the same selected reading to the
     // pure reconciliation.
-    const ordinary = observeOrdinaryCurrency(state, messages)
+    const ordinary = binding ? { selected: binding.selected,
+        currency: binding.selected ? observeReadingCurrency(state, messages, binding.selected) : null } :
+        observeOrdinaryCurrency(state, messages)
     // B3: carry the accounting decision's freeze to the late capacity-entry seam.
     const freezeOrdinaryDecisions = ordinary.currency?.requestMismatch === true
 
@@ -1308,6 +1241,9 @@ export function updateContextUsage(
         messages,
         compressionOmittedMessageIds,
         isNewTurn,
+        deferPhasePolicy: binding?.deferPhasePolicy,
+        resumeUnestablished: binding?.resumeUnestablished,
+        positionGrowth: binding?.positionGrowth,
         selectedReading: ordinary.selected,
         ordinaryCurrency: ordinary.currency ?? {
             identity: fallbackIdentity,
@@ -1318,9 +1254,9 @@ export function updateContextUsage(
             // No usable reading is not loss of retained evidence; PA-3 creates no transition.
             binding: state.acceptedReadingBinding,
         },
-        journalReconciliation: (cutoff) =>
+        journalReconciliation: binding?.journalReconciliation ?? ((cutoff) =>
             computeJournalReconciliation({ state, messages, counter: overflowCounter, cutoff,
-                appliedCallPlaceholders: config.tools?.settings?.appliedCallPlaceholders }),
+                appliedCallPlaceholders: config.tools?.settings?.appliedCallPlaceholders })),
     })
 
     // §9.3/§9.4 bound effects are carried on BOTH branches — the conservative-unknown
@@ -1404,7 +1340,14 @@ export function updateContextUsage(
     }
 
     // --- applier (the ONLY writer of accounting-mutated fields) ------------
-    applyContextUsageTransition(state, outcome.transition)
+    // R41 Phase A: the zeroings this transition applies arrive as typed source events - the currency
+    // relation that sets `resetsAccumulation` in the pure reconciliation, and its own checkpoint and
+    // capacity diagnostics - never inferred from a counter or phase-flag difference.
+    applyContextUsageTransition(state, outcome.transition, {
+        resetsAccumulation: outcome.diagnostics.resetsAccumulation,
+        checkpointFired: outcome.diagnostics.checkpointFired,
+        capacityEntered: outcome.diagnostics.capacityEntered,
+    })
 
     // CP-ctx-058 §5.3 step 1 — "finalize the base from the same transition before mutation."
     //
@@ -1495,6 +1438,7 @@ export function enterCapacityPhaseOnFigure(
     state.accumulationAnchor = storedCount
     state.accumulationNeedsDerive = false // CP-ctx-068 R2: a re-zeroing cancels a pending rebuild
     state.initManagementUsedThisEpoch = false
+    recordAccumulationZeroing(state, "capacity-entry")
     markPersistPending(state, "capacity-entry")
     // Use accounting's event vocabulary/conditions so the field census sees this entry.
     if (hadCheckpoint) logger.info("Assessment closed — capacity threshold override")
@@ -1543,6 +1487,7 @@ export function enterCapacityPhaseOnFigure(
 export function applyContextUsageTransition(
     state: SessionState,
     transition: ContextUsageTransition,
+    zeroings?: PhaseZeroingEvents,
 ): void {
     const ordinary = transition.ordinary
     const previousEpoch = state.ordinaryCounterEpoch
@@ -1601,6 +1546,11 @@ export function applyContextUsageTransition(
     for (const reason of transition.application.durableReasons) {
         markPersistPending(state, reason)
     }
+
+    // R41 Phase A: the applier records the zeroing facts it was told of (process-only; see
+    // `accumulation-zeroing.ts`), so it stays the only writer of an accounting step's state. A caller
+    // that passes none records none.
+    if (zeroings) recordPhaseZeroings(state, zeroings)
 }
 
 /**
@@ -2288,6 +2238,7 @@ function applyCurrencyMetadataOnly(
         state.accumulationAnchor = undefined
         state.accumulationNeedsDerive = false
         state.accumulationAnchorNeedsReset = true
+        recordAccumulationZeroing(state, "currency-transition")
     }
     if (currency.relation !== "same" || bindingChanged) {
         markPersistPending(state, `ordinary-counter-epoch-${currency.relation}`)
@@ -2306,6 +2257,55 @@ function applyCurrencyMetadataOnly(
         identity: currency.identity,
         counterEpoch: currency.epoch,
     })
+}
+
+/** Pure rendering shared by the v1 system hook and v2's context hook. The latter
+ * must not run v1's sidecar restore or model-limit hydration just to render text. */
+export function renderIcmSystemPrompt(
+    state: SessionState,
+    config: PluginConfig,
+): string | undefined {
+    const promptCapabilities = resolveManagementCapabilities(state, config)
+    const resolvedMode = state.resolvedMode
+    const flags = {
+        prune: promptCapabilities.prune,
+        distill: promptCapabilities.distill,
+        compress: promptCapabilities.compress,
+        appliedCallPlaceholders:
+            config.tools?.settings?.appliedCallPlaceholders !== false &&
+            (promptCapabilities.compress || promptCapabilities.distill),
+        contextAwareness: config.contextAwareness.enabled,
+        modeOptimize: resolvedMode === "optimize",
+        modeCyclic: resolvedMode === "cyclic" || resolvedMode === "auto",
+        modeCompact: resolvedMode === "compact",
+        noticeHistory: effectiveDelivery(state.requestContext) === "refuse",
+        storedNotices:
+            effectiveDelivery(state.requestContext) === "refuse" || state.historyHoldsNotice,
+        // CP-037 C-6.1: configuration enters at this ONE flag supply site;
+        // module-level tool descriptions cannot supply that conditional.
+        protectedUserMessages: config.protectedUserMessages,
+        promotionEnabled: config.contextAwareness.promotion.enabled,
+        taskCompressAnchored: semanticToolInList(config.tools.compress.protectedTools, "task"),
+        // CP-ctx-067 Part A: ask each relation's home, not just the raw keys.
+        taskProtected:
+            semanticToolInList(config.tools.settings.protectedTools, "task") ||
+            semanticToolInList(config.tools.compress.protectedTools, "task") ||
+            distilledOutputsProtected(config),
+        managedProtected: compressedBlocksProtected(config) || distilledOutputsProtected(config),
+        blocksProtected: compressedBlocksProtected(config),
+        // Same predicate as the column: the legend must neither invent nor
+        // omit an authority column relative to the management surface.
+        bodyProtection: bodyProtectedColumnApplies({
+            enabled: { prune: promptCapabilities.prune, distill: promptCapabilities.distill },
+            protectedTools: config.tools.settings.protectedTools,
+            protectedDistilledOutputs: config.protectedDistilledOutputs,
+            protectedCompressedBlocks: config.protectedCompressedBlocks,
+        }),
+    }
+    // anyStageTool is intentional, not execute: denying execute alone must not
+    // suppress the entire management prompt (CP-036's unchanged distinction).
+    if (!promptCapabilities.anyStageTool) return undefined
+    return renderSystemPrompt({ ...flags, executeManagement: true })
 }
 
 export function createSystemPromptHandler(
@@ -2453,7 +2453,7 @@ export function createSystemPromptHandler(
         // === REQUEST-MODE RESOLUTION (CP-ctx-065 §4.8) ===
         // A supplied serving-model rule wins mode preferences; older hosts keep enrollment's
         // mode fallback. Numeric enrollment policy remains pinned in either path.
-        const resolvedMode = resolveRequestMode(
+        resolveRequestMode(
             state,
             config,
             { providerID: input.model?.providerID, modelID: observedId },
@@ -2465,63 +2465,11 @@ export function createSystemPromptHandler(
         // ("most restrictive wins" between ICM config and opencode.json) now live in the
         // shared resolver; this site consumes it, so the conditional prompt cannot render a
         // tool the notice and handler consider unusable.
-        const promptCapabilities = resolveManagementCapabilities(state, config)
-
-        const flags = {
-            prune: promptCapabilities.prune,
-            distill: promptCapabilities.distill,
-            compress: promptCapabilities.compress,
-            appliedCallPlaceholders: config.tools?.settings?.appliedCallPlaceholders !== false &&
-                (promptCapabilities.compress || promptCapabilities.distill),
-            contextAwareness: config.contextAwareness.enabled,
-            modeOptimize: resolvedMode === "optimize",
-            modeCyclic: resolvedMode === "cyclic" || resolvedMode === "auto",
-            modeCompact: resolvedMode === "compact",
-            noticeHistory: effectiveDelivery(state.requestContext) === "refuse",
-            storedNotices:
-                effectiveDelivery(state.requestContext) === "refuse" || state.historyHoldsNotice,
-            // CP-037 C-6.1 — the one supply site for the `protected-user-messages` conditional.
-            // This is the only render path that already sees config, which is why `system.md`
-            // can be gated while `compress.md` must condition-scope its sentence in prose: tool
-            // descriptions are module-level constants evaluated before config exists.
-            protectedUserMessages: config.protectedUserMessages,
-            promotionEnabled: config.contextAwareness.promotion.enabled,
-            taskCompressAnchored: semanticToolInList(config.tools.compress.protectedTools, "task"),
-            // CP-ctx-067 Part A — which kinds of content are configured as protected, each asked
-            // of its relation's one home (`body-protected.ts`) rather than of the raw keys.
-            taskProtected:
-                semanticToolInList(config.tools.settings.protectedTools, "task") ||
-                semanticToolInList(config.tools.compress.protectedTools, "task") ||
-                distilledOutputsProtected(config),
-            managedProtected:
-                compressedBlocksProtected(config) || distilledOutputsProtected(config),
-            blocksProtected: compressedBlocksProtected(config),
-            // The SAME function that decides whether the column renders, over the same capability
-            // view, so the legend never names a column the map omits (or omits one it renders).
-            bodyProtection: bodyProtectedColumnApplies({
-                enabled: { prune: promptCapabilities.prune, distill: promptCapabilities.distill },
-                protectedTools: config.tools.settings.protectedTools,
-                protectedDistilledOutputs: config.protectedDistilledOutputs,
-                protectedCompressedBlocks: config.protectedCompressedBlocks,
-            }),
-        }
-
-        // DELIBERATELY `anyStageTool`, not the resolver's `execute` term. This gates whether
-        // ICM's system prompt renders AT ALL, and its established meaning is "some management
-        // tool exists to talk about". The `execute` term additionally accounts for a host deny
-        // of `execute-management` itself; substituting it here would suppress the entire ICM
-        // prompt for such an agent — a behaviour change CP-036 does not propose. The two terms
-        // are kept distinct on purpose; see §2.4's no-silent-expansion rule.
-        const executeManagement = promptCapabilities.anyStageTool
-
-        if (!executeManagement) {
-            return
-        }
-
         // System prompt is ALWAYS present from turn 1 when ICM is enabled.
         // No activation gate. Modes of Management section orients the model.
         // This is part of the static cached prefix — identical every turn.
-        output.system.push(renderSystemPrompt({ ...flags, executeManagement }))
+        const text = renderIcmSystemPrompt(state, config)
+        if (text !== undefined) output.system.push(text)
         // CP-ctx-065 §6: reset adds nothing here, in any mode. Its method arrives in the result
         // of the `icm-cmd reset` call that starts it (`messages/reset-carrier.ts`).
     }
@@ -2548,883 +2496,6 @@ export function shouldSaveContextSnapshot(
         state.assessmentCompletePending ||
         state.overflowEventThisStep
     )
-}
-
-export function createChatMessageTransformHandler(
-    client: any,
-    sessions: Map<string, SessionState>,
-    logger: Logger,
-    config: PluginConfig,
-    modelLimitCatalogTimeoutMs = MODEL_LIMIT_CATALOG_TIMEOUT_MS,
-) {
-    return async (input: unknown, output: { messages: WithParts[] }) => {
-        const requestContext = readTransformInput(input)
-        // H4's request/session tuple is authoritative; {} retains the historical lookup.
-        const lastUser = getLastUserMessage(output.messages)
-        const sessionID = requestContext.sessionID ?? lastUser?.info.sessionID
-        if (!sessionID) {
-            return
-        }
-
-        // Map-based gating: if session is not in the Map, skip all processing
-        const state = sessions.get(sessionID)
-        if (!state) {
-            return
-        }
-
-        state.requestContext = requestContext
-        refreshTransformRequestMode(
-            state,
-            config,
-            (lastUser?.info as any)?.model,
-            (message, details) => logger.forSession(sessionID).warn(message, details),
-        )
-
-        // CP-ctx-047 §3.6 — advance transform identity BEFORE anything that can abort. Sited here
-        // because this is the first point at which a session exists: the two returns above have no
-        // state to stamp, while everything below — the refused-sidecar throw included — can leave
-        // the transform without reaching `capturePresentationCoordinate`. That gap IS the staleness
-        // rule: a coordinate whose generation is behind this one was captured by a transform that
-        // is no longer the most recent, so `icm-cmd promote` discloses unavailable instead of
-        // reporting an ordinal measured against a transcript that has moved on.
-        state.transformGeneration++
-        state.nextRequestEstimate = null
-
-        // Session-scoped logger (DD-1/R1): the whole transform pipeline (context
-        // usage, tool-cache sync, manageable-map build, injection) logs to this
-        // session's per-session daily file.
-        const slog = logger.forSession(sessionID)
-
-        if (!state.protectionConfigLogged) {
-            const protection = deriveEffectiveProtection(config)
-            slog.info("Protection (effective)", {
-                settingsProtectedTools: protection.settingsProtectedTools.join(","),
-                compressProtectedTools: protection.compressProtectedTools.join(","),
-                commandsProtectedTools: protection.commandsProtectedTools.join(","),
-                protectedUserMessages: protection.protectedUserMessages,
-                protectedCompressedBlocks: protection.protectedCompressedBlocks,
-                protectedDistilledOutputs: protection.protectedDistilledOutputs,
-                filePatterns: protection.protectedFilePatterns.length,
-                stepHold: protection.stepHoldLog,
-                promotionEnabled: protection.promotionEnabled,
-            })
-            state.protectionConfigLogged = true
-        }
-
-        // CP-038 §4.12 row 4 — the persisted sidecar was REFUSED (malformed, or written by a
-        // newer ICM), so this session has no state ICM can trust.
-        //
-        // Sited at the very top of the transform because that is what "abort before model
-        // conversion" means here: nothing downstream may run, and in particular
-        // `applyManagement` must not render. The alternative — carrying on from the empty
-        // restore — is the "silently initialize empty/raw" the row forbids, and it is not a
-        // quiet degradation: every compressed-away message and every managed tool output
-        // would reappear in one step, on exactly the sessions whose state is already
-        // suspect.
-        //
-        // The refusal is deliberately sticky. Recovery is a human act (restore the verified
-        // pre-v4 sidecar backup, or move the file aside — §17), so retrying the same file
-        // each step would only repeat the same failure less legibly.
-        if (state.persistedStateUnreadable) {
-            slog.error("Aborting transform — persisted session state was refused", { sessionID })
-            if (!state.persistedStateUnreadableShown) {
-                state.persistedStateUnreadableShown = true
-                // User-visible, and best-effort: a failure to deliver the notice must not
-                // replace the actionable error below with a notification error.
-                try {
-                    await sendIgnoredMessage(
-                        client,
-                        sessionID,
-                        state.persistedStateUnreadable,
-                        getCurrentParams(state, output.messages, slog),
-                        slog,
-                    )
-                } catch (error: any) {
-                    slog.error("Failed to surface the persisted-state recovery notice", {
-                        sessionID,
-                        error: error?.message,
-                    })
-                }
-            }
-            throw new Error(state.persistedStateUnreadable)
-        }
-
-        // Backfill agentName from message data if not yet cached (H1 defense-in-depth)
-        if (!state.agentName && lastUser?.info) {
-            const msgAgent = (lastUser.info as any).agent
-            if (typeof msgAgent === "string" && msgAgent) {
-                state.agentName = msgAgent
-                slog.debug("Backfilled agentName from lastUser.info.agent", {
-                    agentName: msgAgent,
-                    sessionID,
-                })
-            }
-        }
-
-        // F-79 / ML-3 — poisoned-lane recovery, the RELOAD half.
-        //
-        // `runDurableMutation` tombstones the lane when an install throws AFTER a successful
-        // persist. That is the one failure where live state may diverge from the sidecar, and
-        // the sidecar is authoritative precisely because it holds the candidate that was
-        // written. ML-3 requires model work to stop until live state reloads from it. The
-        // tombstone half has existed since the lane landed; this is the half that was a named
-        // obligation rather than a dangling export.
-        //
-        // Sited here because the transform is the last point before a request is built, so no
-        // model request is ever constructed from state known to diverge.
-        //
-        // The staged queue is cleared with the reload, and that is not incidental: a persist
-        // that succeeded means those operations ARE durably applied, so a live queue still
-        // holding them would re-apply the same intents on the next execute. The sidecar
-        // cannot correct it, because the queue is process-local under QF-3 and therefore not
-        // in the file being reloaded.
-        //
-        // The tombstone clears ONLY on a successful reload. A failed reload leaves the lane
-        // poisoned, so every later mutation keeps failing closed — the safe direction, and the
-        // one that preserves the invariant rather than trading it for availability.
-        if (isLanePoisoned(sessionID)) {
-            try {
-                await restoreFromPersistence(state, sessionID, slog, output.messages)
-                clearStagedOps(state)
-                clearLanePoison(sessionID)
-                slog.warn("Mutation lane recovered — live state reloaded from sidecar", {
-                    sessionID,
-                })
-            } catch (error) {
-                slog.error("Mutation lane recovery FAILED — lane remains tombstoned", {
-                    sessionID,
-                    error,
-                })
-            }
-        }
-
-        await checkSession(state, slog, output.messages)
-        state.replayedRequestModel = selectReplayedRequestModel(
-            output.messages,
-            state.requestContext.servingModel,
-        )
-        state.overflowQueueAppliedThisStep = undefined
-
-        // MED-2 (CP-ICM-sticky-baseline-accounting): a restore rehydrated a baseline without a
-        // message array, so the anchor-presence check is deferred to here — the first transform
-        // with output.messages. If the anchor is gone AND only OLDER survivors remain, the
-        // discriminator's normal auto-release cannot fire (it only releases on a post-anchor
-        // scan), so clear the stale baseline explicitly. One-shot: the flag clears after this
-        // check regardless. (If resetOnCompaction already ran via checkSession, it cleared both
-        // the baseline and this flag, so this is a no-op then.)
-        if (state.postManagementBaselineNeedsValidation) {
-            const anchorId = state.contextAwareness.postManagementBaseline?.anchorMessageId
-            if (validateRestoredBaseline(state, output.messages)) {
-                slog.debug(
-                    "Post-management baseline cleared on resume — anchor absent from array",
-                    {
-                        anchorMessageId: anchorId,
-                    },
-                )
-            }
-        }
-
-        // CP-040 §5.4 (lane B4) — re-derive every restored region witness against fresh raw.
-        //
-        // Historical conversion now finishes before installation. Region reconciliation
-        // remains per-resume: checkSession has retired compacted state before downstream
-        // consumers read these stores. A persisted
-        // witness is never trusted as a claim (§5.4), and this is the one place with the raw
-        // bytes needed to test it.
-        //
-        // NOT fail-closed, and the asymmetry with the v4 conversion is deliberate. That
-        // migration half-applied leaves a session §4.12 refuses to load, so it must throw. This
-        // pass only REMOVES state that no longer corroborates; its worst outcome is a region
-        // rendering raw, which is the conservative direction. Throwing here would take a whole
-        // session offline over one uncorroborated callback.
-        if (state.regionReconciliationPending) {
-            state.regionReconciliationPending = false
-            const reconciled = reconcileRestoredRegionEvidence(
-                state.manage.regionEvidence,
-                state.manage.regionRevisions,
-                classifyAsyncCallbacks(output.messages),
-            )
-            state.manage.regionEvidence = reconciled.evidence
-            state.manage.regionRevisions = reconciled.revisions
-            if (reconciled.dropped.length > 0 || reconciled.quarantined.length > 0) {
-                // Two counts, never one total: a drop is the ordinary consequence of compaction
-                // or deletion, while a quarantine means durable evidence disagreed with the raw
-                // bytes it names. Summing them would hide the second inside the first.
-                slog.warn("Reconciled restored async regions against fresh raw", {
-                    sessionID,
-                    droppedSourceAbsent: reconciled.dropped.length,
-                    quarantinedEvidenceMismatch: reconciled.quarantined.length,
-                })
-                markPersistPending(state, "region-resume-reconciliation")
-            }
-        }
-
-        // Strip hallucinated ICM tags from prior assistant output before any processing.
-        // Models sometimes echo <icm-id> tags; stripping early prevents reinforcement.
-        stripHallucinations(output.messages, requestContext.declare)
-
-        // CP-ctx-051 §4.4 boundary 1 — fail-closed certification after compaction reset,
-        // raw-dependent migrations/reconciliation and raw normalization. This stack-scoped
-        // snapshot is the one whole-view input for accounting, chronology, cache/list work and
-        // overflow preflight. No catch: a failed derivation aborts the provider request.
-        const preAccountingSnapshot = deriveCurrentCompressionSnapshot(state, output.messages)
-        const preAccountingOmissions = preAccountingSnapshot.view.omittedMessageIds
-        // One absolute chronology supplies both the current step and the callback delivery map
-        // consumed later. Reusing it avoids a second full-transcript walk/allocation on steps that
-        // contain an async-region candidate while keeping both values on the same raw snapshot.
-        // CP-ctx-047 §5.3 — `includeToolParts` opts this ONE walk into the per-tool allocations
-        // the spine needs for `enumerate`'s `(step)` parenthetical. It is added HERE, to the
-        // existing call, rather than taken as a second walk: `state/utils.ts:39` states the
-        // constraint as a prohibition ("there is one walk"), and
-        // `context-accounting-bootstrap.test.ts:960` pins it as a source-text invariant. The spine
-        // reads these steps by message and part ID (`toolStepsByPartKey`, CP-ctx-066 P6(a)),
-        // because `applyManagement` replaces every tool part with a new object before the spine
-        // is captured.
-        //
-        // THIS IS ALSO THE CORRECT ARRAY, not merely the permitted one. `syncToolCache` ages the
-        // tool cache from `output.messages` + `preAccountingOmissions` at `:2031` — the same two
-        // arguments this call already holds — and it does so BEFORE `applyManagement` folds
-        // messages out of the array in place. A chronology taken later would measure a different
-        // transcript than the one the cache's step assignment was made against, so a row would
-        // report a hold other than the one that actually gated admission.
-        const preManagementChronology = stepChronology(
-            state,
-            output.messages,
-            preAccountingOmissions,
-            { includeToolParts: true },
-        )
-        state.currentStep = preManagementChronology.total
-
-        // Corroboration needs IDs only, so this reads storage leniently rather than through
-        // `readHostMessages`, whose assistant-identity validation is a different duty. A
-        // non-array response throws, and the caller then has no evidence. Read at most once per
-        // preparation: the numbering reconcile and the reset invoker corroboration below judge
-        // one stored snapshot.
-        let storedMessagesRead: Promise<WithParts[]> | undefined
-        const readStoredMessages = (): Promise<WithParts[]> =>
-            (storedMessagesRead ??= (async () => {
-                const response = await client.session.messages({ path: { id: sessionID } })
-                if (!Array.isArray(response?.data)) throw new Error("Stored messages unavailable")
-                return response.data as WithParts[]
-            })())
-
-        // CP-ctx-065 P19 — before numbering anything new, rebuild the numbering from the full
-        // stored history when a message ICM numbered is gone (`/undo`), exactly as a restart
-        // does. Never on a narrowed history, never the native-compaction reset.
-        const numbering = await reconcileTransformNumbering(
-            state,
-            output.messages,
-            requestContext.purpose,
-            readStoredMessages,
-        )
-        if (numbering.kind === "rebuilt") {
-            slog.info("Message numbering rebuilt from stored history", {
-                deleted: numbering.rebuild.deleted.length,
-                rekeyedRefs: numbering.rebuild.rekeyedRefs,
-                droppedRefs: numbering.rebuild.droppedRefs,
-            })
-        } else if (numbering.kind === "skipped") {
-            slog.debug("Message numbering rebuild skipped", {
-                reason: numbering.reason,
-                suspected: numbering.suspected,
-            })
-        }
-
-        // Assign message refs early — establishes msg0000-style IDs for compress boundaries
-        assignMessageRefs(state, output.messages)
-
-        // CP-ctx-065 §4.7/§7.4 — does the session's history hold a stored notice? Read from the
-        // loaded history BEFORE management folds anything out, so a compressed notice still
-        // counts. Transient, set every transform; the topology's `notices` column and the
-        // system-prompt legend flag read it.
-        state.historyHoldsNotice = historyHoldsNotice(output.messages)
-        if (beginNoticePreparation(state, output.messages)) {
-            markPersistPending(state, "removed-stored-reset-availability")
-        }
-
-        // CP-042: terminal evidence comes from the latest completed assistant record, not from
-        // admission of the next user message. Observe before exit evaluation below.
-        observeTerminalAssistant(state, output.messages, slog)
-
-        // === NEW USER TURN DETECTION ===
-        // Retained for sticky-baseline/checkpoint/status/sunset accounting only. CP-042 removes
-        // user-message admission as evidence of assistant completion.
-        const lastUserMsg = getLastUserMessage(output.messages)
-        const currentUserMsgId = lastUserMsg?.info.id ?? null
-        const isNewTurn =
-            currentUserMsgId !== null &&
-            state.lastUserMessageId !== null &&
-            currentUserMsgId !== state.lastUserMessageId
-
-        // CP-ICM-cache-injection-gating: expose the turn-start signal to the status-injection
-        // event predicate (inject.ts). Set UNCONDITIONALLY each step so it self-resets to false
-        // on non-turn-start steps (a conditional set would latch true). Transient, NOT persisted.
-        // Audit L1: ALSO treat the first observed user message of an already-activated session as a
-        // status turn-start. lastUserMessageId is not restored across compaction/restart, so a
-        // resumed activated session would otherwise miss turn-start status until the next event.
-        // This broadens ONLY the cosmetic status flag — isNewTurn keeps its
-        // lastUserMessageId !== null guard untouched. The `activated` gate
-        // prevents spurious pre-activation status on a fresh session's first turn.
-        state.isNewTurnThisStep =
-            isNewTurn ||
-            (currentUserMsgId !== null &&
-                state.lastUserMessageId === null &&
-                state.contextAwareness.activated)
-
-        if (isNewTurn) {
-            // The ordinary transition owns the reset now: during request/reading mismatch the
-            // sunset state is frozen with every other ordinary decision field.
-            slog.debug("New user turn detected", {
-                previousUserMsgId: state.lastUserMessageId,
-                newUserMsgId: currentUserMsgId,
-            })
-        }
-        state.lastUserMessageId = currentUserMsgId
-
-        // Per-step management tool detection for Tier-3 sunset, the post-tool status opportunity,
-        // and capacity-list cadence. This flag does not classify lastTokenCount provenance: staging
-        // tools set it without changing the model view.
-        const lastAssistant = output.messages.findLast((m) => m.info.role === "assistant")
-        state.lastStepHadManagementTool =
-            lastAssistant?.parts?.some(
-                (p: any) =>
-                    p.type === "tool" &&
-                    (p.tool === "prune" ||
-                        p.tool === "extract-distill" ||
-                        p.tool === "compress" ||
-                        p.tool === "execute-management"),
-            ) ?? false
-
-        // CP-038 QF-4 - the `reset` row (CP-ctx-065 §6), BEFORE the `init-management` row: when
-        // cleanup removed reset's initiating call, the elevation ends and a phase reset retargeted
-        // gets its own reason back, so the row below then judges that phase as it stood before
-        // reset - one cleanup removing both calls ends in one coherent state. Deletion evidence
-        // is the numbering reconcile's above, never a narrowed history.
-        //
-        // Audit S1 - a host that names no purpose can pass the native compactor's head, which
-        // omits a freshly stored reset result while every numbered message survives. For a
-        // pending first presentation whose call is absent from such a view, read that one call
-        // from storage; this row and the first-presentation check below judge the same verdict.
-        const storedResetInvoker = await corroboratePendingResetInvoker(
-            state,
-            output.messages,
-            requestContext.purpose,
-            readStoredMessages,
-        )
-        reconcileResetInvoker(
-            state,
-            slog,
-            output.messages,
-            numbering,
-            requestContext.purpose,
-            storedResetInvoker,
-        )
-
-        // CP-038 QF-4 / DD-40 — the `init-management` row of the cleanup reconciliation.
-        //
-        // Sited BEFORE accounting, and the ordering is the substantive part: if cleanup
-        // removed the invoker, this closes the orphan optimization phase and restores the
-        // pre-command latch, so `updateContextUsage` computes its transition from the
-        // repaired phase rather than from the orphan and then has to be corrected after.
-        reconcileInitControlRecord(state, output.messages, slog)
-
-        await hydrateCurrentModelLimits(
-            client,
-            state,
-            config,
-            slog,
-            output.messages,
-            modelLimitCatalogTimeoutMs,
-        )
-        // A current catalog tuple may return without hydration; policy still belongs to THIS call.
-        refreshTransformRequestMode(
-            state,
-            config,
-            (lastUser?.info as any)?.model,
-            (message, details) => slog.warn(message, details),
-        )
-        // CP-ctx-058 L1b-ii — TRANSFORM-HOOK INGRESS, the hot path. This is the last `await`
-        // before the synchronous accounting region immediately below, and that region may not
-        // yield.
-        //
-        // TWO dependencies, not one, and the second is the easy one to miss: `activeOrdinaryCounter`
-        // resolves the ACCEPTED EPOCH rather than today's model, so a session carrying a retained
-        // historical profile needs that profile prepared even when the outgoing model is different.
-        // Preparing only `modelLimitsFor` would leave exactly the mixed-model session unprepared.
-        //
-        // F-E — and a THIRD source, which no stored identity can stand in for: the raw provider
-        // reading this step selected. A cold session has no binding and no settled reading
-        // identity, yet a self-qualified route or a class proxy still selects a modern profile
-        // from that reading alone. The selection is passed in rather than taken inside the helper
-        // because `messages/sync` already imports from `state/ordinary-accounting`.
-        await prepareOrdinaryDependencies(state, selectProviderReading(output.messages))
-        const freezeOrdinaryDecisions = updateContextUsage(state, config, slog, output.messages, preAccountingOmissions, isNewTurn)
-        preflightOverflowAccounting(state, config, slog, output.messages)
-        const stepOverflowCounter = resolveStepOverflowCounter(state, config, output.messages)
-
-        // §9.4 F2-FIRST-PROJECTION has NO retirement step here, and its absence is the fix.
-        //
-        // A retirement call stood at this line through three revisions, keyed successively on
-        // a transform count, then on message identity, then on strict ordering. Each key was
-        // falsified in turn, and the last one failed not on its key but on its PERMANENCE:
-        // deleting the cutoff made the evidence irreversible while host history is reversible,
-        // so a post-retirement revert could re-expose the inherited reading with nothing left
-        // able to recognize it.
-        //
-        // The cutoff is now permanent provenance, evaluated fresh at the projection seam
-        // (`requiresFullCurrentViewProjection`). There is no lifecycle transition to site, so
-        // there is no line here to get wrong.
-
-        // CP-ICM-cache-injection-gating: detect the FIRST step of a management phase (entry) for
-        // the status-injection event predicate. Capacity entry flips managementPhaseActive inside
-        // updateContextUsage (above); init-management / reset flip it in a prior hook — all three
-        // are caught here as active-now AND not-active-last-step. Overflow entry happens later and
-        // sets both managementPhaseActive and managementPhaseEntryThisStep at its own transition.
-        state.managementPhaseEntryThisStep =
-            state.contextAwareness.managementPhaseActive && !state.managementPhaseActiveLastStep
-
-        syncToolCache(state, config, slog, output.messages, preAccountingOmissions, null)
-        buildToolIdList(state, output.messages, slog, preAccountingOmissions)
-
-
-        applyQueueOnOverflowPreflight(state, config, slog, output.messages, preAccountingOmissions, stepOverflowCounter)
-
-        // CP-040 §4.7 — the pre-management CORRELATION VERDICT, resolved on the last line at
-        // which `output.messages` still holds the conversation the host recorded. Below this,
-        // `applyManagement` folds compressed messages out of the array IN PLACE and rewrites part
-        // bodies in place; either one can take a callback's correlated Task-start stub out of
-        // reach — a compress removes its message, an ordinary prune replaces its tool output —
-        // and the callback then stops classifying at the region consumers, losing the transport
-        // floor's only lever over a body still in the request.
-        //
-        // THE VERDICT, NOT A SNAPSHOT. This line was `[...output.messages]`, and a shallow array
-        // copy preserves message MEMBERSHIP while sharing part objects — so the prune case wrote
-        // straight through it and the fix reached only the compress case. Classifying HERE and
-        // passing the finished map closes both, for both consumers, with no question about how
-        // deep a copy would have had to be. `applyOverflowProtection`'s docblock carries the full
-        // rule.
-        //
-        // UNCONDITIONAL, and the cost is bounded by the classifier's own shape: with no admitted
-        // callback candidate it returns before building the correlation index at all
-        // (`async-task-return.ts`, `classifyAsyncCallbacks`), and structural admission rejects an
-        // assistant message on its first property read. A session that HAS callbacks pays one
-        // pass where the consumers could previously run up to three.
-        //
-        // IT CANNOT BE GATED: the reapply walk needs the classification whenever a region is
-        // withheld, and candidacy whenever a projection crosses the trigger. Reapplication
-        // consumes the classification BEFORE the projection runs
-        // (`overflow-protection.ts:637-649`) while candidate collection happens AFTER the
-        // threshold crossing (`:717-755`), so the second is not predictable from cheap state,
-        // and a heuristic that guessed wrong would silently restore the defect on the survival
-        // path.
-        //
-        // (An earlier revision justified the cost against a transform that "already tokenizes
-        // the whole conversation for the overflow projection every step". That overstated it:
-        // the projection usually takes a reconciled reading as its base and only the GROWTH
-        // term tokenizes. But it is not always cheap either - `getProjectionBase:208-225` can
-        // derive a legacy-path count rather than use a provider reading, and the growth counter
-        // can cover the whole current view when `resolveOverflowAnchorIndex` returns -1.)
-        const preManagementClassifications = classifyAsyncCallbacks(output.messages)
-
-        // CP-ctx-054 §4.2/§4.10 — reuse the delivery chronology captured from this same raw
-        // transcript before applyManagement mutates the array. Positive MessageID+PartID
-        // membership still comes only from host storage, but that read occurs after overflow can
-        // open a fresh phase.
-        const capabilities = resolveManagementCapabilities(state, config)
-        const hasRegionCandidate = [...preManagementClassifications.values()].some(
-            isClassifiedAsyncCallback,
-        )
-        const preManagementDeliverySteps = hasRegionCandidate
-            ? preManagementChronology.stepAtMessage
-            : undefined
-
-        // applyManagement() re-applies EXISTING management-mark stubs deterministically every step so history
-        // stays byte-stable across requests. The DCP-inherited automatic strategies that used to
-        // add NEW marks here (deduplication / supersede-writes / purge-errors) were removed
-        // (CP-ICM-remove-automatic-strategies); manual prune / extract-distill / compress / sweep are now
-        // the only sources of management marks, so there is no work-phase history mutation to gate.
-        // CP-ctx-051 §4.4 boundary 4 — always derive from post-queue authority. This is an
-        // intentionally fresh certification: overflow auto-apply may have installed compression
-        // records, and unconditional freshness makes stale boundary-1 reuse impossible.
-        const rawPersistenceEvidence = [...output.messages]
-        const renderSnapshot = applyManagement(state, slog, config, output.messages, {
-            preManagementClassifications,
-            overflowCounter: stepOverflowCounter,
-            authoritative: true,
-        }, requestContext.declare)
-        refreshToolCacheValuation(state, renderSnapshot.activeTable)
-
-        const pendingUserWarnings: Pick<OverflowWarning, "message">[] = []
-        if (config.compactionAuto !== false && !state.compactionMisconfigWarned) {
-            state.compactionMisconfigWarned = true
-            pendingUserWarnings.push({ message: COMPACTION_AUTO_ON_WARNING })
-            slog.debug("OpenCode auto-compaction detected; ICM using degraded boundary", {
-                compactionAuto: config.compactionAuto,
-                target: "usableCapacity",
-                usableCapacity: state.contextAwareness.usableCapacity,
-                warningEmitted: true,
-            })
-        }
-
-        // F-6 — drain any degraded commit into the operator channel. Both degrade sites run
-        // OUTSIDE this function (one in the `execute-management` tool, one in the overflow
-        // preflight above), so a counter on state is how the event reaches the only place
-        // ICM can address the user from. Drained to ONE warning however many events it
-        // holds: the consequence is a session-level property, identical each time, so
-        // repeating it per event would add noise and no information.
-        if (state.pendingDegradeWarnings > 0) {
-            slog.debug("Degraded commit reported to the operator", {
-                events: state.pendingDegradeWarnings,
-            })
-            state.pendingDegradeWarnings = 0
-            pendingUserWarnings.push({ message: COMMIT_DEGRADED_USER_WARNING })
-        }
-
-        // F-17 — drain per-block render suppressions into the same operator channel.
-        // `applyManagement` (above, same step) suppresses a block it cannot render rather than
-        // failing the whole request closed, so this is the surface that keeps the degradation
-        // visible instead of silent. ONE warning naming every newly-suppressed block: unlike a
-        // degraded commit, each block is a distinct loss, so the IDs are the information.
-        if (state.pendingUnrenderableBlockIds.length > 0) {
-            const blockIds = [...state.pendingUnrenderableBlockIds]
-            state.pendingUnrenderableBlockIds = []
-            slog.warn("Unrenderable compression blocks reported to the operator", { blockIds })
-            pendingUserWarnings.push({ message: buildUnrenderableBlocksWarning(blockIds) })
-        }
-
-        // CP-ctx-047 S3 — withholding membership BEFORE overflow runs, so the consumers below can
-        // tell whether the render snapshot's active table still describes the transcript they see.
-        const withheldBeforeOverflow = new Set(state.overflowWithheldCallIds)
-        const overflowResult = applyOverflowProtection(
-            state,
-            slog,
-            config,
-            output.messages,
-            renderSnapshot.view.omittedMessageIds,
-            preManagementClassifications,
-            renderSnapshot.resolveUnwithheldActive,
-            requestContext.declare,
-            { counter: stepOverflowCounter, appliedCallSurvivalSource: renderSnapshot.raw },
-        )
-        pendingUserWarnings.push(...overflowResult.warnings)
-        enterCapacityPhaseOnFigure(state, config, slog, freezeOrdinaryDecisions)
-        // CP-ctx-065 §6 - reset's first-presentation check: after management and overflow have
-        // shaped the view this request sends, before the topology, phase line, eligibility and
-        // notices below are built, so each of them reads the outcome. A failed check ends the
-        // reset elevation only; this preparation's overflow facts stay.
-        checkResetFirstPresentation(
-            state,
-            config,
-            slog,
-            output.messages,
-            requestContext.purpose,
-            numbering,
-            storedResetInvoker,
-        )
-        // CP-ctx-047 S3 — `renderSnapshot.activeTable` was materialized at :2084, BEFORE the call
-        // above. Overflow may withhold (adding members) and may clear (removing them); either way
-        // that table can now describe a transcript that no longer exists. Both consumers below
-        // observe the POST-overflow array:
-        //
-        //   - the topology census, whose body-protected overlay otherwise reports a withholding
-        //     notice as a live protected body — the notice is measured correctly (the census walks
-        //     the presented array) but attributed as a body, contradicting the same block's own
-        //     "withheld outputs: N, counted as their notices" line;
-        //   - `insertManagementContext`, which reads the same table for form eligibility. This one
-        //     is DEFENSIVE ONLY and changes no observable behaviour today: `isManageableEligible`
-        //     (`inject.ts:360`) rejects a withheld callID through an explicit guard that never
-        //     consults this table, so the population is already correct with a stale one. Reverting
-        //     just this argument is an EQUIVALENT MUTATION, measured as such rather than claimed as
-        //     a fix. It is passed anyway so the two consumers cannot disagree about the transcript
-        //     they are both describing, and so that explicit guard is belt-and-braces rather than
-        //     the only thing between a stale form and the advertised list.
-        //
-        // Rebuilt ONLY when membership actually changed — the ordinary step pays one Set copy of a
-        // normally-empty registry instead of re-materializing every tool call. Compared by
-        // MEMBERSHIP rather than size: overflow can add and clear within one step, and a size-only
-        // test would report that pair as unchanged. That last distinction is reasoned, NOT pinned:
-        // no fixture drives an add and a clear in the same step, so a size-only comparison survives
-        // the suite. Recorded here rather than defended with a test shaped to kill it.
-        const withheldMembershipChanged =
-            state.overflowWithheldCallIds.size !== withheldBeforeOverflow.size ||
-            [...state.overflowWithheldCallIds].some((callID) => !withheldBeforeOverflow.has(callID))
-        const observedActiveTable = withheldMembershipChanged
-            ? renderSnapshot.resolveCurrentActive()
-            : renderSnapshot.activeTable
-
-        // Acquire storage membership only after overflow has had the opportunity to enter a fresh
-        // management phase. The classification and chronology above remain pre-management; this
-        // read supplies membership, not a replacement verdict. A failed read is distinguished
-        // from ordinary absence so only an already-proven frozen line may survive uncertainty.
-        let asyncRegionListInput: AsyncRegionListInput | undefined
-        let asyncRegionListEvidenceReadFailed = false
-        if (
-            state.contextAwareness.managementPhaseActive &&
-            (capabilities.prune || capabilities.distill) &&
-            hasRegionCandidate &&
-            preManagementDeliverySteps
-        ) {
-            try {
-                const persistedResponse = await client.session.messages({
-                    path: { id: sessionID },
-                })
-                const persistedMessages: WithParts[] = persistedResponse.data || persistedResponse
-                asyncRegionListInput = {
-                    context: buildAsyncRegionContext(
-                        state,
-                        persistedMessages,
-                        preManagementClassifications,
-                    ),
-                    deliverySteps: preManagementDeliverySteps,
-                }
-            } catch (error: any) {
-                asyncRegionListEvidenceReadFailed = true
-                slog.warn("Async region list evidence unavailable", {
-                    error: error?.message || String(error),
-                })
-            }
-        }
-
-        // CP-044 C-23 decision table: sample before insertion, which may consume an
-        // assessment-close notice or close an exiting management phase.
-        const saveSnapshotThisStep = shouldSaveContextSnapshot(config.snapshots, state)
-
-        // CP-ctx-047 §7 item 1 — RUN the census. This is the only production caller of the
-        // observation chain, and it sits here because §2.1 fixes the observation at the
-        // post-management, post-overflow, pre-ICM-injection presented transcript: `applyManagement`
-        // has run (:2070), overflow has had its opportunity to withhold and to open a fresh phase
-        // (:2113), and injection has not yet added this request's carriers (:2161 below).
-        //
-        // Gated per §3.2 to a management step and to a configuration with some content-management
-        // tool; with none enabled the capability is not exposed at all. `rawPersistenceEvidence`
-        // is the PRE-management copy taken at :2069, and it is passed for the `fixed` tier alone,
-        // whose endpoints §2.6 defines against the stored array rather than the presented one.
-        // CP-ctx-047 §5.2 — the region arm's operability evidence, in the census's key domain.
-        //
-        // MATERIALIZED FRESH, NEVER READ FROM `state.asyncRegionListMap`. That map is a phase-local
-        // MINT-ONCE cache whose producer deliberately skips entries it has already minted, so a
-        // cached region can since have been pruned, withheld or removed without ever leaving it.
-        // Treating it as the current set is precisely the substitution audit B3 found in the
-        // starvation footer, and it would land here as a region reported protected after its body
-        // was gone.
-        //
-        // ABSENT vs EMPTY IS LOAD-BEARING, on `CensusInput`'s own supplying-means-walked rule: an
-        // empty map means "walked, no regions" — a known zero — while `undefined` means the
-        // evidence could not be obtained, and the overlay then reports those units `unknown` and
-        // renders `partial`. A failed storage read is exactly the case that must not silently
-        // become a confident zero, which is what an unthreaded map produced before.
-        let regionActive: Map<string, ActiveAsyncRegion> | undefined
-        if (asyncRegionListInput) {
-            regionActive = new Map<string, ActiveAsyncRegion>()
-            for (const [rawMessageId, outcome] of asyncRegionListInput.context.classifications) {
-                if (outcome.kind !== "classified") continue
-                const { resolution, active } = materializeRegionAt(
-                    asyncRegionListInput.context,
-                    rawMessageId,
-                    outcome.value.regionTag,
-                    // Diagnostic echo, deliberately NOT ref-shaped (`target-classification.ts:447`).
-                    `${rawMessageId}:${outcome.value.regionTag}`,
-                )
-                if (resolution.kind === "absent") continue
-                regionActive.set(resolution.key, active)
-            }
-        } else if (!asyncRegionListEvidenceReadFailed && !hasRegionCandidate) {
-            // No candidate region in the transcript: a complete walk that found none.
-            regionActive = new Map<string, ActiveAsyncRegion>()
-        }
-
-        // CP-ctx-047 §3.2 / U-5 - the observation adapter runs on EVERY management render, and
-        // additionally on an assessment checkpoint when `topologyAtCheckpoint` is enabled.
-        //
-        // The checkpoint path is deliberately narrower in TWO independent ways, kept as two
-        // separate lines rather than one flag because they answer different questions:
-        //
-        //   omitBodyProtected   drops the authority column. §3.2 defines the variant by its
-        //                       controlling PROPERTY - composition without authority or
-        //                       addresses - not by a column position, so `managed` stays
-        //                       (it reports representation state, which is composition) and
-        //                       `body-protected` goes (it reports a missing body grant, which
-        //                       is authority). A positional rule would have silently dropped
-        //                       `managed` when it became an overlay.
-        //
-        //   the spine          is NOT published. `icm-cmd enumerate` browses it and is
-        //                       management-gated (U-6), so publishing here would admit the
-        //                       enumeration §3.2 says a checkpoint render does not admit.
-        //
-        // Config is init-only, so enabling this takes effect on the next OpenCode start.
-        let topologyBlock: string | undefined
-        const managementRender = state.contextAwareness.managementPhaseActive
-        const checkpointRender =
-            !managementRender &&
-            state.assessmentCheckpointActive &&
-            config.contextAwareness.topologyAtCheckpoint
-        if ((managementRender || checkpointRender) && capabilities.anyStageTool) {
-            const topologyView = buildTopologyView({
-                state,
-                presented: output.messages,
-                raw: rawPersistenceEvidence,
-                activeTable: observedActiveTable,
-                activeBlocks: renderSnapshot.view.activeBlocks,
-                callbacks: callbackVerdictsFrom(preManagementClassifications),
-                regionActive,
-                enabled: { prune: capabilities.prune, distill: capabilities.distill },
-                protectedTools: config.tools.settings.protectedTools,
-                protectedDistilledOutputs: config.protectedDistilledOutputs,
-                protectedCompressedBlocks: config.protectedCompressedBlocks,
-                // CP-ctx-058 A4 — `countText: countTokens` REMOVED, not replaced. The fixed tier
-                // is now counted on the same basis as the census columns it is rendered beside,
-                // derived inside the adapter from one `decideObservationCounter` call. Passing a
-                // counter from here is what produced a Claude-2 `fixed` line under an o200k block.
-                // The ONE shared walk's per-tool steps, not a second chronology, keyed by message
-                // and part ID because `applyManagement` has replaced every tool part by now
-                // (CP-ctx-066 P6(a)). Built only here, where a topology renders.
-                toolStepByPart: toolStepsByPartKey(preManagementChronology),
-                omitBodyProtected: checkpointRender,
-                noticeDelivery: effectiveDelivery(state.requestContext),
-            })
-            topologyBlock = topologyView.block
-            // CP-ctx-058 L10d — THE CAUSE'S NEW HOME. The `fixed` row now prints a bare
-            // `unavailable`, because no cause changes what an agent can do about a tier made of
-            // the system prompt and tool definitions. The operator diagnosing a withheld tier is
-            // the reader who CAN act on it, so the cause is recorded here and rendered in full by
-            // `/icm context` on request — the solicited-versus-pushed split the L10a and L10c
-            // rulings drew. `currentStep` travels with it because the withholding this most
-            // often reports is step-conditioned.
-            if (topologyView.fixedCause !== undefined) {
-                slog.debug("Topology fixed tier withheld", {
-                    cause: topologyView.fixedCause,
-                    currentStep: state.currentStep,
-                })
-            }
-            if (managementRender) {
-                // CP-ctx-047 §4.4 - publish the observer cache from the SAME walk that rendered
-                // the block above. Gated with the block rather than captured unconditionally
-                // like §3.6's coordinate, and the asymmetry is deliberate: the coordinate is an
-                // ordinal map over an array the transform already holds, while a spine costs a
-                // full census walk and valuation. `enumerate` is management-gated (U-6), so a
-                // spine outside management would be paid for on every step and read on none. A
-                // phase opened between transforms leaves the previous transform's spine
-                // standing - still a true observation of an unchanged transcript - and the
-                // generation it carries is what tells the browsing surface which transform it
-                // describes.
-                state.observationSpine = topologyView.spine
-            }
-        }
-
-        // CP-ctx-047 §3.6 — capture THE one coordinate, from the same array §2.1 fixes the
-        // observation on and immediately before injection appends this request's carriers. Both
-        // `pos ~N%` surfaces read it: the list render inside the call below, and `icm-cmd promote`
-        // out of band, which holds only the raw IPC-fetched array and must not measure against it.
-        // Unconditional — a management-phase gate here would leave promote reading a superseded
-        // coordinate on the first step after `icm-cmd init-management` opens a phase between
-        // transforms.
-        capturePresentationCoordinate(state, output.messages)
-
-        observeNoticePresentation(state, output.messages)
-        const preparedNotice = insertManagementContext(
-            state,
-            config,
-            slog,
-            output.messages,
-            asyncRegionListInput,
-            asyncRegionListEvidenceReadFailed,
-            observedActiveTable,
-            topologyBlock,
-        )
-        state.noticeDelivery.firstPreparation = false
-        state.noticeDelivery.restartPhaseDue = false
-        state.managementAppliedSinceNotice = false
-        if (!state.assessmentCheckpointActive) state.noticeDelivery.checkpoint = null
-        if (!state.contextAwareness.managementPhaseActive) state.noticeDelivery.management = null
-        if (effectiveDelivery(state.requestContext) === "refuse") {
-            await storePreparedNotice(state, preparedNotice, slog)
-        }
-
-        // CP-ICM-cache-injection-gating: remember the phase-active level for the NEXT step's
-        // entry detection. Read AFTER inject — inject flips managementPhaseActive=false on the
-        // cooldown/exit step, so the exit step is correctly NOT treated as an entry next step.
-        state.managementPhaseActiveLastStep = state.contextAwareness.managementPhaseActive
-
-        // CP-ICM-cache-injection-gating (audit M1/M2): consume the one-shot CLI-management status
-        // signal AFTER inject has read it, so promote/reset surface status for exactly one step.
-        state.managementStatusDueThisStep = false
-        // CP-ctx-065 §6 - a reset end and its disclosure belong to this preparation only.
-        state.resetEndThisPreparation = null
-
-        // Insert <icm-id> tags into each message (must come after all other injections)
-        insertMessageIdContext(state, config, slog, output.messages, requestContext.declare)
-
-        await emitUserFacingWarnings(
-            client,
-            sessionID,
-            state,
-            output.messages,
-            slog,
-            pendingUserWarnings,
-        )
-
-        if (state.sessionId && saveSnapshotThisStep) {
-            await slog.saveContext(state.sessionId, output.messages)
-        }
-
-        // Coalesced end-of-step persistence flush (CP-ICM-state-persistence A1): at most
-        // one disk write per transform step, only when a persisted field changed this step.
-        // flushPendingPersistence clears the flag on success, re-arms on failure. Uses slog
-        // (not logger) so the save log de-interleaves into the per-session file.
-        //
-        // CP-038 §2.14 / DD-61 ADJUDICATION — this site is deliberately EXEMPT from the
-        // fire-and-forget conversion applied to the six `saveSessionState(...).catch(log)`
-        // sites, for three reasons:
-        //   1. Shape. ML-3 governs persist-BEFORE-install ordering. Here the state is already
-        //      installed — this is a coalesced flush of changes applied earlier in the step —
-        //      so there is no candidate to persist first and no ordering to invert.
-        //   2. It is not the defect. DD-61 names "a failed write is logged while live state
-        //      keeps the change and diverges from disk permanently". `flushPendingPersistence`
-        //      re-arms `persistPending` on failure (persistence.ts), so divergence here is
-        //      transient and retried by the next step's flush — the compensation A1 designed.
-        //   3. Cost. Awaiting would put a disk write in the critical path of every transform
-        //      step that dirtied state, buying no correctness the re-arm does not already give.
-        // Residual, recorded rather than closed: a flush that fails on the LAST step of a
-        // session is never retried, because the retry vehicle is the next step. Awaiting would
-        // not fix that either — it would report the failure, not make the write succeed.
-        // What DOES change: `void` discarded the promise, so a synchronous throw inside
-        // (e.g. from the logger) surfaced as an unhandled rejection. That hole is closed.
-        if (state.persistPending && state.sessionId) {
-            void flushPendingPersistence(state, slog, rawPersistenceEvidence).catch((error) =>
-                slog.error("Coalesced persistence flush threw", {
-                    error: error?.message ?? String(error),
-                }),
-            )
-        }
-    }
-}
-
-/**
- * CP-040 §3.2.1 — sourced from `ref-grammar`'s message-component production so a widened ref
- * (`msg10000`) is stripped from user-facing text rather than surviving as visible `<icm-id>`
- * markup. Built locally, not imported as a shared object: this carries `/g`, whose `lastIndex` is
- * mutable state that must not be shared with `messages/utils.ts`'s sibling scanner.
- */
-const ICM_MESSAGE_ID_TAG_REGEX = new RegExp(
-    `<icm-id>(?:${MESSAGE_REF_PATTERN_SOURCE}|b\\d+)</icm-id>`,
-    "g",
-)
-
-/**
- * Strip hallucinated ICM tags from the text displayed to the user.
- *
- * The message transform's stripHallucinations prevents tags from persisting
- * in API context; this handler prevents them from reaching the UI.
- * Hooks into "experimental.text.complete" — fires when the model finishes
- * generating each text part.
- */
-export function createTextCompleteHandler() {
-    return async (
-        _input: { sessionID: string; messageID: string; partID: string },
-        output: { text: string },
-    ) => {
-        output.text = output.text.replace(ICM_MESSAGE_ID_TAG_REGEX, "")
-    }
 }
 
 const CLI_COMMAND_SET = new Set<string>(ICM_CLI_COMMANDS)

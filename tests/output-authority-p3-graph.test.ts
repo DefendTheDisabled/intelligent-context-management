@@ -7,7 +7,7 @@ import { projectForkedOutputAuthorityCandidateGraph } from "../lib/state/output-
 import { buildOutputAuthorityMigrationCandidate } from "../lib/state/output-authority-migration-candidate.js"
 import { projectCandidateRequest, activeManagedCallIds } from "../lib/state/output-authority-candidate-render.js"
 import { computeOrderedPartIdsFingerprint, computeStoredSummaryFingerprint } from "../lib/state/fingerprints.js"
-import type { SessionForkInfo } from "../lib/fork.js"
+import type { SessionForkInfo } from "../lib/state/ref-remap.js"
 import type { AuthoredMutationKey, CommitBoundary, ExactCompressCommitRecordCandidate, ToolRevision, WithParts } from "../lib/state/types.js"
 
 // These producer/fork fixtures are complete-new only. Historical support has separate tests.

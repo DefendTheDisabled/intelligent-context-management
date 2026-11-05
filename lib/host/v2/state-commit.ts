@@ -1,6 +1,50 @@
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
-import { encodeIcmV2State, type EncodedIcmV2State, type IcmV2State } from "./state"
+import { loadIcmV2State } from "./loaded-state"
+import type { View } from "./owner-contract"
+import { encodeIcmV2State, decodeIcmV2State, type EncodedIcmV2State, type IcmV2State } from "./state"
+import { stableCanonicalJson } from "../../state/fingerprints"
+import type { RecordCore, CoreResult as CommitResult } from "./records/types"
+import { accountingDelta, admittedAccountingCorrection } from "./accounting-facts"
+
+export interface IcmV2Application {
+    dispatched: boolean
+    readonly running: boolean
+    check(): void
+    suspend(): void
+    resume(): void
+    finish(): void
+}
+const applications = new WeakMap<object, Map<string, IcmV2Application>>()
+const applyingEntries = new WeakMap<object, IcmV2Application>()
+export class IcmV2ReadinessDeclined extends Error {}
+export function assertIcmReady(context: object, sessionID: string, entry?: object): void {
+    if (applications.get(context)?.has(sessionID) || (entry && applyingEntries.has(entry)))
+        throw new IcmV2ReadinessDeclined("ICM application settlement is pending; this contribution was declined before publication")
+}
+export function beginIcmApplication(context: object, sessionID: string, entry: { released: boolean }, recover = false): IcmV2Application {
+    const pending = applyingEntries.get(entry) ?? applications.get(context)?.get(sessionID)
+    if (recover && pending && !pending.running) { pending.resume(); return pending }
+    assertIcmReady(context, sessionID, entry)
+    const active = applications.get(context) ?? new Map<string, IcmV2Application>()
+    let running = true
+    const operation: IcmV2Application = {
+        dispatched: false,
+        get running() { return running },
+        check() { if (entry.released || active.get(sessionID) !== operation || applyingEntries.get(entry) !== operation)
+            throw new Error("ICM application lost its session authority") },
+        suspend() { operation.check(); running = false },
+        resume() { operation.check(); running = true },
+        finish() { if (active.get(sessionID) === operation) active.delete(sessionID)
+            if (applyingEntries.get(entry) === operation) applyingEntries.delete(entry) },
+    }
+    applications.set(context, active); active.set(sessionID, operation); applyingEntries.set(entry, operation)
+    return operation
+}
+export const icmApplication = (entry: object) => applyingEntries.get(entry)
+export function releaseIcmApplication(context: object, sessionID: string, entry?: object): void {
+    ((entry && applyingEntries.get(entry)) || applications.get(context)?.get(sessionID))?.finish()
+}
 
 /**
  * C-9 / §2.12–§2.14: tool-shell authority commands name their invoking call;
@@ -32,7 +76,14 @@ export function encodeIcmV2StateForSession(
     sessionID: Session.ID,
     state: IcmV2State,
 ): EncodedIcmV2State {
-    return encodeIcmV2State({ ...state, writerSessionID: sessionID })
+    return encodeIcmV2State({
+        ...state,
+        writerSessionID: sessionID,
+        // Never turn an unnormalized foreign label datum into local proof.
+        ...(state.writerSessionID === sessionID
+            ? {}
+            : { labelTemplateBase: null, labelTemplateHash: null }),
+    })
 }
 
 /**
@@ -50,12 +101,226 @@ export async function commitIcmV2State<Result>(
         readonly state: IcmV2State
         readonly delta?: unknown
     },
+    operation?: IcmV2Application,
 ): Promise<Result> {
-    return context.commit(sessionID, {
+    if (operation) operation.check()
+    else assertIcmReady(context, sessionID)
+    const batch: IcmV2StateCommitInput = {
         base: input.base,
         author: input.author,
         records: [],
         state: encodeIcmV2StateForSession(sessionID, input.state),
         ...(input.delta === undefined ? {} : { delta: input.delta }),
+    }
+    if (operation) { operation.check(); operation.dispatched = true }
+    return context.commit(sessionID, batch)
+}
+
+/** What a rebased write needs from Core: the commit, plus the raw read and bodies the
+ * single K-8 load path uses. A plugin-bound `ContextDomain` satisfies it. */
+export type IcmV2StateWriter = Pick<RecordCore, "view" | "bodies"> & IcmV2StateCommitter<CommitResult>
+
+/** The fresh state a rebase recomputes against: one raw `boundary: "latest"` read, put
+ * through the single K-8 load path (decoded, normalized, stamped with this session). */
+export interface IcmV2FreshState {
+    readonly view: View
+    readonly state: IcmV2State
+    /** A completed compaction's reset is owed; `state` already carries its K-8 effects. */
+    readonly resetOwed: boolean
+}
+
+export interface IcmV2RebasedWriteInput {
+    /** The revision of the read the first attempt was composed from, or the `revision` that
+     * an earlier accepted write returned. Never the revision Core sent at load. */
+    readonly base: number
+    readonly author: IcmV2StateAuthor
+    readonly state: IcmV2State
+    /** Valuation of the FIRST attempt; it describes that view, so a rebase does not carry it. */
+    readonly delta?: unknown
+    /** Only the compaction reaction applies a reset. Everyone else leaves it false (default),
+     * and a rebase that finds one owed is dropped: committing the owed state would advance
+     * the durable marker without the local policy reset that must accompany it. */
+    readonly ownsReset?: boolean
+    /** The caller's entry/lifetime authority; checked immediately before either CAS. */
+    readonly check?: () => void
+    /** Private admission for the initial application/its correction, not delta metadata. */
+    readonly operation?: IcmV2Application
+    /** The actual receipt, never synthesized from an inferred revision. */
+    readonly accepted?: (result: Extract<CommitResult, { ok: true }>, state: IcmV2State, delta: unknown, base: number) => void
+    /** Called at most once, only after a lost compare-and-set, with fresh normalized K-8.
+     * Recompute ONLY the slots this writer owns on `fresh.state` and return it (or a
+     * replacement); every other slot already holds its newer writer's value, and copying a
+     * slot out of the first attempt would overwrite it. Return null when the fresh state
+     * already holds this writer's intent or the intent no longer applies. */
+    readonly rebase: (fresh: IcmV2FreshState) => IcmV2State | IcmV2RevaluedState | null | Promise<IcmV2State | IcmV2RevaluedState | null>
+}
+
+/** Only a new valuation may attach a delta to a rebased state. Ordinary owned-slot
+ * callbacks return state alone and continue to drop the first attempt's delta. */
+export interface IcmV2RevaluedState { readonly state: IcmV2State; readonly delta: unknown }
+
+export type IcmV2RebasedWrite =
+    /** Core accepted the write. `revision` is the revision Core returned: the next CAS base. */
+    | {
+          readonly status: "committed"
+          readonly revision: number
+          readonly state: IcmV2State
+          readonly rebased: boolean
+      }
+    /** Nothing was written and nothing is owed: `rebase` declined, or a compaction reset is
+     * owed to its own reaction. `revision` is the fresh read's. */
+    | { readonly status: "unchanged"; readonly revision: number; readonly rebased: true }
+    /** The fresh read shows the session released. Nothing was written. */
+    | { readonly status: "released"; readonly rebased: true }
+    /** Core refused: not a lost compare-and-set, or the single rebase lost it again. */
+    | {
+          readonly status: "rejected"
+          readonly result: Extract<CommitResult, { readonly ok: false }>
+          readonly rebased: boolean
+      }
+
+/**
+ * State-only K-8 write with ONE owned-slot rebase on a lost compare-and-set. It wraps
+ * `commitIcmV2State`, whose single-attempt contract is unchanged, and adds no lock, loop,
+ * cache or lease: a first attempt, and only if Core answers `stale-base` and nothing else,
+ * one fresh read, `rebase`, and one more attempt. A second refusal is final: nothing is
+ * installed anywhere, and the writer drops the write and recomposes at its next row.
+ *
+ * A state-only commit moves Core's revision R to R+1 and leaves presentation alone.
+ * `prepared.revision` and a reading's binding stay R, as sent at load. Use the returned
+ * `revision` as the next base, never R, and install the committed `state` and that
+ * revision in the same synchronous step.
+ *
+ * Per-row context writer, behind one call site:
+ * ```ts
+ * const view = await context.view(sessionID, { presented: false, boundary: "latest" })
+ * const { state, resetOwed } = await loadIcmV2State(context, sessionID, view) // the load path
+ * if (resetOwed) return // the compaction reaction applies it first; recompose at the next row
+ * const anchor = accumulationAnchorFor(policy, figure) // the zeroing's token anchor, or null
+ * const epoch = state.checkpointEpoch + 1
+ * state.checkpointEpoch = epoch
+ * state.accumulationAnchor = anchor // only the slots this writer owns
+ * const out = await commitIcmV2StateRebased(context, sessionID, {
+ *     base: view.revision,
+ *     author: { kind: "preparation" },
+ *     state,
+ *     rebase: ({ state: fresh }) => {
+ *         if (fresh.checkpointEpoch >= epoch) return null // already recorded
+ *         fresh.checkpointEpoch = epoch
+ *         fresh.accumulationAnchor = anchor
+ *         return fresh
+ *     },
+ * })
+ * if (out.status === "committed") {
+ *     entry.ownerState = out.state
+ *     entry.latestViewRevision = Math.max(entry.latestViewRevision ?? 0, out.revision)
+ * } // any other status: nothing was installed
+ * ```
+ */
+export async function commitIcmV2StateRebased(
+    context: IcmV2StateWriter,
+    sessionID: Session.ID,
+    write: IcmV2RebasedWriteInput,
+): Promise<IcmV2RebasedWrite> {
+    const attempt = (base: number, state: IcmV2State, delta?: unknown) => {
+        write.check?.()
+        return commitIcmV2State(context, sessionID, { base, author: write.author, state, delta }, write.operation)
+    }
+    const first = await attempt(write.base, write.state, write.delta)
+    if (first.ok) {
+        write.accepted?.(first, write.state, write.delta, write.base)
+        return { status: "committed", revision: first.revision, state: write.state, rebased: false }
+    }
+    // Only a lost compare-and-set is rebased; any other refusal is Core's verdict on the write.
+    if (!first.rejected.length || first.rejected.some((item) => item.code !== "stale-base"))
+        return { status: "rejected", result: first, rebased: false }
+    const view = await context.view(sessionID, { presented: false, boundary: "latest" })
+    if (view.released) return { status: "released", rebased: true }
+    const fresh = await loadIcmV2State(context, sessionID, view, !!write.operation)
+    if (fresh.normalizations.length && !write.operation)
+        throw new IcmV2ReadinessDeclined("ICM normalization must settle before rebasing another state writer")
+    if (fresh.resetOwed && !write.ownsReset)
+        return { status: "unchanged", revision: view.revision, rebased: true }
+    const next = await write.rebase({ view, state: fresh.state, resetOwed: fresh.resetOwed })
+    if (next === null) return { status: "unchanged", revision: view.revision, rebased: true }
+    const repriced = "state" in next
+    const nextState = repriced ? next.state : next
+    const nextDelta = repriced ? next.delta : undefined
+    const second = await attempt(view.revision, nextState, nextDelta)
+    if (second.ok) write.accepted?.(second, nextState, nextDelta, view.revision)
+    return second.ok
+        ? { status: "committed", revision: second.revision, state: nextState, rebased: true }
+        : { status: "rejected", result: second, rebased: true }
+}
+
+export class IcmV2NormalizationRefused extends Error {
+    constructor(readonly result: Extract<CommitResult, { ok: false }>) {
+        super(`ICM normalization correction was rejected: ${JSON.stringify(result.rejected)}`)
+    }
+}
+
+/** One R81 state-only correction path for explicit apply, floor acceptance and cold
+ * restoration. A stale CAS reprices BOTH operands through the common writer. A lost
+ * receipt is recovered from Core's durable correction, not treated as a failed write. */
+export async function settleIcmV2Normalization<Value extends IcmV2RevaluedState>(
+    context: IcmV2StateWriter, sessionID: Session.ID,
+    input: { view: View; base?: number; revision: number; author: IcmV2StateAuthor; operation: IcmV2Application; ownsReset?: boolean;
+        revalue(view: View, revision: number): Promise<Value> },
+): Promise<{ value: Value; revision: number; head: number; base: number; receipt?: Extract<CommitResult, { ok: true }> }> {
+    const { operation, revision, author } = input
+    operation.check()
+    const revalue = async (view: View) => {
+        const value = await input.revalue(view, revision)
+        const original = accountingDelta(view.commits.find((commit) => commit.revision === revision)?.delta)
+        if (!original || !admittedAccountingCorrection(original, value.delta))
+            throw new Error("ICM correction does not cover its original arithmetic, reading scopes and AP transitions")
+        return value
+    }
+    let value = await revalue(input.view), base = input.base ?? input.view.revision
+    const delta = () => ({ correctsRevision: revision, value: value.delta })
+    const proof = (view: View) => view.commits.findLast((commit) => {
+        const d = commit.delta as { correctsRevision?: unknown; value?: unknown } | undefined
+        return !commit.deltaStale && d?.correctsRevision === revision &&
+            commit.authorKind === author.kind && (author.kind !== "tool-call" || commit.authorMessageID === author.messageID) &&
+            !view.records.some((record) => record.createdSeq === commit.revision) &&
+            stableCanonicalJson(JSON.parse(JSON.stringify(d.value))) === stableCanonicalJson(JSON.parse(JSON.stringify(value.delta)))
     })
+    const recovered = (view: View) => {
+        const found = proof(view)
+        if (!found || !view.state || view.released) return
+        const state = decodeIcmV2State(view.state)
+        if (state.writerSessionID !== sessionID || state.normalizationsAdoptedThrough < revision) return
+        return { value: { ...value, state }, revision: found.revision, head: view.revision, base }
+    }
+    const existing = recovered(input.view)
+    if (existing) return existing
+    let receipt: Extract<CommitResult, { ok: true }> | undefined
+    let observed: ReturnType<typeof recovered>
+    try {
+        const written = await commitIcmV2StateRebased(context, sessionID, {
+            base, author, state: value.state, delta: delta(), operation, check: operation.check, ownsReset: input.ownsReset,
+            rebase: async (fresh) => {
+                operation.check()
+                observed = recovered(fresh.view)
+                if (observed) return null
+                value = await revalue(fresh.view)
+                base = fresh.view.revision
+                return { state: value.state, delta: delta() }
+            },
+            accepted(result) { receipt = result },
+        })
+        operation.check()
+        if (written.status === "unchanged" && observed) return observed
+        if (written.status === "rejected") throw new IcmV2NormalizationRefused(written.result)
+        if (written.status !== "committed" || !receipt)
+            throw new Error(`ICM normalization remains unsettled: ${written.status}`)
+        return { value, revision: written.revision, head: written.revision, base, receipt }
+    } catch (error) {
+        operation.check()
+        const current = await context.view(sessionID, { presented: false, boundary: "latest" })
+        operation.check()
+        const observed = recovered(current)
+        if (observed) return observed
+        throw error
+    }
 }

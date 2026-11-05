@@ -2,6 +2,26 @@ import type { Context } from "@opencode-v2/plugin"
 import { ICM_RPC } from "../../../rpc"
 import type { NotificationSink } from "../notifications"
 import { ICM_CLI_COMMANDS, cliOnlyCommandMessage } from "../../commands/types"
+import type { Activation } from "./activation"
+import type { ToastMessage } from "../notifications"
+
+/** Admission is immediate; the activation owns delivery and drains it on disposal.
+ * Use this at budgeted hooks, never await operator RPC inside their budget. */
+export function createActivationWarning(
+    activation: Pick<Activation, "closed" | "track">,
+    send: (body: ToastMessage) => Promise<void>,
+    failed: (error: unknown) => void,
+): (body: ToastMessage) => Promise<void> {
+    return (body) => {
+        if (activation.closed) return Promise.resolve()
+        const delivery = (async () => {
+            try { await send(body) }
+            catch (error) { try { failed(error) } catch {} }
+        })()
+        activation.track(delivery)
+        return Promise.resolve()
+    }
+}
 
 export async function createOperatorOutput(
     ctx: Context,

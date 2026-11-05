@@ -20,7 +20,11 @@ import { rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createChatMessageTransformHandler, createCommandExecuteHandler } from "../lib/hooks.js"
+import { createCommandExecuteHandler, computeUsableCapacity, applyQueueOnOverflowPreflight } from "../lib/hooks.js"
+import { deriveCurrentCompressionSnapshot } from "../lib/messages/apply-management"
+import { readTransformInput } from "../lib/request-context"
+import { selectReplayedRequestModel } from "../lib/messages/replayed-reasoning"
+import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { createSessionState } from "../lib/state/state.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { __resetLanesForTests } from "../lib/state/mutation-lane.js"
@@ -44,6 +48,7 @@ import {
 import type { NoticeStoreInput } from "../lib/request-context.js"
 import { observeTestReadingRequest } from "./ordinary-epoch-fixture.js"
 import { storedNotice } from "./cp065-golden-fixture.js"
+import { witnessNativeLabelTargets } from "./native-label-target-fixture"
 
 const TEST_XDG = join(tmpdir(), `icm-cp065-handler-paths-${process.pid}-${Date.now()}`)
 // Not restored: a queued save may still await its physical write (see `persistence.ts`).
@@ -224,9 +229,10 @@ interface Host {
     stored: any[]
     prompts: string[]
     client: any
+    limit: { context: number; output: number }
 }
 function host(stored: any[], limit = { context: 1_000_000, output: 32_000 }): Host {
-    const h: Host = { stored, prompts: [], client: null }
+    const h: Host = { stored, prompts: [], client: null, limit }
     const model = (id: string, api: string) => ({
         id,
         providerID: PROVIDER,
@@ -285,6 +291,18 @@ async function prepare(
     messages: any[],
     input: any = {},
 ): Promise<any[]> {
+    // The caller declares the current catalog facts; the kernel fixture does not
+    // recreate v1 catalog hydration. Historical identity is still accepted only
+    // by the real provider-reading/provenance path below.
+    const current = selectReplayedRequestModel(messages, readTransformInput(input).servingModel)
+    if (current) {
+        state.modelLimitsFor = { providerId: current.providerID, modelId: current.modelID,
+            apiModelId: current.modelID === MODEL_B ? "api-b" : "api-a" }
+        state.modelContextLimit = h.limit.context
+        state.modelOutputLimit = h.limit.output
+        state.modelInputLimit = h.limit.context - h.limit.output
+        state.contextAwareness.usableCapacity = computeUsableCapacity({ limit: h.limit }, config.compactionReserved)
+    }
     const output = { messages: structuredClone(messages) }
     await createChatMessageTransformHandler(
         h.client,
@@ -457,108 +475,18 @@ async function openPhaseWithStagedWork() {
 
 const fragment = (callID: string): string => mintCallIdFragment(callID, [callID])
 
-describe("CP-ctx-065 P19 — a numbering rebuild inside an open phase, through the real handlers", () => {
+// R47 P19 map: v1 middle-delete renumber/log/tag assertions are retired. Core
+// prefix labels, actual supported revert, raw queue/grant identities, region
+// address and execution discrimination remain in the actual native pair below
+// (also named individually in host-v2-r47-label-targets.test.ts). No allocator is
+// restored to the kernel fixture, and this is not a claim of arbitrary native deletion.
+describe("CP-ctx-065 P19 — Core labels and raw targets inside an open native phase", () => {
     it("after a deletion, compound and region refs resolve to the same calls and region; staged targets, grants and execution are unchanged", async () => {
-        const { config, state, log, h } = await openPhaseWithStagedWork()
-        assert.equal(fragment("call_cccccc333"), "cccccc", "FIXTURE GUARD: confusable fragments")
-        assert.equal(fragment("call_cccccc444"), "cccccc")
-        assert.equal(state.manageableIdMap.get("msg0003-cccccc"), "call_cccccc333")
-        assert.equal(state.manageableIdMap.get("msg0004-cccccc"), "call_cccccc444")
-        assert.equal(state.manageableIdMap.get("msg0002-bbbbbb"), "call_bbbbbb222")
-        const regionBefore = state.asyncRegionListMap.get("msg0006-task_result")
-        assert.ok(regionBefore, "FIXTURE GUARD: the callback promotion minted the region entry")
-        const staged = structuredClone(state.stagedOps)
-        assert.deepEqual(
-            staged.map((op: any) => op.tool).sort(),
-            ["compress", "prune", "prune"],
-            "FIXTURE GUARD: one tool-output prune, one region prune, one compress",
-        )
-        const grants = [...state.promotedCallIds].sort()
-
-        // The delete route removes a2; the host's storage and its next loaded history agree.
-        h.stored = h.stored.filter((m) => m.info.id !== "a2")
-        const request = await prepare(state, config, h, log, h.stored)
-
-        assert.equal(log.saw("Message numbering rebuilt from stored history").length, 1)
-        assert.equal(state.contextAwareness.managementPhaseActive, true, "the phase stayed open")
-        assert.equal(state.messageRefs.byRawId.get("a3"), "msg0002")
-        assert.equal(state.messageRefs.byRawId.get("a_keep"), "msg0003")
-        assert.equal(state.messageRefs.byRawId.get("cb"), "msg0005")
-        assert.equal(tagOf(request, "cb"), "msg0005", "the tag the model reads")
-
-        // The ref the agent can now type for each output names the call it named before.
-        assert.equal(state.manageableIdMap.get("msg0001-aaaaaa"), "call_aaaaaa111")
-        assert.equal(state.manageableIdMap.get("msg0002-cccccc"), "call_cccccc333")
-        assert.equal(
-            state.manageableIdMap.get("msg0003-cccccc"),
-            "call_cccccc444",
-            "msg0003-cccccc now names a_keep's output, never a3's",
-        )
-        assert.equal(
-            [...state.manageableIdMap.values()].includes("call_bbbbbb222"),
-            false,
-            "the deleted message's entry is dropped",
-        )
-        assert.equal(state.asyncRegionListMap.has("msg0006-task_result"), false)
-        const regionAfter = state.asyncRegionListMap.get("msg0005-task_result")
-        assert.equal(regionAfter?.regionKey, regionBefore.regionKey, "the same region")
-        assert.equal(regionAfter?.messageRef, "msg0005")
-        const resolved = materializeRegionAt(
-            buildAsyncRegionContext(state, h.stored),
-            state.messageRefs.byRef.get("msg0005"),
-            "task_result",
-            "msg0005-task_result",
-        )
-        const stagedRegion = staged.find((op: any) => op.regions)?.regions[0]
-        assert.equal(resolved.resolution.kind, "present")
-        assert.equal((resolved.resolution as any).key, stagedRegion.regionKey)
-
-        // Both sides cloned: the queue's null-prototype maps would otherwise differ by prototype alone.
-        assert.deepEqual(
-            structuredClone(state.stagedOps),
-            staged,
-            "staged operations hold raw identities",
-        )
-        assert.deepEqual([...state.promotedCallIds].sort(), grants, "grants hold raw identities")
-
-        // The queue still executes on the outputs the agent chose.
-        const executed = await createExecuteTool(toolEnv(state, config, h, log)).execute(
-            {},
-            toolCtx("a_mgmt", "c-exec"),
-        )
-        assert.match(executed, /^Executed: 3 ops/)
-        const after = await prepare(state, config, h, log, h.stored)
-        // Body presence, not string equality: the rendered request can reframe an untouched body.
-        const holds = (callID: string, body: string): boolean =>
-            (outputOf(after, callID) ?? "").includes(body.trim())
-        assert.equal(holds("call_aaaaaa111", OUT.a1), false, "a1's output was pruned")
-        assert.equal(holds("call_cccccc333", OUT.a3), false, "a3's output was pruned")
-        assert.equal(
-            holds("call_cccccc444", OUT.keep),
-            true,
-            "CONFUSABLE: a_keep's output, now under a3's old number, is untouched",
-        )
-        assert.equal(
-            after.some((m) => m.info.id === "a_txt"),
-            false,
-            "the compressed message left the request",
-        )
+        await witnessNativeLabelTargets(true)
     })
 
     it("NEGATIVE CONTROL: with nothing deleted the open phase's maps and numbers are left exactly as they were", async () => {
-        const { config, state, log, h } = await openPhaseWithStagedWork()
-        const refs = new Map(state.messageRefs.byRawId)
-        const map = [...state.manageableIdMap.entries()].sort()
-        const regions = [...state.asyncRegionListMap.keys()].sort()
-        const staged = structuredClone(state.stagedOps)
-
-        await prepare(state, config, h, log, h.stored)
-
-        assert.equal(log.saw("Message numbering rebuilt from stored history").length, 0)
-        assert.deepEqual(state.messageRefs.byRawId, refs)
-        assert.deepEqual([...state.manageableIdMap.entries()].sort(), map)
-        assert.deepEqual([...state.asyncRegionListMap.keys()].sort(), regions)
-        assert.deepEqual(structuredClone(state.stagedOps), staged)
+        await witnessNativeLabelTargets(false)
     })
 })
 
@@ -648,9 +576,13 @@ async function compactEntryAndStage(shape: FirstShape, summary: string, explicit
     return { config, state, log, writes, h, staging }
 }
 
-/** Overflow's queue application inside the real transform: a2's large read crosses the trigger. */
+/** R47 kernel fixed-tier witness: invoke the real retained queue applier directly,
+ * not a resurrected host writer. The actual Core floor/receipt/disclosure chain is
+ * separately covered by R47 reset-floor and stored-overflow component tests. */
 async function overflowStep(f: Awaited<ReturnType<typeof compactEntryAndStage>>): Promise<any[]> {
     f.h.stored[3] = assistant("a2", 3, [initPart, compressPart, readPart])
+    applyQueueOnOverflowPreflight(f.state, f.config, f.log.logger, f.h.stored,
+        deriveCurrentCompressionSnapshot(f.state, f.h.stored).view.omittedMessageIds)
     return prepare(f.state, f.config, f.h, f.log, f.h.stored, h4("a3", "refuse", f.writes))
 }
 async function explicitStep(f: Awaited<ReturnType<typeof compactEntryAndStage>>) {

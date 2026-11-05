@@ -19,7 +19,7 @@ import type { Logger } from "../logger"
 // sendIgnoredMessage removed — handlers are called from IPC server (F46).
 // Feedback goes via IPC JSON response (immediate) and hook injection (next step).
 // TUI rejection in hooks.ts handles its own notification.
-import type { CommandResult } from "./types"
+import type { CommandInstallation, CommandResult } from "./types"
 import {
     formatContextReadout,
     hasCheckpointDistanceAuthority,
@@ -42,6 +42,12 @@ export interface InitManagementContext {
      * a guarantee the runtime does not hold; the handler warns rather than pretending.
      */
     invoker?: ToolCallBoundary
+    /** Native entry supplies a candidate-first Core writer; absent keeps v1 persistence. */
+    persistCandidate?: (
+        candidate: ReturnType<typeof snapshotPersistedSessionState>,
+    ) => Promise<boolean>
+    /** Last native lifetime/command-basis admission; the following installation has no await. */
+    check?: () => CommandInstallation | void
 }
 
 export async function handleInitManagement(ctx: InitManagementContext): Promise<CommandResult> {
@@ -156,7 +162,7 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
               checkpointEpoch: state.checkpointEpoch,
           }
         : null
-    if (!record) {
+    if (!record && !ctx.persistCandidate) {
         // Unreachable from the IPC path: QF-2's fence refuses an authority command whose
         // invoker cannot be resolved, so production always supplies one. Warned rather than
         // refused because the caller that can reach it is a direct in-process caller, and
@@ -172,7 +178,11 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     candidate.session.initManagementUsedThisEpoch = true
     if (record) candidate.session.initControlRecord = record
     const serializedAwareness = candidate.session.contextAwareness
-    if (!serializedAwareness || typeof serializedAwareness !== "object" || Array.isArray(serializedAwareness)) {
+    if (
+        !serializedAwareness ||
+        typeof serializedAwareness !== "object" ||
+        Array.isArray(serializedAwareness)
+    ) {
         throw new Error("init-management snapshot lacks serialized context awareness")
     }
     candidate.session.contextAwareness = {
@@ -181,7 +191,12 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
         ...(compact ? { activated: true } : {}),
     }
 
-    if (!sessionId || !(await saveCandidateSessionState(sessionId, candidate, logger, ctx.messages))) {
+    const persisted =
+        sessionId &&
+        (ctx.persistCandidate
+            ? await ctx.persistCandidate(candidate)
+            : await saveCandidateSessionState(sessionId, candidate, logger, ctx.messages))
+    if (!persisted) {
         logger.error("init-management refused — control candidate could not be persisted", {
             sessionId,
         })
@@ -192,6 +207,8 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
             ),
         }
     }
+
+    ctx.check?.()
 
     // === INSTALL — no fallible work past this point (ML-3) ===
 

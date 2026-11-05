@@ -25,16 +25,13 @@ import { rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { applyQueueOnOverflowPreflight, createChatMessageTransformHandler } from "../lib/hooks.js"
+import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
+import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { __setPhysicalWriteForTests, saveSessionState } from "../lib/state/persistence.js"
-import {
-    assignMessageRefs,
-    findDeletedNumberedMessages,
-    isFullStoredHistory,
-    rebuildNumberingIfDeleted,
-    reconcileTransformNumbering,
-} from "../lib/message-ids.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
+import { nativeLabelLifecycle, nativeCallRemoval } from "./native-label-lifecycle-fixture"
+import { witnessNativeLabelTargets } from "./native-label-target-fixture"
 import { mintCallIdFragment } from "../lib/ref-grammar.js"
 import {
     createSyntheticUserMessage,
@@ -364,6 +361,12 @@ function transformState(): any {
     s.sessionId = SES
     s.agentName = "test-agent"
     s.modelId = "enrollment-model"
+    // The caller's declared catalog facts, not a restored v1 hydration/bootstrap.
+    // Epoch and accepted-reading evidence still come ONLY from the real usage handler.
+    s.modelLimitsFor = { ...IDENTITY }
+    s.modelContextLimit = s.modelInputLimit = 1_000_000
+    s.modelOutputLimit = 32_000
+    s.contextAwareness.usableCapacity = 968_000
     s.enrolledContextAwareness = Object.freeze({
         configuredMode: "optimize",
         modeSource: "global",
@@ -776,350 +779,34 @@ describe("CP-ctx-065 §4.3 (R25-01) — the compressed-block metadata donor", ()
 // 4 — P19: numbering rebuilt from the full stored history when a numbered message is gone
 // ===============================================================================================
 
-describe("CP-ctx-065 P19 — message numbering survives `/undo` exactly as a restart numbers it", () => {
-    const before = (): any[] => [
-        userMsg("u1", 1),
-        asstMsg("a1", 2),
-        userMsg("u2", 3),
-        asstMsg("a2", 4),
-    ]
+describe("R47 P19 — Core labels and retained raw-target duties", () => {
+    // R47 replacement: actual Core suffix revert -> append -> cold reader. No ICM rebuild.
+    it("Core suffix revert/continued work/cold read share exact label coordinates", nativeLabelLifecycle)
 
-    it("`/undo` then continued work then restart: every message keeps the number a restart gives it", () => {
-        const state: any = createSessionState()
-        assignMessageRefs(state, before())
-        // `/undo` to u2 deletes u2 and a2; new work follows.
-        const afterUndo = [userMsg("u1", 1), asstMsg("a1", 2), userMsg("u3", 5), asstMsg("a3", 6)]
-        const rebuild = rebuildNumberingIfDeleted(state, afterUndo)
-        assert.deepEqual(rebuild?.deleted.slice().sort(), ["a2", "u2"])
-        assignMessageRefs(state, afterUndo)
-        assert.equal(
-            state.messageRefs.byRawId.get("u1"),
-            "msg0000",
-            "before the undo point: unchanged",
-        )
-        assert.equal(state.messageRefs.byRawId.get("a1"), "msg0001")
-        assert.equal(state.messageRefs.byRawId.get("u3"), "msg0002", "the freed number is reused")
-        assert.deepEqual(refsOf(state), restartedRefs(afterUndo), "running and restarted ICM agree")
+    // Four retired H cases: missing-rebuild negative, kept-middle closure, arbitrary
+    // middle deletion and SDK partial/empty corroboration. Core owns label selection;
+    // the actual suffix/cold witness above never claims the unsupported middle routes.
 
-        const continued = [...afterUndo, userMsg("u4", 7)]
-        assert.equal(
-            rebuildNumberingIfDeleted(state, continued),
-            null,
-            "nothing deleted: no rebuild",
-        )
-        assignMessageRefs(state, continued)
-        assert.deepEqual(refsOf(state), restartedRefs(continued))
+    // Re-express, do not drop, raw queue/grant/region identity preservation. The actual
+    // Native witness stages and executes all three operations; labels come only from Core.
+    it("an open phase preserves real operations, grants and confusable raw targets", async () => {
+        await witnessNativeLabelTargets(true)
     })
 
-    it("NEGATIVE CONTROL: without the rebuild the running numbering disagrees with a restart", () => {
-        const state: any = createSessionState()
-        assignMessageRefs(state, before())
-        const afterUndo = [userMsg("u1", 1), asstMsg("a1", 2), userMsg("u3", 5)]
-        assignMessageRefs(state, afterUndo)
-        assert.notEqual(state.messageRefs.byRawId.get("u3"), restartedRefs(afterUndo).u3)
-    })
-
-    it("a kept closure record is renumbered as a restart numbers it", () => {
-        const state: any = createSessionState()
-        const original = [
-            userMsg("u1", 1),
-            asstMsg("a1", 2),
-            userMsg("u2", 3),
-            asstMsg("a2", 4),
-            closureRecord("c1", 5),
-            userMsg("u3", 6),
-        ]
-        assignMessageRefs(state, original)
-        assert.equal(state.messageRefs.byRawId.get("c1"), "msg0004")
-        // `/undo` to u2 deletes u2, a2 and u3 but KEEPS the complete closure record.
-        const afterUndo = [
-            userMsg("u1", 1),
-            asstMsg("a1", 2),
-            closureRecord("c1", 5),
-            userMsg("u4", 7),
-        ]
-        rebuildNumberingIfDeleted(state, afterUndo)
-        assignMessageRefs(state, afterUndo)
-        assert.equal(state.messageRefs.byRawId.get("c1"), "msg0002")
-        assert.deepEqual(refsOf(state), restartedRefs(afterUndo))
-    })
-
-    it("a single-message deletion (the unused delete route) renumbers later messages as a restart would", () => {
-        const state: any = createSessionState()
-        assignMessageRefs(state, before())
-        const after = [userMsg("u1", 1), userMsg("u2", 3), asstMsg("a2", 4)]
-        rebuildNumberingIfDeleted(state, after)
-        assert.equal(state.messageRefs.byRawId.get("u2"), "msg0001")
-        assert.deepEqual(refsOf(state), restartedRefs(after))
-    })
-
-    it("a narrowed history is never read as deletion; an empty one is no evidence", () => {
-        const state: any = createSessionState()
-        assignMessageRefs(state, before())
-        const narrowed = [...compactionPair(10), userMsg("u5", 20)]
-        assert.equal(isFullStoredHistory(narrowed), false)
-        assert.equal(
-            isFullStoredHistory(before()),
-            true,
-            "POSITIVE CONTROL: an ordinary history is full",
-        )
-        assert.deepEqual(findDeletedNumberedMessages(state, []), [])
-        assert.equal(rebuildNumberingIfDeleted(state, []), null)
-    })
-
-    it("a rebuild during an open phase rekeys compound refs, drops the gone, leaves staged ops and grants", () => {
-        const call = (id: string, callID: string, created: number): any =>
-            asstMsg(id, created, [
-                {
-                    type: "tool",
-                    id: `${id}_${callID}`,
-                    callID,
-                    tool: "read",
-                    state: { status: "completed", input: {}, output: "OUT ".repeat(50) },
-                },
-            ])
-        const history = [
-            userMsg("u1", 1),
-            call("a1", "call_aaaaaa111", 2),
-            call("a2", "call_bbbbbb222", 3),
-            call("a3", "call_cccccc333", 4),
-        ]
-        const state: any = createSessionState()
-        assignMessageRefs(state, history)
-        const key = (ref: string, callID: string): string =>
-            `${ref}-${mintCallIdFragment(callID, [callID])}`
-        state.manageableIdMap = new Map([
-            [key("msg0001", "call_aaaaaa111"), "call_aaaaaa111"],
-            [key("msg0002", "call_bbbbbb222"), "call_bbbbbb222"],
-            [key("msg0003", "call_cccccc333"), "call_cccccc333"],
-        ])
-        state.asyncRegionListMap = new Map([
-            [
-                "msg0003-task_result",
-                { regionKey: "rk3", messageRef: "msg0003", description: "d", tokens: 10 },
-            ],
-            [
-                "msg0002-task_result",
-                { regionKey: "rk2", messageRef: "msg0002", description: "d", tokens: 10 },
-            ],
-        ])
-        state.promotedCallIds.add("call_cccccc333")
-        state.promotedCallIds.add(messageGrantKey("a3"))
-        const stagedBefore = [{ tool: "prune", targets: ["call_cccccc333"] }]
-        state.stagedOps = structuredClone(stagedBefore)
-
-        // a2 deleted (the delete route): a3 moves from msg0003 to msg0002.
-        const after = [history[0], history[1], history[3]]
-        const rebuild = rebuildNumberingIfDeleted(state, after)
-        assert.ok(rebuild)
-        assert.equal(state.messageRefs.byRawId.get("a3"), "msg0002")
-        assert.deepEqual(
-            [...state.manageableIdMap.entries()].sort(),
-            [
-                [key("msg0001", "call_aaaaaa111"), "call_aaaaaa111"],
-                [key("msg0002", "call_cccccc333"), "call_cccccc333"],
-            ].sort(),
-            "same calls, new tags; the deleted message's entry is dropped",
-        )
-        assert.deepEqual([...state.asyncRegionListMap.keys()], ["msg0002-task_result"])
-        assert.equal(
-            state.asyncRegionListMap.get("msg0002-task_result").regionKey,
-            "rk3",
-            "the same region",
-        )
-        assert.equal(state.asyncRegionListMap.get("msg0002-task_result").messageRef, "msg0002")
-        assert.equal(rebuild.droppedRefs, 2)
-        assert.deepEqual(state.stagedOps, stagedBefore, "staged operations hold raw identities")
-        assert.equal(state.promotedCallIds.has("call_cccccc333"), true)
-        assert.equal(
-            state.promotedCallIds.has(messageGrantKey("a3")),
-            true,
-            "grants hold raw identities",
-        )
-    })
-
-    it("an entry whose CALL is gone from a surviving message is dropped (undo at a part boundary)", () => {
-        const history = [
-            userMsg("u1", 1),
-            asstMsg("a1", 2, [
-                {
-                    type: "tool",
-                    id: "p1",
-                    callID: "call_kept00001",
-                    tool: "read",
-                    state: { status: "completed", input: {}, output: "x" },
-                },
-                {
-                    type: "tool",
-                    id: "p2",
-                    callID: "call_gone00002",
-                    tool: "read",
-                    state: { status: "completed", input: {}, output: "y" },
-                },
-            ]),
-            userMsg("u2", 3),
-        ]
-        const state: any = createSessionState()
-        assignMessageRefs(state, history)
-        const siblings = ["call_kept00001", "call_gone00002"]
-        state.manageableIdMap = new Map([
-            [`msg0001-${mintCallIdFragment("call_kept00001", siblings)}`, "call_kept00001"],
-            [`msg0001-${mintCallIdFragment("call_gone00002", siblings)}`, "call_gone00002"],
-        ])
-        const after = [history[0], { ...history[1], parts: [history[1].parts[0]] }]
-        rebuildNumberingIfDeleted(state, after)
-        assert.deepEqual([...state.manageableIdMap.values()], ["call_kept00001"])
-    })
+    // The phase map is address history, not eligibility. Actual Core removal must instead
+    // withdraw fresh enumeration and prune/distill/promote authority without affecting a live sibling.
+    it("a removed call in a surviving native message is not enumerated or actionable", nativeCallRemoval)
 })
 
-describe("CP-ctx-065 P19 — the transform allocation site", () => {
-    const full = (): any[] => [tUser("u1", 1), tAsst("a1", 2), tUser("u2", 3), tAsst("a2", 4)]
+// R47: four transform allocation/tag/SDK-corroboration H cases retire. Core's
+// labels, not any ICM transform, supply coordinates (the actual cold/revert case
+// above and host-v2-a1-export's independent label equality). No claim is made
+// here that a Native compactor ran or that narrowed arrays prove deletion.
 
-    it("`/undo` then new work: the real transform rebuilds before numbering, and tags agree with a restart", async () => {
-        const state = transformState()
-        await transform(state, full())
-        assert.equal(state.messageRefs.byRawId.get("u2"), "msg0002")
-
-        const afterUndo = [tUser("u1", 1), tAsst("a1", 2), tUser("u3", 5)]
-        const rendered = await transform(state, afterUndo)
-        assert.equal(state.messageRefs.byRawId.get("u3"), "msg0002")
-        assert.equal(tagOf(rendered, "u3"), "msg0002", "the tag the model reads")
-
-        const restarted = transformState()
-        const restartedRender = await transform(restarted, afterUndo)
-        assert.deepEqual(refsOf(state), refsOf(restarted))
-        assert.equal(tagOf(restartedRender, "u3"), tagOf(rendered, "u3"))
-    })
-
-    it("CONFUSABLE: a partial view the host still stores in full is not deletion (old-host compaction request)", async () => {
-        const state = transformState()
-        await transform(state, full())
-        await transform(state, [tUser("u1", 1), tAsst("a1", 2)], () => full())
-        assert.equal(state.messageRefs.byRawId.get("u2"), "msg0002", "nothing renumbered")
-    })
-
-    it("reconcile: purpose, narrowing and corroboration decide; nothing is read on an ordinary step", async () => {
-        const seeded = (): any => {
-            const s: any = createSessionState()
-            assignMessageRefs(s, full())
-            return s
-        }
-        const head = [tUser("u1", 1), tAsst("a1", 2)]
-        const throwing = async (): Promise<any[]> => {
-            throw new Error("must not be read")
-        }
-        assert.deepEqual(await reconcileTransformNumbering(seeded(), full(), undefined, throwing), {
-            kind: "unchanged",
-        })
-        assert.equal(
-            (await reconcileTransformNumbering(seeded(), head, "compaction", throwing)).kind,
-            "skipped",
-        )
-        assert.equal(
-            ((await reconcileTransformNumbering(seeded(), head, "compaction", throwing)) as any)
-                .reason,
-            "compaction-request",
-        )
-        assert.equal(
-            (await reconcileTransformNumbering(seeded(), head, "prompt", throwing)).kind,
-            "rebuilt",
-            "a prompt request's history is authoritative",
-        )
-        const narrowed = [...compactionPair(10), tUser("u5", 20)]
-        assert.equal(
-            ((await reconcileTransformNumbering(seeded(), narrowed, undefined, throwing)) as any)
-                .reason,
-            "narrowed-history",
-        )
-        assert.equal(
-            (
-                (await reconcileTransformNumbering(seeded(), head, undefined, async () =>
-                    full(),
-                )) as any
-            ).reason,
-            "not-corroborated",
-        )
-        assert.equal(
-            ((await reconcileTransformNumbering(seeded(), head, undefined, throwing)) as any)
-                .reason,
-            "corroboration-failed",
-        )
-        assert.equal(
-            ((await reconcileTransformNumbering(seeded(), head, undefined, async () => [])) as any)
-                .reason,
-            "corroboration-failed",
-        )
-        assert.equal(
-            (await reconcileTransformNumbering(seeded(), head, undefined, async () => head)).kind,
-            "rebuilt",
-        )
-    })
-
-    it("a narrowed history never runs the compaction reset from this path", async () => {
-        const s: any = createSessionState()
-        assignMessageRefs(s, full())
-        const refs = refsOf(s)
-        const outcome = await reconcileTransformNumbering(
-            s,
-            [...compactionPair(10), tUser("u5", 20)],
-            undefined,
-            async () => [],
-        )
-        assert.equal(outcome.kind, "skipped")
-        assert.deepEqual(refsOf(s), refs)
-        assert.equal(
-            s.lastCompaction,
-            0,
-            "the native-compaction reset is CP-ctx-068 R3's, not this rebuild's",
-        )
-    })
-})
-
-describe("CP-ctx-065 P19 — the compress allocation site", () => {
-    it("compress run DURING response k numbers a notice written during k as a restart will", async () => {
-        // Request k: the host has stored response k's record (a1) before the transform, and the
-        // notice written while preparing k sorts after it.
-        const atK = [userMsg("u1", 1), asstMsg("a1", 2), notice("n_k", 3, "event")]
-        const state = managementState([userMsg("u1", 1), asstMsg("a1", 2)])
-        await runCompress(state, atK, managementConfig(), "msg0001", "msg0001", "a1")
-        assert.equal(state.messageRefs.byRawId.get("n_k"), "msg0002")
-        assert.deepEqual(refsOf(state), restartedRefs(atK))
-    })
-
-    it("compress after `/undo` rebuilds from its fetch before resolving the range", async () => {
-        const state = managementState([
-            userMsg("u1", 1),
-            asstMsg("a1", 2),
-            userMsg("u2", 3),
-            asstMsg("a2", 4),
-        ])
-        const afterUndo = [userMsg("u1", 1), asstMsg("a1", 2), userMsg("u3", 5), asstMsg("a3", 6)]
-        const run = await runCompress(state, afterUndo, managementConfig(), "msg0001", "msg0001")
-        assert.equal(run.ok, true, run.error)
-        assert.equal(state.messageRefs.byRawId.get("u3"), "msg0002")
-        assert.deepEqual(
-            stagedCompress(state).manageableMessageIds,
-            ["a1"],
-            "msg0001 still names a1",
-        )
-        assert.deepEqual(refsOf(state), restartedRefs(afterUndo))
-    })
-
-    it("CONFUSABLE: a fetch holding a completed native compaction is not read as deletion", async () => {
-        const state = managementState([
-            userMsg("u1", 1),
-            asstMsg("a1", 2),
-            userMsg("u2", 3),
-            asstMsg("a2", 4),
-        ])
-        const refs = refsOf(state)
-        const narrowed = [...compactionPair(10), userMsg("u5", 20)]
-        await runCompress(state, narrowed, managementConfig(), "msg0004", "msg0004")
-        for (const [id, ref] of Object.entries(refs)) {
-            assert.equal(state.messageRefs.byRawId.get(id), ref, `${id} keeps ${ref}`)
-        }
-    })
-})
+// R47: three compress-time allocator/rebuild H cases retire. Actual public Native
+// compress and execute after Core revert, including exact raw targets and grants,
+// are exercised by witnessNativeLabelTargets above. Fixture allocation below is
+// setup only and never Native placement or deletion authority.
 
 // ===============================================================================================
 // 5 — The `notices` column, `/icm context`'s Notices row, and the first reading
@@ -1519,7 +1206,11 @@ describe("CP-ctx-065 §12.1 — first-reading matched controls through the real 
 
     it("POSITIVE INPUT SIDE (the ordinary case): epoch, reading, and both applications admitted; `fixed` available", async () => {
         const explicit = await afterFirstResponse(shapes.positiveInput)
-        assert.ok(explicit.state.ordinaryCounterEpoch)
+        assert.ok(explicit.state.ordinaryCounterEpoch, JSON.stringify({
+            request: explicit.state.modelLimitsFor, identity: explicit.state.ordinaryReadingIdentity,
+            observations: [...explicit.state.ordinaryRequestObservations],
+            bound: explicit.state.acceptedReadingBinding, count: explicit.state.contextAwareness.lastTokenCount,
+        }))
         assert.equal(explicit.state.acceptedReadingBinding?.reading.messageId, "a1")
         stageNoticeCompress(explicit.state, explicit.history)
         assert.match(await execute(explicit.state, explicit.history), /^Executed: 1 op/)

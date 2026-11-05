@@ -21,6 +21,7 @@ import { formatManagedItemsList } from "../ui/utils"
 import { getCurrentParams, calculateToolTokenReductions } from "../token-utils"
 import { buildToolIdList, isIcmTurnBoundaryMessage } from "../messages/utils"
 import { markPersistPending, saveSessionState } from "../state/persistence"
+import { recordAccumulationZeroing } from "../state/accumulation-zeroing"
 import {
     armPostManagementBaseline,
     findLastAssistantMessage,
@@ -458,6 +459,7 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         state.accumulationAnchor = rawCount
         state.accumulationNeedsDerive = false
         state.accumulationAnchorNeedsReset = false
+        recordAccumulationZeroing(state, "currency-transition")
     } else if (relation === "unestablished") {
         // Matching legacy baselines remain valid, but their accumulation anchor has no proved
         // epoch. Preserve the held estimate and arm a clean-reading capture exactly as ordinary
@@ -467,6 +469,7 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         state.accumulationAnchor = undefined
         state.accumulationNeedsDerive = false
         state.accumulationAnchorNeedsReset = true
+        recordAccumulationZeroing(state, "currency-transition")
     } else if (state.contextAwareness.lastTokenCount === null) {
         // CP-ctx-068 Sweep count. `same`/`refinement` with no count yet - a cold `/icm` state
         // with no restored hold, which before R1 was `unestablished` and seeded itself. Set the

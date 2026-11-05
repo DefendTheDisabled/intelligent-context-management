@@ -7,10 +7,10 @@
  * Three pieces share one record (`SessionState.resetCarrier`): the reset the IPC fence admitted
  * writes it; ICM's `tool.execute.after` handler appends the method to exactly that call's output;
  * the first preparation afterwards checks the result, with the method, is in the view ICM sends,
- * and otherwise ends the reset ELEVATION only. These tests drive the real handlers - the IPC
- * server, `handleReset`, the after-hook and the messages transform - with positive and
- * confusable negative controls. They are not the live host gate: §12.1 requires the real host and
- * plugins, which this suite does not run.
+ * and otherwise ends the reset ELEVATION only. These tests drive retained IPC, command,
+ * after-hook and peer-policy interfaces; native floor joins use the actual C0 producers below.
+ * Positive and confusable negative controls are not the live host gate: §12.1 requires the real
+ * host and plugins, which this suite does not run.
  *
  * Expected strings are written out from the CP rather than imported from the source, so a drift
  * on either side is caught.
@@ -20,11 +20,9 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createTestSessionState, establishExactOwningCurrency } from "./ordinary-epoch-fixture.js"
+import { createTestSessionState } from "./ordinary-epoch-fixture.js"
 import { withLegacyProtection } from "./legacy-protection-fixture.js"
-import { createChatMessageTransformHandler, updateContextUsage } from "../lib/hooks.js"
-import { assignMessageRefs } from "../lib/message-ids.js"
-import { createPruneTool } from "../lib/tools/prune.js"
+import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { createExecuteTool } from "../lib/tools/execute.js"
 import { createIcmIpcServer } from "../lib/ipc-server.js"
 import { handleReset } from "../lib/commands/reset.js"
@@ -37,11 +35,15 @@ import { restoreFromPersistence } from "../lib/state/state.js"
 import { RESET_INVOKER_GONE_TEXT, RESET_NOT_PRESENTED_TEXT } from "../lib/messages/inject.js"
 import {
     checkResetFirstPresentation,
+    corroboratePendingResetInvoker,
     createResetCarrierHandler,
     findResetPresentation,
     renderResetMethodBlock,
     resetInvokerEvidence,
+    reconcileResetInvoker,
+    type ResetHistoryEvidence,
 } from "../lib/messages/reset-carrier.js"
+import { reconcileInitControlRecord } from "../lib/state/init-control.js"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8").replace(/\r\n/g, "\n")
@@ -261,7 +263,16 @@ async function prepare(
     logger: any,
     input: any = {},
     client: any = fakeClient(),
+    history?: ResetHistoryEvidence,
 ): Promise<string> {
+    // Retained policy/component composition only. Native floor and lifecycle joins below
+    // use their actual Core producers; this supplies no v1 bootstrap, numbering or writer.
+    // Measure this selective component read separately from the kernel's region-evidence read.
+    const stored = await corroboratePendingResetInvoker(state, messages, input.purpose,
+        async () => client.session?.messages ? (await client.session.messages({ path: { id: SES } })).data ?? [] : [])
+    reconcileResetInvoker(state, logger, messages, history, input.purpose, stored)
+    reconcileInitControlRecord(state, messages, logger)
+    checkResetFirstPresentation(state, config, logger, messages, input.purpose, history, stored)
     // The stored producer does not append its notice to this request. This harness returns the
     // captured write beside the legacy carrier text so both transport paths prove the same
     // exact payload. It does not pretend the captured write was already in the model's view.
@@ -277,7 +288,7 @@ async function prepare(
           }
         : input
     const handler = createChatMessageTransformHandler(
-        client,
+        fakeClient(), // no async-region story here; the component's storage port above is explicit
         new Map([[SES, state]]),
         logger,
         config,
@@ -290,63 +301,9 @@ async function prepare(
 const modeInput = (mode: string): any =>
     mode === "compact" ? { notices: { requestOnly: "refuse" } } : {}
 
-/** A client whose storage answers the numbering reconcile's corroboration read. */
+/** A client supplying retained policy-component storage evidence, never a native fallback. */
 function storingClient(stored: () => any[]): any {
     return { session: { prompt: async () => {}, messages: async () => ({ data: stored() }) } }
-}
-
-/** An application needs a real accepted reading and the masses the prune producer prices. */
-async function stageReliefPrune(
-    state: any,
-    config: any,
-    logger: any,
-    messages: any[],
-): Promise<void> {
-    const identity = { providerId: "anthropic", modelId: "claude-test", apiModelId: "claude-test" }
-    for (const message of messages.filter((m) => m.info.role === "assistant")) {
-        message.info.providerID = identity.providerId
-        message.info.modelID = identity.modelId
-    }
-    await establishExactOwningCurrency(state, ["a-001", "a-002"], identity)
-    state.modelLimitsFor = { ...identity }
-    updateContextUsage(state, config, logger, messages, new Set(), false)
-    assert.equal(
-        state.acceptedReadingBinding?.reading.messageId,
-        "a-002",
-        "precondition: the production reading selector accepted the actual usage-bearing response",
-    )
-    assert.equal(
-        state.contextAwareness.lastTokenCount,
-        messages.at(-1).info.tokens.input + messages.at(-1).info.tokens.output,
-        "precondition: the ordinary base agrees with that response, not a separately seeded scalar",
-    )
-
-    assignMessageRefs(state, messages)
-    const ref = `${state.messageRefs.byRawId.get("a-001")}-call-r`
-    state.manageableIdMap.set(ref, "call-relief")
-    const callID = "call-prune"
-    messages.at(-1).parts.push({
-        type: "tool",
-        id: "prt_call-prune",
-        callID,
-        tool: "prune",
-        state: { status: "running", input: { ids: [ref] }, time: { start: Date.now() } },
-    })
-    await createPruneTool({
-        client: storingClient(() => messages),
-        config,
-        logger,
-        getState: () => state,
-        workingDirectory: "",
-    } as any).execute({ ids: [ref] }, { sessionID: SES, messageID: "a-002", callID } as any)
-    const staged = state.stagedOps.at(-1)
-    assert.equal(staged?.tool, "prune", "the real prune path staged the application")
-    assert.ok(
-        staged.targetMasses?.["call-relief"].ordinary > 0,
-        "precondition: the selected counter priced the actual output's gross ordinary removal",
-    )
-    assert.equal(staged.origins.get("call-relief")?.originMessageId, "u-current")
-    assert.ok(staged.plannedDelta > 0)
 }
 
 // --- multi-turn history, for cleanup (QF-4) and retargeted phases -----------------------------
@@ -457,6 +414,9 @@ async function settledReset(
     if (init) await enterInitManagement(state, config, logger)
     const stored = await startReset(state, config, logger)
     const full = (): any[] => [...turn0(), ...(init ? turnA() : []), ...turnB([resetPart(stored)])]
+    // Explicit retained-kernel setup for lifetime-policy cases, not a claim that
+    // the removed v1 host installs this step. Native normal delivery is tested below.
+    checkResetFirstPresentation(state, config, logger, full())
     await prepare(state, config, full(), logger, { purpose: "prompt" })
     assert.equal(logged(logger, "Reset protocol presented").length, 1, "precondition: presented")
     assert.equal(state.resetActive, true, "precondition: the reset stands")
@@ -777,31 +737,30 @@ describe("CP-ctx-065 §6 — the presentation verdict", () => {
     })
 })
 
-describe("CP-ctx-065 §6 — first presentation through the real transform", () => {
+describe("CP-ctx-065 §6 — retained failure policy and actual Native first presentation", () => {
     for (const mode of ["optimize", "cyclic", "compact"]) {
         it(`SETTLED (${mode}): the result with the method is in the view - reset stays active and nothing is disclosed`, async () => {
-            const config = transformConfig(mode)
-            const logger = captureLogger()
-            const state = sessionState()
-            const stored = await startReset(state, config, logger)
+            // R47: real Native producer, shell result, policy and first presentation.
+            // This normal path does not settle the separate late-co-tenant ordering question.
+            const { nativeResetScene } = await import("./native-reset-scene-fixture")
+            const { texts } = await import("./host-v2-a3-phaseb-fixture")
+            const f = await nativeResetScene(mode as any, RESET_CALL)
+            try {
+            const { h, state, stored } = f
             assert.equal(occurrences(stored, HEADING), 1, "the method rides the call's result")
 
-            const text = await prepare(
-                state,
-                config,
-                view([resetPart(stored)]),
-                logger,
-                modeInput(mode),
-            )
+            const current = await h.prepare("msg_reset_scene_first")
+            const text = [...texts(current.event.tail ?? []), ...[...h.inbox.values()].map((item) => item.text)].join("\n")
 
             // The transform reads `resolvedMode ?? configuredMode`; without H4 only compact resolves
             // here (the system-prompt handler resolves the others).
             assert.equal(
-                state.resolvedMode ?? state.enrolledContextAwareness.configuredMode,
+                state.resolvedMode ?? state.enrolledContextAwareness?.configuredMode,
                 mode,
                 "precondition: the mode under test is the effective mode",
             )
-            assert.equal(logged(logger, "Reset protocol presented").length, 1)
+            assert.equal(h.logs.filter((entry) => entry.message === "Reset protocol presented").length, 1)
+            assert.ok(state.resetCarrier, "the actual presented reset keeps its invoker witness")
             assert.equal(state.resetCarrier.presentationPending, false, "the check is consumed")
             assert.equal(state.resetCarrier.invoker.callId, RESET_CALL, "QF-4 keeps watching it")
             assert.equal(state.resetActive, true)
@@ -810,6 +769,7 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
             assert.equal(state.phaseReason, "in-session-reset")
             assert.ok(!text.includes(NOT_PRESENTED))
             assert.ok(!text.includes(HEADING), "ICM's notices do not repeat the method")
+            } finally { await f.h.close() }
         })
 
         it(`PRE-HOOK FAILURE (${mode}): Bash failed before the hook - the elevation ends with §8.6's disclosure and the phase closes as it would without reset`, async () => {
@@ -827,13 +787,12 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
             const cycleBefore = state.contextAwareness.managementCycleCount
             const resetCountBefore = state.resetCount
 
-            const text = await prepare(
-                state,
-                config,
-                view([reliefPart(), resetPart(null)]),
-                logger,
-                modeInput(mode),
-            )
+            const messages = view([reliefPart(), resetPart(null)])
+            // R47: this is the retained FAILURE-POLICY component, not a recreated
+            // host transformer. Native normal delivery is independently exercised
+            // above; this direct decision does not accept late co-tenant ordering.
+            checkResetFirstPresentation(state, config, logger, messages)
+            const text = await prepare(state, config, messages, logger, modeInput(mode))
 
             // The transform reads `resolvedMode ?? configuredMode`; without H4 only compact resolves
             // here (the system-prompt handler resolves the others).
@@ -884,6 +843,8 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
             error: { name: "APIError", data: { message: "overloaded" } },
         })
 
+        // Retained response-suppression policy; no Native final-order acceptance.
+        checkResetFirstPresentation(state, config, logger, messages)
         const text = await prepare(state, config, messages, logger)
 
         const ended = logged(logger, "Reset elevation ended - protocol not presented")
@@ -903,6 +864,7 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
             error: { name: "MessageAbortedError", data: { message: "aborted" } },
         })
 
+        checkResetFirstPresentation(state, config, logger, messages)
         const text = await prepare(state, config, messages, logger)
 
         assert.equal(logged(logger, "Reset protocol presented").length, 1)
@@ -915,24 +877,15 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
         ["overflow holds the phase (capacity phases off)", 0, "overflow"],
     ] as const) {
         it(`OVERFLOW-WITHHELD (${label}): the elevation ends, this preparation's overflow directive is still delivered, and the phase stays open`, async () => {
-            const config = transformConfig("cyclic", managementPhase)
-            const logger = captureLogger()
-            const state = sessionState()
-            const stored = await startReset(state, config, logger)
-            // 850,000 + 148,500 of reasoning crosses the 998,000 trigger; the reset call's result
-            // is the only text tool output, so overflow withholds it.
-            const messages = view([resetPart(stored)], { total: 850_000, reasoning: 148_500 })
-
-            const text = await prepare(state, config, messages, logger)
-
-            assert.ok(
-                state.overflowWithheldCallIds.has(RESET_CALL),
-                "precondition: overflow withheld it",
-            )
-            const ended = logged(logger, "Reset elevation ended - protocol not presented")
-            assert.equal(ended.length, 1)
-            assert.equal(ended[0].data.cause, "method-absent")
-            assert.equal(ended[0].data.phase, holder === "overflow" ? "overflow" : "capacity")
+            const { nativeResetFloor } = await import("./native-reset-floor-fixture")
+            const actual = await nativeResetFloor(17000, { initialTotal: 18200,
+                managementThreshold: managementPhase === 0 ? 0 : 90,
+                resetCallID: RESET_CALL, stageQueue: false, excludeReads: true })
+            const { state, text } = actual
+            assert.ok(state.overflowWithheldCallIds.has(RESET_CALL), "actual Core floor withheld the exact reset result")
+            assert.equal(actual.logs.filter((line) => line === "Reset elevation ended - protocol not presented").length, 1)
+            assert.ok(actual.records.some((record) => (record.meta as any)?.kind === "withholding" &&
+                (record.record as any)?.target?.callID === RESET_CALL), "own accepted record, not a proposed withholding")
             assert.equal(state.resetActive, false)
             assert.equal(state.allPromoted, false)
 
@@ -952,28 +905,21 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
         })
     }
 
-    it("APPLIED EDITS KEPT: overflow applies the queue without completing the reset, the result never arrived - edits stay, capacity holds the phase", async () => {
-        const config = transformConfig()
-        const logger = captureLogger()
-        const state = sessionState()
-        await startReset(state, config, logger)
-        // 960,000 + 60,000 crosses the trigger. Price the real relief output rather than invent
-        // a 30K planned delta; its application leaves the count above reset's completion target.
-        const messages = view([reliefPart(10_000), resetPart(null)], {
-            total: 960_000,
-            reasoning: 60_000,
-        })
-        await stageReliefPrune(state, config, logger, messages)
-
-        const text = await prepare(state, config, messages, logger)
-
+    it("APPLIED EDITS KEPT: a first-row floor applies the queue then withholds reset's result - edits stay, capacity holds the phase", async () => {
+        // Native context checks before its final floor. The credible joined negative is the
+        // same first row's accepted floor withholding the previously presented method; the old
+        // pre-hook-failed component above separately retains that failure's policy.
+        const { nativeResetFloor } = await import("./native-reset-floor-fixture")
+        const { state, text, receipt, ordinary, logs } = await nativeResetFloor(17000, { initialTotal: 18200,
+            managementThreshold: 90, resetCallID: RESET_CALL, excludeReads: true })
+        assert.ok(!ordinary.includes(NOT_PRESENTED), "ordinary first capture observed the real method")
+        assert.ok(state.overflowWithheldCallIds.has(RESET_CALL), "post-floor first-row recheck sees the actual withholding")
         assert.equal(state.overflowQueueAppliedThisStep?.opCount, 1, "overflow applied the queue")
         assert.equal(state.overflowQueueAppliedThisStep?.completedReset, false)
-        const ended = logged(logger, "Reset elevation ended - protocol not presented")
-        assert.equal(ended.length, 1)
-        assert.equal(ended[0].data.phase, "capacity")
+        assert.equal(receipt?.queueApplied?.completedReset, false)
+        assert.equal(logs.filter((line) => line === "Reset elevation ended - protocol not presented").length, 1)
         assert.equal(
-            state.outputAuthority.outputs.revisions["call-relief"].revisions.at(-1).representation
+            state.outputAuthority.outputs.revisions.call_read.revisions.at(-1)!.representation
                 .kind,
             "prune",
             "the applied prune stays",
@@ -985,25 +931,20 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
         assert.equal(occurrences(text, NOT_PRESENTED_DIRECTIVE), 1)
     })
 
-    it("STALE CHECK DROPPED: the same preparation's overflow apply completed the reset first - nothing is ended or disclosed", async () => {
-        const config = transformConfig()
+    it("STALE CHECK DROPPED: an actual completed floor makes a retained pending check inert - no end or false disclosure", async () => {
+        const { nativeResetFloor } = await import("./native-reset-floor-fixture")
+        const actual = await nativeResetFloor(12000)
         const logger = captureLogger()
-        const state = sessionState()
-        await startReset(state, config, logger)
+        const { state, config } = actual
+        assert.equal(actual.receipt?.queueApplied?.completedReset, true, "real accepted queue completed reset")
+        assert.equal(state.resetActive, false)
         const resetCountBefore = state.resetCount
-        // The same view as the failure cases (the result never arrived), so only the episode's
-        // end distinguishes "dropped" from "ended": 920,000 + 100,000 crosses the trigger, and
-        // the selected counter prices enough actual relief for the apply to complete the reset.
-        const messages = view([reliefPart(50_000), resetPart(null)], {
-            total: 920_000,
-            reasoning: 100_000,
-        })
-        await stageReliefPrune(state, config, logger, messages)
-
-        const text = await prepare(state, config, messages, logger)
-
-        assert.equal(state.overflowQueueAppliedThisStep?.completedReset, true, "precondition")
-        assert.equal(state.resetCount, resetCountBefore + 1, "the completion stands")
+        // Independent retained-check input, not a claim that Native delays its ordinary context
+        // check until after floor. A completed/cancelled episode can still carry this transient.
+        state.resetCarrier = { invoker: { kind: "tool-call", messageId: "msg_stage", partId: "msg_stage#0", callId: RESET_CALL },
+            appended: false, presentationPending: true, retargetedPhase: null }
+        assert.equal(checkResetFirstPresentation(state, config, logger, [], "prompt"), "dropped")
+        assert.equal(state.resetCount, resetCountBefore, "the already-earned completion stands")
         assert.equal(
             logged(logger, "Reset first-presentation check dropped - its episode already ended")
                 .length,
@@ -1011,7 +952,8 @@ describe("CP-ctx-065 §6 — first presentation through the real transform", () 
         )
         assert.equal(logged(logger, "Reset elevation ended - protocol not presented").length, 0)
         assert.equal(state.resetCarrier, null)
-        assert.ok(!text.includes(NOT_PRESENTED))
+        assert.equal(state.resetEndThisPreparation, null)
+        assert.ok(!actual.text.includes(NOT_PRESENTED))
     })
 })
 
@@ -1034,6 +976,9 @@ describe("CP-ctx-065 §6 — an elevation that ends inside a phase reset did not
         })
         const failed = (): any[] => [...turn0(), ...turnA(), ...turnB([resetPart(null)])]
 
+        // Direct retarget/discard policy; Native command/capture is independently
+        // exercised by the normal three-mode scene above and the Native CLI case.
+        checkResetFirstPresentation(state, config, logger, failed())
         const text = await prepare(state, config, failed(), logger, { purpose: "prompt" })
 
         const ended = logged(logger, "Reset elevation ended - protocol not presented")
@@ -1099,15 +1044,12 @@ describe("CP-038 QF-4's reset row — cleanup that removes reset's initiating ca
         const { state, full } = await settledReset(config, logger)
         await prepare(state, config, [...full(), ...laterTurn()], logger, { purpose: "prompt" })
 
-        const text = await prepare(state, config, [...full(), ...nextPrompt()], logger, {
-            purpose: "prompt",
-        })
-
-        assert.equal(
-            logged(logger, "Message numbering rebuilt from stored history").length,
-            1,
-            "precondition: this history IS evidence of deletion",
-        )
+        const after = [...full(), ...nextPrompt()]
+        const currentIds = new Set(after.map((message) => message.info.id))
+        const deletedMessageIds = [...full(), ...laterTurn()].map((message) => message.info.id)
+            .filter((id) => !currentIds.has(id))
+        assert.deepEqual(deletedMessageIds, ["u-later", "a-later"], "only later raw identities disappeared")
+        const text = await prepare(state, config, after, logger, { purpose: "prompt" }, fakeClient(), { deletedMessageIds })
         assert.equal(logged(logger, GONE_LOG).length, 0)
         assert.equal(state.resetActive, true)
         assert.equal(state.allPromoted, true)
@@ -1152,15 +1094,18 @@ describe("CP-038 QF-4's reset row — cleanup that removes reset's initiating ca
     })
 
     for (const corroborated of [true, false]) {
-        it(`TODAY'S HOST (no purpose): a deletion host storage ${corroborated ? "confirms is evidence" : "contradicts is not"}`, async () => {
+        it(`RETAINED INPUT (no purpose): storage-derived deletion evidence ${corroborated ? "confirms removal" : "contradicts removal"}`, async () => {
             const config = transformConfig("optimize")
             const logger = captureLogger()
             const { state, full } = await settledReset(config, logger)
             const afterUndo = (): any[] => [...turn0(), ...nextPrompt()]
             // The same transform view; only what host storage holds differs.
             const client = storingClient(corroborated ? afterUndo : full)
-
-            const text = await prepare(state, config, afterUndo(), logger, {}, client)
+            // The old numbering producer is retired. Supply its actual retained interface with
+            // evidence derived from this fixture's known-before and full stored identities.
+            const storedIds = new Set((await client.session.messages()).data.map((message: any) => message.info.id))
+            const deletedMessageIds = full().map((message) => message.info.id).filter((id) => !storedIds.has(id))
+            const text = await prepare(state, config, afterUndo(), logger, {}, client, { deletedMessageIds })
 
             assert.equal(state.resetActive, !corroborated)
             assert.equal(logged(logger, GONE_LOG).length, corroborated ? 1 : 0)
@@ -1179,11 +1124,9 @@ describe("CP-038 QF-4's reset row — cleanup that removes reset's initiating ca
         const withoutPart = [...turn0(), ...turnB([textPart("a-001", "the call was cut")])]
         const gone = [...turn0(), ...nextPrompt()]
         const narrowed = [...compactionPair(B - 100), ...gone]
-        const rebuilt = (deleted: string[]): any => ({
-            kind: "rebuilt",
-            rebuild: { deleted, droppedRefs: 0, rekeyedRefs: 0 },
-        })
-        const skipped: any = { kind: "skipped", reason: "not-corroborated", suspected: 3 }
+        // R47: the same evidence predicate consumes explicit host facts, never a numbering result.
+        const rebuilt = (deleted: string[]) => ({ deletedMessageIds: deleted })
+        const skipped = { partialView: true }
 
         assert.equal(resetInvokerEvidence(invoker, withCall, undefined, undefined), "survives")
         // A later call reusing the ID elsewhere does not unsettle the recorded boundary.
@@ -1312,6 +1255,9 @@ describe("CP-ctx-065 §6 — a partial view defers the first-presentation check"
             const storage = stillStored
                 ? (): any[] => [...turn0(), ...turnX(), ...turnB([resetPart(stored)])]
                 : (): any[] => [...turn0()]
+            const headIds = new Set(turn0().map((message) => message.info.id))
+            const storedIds = new Set(storage().map((message) => message.info.id))
+            const missingKnown = [...turn0(), ...turnX()].map((message) => message.info.id).filter((id) => !headIds.has(id))
 
             const text = await prepare(
                 state,
@@ -1320,6 +1266,8 @@ describe("CP-ctx-065 §6 — a partial view defers the first-presentation check"
                 logger,
                 {},
                 storingClient(storage),
+                { partialView: missingKnown.some((id) => storedIds.has(id)),
+                    deletedMessageIds: missingKnown.filter((id) => !storedIds.has(id)) },
             )
 
             assert.equal(state.resetActive, stillStored)
@@ -1542,46 +1490,29 @@ describe("§12.1 Z3 - the reset result withheld by overflow, under stored delive
         ],
         ["overflow holds the phase, capacity phases off", 0, "overflow"],
     ] as const) {
-        it(`ONE STORED NOTICE carries the disclosure and §8.11's stored overflow directive; no request-only tail; applied edits, the count and the held phase stay (${label})`, async () => {
-            const config = transformConfig("cyclic", managementPhase)
-            const logger = captureLogger()
-            const state = sessionState()
-            const stored = await startReset(state, config, logger)
+        it(`ONE STORED FLOOR SUFFIX carries the disclosure and §8.11's directive beside the unchanged ordinary draft; no request-only tail (${label})`, async () => {
             const appliesQueue = holder === "capacity-threshold"
-            // Over the 998,000 trigger. With the queue, the applied relief prune still leaves the
-            // projection over it and the count above reset's completion target; either way the
-            // reset call's result is the only withholdable text tool output.
-            const messages = appliesQueue
-                ? view([reliefPart(10_000), resetPart(stored)], {
-                      total: 960_000,
-                      reasoning: 100_000,
-                  })
-                : view([resetPart(stored)], { total: 850_000, reasoning: 148_500 })
-            if (appliesQueue) await stageReliefPrune(state, config, logger, messages)
-            const resetCountBefore = state.resetCount
-            const cycleBefore = state.contextAwareness.managementCycleCount
-            const messageCount = messages.length
-            const writer = noticeWriter()
-
-            await prepare(state, config, messages, logger, writer.input)
-
-            // The input this row names: overflow actually withheld the reset result, here.
+            const { nativeResetFloor } = await import("./native-reset-floor-fixture")
+            const actual = await nativeResetFloor(17000, { initialTotal: 18200,
+                managementThreshold: managementPhase === 0 ? 0 : 90,
+                resetCallID: RESET_CALL, stageQueue: appliesQueue, excludeReads: true, delivery: "refuse" })
+            const { state } = actual
             assert.ok(state.overflowWithheldCallIds.has(RESET_CALL), "precondition: withheld")
-            const ended = logged(logger, ENDED_LOG)
-            assert.equal(ended.length, 1)
-            assert.equal(ended[0].data.cause, "method-absent")
+            assert.equal(actual.logs.filter((line) => line === ENDED_LOG).length, 1)
 
-            // ONE composed stored notice carries both, the disclosure first.
-            assert.equal(writer.writes.length, 1, "one store for this preparation")
-            const notice = writer.writes[0]
-            assert.equal(notice.producer, "icm")
-            assert.equal(notice.kind, "event")
+            // CP074 §2.9: the ordinary draft exists first and remains byte-identical. A final
+            // accepted floor earns ONE immutable suffix; it is not the v1 one-store transform.
+            assert.equal(actual.writes.length, 2)
+            assert.equal(actual.writes[0].text, actual.ordinary)
+            assert.ok(!actual.ordinary.includes(NOT_PRESENTED))
+            const notice = actual.writes[1]
+            assert.equal(notice.key, `${actual.writes[0].key}:floor`)
             assert.equal(occurrences(notice.text, NOT_PRESENTED_DIRECTIVE), 1)
             assert.equal(occurrences(notice.text, OVERFLOW_HEAD), 1)
             assert.ok(notice.text.indexOf(NOT_PRESENTED) < notice.text.indexOf(OVERFLOW_HEAD))
             const directive = overflowBlock(notice.text)
             assert.ok(
-                directive.includes(`bash (call ${RESET_CALL})`),
+                directive.includes(`shell (call ${RESET_CALL})`),
                 "it lists the withheld result",
             )
             assert.ok(directive.includes(STORED_AS_OF), "§8.11's as-of sentence")
@@ -1594,21 +1525,18 @@ describe("§12.1 Z3 - the reset result withheld by overflow, under stored delive
             assert.ok(!notice.text.includes("· reset"), "decided as without reset")
             assert.equal(notice.text.includes("· overflow"), holder === "overflow")
 
-            // No request-only tail: nothing was appended to, or written into, the request.
-            assert.equal(messages.length, messageCount)
-            const requestText = injectedText(messages)
-            assert.ok(!requestText.includes("Reset inactive"))
-            assert.ok(!requestText.includes(OVERFLOW_HEAD))
+            // The shared producer asserts unchanged canonical objects and empty native tails
+            // under refuse, before and after this actual accepted floor.
 
             // Applied edits and the count stay; the phase stays held by capacity or overflow.
-            assert.equal(state.resetCount, resetCountBefore, "no completion is recorded")
-            assert.equal(state.contextAwareness.managementCycleCount, cycleBefore)
+            assert.equal(state.resetCount, 0, "no completion is recorded")
+            assert.equal(state.contextAwareness.managementCycleCount, 0)
             if (appliesQueue) {
                 assert.equal(state.overflowQueueAppliedThisStep?.opCount, 1, "precondition")
                 assert.equal(state.overflowQueueAppliedThisStep?.completedReset, false)
                 assert.ok(directive.includes(STORED_QUEUE_APPLIED), "§8.11's queue line")
                 assert.equal(
-                    state.outputAuthority.outputs.revisions["call-relief"].revisions.at(-1)
+                    state.outputAuthority.outputs.revisions.call_read.revisions.at(-1)!
                         .representation.kind,
                     "prune",
                     "the applied prune stays",

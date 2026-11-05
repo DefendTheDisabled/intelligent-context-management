@@ -13,27 +13,37 @@ import {
 } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { controlOutcome } from "./m1b-control-outcome.mjs"
+import { controlOutcome, matchedPassingTest } from "./m1b-control-outcome.mjs"
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const parent = "C:/Users/Sean/AppData/Local/Temp/opencode"
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
-const specPath = process.argv[2]
-assert.ok(specPath, "supply the exact control-spec JSON path")
-const campaign = process.argv.includes("--m1g")
+const specPaths = process.argv.slice(2).filter((arg) => !["--preflight", "--m2a", "--m2c", "--m2b", "--m1f", "--m1g"].includes(arg))
+assert.ok(specPaths.length, "supply exact control-spec JSON paths")
+const campaign = process.argv.includes("--m2a")
+    ? "M2a"
+    : process.argv.includes("--m1g")
     ? "M1g"
     : process.argv.includes("--m1f")
       ? "M1f"
-      : process.argv.includes("--m2c")
-        ? "M2c"
+    : process.argv.includes("--m2c")
+      ? "M2c"
+      : process.argv.includes("--m2b")
+        ? "M2b"
         : "M1b"
 assert.ok(lstatSync(parent).isDirectory())
-const cases = JSON.parse(readFileSync(resolve(specPath), "utf8"))
+const specs = specPaths.map((path) => ({ path: resolve(path), bytes: readFileSync(resolve(path)) }))
+const cases = specs.flatMap((spec) => {
+    const parsed = JSON.parse(spec.bytes.toString("utf8"))
+    assert.ok(Array.isArray(parsed), `Control spec must be a mutation array: ${spec.path}`)
+    return parsed
+})
 assert.ok(Array.isArray(cases) && cases.length > 0)
 assert.equal(new Set(cases.map((item) => item.id)).size, cases.length)
 for (const item of cases) {
     assert.match(item.id, /^[A-Za-z0-9_-]+$/)
-    assert.ok(item.file.startsWith("lib/") && !item.file.split("/").includes(".."))
+    assert.ok((item.file.startsWith("lib/") || item.file === "server.ts" ||
+        item.file === "testing/icm3-a6/walk-driver.ts") && !item.file.split("/").includes(".."))
     assert.ok(typeof item.from === "string" && item.from.length > 0)
     assert.ok(typeof item.to === "string")
     assert.ok(Array.isArray(item.tests) && item.tests.length > 0)
@@ -43,12 +53,22 @@ for (const item of cases) {
 }
 function sitesOf(text, item) {
     const sites = []
-    for (
-        let index = text.indexOf(item.from);
-        index >= 0;
-        index = text.indexOf(item.from, index + item.from.length)
-    )
-        sites.push(index)
+    // Git may check a sibling's LF inventory out beside CRLF source. Match
+    // only newline spellings, keeping the actual span and all original bytes.
+    const variants = new Set([
+        item.from,
+        item.from.replace(/\r?\n/g, "\n"),
+        item.from.replace(/\r?\n/g, "\r\n"),
+    ])
+    for (const from of variants) {
+        for (
+            let index = text.indexOf(from);
+            index >= 0;
+            index = text.indexOf(from, index + from.length)
+        )
+            sites.push({ index, length: from.length })
+    }
+    sites.sort((a, b) => a.index - b.index)
     assert.equal(
         sites.length,
         item.count ?? 1,
@@ -83,20 +103,29 @@ const receipts = join(root, "receipts")
 mkdirSync(receipts)
 const marker = {
     owner:
-        campaign === "M2c"
-            ? "Partner-GPT@context-management:ses_e6c4fdd14ffeRfkIHsWAqYUmvx"
-            : "Partner-GPT@context-management:ses_e6e34f7a8ffeOEXm47JkuIUb3u",
-    purpose: `CP-ctx-074 ${campaign} physical guard controls; retain receipts; no disposal granted`,
+        process.env.ICM_CONTROL_OWNER ??
+        (campaign === "M2a"
+              ? "Partner-GPT@context-management:ses_e6c50bab7ffeL7sxS4kU871lwO"
+              : campaign === "M2c"
+             ? "Partner-GPT@context-management:ses_e6c4fdd14ffeRfkIHsWAqYUmvx"
+             : campaign === "M2b"
+               ? "Partner-GPT@context-management:ses_e6c504137ffeE5DeS4w3qSPQ3S"
+             : "Partner-GPT@context-management:ses_e6e34f7a8ffeOEXm47JkuIUb3u"),
+    purpose:
+        process.env.ICM_CONTROL_PURPOSE ??
+        `CP-ctx-074 ${campaign} physical guard controls; retain receipts; no disposal granted`,
     source,
-    specSha256: sha(readFileSync(resolve(specPath))),
+    specSha256: sha(Buffer.concat(specs.map((spec) => spec.bytes))),
+    specs: specs.map((spec) => ({ path: spec.path, sha256: sha(spec.bytes) })),
     phase: "copying",
 }
 const mark = () => writeFileSync(join(root, "owner.json"), JSON.stringify(marker, null, 2) + "\n")
 mark()
+console.log(JSON.stringify({ root, cases: cases.length, phase: marker.phase }))
 const manifest = []
 function copy(relative) {
     // The exclusion precedes even lstat/read. No secret-bearing fixture is opened or copied.
-    if (basename(relative).startsWith(".env")) return
+    if (basename(relative).toLowerCase().startsWith(".env")) return
     const input = join(source, relative),
         output = join(root, relative)
     const stat = lstatSync(input)
@@ -117,6 +146,7 @@ for (const path of [
     "tests",
     ".c0",
     "scripts",
+    "testing/icm3-a6/walk-driver.ts",
     "server.ts",
     "tui.ts",
     "rpc.ts",
@@ -132,6 +162,9 @@ writeFileSync(join(root, "source-manifest.json"), JSON.stringify(manifest, null,
 function command(executable, args, receipt) {
     const result = spawnSync(executable, args, {
         cwd: root,
+        env: { ...process.env, TSX_DISABLE_CACHE: "1", ...(campaign === "M2a" ? {
+            ICM_V1_ORACLE_GIT_ROOT: source,
+        } : {}) },
         encoding: "utf8",
         timeout: 120000,
         maxBuffer: 32 * 1024 * 1024,
@@ -151,7 +184,7 @@ const install = command(
     "install.txt",
 )
 assert.equal(install.status, 0, "isolated npm ci must succeed")
-marker.phase = "testing"
+marker.phase = "baselines"
 mark()
 const results = []
 const baselines = new Map()
@@ -174,29 +207,41 @@ function test(item, name) {
     return {
         ...result,
         passes: Number(result.text.match(/^# pass (\d+)$/m)?.[1] ?? 0),
-        named: names.some((name) => new RegExp(item.pattern).test(name)),
+        named: campaign === "M2a" ? matchedPassingTest(result.text, item.pattern)
+            : names.some((name) => new RegExp(item.pattern).test(name)),
     }
 }
 for (const item of cases) {
-    const target = join(root, item.file),
-        original = readFileSync(target)
-    const text = original.toString("utf8"),
-        index = sitesOf(text, item)
     const baselineKey = JSON.stringify([item.tests, item.pattern])
-    let baseline = baselines.get(baselineKey)
-    if (!baseline) {
-        baseline = { ...test(item, `${item.id}-baseline.tap`), receipt: `${item.id}-baseline.tap` }
-        baselines.set(baselineKey, baseline)
-    }
+    if (!baselines.has(baselineKey))
+        baselines.set(baselineKey, { ...test(item, `${item.id}-baseline.tap`), receipt: `${item.id}-baseline.tap` })
+}
+// Same populations and cache as before, but establish all of them before the first mutant.
+// A late stale selector must not spend a partial campaign before its refusal is discovered.
+writeFileSync(join(root, "baselines.json"), JSON.stringify([...baselines].map(([key, value]) => ({
+    selection: JSON.parse(key), receipt: value.receipt, status: value.status,
+    passes: value.passes, named: value.named,
+})), null, 2) + "\n")
+for (const item of cases) {
+    const baseline = baselines.get(JSON.stringify([item.tests, item.pattern]))
     assert.equal(baseline.status, 0, `${item.id}: baseline must pass`)
     assert.ok(baseline.passes > 0, `${item.id}: pattern must execute a passing assertion case`)
     assert.ok(
         baseline.named,
         `${item.id}: a passing file with zero matching tests is not a baseline`,
     )
+}
+marker.phase = "testing"
+mark()
+for (const item of cases) {
+    const target = join(root, item.file),
+        original = readFileSync(target)
+    const text = original.toString("utf8"),
+        { index, length } = sitesOf(text, item)
+    const baseline = baselines.get(JSON.stringify([item.tests, item.pattern]))
     let mutant
     try {
-        writeFileSync(target, text.slice(0, index) + item.to + text.slice(index + item.from.length))
+        writeFileSync(target, text.slice(0, index) + item.to + text.slice(index + length))
         mutant = test(item, `${item.id}-mutant.tap`)
     } finally {
         writeFileSync(target, original)

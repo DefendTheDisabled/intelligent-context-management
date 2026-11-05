@@ -40,7 +40,7 @@ import { clearStagedOps } from "../state/staged-queue"
 import { stayOpenManagementPhase } from "../state/phase-lifecycle"
 import { getCapacityThresholdPct } from "../state/context-count"
 import { renderResetPrompt } from "../prompts"
-import { isFullStoredHistory, type TransformNumberingOutcome } from "../message-ids"
+import { findLatestCompletedCompaction } from "../state/compaction-timestamp"
 import { capacityPathAHolds, wrapDirective } from "./inject"
 
 /**
@@ -200,6 +200,13 @@ export function findResetPresentation(
 /** What host storage says of the recorded reset call. */
 export type StoredInvokerVerdict = "intact" | "gone" | "unavailable"
 
+/** Host evidence, not a numbering result. Core's population/lifecycle observation
+ * supplies absence or a partial view; no message-label allocation is involved. */
+export interface ResetHistoryEvidence {
+    partialView?: boolean
+    deletedMessageIds?: readonly string[]
+}
+
 /**
  * Corroborate a PENDING first presentation's call against host storage, when the view this host
  * passed lacks it and the host named no `purpose` (audit S1). That view may be the native
@@ -355,12 +362,11 @@ export type ResetPresentationOutcome = "none" | "dropped" | "deferred" | "settle
  * Dropped when its episode has already completed or been cancelled: `resetActive` is set only
  * beside the record, and every reset end clears it. Deferred on a native-compaction request,
  * whose view is the older head of history rather than what the agent is sent - named by the
- * host's `purpose`, or, on a host that supplies none, recognised by the numbering reconcile
- * finding numbered messages missing from the view that host storage still holds.
+ * host's `purpose` or by explicit partial-view evidence.
  *
  * On a host that supplies no `purpose`, a view WITHOUT the reset call is not by itself a view
  * the agent is sent: the native compactor's head can omit a freshly stored reset result while
- * every numbered message survives, so the numbering reconcile finds nothing to corroborate
+ * every other message survives, so general deletion evidence finds nothing to corroborate
  * (audit S1). The check then decides by the evidence the QF-4 row reads (`resetInvokerEvidence`
  * with this preparation's `stored` verdict on the recorded call, from
  * `corroboratePendingResetInvoker`): it waits unless that evidence says the call is gone, so the
@@ -377,39 +383,45 @@ export function checkResetFirstPresentation(
     logger: Logger,
     messages: readonly WithParts[],
     purpose?: "prompt" | "compaction",
-    numbering?: TransformNumberingOutcome,
+    history?: ResetHistoryEvidence,
     stored?: StoredInvokerVerdict,
+    /** Native context conversion supplies an ephemeral part ID for the ALREADY authorized
+     * row/call. A same-first-row accepted floor re-render may recheck that presentation;
+     * neither option changes the recorded invoker or the default v1 behavior. */
+    presentation?: { readonly partId?: string; readonly recheck?: boolean },
 ): ResetPresentationOutcome {
     const partialView =
         purpose === "compaction" ||
-        (numbering?.kind === "skipped" && numbering.reason === "not-corroborated")
+        history?.partialView === true
     const carrier = state.resetCarrier
     let outcome: ResetPresentationOutcome = "none"
     let cause: string | undefined
     if (carrier) {
         if (retireEndedEpisode(state, logger)) {
             outcome = carrier.presentationPending ? "dropped" : "none"
-        } else if (!carrier.presentationPending) {
+        } else if (!carrier.presentationPending && !presentation?.recheck) {
             outcome = "none"
         } else if (partialView) {
             logger.debug("Reset first-presentation check deferred - partial history view", {
                 callId: carrier.invoker.callId,
                 purpose,
-                numbering: numbering?.kind === "skipped" ? numbering.reason : numbering?.kind,
+                partialView: history?.partialView,
             })
             outcome = "deferred"
         } else {
-            const verdict = findResetPresentation(messages, carrier.invoker)
+            const verdict = findResetPresentation(messages, presentation?.partId === undefined
+                ? carrier.invoker : { ...carrier.invoker, partId: presentation.partId })
             const evidence =
                 !verdict.presented &&
                 verdict.cause === "call-absent" &&
                 purpose === undefined &&
                 stored !== undefined
-                    ? resetInvokerEvidence(carrier.invoker, messages, numbering, purpose, stored)
+                    ? resetInvokerEvidence(carrier.invoker, messages, history, purpose, stored)
                     : undefined
             if (verdict.presented) {
+                const pending = carrier.presentationPending
                 carrier.presentationPending = false
-                logger.info("Reset protocol presented", { callId: carrier.invoker.callId })
+                if (pending) logger.info("Reset protocol presented", { callId: carrier.invoker.callId })
                 outcome = "settled"
             } else if (evidence !== undefined && evidence !== "gone") {
                 logger.debug("Reset first-presentation check deferred - call outside this view", {
@@ -452,10 +464,9 @@ export type ResetInvokerEvidence = "survives" | "gone" | "no-evidence"
  * (message-scoped IDs on some routes) cannot make a surviving boundary look ambiguous.
  *
  * A history narrowed by native compaction is never evidence of deletion, as for the
- * `init-management` row and the message numbering (P19); neither is a native-compaction
+ * `init-management` row; neither is a native-compaction
  * request's view of the older head. When the whole message is gone, a host that names the
- * request a `"prompt"` is authoritative; otherwise the deletion must be the one the numbering
- * reconcile corroborated against host storage this preparation (`reconcileTransformNumbering`).
+ * request a `"prompt"` is authoritative; otherwise explicit host deletion evidence is required.
  *
  * `stored` is host storage's verdict on the recorded call, read only for a pending first
  * presentation on a host that named no purpose (`corroboratePendingResetInvoker`). Storage is the
@@ -465,7 +476,7 @@ export type ResetInvokerEvidence = "survives" | "gone" | "no-evidence"
 export function resetInvokerEvidence(
     invoker: ToolCallBoundary,
     messages: readonly WithParts[],
-    numbering: TransformNumberingOutcome | undefined,
+    history: ResetHistoryEvidence | undefined,
     purpose: "prompt" | "compaction" | undefined,
     stored?: StoredInvokerVerdict,
 ): ResetInvokerEvidence {
@@ -474,11 +485,11 @@ export function resetInvokerEvidence(
     if (purpose === "compaction") return "no-evidence"
     if (stored === "intact") return "no-evidence"
     if (stored === "gone") return "gone"
-    if (!isFullStoredHistory(messages)) return "no-evidence"
+    if (findLatestCompletedCompaction(messages as WithParts[]) !== null) return "no-evidence"
     // The message survives without the call: part-level cleanup, observed directly.
     if (message) return "gone"
     if (purpose === "prompt") return "gone"
-    if (numbering?.kind === "rebuilt" && numbering.rebuild.deleted.includes(invoker.messageId)) {
+    if (history?.deletedMessageIds?.includes(invoker.messageId)) {
         return "gone"
     }
     return "no-evidence"
@@ -503,20 +514,20 @@ export function reconcileResetInvoker(
     state: SessionState,
     logger: Logger,
     messages: readonly WithParts[],
-    numbering: TransformNumberingOutcome | undefined,
+    history: ResetHistoryEvidence | undefined,
     purpose: "prompt" | "compaction" | undefined,
     stored?: StoredInvokerVerdict,
 ): ResetInvokerReconciliation {
     const carrier = state.resetCarrier
     if (!carrier) return "absent"
     if (retireEndedEpisode(state, logger)) return "retired"
-    const evidence = resetInvokerEvidence(carrier.invoker, messages, numbering, purpose, stored)
+    const evidence = resetInvokerEvidence(carrier.invoker, messages, history, purpose, stored)
     if (evidence === "survives") return "retained"
     if (evidence === "no-evidence") {
         logger.debug("Reset invoker not found; this history is not evidence of deletion", {
             callId: carrier.invoker.callId,
             purpose,
-            numbering: numbering?.kind,
+            partialView: history?.partialView,
             stored,
         })
         return "no-evidence"

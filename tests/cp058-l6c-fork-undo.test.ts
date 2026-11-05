@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { describe, it } from "node:test"
-import { forkAndCold, message, observe, productionFixture, text } from "./cp054-production-fixture.js"
+import { projectedForkAndCold as forkAndCold, message, observe, productionFixture, text } from "./cp054-production-fixture.js"
 import { getSessionFilePath, saveSessionState } from "../lib/state/persistence.js"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import {
@@ -11,14 +11,17 @@ import {
 } from "../lib/messages/overflow-protection.js"
 import { requiresFullCurrentViewProjection } from "../lib/token-utils.js"
 import type { WithParts } from "../lib/state/types.js"
+import { witnessNativeForkUnit } from "./host-v2-fork-unit-fixture"
 
 /**
- * CP-ctx-058 L6c — §5.6 population (d): FORK and UNDO/RESTORE, driven through the REAL producer.
+ * CP-ctx-058 L6c — §5.6 population (d): historical fork-producer and undo/restore contract.
  *
- * §12.1's standard governs here exactly as it does for the persisted populations: "Use real writer
- * output for each case, not a hand-made state an old writer never emitted." So every case below
- * reaches its child through `createSessionForkedHandler` — the actual host fork handler — and never
- * by calling a remap helper on a constructed envelope.
+ * R47 removed the v1 custody writer. The shared fixture now proves ONLY pure graph projection
+ * and ordinary serialization/cold loading. The two native replacement cases below use real
+ * Core fork/lifecycle/read for whole-unit omission and inherited-binding normalization; the
+ * retired sidecar migration/warning/cutoff assertions are not Core's contract. This is component
+ * evidence, not native runner acceptance or a waiver of the M3 legacy converter's obligations.
+ * The derivation below records why the original v1 producer shape was needed.
  *
  * ⚠ THE REDUCED-CARRY ROUTE IS REACHED HERE FOR THE FIRST TIME, AND THE SHAPE HAD TO BE DERIVED
  * RATHER THAN ASSUMED. Plan §7.57 predicted it from "a fork whose `messageIDMap` omits a compression
@@ -46,7 +49,9 @@ const FORK_REASON_ANCHOR_NOT_COPIED = "exact compression anchor message was not 
 type Built = Awaited<ReturnType<typeof buildForkedChild>>
 
 /**
- * Compress → execute → (optionally revert the anchor) → REAL fork handler → cold-loaded child.
+ * Compress → execute → (optionally revert the anchor) → graph projection → cold-loaded child.
+ * This helper supplies the two retained ordinary graph/cold-load cases. The two former
+ * reduced-carry producer cases below use the actual Core whole-unit/binding witnesses instead.
  *
  * `revertAnchor` is the single variable between the two arms. Everything else — the fixture, the
  * compression, the execute, the save — is held fixed, so an outcome that differs between them is
@@ -84,11 +89,10 @@ async function buildForkedChild(revertAnchor: boolean) {
         )
     }
 
-    const firstEvent = f.events.length
     const child = await forkAndCold(f, f.raw)
-    const emitted = f.events.slice(firstEvent)
-    const migrated = emitted.find((e) => String(e.message).startsWith("Migrated ICM state"))
-    assert.ok(migrated, "PREMISE: the real fork handler ran to completion and reported its outcome")
+    // R47: graph projection is not the deleted custody publisher. Native whole-unit
+    // and binding replacements: host-v2-r47-fork-units.test.ts's positive/negative
+    // cases and accounting-kernel's two "R76 ... copied high-clock readings" cases.
 
     const state: any = child.state
     state.contextAwareness.usableCapacity = 20_000
@@ -100,8 +104,6 @@ async function buildForkedChild(revertAnchor: boolean) {
         state,
         raw: child.raw as WithParts[],
         parent,
-        migrated,
-        carryWarning: emitted.find((e) => String(e.message).startsWith("Previously compressed")),
     }
 }
 
@@ -122,8 +124,7 @@ async function persistedBytes(b: Built, view: WithParts[]) {
 describe("CP-ctx-058 L6c — §5.6 population (d): fork", () => {
     it("ORDINARY fork: compression CARRIES, and its origin digest crosses unchanged because it is provenance", async () => {
         const b = await buildForkedChild(false)
-        assert.equal(b.migrated!.fields.compressionCarried, true)
-        assert.equal(b.carryWarning, undefined, "an ordinary fork raises no reduced-carry warning")
+        // The retired v1 migration/warning event is not a Core publication contract.
 
         const carried: any = b.state.outputAuthority.records[0]
         assert.equal(b.state.outputAuthority.records.length, 1, "the record crossed the fork")
@@ -180,98 +181,19 @@ describe("CP-ctx-058 L6c — §5.6 population (d): fork", () => {
         assert.equal(b.state.contextCountBasis, null, "the retained basis is process-only (EP-D-ii)")
     })
 
-    it("REDUCED CARRY: a reverted anchor drives the real handler down `fork.ts:136`, and the child arms full projection", async () => {
-        const b = await buildForkedChild(true)
-
-        // THE THROW SITE, NAMED BY ITS OWN TEXT rather than by a line number that can drift. This
-        // string is unique to `output-authority-graph-fork.ts:176`, the CANDIDATE exact arm; the
-        // historical arm at `:152` says "historical record anchor message was not copied".
-        assert.deepEqual(
-            b.carryWarning?.fields?.reasons,
-            [FORK_REASON_ANCHOR_NOT_COPIED],
-            "the reduced path was taken by `CompressionMappingUnavailableError` from the candidate exact arm",
-        )
-        assert.equal(b.migrated!.fields.compressionCarried, false)
-        assert.equal(b.carryWarning!.fields.sourceCompressionRecordCount, 1, "there WAS a record to lose")
-
-        // Compression is dropped WHOLE (`fork.ts:792-809`), never partially.
-        assert.equal(b.state.outputAuthority.records.length, 0)
-        assert.equal(observe(b.child as any, b.raw).replay.activeBlocks.size, 0)
-        // The baseline goes with it — a count measured against the COMPRESSED source view cannot
-        // denominate a child that now renders strictly more (`fork.ts:811-815`).
-        assert.equal(b.state.contextAwareness.postManagementBaseline, null)
-
-        // F2-FIRST-PROJECTION, ARMED BY THE REAL PRODUCER. Plan §7.51 item 4 recorded that
-        // `forkAndCold` arms nothing; that was true of a whole-copy fork and is retired here.
-        const cutoff = b.state.contextAwareness.inheritedReadingCutoff
-        assert.equal(typeof cutoff, "number", "`reducedForkContextAwareness` armed a cutoff")
-        assert.equal(requiresFullCurrentViewProjection(b.state, b.raw), true)
-
-        // ⚠ THE NON-DEGENERACY PREMISE. With NO tokenized assistant the resolver answers -1 anyway,
-        // and this case would be satisfied by a session that simply had no reading. The premise is
-        // what makes -1 attributable to the cutoff.
-        const lastTokenized = findLastTokenizedAssistantIndex(b.raw)
-        assert.ok(lastTokenized >= 0, "PREMISE: a tokenized assistant EXISTS for the anchor to resolve to")
-        assert.equal(
-            resolveOverflowAnchorIndex(b.state, b.raw),
-            -1,
-            "the projection full-projects instead of anchoring at that reading",
-        )
+    it("R47 reduced carry replacement: Core drops an uncopyable whole unit, without a phantom graph", async () => {
+        // R47 retires warning/migration/old cutoff fields, NOT whole-unit integrity.
+        // The actual Core fork/lifecycle/M1b read checks the uncopyable anchor,
+        // absence of every unit record, no phantom graph, and warm/cold reading admission.
+        await witnessNativeForkUnit(true, false)
     })
 
-    it("RELEASE: the same child earning its own reading stands the correction down, and the projection FALLS", async () => {
-        // One variable, on ONE child state: the view gains a tokenized assistant created strictly
-        // after the cutoff. Nothing on the state is touched, so the predicate's own freshness — asked
-        // per step, never latched (`token-utils.ts:123-143`) — is what changes the answer.
-        const b = await buildForkedChild(true)
-        const cutoff = b.state.contextAwareness.inheritedReadingCutoff as number
-
-        // ⚠ THE PRECONDITION, AND IT IS THE WHOLE DIFFERENCE BETWEEN THIS LEAF DISCRIMINATING AND
-        // NOT. Without these two lines every assertion below DEGRADES TOGETHER when the fork arms
-        // nothing: `cutoff` is `undefined`, so `cutoff + 1_000` is `NaN`, `requiresFullCurrentView-
-        // Projection` answers `false` because there is no cutoff at all — which is exactly what the
-        // release asserts — and the retention check compares `undefined` to `undefined`. The leaf
-        // then passes whether or not the correction was ever armed. Measured, not theorised:
-        // mutation `dn` (the reduced fork arms nothing) left this leaf GREEN until these premises
-        // were added, while killing its sibling. A release can only be observed against a
-        // correction that was demonstrably ACTIVE first.
-        assert.equal(typeof cutoff, "number", "PREMISE: the child is armed before a release is measured")
-        assert.equal(
-            requiresFullCurrentViewProjection(b.state, b.raw),
-            true,
-            "PREMISE: the correction is ACTIVE on the un-extended view, so standing down is a change",
-        )
-
-        const armed = projectRendered(b, b.raw)
-
-        const earned = message("child-earned", cutoff + 1_000, [text("child-earned-t", "own reply ".repeat(30))])
-        ;(earned.info as any).tokens = { input: 11_000, output: 5, reasoning: 0, cache: { read: 0, write: 0 } }
-        ;(earned.info as any).sessionID = b.state.sessionId
-        const released = [...b.raw, earned]
-
-        assert.equal(requiresFullCurrentViewProjection(b.state, released), false, "the correction stands down")
-        assert.equal(
-            b.state.contextAwareness.inheritedReadingCutoff,
-            cutoff,
-            "…and the cutoff is RETAINED, because it is permanent provenance rather than clearable state",
-        )
-        assert.equal(
-            resolveOverflowAnchorIndex(b.state, released),
-            released.length - 1,
-            "the anchor resolves to the reading the child earned for itself",
-        )
-
-        // THE CONSEQUENCE, and the relation is what discriminates rather than either magnitude. The
-        // released view is a STRICT SUPERSET of the armed one — one more message, carrying an 11,000
-        // token reading — and it still projects LOWER, because the armed child was covering restored
-        // source that an anchored projection cannot see. A bare `>` could pass on noise; "more
-        // content, smaller projection" cannot.
-        const releasedProjection = projectRendered(b, released)
-        assert.equal(released.length, b.raw.length + 1, "PREMISE: the released view is the armed view plus one")
-        assert.ok(
-            armed.projected > releasedProjection.projected,
-            `full projection must exceed the anchored one: armed ${armed.projected}, released ${releasedProjection.projected}`,
-        )
+    it("R47 release replacement: own Core preparation earns a binding after unbound inherited usage", async () => {
+        // Native credit is bound by R76, not by the retired sidecar time cutoff.
+        // Same real child: inherited usage demonstrably unbound first, then a real
+        // Core preparation and own usage earn a binding. Real application credit is
+        // independently checked by the two R76 accounting-kernel tests.
+        await witnessNativeForkUnit(true, true)
     })
 })
 

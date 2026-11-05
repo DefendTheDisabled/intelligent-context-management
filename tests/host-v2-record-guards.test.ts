@@ -817,7 +817,7 @@ test("bridge high-water contract: durable label 7 survives a policy graph with n
     assert.equal(h.slot.ownerState.stats.totalManageTokens, 3, "owner stats were cloned")
 })
 
-test("bridge normalization contract: accepted correction rejection/throw only warns", async () => {
+test("bridge normalization contract: failed correction or missing accepted effects cannot install, although X is durable", async () => {
     for (const mode of ["accept", "reject", "throw"] as const) {
         const h = await fixture(rows().filter((entry) => entry.seq !== 3))
         h.slot.ownerState = { ...h.slot.ownerState, checkpointEpoch: 4 }
@@ -852,13 +852,22 @@ test("bridge normalization contract: accepted correction rejection/throw only wa
         }
         const bridge = recordsToolBridge(domain, () => h.slot, cfg(), log, {
             ...recordTestPolicy,
-            revalue: async () => ({
+            // Fixture billing still prices nothing; name its existing character counter
+            // so this boundary stub supplies the same arithmetic on X and Y.
+            valueApplication: async (input) => ({
+                ...await recordTestPolicy.valueApplication(input),
+                delta: { ...(input.finished.delta as object), counter: input.counter.kind },
+            }),
+            revalue: async (_sessionID, view, revision) => ({
                 state: { ...h.slot.ownerState, checkpointEpoch: 9 },
-                delta: { corrected: true },
+                delta: { ...(view.commits.find((commit) => commit.revision === revision)!.delta as object), corrected: true },
             }),
         })
-        await assert.doesNotReject(() => bridge.commitPolicyGraph(bridgeInput(h, finished)))
-        assert.equal(commits, 2)
+        // The successful-Y arm deliberately returns no installation effects. Actual accepted
+        // products are covered by the public real-valuer regression, not this boundary stub.
+        await assert.rejects(() => bridge.commitPolicyGraph(bridgeInput(h, finished)), (error: any) =>
+            !(error instanceof CorePreInstallRefusal) && /durable but normalization is unsettled/.test(error.message))
+        assert.equal(commits, mode === "reject" ? 3 : 2, "only a pure stale Y receives the common writer's one retry")
         const saved = await h.core.domain.view(SESSION, { presented: false, bodies: true })
         assert.equal(saved.records.length, 2, "the original omit and carrier remain applied")
         assert.equal(saved.commits.length, mode === "accept" ? 2 : 1)

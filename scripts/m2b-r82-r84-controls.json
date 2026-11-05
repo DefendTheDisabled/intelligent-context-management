@@ -1,0 +1,164 @@
+[
+    {
+        "id": "r82-terminal-application-placement-is-physical",
+        "file": "lib/host/v2/application-accounting.ts",
+        "from": "placeCoreCarriers(messages, input.basis.view,",
+        "to": ";((..._args: unknown[]) => {})(messages, input.basis.view,",
+        "tests": ["tests/host-v2-cold-legacy-domain.test.ts"],
+        "pattern": "^Legacy canonical parity: a terminal Core control retains its product at the physical tail$",
+        "expect": "killed"
+    },
+    {
+        "id": "r83-check-every-fork-child",
+        "file": "lib/host/v2/fork-regions.ts",
+        "from": "if (!view.fork) return { launches, orphaned, rawOrphaned, unknown: false }",
+        "to": "if (true) return { launches, orphaned, rawOrphaned, unknown: false }",
+        "tests": ["tests/region-persistence-v6.test.ts"],
+        "pattern": "^R83 first cold child preparation retires the orphan and presents raw before owner installation$",
+        "expect": "killed"
+    },
+    {
+        "id": "r83-retire-masked-predecessors-too",
+        "file": "lib/host/v2/fork-regions.ts",
+        "from": "if (entry.retired || entry.kind !== \"replace\" ||",
+        "to": "if (entry.retired || entry.masked || entry.kind !== \"replace\" ||",
+        "tests": ["tests/region-persistence-v6.test.ts"],
+        "pattern": "^R83 retires masked region predecessors and withholding together, so no older product unmasks$",
+        "expect": "killed"
+    },
+    {
+        "id": "r83-known-absent-launch-is-orphaned",
+        "file": "lib/host/v2/fork-regions.ts",
+        "from": "if (launch === null || (typeof launch === \"number\" && !assistants.has(launch))) {\n            orphaned.add(entry.id)",
+        "to": "if (launch === null || (false)) {\n            orphaned.add(entry.id)",
+        "tests": ["tests/region-persistence-v6.test.ts"],
+        "pattern": "^R83 first cold child preparation retires the orphan and presents raw before owner installation$",
+        "expect": "killed"
+    },
+    {
+        "id": "r83-compatibility-has-one-pairing-algorithm",
+        "file": "lib/host/v2/async.ts",
+        "from": "observeUnpaired?.(row.id, candidates?.size ?? 0)",
+        "to": "void row.id",
+        "tests": ["tests/host-v2-a7-presentation.test.ts"],
+        "pattern": "^R89 no-WH ordinary region fork: common8d legacy producer retires the full batch without S14$",
+        "expect": "killed"
+    },
+    {
+        "id": "r83-nonstale-refusal-does-not-veto-enrollment",
+        "file": "lib/host/v2/fork-regions.ts",
+        "from": "return { view: fresh, launches: census.launches, committed: false }",
+        "to": "throw new Error(\"counterfactual refusal veto\")",
+        "tests": ["tests/region-persistence-v6.test.ts"],
+        "pattern": "^R83 non-stale refusal still enrolls with a frozen foreign product, then retries on the next load$",
+        "expect": "killed"
+    },
+    {
+        "id": "r83-one-stale-rebase-is-earned",
+        "file": "lib/host/v2/fork-regions.ts",
+        "from": "attempt === 0 && result.rejected.length && result.rejected.every((item) => item.code === \"stale-base\")",
+        "to": "false",
+        "tests": ["tests/region-persistence-v6.test.ts"],
+        "pattern": "^R83 stale-base gets exactly one fresh rebase before child installation$",
+        "expect": "killed"
+    },
+    {
+        "id": "r83-marker-restoration-is-growth",
+        "file": "lib/host/v2/restoration-facts.ts",
+        "from": "revisions.has(entry.retired.rev)",
+        "to": "false",
+        "tests": ["tests/region-persistence-v6.test.ts"],
+        "pattern": "^R83 owner restoration is R56 growth until an actual bound child reading includes its revision$",
+        "expect": "killed"
+    },
+    {
+        "id": "r83-quiet-nonfork-needs-no-record-read",
+        "file": "lib/host/v2/cold-selection.ts",
+        "from": "(!slot?.accounting || !!slot.accounting.fork)",
+        "to": "true",
+        "tests": ["tests/host-v2-driver-services.test.ts"],
+        "pattern": "^Phase B R77: enabled quiet warm preparations add no Core IO, while facts and invalidation remain qualified$",
+        "expect": "killed"
+    },
+    {
+        "id": "floor-hidden-launch-still-governs-correlation",
+        "file": "lib/host/v2/accounting.ts",
+        "from": "const outcomes = new Map(classifyAsyncCallbacks([...evidence.values()]))",
+        "to": "const outcomes = new Map(classifyAsyncCallbacks(correlation.flatMap((message) => { const source = evidence.get(message.info.id); return source ? [source] : [] })))",
+        "tests": ["tests/async-region-overflow.test.ts"],
+        "pattern": "^hidden launch PRESENTATION retains raw correlation for actual callback floor selection$",
+        "expect": "killed"
+    },
+    {
+        "id": "floor-no-callback-no-raw-pull",
+        "file": "lib/host/v2/accounting.ts",
+        "from": "const raw = callback ? await context.bodies(input.sessionID, undefined, { presented: false }) : []",
+        "to": "const raw = await context.bodies(input.sessionID, undefined, { presented: false })",
+        "tests": ["tests/host-v2-native-driver-repair.test.ts"],
+        "pattern": "^Native repair: first-use effective protection is session-routed and quiet requests do not republish it$",
+        "expect": "killed"
+    },
+    {
+        "id": "r84-every-historical-byte",
+        "file": "testing/icm3-a6/walk-driver.ts",
+        "from": "historyEqual: historyBefore.equals(historyAfter)",
+        "to": "historyEqual: true",
+        "tests": ["tests/host-v2-a6-pr05.test.ts"],
+        "pattern": "^PR05 predicate discriminates historical whitespace and call identity without normalization$",
+        "expect": "killed"
+    },
+    {
+        "id": "r84-no-intervening-history-discard",
+        "file": "testing/icm3-a6/walk-driver.ts",
+        "from": "current.slice(0, index)",
+        "to": "current.slice(0, prior.length)",
+        "tests": ["tests/host-v2-a6-pr05.test.ts"],
+        "pattern": "^PR05 predicate cannot ignore an additional historical message before the new prompt$",
+        "expect": "killed"
+    },
+    {
+        "id": "r84-system-bytes-separate",
+        "file": "testing/icm3-a6/walk-driver.ts",
+        "from": "systemEqual: systemBefore.equals(systemAfter)",
+        "to": "systemEqual: true",
+        "tests": ["tests/host-v2-a6-pr05.test.ts"],
+        "pattern": "^PR05 predicate compares system bytes separately, including absent versus null$",
+        "expect": "killed"
+    },
+    {
+        "id": "r84-no-request-only-tail",
+        "file": "testing/icm3-a6/walk-driver.ts",
+        "from": "textOnly && index === current.length - 1",
+        "to": "textOnly",
+        "tests": ["tests/host-v2-a6-pr05.test.ts"],
+        "pattern": "^PR05 predicate rejects a request-only tail, prompt additions and nontext prompt content$",
+        "expect": "killed"
+    },
+    {
+        "id": "r84-no-nontext-prompt-addition",
+        "file": "testing/icm3-a6/walk-driver.ts",
+        "from": "noRequestOnly: textOnly &&",
+        "to": "noRequestOnly: true &&",
+        "tests": ["tests/host-v2-a6-pr05.test.ts"],
+        "pattern": "^PR05 predicate rejects a request-only tail, prompt additions and nontext prompt content$",
+        "expect": "killed"
+    },
+    {
+        "id": "r84-only-controlled-prompt-and-core-label",
+        "file": "testing/icm3-a6/walk-driver.ts",
+        "from": "(suffix === \"\" || /^\\n<icm-id>msg\\d{4,}<\\/icm-id>$/.test(suffix))",
+        "to": "true",
+        "tests": ["tests/host-v2-a6-pr05.test.ts"],
+        "pattern": "^PR05 predicate rejects a request-only tail, prompt additions and nontext prompt content$",
+        "expect": "killed"
+    },
+    {
+        "id": "r84-resume-comparability-is-unique",
+        "file": "testing/icm3-a6/walk-driver.ts",
+        "from": "if (candidates.length !== 1)",
+        "to": "if (candidates.length === 0)",
+        "tests": ["tests/host-v2-a6-pr05.test.ts"],
+        "pattern": "^PR05 predicate reports missing/ambiguous resume evidence as unavailable, never success$",
+        "expect": "killed"
+    }
+]

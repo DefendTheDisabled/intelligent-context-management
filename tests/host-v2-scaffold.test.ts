@@ -47,7 +47,7 @@ describe("CP-ctx-074 architecture-independent scaffold", () => {
         assert.deepEqual(cliIdentity(both), { sessionID: "v1", callID: "old" })
     })
 
-    it("SHELL-2: explicit test selector gets its own IPC route; production default is deferred to C-15", () => {
+    it("SHELL-2: owned Core tool/session sources get their route; absent/foreign sources get none", () => {
         const a = {
             url: "http://127.0.0.1:1",
             token: "A",
@@ -56,6 +56,21 @@ describe("CP-ctx-074 architecture-independent scaffold", () => {
             shim: "a-bin",
         }
         const b = { ...a, url: "http://127.0.0.1:2", token: "B", cli: "b.js", shim: "b-bin" }
+        const source = {
+            type: "tool" as const,
+            sessionID: "actual-session",
+            messageID: "msg_shell",
+            callID: "actual-call",
+        }
+        const userSource = {
+            type: "session" as const,
+            sessionID: "other-enrolled-session",
+            messageID: "msg_user_shell",
+        }
+        const owned = (event: { source?: { sessionID: string } }) =>
+            event.source?.sessionID === source.sessionID
+        const userOwned = (event: { source?: { sessionID: string } }) =>
+            event.source?.sessionID === userSource.sessionID
         const first = {
             env: {
                 PATH: "prior",
@@ -64,51 +79,89 @@ describe("CP-ctx-074 architecture-independent scaffold", () => {
                 OPENCODE_SESSION_ID: "stale",
                 OPENCODE_TOOL_CALL_ID: "stale",
             } as Record<string, string>,
+            source,
         }
-        const second = { env: { PATH: "prior" } as Record<string, string> }
-        createShellEnvironment(a, () => true, process.platform, {})(first)
-        createShellEnvironment(b, () => true, process.platform, {})(second)
+        const second = { env: { PATH: "prior" } as Record<string, string>, source: userSource }
+        createShellEnvironment(a, owned, process.platform, {})(first)
+        createShellEnvironment(b, userOwned, process.platform, {})(second)
         assert.equal(first.env.ICM_IPC_URL, a.url)
         assert.equal(second.env.ICM_IPC_TOKEN, "B")
         assert.equal(first.env.PATH, "a-bin" + delimiter + "prior")
         assert.equal(second.env.PATH, "b-bin" + delimiter + "prior")
-        const windows = { env: { Path: "prior", PATH: "confusable" } as Record<string, string> }
-        createShellEnvironment(a, () => true, "win32", {})(windows)
+        assert.equal(second.env.ICM_MESSAGE_ID, userSource.messageID)
+        assert.equal(second.env.ICM_SHELL_SOURCE, "session")
+        assert.deepEqual(cliIdentity(second.env, "v2"), {
+            sessionID: userSource.sessionID,
+            callID: undefined,
+            messageID: userSource.messageID,
+            shellSource: "session",
+        })
+        const inherited = {
+            opencode_session_id: "foreign",
+            Opencode_Tool_Call_Id: "foreign-call",
+            Icm_Ipc_Token: "foreign-token",
+            Icm_Message_Id: "foreign-message",
+            Icm_Shell_Source: "session",
+        }
+        const windows = {
+            env: { Path: "prior", PATH: "confusable", ...inherited } as Record<string, string>,
+            source,
+        }
+        createShellEnvironment(a, owned, "win32", inherited)(windows)
         assert.equal(windows.env.Path, "a-bin;prior")
         assert.equal(windows.env.PATH, undefined)
-        const posix = { env: { Path: "untouched", PATH: "prior" } as Record<string, string> }
-        createShellEnvironment(a, () => true, "linux", {})(posix)
+        for (const key of Object.keys(inherited)) assert.equal(windows.env[key], "", key)
+        const posix = {
+            env: { Path: "untouched", PATH: "prior" } as Record<string, string>,
+            source,
+        }
+        createShellEnvironment(a, owned, "linux", {})(posix)
         assert.equal(posix.env.Path, "untouched")
         assert.equal(posix.env.PATH, "a-bin:prior")
-        const operator = { env: { ICM_IPC_TOKEN: "inherited" } as Record<string, string> }
+        const operator = {
+            env: { PATH: "prior", ICM_IPC_TOKEN: "inherited", ...inherited } as Record<string, string>,
+        }
+        // Even a permissive selector cannot turn a caller with no Core source into a session shell.
         createShellEnvironment(a, () => true, process.platform, {})(operator)
-        assert.equal(operator.env.ICM_IPC_TOKEN, a.token)
-        assert.equal(operator.env.ICM_IPC_URL, a.url)
-        assert.equal(operator.env.ICM_RUNTIME, a.runtime)
-        assert.equal(operator.env.ICM_CLI, a.cli)
-        assert.equal(operator.env.PATH, a.shim)
+        assert.equal(operator.env.ICM_IPC_TOKEN, "")
+        assert.equal(operator.env.ICM_IPC_URL, "")
+        assert.equal(operator.env.ICM_RUNTIME, "")
+        assert.equal(operator.env.ICM_CLI, "")
+        assert.equal(operator.env.PATH, "prior")
+        if (process.platform === "win32")
+            for (const key of Object.keys(inherited)) assert.equal(operator.env[key], "", key)
+        const foreign = {
+            env: { PATH: "prior", ICM_IPC_TOKEN: "inherited" } as Record<string, string>,
+            source: { ...source, sessionID: "foreign-session" },
+        }
+        createShellEnvironment(a, owned, process.platform, {})(foreign)
+        assert.equal(foreign.env.ICM_IPC_TOKEN, "")
+        assert.equal(foreign.env.PATH, "prior")
+        const missingCall = {
+            env: {} as Record<string, string>,
+            source: { ...source, callID: "" },
+        }
+        createShellEnvironment(a, owned, process.platform, {})(missingCall)
+        assert.equal(missingCall.env.ICM_IPC_TOKEN, "")
         const deferred = { env: {} as Record<string, string> }
         createShellEnvironment(a, undefined, process.platform, {})(deferred)
-        assert.equal(deferred.env.ICM_IPC_TOKEN, undefined)
-        assert.equal(deferred.env.ICM_IPC_URL, undefined)
-        // TODO(C-15/S-19): tool/session source positives and no-source negatives.
-        for (const env of [operator.env, first.env]) {
-            assert.deepEqual(cliIdentity(env, "v2"), { sessionID: undefined, callID: undefined })
-            // Shadowed with "", not deleted: the spawner's later process.env merge cannot restore them.
-            for (const key of [
-                "ICM_SESSION_ID",
-                "ICM_CALL_ID",
-                "OPENCODE_SESSION_ID",
-                "OPENCODE_TOOL_CALL_ID",
-            ])
+        assert.equal(deferred.env.ICM_IPC_TOKEN, "")
+        assert.equal(deferred.env.ICM_IPC_URL, "")
+        assert.deepEqual(cliIdentity(operator.env, "v2"), { sessionID: undefined, callID: undefined })
+        // Shadowed with "", not deleted: the later process.env merge cannot restore a native ID.
+        for (const env of [operator.env, first.env, second.env])
+            for (const key of ["OPENCODE_SESSION_ID", "OPENCODE_TOOL_CALL_ID"])
                 assert.equal(env[key], "", key)
-        }
+        assert.equal(first.env.ICM_SESSION_ID, source.sessionID)
+        assert.equal(first.env.ICM_CALL_ID, source.callID)
         // The host's caller-specific callback runs after this hook.
         first.env.OPENCODE_SESSION_ID = "actual-session"
         first.env.OPENCODE_TOOL_CALL_ID = "actual-call"
         assert.deepEqual(cliIdentity(first.env, "v2"), {
             sessionID: "actual-session",
             callID: "actual-call",
+            messageID: source.messageID,
+            shellSource: "tool",
         })
     })
     it("LIFE-1: disposal cancels delayed warnings and releases only its own locks", async () => {

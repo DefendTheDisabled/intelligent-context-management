@@ -1,0 +1,464 @@
+import { randomUUID } from "node:crypto"
+import { planWithholdingRecovery, withholdingLocatorDigest, type WithholdingPublicationFence } from "./withholding"
+import type { PluginConfig } from "../../config"
+import type { Logger } from "../../logger"
+import type { SessionState, StagedOperation } from "../../state/types"
+import type { OverflowTokenCounter } from "../../token-utils"
+import { activeOrdinaryCounter } from "../../state/ordinary-accounting"
+import { resolveRequestTailBoundary, bindPreparedQueue } from "../../state/bind"
+import { prepareStagedQueue, prepareDegradedCommitCandidate, valueQueueApplication, rebuildStagedPrimaryTargets } from "../../state/staged-queue"
+import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
+import { projectPostInstallState } from "../../tools/execute"
+import { measureMessageTokensFor } from "../../tools/compress"
+import { createCertifiedSiblingValuer } from "../../messages/certified-closure-valuation"
+import { capturePreApplyEvidence, qualifiesForCapacityEvidence, qualifiesForResetCompletion, postApplyThresholdPct, type PreApplyEvidenceCapture } from "../../state/reset-eligibility"
+import { completeAppliedReset } from "../../state/phase-lifecycle"
+import { markPersistPending } from "../../state/persistence"
+import { collectCandidates, selectCandidates, buildOverflowReplacementNotice, resolveQueueCurrencyIdentity, enterOverflowPhase, type OverflowCandidate } from "../../messages/overflow-protection"
+import { classifyAsyncCallbacks } from "../../messages/async-task-return"
+import { buildManagementActiveView } from "../../messages/target-classification"
+import { stableCanonicalJson } from "../../state/fingerprints"
+import { restComposedPlan, storeComposedPlan } from "../../state/composed-plan"
+import type { IcmV2Accounting } from "./accounting"
+import type { AccountingInstallation, ApplicationCountingObservation } from "./accounting-contract"
+import type { CountingView } from "./canonical-counting"
+import type { OwnerHooks, ContextDomain, Reading, View } from "./owner-contract"
+import type { PolicyBasis, RecordsSession } from "./policy-view"
+import { planApplicationAppliedCalls, type AppliedCallPlan } from "./applied-calls"
+import { compileRecordChange, type FinishedGraph } from "./records/compile"
+import type { CoreRecord } from "./records/types"
+import { ICM_RECORD_META_VERSION } from "./records/meta"
+import { creditAfterReading, decodeAccountingDelta, readingCount, sameAccountingPresentation, type AccountingDelta } from "./accounting-facts"
+import { applicationPartition, applicationPrice, priceApplicationChange } from "./application-accounting"
+import { encodeIcmV2StateForSession, assertIcmReady, beginIcmApplication, settleIcmV2Normalization, icmApplication } from "./state-commit"
+import { decodeIcmV2State } from "./state"
+
+type Input = Parameters<OwnerHooks["floor"]>[0]
+type Batch = NonNullable<Awaited<ReturnType<OwnerHooks["floor"]>>["commit"]>
+type Quote = ApplicationCountingObservation & { counter: OverflowTokenCounter }
+interface OfferedBatch {
+    name: "commit" | "fallback"
+    batch: Batch
+    freshRetire: string[]
+    installation?: AccountingInstallation
+    products?: Pick<FinishedGraph, "graph" | "regions">
+    stats: Record<string, number>
+    census?: FloorSelectionCensus
+    plan?: AppliedCallPlan
+    queueApplied?: NonNullable<SessionState["overflowQueueAppliedThisStep"]>
+    evidence?: PreApplyEvidenceCapture
+    queuePostTokens?: number | null
+    accepted?: number
+}
+interface Offer {
+    mode: Input["mode"]
+    base: number
+    tail: number
+    assistantMessageID: string
+    attempt: number
+    ops: readonly StagedOperation[]
+    batches: OfferedBatch[]
+}
+export interface FloorSelectionCensus {
+    readonly eligibleCount: number
+    readonly selectedCount: number
+    readonly withholdingCapped: boolean
+}
+export interface FloorFacts {
+    readonly revisions: readonly number[]
+    readonly recordIDs: readonly string[]
+    readonly retiredIDs: readonly string[]
+    readonly figure?: number
+    readonly assistantMessageID?: string
+    readonly attempt?: number
+    /** Bounded late + prepare receipts, written ONLY after the own-ID/author/delta proof. */
+    readonly acceptedReceipts: readonly FloorReceipt[]
+}
+export interface FloorReceipt {
+    readonly mode: Input["mode"]
+    readonly assistantMessageID: string
+    readonly attempt: number
+    readonly revision: number
+    readonly recordIDs: readonly string[]
+    readonly retiredIDs: readonly string[]
+    readonly tier0Applied: boolean
+    readonly queueApplied?: NonNullable<SessionState["overflowQueueAppliedThisStep"]>
+    readonly census?: FloorSelectionCensus
+}
+/** At most late + its new preparation. Only own products and numeric receipts survive floor(). */
+export interface FloorState { offers: Offer[]; facts?: FloorFacts }
+export interface IcmV2Floor extends Pick<OwnerHooks, "floor" | "preRender" | "prepared"> { facts(sessionID: string): FloorFacts | undefined }
+type Accounting = Pick<IcmV2Accounting, "request" | "getFrame" | "quote" | "tokenQuote" | "readBasis" | "valueFloorApplication" | "select" | "applied" | "finishFloor" | "adoptFloor" | "observeCommit" | "revalue">
+const positive = (n: number | undefined): n is number => typeof n === "number" && Number.isFinite(n) && n > 0
+const equal = (a: unknown, b: unknown) => {
+    try { return a === b || (a !== undefined && b !== undefined && stableCanonicalJson(JSON.parse(JSON.stringify(a))) === stableCanonicalJson(JSON.parse(JSON.stringify(b)))) }
+    catch { return false }
+}
+
+/** D28's new late arithmetic, not a v1 late handler or exact provider calibration. */
+export function floorNeed(input: Input, config: PluginConfig, window?: number): number | null {
+    const cfg = config.contextAwareness.overflowProtection, h = cfg.safetyMargin + cfg.operationalRoom
+    const p = input.projected, counts = input.mode === "late" ? input.counts : undefined
+    const native = counts && positive(counts.input) && positive(counts.limit) ? counts : undefined
+    if (!positive(p)) return native ? Math.ceil(native.input - Math.max(0, Math.min(native.input, native.limit) - h)) : null
+    const target = native ? p * (Math.max(0, Math.min(native.input, native.limit) - h) / native.input) :
+        Math.max(0, Math.min(p, positive(window) ? window : p) - h)
+    return Math.ceil(Math.max(0, p - target))
+}
+function deferred(plan: AppliedCallPlan): AppliedCallPlan {
+    return { ...plan, records: [], supersede: [], deferred: [...plan.deferred, ...plan.records],
+        deferredSupersede: [...plan.deferredSupersede ?? [], ...plan.supersede] }
+}
+function activeInputs(basis: PolicyBasis): CoreRecord[] {
+    return basis.view.records.flatMap((entry) => {
+        if (entry.retired || entry.masked || (entry.meta as any)?.kind !== "applied-call") return []
+        if (!entry.record) throw new Error("ICM floor requires the active input record body")
+        return [entry.record]
+    })
+}
+function withInputs(before: readonly CoreRecord[], plan: AppliedCallPlan): CoreRecord[] {
+    const removed = new Set([...plan.retire, ...plan.supersede.flatMap((edge) => edge.ids)])
+    return [...before.filter((record) => !removed.has(record.id)), ...plan.records]
+}
+function cloneView(view: CountingView): CountingView { return { ...view, messages: structuredClone(view.messages) } }
+const suffixOf = (part: any): string => part.state?.metadata?.icmFloorSuffix ?? part.metadata?.icmFloorSuffix ?? ""
+const unlabel = (text: string, suffix: string) => suffix && text.endsWith(suffix) ? text.slice(0, -suffix.length) : text
+interface Replacement { candidate: OverflowCandidate; record: CoreRecord; text: string }
+function replacement(candidate: OverflowCandidate, view: CountingView, counter: OverflowTokenCounter, state: SessionState): Replacement {
+    const part: any = view.messages[candidate.messageIndex].parts[candidate.partIndex]
+    const address = view.addresses.get(part.id)!, suffix = suffixOf(part), counted = part.state?.metadata?.icmCounted
+    let value: string, text: string
+    if (candidate.kind === "async-region") { text = candidate.replacementText; value = unlabel(text, suffix) }
+    else {
+        const body = counted ? part.state.output : unlabel(part.state.output, suffix)
+        candidate = { ...candidate, outputTokens: counter.count(body) }
+        const notice = buildOverflowReplacementNotice(candidate.callID, { tool: candidate.tool, tier: candidate.tier, estimatedTokens: candidate.outputTokens })
+        text = counted ? notice : notice + suffix
+        value = counted ? counted.head + notice + unlabel(counted.tail, suffix) : notice
+    }
+    const one = { ...view, messages: [{ ...view.messages[candidate.messageIndex], parts: [part] }] }
+    const changed = replaceIn(one, [{ candidate: { ...candidate, messageIndex: 0, partIndex: 0 }, text }])
+    const mass = (view: CountingView) => { const p = applicationPrice(state, view.messages, counter, applicationPartition(view.messages)); return p.pre + p.post }
+    const netSaved = mass(one) - mass(changed)
+    if (!Number.isFinite(netSaved) || netSaved <= 0) throw new Error("ICM floor replacement has no countable relief")
+    return { candidate: { ...candidate, netSaved }, text, record: { id: `icm_floor_${randomUUID()}`, kind: "replace",
+        ...(candidate.kind === "async-region" || counted ? { field: "text" as const, target: { messageID: address.row as any } } :
+            { field: "tool.output" as const, target: { messageID: address.row as any, callID: address.callID! } }),
+        value, recoverable: true, meta: { v: ICM_RECORD_META_VERSION, kind: "withholding", tier: candidate.tier, withheldTokens: candidate.outputTokens, counter: counter.kind,
+            ...(candidate.kind === "async-region" ? { withholdingLocator: withholdingLocatorDigest({ ...candidate.entry,
+                parentSessionId: state.sessionId!, parentMessageId: address.row, partId: `${address.row}#0` }) } : {}) } } }
+}
+function replaceIn(view: CountingView, replacements: readonly Pick<Replacement, "candidate" | "text">[]): CountingView {
+    const after = cloneView(view)
+    for (const { candidate, text } of replacements) {
+        const part: any = after.messages[candidate.messageIndex].parts[candidate.partIndex]
+        if (part.type === "text") part.text = text
+        else part.state.output = text
+    }
+    return after
+}
+function composition(state: SessionState, before: Quote, valued: Quote, after: CountingView,
+    reading: Reading | undefined, base: number | null, initial: AccountingDelta | undefined, retryUnchanged: () => boolean) {
+    const first = initial ?? before.delta
+    const priced = priceApplicationChange(state, before.view.messages, after.messages, before.counter,
+        applicationPartition(before.view.messages, reading, after.messages), valued.restoration, base,
+        { restorationBefore: before.restoration(before.view.messages), retryUnchanged })
+    const pre = reading?.revision === undefined ? Math.min(0, priced.delta.pre) : priced.delta.pre
+    const delta = { ...priced.delta, pre, post: priced.delta.total - pre }
+    return { delta: { ...first, ...delta, counter: before.counter.kind,
+        scopes: first.scopes?.map((scope) => ({ ...scope, pre, post: delta.post,
+            removal: priced.removal, beforePost: priced.before.post, restoration: delta.restoration })) },
+        guard: priced.guard }
+}
+function unavailable(records: readonly CoreRecord[], basis: PolicyBasis | null, row: string, call?: string): boolean {
+    return records.some((record) => {
+        if (record.kind === "omit") { const seq = basis?.mapped.rowByID.get(row)?.seq
+            return seq !== undefined && record.intervals.some((r) => r.lo <= seq && seq <= r.hi) && !record.keep?.includes(row as any) }
+        return (record.kind === "replace" || record.kind === "dropItem") && record.target.messageID === row &&
+            (record.kind === "dropItem" || record.field !== "tool.input") && (record.target.callID === undefined || record.target.callID === call)
+    })
+}
+
+/** Policy only: Core authors/commits batches; this module proves and adopts the resulting effects. */
+export function createIcmV2Floor(options: Accounting & {
+    context: ContextDomain; getSlot: (id: string) => RecordsSession; config: PluginConfig; logger: Logger
+    state?: (slot: RecordsSession) => FloorState; now?: () => number
+    metadata?: (slot: RecordsSession) => View | undefined
+    publicationFence?: WithholdingPublicationFence
+}): IcmV2Floor {
+    const { config, logger, getSlot } = options, clock = options.now ?? (() => performance.now())
+    const state = options.state ?? ((slot: RecordsSession) => slot.floor ??= { offers: [] })
+    const policy = (slot: RecordsSession) => { if (!slot.policy) throw new Error("ICM floor has no policy"); return slot.policy }
+    const floor: OwnerHooks["floor"] = async (input) => {
+        if (!config.contextAwareness.overflowProtection.enabled) return {}
+        const start = clock(), slot = getSlot(input.sessionID), live = policy(slot), data = options.request(slot)
+        assertIcmReady(options.context, input.sessionID, slot)
+        const base = slot.accounting?.expectedRevision ?? input.revision
+        const head = Math.max(base, slot.latestViewRevision ?? 0)
+        const ops = [...live.stagedOps]
+        let beforeStats = { ...live.stats }
+        const remaining = () => Math.max(0, 100 - (clock() - start))
+        const window = positive(live.modelInputLimit) ? live.modelInputLimit : live.modelContextLimit ?? undefined
+        const need = input.mode === "prepare" && data?.projection ? Math.max(0, input.projected - data.projection.recoveryTarget) : floorNeed(input, config, window)
+        if (need === null || need <= 0 || !data?.view) return {}
+        const current = () => { const next = options.request(slot)
+            return getSlot(input.sessionID) === slot && Math.max(slot.latestViewRevision ?? 0, slot.accounting?.expectedRevision ?? 0) === head &&
+                slot.accounting?.expectedRevision === base && sameAccountingPresentation(slot.accounting, data.revision) &&
+                next?.request === data.request && next.sources === data.sources && next.revision === data.revision &&
+                next.assistantMessageID === data.assistantMessageID && next.attempt === data.attempt }
+        const unknown = !positive(input.projected), token = unknown ? await options.tokenQuote(slot, remaining(), current) : null
+        const recovery = token?.counter ?? data.counter
+        if (!recovery || (unknown && !token) || !current()) return {}
+        const ordinary = activeOrdinaryCounter(live), ordinaryQuote: OverflowTokenCounter = { kind: ordinary.profileId,
+            count: (text) => ordinary.count(text), countBatch: (texts) => ordinary.countBatch(texts) }
+        const counters = [...new Map([ordinaryQuote, ...(data.counter ? [data.counter] : []), recovery].map((c) => [c.kind, c])).values()]
+        const quotes = new Map<string, Quote>()
+        for (const counter of counters) {
+            const q = counter === token?.counter ? { view: token.view, restoration: token.restoration, delta: { total: 0, pre: 0, post: 0, counter: counter.kind } } : await options.quote(slot, counter, remaining(), current)
+            if (!q) return {}
+            quotes.set(counter.kind, { ...q, counter })
+        }
+        let basis: PolicyBasis | null = null, projected = cloneStateForValuation(live), finished: FinishedGraph | undefined
+        let plan: AppliedCallPlan | undefined, compiled: ReturnType<typeof compileRecordChange> | undefined
+        let valued: Awaited<ReturnType<Accounting["valueFloorApplication"]>> | undefined
+        let evidence: PreApplyEvidenceCapture | undefined
+        let afterQuotes = quotes
+        let publication: (() => Promise<unknown>) | undefined
+        if (ops.length) try {
+            basis = slot.queueBasis ?? await options.readBasis(slot, remaining(), current)
+            if (!current()) return {}
+            if (!basis) throw new Error("ICM floor cannot admit a fresh queue basis")
+            const messages = basis.mapped.messages.filter((message) => (basis!.mapped.rowByID.get(message.info.id)?.seq ?? Infinity) <= input.tailSeq)
+            const boundary = resolveRequestTailBoundary(messages)
+            if (!boundary) throw new Error("ICM floor has no genuine CB4 tail")
+            const local = cloneStateForValuation(live); local.stagedOps = ops; beforeStats = { ...local.stats }
+            const prepared = prepareStagedQueue(local, messages, logger, measureMessageTokensFor(local, new Set()))
+            const selection = options.select(input.sessionID, { kind: "application", projected: local, basis })
+            const valuation = { countSummaryTokens: (text: string) => selection.counter.count(text), valueCertifiedSiblings: createCertifiedSiblingValuer(local, messages) }
+            const bound = bindPreparedQueue({ state: local, messages, prepared, currency: resolveQueueCurrencyIdentity(local, config, messages),
+                commitBoundary: boundary, ...valuation, path: "overflow-preflight", logger })
+            if (!bound) throw new Error("ICM floor queue cannot bind whole")
+            const ready = prepareDegradedCommitCandidate(local, prepared, bound), effects = valueQueueApplication(ready, bound, valuation, logger)
+            evidence = capturePreApplyEvidence(local, config.contextAwareness.thresholds.managementPhase, "overflow")
+            projected = projectPostInstallState(local, ready, bound, Date.now(), evidence, config, messages, effects)
+            finished = { graph: projected.outputAuthority, regions: projected.manage.regionRevisions, state: { ...slot.ownerState,
+                stats: { ...projected.stats }, blockLabelHighWater: Math.max(slot.ownerState.blockLabelHighWater, projected.outputAuthority.nextCompressBlockId - 1) } }
+            finished = { ...finished, withholding: planWithholdingRecovery(basis, finished, live, config, logger) }
+            publication = options.publicationFence?.(input.sessionID, basis, finished)
+            if (finished.withholding!.rawRetire?.length && !publication)
+                throw new Error("ICM raw-dependent withholding retirement lacks its publication fence")
+            plan = planApplicationAppliedCalls(basis, finished, config, selection.counter, { kind: "preparation" }, selection.suppressed)
+            if (clock() - start > 100) plan = deferred(plan)
+            const beforeInputs = activeInputs(basis), value = token?.valueApplication ?? options.valueFloorApplication
+            const run = async () => {
+                const observed = new Map<string, Quote>()
+                const result = await value({ basis: basis!, finished: finished!, counter: selection.counter, effects, beforeInputs, afterInputs: withInputs(beforeInputs, plan!) }, (after) => {
+                    const counter = counters.find((counter) => counter.kind === after.delta.counter)
+                    if (counter) observed.set(counter.kind, { ...after, counter })
+                }, current)
+                for (const counter of counters) if (!observed.has(counter.kind)) throw new Error("ICM floor application omitted a priced currency")
+                afterQuotes = observed; return result
+            }
+            valued = await run()
+            if (plan.records.length && clock() - start > 100) { plan = deferred(plan); valued = await run() }
+            finished = { ...finished, state: valued.state, delta: valued.delta }
+            compiled = compileRecordChange(basis, finished, { kind: "preparation" }, plan)
+            if (!compiled.records.length && !compiled.retire?.length && !compiled.supersede?.length) throw new Error("ICM floor queue has no new presentation effects")
+            if (compiled.records.some((record) => record.kind === "omit" && record.intervals.some((r) => r.hi > input.tailSeq))) throw new Error("ICM floor omit exceeds genuine tail")
+        } catch (error) {
+            logger.debug("ICM floor tier zero retained", { error: String(error) })
+            valued = undefined; compiled = undefined; finished = undefined; plan = undefined; afterQuotes = quotes; projected = cloneStateForValuation(live)
+        }
+        const frame = options.getFrame(input.sessionID)
+        if (!current()) return {}
+        const matching = frame?.assistantMessageID === data.assistantMessageID && frame.attempt === data.attempt
+        const classifications = matching ? await frame.classify() : classifyAsyncCallbacks(data.view.messages)
+        if (!current()) return {}
+        const build = (tier0: boolean): OfferedBatch | undefined => {
+            const scopes = tier0 ? afterQuotes : quotes, view = scopes.get(recovery.kind)!.view
+            const local = tier0 ? projected : live, entries = tier0 ? compiled!.records : []
+            let activeView: ReturnType<typeof buildManagementActiveView> | undefined
+            const active = () => activeView ??= matching ? frame.resolveActive() : buildManagementActiveView(local, view.messages,
+                view.messages.flatMap((m) => m.parts.flatMap((p) => p.type === "tool" ? [p.callID] : [])), new Set())
+            const candidates = collectCandidates(local, config, view.messages, new Set(), active, () => classifications, recovery)
+            const replacements = candidates.flatMap((candidate) => {
+                const part = view.messages[candidate.messageIndex].parts[candidate.partIndex], address = view.addresses.get(part.id)
+                if (!address?.addressable || !data.canWithhold(part.id) || unavailable(entries, basis, address.row, address.callID)) return []
+                try { return [replacement(candidate, view, recovery, local)] } catch { return [] }
+            })
+            const initial = tier0 ? decodeAccountingDelta(valued!.delta, recovery.kind)! : undefined
+            const afterFigure = scopes.get(recovery.kind)!.figure
+            const relief = !tier0 ? 0 : unknown ? initial?.raw?.total ?? initial?.total ?? 0 :
+                data.figure !== undefined && afterFigure !== undefined ? data.figure - afterFigure : 0
+            const selectionNeed = Math.max(0, need - relief)
+            const selected = selectCandidates(replacements.map((r) => r.candidate), selectionNeed, config.contextAwareness.overflowProtection)
+            // v1's cap predicate over THIS branch's actual selector input/output. Unmet
+            // recovery is selected relief < residual need; no new pricing or candidate walk.
+            const census: FloorSelectionCensus = { eligibleCount: replacements.length, selectedCount: selected.length,
+                withholdingCapped: selected.length > 0 && selected.length >= config.contextAwareness.overflowProtection.maxWithheldOutputs &&
+                    replacements.length > selected.length && selected.reduce((total, candidate) => total + candidate.netSaved, 0) < selectionNeed }
+            const chosen = replacements.filter((r) => selected.includes(r.candidate)), after = replaceIn(view, chosen)
+            if (!tier0 && !chosen.length) return
+            const composed = counters.map((counter) => composition(local, quotes.get(counter.kind)!, scopes.get(counter.kind)!, after,
+                data.reading, data.reading ? readingCount(data.reading) - creditAfterReading(slot.accounting!, data.reading, counter.kind).pre : null,
+                tier0 ? decodeAccountingDelta(valued!.delta, counter.kind)! : undefined, () => 100 - (clock() - start) > 0))
+            const deltas = composed.map((value) => value.delta)
+            const primary = deltas[0], delta: AccountingDelta = { ...primary, currencies: deltas.slice(1) }
+            const own = options.finishFloor(slot, after, local, primary, counters[0], tier0 ? finished!.state : slot.ownerState,
+                composed[0].guard)
+            const batch: Batch = { base, records: [...entries, ...chosen.map((r) => r.record)],
+                ...(tier0 ? { retire: compiled!.retire, supersede: compiled!.supersede } : {}),
+                state: encodeIcmV2StateForSession(input.sessionID, own.state), delta }
+            const stats = tier0 ? Object.fromEntries(Object.entries(own.state.stats).flatMap(([key, value]) =>
+                typeof value === "number" && typeof (beforeStats as any)[key] === "number" ? [[key, value - (beforeStats as any)[key]]] : [])) : {}
+            return { name: tier0 || !compiled ? "commit" : "fallback", batch, installation: own.installation, stats, census,
+                freshRetire: (batch.retire ?? []).filter((id) => !basis?.view.records.find((r) => r.id === id)?.retired),
+                ...(tier0 ? { products: { graph: finished!.graph, regions: finished!.regions }, plan,
+                    evidence, queuePostTokens: valued!.effects.removalGuard?.count ?? projected.contextAwareness.lastTokenCount,
+                    queueApplied: { opCount: ops.length, totalDelta: valued!.effects.totalDelta,
+                        guardedRemoval: !!valued!.effects.removalGuard?.withheldCredit, completedReset: false } } : {}) }
+        }
+        // No evidence awaits follow this validation before returning the proposal.
+        // Refusing T0 leaves its original queue and the independently built fallback.
+        if (compiled && publication) try {
+            await publication()
+            if (!current()) return {}
+        } catch (error) {
+            logger.debug("ICM floor tier zero retained", { error: String(error) })
+            compiled = undefined; finished = undefined; plan = undefined; valued = undefined
+            afterQuotes = quotes; projected = cloneStateForValuation(live)
+        }
+        const commit = build(!!compiled), fallback = compiled ? build(false) : undefined
+        const batches = [commit, fallback].filter((batch): batch is OfferedBatch => !!batch)
+        if (!batches.length) return {}
+        const s = state(slot)
+        const causal = s.offers.filter((offer) => offer.mode === "late" && input.mode === "prepare")
+        s.offers = [...causal,
+            { mode: input.mode, base, tail: input.tailSeq, assistantMessageID: data.assistantMessageID, attempt: data.attempt, ops, batches }].slice(-2)
+        if (!causal.length) s.facts = undefined
+        logger.debug("ICM floor planned", { elapsedMs: clock() - start, tier0: !!compiled, hides: plan?.records.length ?? 0 })
+        return { ...(commit ? { commit: commit.batch } : {}), ...(fallback ? { fallback: fallback.batch } : {}) }
+    }
+    const observe = async (sessionID: string, revision: number) => {
+        const slot = getSlot(sessionID), s = state(slot), offers = s.offers
+        const head = () => Math.max(slot.latestViewRevision ?? 0, slot.accounting?.expectedRevision ?? 0)
+        const guard = (known: number) => () => getSlot(sessionID) === slot && (options.state ? state(slot) : slot.floor) === s && s.offers === offers && head() === known
+        const known = head(), pending = offers.filter((o) => o.base < revision && o.batches.every((b) => b.accepted === undefined))
+        if (!pending.length) { assertIcmReady(options.context, sessionID, slot); return guard(known) }
+        // A previously observed OWN acceptance can prove normalization absent. Otherwise
+        // reserve before reading its receipt: Core may stop waiting without cancelling us.
+        const knownClean = slot.accounting && slot.accounting.expectedRevision >= revision && pending.every((offer) =>
+            offer.batches.some((batch) => [...slot.accounting!.commits.values()].some((commit) =>
+                commit.revision > offer.base && commit.revision <= revision && !commit.deltaStale &&
+                commit.authorSeq === offer.tail && equal(commit.delta, batch.batch.delta))))
+        const operation = knownClean && !icmApplication(slot) ? undefined : beginIcmApplication(options.context, sessionID, slot, true)
+        let unsettled = false
+        try {
+        const cached = options.metadata?.(slot)
+        const view = cached && cached.revision >= Math.max(revision, known) ? cached : await options.context.view(sessionID as any, { presented: false, since: Math.min(...pending.map((o) => o.base)) })
+        if (!guard(known)() || view.revision < known) return
+        const matches = pending.flatMap((offer) => offer.batches.flatMap((batch) => view.commits.flatMap((commit) => {
+            if (commit.revision <= offer.base || commit.revision > revision || commit.authorKind !== "preparation" || commit.authorSeq !== offer.tail || !equal(commit.delta, batch.batch.delta)) return []
+            const born = view.records.filter((r) => r.createdSeq === commit.revision), ids = new Set(batch.batch.records.map((r) => r.id))
+            if (born.length !== ids.size || born.some((r) => !ids.has(r.id))) return []
+            if (batch.freshRetire.some((id) => { const stamp = view.records.find((r) => r.id === id)?.retired; return stamp?.reason !== "owner" || stamp.rev !== commit.revision })) return []
+            if (!ids.size && !batch.freshRetire.length) return []
+            if (view.records.some((r) => r.retired?.reason === "owner" && r.retired.rev === commit.revision && !batch.batch.retire?.includes(r.id))) return []
+            return [{ offer, batch, commit }]
+        })))
+        for (const match of matches.sort((a, b) => a.commit.revision - b.commit.revision)) {
+            if (matches.filter((other) => other.commit.revision === match.commit.revision).length !== 1) continue
+            const { offer, batch, commit } = match, live = policy(slot)
+            let settlement: Awaited<ReturnType<typeof settleIcmV2Normalization<Awaited<ReturnType<Accounting["revalue"]>>>>> | undefined
+            let actual: Awaited<ReturnType<Accounting["revalue"]>> | undefined
+            if (commit.normalized?.length) {
+                if (!operation) throw new Error("ICM normalization contradicted an accepted clean receipt")
+                unsettled = true
+                if (view.records.some((r) => r.createdSeq > commit.revision || (r.retired?.rev ?? 0) > commit.revision))
+                    throw new Error("ICM normalized floor has newer presentation; installation requires reconciliation")
+                settlement = await settleIcmV2Normalization(options.context, sessionID as any, {
+                    view, revision: commit.revision, author: { kind: "preparation" }, operation,
+                    revalue: (basis, accepted) => options.revalue(sessionID, basis, accepted),
+                })
+                actual = settlement.value
+                operation.check(); if (!guard(known)()) return
+                unsettled = false
+            }
+            batch.accepted = commit.revision
+            const installable = (!!actual || !commit.deltaStale) && !view.records.some((record) => record.createdSeq > commit.revision || (record.retired?.rev ?? 0) > commit.revision)
+            options.observeCommit(sessionID, { ...batch.batch, author: { kind: "preparation" } }, { ok: true, revision: commit.revision,
+                normalized: commit.normalized, closure: view.records.filter((r) => r.retired?.reason === "closure" && r.retired.rev === commit.revision).map((r) => r.id) }, commit.authorSeq,
+                 new Map(batch.batch.records.flatMap((r) => r.kind === "carrier" ? [[r.id, view.records.find((v) => v.id === r.id)?.anchorSeq!]] : [])))
+            if (actual && settlement) {
+                if (settlement.receipt) options.observeCommit(sessionID, { base: settlement.base, records: [], author: { kind: "preparation" },
+                    state: encodeIcmV2StateForSession(sessionID as any, actual.state), delta: { correctsRevision: commit.revision, value: actual.delta } },
+                settlement.receipt, commit.authorSeq)
+                slot.latestViewRevision = settlement.head
+            }
+            if (batch.products) {
+                slot.queueBasis = null; live.queueApplicationGeneration++; live.managementAppliedSinceNotice = true
+                live.phaseHadManagementTool = true; live.turnHasUnresolvedManagementRetry = false
+                // This is transport recovery, not an agent tool's successful result.
+                live.lastManagementSucceeded = false
+                // Own receipt proof, not Core's late-only outcome report. Object identity keeps
+                // operations staged during any await out of this accepted snapshot's clear.
+                const remove = new Set(offer.ops)
+                live.stagedOps = live.stagedOps.filter((op) => !remove.has(op)); rebuildStagedPrimaryTargets(live)
+                if (!live.stagedOps.length) restComposedPlan(live)
+                else storeComposedPlan(live, { valid: false, displaySummaries: [], errors: [{ code: "floor-targets-changed",
+                    message: "Rebuild the staged plan against current history before applying it." }] })
+                logger.info("Overflow queue-execution applied", { opCount: remove.size, revision: commit.revision })
+                if (installable && actual?.effects.acceptedProducts) {
+                    Object.assign(live, actual.effects.acceptedProducts); live.stats = structuredClone(actual.state.stats)
+                } else if (installable) { live.outputAuthority = batch.products.graph; live.manage.regionRevisions = batch.products.regions
+                    for (const [key, delta] of Object.entries(batch.stats)) (live.stats as any)[key] = Math.max(0, (live.stats as any)[key] + delta) }
+            }
+            options.applied(sessionID as any, batch.plan, commit.revision)
+            options.adoptFloor(sessionID, installable ? actual?.effects.acceptedInstallation ?? batch.installation : undefined, actual?.delta ?? commit.delta, commit.revision)
+            if (batch.products) {
+                live.contextAwareness.lastManagementTimestamp = Date.now()
+                if (batch.evidence && qualifiesForCapacityEvidence(batch.evidence, offer.ops.length)) live.capacityManagementOccurred = true
+                // Only reset settlement can close at this boundary. Ordinary overflow application
+                // never arms execute's auto-close latch. A newly staged tail defers settlement.
+                const completesReset = !!batch.evidence && installable && live.resetActive && !live.stagedOps.length &&
+                    qualifiesForResetCompletion(batch.evidence, offer.ops.length,
+                        postApplyThresholdPct(live, batch.queuePostTokens ?? null), batch.queuePostTokens)
+                if (completesReset) {
+                    completeAppliedReset(live, Date.now())
+                    if (batch.batch.records.some((record) => (record.meta as any)?.kind === "withholding"))
+                        enterOverflowPhase(live, live.contextAwareness.lastTokenCount, logger)
+                }
+                if (batch.queueApplied) batch.queueApplied = { ...batch.queueApplied, completedReset: completesReset }
+                markPersistPending(live, "overflow-queue-apply")
+            }
+            live.overflowEventThisStep = true
+            live.overflowQueueAppliedThisStep = batch.queueApplied
+            if (view.state) { const stored = actual?.state ?? decodeIcmV2State(view.state); if (stored.writerSessionID === sessionID) slot.ownerState = stored }
+            s.facts = { revisions: [...s.facts?.revisions ?? [], commit.revision], recordIDs: [...s.facts?.recordIDs ?? [], ...batch.batch.records.map((r) => r.id)],
+                retiredIDs: [...s.facts?.retiredIDs ?? [], ...batch.batch.retire ?? []],
+                acceptedReceipts: [...s.facts?.acceptedReceipts ?? [], { mode: offer.mode, assistantMessageID: offer.assistantMessageID,
+                    attempt: offer.attempt, revision: commit.revision, recordIDs: batch.batch.records.map((r) => r.id),
+                    retiredIDs: [...batch.batch.retire ?? []], tier0Applied: !!batch.products, queueApplied: batch.queueApplied,
+                    census: batch.census }].slice(-2) }
+        }
+        slot.latestViewRevision = Math.max(slot.latestViewRevision ?? 0, view.revision)
+        return guard(head())
+        } finally {
+            if (operation) {
+                if (unsettled && getSlot(sessionID) === slot && !slot.released) operation.suspend()
+                else operation.finish()
+            }
+        }
+    }
+    const preRender: OwnerHooks["preRender"] = async (facts) => { await observe(facts.sessionID, facts.revision) }
+    const prepared: OwnerHooks["prepared"] = async (input) => {
+        const current = await observe(input.sessionID, input.revision)
+        if (!current?.()) return
+        const slot = getSlot(input.sessionID), s = state(slot)
+        const frame = options.getFrame(input.sessionID)
+        if (s.facts && frame?.assistantMessageID === input.assistantMessageID && frame.attempt === input.attempt && frame.revision === input.revision)
+            s.facts = { ...s.facts, figure: frame.figure, assistantMessageID: frame.assistantMessageID, attempt: frame.attempt }
+        s.offers = []
+    }
+    return { floor, preRender, prepared, facts: (sessionID: string) => state(getSlot(sessionID)).facts }
+}

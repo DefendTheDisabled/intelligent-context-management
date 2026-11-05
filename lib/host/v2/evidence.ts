@@ -2,7 +2,7 @@ import type { Message, Part, ToolPart, UserMessage } from "@opencode-ai/sdk/v2"
 import type { WithParts } from "../../state/types"
 import type { CoreViewRow } from "./records/types"
 import { shellResultSpan, USER_SHELL_PREFIX, type ShellResultSpan } from "./shell-rows"
-import { reasoningAsText } from "./replay"
+import { dropsReasoning } from "./replay"
 
 /** Decoded raw-row vocabulary. No selection, replay, storage or stock fallback here. */
 export interface StoredRow {
@@ -15,6 +15,17 @@ export interface StoredRow {
 
 export const object = (value: unknown): value is Record<string, any> =>
     value !== null && typeof value === "object" && !Array.isArray(value)
+
+/** The native host's marker grammar, not v1's permissive legacy-marker reader. */
+export function nativeNoticeMarker(row: StoredRow) {
+    const marker = row.type === "synthetic" && row.metadata?.stored_notice
+    return object(marker) &&
+        typeof marker.producer === "string" && marker.producer.length > 0 &&
+        typeof marker.key === "string" && marker.key.length > 0 &&
+        (marker.kind === "event" || marker.kind === "context")
+        ? { producer: marker.producer, key: marker.key, kind: marker.kind as "event" | "context" }
+        : undefined
+}
 
 /** Effect DateTime.Utc exposes epochMilliseconds; encoded fixtures use numbers. */
 export const millis = (value: unknown): number => {
@@ -197,13 +208,8 @@ export function mapRow(
                     ],
                 }
             const message = user([text(sessionID, row, 0, String(row.text ?? ""), true)])
-            const notice = row.metadata?.stored_notice
-            if (
-                object(notice) &&
-                typeof notice.producer === "string" &&
-                typeof notice.key === "string"
-            )
-                Object.assign(message.info, { notice: { ...notice, kind: notice.kind ?? "event" } })
+            const notice = nativeNoticeMarker(row)
+            if (notice) Object.assign(message.info, { notice })
             return message
         }
         case "skill":
@@ -261,6 +267,7 @@ export function mapRow(
                     path: { cwd: "", root: "" },
                     tokens: row.tokens ?? zero,
                     cost: row.cost ?? 0,
+                    ...(typeof row.finish === "string" ? { finish: row.finish } : {}),
                     ...(row.error
                         ? {
                               error: {
@@ -309,6 +316,23 @@ export function mapRow(
     }
 }
 
+/** Native row metadata for policy observation; never a canonical-request rewrite. */
+export function mapSourceRow(sessionID: string, row: StoredRow, shell?: ShellResultSpan) {
+    const mapped = mapRow(sessionID, row, shell)
+    if (mapped) mapped.host = {
+        row: {
+            id: row.id,
+            type: row.type,
+            metadata: row.metadata,
+            nativeWindow: row.type === "compaction" && object(row.native) && row.native.messages !== undefined,
+            reasoningDropped: row.type === "assistant" && dropsReasoning(row),
+            textPartID: `${row.id}#${row.type === "user" && Array.isArray(row.skills) ? row.skills.length : 0}`,
+            ...(typeof row.description === "string" ? { description: row.description } : {}),
+        },
+    }
+    return mapped
+}
+
 export function mapRows(
     sessionID: string,
     rows: readonly StoredRow[],
@@ -337,22 +361,8 @@ export function mapRows(
             row.text.startsWith(USER_SHELL_PREFIX)
         )
             unparsedShells.push(row.id)
-        const mapped = mapRow(sessionID, row, span)
+        const mapped = mapSourceRow(sessionID, row, span)
         if (!mapped) continue
-        mapped.host = {
-            row: {
-                id: row.id,
-                type: row.type,
-                metadata: row.metadata,
-                nativeWindow:
-                    row.type === "compaction" &&
-                    object(row.native) &&
-                    row.native.messages !== undefined,
-                reasoningAsText: row.type === "assistant" && reasoningAsText(row),
-                textPartID: `${row.id}#${row.type === "user" && Array.isArray(row.skills) ? row.skills.length : 0}`,
-                ...(typeof row.description === "string" ? { description: row.description } : {}),
-            },
-        }
         if (skippedCompanions.has(rowMeta.seq)) {
             const previous = metadataBySeq.get(rowMeta.seq - 1)
             const parent = previous && bySeq.get(previous.seq)

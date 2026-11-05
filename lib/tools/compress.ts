@@ -1,4 +1,4 @@
-import { tool } from "@opencode-ai/plugin"
+import { tool } from "../host/tool"
 import { configuredTool, semanticToolInList } from "../host/tool-binding"
 import type { CompressToolArgs, BoundaryReference } from "./compress-utils"
 import type { ManageToolContext } from "./types"
@@ -32,12 +32,7 @@ import {
 import { createToolOutputRefResolver } from "../messages/tool-output-ref-resolution"
 import { classifyAsyncCallbacks, isClassifiedAsyncCallback } from "../messages/async-task-return"
 import { sendCompressNotification } from "../ui/notification"
-import {
-    assignMessageRefs,
-    isFullStoredHistory,
-    parseBoundaryId,
-    rebuildNumberingIfDeleted,
-} from "../message-ids"
+import { parseBoundaryId } from "../boundary-refs"
 import {
     applyManagement,
     deriveCurrentCompressionSnapshot,
@@ -125,7 +120,7 @@ function toSingleLogLine(value: string): string {
 /**
  * The canonical ref for a boundary argument, FOR LOGGING ONLY.
  *
- * `parseBoundaryId` trims before resolving (`message-ids.ts`), so an argument ICM legitimately
+ * `parseBoundaryId` trims before resolving (`boundary-refs.ts`), so an argument ICM legitimately
  * accepts can still carry surrounding whitespace — including newlines. Logging the raw argument
  * therefore gives a model-authored value a second route to inject physical lines. Both
  * boundaries have already resolved by the time C4 runs, so the canonical form is always
@@ -201,23 +196,8 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
 
                 if (!policyView) await ensureSessionInitialized(state, sessionId, logger, rawMessages)
 
-            // 3. Assign message refs (ensures refs are current).
-            // CP-ctx-065 P19 — this fetch IS the full stored history, so a numbered message it no
-            // longer holds was deleted (`/undo`); rebuild the numbering from it before numbering
-            // anything new, exactly as the transform and a restart do. A history holding a
-            // completed native compaction is never read as deletion (CP-ctx-068 R3 owns that).
-            if (!policyView && isFullStoredHistory(rawMessages)) {
-                const rebuild = rebuildNumberingIfDeleted(state, rawMessages)
-                if (rebuild) {
-                    logger.info("Message numbering rebuilt from stored history", {
-                        site: "compress",
-                        deleted: rebuild.deleted.length,
-                        rekeyedRefs: rebuild.rekeyedRefs,
-                        droppedRefs: rebuild.droppedRefs,
-                    })
-                }
-            }
-            if (!policyView) assignMessageRefs(state, rawMessages)
+            // Core's policy view supplies refs. Standalone kernel fixtures seed their own
+            // refs before invocation; compress never allocates or rebuilds host labels.
 
             // CP-ctx-054 §4.6 — delivery chronology is absolute over the full current raw
             // transcript, before either range boundary narrows the operation. The CP-051
@@ -300,6 +280,13 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // siblings.
             const preserveCallIds = new Set<string>()
             const preserveMessageIds = new Set<string>()
+            // R-68/Q-AF: As addresses the summary field, not the physical keeper.
+            const coreKeptMessageIds = new Set(
+                policyView?.basis.view.rows.filter((row) => {
+                    const reference = policyView?.basis.mapped.bySeq.get(row.seq)
+                    return row.keepOnly && !(reference && isSummaryCompaction(reference))
+                }).map((row) => String(row.id)) ?? [],
+            )
             const preserveRefLabels: Array<{ ref: string; callID: string }> = []
             const preserveRefs = compressArgs.preserve
             if (preserveRefs && preserveRefs.length > 0) {
@@ -421,7 +408,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
 
             for (const toolCallId of range.toolIds) {
                 const parent = rawIndexForStageGuards.toolsByCallId.get(toolCallId)?.parentMessageId
-                if (parent && preserveMessageIds.has(parent)) continue
+                if (parent && (preserveMessageIds.has(parent) || coreKeptMessageIds.has(parent))) continue
                 const toolName = rawIndexForStageGuards.toolsByCallId.get(toolCallId)?.tool
                 // Protection check with promotion override (§5.5)
                 if (
@@ -664,7 +651,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 // Step 3 — explicit `preserve` for the callback's own `msgNNNN`. Placed after
                 // Task protection to match §4.6's stated order; both outcomes are "anchor", so
                 // the order changes which reason applies rather than the result.
-                if (preserveMessageIds.has(msgId)) {
+                if (preserveMessageIds.has(msgId) || coreKeptMessageIds.has(msgId)) {
                     continue
                 }
 

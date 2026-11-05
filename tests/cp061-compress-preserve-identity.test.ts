@@ -43,7 +43,7 @@ import {
 } from "./ordinary-epoch-fixture.js"
 import { createCompressTool } from "../lib/tools/compress.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
-import { assignMessageRefs } from "../lib/message-ids.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"

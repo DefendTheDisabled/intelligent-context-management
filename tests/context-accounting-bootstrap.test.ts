@@ -8,18 +8,20 @@ import { tmpdir } from "os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
-    createChatMessageTransformHandler,
     createSystemPromptHandler,
     hydrateCurrentModelLimits,
     MODEL_LIMIT_CATALOG_TIMEOUT_MS,
 } from "../lib/hooks.js"
-import { createSessionState } from "../lib/state/state.js"
+import { createKernelStepFixture } from "./kernel-step-fixture"
+import { readTransformInput } from "../lib/request-context"
+import { checkSession, createSessionState } from "../lib/state/state.js"
 import {
     buildOrdinaryCounterEpoch,
     parseOrdinaryCounterEpoch,
 } from "../lib/state/ordinary-counter-epoch.js"
 import { establishTestOrdinaryEpoch, observeTestReadingRequest } from "./ordinary-epoch-fixture.js"
-import { loadSessionState } from "../lib/state/persistence.js"
+import { flushPendingPersistence, loadSessionState } from "../lib/state/persistence.js"
+import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
 
 // STORAGE ISOLATION — this suite reaches ICM persistence, and before this block it wrote
 // `ses_bootstrap.json` into the operator's live deployed corpus on every run. Rationale and the
@@ -35,6 +37,21 @@ after(async () => {
 })
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
+
+/** Catalog resolver COMPONENT fixture only: this suite directly asserts the
+ * retained resolver's validation/cache/timeout behavior. It is not Native host
+ * hydration, enrollment, storage installation or a replacement v1 transform. */
+function createChatMessageTransformHandler(client: any, sessions: Map<string, any>, logger: any, cfg: any,
+    timeoutMs = MODEL_LIMIT_CATALOG_TIMEOUT_MS) {
+    const kernel = createKernelStepFixture(client, sessions, logger, cfg)
+    return async (input: unknown, output: { messages: WithParts[] }) => {
+        const state = sessions.get(output.messages[0]?.info.sessionID) ?? sessions.values().next().value
+        assert.ok(state, "catalog component has its explicit session input")
+        state.requestContext = readTransformInput(input)
+        await hydrateCurrentModelLimits(client, state, cfg, logger, output.messages, timeoutMs)
+        return kernel(input, output)
+    }
+}
 
 function config(mode: "auto" | "optimize" | "cyclic" = "auto"): any {
     return {
@@ -291,6 +308,9 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         compactionUser.parts = [{ id: "cmp-part", type: "compaction", auto: false }]
         summary.info.parentID = "cmp-user"
         const compacted = [compactionUser, summary, userMessage("provider-a", "model-a", "u2", 5)]
+        // The retained compaction reconciler is under assertion directly; this
+        // component fixture does not impersonate the retired v1 installing actor.
+        await checkSession(current, logger, compacted)
         await handler({}, { messages: compacted })
         assert.equal(current.lastCompaction, 4, "real checkSession/reset path ran")
         assert.ok(logger.entries.some((entry: any) => entry.message === "Detected compaction - reset stale state"))
@@ -423,8 +443,9 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         const cfg = config("optimize")
         cfg.contextAwareness.enabled = false
         const logger = captureLogger()
-        // The real transform flush is intentionally fire-and-forget. Observe both completed
-        // writes rather than adding a save that could conceal a missing same-epoch dirty mark.
+        // R47 retires the host fire-and-forget tail, NOT same-epoch dirty marking.
+        // Drive the real CONDITIONAL flusher and prove a clean second flush writes
+        // nothing; an unconditional save here would conceal the duty under test.
         let completeWrites!: () => void
         const writesCompleted = new Promise<void>((resolve) => { completeWrites = resolve })
         let writes = 0
@@ -443,7 +464,13 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         await observeTestReadingRequest(current, "a1", identity)
         current.accumulationCounter = 149_999
         current.accumulationAnchor = 1
-        await handler({}, { messages: messages("provider-a", "model-a", 950_000) })
+        const first = messages("provider-a", "model-a", 950_000)
+        await handler({}, { messages: first })
+        assert.equal(current.persistPending, true, "first bound usage marked actual state dirty")
+        await flushPendingPersistence(current, logger, first)
+        assert.equal(writes, 1)
+        await flushPendingPersistence(current, logger, first)
+        assert.equal(writes, 1, "clean flush cannot manufacture the second write")
         assert.equal(current.ordinaryReadingIdentity.apiModelId, identity.apiModelId)
         assert.equal(current.accumulationCounter, 0)
         assert.equal(current.accumulationAnchor, undefined)
@@ -458,6 +485,8 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         await observeTestReadingRequest(current, "a2", identity)
         await handler({}, { messages: next })
         assert.equal(current.ordinaryCounterEpoch, epoch)
+        assert.equal(current.persistPending, true, "new reading in the SAME epoch marks state dirty")
+        await flushPendingPersistence(current, logger, next)
         await writesCompleted
         // v7: `loadSessionState` decodes against raw messages and returns an envelope whose
         // non-output metadata lives on `.session`. Same assertion, new access path.
@@ -733,7 +762,11 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         const started = Date.now()
         await handler({}, { messages: transcript })
         assert.ok(Date.now() - started < 250)
-        assert.equal(current.managementStatusDueThisStep, false, "post-injection tail completed")
+        // R47: no fixture-side reset of a retired host-tail flag. Require actual
+        // producer output; Native per-row/first-sight ordering is independently
+        // covered by driver-services-guards' semantic-step and stored-lifetime cases.
+        assert.ok(transcript.some((message) => message.parts.some((part: any) =>
+            part.type === "text" && part.text.includes("ICM · WORK PHASE"))), "real notice producer completed")
         assert.equal(current.lastUserMessageId, "u1")
         assert.deepEqual(catalogState(current), beforeCatalog)
 
@@ -800,38 +833,33 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         assert.equal(current.accumulationNeedsDerive, false)
     })
 
-    it("hydrates the first-resume boundary before overflow projection and withholding", async () => {
-        const current = state("optimize")
-        current.contextAwareness.activated = true
-        current.lastUserMessageId = "u-old"
-        const sessions = new Map([["ses_bootstrap", current]])
-        const cfg = config("optimize")
-        cfg.contextAwareness.stepProtection = 0
-        const readPart = readToolPart("call-read", "overflow burst ".repeat(12_000))
-        const transcript = [
-            userMessage("provider-a", "model-a", "u-old", 1),
-            assistantMessage("a-tool", 2, undefined, [readPart]),
-            assistantMessage("a-anchor", 3, 49_000),
-            userMessage("provider-a", "model-a", "u-current", 5),
-        ]
-        const handler = createChatMessageTransformHandler(
-            clientWith(body({ context: 50_000, input: 50_000, output: 0 })),
-            sessions,
-            captureLogger(),
-            cfg,
-        )
-
-        await handler({}, { messages: transcript })
-
-        assert.equal(current.modelInputLimit, 50_000, "catalog supplied the missing boundary")
-        assert.equal(current.contextAwareness.lastTokenCount, current.lastOverflowProjection?.projectedTokens)
-        assert.equal(current.overflowEventThisStep, true)
-        assert.ok((current.lastOverflowProjection?.withheldCount ?? 0) >= 1)
-        assert.equal(current.overflowWithheldCallIds.has("call-read"), true)
-        const renderedPart = transcript.find((message) => message.info.id === "a-tool")?.parts.find((part: WithParts["parts"][number]) => part.type === "tool" && part.callID === "call-read")
-        assert.ok(renderedPart?.type === "tool" && renderedPart.state.status === "completed")
-        assert.match(renderedPart.state.output, /ICM withheld this tool output/)
-        assert.equal(readPart.state.output, "overflow burst ".repeat(12_000), "canonical projection does not mutate the caller's raw part")
+    it("Native cold boundary is available before actual projection/withholding and raw evidence stays unchanged", async () => {
+        // R47: current facts replace the v1 SDK catalog prerequisite. Retire only
+        // v1's O-writeback D===P claim: Native D/N/P have distinct qualified bases.
+        const h = await createA3Fixture({ carrier: "allow", initialTotal: 49000,
+            model: { providerID: "openai", id: "gpt-6.1-sol" } as any })
+        try {
+            h.window(50000)
+            await h.complete("msg_boundary_large", undefined,
+                [tool("call_boundary_read", "overflow burst ".repeat(12000))])
+            h.runtime.owner.sessions.clear()
+            await h.runtime.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: h.sid })
+            const raw = structuredClone(await h.core.domain.bodies(h.sid, undefined, { presented: false }))
+            const before = await h.prepare("msg_boundary_floor", 0, { finish: false })
+            assert.equal(h.state().modelInputLimit, 50000, "actual cold current facts supplied the boundary")
+            assert.equal(before.projection.overTrigger, true)
+            assert.equal((await h.floor(before)).floor.accepted, "commit")
+            const after = await h.prepare("msg_boundary_floor", 0, { promote: false, finish: false })
+            assert.equal(h.state().overflowEventThisStep, true)
+            assert.ok((h.state().lastOverflowProjection?.withheldCount ?? 0) >= 1)
+            assert.equal(h.state().overflowWithheldCallIds.has("call_boundary_read"), true)
+            const part: any = after.event.messages.flatMap((message) => message.content)
+                .find((part) => part.type === "tool-result" && part.id === "call_boundary_read")
+            assert.equal(part?.result.type, "text")
+            assert.match(part.result.value, /ICM withheld this tool output/)
+            assert.deepEqual(await h.core.domain.bodies(h.sid, undefined, { presented: false }), raw,
+                "actual Core presentation never mutates durable raw evidence")
+        } finally { await h.close() }
     })
 
     it("makes the first switched transform an explicit old-numerator/current-limit trade", async () => {
@@ -915,63 +943,13 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         assert.equal(current.enrolledContextAwareness, enrolled)
     })
 
-    it("pins the full material transform order around the new prerequisite", () => {
-        const source = readFileSync(join(ROOT, "lib", "hooks.ts"), "utf8")
-        const start = source.indexOf("export function createChatMessageTransformHandler")
-        const end = source.indexOf("const ICM_MESSAGE_ID_TAG_REGEX", start)
-        assert.ok(start >= 0 && end > start)
-        const handler = source.slice(start, end)
-        const stages = [
-            "await checkSession(",
-            "validateRestoredBaseline(",
-            "stripHallucinations(",
-            "const preAccountingSnapshot = deriveCurrentCompressionSnapshot(",
-            "const preManagementChronology = stepChronology(",
-            "state.currentStep = preManagementChronology.total",
-            "assignMessageRefs(",
-            "observeTerminalAssistant(",
-            "state.lastStepHadManagementTool =",
-            "await hydrateCurrentModelLimits(",
-            "updateContextUsage(",
-            "preflightOverflowAccounting(",
-            "state.managementPhaseEntryThisStep =",
-            "syncToolCache(",
-            "buildToolIdList(",
-            // Flat-origin cleanup is retired; canonical revision survival is reconciled
-            // before accounting, while this position retains only address-cache maintenance.
-            "applyQueueOnOverflowPreflight(",
-            "const preManagementClassifications = classifyAsyncCallbacks(output.messages)",
-            "const preManagementDeliverySteps = hasRegionCandidate",
-            "preManagementChronology.stepAtMessage",
-            "const renderSnapshot = applyManagement(",
-            "const pendingUserWarnings",
-            "applyOverflowProtection(",
-            "shouldSaveContextSnapshot(",
-            "insertManagementContext(",
-            "state.managementPhaseActiveLastStep =",
-            "state.managementStatusDueThisStep = false",
-            "insertMessageIdContext(",
-            "await emitUserFacingWarnings(",
-            "await slog.saveContext(",
-            "void flushPendingPersistence(",
-        ]
-        let previous = -1
-        for (const stage of stages) {
-            const index = handler.indexOf(stage, previous + 1)
-            assert.ok(index > previous, `missing or reordered transform stage: ${stage}`)
-            previous = index
-        }
-        assert.equal(
-            handler.match(/\bstepChronology\(/g)?.length,
-            1,
-            "the transform derives one shared pre-management chronology",
-        )
-        assert.equal(
-            handler.match(/\bcountSteps\(/g)?.length ?? 0,
-            0,
-            "the transform does not repeat the chronology walk through countSteps",
-        )
-    })
+    // R47 retires ONE H source-order/old-frontdoor test, not the resolver/kernel
+    // assertions above. No replacement import/source-order guard is introduced.
+    // Current operational order is exercised by actual A3 phase/notice traces and
+    // driver-services-guards' "ordinary new rows spend one semantic step...",
+    // "post-floor render cannot rearm real stored-notice lifetimes..." and
+    // "original real valuer tuple is committed and adopted..." cases. Those
+    // witnesses establish Native ordering, not the deleted v1 pipeline's order.
 })
 
 describe("CP-046 accepted system observation preservation", () => {

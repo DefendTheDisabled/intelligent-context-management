@@ -47,14 +47,6 @@ test("Lane 6 direct/literal flat-access inventory is confined to exact historica
     // Direct/literal syntax only. Types exclude these fields from current SessionState;
     // historical helper reachability requires source tracing, not this syntax count.
     const historicalSites: Record<string, number> = {
-        "lib/fork.ts:remapForkedState:extractDistillReplacements": 1,
-        "lib/fork.ts:remapForkedState:manage.origins": 1,
-        "lib/fork.ts:remapForkedState:manage.revisions": 1,
-        "lib/fork.ts:remapForkedState:manage.toolIds": 1,
-        "lib/fork.ts:verifyRemappedState:extractDistillReplacements": 2,
-        "lib/fork.ts:verifyRemappedState:manage.origins": 2,
-        "lib/fork.ts:verifyRemappedState:manage.revisions": 1,
-        "lib/fork.ts:verifyRemappedState:manage.toolIds": 2,
         "lib/state/migration.ts:migrateOutputRevisions:manage.toolIds": 1,
         "lib/state/migration.ts:migrateOutputRevisions:extractDistillReplacements": 1,
         "lib/state/migration.ts:migratePersistedStateToV4:manage.revisions": 1,
@@ -87,9 +79,6 @@ test("block scratch direct/literal accesses are limited to historical APIs, init
     // contrasts independently establish the current authority claim. These are exact owners,
     // never file-wide exceptions; candidate arrays carry new stored bytes, not public reach.
     const sites: Record<string, number> = {
-        "lib/fork.ts:remapForkedState:compressSummaries": 1,
-        "lib/fork.ts:verifyRemappedState:compressSummaries": 2,
-        "lib/fork.ts:projectForkedCompression:compressSummaries": 2,
         "lib/state/compress-journal.ts:composeLegacyCompressionJournal:compressSummaries": 1,
         "lib/state/compress-journal.ts:convertUnmarkedFloor:compressSummaries": 1,
         "lib/state/migration.ts:migratePersistedStateToV4:compressSummaries": 3,

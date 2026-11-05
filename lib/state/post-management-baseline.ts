@@ -2,7 +2,8 @@ import type { SessionState, WithParts, PostManagementBaseline } from "./types"
 import { markPersistPending } from "./persistence"
 import { getDisplayCeiling, isMessageOutsideModelView } from "../shared-utils"
 import { isVisibleHostUserMessage, findMessageIndex } from "../messages/utils"
-import { collectMessageContents } from "../token-utils"
+import { collectMessageContents, type OverflowTokenCounter } from "../token-utils"
+import { tryCountBatch } from "../messages/overflow-currency"
 import { setContextCount } from "./context-count"
 // CP-ctx-058 L6b — `unwrapCounter` dropped from this import. Its use here was the second growth
 // walk's twin comparison ("is the selected counter the same OBJECT as the Claude-2 twin?"), which
@@ -200,7 +201,7 @@ export function armPostManagementBaseline(
         // absent from this baseline's SOURCE reading — from the live carry. It travels WITH the
         // baseline so a HOLD can restore R_prev (the sticky-baseline growth math cannot). A repeat
         // management before RELEASE copies the already-accumulated carry, so reasoning can't fall out.
-        overflowReasoningCarry: state.contextAwareness.overflowReasoningCarry,
+        overflowReasoningCarry: removalGuard?.baselineReasoningCarry ?? state.contextAwareness.overflowReasoningCarry,
         ...(guard ? { removalGuard: guard } : {}),
     }
     markPersistPending(state, "post-management-baseline")
@@ -219,8 +220,9 @@ export function estimatePostAnchorGrowth(
     messages: WithParts[],
     baseline: PostManagementBaseline,
     compressionOmittedMessageIds: ReadonlySet<string>,
-    counter: OrdinaryBodyCounter = activeOrdinaryCounter(state),
+    counter: OrdinaryBodyCounter | OverflowTokenCounter = activeOrdinaryCounter(state),
     includeAnchorFinalTools = false,
+    anchorIndex?: number,
 ): number {
     const contents: string[] = []
     let messageCount = 0
@@ -230,12 +232,12 @@ export function estimatePostAnchorGrowth(
         state.overflowWithheldCallIds.size > 0
             ? buildManagementActiveView(state, messages, state.overflowWithheldCallIds, new Set())
             : undefined
-    for (const msg of messages) {
+    for (const [index, msg] of messages.entries()) {
         const atAnchor = msg.info.id === baseline.anchorMessageId
         // strictly after the anchor
         if (
             (atAnchor && !includeAnchorFinalTools) ||
-            (!atAnchor && msg.info.time.created <= baseline.anchorCreatedAt)
+            (!atAnchor && (anchorIndex !== undefined && anchorIndex >= 0 ? index <= anchorIndex : msg.info.time.created <= baseline.anchorCreatedAt))
         ) {
             continue
         }
@@ -287,7 +289,9 @@ export function estimatePostAnchorGrowth(
             }
         }
     }
-    return countBody(counter, contents) + messageCount * PER_MESSAGE_OVERHEAD + reasoningTokens
+    const counted = "kind" in counter ? tryCountBatch(counter, contents) : { ok: true, value: countBody(counter, contents) }
+    if (!counted.ok) throw new Error("ICM application growth counter is unavailable")
+    return counted.value + messageCount * PER_MESSAGE_OVERHEAD + reasoningTokens
 }
 
 /** Input to the pure post-management decision (§2.2–§2.4). All scalars — no message

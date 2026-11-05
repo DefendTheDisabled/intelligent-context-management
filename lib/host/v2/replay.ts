@@ -1,8 +1,6 @@
 import type { StoredRow } from "./evidence"
-// TODO(C-11): replay eligibility consumes Core's serving-model facts, not P's converter.
-
-/** U/A to-llm-message.ts: row-wide, not just the reasoning part being inspected. */
-export function reasoningAsText(row: StoredRow): boolean {
+/** 56e72bb8c8 to-llm-message.ts: row-wide, DROP rather than demote. */
+export function dropsReasoning(row: StoredRow): boolean {
     return (
         row.error !== undefined ||
         (Array.isArray(row.content) &&

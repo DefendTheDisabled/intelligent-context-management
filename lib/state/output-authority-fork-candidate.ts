@@ -6,13 +6,10 @@
  * shared graph/replay validation. The standalone record primitive remains validation-only;
  * its prepared argument is supplied by that whole-graph path, not a persistence permission.
  *
- * INERT: nothing here is called by `fork.ts`'s live `createSessionForkedHandler` /
- * `remapForkedState` / `verifyRemappedState` pipeline, and nothing here mutates any live
- * `SessionState`. It exists so a later, separately authorized lane (§9.3 Lane 6) has correct,
- * already-tested fork-remap logic for the NEW `ToolRevisionStream`/`ExactCompressCommitRecordCandidate`
- * domain — the domain the LIVE fork pipeline does not yet know about, because that pipeline
- * still remaps the OLD flat `ToolRevisionJournal` (`fork.ts#remapForkedRevisions`, which has no
- * floor to preserve) and the OLD `inducedOutputIds: string[]` (`fork.ts#projectExactRecord`).
+ * Pure graph projection only: nothing here mutates a live `SessionState` or writes custody.
+ * CP-ctx-074 R-47 retired the v1 host fork pipeline; Core now owns copying its records.
+ * The retained projection primitives still serve kernel graph tests and share the neutral
+ * address-evidence remappers in `ref-remap.ts`.
  *
  * INTEGRATION-REVIEW COUPLING FIX (2026-09-04): the first pass of this module's exact-record
  * projection treated ANY carried stream for a `surviving-revision` effect as "matching" that
@@ -26,35 +23,21 @@
  * with `source:"compress-induced"` sharing this record's OWN commit identity, and that THAT
  * SPECIFIC row (not merely something) survives the remap — see that function's own doc comment.
  *
- * REUSES, NEVER DUPLICATES, THE LIVE REMAP PRIMITIVES. `fork.ts` already solved "remap one
- * `CommitBoundary`/`ToolRevision`/`AuthoredMutationKey` from a source session's raw addresses to
- * a target session's copied addresses" correctly and exhaustively — Lane 4B exports five of its
- * previously module-private pieces (`remapRevision`, `remapCommitBoundary`, `remapAuthoredKey`,
- * `ForkTargetIndex`, `buildForkTargetIndex`; see their own doc comments in `fork.ts` for the
- * "EXPORTED, behavior unchanged" note, matching Lane 4A's precedent of exporting
- * `classifyLegacyRepresentation`/`validateRevisionJournalShape` from `migration.ts`) and calls
- * them here rather than hand-copying a second version that could silently drift from the tested
- * one. `compress-journal.ts#commitIdentityKey` — the SAME "which application does this commit
+ * REUSES, NEVER DUPLICATES, THE REMAP PRIMITIVES. `ref-remap.ts` supplies the single
+ * `CommitBoundary`/`ToolRevision`/`AuthoredMutationKey` remappers and target index, extracted
+ * without changing their kernel behavior. `compress-journal.ts#commitIdentityKey` — the SAME "which application does this commit
  * belong to" formula CJ-3 sibling grouping already uses — is exported for the identical reason
  * and is THE identity this module matches a compress-induced row against its owning record.
- *
- * `mapMessageId`/`mapMessageIds` below ARE a small, deliberate exception to that reuse rule:
- * `fork.ts#mapCoupledIds` does the same one-line filter+map, but it takes a `ProjectionContext`
- * — a live-fork-only type carrying `soft`/`hopFor`/`copiedCallIDs` fields this module has no use
- * for and would have to fabricate just to call it. Duplicating three lines of filter+map is a
- * materially smaller and safer bet than forcing `fork.ts` to export a broad, fork-pipeline-
- * specific context type merely to unlock one trivial helper.
  *
  * A LEAF-ISH MODULE FOR PRODUCTION CODE: imports types plus the Lane-2/Lane-3 helpers from
  * `./types`, `./output-authority-candidate-validators`, and `./exact-candidate-topology`
  * (`buildValidatedExactCandidateRecord`/`ExactCandidateRecordShell` — the SAME shell-merge-and-
  * validate helper Lane 3 already built and this module's own test suite previously used
  * directly); `commitIdentityKey` from `./compress-journal`; and the five remap primitives above
- * from `../fork`. None of `compress-journal.ts`, `exact-candidate-topology.ts`, or `../fork`
+ * from `./ref-remap`. None of `compress-journal.ts`, `exact-candidate-topology.ts`, or `./ref-remap`
  * imports from `staged-queue.ts`, `bind.ts`, `compress.ts`, or this module, so no import cycle
  * is introduced. `RawMessageIndex` construction for the target side reuses the ALREADY-exported
- * `buildRawMessageIndex` from `../messages/active-representation` — the same builder `fork.ts`
- * itself already imports for its own live `commitSurvives` checks.
+ * `buildRawMessageIndex` from `../messages/active-representation`.
  */
 import type {
     CompressOutputEffect,
@@ -67,8 +50,8 @@ import type {
     ToolRevisionStream,
     ToolRevisionStreamJournal,
 } from "./types"
-import type { ForkTargetIndex, SessionForkInfo } from "../fork"
-import { buildForkTargetIndex, remapAuthoredKey, remapCommitBoundary, remapRevision } from "../fork"
+import type { ForkTargetIndex, SessionForkInfo } from "./ref-remap"
+import { buildForkTargetIndex, remapAuthoredKey, remapCommitBoundary, remapRevision } from "./ref-remap"
 import {
     OutputAuthorityCandidateError,
     validateExactCompressCommitRecordCandidateTopology,
@@ -79,7 +62,7 @@ import type { ExactCandidateRecordShell } from "./exact-candidate-topology"
 import { commitIdentityKey } from "./compress-journal"
 import { computeCandidateRecordIntegrity } from "./fingerprints"
 
-// Re-exported so a caller of this module never has to import `../fork` directly merely to build
+// Re-exported so a caller of this module never has to import `./ref-remap` directly merely to build
 // the `target` argument every function below requires — the SAME reasoning
 // `exact-candidate-topology.ts` gives for re-exporting `ExactCandidateTopology`/
 // `ExactCandidateTopologyResult` from `./types` rather than making every importer reach past it.

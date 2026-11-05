@@ -1,8 +1,44 @@
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
-import type { View } from "./owner-contract"
+import type { Reading, View } from "./owner-contract"
 import type { RecordCore } from "./records/types"
-import { createIcmV2State, decodeIcmV2State } from "./state"
+import { createIcmV2State, decodeIcmV2State, type IcmV2State } from "./state"
+import type { RecordApplicationValued } from "./records/tool-bridge"
+import type { IcmV2Application } from "./state-commit"
+import { accountingDelta, accountingPriceIndex } from "./accounting-facts"
+
+export interface IcmV2NormalizationValue { readonly revision: number; readonly value: RecordApplicationValued }
+type NormalizationReader = (sessionID: Session.ID, view: View, state: IcmV2State, operation?: IcmV2Application) => Promise<readonly IcmV2NormalizationValue[]>
+// A process capability (the activation's real counters/pricer), never per-session history.
+const normalizationReaders = new WeakMap<object, NormalizationReader>()
+export function bindIcmV2NormalizationReader(context: object, read: NormalizationReader): () => void {
+    normalizationReaders.set(context, read)
+    return () => { if (normalizationReaders.get(context) === read) normalizationReaders.delete(context) }
+}
+export function pendingIcmV2Normalizations(view: View, state: IcmV2State): View["commits"] {
+    const prices = accountingPriceIndex({ commits: new Map(view.commits.map((commit) => [commit.revision, commit])) })
+    return view.commits.filter((commit) => {
+        const original = accountingDelta(commit.delta)
+        return !!commit.normalized?.length && !!original?.management &&
+            (commit.revision > state.normalizationsAdoptedThrough || (prices.get(commit.revision)?.revision ?? 0) <= commit.revision)
+    }).sort((a, b) => a.revision - b.revision)
+}
+
+/** R-76: copied readings have a parent's revision clock, even after K-8 is
+ * writer-normalized. Only the immediate fork horizon admits reading origin;
+ * this is NOT the position/identity rule used to partition presented growth. */
+export function admitIcmV2Reading(view: Pick<View, "fork">, reading?: Reading): Reading | undefined {
+    if (!reading || !view.fork || reading.seq > view.fork.through) return reading
+    const { revision: _revision, attempt: _attempt, ...unbound } = reading
+    return unbound
+}
+
+/** R88 membership is a ROW sequence comparison, not a binding-revision floor.
+ * R76 independently unbinds an admitted copied reading at the existing load cut. */
+export function enrollmentReading(view: Pick<View, "enrolledSeq" | "fork">, reading?: Reading): Reading | undefined {
+    return view.enrolledSeq !== undefined && reading && reading.seq > view.enrolledSeq
+        ? admitIcmV2Reading(view, reading) : undefined
+}
 
 /** The single K-8 load path. Its caller supplies one fresh RAW view requested with
  * boundary:"latest", never the serving-model policy population. No write or local
@@ -12,6 +48,9 @@ export async function loadIcmV2State(
     context: Pick<RecordCore, "bodies">,
     sessionID: Session.ID,
     view: View,
+    /** The accepted-revision producer loads its own raw K-8 basis, not itself recursively. */
+    pricing = false,
+    operation?: IcmV2Application,
 ) {
     const state = view.state ? decodeIcmV2State(view.state) : createIcmV2State()
     // Release clears K-8, not historical blocks. Never reuse a live/retired bN.
@@ -51,6 +90,11 @@ export async function loadIcmV2State(
         // Policy history is not undone: a vanished/older compaction never lowers M.
         resetOwed = latest !== null && latest > old
     } else {
+        if (view.fork) state.normalizationsAdoptedThrough = Math.min(state.normalizationsAdoptedThrough, view.revision)
+        // R-70: R-50's writer stamp cannot promote a foreign template fact into
+        // our revision space. Its next real write carries the unknown forward.
+        state.labelTemplateBase = null
+        state.labelTemplateHash = null
         // Exact for an immediate writer-parent. A multi-hop or otherwise unknown
         // origin uses -1, deliberately accepting the full policy reset in World A.
         const horizon =
@@ -63,11 +107,31 @@ export async function loadIcmV2State(
         state.initManagementUsedThisEpoch = false
         state.capacityManagementOccurred = false
         state.resetNoticeShown = false
-        state.accumulationEpochStart = latest
+        // No governing figure exists on this path, so nothing is re-anchored from a row position or a
+        // stale reading: the anchor is unestablished and the next governing figure seeds it with
+        // counter 0 (v1's deferred clean-count re-anchor; a Phase B binding condition).
+        state.accumulationAnchor = null
         state.compactionProcessedSeq = latest
+    }
+    // User1100 adopts CP-036 §8.3: a fresh fork inherits no child-local reset
+    // evidence or notice history; resetCount stays a non-authorizing diagnostic.
+    // Check provenance BEFORE the writer stamp. This is not R-50's compaction
+    // reset: its marker/horizon rule above and every other policy slot stay intact.
+    if (view.fork && state.writerSessionID !== sessionID) {
+        state.capacityManagementOccurred = false
+        state.resetNoticeShown = false
     }
     // Memory is ready for a compiler batch as its first real write. When no reset
     // is owed this alone causes NO commit: stored provenance remains until a write.
     state.writerSessionID = sessionID
-    return { state, resetOwed }
+    const pending = pricing ? [] : pendingIcmV2Normalizations(view, state)
+    if (!pending.length) return { state, resetOwed, normalizations: [] as readonly IcmV2NormalizationValue[] }
+    const read = normalizationReaders.get(context)
+    if (!read) {
+        if (pending.some((commit) => commit.revision > state.normalizationsAdoptedThrough))
+            throw new Error("ICM normalized state requires the activation's accepted-revision accounting")
+        return { state, resetOwed, normalizations: [] as readonly IcmV2NormalizationValue[] }
+    }
+    const normalizations = await read(sessionID, view, state, operation)
+    return { state: normalizations.at(-1)?.value.state ?? state, resetOwed, normalizations }
 }

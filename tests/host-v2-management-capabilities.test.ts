@@ -8,7 +8,7 @@ import { setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
 import { defaultConfig } from "../lib/config"
 import { insertManagementContext } from "../lib/messages/inject"
 import { applyEnrollmentContextAwarenessPolicy } from "../lib/enrollment"
-import { createSystemPromptHandler } from "../lib/hooks"
+import { renderIcmSystemPrompt } from "../lib/hooks"
 
 const logger: any = { info() {}, debug() {}, error() {}, warn() {}, forSession: () => logger }
 const definition = { description: "fixture", input: { type: "object" as const } }
@@ -29,16 +29,11 @@ test("CP-078 v2 capabilities use event tools, not a guessed permission evaluatio
         execute: true,
         hasUsableManagementAndExecutePath: true,
     })
-    const target: { system: string[] } = { system: [] }
-    const handler = createSystemPromptHandler(
-        new Map([[state.sessionId!, state]]),
-        logger,
-        cfg,
-        {} as any,
-    )
-    await handler({ sessionID: state.sessionId } as any, target)
-    assert.ok(target.system[0].includes("compress"))
-    assert.equal(target.system[0].includes("`extract-distill`"), false)
+    // R47: actual renderer consumes the observed v2 capabilities; no v1 bootstrap.
+    state.resolvedMode = "optimize"
+    const target = renderIcmSystemPrompt(state, cfg)!
+    assert.ok(target.includes("compress"))
+    assert.equal(target.includes("`extract-distill`"), false)
     const empty = observeManagementTools({ tools: {} }, state, cfg)
     assert.equal(empty.anyStageTool, false)
     assert.equal(empty.execute, false)

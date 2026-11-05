@@ -1,0 +1,11 @@
+[
+    {
+        "id": "autonomous-publisher-does-not-credit-agent-success",
+        "file": "lib/host/v2/floor.ts",
+        "from": "live.lastManagementSucceeded = false",
+        "to": "live.lastManagementSucceeded = true",
+        "tests": ["tests/host-v2-autonomous-agent-success.test.ts"],
+        "pattern": "^autonomous publisher:",
+        "expect": "killed"
+    }
+]

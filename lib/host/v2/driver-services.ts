@@ -1,0 +1,510 @@
+import type { Session } from "@opencode/schema/session"
+import type { LLMRequest } from "@opencode/ai/effect"
+import type { PluginConfig } from "../../config"
+import type { Logger } from "../../logger"
+import type { OrdinaryCounterRegistry } from "../../accounting/ordinary-body-counter"
+import type { SessionState, StagedOperation } from "../../state/types"
+import { deriveCurrentCompressionSnapshot } from "../../state/current-compression"
+import { requestMatchesOrdinaryReading } from "../../state/ordinary-counter-epoch"
+import { resolveManagementCapabilities } from "../../state/reset-eligibility"
+import { toolStepsByPartKey } from "../../state/utils"
+import { asyncRegionKey, classifyAsyncCallbacks, type ActiveAsyncRegion } from "../../messages/async-task-return"
+import { buildAsyncRegionContext, materializeRegionAt } from "../../messages/target-classification"
+import { buildTopologyView, callbackVerdictsFrom } from "../../messages/topology-adapter"
+import { capturePresentationCoordinate } from "../../messages/utils"
+import { effectiveDelivery } from "../../request-context"
+import { getEffectiveInputBoundary } from "../../shared-utils"
+import type { IcmV2DriverServices } from "./assembly"
+import { createIcmV2Accounting, type IcmV2Accounting } from "./accounting"
+import { createIcmV2Floor, type FloorSelectionCensus, type IcmV2Floor } from "./floor"
+import type { SelectAppliedCalls } from "./applied-call-policy"
+import { canonicalCountingView, policyAnchor } from "./canonical-counting"
+import { mapRows, type StoredRow } from "./evidence"
+import { loadContextRuntime } from "./capability"
+import { enrollmentReading, loadIcmV2State, pendingIcmV2Normalizations } from "./loaded-state"
+import type { IcmV2OwnerSession } from "./owner"
+import type { ContextDomain, OwnerHooks, PreRenderFacts, View } from "./owner-contract"
+import { readPolicyView } from "./policy-view"
+import { reconcileIcmV2Phases, refreshIcmV2CriticalOnOverflowFigure } from "./phases"
+import { policyRecords, readPolicyRecordGraph } from "./records/read"
+import { recordsToolBridge } from "./records/tool-bridge"
+import type { IcmV2ContextEvent, IcmV2PolicyRender } from "./request-driver"
+import { accumulationAnchorFor, decodeIcmV2State } from "./state"
+import { settleIcmV2Normalization, beginIcmApplication, icmApplication, type IcmV2Application } from "./state-commit"
+import { createIcmV2RestoreSelection } from "./cold-selection"
+import { RecordMeta } from "./records/meta"
+import { CoreRecordReadRefusal } from "./records/errors"
+import { createIcmV2ResetDelivery } from "./reset-delivery"
+import { forkRegionCensus, retireForkRegions } from "./fork-regions"
+import { refreshAccountingFacts, observeAccountingTemplate } from "./accounting-facts"
+import { restoreRetirementFacts } from "./restoration-facts"
+import { createWithholdingRecovery, type SessionChanges } from "./withholding-recovery"
+import { storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
+import { applyPolicyHistory } from "./lifecycle"
+
+export { IcmV2RestoreSelectionRefusal } from "./cold-selection"
+
+export interface IcmV2ComposedDriverServices extends IcmV2DriverServices {
+    /** Parent orders this after owner restore, before optional CP-077 application. */
+    preRender: OwnerHooks["preRender"]
+    accounting: IcmV2Accounting & Pick<OwnerHooks, "floor">
+    floor: IcmV2Floor
+    floorFacts: IcmV2Floor["facts"]
+    toolBridge: ReturnType<typeof recordsToolBridge>
+    /** Same activation-owned fence used by both publication adapters. */
+    publicationFence: WithholdingPublicationFence
+    getState(sessionID: string): NonNullable<IcmV2OwnerSession["policy"]>
+    /** Context checks are installed here; parent supplies the typed lifecycle/raw-view call. */
+    resetDelivery: ReturnType<typeof createIcmV2ResetDelivery>
+    /** R77: await inside the already-captured restoration closure's lane, before running it. */
+    prepareRestoreSelection(facts: PreRenderFacts): Promise<void>
+    invalidateSelection(sessionID: Session.ID): void
+    forget(sessionID: Session.ID): void
+    dispose(): void
+    /** Re-render the proven post-floor presentation, never spend another policy step. */
+    renderAfterFloor(event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession): Promise<IcmV2PolicyRender>
+}
+
+/** Reconstruct v1's notice operands from the SAME fresh M1b read used by the render.
+ * No accepted report, guessed token price, output-body cache or second proof view. */
+function overflowMetadata(state: SessionState, view: Awaited<ReturnType<typeof readPolicyView>>) {
+    const outputs: SessionState["overflowWithheldOutputs"] = new Map()
+    const regions: SessionState["overflowWithheldRegions"] = new Map()
+    for (const entry of view.basis.policyGraph.withholding) {
+        if (entry.masked || entry.record?.kind !== "replace") continue
+        const parsed = RecordMeta.safeParse(entry.meta)
+        if (!parsed.success || parsed.data.kind !== "withholding")
+            throw new CoreRecordReadRefusal(entry.id, "withholding", "withholding token metadata is unavailable")
+        const record = entry.record, meta = parsed.data, estimatedTokens = meta.withheldTokens
+        if (estimatedTokens === undefined)
+            throw new CoreRecordReadRefusal(entry.id, "withholding", "withholding token metadata is unavailable")
+        const callID = record.field === "tool.output" ? record.target.callID :
+            view.basis.mapped.shells.get(record.target.messageID)?.callID
+        if (callID) {
+            const part = view.snapshot.raw.toolsByCallId.get(callID)
+            if (!part) throw new CoreRecordReadRefusal(entry.id, "withholding", "withheld tool identity is unavailable")
+            if (meta.tier !== "rerun-safe" && meta.tier !== "caution" && meta.tier !== "storage-only")
+                throw new CoreRecordReadRefusal(entry.id, "withholding", "withholding recovery tier is unavailable")
+            outputs.set(callID, { tool: part.tool, tier: meta.tier, estimatedTokens })
+        } else if (record.field === "text") {
+            const stored = storedWithholdingRegion(entry, state.sessionId!, view.basis.view.fork)
+            if (!stored)
+                throw new CoreRecordReadRefusal(entry.id, "withholding", "withheld callback identity is unavailable")
+            const callback = stored.current
+            const key = asyncRegionKey({ kind: "async-task-return-region", parentMessageId: record.target.messageID,
+                partId: callback.partId, region: callback.region === "task_error" ? "task_error" : "task_result" })
+            regions.set(key, callback)
+        }
+    }
+    state.overflowWithheldOutputs = outputs
+    state.overflowWithheldRegions = regions
+}
+
+/** The figure is the actual kernel's N/P, never a second token estimate or a D write.
+ * A census describes only its matching proved offer. Unknown suppresses the denominator
+ * warning rather than guessing eligibility from committed items or walking candidates. */
+function overflowProjection(state: SessionState, config: PluginConfig, facts: PreRenderFacts, figure: number | null,
+    census?: FloorSelectionCensus) {
+    const boundary = getEffectiveInputBoundary(state, { ...config, compactionAuto: facts.capacity.auto })
+    if (figure === null || boundary === null) { state.lastOverflowProjection = undefined; return }
+    const cfg = config.contextAwareness.overflowProtection
+    const triggerThreshold = Math.max(0, boundary - cfg.safetyMargin)
+    const recoveryTarget = Math.max(0, triggerThreshold - cfg.operationalRoom)
+    const count = state.overflowWithheldOutputs.size + state.overflowWithheldRegions.size
+    state.lastOverflowProjection = { projectedTokens: figure, effectiveBoundary: boundary,
+        triggerThreshold, recoveryTarget, withheldCount: census?.selectedCount ?? count,
+        eligibleCount: census?.eligibleCount ?? 0, withholdingCapped: census?.withholdingCapped ?? false,
+        withheldTokens: [...state.overflowWithheldOutputs.values(), ...state.overflowWithheldRegions.values()]
+            .reduce((total, entry) => total + entry.estimatedTokens, 0),
+        headroomAfter: boundary - figure,
+        outcome: figure <= recoveryTarget ? "full-success" : count ? "partial-success" : "prevention-failed" }
+}
+
+/** Cold/lifecycle target survival uses M1b's actual population projection and v1 replay.
+ * It tests membership, not permission or bind-time validity; application still revalidates.
+ * All raw material is invocation-local. A newer read cannot certify an older lifecycle view. */
+async function operationSurvives(
+    context: ContextDomain,
+    sessionID: Session.ID,
+    operation: StagedOperation,
+    original: View,
+): Promise<boolean> {
+    const view = original.records.some((record) => !record.retired && !record.record)
+        ? await context.view(sessionID, { presented: false, bodies: true, boundary: "latest" })
+        : original
+    if (view.revision !== original.revision) throw new Error("ICM lifecycle target view moved; retry reconciliation")
+    const loaded = await loadIcmV2State(context, sessionID, view)
+    const raw = await context.bodies(sessionID, undefined, { presented: false })
+    const mapped = mapRows(sessionID, raw as unknown as readonly StoredRow[], view.rows, loaded.state.importedCompanions)
+    const foreign = forkRegionCensus(view, undefined, mapped).orphaned
+    const graph = readPolicyRecordGraph({ ...view, records: view.records.filter((entry) => !foreign.has(entry.id)) },
+        mapped, loaded.state.blockLabelHighWater,
+        policyRecords(view, await loadContextRuntime()).filter((entry) => !foreign.has(entry.id)))
+    const snapshot = deriveCurrentCompressionSnapshot({ outputAuthority: graph.graph }, mapped.messages)
+    const author = operation.authoredKey
+    if (author && !mapped.messages.some((message) => message.info.id === author.messageId &&
+        message.parts.some((part) => part.id === author.partId && part.type === "tool" && part.callID === author.callId))) return false
+    if (!view.population) throw new Error("ICM lifecycle survival requires Core's named population")
+    const population = view.population, skipped = new Set(population.skipped)
+    const rowsByID = new Map(view.rows.map((row) => [String(row.id), row]))
+    // shared-utils::isNativelyCompacted's Core population rule, over the same raw IDs.
+    // Raw survival alone cannot keep a queued target outside the current model's window.
+    const present = (id: string) => {
+        const row = rowsByID.get(id)
+        return !!row && row.seq >= population.boundary && !skipped.has(row.seq) &&
+            snapshot.raw.messageIndexById.has(id) && !snapshot.view.omittedMessageIds.has(id)
+    }
+    const call = (id: string) => {
+        const target = snapshot.raw.toolsByCallId.get(id)
+        return !!target && present(target.parentMessageId)
+    }
+    const classifications = classifyAsyncCallbacks(mapped.messages)
+    const region = (target: { parentMessageId: string; partId: string; region: string }) => {
+        const found = classifications.get(target.parentMessageId)
+        return present(target.parentMessageId) && found?.kind === "classified" &&
+            found.witness.partId === target.partId && found.value.regionTag === target.region
+    }
+    if (operation.tool === "compress") return operation.manageableMessageIds.some(present) ||
+        operation.manageableToolIds.some(call) || operation.consumedBlockIds.some((id) => snapshot.view.activeBlocks.has(id))
+    if ("blocks" in operation) return operation.blocks.some((block) => snapshot.view.activeBlocks.has(block.blockId))
+    if ("regions" in operation) return operation.regions.some(region)
+    if ("region" in operation) return region(operation.region)
+    if ("callIDs" in operation) return operation.callIDs.some(call)
+    return call(operation.callID)
+}
+
+/** Real-service composition only. No owner registration, request cache, second accounting
+ * arithmetic, policy-clock proxy, independently authored Core write or notice producer.
+ *
+ * Restoration selection is prepared before cold publication using an invocation-local
+ * pure read-model; ordinary application selection always uses the actual warm kernel. */
+export function createIcmV2DriverServices(options: {
+    context: ContextDomain
+    getSlot: (sessionID: Session.ID) => IcmV2OwnerSession | undefined
+    config: PluginConfig
+    logger: Logger
+    /** Activation-owned, initialized by the server. Lifecycle's default is legacy-only;
+     * leaving it there would silently downgrade every qualified modern model. */
+    ordinaryCounters: OrdinaryCounterRegistry
+    changes?: SessionChanges
+    /** Forward to the activation's real reconciler, after accounting observes the application.
+     * A closure may resolve that reconciler after assembly has constructed it. */
+    applied: IcmV2Accounting["applied"]
+    queueDropped: IcmV2DriverServices["queueDropped"]
+}): IcmV2ComposedDriverServices {
+    const { context, config, logger } = options
+    const getSlot = (id: string) => {
+        const slot = options.getSlot(id as Session.ID)
+        if (!slot?.policy || slot.released) throw new Error(`ICM lifecycle policy unavailable: ${id}`)
+        return slot
+    }
+    const getState = (id: string) => getSlot(id).policy!
+    const kernel = createIcmV2Accounting({ context, getSlot, config, logger, ordinaryCounters: options.ordinaryCounters })
+    const recoveryPrepared = new WeakSet<PreRenderFacts>()
+    const withholding = createWithholdingRecovery({ ...options, value: kernel.valueRecovery,
+        changed(id, view, value, accounting) {
+            const slot = getSlot(id), state = slot.policy!, held = slot.ownerState
+            const products = value.effects.acceptedProducts
+            if (!products) throw new Error("ICM withholding recovery has no accepted products")
+            products.outputAuthority.nextCompressBlockId = Math.max(products.outputAuthority.nextCompressBlockId, state.outputAuthority.nextCompressBlockId)
+            slot.ownerState = decodeIcmV2State(view.state)
+            slot.latestViewRevision = view.revision; slot.accounting = accounting; slot.queueBasis = null
+            applyPolicyHistory(state, slot.ownerState, held)
+            state.outputAuthority = products.outputAuthority; state.manage = products.manage
+            if (products.withholding) {
+                state.overflowWithheldCallIds = products.withholding.calls; state.overflowWithheldOutputs = products.withholding.outputs
+                state.overflowWithheldRegionKeys = products.withholding.keys; state.overflowWithheldRegions = products.withholding.regions
+            }
+            state.accumulationAnchor = slot.ownerState.accumulationAnchor ?? undefined
+            state.accumulationNeedsDerive = slot.ownerState.accumulationAnchor === null
+            kernel.adoptRecovery(id, value, view.revision)
+        },
+    })
+    const resetDelivery = createIcmV2ResetDelivery({ context, config, logger })
+    const normalizeRecords = async (facts: PreRenderFacts, view: View, current: () => void, operation: IcmV2Application) => {
+        if (!view.state || !pendingIcmV2Normalizations(view, decodeIcmV2State(view.state)).length) return view
+        const loaded = await loadIcmV2State(context, facts.sessionID, view, false, operation)
+        current()
+        const cold = !options.getSlot(facts.sessionID)
+        if (loaded.resetOwed && !cold) throw new Error("ICM compaction reconciliation must precede warm normalization")
+        let base = view.revision
+        for (const item of loaded.normalizations) {
+            const settled = await settleIcmV2Normalization(context, facts.sessionID, {
+                view, base, revision: item.revision, author: { kind: "preparation" }, operation, ownsReset: cold,
+                async revalue(basis, revision) {
+                    current()
+                    if (basis === view) return item.value
+                    const fresh = await loadIcmV2State(context, facts.sessionID, basis, false, operation)
+                    current()
+                    const candidate = fresh.normalizations.find((entry) => entry.revision === revision)
+                    if (!candidate) throw new Error("ICM normalization basis no longer contains its pending revision")
+                    return candidate.value
+                },
+            })
+            current(); base = settled.head
+        }
+        // This is the rare normalization outcome, not an ordinary preRender poll.
+        const currentView = await context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
+        current()
+        return currentView
+    }
+    const restoreSelection = createIcmV2RestoreSelection({ ...options,
+        async prepareRecords(facts, view, current, operation) {
+            view = await normalizeRecords(facts, view, current, operation)
+            current()
+            if (!view.fork) {
+                const prepared = (await withholding.run(facts, view, operation, current)) ?? view
+                recoveryPrepared.add(facts)
+                return prepared
+            }
+            const slot = options.getSlot(facts.sessionID)
+            const result = await retireForkRegions(context, facts, view, slot?.forkRegionLaunches ?? new Map(), logger, current, operation,
+                withholding.publication)
+            current()
+            if (slot) slot.forkRegionLaunches = result.launches
+            if (slot?.accounting && result.view.revision > slot.accounting.expectedRevision) {
+                const old = slot.accounting
+                refreshAccountingFacts(slot, result.view)
+                slot.accounting!.reasoning = old.reasoning
+                slot.accounting!.template = old.template
+                observeAccountingTemplate(slot.accounting!, result.view.template, result.view.revision, result.view.state)
+                await restoreRetirementFacts(slot.accounting!, result.view, enrollmentReading(result.view, facts.reading))
+                current()
+            }
+            const prepared = (await withholding.run(facts, result.view, operation, current)) ?? result.view
+            recoveryPrepared.add(facts)
+            return prepared
+        },
+    })
+    const select: SelectAppliedCalls = (id, input) => input.kind === "preparation"
+        ? restoreSelection.select(id, input) : kernel.select(id, input)
+    const applied: IcmV2Accounting["applied"] = (...args) => {
+        kernel.applied(...args)
+        restoreSelection.invalidate(args[0])
+        options.applied(...args)
+    }
+    const floor = createIcmV2Floor({ ...kernel, context, getSlot, config, logger, select, applied,
+        publicationFence: withholding.publicationFence })
+    const settle = async (facts: PreRenderFacts) => {
+        const slot = options.getSlot(facts.sessionID)
+        if (!slot) return // The existing cold-selection read owns unpublished restoration.
+        const pending = icmApplication(slot)
+        if (pending && !pending.running) {
+            const operation = beginIcmApplication(context, facts.sessionID, slot, true)
+            const current = () => {
+                operation.check()
+                if (options.getSlot(facts.sessionID) !== slot) throw new Error("ICM settlement lost its lifecycle entry")
+            }
+            try {
+                const view = await context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
+                current()
+                await normalizeRecords(facts, view, current, operation)
+                current()
+                // No captured application is installed after a failed/unknown outcome.
+                // Restore current Core authority through the existing reader instead.
+                await readPolicyView(context, facts.sessionID, slot, config, logger, undefined, () => {
+                    current(); return true
+                }, operation)
+                current()
+                slot.policy!.stats = structuredClone(slot.ownerState.stats)
+                slot.policy!.accumulationAnchor = slot.ownerState.accumulationAnchor ?? undefined
+                slot.policy!.accumulationNeedsDerive = slot.ownerState.accumulationAnchor === null
+                slot.policy!.contextAwareness.postManagementBaseline = null
+                slot.queueBasis = null
+                operation.finish()
+            } catch (error) {
+                if (slot.released || options.getSlot(facts.sessionID) !== slot) operation.finish()
+                else operation.suspend()
+                throw error
+            }
+        }
+        await floor.preRender(facts)
+    }
+    const preRender: OwnerHooks["preRender"] = async (facts) => {
+        // XR-5: observe proves our OWN record IDs/author/delta before adoption. A reported
+        // prepared.floor outcome alone never authorizes baseline adoption or queue removal.
+        await floor.preRender(facts)
+        const slot = getSlot(facts.sessionID)
+        // Lifecycle may have restored history BEFORE any preparation existed. Its
+        // owned metadata keeps the work obligation recognizable, not a presentation
+        // cache. Finish it once from a fresh cold presentation before raw D can
+        // consume the pending derive flag. Quiet ordinary preparations never read.
+        const currentReading = slot.accounting && enrollmentReading(slot.accounting, facts.reading)
+        if (slot.policy!.accumulationNeedsDerive && currentReading?.revision !== undefined &&
+            [...slot.accounting?.commits.values() ?? []].some((commit) => commit.revision > currentReading.revision! &&
+                commit.delta !== undefined)) {
+            const read = await readPolicyView(context, facts.sessionID, slot, config, logger)
+            await kernel.restoreWork({ ...facts, reading: currentReading }, slot, read)
+        }
+        await kernel.preRender(facts)
+        if (!recoveryPrepared.delete(facts)) await withholding.run(facts)
+        restoreSelection.observedWarm(facts)
+    }
+    const prepared: OwnerHooks["prepared"] = async (input) => {
+        await floor.prepared(input)
+        await kernel.prepared(input)
+    }
+    const project: OwnerHooks["project"] = async (input) => {
+        const result = await kernel.project(input)
+        const frame = kernel.getFrame(input.sessionID)
+        if (frame?.request === input.request && frame.projection) {
+            const projection = frame.projection
+            logger.forSession(input.sessionID).debug("Overflow projection", {
+                projectedTokens: projection.projected,
+                effectiveBoundary: projection.effectiveBoundary,
+                triggerThreshold: projection.triggerThreshold,
+                recoveryTarget: projection.recoveryTarget,
+                ...projection.components,
+                nextRequestEstimate: frame.figure,
+                overflowTokenizer: frame.counter.kind,
+            })
+        }
+        return result
+    }
+    const accounting = { ...kernel, select, applied, preRender, prepared, project, floor: floor.floor }
+    const toolBridge = recordsToolBridge(context, getSlot, config, logger, {
+        select, valueApplication: kernel.valueApplication, revalue: kernel.revalue, applied,
+        publicationFence: withholding.publicationFence,
+    })
+
+    const render = async (event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession,
+        checkpointOpened: boolean, refreshFigure = false, currentFigure?: number | null): Promise<IcmV2PolicyRender> => {
+        if (getSlot(event.sessionID) !== entry) throw new Error("ICM render entry was replaced")
+        const policy = entry.policy!, log = logger.forSession(event.sessionID)
+        let renderFigure = currentFigure
+        if (refreshFigure) {
+            // Same post-floor kernel/operands, moved only so reset's phase decision sees the
+            // current governing figure BEFORE eligibility/topology/notice operands are built.
+            renderFigure = await kernel.policyFigure(event.sessionID, {
+                messages: event.messages, system: event.system, tools: event.tools,
+            } as unknown as LLMRequest)
+            if (getSlot(event.sessionID) !== entry) throw new Error("ICM post-floor figure was superseded")
+        }
+        if (policy.overflowEventThisStep) {
+            // v1's post-withholding severity refresh, after own-record acceptance proof.
+            // N/P governs this disclosure only: do not write it over D or spend a policy step.
+            refreshIcmV2CriticalOnOverflowFigure(policy, config, log, renderFigure,
+                getEffectiveInputBoundary(policy, { ...config, compactionAuto: facts.capacity.auto }))
+        }
+        const contextMessages = canonicalCountingView({ messages: event.messages }, facts.reading, policyAnchor, undefined,
+            { sessionID: event.sessionID, model: policy.replayedRequestModel ?? undefined }).messages
+        resetDelivery.beforeNotices(event, policy, contextMessages, refreshFigure)
+        const management = policy.contextAwareness.managementPhaseActive
+        const checkpoint = !management && checkpointOpened && config.contextAwareness.topologyAtCheckpoint
+        const capabilities = resolveManagementCapabilities(policy, config)
+        // The ordinary adapter is local to THIS event; no raw-history cache or authority
+        // follows from it. A post-floor render already refreshed the actual kernel figure.
+        let messages = contextMessages
+        const result: IcmV2PolicyRender = {
+            messages,
+            accumulationAnchor: null, // Private until the common final publication below.
+        }
+        if (management || refreshFigure || (checkpoint && capabilities.anyStageTool)) {
+            // Exactly one fresh M1b read per management render, also reused for regions/topology.
+            const view = await readPolicyView(context, event.sessionID, entry, config, log)
+            if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy render was superseded")
+            overflowMetadata(policy, view)
+            const census = policy.overflowEventThisStep ? floor.facts(event.sessionID)?.acceptedReceipts
+                .filter((receipt) => receipt.revision <= Math.min(facts.revision, view.basis.view.revision) &&
+                    (receipt.mode === "late" || receipt.assistantMessageID === event.assistantMessageID)).at(-1)?.census : undefined
+            if (refreshFigure) {
+                // Proof/adoption already happened. This is a fresh figure, not a policy
+                // reconciliation: no beginNoticePreparation, phase/step clock or grant.
+                overflowProjection(policy, config, facts, renderFigure ?? null, census)
+            } else if (currentFigure !== undefined) overflowProjection(policy, config, facts, currentFigure, census)
+            messages = view.messages
+            result.messages = messages
+            result.active = view.active
+            let regionActive: Map<string, ActiveAsyncRegion> | undefined
+            const hasRegion = [...view.classifications.values()].some((value) => value.kind === "classified")
+            if (capabilities.prune || capabilities.distill) {
+                const regions = buildAsyncRegionContext(policy, view.rawMessages, view.classifications, view.snapshot)
+                result.regions = { context: regions, deliverySteps: view.chronology.stepAtMessage }
+                regionActive = new Map()
+                for (const [id, verdict] of view.classifications) {
+                    if (verdict.kind !== "classified") continue
+                    const { resolution, active } = materializeRegionAt(regions, id, verdict.value.regionTag,
+                        `${id}:${verdict.value.regionTag}`)
+                    if (resolution.kind !== "absent") regionActive.set(resolution.key, active)
+                }
+            } else if (!hasRegion) regionActive = new Map()
+            if (capabilities.anyStageTool) {
+                const topology = buildTopologyView({ state: policy, presented: messages, raw: view.rawMessages,
+                    activeTable: view.active, activeBlocks: view.snapshot.view.activeBlocks,
+                    callbacks: callbackVerdictsFrom(view.classifications), regionActive,
+                    enabled: { prune: capabilities.prune, distill: capabilities.distill },
+                    protectedTools: config.tools.settings.protectedTools,
+                    protectedDistilledOutputs: config.protectedDistilledOutputs,
+                    protectedCompressedBlocks: config.protectedCompressedBlocks,
+                    toolStepByPart: toolStepsByPartKey(view.chronology), omitBodyProtected: checkpoint,
+                    noticeDelivery: effectiveDelivery(policy.requestContext) })
+                result.topology = topology.block
+                if (topology.fixedCause !== undefined)
+                    log.debug("Topology fixed tier withheld", { cause: topology.fixedCause, currentStep: policy.currentStep })
+                if (management) policy.observationSpine = topology.spine
+            }
+        }
+        capturePresentationCoordinate(policy, messages)
+        // D, after every owned await, governs accumulation. N/P governs capacity only.
+        result.accumulationAnchor = accumulationAnchorFor(policy, policy.contextAwareness.lastTokenCount)
+        return result
+    }
+
+    return {
+        accounting, floor, preRender, settle, floorFacts: floor.facts, toolBridge, getState, select, resetDelivery,
+        publicationFence: withholding.publicationFence,
+        prepareRestoreSelection: restoreSelection.prepare,
+        invalidateSelection: restoreSelection.invalidate,
+        forget(id) {
+            restoreSelection.forget(id)
+            withholding.forget(id)
+            const policy = options.getSlot(id)?.policy
+            if (policy) resetDelivery.forget(policy)
+        },
+        dispose() { restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose() },
+        reader: {
+            async restore(id, entry) {
+                // M1b owns reconstruction, source mapping, population, graph validation and
+                // policy-history application. The entry is the REAL unpublished lifecycle entry.
+                if (!entry.policy) throw new Error("ICM lifecycle reader requires its actual policy entry")
+                // The existing property is writable and non-enumerable (state/state.ts).
+                // Bind the process capability without persisting or cloning the registry.
+                entry.policy.ordinaryCounters = options.ordinaryCounters
+                const read = await readPolicyView(context, id, entry, config, logger.forSession(id))
+                refreshAccountingFacts(entry, read.basis.view)
+                observeAccountingTemplate(entry.accounting!, read.basis.view.template, read.basis.revision, read.basis.view.state)
+                const facts = restoreSelection.preparation(id)
+                if (facts) await kernel.restoreWork({ ...facts, reading: enrollmentReading(read.basis.view, facts.reading) }, entry, read)
+            },
+            operationSurvives: (id, operation, view) => operationSurvives(context, id, operation, view),
+        },
+        restored(id, fact) {
+            // A restoration can commit BEFORE cold publication. Its raw operands already live
+            // in Core; first ordinary accounting derives them there, never in a raw-fact cache.
+            const entry = options.getSlot(id)
+            if (!entry?.policy || entry.released) return
+            kernel.applied(id, undefined, fact.revision, fact)
+        },
+        queueDropped: options.queueDropped,
+        async reconcile(event, facts, entry, observation) {
+            if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy entry was replaced")
+            // Driver owns new-assistant-ID admission. No reading or attempt is a response clock.
+            const figure = await kernel.policyFigure(event.sessionID, {
+                messages: event.messages, system: event.system, tools: event.tools,
+            } as unknown as LLMRequest)
+            const policy = entry.policy!
+            const freezeOrdinaryDecisions = policy.modelLimitsFor !== null && policy.ordinaryReadingIdentity !== null &&
+                !requestMatchesOrdinaryReading(policy.modelLimitsFor, policy.ordinaryReadingIdentity)
+            const wasCheckpoint = policy.assessmentCheckpointActive
+            if (config.contextAwareness.enabled)
+                reconcileIcmV2Phases(policy, config, logger.forSession(event.sessionID), {
+                    ...observation, freezeOrdinaryDecisions,
+                    // The accounting applier has already sanitized the currency and recorded
+                    // its explicit process serial; forwarding it again would double the event.
+                    resetsAccumulation: false,
+                })
+            return render(event, facts, entry, !wasCheckpoint && policy.assessmentCheckpointActive, false, figure)
+        },
+        renderAfterFloor: (event, facts, entry) => render(event, facts, entry, false, true),
+    }
+}

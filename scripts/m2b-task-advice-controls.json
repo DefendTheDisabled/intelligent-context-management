@@ -1,0 +1,11 @@
+[
+    {
+        "id": "overflow-task-advice-native-semantic-hold",
+        "file": "lib/messages/overflow-protection.ts",
+        "from": "toolsLicensed && !semanticToolInList(config.tools.compress.protectedTools, \"task\")",
+        "to": "toolsLicensed && !config.tools.compress.protectedTools.includes(\"task\")",
+        "tests": ["tests/host-v2-overflow-task-advice.test.ts"],
+        "pattern": "^overflow advice binding: native subagent and legacy task protection",
+        "expect": "killed"
+    }
+]

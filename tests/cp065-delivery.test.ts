@@ -21,9 +21,11 @@ import {
 } from "../lib/state/notice-delivery"
 import { computeReconciliation } from "../lib/messages/sync"
 import { evaluateExitCondition } from "../lib/state/phase-transitions"
-import { projectOverflow, applyOverflowProtection } from "../lib/messages/overflow-protection"
-import { createChatMessageTransformHandler, applyContextUsageTransition } from "../lib/hooks"
-import { assignMessageRefs, insertMessageIdContext } from "../lib/message-ids"
+import { projectOverflow } from "../lib/messages/overflow-protection"
+import { applyContextUsageTransition } from "../lib/hooks"
+import { assignMessageRefs } from "./message-refs-fixture"
+import { harness as servicesFixture } from "./host-v2-services-fixture"
+import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import { snapshotPersistedSessionState } from "../lib/state/persistence"
 import { handlePromote } from "../lib/commands/promote"
 import { buildManagementActiveView } from "../lib/messages/target-classification"
@@ -249,62 +251,41 @@ describe("CP065 stored delivery — request-only preservation and writer semanti
         assert.equal(state.contextAwareness.managementCycleCount, 1)
         assert.equal(capture(state, config), undefined)
     })
-    it("actual transform awaits one writer call and adds only declared derived tags, never U1/U2", async () => {
-        const { state, config } = setup()
-        const declared = new Set<string>()
-        let release!: (s: "stored") => void
+    it("actual native driver awaits one writer call and preserves canonical messages without U1/U2", async () => {
+        // R47: await/store/separability remain; v1 tag insertion/declaration was
+        // retired. Core/A1 label tests own labels, never a test-side writer here.
+        let release!: (receipt: { id: string; kind: "waiting" }) => void
         let calls = 0
+        let pause = false
         let entered!: () => void
         const enteredWriter = new Promise<void>((resolve) => {
             entered = resolve
         })
-        const handler = createChatMessageTransformHandler(
-            {},
-            new Map([[state.sessionId!, state]]),
-            logger,
-            config,
-        )
-        const output: any = { messages: [user()] }
-        let finished = false
-        const pending = handler(
-            {
-                sessionID: state.sessionId,
-                responseID: "r_real",
-                notices: {
-                    requestOnly: "refuse",
-                    store: () => {
-                        calls++
-                        entered()
-                        return new Promise((resolve) => {
-                            release = resolve
-                        })
-                    },
-                },
-                presentation: { declare: (ids: string[]) => ids.forEach((id) => declared.add(id)) },
-                purpose: "prompt",
-            },
-            output,
-        ).then(() => {
-            finished = true
-        })
-        await Promise.race([
-            enteredWriter,
-            pending.then(() =>
-                assert.fail("transform returned before a notice reached the writer"),
-            ),
-        ])
-        assert.equal(finished, false)
-        assert.equal(calls, 1)
-        release("stored")
-        await pending
-        assert.equal(output.messages.length, 1)
-        assert.ok(output.messages[0].parts.some((p: any) => p.text?.includes("<icm-id>")))
-        assert.ok(
-            output.messages[0].parts
-                .filter((p: any) => p.text?.includes("<icm-id>"))
-                .every((p: any) => declared.has(p.id)),
-        )
-        assert.ok([...declared].every((id) => !id.includes("icm-u1") && !id.includes("icm-u2")))
+        const h = await servicesFixture(undefined, { delivery: "refuse", synthetic: async () => {
+            if (!pause) return { id: "msg_warm_notice", kind: "waiting" }
+            calls++; entered()
+            return new Promise<{ id: string; kind: "waiting" }>((resolve) => { release = resolve })
+        } })
+        try {
+            await h.prepare()
+            await h.driver.context(h.event("msg_warm"))
+            const state = h.services.getState(SESSION)
+            state.contextAwareness.activated = true
+            state.contextAwareness.managementPhaseActive = true
+            state.phaseReason = "optimization-checkpoint"
+            pause = true
+            const event = h.event("msg_real"), identities = [...event.messages], before = JSON.stringify(event.messages)
+            let finished = false
+            const pending = h.driver.context(event).then(() => { finished = true })
+            await Promise.race([enteredWriter, pending.then(() => assert.fail("driver returned before reaching writer"))])
+            assert.equal(finished, false)
+            assert.equal(calls, 1)
+            release({ id: "msg_waited_notice", kind: "waiting" })
+            await pending
+            assert.equal(JSON.stringify(event.messages), before)
+            event.messages.forEach((message, index) => assert.equal(message, identities[index]))
+            assert.deepEqual(event.tail, [], "refuse admits no U1/U2 tail")
+        } finally { await h.close() }
     })
     it("a repeated preparation key stores once; existing commits shown records without another state transition", async () => {
         const { state } = setup()

@@ -33,6 +33,7 @@ import {
 import { countTokens } from "../lib/token-utils.js"
 import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 import { handlePromote } from "../lib/commands/promote.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
 
 /**
  * CP-040 lane B2b — region refs routed through the body tools, end to end.
@@ -188,8 +189,8 @@ const TOOL_CALL = "call_aaaaaabbb"
 
 /**
  * instruction → task start → callback, optionally plus an ordinary tool output. Message refs are
- * seeded directly: `msg0002` is the callback, `msg0003` the read. Region resolution reads
- * `messageRefs.byRef`, which is exactly the session-local label→raw-id direction §3.3 permits.
+ * seeded by the standalone fixture: `msg0002` is the callback, `msg0003` the read when present.
+ * Both boundary and region lookup use this complete map; production labels come from Core.
  */
 function scenario(
     opts: { callbackText?: string; promote?: boolean; withToolOutput?: boolean } = {},
@@ -213,8 +214,7 @@ function scenario(
     state.contextAwareness.usableCapacity = 1_000
     state.modelContextLimit = 1_000
     state.modelInputLimit = 1_000
-    state.messageRefs.byRef.set("msg0002", callback.info.id)
-    state.messageRefs.byRef.set("msg0003", messages[3]?.info.id ?? "absent")
+    assignMessageRefs(state, messages)
     if (opts.withToolOutput) state.manageableIdMap.set(TOOL_REF, TOOL_CALL)
     state.manageableIdMapFrozen = true
 
@@ -273,6 +273,8 @@ async function compressPreserving(
     endId = "msg0002",
     config = makeConfig(),
 ): Promise<{ ok: boolean; message: string }> {
+    // Some stories append raw messages after scenario(); seed only those new identities.
+    assignMessageRefs(state, messages)
     const compress = createCompressTool(toolCtx(state, messages, config)) as any
     try {
         const message = await compress.execute(

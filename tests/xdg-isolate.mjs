@@ -78,6 +78,9 @@ register(new URL("./c0-runtime-alias.mjs", import.meta.url), {
 
 const TEMP_ROOT_NAME = process.platform === "win32" ? "icm-test" : `icm-test-${process.getuid()}`
 const DIRECTORY_OPTIONS = process.platform === "win32" ? {} : { mode: 0o700 }
+// Explicit evidence-retention runs keep their owned process roots, including failed runs.
+// This changes neither storage isolation nor the default sweep/teardown contract.
+const RETAIN_ROOTS = process.env.ICM_TEST_RETAIN_ROOTS === "1"
 // A folder is swept only when no process that owns it, or any folder nested in it, is alive, AND
 // it has sat unmodified this long. Liveness is the proof; the age is a margin, not a second proof:
 // a folder's mtime moves only when an entry directly inside it is created, removed or renamed.
@@ -97,7 +100,7 @@ if (!nested) process.env.ICM_TEST_TMP_ORIGINAL = tmpdir()
 const runRoot = nested ? tmpdir() : join(process.env.ICM_TEST_TMP_ORIGINAL, TEMP_ROOT_NAME)
 mkdirSync(runRoot, { recursive: true, ...DIRECTORY_OPTIONS })
 // A linked root would send the sweep into whatever it points at, so a link is never swept.
-if (!nested && !lstatSync(runRoot).isSymbolicLink()) sweepStaleFolders(runRoot)
+if (!nested && !RETAIN_ROOTS && !lstatSync(runRoot).isSymbolicLink()) sweepStaleFolders(runRoot)
 
 const ownTemp = makeOwnFolder(runRoot)
 process.env.TEMP = ownTemp
@@ -125,6 +128,7 @@ process.env.ICM_TEST_XDG_ISOLATED = "1"
 // in it. A later sweep removes it once that process ends, as it does whatever a crash, a kill or a
 // held handle leaves behind.
 process.on("exit", () => {
+    if (RETAIN_ROOTS) return
     try {
         if (!hasLiveNestedOwner(ownTemp, 0)) removeTree(ownTemp)
     } catch {

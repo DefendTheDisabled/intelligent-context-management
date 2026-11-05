@@ -75,7 +75,7 @@ export const RecordMeta = z
             .enum(["prune", "extract-distill", "legacy-question", "legacy-edit", "legacy-write"])
             .optional(),
         region: z
-            .object({ seq, tag: z.enum(["task_result", "task_error"]) })
+            .object({ seq, tag: z.enum(["task_result", "task_error"]), launchSeq: seq.optional() })
             .strict()
             .optional(),
         origin: z.literal("shell-result").optional(),
@@ -85,6 +85,7 @@ export const RecordMeta = z
         basis: z.enum(["token", "character"]).optional(),
         tier: z.string().optional(),
         withheldTokens: seq.optional(),
+        withholdingLocator: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     })
     .strict()
 /** R-78/R-80: exact D is explicit; legacy is the v1 no-topology kind, not an empty D. */

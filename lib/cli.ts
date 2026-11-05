@@ -88,6 +88,8 @@ async function main(): Promise<void> {
                 args: commandArgs,
                 sessionId,
                 ...(invokerCallId ? { invokerCallId } : {}),
+                ...(identity.messageID ? { messageID: identity.messageID } : {}),
+                ...(identity.shellSource ? { shellSource: identity.shellSource } : {}),
             }),
             signal: controller.signal,
         })

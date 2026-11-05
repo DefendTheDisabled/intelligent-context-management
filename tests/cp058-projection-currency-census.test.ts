@@ -77,11 +77,13 @@ const PROSE = /^(\*|\/\/|\/\*)/
  * `call` is the required text of the call. `null` marks a genuine REGION sanction, and exactly one
  * site earns it — the constructor, whose whole function is to derive a currency from a route, so
  * pinning its internals would pin an implementation rather than a contract.
+ * `endAnchor` bounds an object method that the declaration-only region walker cannot close.
  */
 const SANCTIONED: ReadonlyArray<{
     file: string
     anchor: string
     call: string | null
+    endAnchor?: string
     reason: string
 }> = [
     {
@@ -114,6 +116,27 @@ const SANCTIONED: ReadonlyArray<{
         call: "resolveOverflowTokenCounter(bound)",
         reason: "TIER 2, the bound IDENTITY path for a step that bound an identity but no transaction. The argument is the BOUND identity; re-deriving one here would be tier 3 wearing tier 2's name.",
     },
+    {
+        file: "host/v2/accounting.ts",
+        anchor: "async tokenQuote(",
+        endAnchor: "async readBasis(",
+        call: "overflowCounterForKind(p.kind)",
+        reason: "TOKEN-QUOTE CLASSIFICATION ONLY: recognizes whether the already-bound P is a built-in byte/legacy counter. It neither derives nor replaces P; a compatible alternate token estimate is a separate complete valuation currency for counts-only late recovery.",
+    },
+    {
+        file: "host/v2/accounting.ts",
+        anchor: "async tokenQuote(",
+        endAnchor: "async readBasis(",
+        call: 'overflowCounterForKind("claude2")',
+        reason: "TOKEN-QUOTE FALLBACK ONLY: the explicit generic token estimator, never a new projection currency. The same renderer prices it separately; bound E/P and management statistics remain unchanged. Pin both the literal argument and the method boundary.",
+    },
+    {
+        file: "host/v2/accounting.ts",
+        anchor: "async revalue(",
+        endAnchor: "async reconcile(",
+        call: 'overflowCounterForKind(value.counter ?? "")',
+        reason: "ACCEPTED-REVISION RECONSTRUCTION ONLY: looks up the arithmetic recorded in that accepted delta, never a route or a new governing P. It prices the historical transaction in its own currencies and refuses an unavailable counter. Pin the recorded-field argument and the revalue/reconcile boundary.",
+    },
 ]
 
 /** A line that OPENS a new function region, so walking back past it has left the anchor's scope. */
@@ -131,8 +154,11 @@ function governingSanctionedSite(
         // say what the sanction sanctions is unclassified wherever it sits, so a region can never
         // launder it.
         if (site.call !== null && !lines[lineIndex]!.includes(site.call)) continue
+        const end = site.endAnchor
+        if (end && !lines.slice(lineIndex + 1).some((line) => line.includes(end))) continue
         for (let i = lineIndex; i >= 0; i--) {
             const line = lines[i]!
+            if (end && line.includes(end)) break
             if (line.includes(site.anchor)) return site
             if (i < lineIndex && FUNCTION_DECLARATION.test(line)) break
         }
@@ -157,6 +183,7 @@ describe("CP-ctx-058 R11 — a transaction's currency has exactly one producer",
             text: string
             sanctioned: boolean
             anchor: string | null
+            site: (typeof SANCTIONED)[number] | null
         }[] = []
 
         for (const file of sourceFiles(LIB)) {
@@ -170,6 +197,7 @@ describe("CP-ctx-058 R11 — a transaction's currency has exactly one producer",
                     text: line.trim(),
                     sanctioned: governing !== null,
                     anchor: governing?.anchor ?? null,
+                    site: governing,
                 })
             })
         }
@@ -181,7 +209,7 @@ describe("CP-ctx-058 R11 — a transaction's currency has exactly one producer",
         // governance. Asserting the count makes an unused sanction fail as loudly as an
         // unsanctioned call, which is what stops the table drifting out of contact with the source.
         assert.deepEqual(
-            SANCTIONED.map((site) => callSites.filter((s) => s.anchor === site.anchor).length),
+            SANCTIONED.map((site) => callSites.filter((s) => s.site === site).length),
             SANCTIONED.map(() => 1),
             "each sanctioned relationship governs exactly one live call site",
         )
@@ -265,6 +293,53 @@ describe("CP-ctx-058 R11 — a transaction's currency has exactly one producer",
         assert.equal(isCallSite("export function overflowCounterForKind(kind: string) {"), false)
         assert.equal(isCallSite("    overflowCounterForKind,"), false)
         assert.equal(isCallSite("    const c = overflowCounterForKind(currency.incumbentKind)"), true)
+    })
+
+    it("v2 token quotes permit only the two exact non-P relationships inside their method", () => {
+        const file = "lib/host/v2/accounting.ts"
+        const lines = [
+            "async tokenQuote(slot) {",
+            "    if (p && !overflowCounterForKind(p.kind)) candidates.push(p)",
+            '    candidates.push(overflowCounterForKind("claude2")!)',
+            "},",
+            "async readBasis(slot) {",
+            '    const unrelated = overflowCounterForKind("claude2")',
+            "}",
+        ]
+        for (const index of [1, 2, 5]) assert.equal(isCallSite(lines[index]!), true)
+        assert.equal(governingSanctionedSite(file, lines, 1)?.call, "overflowCounterForKind(p.kind)")
+        assert.equal(governingSanctionedSite(file, lines, 2)?.call, 'overflowCounterForKind("claude2")')
+        assert.equal(governingSanctionedSite(file, lines, 5), null, "the next method is not pardoned")
+        assert.equal(governingSanctionedSite(file, lines.slice(0, 4), 2), null, "a missing end boundary fails closed")
+        assert.equal(governingSanctionedSite("lib/host/v2/source.ts", lines, 2), null)
+        const route = [...lines]; route[1] = "    const counter = resolveOverflowTokenCounter(config)"
+        assert.equal(isCallSite(route[1]!), true)
+        assert.equal(governingSanctionedSite(file, route, 1), null, "the quote method cannot launder route-derived P")
+        const wrongArgument = [...lines]; wrongArgument[2] = "    candidates.push(overflowCounterForKind(currency.incumbentKind))"
+        assert.equal(governingSanctionedSite(file, wrongArgument, 2), null)
+    })
+
+    it("v2 normalization reconstructs only the accepted delta's recorded arithmetic", () => {
+        const file = "lib/host/v2/accounting.ts"
+        const lines = [
+            "async revalue(sessionID, view, revision) {",
+            '    const counter = counters.find((c) => c?.kind === value.counter) ?? overflowCounterForKind(value.counter ?? "")',
+            "},",
+            "async reconcile(sessionID, view) {",
+            '    const unrelated = overflowCounterForKind(value.counter ?? "")',
+            "}",
+        ]
+        assert.equal(isCallSite(lines[1]!), true)
+        assert.equal(governingSanctionedSite(file, lines, 1)?.call, 'overflowCounterForKind(value.counter ?? "")')
+        assert.equal(governingSanctionedSite(file, lines, 4), null, "the next method is not pardoned")
+        assert.equal(governingSanctionedSite(file, lines.slice(0, 3), 1), null, "a missing boundary fails closed")
+        assert.equal(governingSanctionedSite("lib/host/v2/source.ts", lines, 1), null)
+        const wrongArgument = [...lines]; wrongArgument[1] = "    const counter = overflowCounterForKind(currency.incumbentKind)"
+        assert.equal(isCallSite(wrongArgument[1]!), true)
+        assert.equal(governingSanctionedSite(file, wrongArgument, 1), null)
+        const route = [...lines]; route[1] = "    const counter = resolveOverflowTokenCounter(transaction.identity)"
+        assert.equal(isCallSite(route[1]!), true)
+        assert.equal(governingSanctionedSite(file, route, 1), null, "record repair cannot launder a route-derived P")
     })
 
     it("one CONSTRUCTOR — no `ProjectionCurrency` is built outside it", () => {

@@ -1603,7 +1603,7 @@ function installQueueApplication(
     // FIRST statement, per this function's docblock: `prepareStatsForPositiveCredit` throws on a
     // null epoch before any of its own writes, so keeping it ahead of the scratch assignment below
     // is what preserves "no partial live-state write can precede the epoch assertion".
-    prepareStatsForPositiveCredit(state, credit)
+    prepareStatsForPositiveCredit(state, credit, applied.acceptedStatsEpoch)
     // Write-only compatibility scratch, never an input to address, valuation, allocation or
     // graph construction. Keep the last queue result coherent without deriving authority here.
     //
@@ -2670,7 +2670,18 @@ export function installStagedQueue(
     const degraded = bound ? null : prepared.degradedCommitCandidate
 
     installQueueApplication(state, candidate, applied, bound)
-    if (bound) installBoundCommit(state, bound)
+    if (applied.acceptedProducts) {
+        state.outputAuthority = applied.acceptedProducts.outputAuthority
+        state.manage = applied.acceptedProducts.manage
+        state.accumulationAnchor = applied.acceptedProducts.accumulationAnchor
+        if (applied.acceptedProducts.withholding) {
+            const withheld = applied.acceptedProducts.withholding
+            state.overflowWithheldCallIds = withheld.calls
+            state.overflowWithheldOutputs = withheld.outputs
+            state.overflowWithheldRegionKeys = withheld.keys
+            state.overflowWithheldRegions = withheld.regions
+        }
+    } else if (bound) installBoundCommit(state, bound)
     else if (degraded) {
         state.outputAuthority = degraded.graph
     }
@@ -2763,7 +2774,7 @@ export function installStagedQueue(
             // total. Reporting a corrected grand total over closure-blind rows would be the
             // internal inconsistency b2-i's line-item work exists to prevent, one term later.
             // Absent entry, not zero: a route that valued no closure leaves the row as staged.
-            const before = summary.beforeTokens + (applied.perIntentSiblingDelta.get(summary.seq) ?? 0)
+            const before = (applied.perIntentBefore?.get(summary.seq) ?? summary.beforeTokens) + (applied.perIntentSiblingDelta.get(summary.seq) ?? 0)
             return { ...summary, beforeTokens: before, afterTokens: after, plannedDelta: before - after }
         }),
     }

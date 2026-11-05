@@ -1,0 +1,235 @@
+import type { Context } from "@opencode-v2/plugin"
+import type { Session } from "@opencode/schema/session"
+import type { PluginConfig } from "../../config"
+import type { Logger } from "../../logger"
+import { createSessionState } from "../../state/state"
+import type { SessionState } from "../../state/types"
+import { applyEnrollmentContextAwarenessPolicy } from "../../enrollment"
+import { resolveRequestMode } from "../../request-mode"
+import { renderIcmSystemPrompt } from "../../hooks"
+import { observeManagementTools } from "./management-capabilities"
+import { createActivationWarning } from "./operator"
+import type { ToastMessage } from "../notifications"
+import type { Activation } from "./activation"
+import type { ContextDomain, OwnerHooks, PreRenderFacts, LifecycleEvent, View } from "./owner-contract"
+import { createIcmV2Owner, type IcmV2OwnerSession } from "./owner"
+import type { IcmV2LifecycleReader } from "./lifecycle"
+import { createIcmV2RequestDriver, type IcmV2ContextEvent, type IcmV2PolicyRender } from "./request-driver"
+import { createPolicyEventWriter } from "./policy-event"
+import { createIcmV2Observation } from "./observation"
+import { createAppliedCallReconciler, type AppliedCallRestore } from "./applied-calls"
+import type { SelectAppliedCalls } from "./applied-call-policy"
+import { registerCompactDeliveryDefault } from "./model-defaults"
+import { subscribeOwnerEvents } from "./owner-events"
+import type { loadContextRuntime } from "./capability"
+import type { FloorFacts } from "./floor"
+
+/** Phase B services are required, not no-op production defaults. The
+ * reconciler installs the transform-time figure, applies v1 policy and makes the one fresh
+ * policy-view read on a management/checkpoint render. The floor counts the final request. */
+export interface IcmV2DriverServices {
+    reader: IcmV2LifecycleReader<IcmV2OwnerSession>
+    accounting: Pick<OwnerHooks, "project" | "floor" | "prepared"> & Partial<Pick<OwnerHooks, "preRender">>
+    /** Preparation selection must resolve from current Core facts even before a cold
+     * entry is published. No invented counter or empty suppression fallback. */
+    select: SelectAppliedCalls
+    restored: (sessionID: Session.ID, fact: AppliedCallRestore) => void
+    reconcile: (event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession,
+        observation: { isNewTurn: boolean }) => Promise<IcmV2PolicyRender>
+    queueDropped: (sessionID: Session.ID, count: number) => void
+    floorFacts?: (sessionID: string) => FloorFacts | undefined
+    renderAfterFloor?: (event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession) => Promise<IcmV2PolicyRender>
+    /** Derive the current preparation's counter/suppression operands before entry publication.
+     * The reconciler's measurement/lifetime is captured before this awaited work. */
+    prepareRestoreSelection?: (facts: PreRenderFacts) => Promise<void>
+    /** Complete a pending own application before CP-077 or any other later writer. */
+    settle?: (facts: PreRenderFacts) => Promise<void>
+    invalidateSelection?: (sessionID: Session.ID) => void
+    resetDelivery?: {
+        lifecycle: (event: LifecycleEvent, view: View, state: SessionState) => Promise<unknown>
+    }
+    forget?: (sessionID: Session.ID) => void
+    dispose?: () => void
+}
+
+/** Operational composition, also used by the bounded fake fixtures. Every Core call uses
+ * this activation's plugin-bound context; tests must identify any substituted services. */
+export async function assembleIcmV2Driver(
+    ctx: Pick<Context, "session" | "model" | "event"> & { readonly context: ContextDomain },
+    activation: Activation,
+    options: {
+        config: PluginConfig
+        logger: Logger
+        services: (getSlot: (sessionID: Session.ID) => IcmV2OwnerSession | undefined) => IcmV2DriverServices
+        isSubagent: (sessionID: Session.ID) => Promise<boolean>
+        toast: (body: ToastMessage) => Promise<void>
+        loadRuntime?: typeof loadContextRuntime
+    },
+) {
+    if (!options.config.enabled) return undefined
+    const { config, logger } = options
+    const warning = createActivationWarning(activation, options.toast, (error) => logger.error("ICM operator warning failed", { error: String(error) }))
+    const warn = (message: string) => warning({ title: "ICM", message, variant: "warning" })
+    let owner!: ReturnType<typeof createIcmV2Owner>
+    const getSlot = (id: Session.ID) => owner?.sessions.get(id)
+    const authority = { getSlot, active: () => !activation.closed }
+    const services = options.services(getSlot)
+    const observation = createIcmV2Observation(ctx.context, logger, {
+        pending: (id) => driver.receipts(id).filter((receipt) => receipt.seq === undefined).map((receipt) => receipt.id),
+        observed: (id, rows) => driver.observeReceiptRows(id, rows),
+    })
+    const appliedCalls = createAppliedCallReconciler({
+        core: ctx.context, config, select: services.select,
+        track: (job) => activation.track(job),
+        active: () => !activation.closed,
+        restored: services.restored,
+        log: (message, detail) => logger.debug(message, detail),
+        warn: (_id, message, detail) => { logger.warn(message, detail); void warn(message) },
+    })
+    // Only overlapping CP-077 preparations serialize, not warm K-8 writers. Core can stop
+    // waiting at its budget; a later preparation must not consume the same ready plan twice.
+    const preparations = new Map<Session.ID, Promise<void>>()
+    const queueAppliedPreparation = (facts: PreRenderFacts, callback: () => Promise<void>) => {
+        const previous = preparations.get(facts.sessionID) ?? Promise.resolve()
+        const job = previous.catch(() => {}).then(async () => {
+            if (!activation.closed) await callback()
+        })
+        preparations.set(facts.sessionID, job)
+        void job.finally(() => {
+            if (preparations.get(facts.sessionID) === job) preparations.delete(facts.sessionID)
+        }).catch(() => {})
+        return activation.track(job)
+    }
+    const driver = createIcmV2RequestDriver({
+        config, logger, getSlot, warn,
+        active: authority.active,
+        synthetic: (input) => ctx.session.synthetic(input),
+        accounting: services.accounting,
+        floorFacts: services.floorFacts,
+        reconcileAfterFloor: services.renderAfterFloor,
+        appliedCalls: {
+            preRender(facts, entry) {
+                return queueAppliedPreparation(facts, async () => {
+                    if (getSlot(facts.sessionID) === entry)
+                        await appliedCalls.afterRestore(facts, entry)
+                })
+            },
+            observePrepared: (input) => appliedCalls.observePrepared(input),
+        },
+        reconcile: async (event, facts, entry) => services.reconcile(event, facts, entry, await observation.observe(event, entry)),
+        persist: createPolicyEventWriter(ctx.context, logger, authority),
+    })
+    owner = createIcmV2Owner(ctx, {
+        config, reader: services.reader, isSubagent: options.isSubagent,
+        hooks: driver.hooks, observeFacts: driver.observeFacts,
+        beforeRestoreAppliedCalls: services.settle,
+        restoreAppliedCalls: (facts, cold) => {
+            // Capture the measurement/lifetime before the CP-077 lane can wait.
+            // The getter is resolved only for a successful watermark publication.
+            const restore = appliedCalls.prepareRestore(facts, () => getSlot(facts.sessionID), cold, getSlot(facts.sessionID))
+            return queueAppliedPreparation(facts, async () => {
+                await services.prepareRestoreSelection?.(facts)
+                await restore()
+            })
+        },
+        observe: observation.prepareSeed,
+        reconcileResetInvoker: async (event, entry, view) => {
+            if (entry.policy) await services.resetDelivery?.lifecycle(event, view, entry.policy)
+        },
+        observeLifecycle(event) {
+            const entry = getSlot(event.sessionID)
+            if (event.type === "release") {
+                appliedCalls.forget(event.sessionID)
+                driver.forget(event.sessionID)
+                services.forget?.(event.sessionID)
+                if (entry) observation.forget(entry)
+            } else {
+                services.invalidateSelection?.(event.sessionID)
+                appliedCalls.invalidate(event.sessionID, event.type)
+                if (event.type === "revert") {
+                    if (entry) driver.revert(event)
+                    else return () => driver.revert(event) // cold reaction first publishes normalized K-8
+                }
+                if (event.type === "fork") return driver.fork(event)
+            }
+        },
+        // The typed lifecycle observer above owns the reason (or forget on release).
+        invalidatePlaceholders: () => {},
+        queueDropped: services.queueDropped,
+        // The Core hook frame and pure owns predicate already exist. Native
+        // registrations follow the handshake, never a temporary false owns answer.
+        enrollmentReady: () => !activation.closed,
+        log: (message, detail) => logger.debug(message, detail),
+        warn: (message, detail) => { logger.warn(message, detail); void warn(message) },
+        loadRuntime: options.loadRuntime,
+    })
+    let installed = false
+    let ownerRegistration: { dispose(): Promise<void> } | undefined
+    const resources: Array<{ dispose(): Promise<void> }> = []
+    let cleanup: Promise<void> | undefined
+    const dispose = () => cleanup ??= (async () => {
+        activation.close()
+        const outcomes = await Promise.allSettled([
+            ownerRegistration?.dispose() ?? Promise.resolve(),
+            ...resources.reverse().map((resource) => resource.dispose()),
+        ])
+        await activation.dispose()
+        driver.dispose()
+        appliedCalls.dispose()
+        observation.dispose()
+        preparations.clear()
+        services.dispose?.()
+        const failed = outcomes.find((item) => item.status === "rejected")
+        if (failed?.status === "rejected") throw failed.reason
+    })()
+    const contexts = new Map<Session.ID, Promise<void>>()
+    try {
+        // No session/model/event hook on an incompatible or missing-runtime host.
+        // Keep the owner handle separate so disposal still closes Core callbacks
+        // first and drains them before releasing the policy/kernel resources.
+        ownerRegistration = await owner.register()
+        resources.push(await ctx.session.hook("context", (raw) => {
+            const event = raw as IcmV2ContextEvent
+            if (activation.closed || !installed) return Promise.resolve()
+            // Interruption can abandon an unbudgeted context promise without cancelling its
+            // RPC. Preserve this session's policy order; no lifecycle/state-writer mutex.
+            const previous = contexts.get(event.sessionID) ?? Promise.resolve()
+            const job = previous.catch(() => {}).then(async () => {
+                try { await owner.waitForCold(event.sessionID) }
+                catch (error) {
+                    if (activation.closed) return
+                    logger.forSession(event.sessionID).error("ICM cold preparation failed", { error: String(error) })
+                    void warn("ICM cold preparation failed; policy capture skipped. See the session log.")
+                    // Known config/mode/tool flags still supply their own system part. This
+                    // temporary prompt context is never an enrolled or persisted session.
+                    const fallback = createSessionState()
+                    fallback.agentName = event.agent
+                    applyEnrollmentContextAwarenessPolicy(fallback, config.contextAwareness, {
+                        sessionID: event.sessionID, isSubAgent: false, agentName: event.agent,
+                        modelId: event.model.id, variant: undefined,
+                    })
+                    Object.assign(fallback.requestContext, { requestOnly: event.notices?.requestOnly,
+                        servingModel: { providerID: event.model.providerID, modelID: event.model.id } })
+                    observeManagementTools(event, fallback, config)
+                    resolveRequestMode(fallback, config)
+                    const text = renderIcmSystemPrompt(fallback, config)
+                    if (text !== undefined) event.system.push({ type: "text", text })
+                    return
+                }
+                await driver.context(event)
+            })
+            contexts.set(event.sessionID, job)
+            void job.finally(() => {
+                if (contexts.get(event.sessionID) === job) contexts.delete(event.sessionID)
+            }).catch(() => {})
+            return activation.track(job)
+        }))
+        resources.push(await registerCompactDeliveryDefault(ctx.model, config))
+        resources.push(subscribeOwnerEvents(ctx.event, (message, detail) => logger.debug(message, detail)))
+        installed = true // external context capture begins only with its complete callback stack
+    } catch (error) {
+        await dispose().catch((cleanupError) => logger.error("ICM setup cleanup failed", { error: String(cleanupError) }))
+        throw error
+    }
+    return { owner, driver, appliedCalls, observation, dispose }
+}

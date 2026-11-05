@@ -570,7 +570,9 @@ async function harness(plan: Plan, labels = true, placement?: Placement) {
 
 test("Q-AF As-only: one unit-linked empty summary, exact real-v1 order and cold logical anchor", async (t) => {
     const h = await harness([["A"]])
-    const result = await h.batch(0)
+    const application = h.batch(0)
+    await assert.doesNotReject(application, "R68's summary-field ref remains manageable while its physical checkpoint stays kept")
+    const result = await application
     assert.deepEqual(result.tokens, ["wrapper", "A"])
     assert.deepEqual(result.tokens, result.v1)
     const records = h.writes[0].records

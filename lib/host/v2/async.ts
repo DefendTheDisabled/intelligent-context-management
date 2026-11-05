@@ -7,6 +7,42 @@ import type {
 } from "../../messages/async-task-return"
 import { asyncLaunchOf, asyncCallbackOf } from "../tool-binding"
 
+/** Optional proof operands from the SAME classifier pass. No bodies or pairing
+ * decisions are retained here; rejected callbacks can still reserve exact claims. */
+export interface NativeCallbackOperands {
+    callbacks: { row: string; childID?: string }[]
+    launches: { row: string; notificationID?: string; childID?: string }[]
+}
+
+/** Correlation connectivity is a conservative operand closure, not another
+ * matcher. Ordered consumption and global exact reservations connect callbacks
+ * through launches, including participants whose child differs from the target. */
+export function callbackOperandClosure(operands: NativeCallbackOperands,
+    seedRows: ReadonlySet<string>, seedChildren: ReadonlySet<string>) {
+    const edges = new Map<string, Set<string>>()
+    const link = (left: string, right: string) => {
+        if (!edges.has(left)) edges.set(left, new Set())
+        if (!edges.has(right)) edges.set(right, new Set())
+        edges.get(left)!.add(right); edges.get(right)!.add(left)
+    }
+    for (const launch of operands.launches) {
+        if (launch.notificationID !== undefined) link(`r:${launch.row}`, `r:${launch.notificationID}`)
+        if (launch.childID !== undefined) link(`r:${launch.row}`, `c:${launch.childID}`)
+    }
+    for (const callback of operands.callbacks)
+        if (callback.childID !== undefined) link(`r:${callback.row}`, `c:${callback.childID}`)
+    const rows = new Set<string>(), children = new Set<string>(), seen = new Set<string>()
+    const pending = [...seedRows].map((row) => `r:${row}`).concat([...seedChildren].map((child) => `c:${child}`))
+    for (let cursor = 0; cursor < pending.length; cursor++) {
+        const node = pending[cursor]!
+        if (seen.has(node)) continue
+        seen.add(node)
+        ;(node.startsWith("r:") ? rows : children).add(node.slice(2))
+        for (const next of edges.get(node) ?? []) if (!seen.has(next)) pending.push(next)
+    }
+    return { rows, children }
+}
+
 /** The producer's one body hole. Correlation is checked separately by the caller;
  * persisted region products also use this span without re-admitting a callback. */
 export function nativeCallbackSpan(row: NonNullable<WithParts["host"]>["row"], text: string) {
@@ -34,6 +70,8 @@ export function nativeCallbackSpan(row: NonNullable<WithParts["host"]>["row"], t
 /** v2's stored producer/correlation facts, not a new admission policy. Always run over raw. */
 export function classifyV2Callbacks(
     messages: readonly WithParts[],
+    observeUnpaired?: (messageID: string, candidates: number) => void,
+    operands?: NativeCallbackOperands,
 ): AsyncCallbackClassificationMap {
     const outcomes = new Map<string, AsyncTaskReturnClassificationResult>()
     type Launch = {
@@ -74,6 +112,7 @@ export function classifyV2Callbacks(
                         callID: part.callID,
                         parent: message.info.sessionID,
                     }
+                    operands?.launches.push({ row: message.info.id, ...launch })
                     if (pending.notificationID !== undefined)
                         add(exact, pending.notificationID, pending)
                     if (
@@ -90,6 +129,7 @@ export function classifyV2Callbacks(
         if (!callback) continue
         const reject = (reason: string) => outcomes.set(row.id, { kind: "not-classified", reason })
         const first = message.parts[0]
+        operands?.callbacks.push({ row: row.id, ...(callback.childID === undefined ? {} : { childID: callback.childID }) })
         if (message.parts.length !== 1 || first?.type !== "text" || first.id !== `${row.id}#0`) {
             reject("callback-not-single-source-text")
             continue
@@ -101,6 +141,8 @@ export function classifyV2Callbacks(
               ? fallback.get(callback.childID)
               : undefined
         if (candidates?.size !== 1) {
+            // R83 needs absence versus ambiguity, not a second pairing algorithm.
+            observeUnpaired?.(row.id, candidates?.size ?? 0)
             reject("unpaired-none-or-ambiguous")
             continue
         }

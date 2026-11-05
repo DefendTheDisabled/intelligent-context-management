@@ -10,9 +10,10 @@
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { nativeResetFloor } from "./native-reset-floor-fixture"
+import { createA3Fixture, texts } from "./host-v2-a3-phaseb-fixture"
 import { createTestSessionState, establishTestOrdinaryEpoch, establishTestAcceptedReading } from "./ordinary-epoch-fixture.js"
 import { buildOverflowDirectiveText } from "../lib/messages/overflow-protection.js"
-import { createChatMessageTransformHandler } from "../lib/hooks.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import {
     defaultConfig,
@@ -322,49 +323,13 @@ function injectedText(messages: any[]): string {
 
 const occurrences = (text: string, needle: string): number => text.split(needle).length - 1
 
-describe("CP-ctx-066 P5 — T4b: delivery through the real transform", () => {
+describe("CP-ctx-066 P5 — T4b: actual Core floor and native driver delivery", () => {
     it("an open capacity phase whose queue overflow applies to below 90% gets §3.10(b)'s lines by the event path", async () => {
-        // Reading 920,000 of 1,000,000 (92%) holds the capacity phase open by PATH A; 100,000 of
-        // reasoning carries the projection past the 998,000 trigger; the staged 150,000 brings it
-        // to about 870,000: under the trigger and below 90%.
-        const state = sessionState()
-        state.contextAwareness.managementPhaseActive = true
-        state.managementPhaseActiveLastStep = true
-        state.phaseReason = "capacity-threshold"
-        stageOperation(state, {
-            tool: "prune",
-            callIDs: ["call-relief"],
-            plannedDelta: 150_000,
-            origins: new Map(),
-        })
-        const base = Date.now()
-        const messages = [
-            userMessage("u-current", base),
-            assistantMessage("a-001", base + 1, [
-                {
-                    type: "tool",
-                    id: "prt_relief",
-                    callID: "call-relief",
-                    tool: "read",
-                    state: {
-                        status: "completed",
-                        input: { filePath: "/tmp/relief.txt" },
-                        output: "relief output ".repeat(1_000),
-                    },
-                },
-            ]),
-            readingMessage("a-002", base + 2, 920_000, 100_000),
-        ]
-        const logger = captureLogger()
-        establishTestAcceptedReading(state, messages.at(-1)!)
-        const handler = createChatMessageTransformHandler(
-            fakeClient(),
-            new Map([[SES, state]]),
-            logger,
-            transformConfig(),
-        )
-
-        await handler({}, { messages })
+        // R47 replacement: real bound usage -> floor commit -> proof/adoption ->
+        // actual post-floor capture. Same boundary relationship at 20K, not the
+        // retired v1 request writer or its fixture's guessed 150K queue estimate.
+        const actual = await nativeResetFloor(20000, { reset: false, managementThreshold: 90, initialTotal: 18200 })
+        const state = actual.state
 
         // The state that selected the lines.
         assert.equal(state.overflowQueueAppliedThisStep?.opCount, 1, "overflow applied the queue")
@@ -373,10 +338,12 @@ describe("CP-ctx-066 P5 — T4b: delivery through the real transform", () => {
         assert.equal(state.overflowEventThisStep, true, "the overflow event is raised")
         const projection = state.lastOverflowProjection
         assert.ok(projection, "the projection after the queue is recorded")
+        assert.ok(projection.triggerThreshold !== undefined, "the recorded projection carries a triggerThreshold")
         assert.ok(projection.projectedTokens <= projection.triggerThreshold, "under the trigger")
         assert.equal(projection.withheldCount, 0)
         assert.equal(state.enrolledContextAwareness?.thresholds.managementPhase, 90)
         const usable = state.contextAwareness.usableCapacity
+        assert.ok(usable !== null, "usableCapacity must be non-null")
         assert.ok(
             Math.round((projection.projectedTokens / usable) * 100) < 90,
             "below the capacity-threshold, computed as the critical check computes it",
@@ -386,40 +353,55 @@ describe("CP-ctx-066 P5 — T4b: delivery through the real transform", () => {
         assert.equal(state.managementPhaseEntryThisStep, false, "the event path, not phase entry")
 
         // The directive the agent receives.
-        const text = injectedText(messages)
+        const text = actual.text
         assert.equal(occurrences(text, "OVERFLOW-THRESHOLD."), 1, "one directive")
-        assert.ok(text.includes("(1 operation, ~150K) was applied first; nothing remains staged."))
+        assert.ok(actual.receipt!.queueApplied!.totalDelta > 0, "the actual applied queue earns real relief")
+        assert.match(text, /\(1 operation, ~[^)]+\) was applied first; nothing remains staged\./)
         assert.ok(text.includes(`What to do next is your call:\n${NEW_KEEP}\n${NEW_MORE}`))
         assert.ok(!text.includes("Recover capacity if possible"))
     })
 
-    it("CONTROL: a fresh overflow entry with nothing staged and nothing withholdable keeps the CURRENT pair, by the entry path", async () => {
-        // Reading 850,000 (85%) opens no capacity phase; 148,500 of reasoning puts the projection
-        // just past the 998,000 trigger and under the 1,000,000 boundary. No tool output exists
-        // to withhold, so overflow opens its own phase.
-        const state = sessionState()
-        const base = Date.now()
-        const messages = [
-            userMessage("u-current", base),
-            readingMessage("a-002", base + 1, 850_000, 148_500),
-        ]
-        establishTestAcceptedReading(state, messages.at(-1)!)
-        const handler = createChatMessageTransformHandler(
-            fakeClient(),
-            new Map([[SES, state]]),
-            captureLogger(),
-            transformConfig(),
-        )
-
-        await handler({}, { messages })
-
-        assert.equal(state.overflowQueueAppliedThisStep, undefined, "no queue was applied")
-        assert.equal(state.contextAwareness.managementPhaseActive, true)
-        assert.equal(state.phaseReason, "overflow", "overflow opened its own phase")
-        assert.equal(state.managementPhaseEntryThisStep, true, "the entry path")
-        const text = injectedText(messages)
-        assert.equal(occurrences(text, "OVERFLOW-THRESHOLD."), 1, "one directive")
-        assert.ok(text.includes("ICM could not withhold any text tool output"))
-        assertCurrentPair(text, "fresh overflow entry")
+    it("CONTROL: an over-trigger request with no accepted batch measures N but emits no overflow directive", async () => {
+        // User260: no accepted batch means no overflow-owned directive. The old
+        // v1 unconditional entry route is retired; current-pair composition stays
+        // covered by the actual composer cases above, not a fabricated entry.
+        // Capacity entry is disabled here so it cannot supply another phase.
+        // All fixture tool outputs are read outputs, explicitly excluded from recovery.
+        const h = await createA3Fixture({ carrier: "allow",
+            model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+            change(config) {
+                config.contextAwareness.thresholds.managementPhase = 0
+                config.contextAwareness.accumulationInterval.optimize = 10000000
+                config.contextAwareness.overflowProtection.excludedTools = ["read"]
+            } })
+        try {
+            await h.prepare("msg_no_candidate_warm")
+            assert.equal(h.state().contextAwareness.managementPhaseActive, false)
+            h.append({ id: "msg_nonrecoverable_user", type: "user",
+                text: "large unrecoverable input ".repeat(40000) })
+            h.window(40000)
+            const before = await h.prepare("msg_no_candidate", 0, { finish: false })
+            assert.equal(before.projection.overTrigger, true, "actual qualified projection crossed")
+            assert.equal(h.state().stagedOps.length, 0)
+            const outcome = await h.floor(before)
+            assert.equal(outcome.floor.accepted, "none", "the actual Core accepted no recovery batch")
+            const after = await h.prepare("msg_no_candidate", 0, { promote: false, finish: false })
+            const state = h.state()
+            assert.equal(state.overflowWithheldCallIds.size, 0, "excluded outputs cannot be withheld")
+            assert.equal(state.overflowQueueAppliedThisStep, undefined, "no queue was applied")
+            assert.equal(state.contextAwareness.managementPhaseActive, false,
+                "without acceptance there is no overflow-owned phase")
+            assert.equal(state.phaseReason, null)
+            assert.equal(state.managementPhaseEntryThisStep, false)
+            assert.equal(state.overflowEventThisStep, false)
+            assert.equal(state.nextRequestEstimate?.count, after.projection.figure,
+                "the current measurement remains available independently of recovery")
+            assert.ok(after.event.tail, "after.event.tail must be defined")
+            const text = texts(after.event.tail).join("\n")
+            assert.equal(occurrences(text, "OVERFLOW-THRESHOLD."), 0, "no unearned overflow directive")
+            assert.ok(!text.includes("ICM could not withhold any text tool output"))
+            // Core late-none/provider-error visibility is a separate Native walk
+            // obligation; this component test does not claim its execution.
+        } finally { await h.close() }
     })
 })

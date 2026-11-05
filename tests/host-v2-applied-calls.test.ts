@@ -34,6 +34,7 @@ import {
 } from "../lib/host/v2/records/tool-bridge"
 import { encodeIcmV2State } from "../lib/host/v2/state"
 import type { AppliedCallSelectionContext } from "../lib/host/v2/applied-call-policy"
+import { beginIcmApplication } from "../lib/host/v2/state-commit"
 
 const logger: any = { info() {}, debug() {}, error() {}, warn() {}, forSession: () => logger }
 // Tests use the current request; production passes Core's pinned project/floor facts.
@@ -337,6 +338,50 @@ test("T-077 feature off restores before the first load; on re-hides; full-input 
     await f.drain()
     await f.quiesce()
     assert.equal((await f.live()).length, 1)
+})
+
+test("M2b CP077 lifetime: forgotten or closed preparation work cannot commit after its body await", async () => {
+    for (const close of [false, true]) {
+        const f = await fixture()
+        await f.quiesce()
+        f.cfg.tools.settings.appliedCallPlaceholders = false
+        f.restart()
+        let release!: () => void, entered!: () => void
+        const waiting = new Promise<void>((done) => release = done)
+        const reached = new Promise<void>((done) => entered = done)
+        f.setBodyBarrier(async () => { entered(); await waiting })
+        const before = f.batches.length
+        const warnings = f.warnings.length
+        const preparation = f.pre()
+        await reached
+        if (close) f.close()
+        else f.driver.forget(SESSION)
+        release()
+        await preparation
+        assert.equal(f.batches.length, before)
+        assert.equal(f.warnings.length, warnings)
+    }
+})
+
+test("M2b CP077 lifetime: an accepted restoration cannot lower a newer published revision", async () => {
+    const f = await fixture()
+    await f.quiesce()
+    f.cfg.tools.settings.appliedCallPlaceholders = false
+    f.restart()
+    const commit = f.domain.commit
+    let newer = -1
+    f.domain.commit = async (...args) => {
+        const accepted = await commit(...args)
+        if (accepted.ok) {
+            const raced = await f.core.domain.commit(SESSION, { base: accepted.revision, author: { kind: "preparation" }, records: [], state: encodeIcmV2State(f.entry.ownerState) })
+            assert.equal(raced.ok, true)
+            if (raced.ok) { newer = raced.revision; f.entry.latestViewRevision = newer }
+        }
+        return accepted
+    }
+    await f.pre()
+    assert.ok(newer >= 0)
+    assert.equal(f.entry.latestViewRevision, newer)
 })
 
 test("T-077 counter A to B restores synchronously, then A re-hides", async () => {
@@ -785,6 +830,112 @@ test("T-077 lifecycle retirement restores a fallback head without waiting for it
         (f.restores.at(-1)?.inputs[0].previous as any).targets[0].distillation,
         APPLIED_DISTILLATION_PLACEHOLDER,
     )
+})
+
+test("M2b restoration deadline witness: a load before the pending restore has neither the retired product nor its input text", async () => {
+    const f = await fixture()
+    await f.quiesce()
+    assert.equal((await f.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
+    assert.ok(JSON.stringify(await f.core.domain.bodies(SESSION, undefined, {
+        presented: true, boundary: "latest",
+    })).includes(product), "the positive case still has the product")
+    await f.core.drive.retire(["product"])
+    f.driver.invalidate(SESSION, "retired")
+    let release!: () => void, entered!: () => void
+    const waiting = new Promise<void>((done) => release = done)
+    const reached = new Promise<void>((done) => entered = done)
+    f.setBodyBarrier(async () => { entered(); await waiting })
+    const preparation = f.pre()
+    await reached
+    // This barrier represents the ordering Core's 50ms overrun rule permits. It
+    // is not a native timeout/frequency test and deliberately witnesses no fix.
+    const firstLoad = await f.core.domain.bodies(SESSION, undefined, {
+        presented: true, boundary: "latest",
+    })
+    assert.equal(JSON.stringify(firstLoad).includes(product), false)
+    const loadedStage = firstLoad.find((message) => message.id === mid("stage")) as any
+    assert.equal(loadedStage.content.find((part: any) => part.id === "call_STAGE123")
+        .state.input.targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
+    release()
+    await preparation
+    assert.deepEqual(await f.shownInput(), input, "the next load sees the accepted restoration")
+    assert.equal(JSON.stringify(firstLoad).includes(product), false, "a late commit does not repair the old load")
+})
+
+test("M2b restoration invalidation: a reverted feature-off or old-counter restore is repaired on the next preparation", async () => {
+    for (const kind of ["feature-off", "counter"]) {
+        const f = await fixture()
+        await f.quiesce()
+        f.core.drive.append(row(6, "restore_author", "user", { text: "newest durable row" }))
+        if (kind === "feature-off") {
+            f.cfg.tools.settings.appliedCallPlaceholders = false
+            f.restart() // The setting is init-only; this is its warm-session activation.
+        }
+        else f.setCounter(counter("B", () => 1))
+        await f.quiesce()
+        assert.deepEqual(await f.shownInput(), input)
+        await f.core.drive.revert(6)
+        assert.equal((await f.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
+        f.driver.invalidate(SESSION, "revert")
+        await f.pre()
+        assert.deepEqual(await f.shownInput(), input, kind)
+        await f.drain()
+    }
+})
+
+test("M2b restoration invalidation: revived character heads are rediscovered after revert or missed-event reconcile", async () => {
+    for (const reason of ["revert", "reconcile"] as const) {
+        const f = await fixture()
+        let failing = true
+        f.setCounter(counter("same-A", () => {
+            if (failing) throw new Error("counter unavailable")
+            return 1
+        }))
+        await f.quiesce()
+        assert.equal(f.driver.status(SESSION).fallback, 1)
+        f.core.drive.append(row(6, "restore_author", "user", { text: "newest durable row" }))
+        failing = false
+        await f.quiesce()
+        assert.deepEqual(await f.shownInput(), input)
+        await f.core.drive.revert(6)
+        failing = true
+        f.driver.invalidate(SESSION, reason)
+        await f.pre()
+        assert.equal(f.driver.status(SESSION).fallback, 1, reason)
+        failing = false
+        await f.pre()
+        assert.deepEqual(await f.shownInput(), input)
+        await f.drain()
+    }
+})
+
+test("M2b restoration invalidation: an older metadata read cannot mark a newer invalidation seeded", async () => {
+    const f = await fixture()
+    await f.quiesce()
+    f.core.drive.append(row(6, "restore_author", "user", { text: "newest durable row" }))
+    f.cfg.tools.settings.appliedCallPlaceholders = false
+    f.restart()
+    await f.quiesce()
+    assert.deepEqual(await f.shownInput(), input, "the later author really restored the input")
+    const view = f.domain.view
+    let release!: () => void, entered!: () => void, once = true
+    const waiting = new Promise<void>((done) => release = done)
+    const reached = new Promise<void>((done) => entered = done)
+    f.domain.view = async (...args) => {
+        const snapshot = structuredClone(await view(...args))
+        if (once) { once = false; entered(); await waiting }
+        return snapshot
+    }
+    f.driver.invalidate(SESSION, "reconcile")
+    const older = f.pre()
+    await reached
+    await f.core.drive.revert(6)
+    f.driver.invalidate(SESSION, "revert")
+    release()
+    await older
+    f.domain.view = view
+    await f.pre()
+    assert.deepEqual(await f.shownInput(), input)
 })
 
 test("T-077 a rejected required restore is visible, contained, and not resubmitted until a trigger", async () => {
@@ -1366,7 +1517,11 @@ test("T-077 the real bridge supplies actual before/after inputs, excludes deferr
                 f.driver.applied(id, plan, revision, restoration)
             },
         })
-        await bridge.commitPolicyGraph(commit)
+        const accepted = await bridge.commitPolicyGraph(commit)
+        assert.ok(accepted?.beforeInstall && accepted.installed)
+        accepted.beforeInstall()
+        // This boundary test acknowledges its consumer. The public execute tests exercise the actual live installer.
+        accepted.installed()
         assert.equal(valued, 1)
         assert.equal(notified, 1)
         assert.ok(selection?.kind === "application")
@@ -1748,4 +1903,80 @@ test("T-077 accounting view rejects impossible anchors, competing heads and miss
         (await readAppliedCallAccounting({ ...f.domain, bodies: async () => [] }, facts())).calls,
         [],
     )
+})
+
+test("R62: AP temporary pre-dispatch settlement refusal leaves same-generation work retryable", async (t) => {
+    const f = await fixture()
+    await f.pre()
+    await f.drain()
+    assert.equal(f.driver.status(SESSION).ready, true, "a genuine background plan is ready")
+    let entered!: () => void, resume!: () => void, once = true
+    const reached = new Promise<void>((resolve) => { entered = resolve })
+    const held = new Promise<void>((resolve) => { resume = resolve })
+    const view = f.domain.view
+    f.domain.view = async (...args) => {
+        const captured = await view(...args)
+        if (once) { once = false; entered(); await held }
+        return captured
+    }
+    const pending = f.pre()
+    await reached
+    const operation = beginIcmApplication(f.domain, SESSION, f.entry)
+    const before = f.batches.length
+    try {
+        resume()
+        await pending // The actual ready-batch commit guard and preparation catch run here.
+        assert.equal(operation.dispatched, false)
+        assert.equal(f.batches.length, before, "neither application nor AP reached Core.commit")
+        t.diagnostic(JSON.stringify({ atRefusal: f.driver.status(SESSION), logs: f.logs }))
+    } finally {
+        operation.finish() // A real pre-dispatch abandonment, with no accepted notification.
+        f.domain.view = view
+        resume()
+    }
+    // No invalidate/applied/counter switch: rebuild and consume in the SAME generation.
+    await f.pre()
+    await f.drain()
+    await f.pre()
+    const actual = { ...f.driver.status(SESSION), live: (await f.live()).length,
+        writes: f.batches.length - before }
+    t.diagnostic(JSON.stringify({ afterRetry: actual, logs: f.logs }))
+    assert.equal(actual.blocked, false, "temporary readiness is not a generation-poisoning defect")
+    assert.equal(actual.live, 1, "the owed placeholder is eventually committed without a raising event")
+    assert.equal((await f.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
+})
+
+test("R62: AP hard Core duplicate-id refusal stays blocked until a real invalidation", async (t) => {
+    const f = await fixture()
+    await f.pre()
+    await f.drain()
+    assert.equal(f.driver.status(SESSION).ready, true)
+    const commit = f.domain.commit
+    let refusal: CoreResult | undefined
+    // Inject a writer defect into the genuine AP plan; actual Core validation,
+    // not a fabricated rejection result or unrelated callback exception, refuses it.
+    f.domain.commit = async (id, batch) => {
+        assert.equal(batch.records.length, 1)
+        refusal = await commit(id, { ...batch, records: [...batch.records, ...batch.records] })
+        return refusal
+    }
+    await f.pre()
+    assert.ok(refusal && !refusal.ok)
+    assert.ok(refusal.rejected.some((item) => item.code === "duplicate-id"))
+    const attempts = f.batches.length
+    assert.equal(f.driver.status(SESSION).blocked, true)
+    assert.equal((await f.live()).length, 0)
+    await f.pre()
+    await f.drain()
+    await f.pre()
+    assert.equal(f.batches.length, attempts, "a real hard defect must not retry in the same generation")
+    assert.equal(f.driver.status(SESSION).blocked, true)
+    t.diagnostic(JSON.stringify({ refusal, attempts, blocked: f.driver.status(SESSION), logs: f.logs }))
+    f.domain.commit = commit
+    f.driver.invalidate(SESSION, "reconcile")
+    await f.pre()
+    await f.drain()
+    await f.pre()
+    assert.equal(f.driver.status(SESSION).blocked, false)
+    assert.equal((await f.live()).length, 1, "the public invalidation legitimately raises a new generation")
 })

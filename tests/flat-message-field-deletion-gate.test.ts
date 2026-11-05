@@ -111,7 +111,7 @@ describe("CP-ctx-051 A2 — live flat omission field is retired", () => {
         const harvestedSeeds = new Map([
             ["lib/state/staged-queue.ts", "state.manage.messageIds.add(id)"],
             ["lib/tools/compress.ts", "state.manage.messageIds = new Set()"],
-            ["lib/fork.ts", "const target = { manage: { messageIds: [] } }"],
+            ["lib/host/v2/records/read.ts", "const target = { manage: { messageIds: [] } }"],
             ["lib/state/types.ts", "interface Manage { messageIds: Set<string> }"],
         ])
         const caught = [...harvestedSeeds].filter(([path, seed]) => {
@@ -123,5 +123,8 @@ describe("CP-ctx-051 A2 — live flat omission field is retired", () => {
             harvestedSeeds.size,
             "the positive control passes through the real repository harvest, not only the matcher",
         )
+        assert.deepEqual(violations("lib/host/v2/records/read.ts",
+            "const target = { outputAuthority: { records: [] }, legacyCompressedMessageIds: [] }"), [],
+        "canonical graph and legacy-floor spelling must not be mistaken for the retired live field")
     })
 })

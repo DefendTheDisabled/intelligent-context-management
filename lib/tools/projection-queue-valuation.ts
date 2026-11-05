@@ -452,6 +452,14 @@ export function cloneStateForValuation(state: SessionState): SessionState {
         stagedPrimaryTargets: new Set(state.stagedPrimaryTargets),
         manageableIdMap: new Map(state.manageableIdMap),
         toolParameters: new Map(state.toolParameters),
+        // Real renders settle withholding and report suppression. Those container
+        // mutations belong to the valuation clone, never the caller before accept.
+        overflowWithheldCallIds: new Set(state.overflowWithheldCallIds),
+        overflowWithheldOutputs: new Map([...state.overflowWithheldOutputs].map(([id, entry]) => [id, { ...entry }])),
+        overflowWithheldRegionKeys: new Set(state.overflowWithheldRegionKeys),
+        overflowWithheldRegions: new Map([...state.overflowWithheldRegions].map(([id, entry]) => [id, { ...entry }])),
+        unrenderableBlocksWarned: new Set(state.unrenderableBlocksWarned),
+        pendingUnrenderableBlockIds: [...state.pendingUnrenderableBlockIds],
         // MEASURED: `applyManagement` assigns `state.overflowBoundEffects.suppressionCharge`
         // (`apply-management.ts:160`), so an uncloned reference lets the valuation's own render write
         // through to live state — and it writes to the very record the P valuation is ABOUT, since
@@ -523,13 +531,16 @@ export function priceViewInProjectionCurrency(
     ).totals
 }
 
-function priceDetailedProjectionView(
+export type ProjectionPartMask = (key: string, side: "pre" | "post", kind: keyof RemovalComponents, texts: readonly string[]) => boolean
+
+export function priceDetailedProjectionView(
     viewState: SessionState,
     viewMessages: WithParts[],
     counter: OverflowTokenCounter,
     partition: ViewSidePartition,
     view: "before" | "after",
     requestModel = selectReplayedRequestModel(viewMessages, viewState.requestContext?.servingModel),
+    mask?: ProjectionPartMask,
 ): {
     totals: ScopedViewTotals
     entries: Map<string, { side: "pre" | "post"; kind: keyof RemovalComponents; tokens: number }>
@@ -590,10 +601,6 @@ function priceDetailedProjectionView(
             // exactly as it was before this rule existed.
             const partSide: keyof ScopedViewTotals =
                 (atAnchor ? anchorPartSide(msg, part) : null) ?? side
-            const tokens =
-                priceInP(counter, contribution.texts, `a part of the ${view}-view`) +
-                contribution.mediaTokens
-            totals[partSide] += tokens
             const converted =
                 msg.info.role === "assistant" &&
                 requestModel !== null &&
@@ -608,6 +615,11 @@ function priceDetailedProjectionView(
                 contribution.texts,
                 contribution.mediaTokens,
             ])
+            if (mask?.(key, partSide, kind, contribution.texts)) continue
+            const tokens =
+                priceInP(counter, contribution.texts, `a part of the ${view}-view`) +
+                contribution.mediaTokens
+            totals[partSide] += tokens
             entries.set(key, { side: partSide, kind, tokens })
         }
     }

@@ -3,10 +3,10 @@ import assert from "node:assert/strict"
 import { createTestSessionState as createRawSessionState, establishTestOrdinaryEpoch, establishTestAcceptedReading } from "./ordinary-epoch-fixture.js"
 import { formatContextFigure, insertManagementContext } from "../lib/messages/inject.js"
 import {
-    createChatMessageTransformHandler,
     observeTerminalAssistant,
     updateContextUsage,
 } from "../lib/hooks.js"
+import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { handleReset } from "../lib/commands/reset.js"
 import { handleContextStatus } from "../lib/commands/context-status.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
@@ -171,10 +171,6 @@ function inLoopMessages(): any[] {
 }
 
 const STATUS = /\[context:/
-const WARNING_PREVENTION_FAILED =
-    "[ICM] Overflow protection still projects this request above the model input limit after available withholding; the next request may fail."
-const WARNING_COMPACTION_ON =
-    "[ICM] OpenCode auto-compaction detected; it needs to be disabled for ICM to function optimally. If left enabled, it will reduce agent context windows and degrade ICM performance."
 const bigOutput = (words: number) => "overflow output ".repeat(words)
 
 function captureLogger(): any {
@@ -1568,89 +1564,14 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         assert.equal(state.lastObservedTerminalAssistantId, "a1")
     })
 
-    async function runSameTransformOverflowApply(
-        plannedDelta: number,
-        options: {
-            withholdableCandidate?: boolean
-            phaseReason?: "optimization-checkpoint" | "capacity-threshold"
-            terminalTokens?: number
-            finish?: "stop" | "tool-calls"
-        } = {},
-    ) {
-        const terminalTokens = options.terminalTokens ?? 890_000
-        const state = createSessionState()
-        state.sessionId = "ses_test"
-        state.agentName = "test-agent"
-        const identity = { providerId: "anthropic", modelId: "claude-test", apiModelId: null }
-        establishTestOrdinaryEpoch(state, identity)
-        state.modelLimitsFor = identity
-        state.contextAwareness.activated = true
-        state.contextAwareness.managementPhaseActive = true
-        state.managementPhaseActiveLastStep = true
-        state.phaseReason = options.phaseReason ?? "optimization-checkpoint"
-        state.modelContextLimit = 1_000_000
-        state.modelInputLimit = 1_000_000
-        state.contextAwareness.usableCapacity = 1_000_000
-        state.lastUserMessageId = "u-current"
-        stageOperation(state, {
-            tool: "prune",
-            callIDs: ["call-relief"],
-            plannedDelta,
-            origins: new Map(),
-        })
-
-        const earlierParts = [
-            makeToolPart("call-relief", "read", "relief output ".repeat(1_000)),
-        ]
-        if (options.withholdableCandidate) {
-            earlierParts.push(makeToolPart("call-withhold", "read", bigOutput(5_000)))
-        }
-        const earlier = makeAssistantMessage("a-001", earlierParts)
-        const terminal = makeAssistantWithTokens("a-002", terminalTokens)
-        terminal.info.providerID = identity.providerId
-        terminal.info.modelID = identity.modelId
-        terminal.info.finish = options.finish ?? "stop"
-        terminal.info.tokens.reasoning = 120_000
-        const current = makeUserMessage("u-current")
-        // The factor above only reaches a CLAUDE route; the default `test/test-model` resolves
-        // `bytelen` whatever the factor is. `resolveOverflowCounterIdentity` reads the LAST user
-        // message, so this is the one that decides the projection's arithmetic.
-        current.info.model = { providerID: "anthropic", modelID: "claude-test" }
-        const messages = [makeUserMessage("u-old"), earlier, terminal, current]
-        establishTestAcceptedReading(state, terminal)
-        const config = makeConfig("event-gated")
-        config.compactionAuto = false
-        config.contextAwareness.stepProtection = 0
-        // CP-ctx-058 L5a fixes 3 B8 — KEEP THIS FIXTURE'S CURRENCIES COMPATIBLE.
-        //
-        // These CP-042 cases are about PHASE LIFECYCLE GIVEN RELIEF — "queue applied", "phase
-        // closes", "D-close flaps". They are not about accounting compatibility. The default
-        // `test/test-model` route is an unrecognized non-Claude one, so its projection resolves
-        // `bytelen` while this fixture's queue is valued in unscaled LEGACY (no epoch); B8's gate
-        // now correctly REFUSES to auto-apply a legacy-valued queue against a bytes projection,
-        // which is the defect it exists to close — and it would silently turn every case below
-        // into a no-relief case, leaving them asserting a phase contract they no longer reach.
-        //
-        // So the route is made compatible rather than the assertions relaxed: an Anthropic model
-        // at factor 1 resolves the plain `claude2` kind, which IS unscaled legacy arithmetic, so
-        // E and P agree and the queue applies exactly as these cases intend. The retention
-        // behaviour itself is pinned separately by the B8 matrix in `cp058-l5a-fixes.test.ts`.
-        config.contextAwareness.overflowProtection.anthropicTokenFactor = 1
-        const logger = captureLogger()
-        logger.saveContext = async () => {}
-        const sessions = new Map<string, any>([[state.sessionId, state]])
-        const handler = createChatMessageTransformHandler({}, sessions, logger, config)
-
-        await handler({}, { messages })
-
-        return { state, logger, messages, handler }
-    }
-
     it("CP-042 family 3: admitted V plus insufficient relief and no candidate stays open without false discard", async () => {
-        const { state, logger, messages } = await runSameTransformOverflowApply(10_000)
+        const { nativeResetFloor } = await import("./native-reset-floor-fixture")
+        const actual = await nativeResetFloor(17000, { reset: false, managementThreshold: 90,
+            initialTotal: 18200, excludeReads: true })
+        const { state } = actual
 
-        assert.equal(state.outputAuthority.outputs.revisions["call-relief"].revisions.at(-1).representation.kind, "prune", "queue applied")
-        assert.equal(state.stats.totalManageTokens, 10_000)
+        assert.equal(state.outputAuthority.outputs.revisions.call_read.revisions.at(-1)!.representation.kind, "prune", "queue applied")
+        assert.ok(state.stats.totalManageTokens > 0, "Native receipt earns actual, not guessed, relief")
         assert.equal(state.stagedOps.length, 0)
         assert.equal(state.phaseHadManagementTool, true)
         assert.equal(state.lastManagementSucceeded, false, "overflow apply does not grant Tier-3 tool success")
@@ -1658,11 +1579,8 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         assert.equal(state.overflowEventThisStep, true)
         assert.equal(state.lastOverflowProjection?.withheldCount, 0)
         assert.equal(state.lastOverflowProjection?.eligibleCount, 0)
-        assert.equal(
-            state.contextAwareness.lastTokenCount,
-            state.lastOverflowProjection?.projectedTokens,
-            "canonical O is the no-candidate projection",
-        )
+        // R47 retires v1's O-writeback D===P, not the phase/authority assertions.
+        // Native D/N/P use distinct qualified bases (the M2a/C14 witnesses).
         assert.equal(
             state.contextAwareness.managementPhaseActive,
             true,
@@ -1673,140 +1591,80 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         assert.equal(state.turnBoundaryVoluntary, false)
         assert.equal(state.turnBoundaryGeneration, null)
         assert.equal(state.turnBoundaryExit, false)
-        assert.ok(
-            logger.entries.some(
-                (entry: any) =>
-                    entry.message ===
-                    "Post-overflow disposition kept management phase open — PATH A",
-            ),
-        )
         assert.doesNotMatch(
-            collectInjectedText(messages),
+            actual.text,
             /queued operation\(s\) were discarded|Management phase (?:closed|complete)/,
             "applied queue was never misreported as discarded",
         )
-        assert.equal(
-            logger.entries.some(
-                (entry: any) => entry.message === "Tier-2 post-overflow disposition resolved",
-            ),
-            false,
-        )
+        // The old host's PATH-A/Tier-2 log strings are not Native producers.
     })
 
     it("CP-042 family 3: admitted V plus insufficient relief and successful withholding stays open", async () => {
-        const { state, logger, messages } = await runSameTransformOverflowApply(10_000, {
-            withholdableCandidate: true,
-        })
+        const { nativeResetFloor } = await import("./native-reset-floor-fixture")
+        const actual = await nativeResetFloor(17000, { reset: false, managementThreshold: 90, initialTotal: 18200 })
+        const { state } = actual
 
-        assert.equal(state.outputAuthority.outputs.revisions["call-relief"].revisions.at(-1).representation.kind, "prune")
+        assert.equal(state.outputAuthority.outputs.revisions.call_read.revisions.at(-1)!.representation.kind, "prune")
         assert.equal(state.stagedOps.length, 0)
         assert.equal(state.phaseHadManagementTool, true)
         assert.equal(state.lastManagementSucceeded, false)
         assert.equal(state.turnHasUnresolvedManagementRetry, false)
         assert.equal(state.overflowEventThisStep, true)
         assert.ok((state.lastOverflowProjection?.withheldCount ?? 0) >= 1)
-        assert.equal(state.overflowWithheldCallIds.has("call-withhold"), true)
-        assert.equal(
-            state.contextAwareness.lastTokenCount,
-            state.lastOverflowProjection?.projectedTokens,
-            "canonical O is the post-withholding projection",
-        )
+        assert.equal(state.overflowWithheldCallIds.has("call_spare"), true)
+        // Current Native accounting does not install legacy O as D.
         assert.equal(state.contextAwareness.managementPhaseActive, true)
         assert.equal(state.cooldownPending, false)
         assert.equal(state.lastExitTier, null)
         assert.equal(state.turnBoundaryExit, false)
         assert.equal(state.turnBoundaryGeneration, null)
-        assert.ok(
-            logger.entries.some(
-                (entry: any) =>
-                    entry.message === "Post-overflow disposition kept management phase open — PATH A",
-            ),
-        )
-        assert.equal(
-            logger.entries.some(
-                (entry: any) => entry.message === "Tier-2 post-overflow disposition resolved",
-            ),
-            false,
-        )
         assert.doesNotMatch(
-            collectInjectedText(messages),
+            actual.text,
             /queued operation\(s\) were discarded|Management phase (?:closed|complete)/,
         )
     })
 
     it("CP-042: sufficient same-transform queue relief resolves post-overflow A,!Q and closes", async () => {
-        const { state, logger, messages } = await runSameTransformOverflowApply(120_000)
+        const { nativeVoluntaryFloor } = await import("./native-autonomous-phase-fixture")
+        const { state, text, atFloor } = await nativeVoluntaryFloor(18200, undefined, { total: 16000, reasoning: 3000 })
 
-        assert.equal(state.outputAuthority.outputs.revisions["call-relief"].revisions.at(-1).representation.kind, "prune")
-        assert.equal(state.stats.totalManageTokens, 120_000)
+        assert.equal(state.outputAuthority.outputs.revisions.call_body.revisions.at(-1)!.representation.kind, "prune")
+        assert.ok(state.stats.totalManageTokens > 0, "accepted whole-view delta, not the discarded guessed 120K")
         assert.equal(state.stagedOps.length, 0)
-        assert.equal(state.contextAwareness.managementPhaseActive, false)
-        assert.ok(
-            logger.entries.some(
-                (entry: any) => entry.message === "Tier-2 post-overflow disposition resolved",
-            ),
-        )
-        assert.doesNotMatch(collectInjectedText(messages), /queued operation\(s\) were discarded/)
+        assert.equal(state.contextAwareness.managementPhaseActive, false, JSON.stringify(atFloor))
+        assert.equal(state.contextAwareness.managementCycleCount, 1)
+        assert.doesNotMatch(text, /queued operation\(s\) were discarded/)
     })
 
     it("CP-ctx-073: autonomous relief does not arm explicit completion on the following step", async () => {
-        const { state, messages, handler } = await runSameTransformOverflowApply(120_000, {
-            phaseReason: "capacity-threshold",
-            finish: "tool-calls",
-        })
-        assert.equal(state.outputAuthority.outputs.revisions["call-relief"].revisions.at(-1).representation.kind, "prune")
-        assert.equal(state.stats.totalManageTokens, 120_000)
-        assert.equal(state.stagedOps.length, 0)
-        assert.equal(state.executeCompletedPendingExit, false, "autonomous apply is not explicit execute")
-        assert.equal(state.contextAwareness.managementPhaseActive, true)
-        assert.equal(state.cooldownPending, false)
-
-        const later = makeAssistantWithTokens("a-003", 10_000)
-        later.info.providerID = "anthropic"
-        later.info.modelID = "claude-test"
-        later.info.finish = "tool-calls"
-        messages.push(later)
-        await handler({}, { messages })
-
-        assert.equal(state.contextAwareness.lastTokenCount, 10_000, "the next provider reading reconciled")
-        assert.equal(state.executeCompletedPendingExit, false)
-        assert.equal(state.contextAwareness.managementPhaseActive, true, "no capacity, execute, terminal or sunset close")
-        assert.equal(state.lastExitTier, null)
-        assert.equal(state.cooldownPending, false)
-        assert.equal(state.contextAwareness.managementCycleCount, 0, "credit awaits a qualified close")
+        // R47: real Core queue/proof and later bound usage. All policy assertions
+        // remain in this named witness; its credit is actual, not plannedDelta.
+        const { nativeAutonomousPhase } = await import("./native-autonomous-phase-fixture")
+        await nativeAutonomousPhase()
     })
 
     it("CP-042 watchpoint: capacity D-close flaps into re-entry while O-hold does not", async () => {
-        const closed = await runSameTransformOverflowApply(120_000, {
-            phaseReason: "capacity-threshold",
-            terminalTokens: 890_000,
-        })
-        assert.equal(closed.state.contextAwareness.managementPhaseActive, false)
-        assert.equal(closed.state.contextAwareness.managementCycleCount, 1)
-        assert.equal(closed.state.capacityManagementOccurred, true)
-        assert.equal(closed.state.resetNoticeShown, false, "E.12 becomes eligible after close")
+        const { nativeVoluntaryFloor } = await import("./native-autonomous-phase-fixture")
+        const closed = await nativeVoluntaryFloor(18200, 19000, { total: 16000, reasoning: 3000 })
+        assert.equal(closed.atFloor.management, false, JSON.stringify(closed.atFloor))
+        assert.equal(closed.atFloor.cycles, 1)
+        assert.equal(closed.atFloor.capacityEvidence, true)
+        assert.equal(closed.atFloor.resetNoticeShown, false, "E.12 becomes eligible after close")
+        assert.equal(closed.after.management, true, "the genuine later bound D re-enters")
+        assert.equal(closed.after.cycles, 1)
+        assert.equal(closed.after.capacityEvidence, true)
+        assert.equal(closed.after.resetNoticeShown, true)
+        assert.equal(closed.after.anchor, 19000)
+    })
 
-        const reentryReading = makeAssistantWithTokens("a-003", 920_000)
-        reentryReading.info.providerID = "anthropic"
-        reentryReading.info.modelID = "claude-test"
-        reentryReading.info.finish = "tool-calls"
-        closed.messages.push(reentryReading)
-        await closed.handler({}, { messages: closed.messages })
-        assert.equal(closed.state.contextAwareness.managementPhaseActive, true, "raw D re-enters")
-        assert.equal(closed.state.contextAwareness.managementCycleCount, 1)
-        assert.equal(closed.state.capacityManagementOccurred, true)
-        assert.equal(closed.state.resetNoticeShown, true, "re-entry surfaces E.12 eligibility")
-        assert.equal(closed.state.accumulationAnchor, 920_000, "entry re-anchors to ordinary D")
-
-        const held = await runSameTransformOverflowApply(10_000, {
-            phaseReason: "capacity-threshold",
-            terminalTokens: 920_000,
-        })
+    it("CP-042 watchpoint control: genuine insufficient queue-only relief holds capacity without a false close", async () => {
+        const { nativeVoluntaryFloor } = await import("./native-autonomous-phase-fixture")
+        const held = await nativeVoluntaryFloor(19800)
         assert.equal(held.state.contextAwareness.managementPhaseActive, true)
         assert.equal(held.state.contextAwareness.managementCycleCount, 0)
         // CP-036 R-4 — these two flipped, and the flip IS the repair.
         //
-        // This is the pinned-phase case: a nonempty overflow queue applied (10K of relief),
+        // This is the pinned-phase case: a nonempty overflow queue applied actual body relief,
         // but the relief was insufficient, so the phase HOLDS and never exits. Under the old
         // exit-time recording these read false — evidence could only be set when a phase
         // closed, so management applied inside a phase that never closes could never establish
@@ -1951,29 +1809,34 @@ describe("hooks: overflow warning emission and input-boundary display retarget",
         return prompts
     }
 
-    it("emits prevention-failed warnings via ignored user-visible messages only on prevention-failed", async () => {
-        const state = warningState()
-        const config = quietConfig()
-        config.contextAwareness.overflowProtection.excludedTools = ["task"]
-        const messages = [
-            makeUserMessage("u1"),
-            makeAssistantWithTokens("a1", 48_000, [
-                makeToolPart("call-task", "task", bigOutput(8_000)),
-            ]),
-        ]
-
-        const prompts = await runTransform(state, config, messages)
-
-        assert.deepEqual(promptTexts(prompts), [WARNING_PREVENTION_FAILED])
-        assert.equal(prompts[0].body.noReply, true, "warning is user-visible but no-reply")
-        assert.equal(prompts[0].body.parts[0].ignored, true, "warning does not enter model context")
-
-        const quietState = warningState(20_000)
-        const quietPrompts = await runTransform(quietState, quietConfig(), [
-            makeUserMessage("u1"),
-            makeAssistantWithTokens("a1", 20_000),
-        ])
-        assert.deepEqual(quietPrompts, [], "non-prevention-failed/no-overflow emits no warning")
+    it("no accepted batch: excluded reads produce no overflow directive, after-floor capture or overflow-owned phase", async () => {
+        // CP074 §2.9: no accepted batch means no owner directive. The old ignored-user
+        // warning carrier is retired. Native/Core's late-none + visible provider-error
+        // termination remains an OWED execution witness, not proved by this component test.
+        const { createA3Fixture } = await import("./host-v2-a3-phaseb-fixture")
+        for (const pressure of [false, true]) {
+            const h = await createA3Fixture({ carrier: "allow", initialTotal: pressure ? 48000 : 20000,
+                model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+                change(config) { config.contextAwareness.overflowProtection.excludedTools = ["read"] } })
+            try {
+                h.window(pressure ? 50000 : 1000000)
+                const first = await h.prepare("msg_no_batch", 0, { finish: false })
+                assert.equal(h.services.accounting.getFrame(h.sid)!.counter.kind, "o200kBaseLiteral")
+                assert.equal(first.projection.overTrigger, pressure, "matched under-trigger / over-trigger requests")
+                assert.equal(h.state().stagedOps.length, 0)
+                const records = h.core.drive.snapshot().entries
+                const result = await h.floor(first)
+                assert.equal(result.floor.accepted, "none", "actual Core accepted no recovery batch")
+                const after = await h.prepare("msg_no_batch", 0, { promote: false })
+                assert.deepEqual(h.core.drive.snapshot().entries, records)
+                assert.equal(h.services.floorFacts(h.sid), undefined)
+                assert.equal(h.calls.afterFloor, 0)
+                assert.equal(h.state().overflowEventThisStep, false)
+                assert.notEqual(h.state().phaseReason, "overflow", "ordinary capacity policy is a separate entry path")
+                assert.equal(h.state().overflowWithheldCallIds.size, 0)
+                assert.doesNotMatch([...after.tail, ...h.writes.map((write) => write.text)].join("\n"), /OVERFLOW-THRESHOLD/)
+            } finally { await h.close() }
+        }
     })
 
     it("does not emit a false overflow warning for a huge PNG data URL in an otherwise-safe request", async () => {
@@ -1997,84 +1860,36 @@ describe("hooks: overflow warning emission and input-boundary display retarget",
     })
 
     it("emits the compaction-on warning once per session, and never when compactionAuto is false", async () => {
-        const config = makeConfig("event-gated")
-        config.contextAwareness.thresholds = { advisory: 0, managementPhase: 0, critical: 0 }
-        const state = warningState(20_000)
-        const { client, prompts } = fakePromptClient()
-        const sessions = new Map<string, any>([["ses_test", state]])
-        const handler = createChatMessageTransformHandler(client, sessions, fakeLogger(), config)
-
-        await handler({}, { messages: [makeUserMessage("u1"), makeAssistantWithTokens("a1", 20_000)] })
-        await handler({}, { messages: [makeUserMessage("u1"), makeAssistantWithTokens("a2", 20_000)] })
-        await handler(
-            {},
-            {
-                // CP-ctx-068 R3 step 1: a COMPLETED compaction - the compaction user message,
-                // then the finished summary naming it as parent.
-                messages: [
-                    makeUserMessage("u1"),
-                    {
-                        info: {
-                            id: "compaction-1",
-                            sessionID: "ses_test",
-                            role: "user",
-                            time: { created: Date.now() + 500 },
-                            agent: "build",
-                            model: { providerID: "test", modelID: "test-model" },
-                        },
-                        parts: [{ id: "compaction-1_p", type: "compaction", auto: true }],
-                    },
-                    {
-                        info: {
-                            id: "summary-1",
-                            sessionID: "ses_test",
-                            role: "assistant",
-                            summary: true,
-                            finish: "stop",
-                            parentID: "compaction-1",
-                            time: { created: Date.now() + 1_000 },
-                        },
-                        parts: [],
-                    },
-                ],
-            },
-        )
-
-        assert.deepEqual(promptTexts(prompts), [WARNING_COMPACTION_ON])
-        assert.equal(state.compactionMisconfigWarned, true, "one-shot flag survives compaction")
-
-        const offConfig = quietConfig()
-        const offPrompts = await runTransform(warningState(20_000), offConfig, [
-            makeUserMessage("u1"),
-            makeAssistantWithTokens("a1", 20_000),
-        ])
-        assert.deepEqual(offPrompts, [], "explicit compactionAuto=false suppresses degraded-mode warning")
+        const { witnessCompactionWarning } = await import("./native-compaction-warning-fixture")
+        await witnessCompactionWarning()
     })
 
     it("runs overflow preflight accounting when contextAwareness is disabled", async () => {
-        const state = createSessionState()
-        state.sessionId = "ses_test"
-        state.modelContextLimit = 50_000
-        state.modelInputLimit = 50_000
-        state.resolvedMode = "optimize"
-        state.lastUserMessageId = "u1"
-        const config = quietConfig()
-        config.contextAwareness.enabled = false
-        const readPart = makeToolPart("call-read", "read", bigOutput(8_000))
-
-        const transformed = [
-            makeUserMessage("u1"),
-            makeAssistantWithTokens("a1", 48_000, [readPart]),
-        ]
-        await runTransform(state, config, transformed)
-
+        const { createA3Fixture, tool } = await import("./host-v2-a3-phaseb-fixture")
+        const h = await createA3Fixture({ carrier: "allow", initialTotal: 48000,
+            model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+            change(config) { config.contextAwareness.enabled = false } })
+        try {
+        h.window(50000)
+        const raw = bigOutput(8_000)
+        await h.complete("msg_overflow_only", undefined, [tool("call_read_overflow", raw)])
+        const before = await h.prepare("msg_overflow_only_request", 0, { finish: false })
+        assert.equal(before.projection.overTrigger, true)
+        assert.equal((await h.floor(before)).floor.accepted, "commit")
+        const after = await h.prepare("msg_overflow_only_request", 0, { promote: false, finish: false })
+        const state = h.state()
         assert.notEqual(state.contextAwareness.lastTokenCount, null, "preflight seeded base tokens")
-        assert.equal(state.overflowWithheldCallIds.has("call-read"), true)
-        assert.match(JSON.stringify(transformed), /ICM withheld this tool output/)
-        assert.equal(readPart.state.output, bigOutput(8_000), "projection leaves the original raw part untouched")
+        assert.equal(state.overflowWithheldCallIds.has("call_read_overflow"), true)
+        const shown: any = after.event.messages.flatMap((message) => message.content)
+            .find((part) => part.type === "tool-result" && part.id === "call_read_overflow")
+        assert.equal(shown?.result.type, "text", "the actual host converter presents a text tool result")
+        assert.match(shown.result.value, /ICM withheld this tool output/)
+        const original: any = (await h.context.bodies(h.sid, ["msg_overflow_only" as any], { presented: false }))[0]
+        assert.equal(original.content[0].state.content[0].text, raw, "projection leaves the original raw part untouched")
         assert.equal(state.phaseReason, "overflow")
         assert.notEqual(state.ordinaryCounterEpoch, null, "overflow-only establishes queue currency")
         assert.notEqual(state.ordinaryReadingIdentity, null)
+        } finally { await h.close() }
     })
 
     it("establishes overflow-only queue currency without running ordinary phase logic", async () => {
@@ -2282,13 +2097,24 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
     }
 
     it("M1: promote status survives updateContextUsage clearing cliManagementOccurredLastStep", async () => {
-        const state = midPhaseState()
+        // R47: exercise the actual Native consumer, not a copy of v1's post-inject
+        // cleanup. As in the original test, the completed CLI hook's two flags
+        // are inputs; this does not claim Native CLI authorization was tested.
+        const { createA3Fixture, texts } = await import("./host-v2-a3-phaseb-fixture")
+        const h = await createA3Fixture({ carrier: "allow" })
+        try {
+        await h.prepare("msg_cli_status_warm")
+        const state = h.state()
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = true
+        state.managementPhaseActiveLastStep = true
+        state.contextAwareness.managementPhaseShown = true
+        state.phaseReason = "capacity-threshold"
         // Simulate the promote command handler having run in the prior hook:
         state.cliManagementOccurredLastStep = true // sunset-reset (updateContextUsage consumes it)
         state.managementStatusDueThisStep = true // status (the audit M1 fix)
-        const out = { messages: tokenMessages("u1") }
-        const logger = capturingLogger()
-        await driver(state, logger)({}, out)
+        const current = await h.prepare("msg_cli_status")
+        const injected = texts(current.event.tail ?? []).join("\n")
         // AUDIT S6 EXTENDED: the audit named the NEGATIVE's assertions as non-discriminating. The
         // positive's were too, and for the reason §3.4 gives - `midPhaseState` sets the phase
         // ACTIVE, so `carrierTakesFigure` holds and `inject.ts:1581`'s else-branch puts a figure on
@@ -2298,12 +2124,12 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         // discriminator last, so a mutation suppressing status injection shows the proxy PASSING
         // while only the path check fails - the blindness, demonstrated rather than asserted.
         assert.match(
-            collectInjectedText(out.messages),
+            injected,
             STATUS,
             "a figure is present - but see below: on a management step the CARRIER supplies one",
         )
         assert.ok(
-            logger.entries.some((e: any) => e.message === "Context status injected"),
+            h.logs.some((e) => e.message === "Context status injected"),
             "status injection must actually run for the promote event",
         )
         assert.equal(
@@ -2312,6 +2138,7 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
             "sunset flag consumed by updateContextUsage (before inject) — why a separate status flag is needed",
         )
         assert.equal(state.managementStatusDueThisStep, false, "status flag consumed after inject")
+        } finally { await h.close() }
     })
 
     it("M1 regression: cliManagementOccurredLastStep ALONE no longer carries status in the real pipeline", async () => {
@@ -2354,27 +2181,50 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
     })
 
     it("M2: icm-cmd reset → next transform injects status AND the reset manageable-items list", async () => {
-        const state = midPhaseState()
-        // CP-036 §3.1 — entry is authorized by the shared predicate, not by the notice latch
-        // (R-1/DD-2). The real prerequisite is capacity-conditioned management having applied.
-        state.capacityManagementOccurred = true
-        state.contextAwareness.lastTokenCountProvenance = "derived"
+        const { createA3Fixture, tool, texts } = await import("./host-v2-a3-phaseb-fixture")
+        const { createPruneTool } = await import("../lib/tools/prune")
+        const { createIcmV2CommandServices } = await import("../lib/host/v2/command-services")
+        const { appendNativeShellReset } = await import("../lib/host/v2/reset")
+        const h = await createA3Fixture({ carrier: "allow", initialTotal: 18200,
+            model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+            change(config) { config.contextAwareness.thresholds.managementPhase = 90 } })
+        try {
+        h.window(20000)
+        await h.prepare("msg_cli_reset_warm")
+        const args = { ids: ["msg0001-body"] }
+        await h.prepare("msg_cli_capacity_stage")
+        await h.complete("msg_cli_capacity_stage", undefined, [tool("call_cli_prune", "queued", "prune", args)])
+        await createPruneTool(h.toolContext).execute(args, h.invocation("msg_cli_capacity_stage", "call_cli_prune"))
+        const before = await h.prepare("msg_cli_capacity_apply", 0, { finish: false })
+        assert.equal((await h.floor(before)).floor.accepted, "commit")
+        await h.prepare("msg_cli_capacity_apply", 0, { promote: false, finish: false })
+        const state = h.state()
+        assert.equal(state.capacityManagementOccurred, true, "real accepted capacity management earns reset eligibility")
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        const messageID = "msg_cli_reset", callID = "call_cli_reset"
+        await h.prepare(messageID)
+        await h.complete(messageID, undefined, [tool(callID, "pending", "shell", { command: "icm-cmd reset" })])
+        const commands = createIcmV2CommandServices({ context: h.context, config: h.config,
+            logger: h.toolContext.logger, activation: { closed: false },
+            getSlot: (sid) => h.runtime.owner.sessions.get(sid) })
+        const authority = await commands.authorize({ command: "reset", args: [], sessionId: h.sid,
+            messageID, shellSource: "tool", invokerCallId: callID })
         const retainedCount = state.contextAwareness.lastTokenCount
+        const retainedProvenance = state.contextAwareness.lastTokenCountProvenance
 
-        // Run the real reset command handler — it sets managementStatusDueThisStep + phase state.
+        // Actual Native authorization/candidate commit and real reset transition;
+        // no legacy sidecar persistence or fabricated eligibility/phase verdict.
         const resetResult = await handleReset({
-            client: {},
-            state,
-            config: cfg(),
-            logger: fakeLogger(),
-            sessionId: "ses_test",
-            messages: [],
+            client: h.toolContext.client, state, config: h.config, logger: h.toolContext.logger,
+            sessionId: h.sid, messages: await commands.readMessages(h.sid, authority.check), invoker: authority.invoker,
+            check: authority.beforeInstall,
+            persistCandidate: (candidate) => authority.persistCandidate("reset", candidate),
         })
         assert.equal(resetResult.success, true, "reset accepted")
         assert.equal(state.contextAwareness.lastTokenCount, retainedCount, "in-session reset retains count")
         assert.equal(
             state.contextAwareness.lastTokenCountProvenance,
-            "derived",
+            retainedProvenance,
             "in-session reset retains count provenance",
         )
         assert.equal(state.managementStatusDueThisStep, true, "reset flagged status due")
@@ -2384,9 +2234,12 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
             "phase was already active → entry flag will be false (the M2 condition)",
         )
 
-        const out = { messages: tokenMessages("u1") }
-        await driver(state)({}, out)
-        const injected = collectInjectedText(out.messages)
+        const after: any = { tool: "shell", status: "completed", sessionID: h.sid, id: callID,
+            result: { content: resetResult.message, metadata: { truncated: false } } }
+        assert.equal(appendNativeShellReset(after, new Map([[h.sid, state]]), h.toolContext.logger), true)
+        await h.complete(messageID, undefined, [tool(callID, after.result.content, "shell", { command: "icm-cmd reset" })])
+        const current = await h.prepare("msg_cli_after_reset")
+        const injected = texts(current.event.tail ?? []).join("\n")
         assert.equal(state.managementPhaseEntryThisStep, false, "confirmed: not an entry step")
         // CP-ctx-047 step 6: the M2 fix is that a RESET on a non-entry step still brings the figure
         // alongside the management carrier. The list was how the carrier's presence was observed;
@@ -2396,6 +2249,7 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         assert.match(injected, STATUS, "status accompanies the reset carrier (the M2 fix)")
         assert.match(injected, /MANAGEMENT PHASE/, "the management carrier rode after reset")
         assert.equal(state.managementStatusDueThisStep, false, "status flag consumed after inject")
+        } finally { await h.close() }
     })
 })
 

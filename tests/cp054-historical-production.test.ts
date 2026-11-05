@@ -3,12 +3,12 @@ import { test } from "node:test"
 import { spawnSync } from "node:child_process"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
-import { productionFixture, message, text, toolPart, observe, forkAndCold, RENDER_NOW } from "./cp054-production-fixture.js"
+import { productionFixture, message, text, toolPart, observe, projectedForkAndCold as forkAndCold, RENDER_NOW } from "./cp054-production-fixture.js"
 import { getSessionFilePath, saveSessionState } from "../lib/state/persistence.js"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { createCompressTool } from "../lib/tools/compress.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
-import { assignMessageRefs } from "../lib/message-ids.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
@@ -151,7 +151,7 @@ async function coherent(subject: Awaited<ReturnType<typeof subjects>>[number], r
     assert.deepEqual(observe({ ...subject, state: cold }, raw).model, result.model)
 }
 
-test("U-H: actual mixed historical/exact chain follows suffix undo through save/restart and public fork", async () => {
+test("U-H: actual mixed historical/exact chain follows suffix undo through save/restart and pure fork projection", async () => {
     const f = await mixedChain()
     for (const subject of await subjects(f)) {
         await coherent(subject, subject.raw, [3])

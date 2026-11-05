@@ -55,7 +55,7 @@ import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
 import { CoreRecordReadRefusal, CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
 import { recordTestPolicy } from "./host-v2-record-test-policy"
-import { commitIcmV2State } from "../lib/host/v2/state-commit"
+import { commitIcmV2State, icmApplication } from "../lib/host/v2/state-commit"
 import {
     classifyAsyncCallbacks,
     callbackEnvelopePrefix,
@@ -164,6 +164,72 @@ async function setup(rows: CoreRow[], labels = false) {
     await core.drive.enroll(facts())
     return core
 }
+test("M2b warm read: an overtaken policy read cannot lower the revision or install an older graph", async () => {
+    const core = await setup(sourceRows())
+    const entry = slot()
+    entry.ownerState.writerSessionID = SESSION
+    const graph = entry.policy!.outputAuthority
+    const newer = { ...entry.ownerState, checkpointEpoch: 17, blockLabelHighWater: 43 }
+    let revision = -1
+    const wrapped: RecordCore = {
+        ...core.domain,
+        view: async (session, options) => {
+            const view = await core.domain.view(session, options)
+            revision = view.revision + 1
+            entry.latestViewRevision = revision
+            entry.ownerState = newer
+            return view
+        },
+    }
+    await assert.rejects(
+        readPolicyView(wrapped, SESSION, entry, config(), logger),
+        CorePreInstallRefusal,
+    )
+    assert.equal(entry.latestViewRevision, revision)
+    assert.equal(entry.ownerState, newer)
+    assert.equal(entry.policy!.outputAuthority, graph)
+})
+test("M2b warm read: an equal-revision policy read still publishes its fresh graph", async () => {
+    const core = await setup(sourceRows())
+    const entry = slot()
+    entry.ownerState.writerSessionID = SESSION
+    entry.latestViewRevision = (await core.domain.view(SESSION, { presented: false })).revision
+    let read!: Awaited<ReturnType<typeof readPolicyView>>
+    await assert.doesNotReject(async () => {
+        read = await readPolicyView(core.domain, SESSION, entry, config(), logger)
+    })
+    assert.equal(entry.latestViewRevision, read.basis.revision)
+    assert.ok(entry.policy!.messageRefs.byRawId.has(id("goal")))
+    assert.ok(read.messages.some((message) => message.info.id === id("body")))
+})
+test("M2b warm read: installing K8 syncs unmoved kernel history while preserving unstored stats", async () => {
+    const core = await setup(sourceRows())
+    const entry = slot()
+    entry.ownerState.writerSessionID = SESSION
+    entry.policy!.stats = { manageTokenCounter: 3, totalManageTokens: 4 }
+    const view = await core.domain.view(SESSION, { presented: false })
+    const state = {
+        ...entry.ownerState,
+        checkpointEpoch: 9,
+        resetCount: 5,
+        stats: { manageTokenCounter: 33, totalManageTokens: 44 },
+    }
+    assert.equal(
+        (
+            await core.domain.commit(SESSION, {
+                base: view.revision,
+                author: { kind: "preparation" },
+                records: [],
+                state: encodeIcmV2State(state),
+            })
+        ).ok,
+        true,
+    )
+    await readPolicyView(core.domain, SESSION, entry, config(), logger)
+    assert.equal(entry.policy!.checkpointEpoch, 9)
+    assert.equal(entry.policy!.resetCount, 5)
+    assert.deepEqual(entry.policy!.stats, { manageTokenCounter: 3, totalManageTokens: 4 })
+})
 const sourceRows = () => [
     row(1, "goal", "user", { text: "goal" }),
     row(2, "body", "assistant", {
@@ -1244,7 +1310,7 @@ test("T-COMP-6/7 fresh state-only base and invocation-local basis; explicit refu
         outputAuthority: finished.graph,
         manage: { ...state.policy!.manage, regionRevisions: {} },
     }
-    await bridge.commitPolicyGraph({
+    const outcome = await bridge.commitPolicyGraph({
         sessionID: SESSION,
         basis: fresh.basis,
         projected,
@@ -1252,6 +1318,22 @@ test("T-COMP-6/7 fresh state-only base and invocation-local basis; explicit refu
         callID: "call_EXECUTE",
         effects: { totalDelta: 12, preAnchorDelta: 10, postAnchorDelta: 2 } as any,
     })
+    assert.ok(outcome)
+    assert.equal(typeof outcome.beforeInstall, "function")
+    assert.equal(typeof outcome.installed, "function")
+    outcome.beforeInstall!()
+    const operation = icmApplication(state)
+    assert.ok(operation)
+    // This boundary consumer adopts real Core readback, not queue/HOLD effects;
+    // the public execute tests exercise the retained accounting installer.
+    await readPolicyView(core.domain, SESSION, state, config(), logger, undefined, undefined, operation)
+    assert.equal(state.policy!.outputAuthority.outputs.revisions.call_body_123.revisions.at(-1)!.representation.kind, "prune")
+    assert.equal(state.ownerState.checkpointEpoch, 2)
+    assert.equal(state.policy!.stagedOps, retained)
+    assert.equal(icmApplication(state), operation)
+    outcome.beforeInstall!()
+    outcome.installed!()
+    assert.equal(icmApplication(state), undefined)
     assert.ok(
         (await core.domain.view(SESSION, { presented: false })).records.some(
             (entry) => entry.kind === "replace",
@@ -1273,9 +1355,13 @@ test("T-COMP-6/7 fresh state-only base and invocation-local basis; explicit refu
         }),
         CorePreInstallRefusal,
     )
+    assert.equal(state.policy!.stagedOps, retained)
+    assert.equal((await core.domain.view(SESSION, { presented: false })).commits.length, saved.commits.length)
 })
 
 test("C-7 real normalization: correction identifies the applied revision; post-acceptance failures stay accepted", async () => {
+    // Scalar fixture billing identifies its arithmetic; actual accounting is qualified separately.
+    const price = (total: number) => ({ counter: "fixture-characters", total, pre: total, post: 0 })
     for (const failure of ["none", "read", "revalue", "correction"] as const) {
         const core = await setup(
                 [...sourceRows(), row(4, "floor_tail", "synthetic", { text: "floor" })].sort(
@@ -1288,7 +1374,7 @@ test("C-7 real normalization: correction identifies the applied revision; post-a
             graph: structuredClone(current.basis.policyGraph.graph),
             regions: {},
             state: state.ownerState,
-            delta: { total: 1 },
+            delta: price(1),
         }
         finished.graph.legacyCompressedMessageIds = [id("body"), id("floor_tail")]
         // A same-revision raw arrival makes the interior row Core's latest goal, unknown to the compiler.
@@ -1323,7 +1409,7 @@ test("C-7 real normalization: correction identifies the applied revision; post-a
                     if (failure === "revalue") throw new Error("post-acceptance counter failed")
                     return {
                         state: { ...state.ownerState, checkpointEpoch: 3 },
-                        delta: { total: 2 },
+                        delta: price(2),
                     }
                 },
             },
@@ -1335,7 +1421,7 @@ test("C-7 real normalization: correction identifies the applied revision; post-a
             assert.equal(result.correction?.ok, true)
             assert.deepEqual(saved.commits.at(-1)!.delta, {
                 correctsRevision: result.result.ok && result.result.revision,
-                value: { total: 2 },
+                value: price(2),
             })
         } else {
             assert.ok(result.normalizationError, failure)

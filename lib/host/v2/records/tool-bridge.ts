@@ -19,6 +19,8 @@ import type { OverflowTokenCounter } from "../../../token-utils"
 import type { PolicyBasis } from "../policy-view"
 import type { FinishedGraph } from "./compile"
 import type { CoreRecord } from "./types"
+import { beginIcmApplication, type IcmV2Application } from "../state-commit"
+import { planWithholdingRecovery, type WithholdingPublicationFence } from "../withholding"
 
 /** The accounting kernel prices the whole G/G' views with these ACTUAL input
  * overlays, not by re-running render-time CP-077 during its hiding lag. */
@@ -83,6 +85,16 @@ async function beforeWrite<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /** C-5/M2 elects when to install these hooks; no registration, binding switch or dispatch here. */
+async function applying<T>(core: RecordCore, sessionID: string, slot: RecordsSession, work: (operation: IcmV2Application) => Promise<T>): Promise<T> {
+    const operation = beginIcmApplication(core, sessionID, slot)
+    try { return await work(operation) }
+    catch (error) {
+        if (!operation.dispatched || slot.released) operation.finish()
+        else { try { operation.suspend() } catch { operation.finish() } }
+        throw error
+    }
+}
+
 export function recordsToolBridge(
     core: RecordCore,
     getSlot: (sessionID: string) => RecordsSession,
@@ -94,8 +106,10 @@ export function recordsToolBridge(
         revalue: (
             sessionID: string,
             view: CoreView,
-        ) => Promise<{ state: IcmV2State; delta: unknown }>
+            revision: number,
+        ) => Promise<{ state: IcmV2State; delta: unknown; effects?: AppliedEffectsRecord }>
         valueApplication?: (input: RecordApplicationValuation) => Promise<RecordApplicationValued>
+        publicationFence?: WithholdingPublicationFence
         applied?: (
             sessionID: Session.ID,
             plan: AppliedCallPlan,
@@ -115,7 +129,7 @@ export function recordsToolBridge(
                 },
             }
         },
-        async commitPolicyGraph(input) {
+        commitPolicyGraph: (input) => applying(core, input.sessionID, getSlot(input.sessionID), async (operation) => {
             const slot = getSlot(input.sessionID),
                 basis = input.basis
             if (!basis)
@@ -127,7 +141,7 @@ export function recordsToolBridge(
                 messageID: input.authorMessageID as SessionMessage.ID,
                 callID: input.callID,
             }
-            const finished: FinishedGraph = {
+            let finished: FinishedGraph = {
                 graph: input.projected.outputAuthority,
                 regions: input.projected.manage.regionRevisions,
                 state: ownerState(slot, input.projected),
@@ -137,7 +151,10 @@ export function recordsToolBridge(
                     post: input.effects.postAnchorDelta,
                 },
             }
+            let publication: (() => Promise<unknown>) | undefined
             const { plan, committed, effects } = await beforeWrite(async () => {
+                finished = { ...finished, withholding: planWithholdingRecovery(basis, finished, slot.policy!, config, logger) }
+                publication = options.publicationFence?.(input.sessionID as Session.ID, basis, finished)
                 const active = activeAppliedInputs(basis.view)
                 const { counter, suppressed } = options.select(input.sessionID as Session.ID, {
                     kind: "application",
@@ -153,7 +170,7 @@ export function recordsToolBridge(
                     suppressed,
                 )
                 if (!options.valueApplication) {
-                    if (plan.records.length || plan.retire.length)
+                    if (plan.records.length || plan.retire.length || finished.withholding!.retire.length)
                         throw new CorePreInstallRefusal(
                             "ICM applied-call application requires the whole-view accounting kernel",
                         )
@@ -183,7 +200,7 @@ export function recordsToolBridge(
                     effects: valued.effects,
                 }
             })
-            const { result, correction, normalizationError, notificationError } =
+            const { result, correction, correctionRevision, normalizationError, notificationError, effects: acceptedEffects } =
                 await commitFinishedGraph(
                     core,
                     input.sessionID as Session.ID,
@@ -192,7 +209,9 @@ export function recordsToolBridge(
                     committed,
                     author,
                     {
-                        revalue: (view) => options.revalue(input.sessionID, view),
+                        operation,
+                        beforeCommit: publication && (() => beforeWrite(publication!)),
+                        revalue: (view, revision) => options.revalue(input.sessionID, view, revision),
                         appliedCalls: {
                             plan,
                             accepted: (revision, restoration) =>
@@ -221,7 +240,16 @@ export function recordsToolBridge(
                 logger.warn("ICM application notification failed; the commit is applied", {
                     error: String(notificationError),
                 })
-            return { effects }
-        },
+            if (result.normalized?.length && (correctionRevision === undefined || !acceptedEffects))
+                throw new Error("ICM application is durable but normalization is unsettled; live installation was withheld")
+            return { beforeInstall: () => { operation.check()
+                if (getSlot(input.sessionID) !== slot || Math.max(slot.latestViewRevision ?? 0, slot.accounting?.expectedRevision ?? 0) > (correctionRevision ?? result.revision)) {
+                    operation.suspend()
+                    throw new Error("ICM accepted application lost authority before live installation")
+                }
+            }, installed: operation.finish, effects: acceptedEffects ? { ...effects, ...acceptedEffects,
+                perIntentSummaryAfter: new Map([...effects.perIntentSummaryAfter, ...acceptedEffects.perIntentSummaryAfter]),
+                perIntentSiblingDelta: effects.perIntentSiblingDelta } : effects }
+        }),
     }
 }
