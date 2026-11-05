@@ -629,6 +629,47 @@ test("T-077 application emits earlier-call placeholders in one batch; same-row i
     }
 })
 
+for (const deferred of [false, true])
+test(`P2 QAL optional ${deferred ? "deferred" : "ready"}: a floor refusal starts no replacement job before the next preparation`, async () => {
+    const f = await fixture(deferred, false, !deferred)
+    if (deferred) {
+        // The actual application planner and accepted management commit create a
+        // valid same-author deferred input hide. No hand-built duplicate sibling.
+        const basis = (await readPolicyView(f.domain, SESSION, f.entry, f.cfg, logger)).basis
+        const projected = readRecordGraph({ ...basis.view, records: [{ id: "product", kind: "replace",
+            targets: [mid("body")], authorSeq: 4, authorMessageID: mid("execute"), createdSeq: basis.revision + 1,
+            supersedes: [], masked: false, meta: productRecord(true).meta, record: productRecord(true) }] } as any, basis.mapped)
+        const finished: FinishedGraph = { graph: projected.graph, regions: {}, state: f.entry.ownerState, delta: { wholeView: true } }
+        const author = { kind: "tool-call", messageID: mid("execute"), callID: "call_EXECUTE" } as const
+        const plan = planApplicationAppliedCalls(basis, finished, f.cfg, counter(), author)
+        assert.equal(plan.deferred.length, 1)
+        const accepted = await commitFinishedGraph(f.domain, SESSION, f.entry, basis, finished, author, {
+            revalue: async () => { throw new Error("unexpected normalization") },
+            appliedCalls: { plan, accepted: (revision) => f.driver.applied(SESSION, plan, revision) },
+        })
+        assert.ok(accepted.result.ok, JSON.stringify(accepted.result))
+    } else {
+        await f.pre(); await f.drain()
+        assert.equal(f.driver.status(SESSION).ready, true, "a real optional background plan is waiting")
+    }
+    assert.equal((await f.live()).length, 0)
+    const before = f.batches.length
+    // Classifier/continuation component boundary. The actual C0 prepare-floor
+    // lifetime and later retry are separately exercised by P2 QAL's integration case.
+    f.setRejection({ ok: false, rejected: [{ code: "floor-window" }] })
+    await f.driver.afterRestore(facts(), f.entry)
+    await f.drain()
+    assert.equal(f.batches.length - before, 1, "one refused write, never another attempt in this pass")
+    assert.equal(f.driver.status(SESSION).ready, false, "defer, rather than regenerating the same refused work inside the window")
+    assert.equal(f.driver.status(SESSION).blocked, false)
+    assert.equal(f.warnings.length, 0)
+    assert.equal((await f.live()).length, 0)
+    f.setRejection()
+    await f.quiesce()
+    assert.equal((await f.live()).length, 1, "the valid hide is accepted after a new preparation")
+    assert.equal((await f.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
+})
+
 test("T-077 cold restart reseeds character fallback; no all-history bodies read in reconciliation", async () => {
     const f = await fixture()
     f.setCounter(

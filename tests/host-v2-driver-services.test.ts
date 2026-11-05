@@ -427,10 +427,12 @@ test(`R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E moder
         }
         // The existing Core fixture models a content-mismatch retirement. Its
         // genuine pending restoration predates this old row's later binding.
+        const targetMessageID = afterReturn ? h.core.drive.snapshot().rows.find((row) =>
+            (row.message.metadata as any)?.acf?.copyOf === id("body"))!.message.id : id("body")
         const bornAt = await h.core.domain.view(SESSION, { presented: false })
         assert.ok((await h.core.domain.commit(SESSION, { base: bornAt.revision, author: { kind: "operator" }, records: [{
             id: "r88-refresh-retired", kind: "replace", field: "tool.output",
-            target: { messageID: id("body"), callID: "call_read" }, value: "temporary representation",
+            target: { messageID: targetMessageID, callID: "call_read" }, value: "temporary representation",
         }] })).ok)
         await h.core.drive.retire(["r88-refresh-retired"])
         const view = await h.context.view(SESSION, { presented: false })
@@ -466,7 +468,7 @@ test(`R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E moder
         assert.ok(h.logs.filter((line) => line === "ICM accounting revision refresh").length > refreshes)
         assert.equal(entry.accounting!.prunedThrough, undefined, "the refresh also rejects pre-E pruning")
         assert.deepEqual(entry.accounting!.restorations, [{ revision: retired.retired.rev,
-            targets: [{ messageID: id("body"), callID: "call_read", field: "tool.output" }], carriers: [] }],
+            targets: [{ messageID: targetMessageID, callID: "call_read", field: "tool.output" }], carriers: [] }],
         "the actual refresh reconstructs rather than discharges the native content-changed restoration")
         await h.prepare(reading) // let the existing AP/selection observer consume the new record census once
         for (let repeat = 0; repeat < 2; repeat++) {
