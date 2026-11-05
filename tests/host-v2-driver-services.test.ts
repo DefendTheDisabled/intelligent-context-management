@@ -32,6 +32,51 @@ import { ICM_NOT_MANAGING } from "../lib/host/v2/handover"
 
 import { id, usage, model, body, row, initialRows, request, harness } from "./host-v2-services-fixture"
 
+for (const retired of [true, false])
+test(`P2 cold retirement: warm equals cold for the same reading and request (${retired ? "content-changed" : "no retirement"})`, async () => {
+    let h = await harness()
+    try {
+        const first = await h.prepare(), core = h.core
+        if (retired) {
+            const view = await core.domain.view(SESSION, { presented: false })
+            const result = await core.domain.commit(SESSION, { base: view.revision, author: { kind: "operator" }, records: [{
+                id: "cold_retirement_body", kind: "replace", field: "tool.output",
+                target: { messageID: id("body"), callID: "call_read" }, value: "short observed body",
+            }] })
+            assert.ok(result.ok)
+        }
+        const measured = await core.domain.view(SESSION, { presented: false })
+        await core.drive.prepared({ sessionID: SESSION, assistantMessageID: h.reading.assistantMessageID,
+            attempt: 1, revision: measured.revision, boundary: first.model, request: request([]) })
+        core.drive.reading({ assistantMessageID: h.reading.assistantMessageID, tokens: usage() })
+        const reading = (await core.domain.readings(SESSION, {})).find((value) => value.assistantMessageID === h.reading.assistantMessageID)!
+        assert.ok(reading.seq > measured.enrolledSeq!, "this is an admitted current-enrollment reading, not R88's full-view fallback")
+        await h.prepare(reading)
+        if (retired) await core.drive.retire(["cold_retirement_body"])
+        const event = h.event("cold_retirement_next")
+        // Reuse these exact canonical messages and Sources across activation; no
+        // result-dependent request or fake restoration amount is supplied.
+        const native = { ...request(event.messages), system: event.system }, sources = h.sources(event)
+        const observe = async () => {
+            const facts = await h.prepare(reading), entry = h.owner.sessions.get(SESSION)!
+            const projected = await h.owner.registration.hooks.project({ ...facts,
+                assistantMessageID: event.assistantMessageID!, attempt: 0, request: native, sources })
+            assert.equal(h.services.accounting.getFrame(SESSION)!.counter.kind, "bytelen")
+            return { projected, restorations: structuredClone(entry.accounting!.restorations),
+                enrollment: entry.accounting!.enrolledSeq, revision: entry.accounting!.expectedRevision }
+        }
+        const warm = await observe(), durable = core.drive.snapshot()
+        assert.equal(warm.restorations?.length, retired ? 1 : 0)
+        if (retired) assert.ok(warm.projected.figure > 20_000, "the real warm pricer includes the exposed body")
+        else assert.ok(warm.projected.figure < 11_000, "no restoration debt is manufactured")
+        await h.close()
+        h = await harness(undefined, { core, reading })
+        const cold = await observe()
+        assert.deepEqual(cold, warm, "COLD_RETIREMENT_PROJECTION_EQUAL")
+        assert.deepEqual(core.drive.snapshot(), durable, "activation and projection leave the same durable state intact")
+    } finally { await h.close() }
+})
+
 test("Phase B real services: C0 lifecycle entry, R58 same-view policy/transport figure, D stays the anchor currency", async () => {
     const h = await harness()
     try {

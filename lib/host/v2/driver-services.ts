@@ -481,6 +481,9 @@ export function createIcmV2DriverServices(options: {
                 refreshAccountingFacts(entry, read.basis.view)
                 observeAccountingTemplate(entry.accounting!, read.basis.view.template, read.basis.revision, read.basis.view.state)
                 const facts = restoreSelection.preparation(id)
+                // The equal-revision preparation will not repair these facts again.
+                // Reuse the cold reader's scoped product metadata, not another Core read.
+                await restoreRetirementFacts(entry.accounting!, read.basis.view, enrollmentReading(read.basis.view, facts?.reading))
                 if (facts) await kernel.restoreWork({ ...facts, reading: enrollmentReading(read.basis.view, facts.reading) }, entry, read)
             },
             operationSurvives: (id, operation, view) => operationSurvives(context, id, operation, view),
