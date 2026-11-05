@@ -553,8 +553,8 @@ for (const kind of ["shell", "subagent"] as const) test(`real ${kind} text withh
     } finally { restore() }
 })
 
-for (const race of [undefined, false, true])
-test(`P2 async handover: copied callback stays a real floor candidate with its envelope${race === undefined ? "" : race ? "; changed current proof refuses recovery" : "; historical proof cannot veto recovery"}`, async () => {
+for (const race of [undefined, false, true, "fork", "fork-race"] as const)
+test(`P2 async handover: copied callback stays a real floor candidate with its envelope${race === undefined ? "" : typeof race === "string" ? `; ${race} orphan retirement` : race ? "; changed current proof refuses recovery" : "; historical proof cannot veto recovery"}`, async () => {
     const binding = setHostToolBinding(V2_HOST_BINDING)
     let h: Awaited<ReturnType<typeof servicesHarness>> | undefined
     try {
@@ -566,6 +566,12 @@ test(`P2 async handover: copied callback stays a real floor candidate with its e
         })]))
         t.core.drive.append({ seq: 7, message: decodeRow({ id: id("copy_callback"), type: "synthetic", text,
             description: "work", time: { created: 700 }, metadata: { source: "subagent", childID: child, state: "completed" } }) })
+        if (typeof race === "string") {
+            const head = await t.core.domain.view(SESSION, { presented: false })
+            assert.ok((await t.core.domain.commit(SESSION, { base: head.revision, author: { kind: "operator" },
+                records: [], state: encodeIcmV2State(t.slot.ownerState) })).ok,
+            "an ordinary pre-handover ICM state commit is retained in the fork's physical history")
+        }
         const handover = await t.core.drive.handover({}, { ...t.f(), revision: (await t.core.domain.view(SESSION, { presented: false })).revision })
         assert.ok(handover)
         t.core.drive.returned()
@@ -592,13 +598,48 @@ test(`P2 async handover: copied callback stays a real floor candidate with its e
         assert.ok(record.value.startsWith(text.slice(0, text.indexOf(body))))
         assert.ok(record.value.endsWith(text.slice(text.indexOf(body) + body.length)))
         assert.equal(record.value.includes(body), false)
-        if (race !== undefined) {
+        if (typeof race === "string") {
+            const sessionID = `ses_floor_copy_${race.replace("-", "_")}` as typeof SESSION
+            const fork = t.core.drive.fork({ sessionID, eventID: `evt_floor_copy_${race}`, through: t.core.drive.snapshot().clock })
+            const core = createFake([], { sessionID, snapshot: fork.snapshot, budgets: { preRender: 2000 } })
+            const rows = core.drive.snapshot().rows
+            const launch = rows.find((row) => row.message.type === "assistant" && (row.message.metadata as any)?.acf?.copyOf &&
+                row.message.content.some((part) => part.type === "tool" && part.id === "call_copy_launch"))!.message as any
+            const childView = await core.domain.view(sessionID, { presented: false, bodies: true })
+            const product = childView.records.find((entry) => (entry.meta as any)?.kind === "withholding" && !entry.retired)!
+            assert.ok(product && (product.meta as any).region?.launchSeq === undefined,
+                "the actual floor producer makes this live withholding raw-dependent")
+            assert.equal(rows.filter((row) => row.message.type === "synthetic" && (row.message.metadata as any)?.source === "subagent").length, 2,
+                "the fork retains both the physical original and copied callback")
+            launch.content[0].state.metadata.sessionID = "ses_fork_current_invalid"
+            let restored = false, resetSeen = false
+            h = await servicesHarness(undefined, { sessionID, core,
+                wrapChanges: (next) => async (input) => {
+                    if (race === "fork-race" && !restored) { launch.content[0].state.metadata.sessionID = child; restored = true }
+                    const result = await next(input); resetSeen ||= result.reset; return result
+                } })
+            if (race === "fork-race") {
+                await assert.rejects(h.prepare(), /dependencies changed/)
+                assert.equal(restored, true, "the current copied launch really changed at the publication fence")
+                assert.equal(h.commits.some((batch) => batch.retire?.includes(product.id)), false)
+                await assert.doesNotReject(h.prepare())
+                const after = await core.domain.view(sessionID, { presented: false })
+                assert.equal(h.commits.some((batch) => (batch.delta as any)?.restoration === "fork-orphan-regions"), false)
+                assert.ok(after.records.some((entry) => !entry.retired && (entry.meta as any)?.kind === "withholding" && entry.targets.includes(product.targets[0]!)),
+                    "valid current correlation keeps the callback withheld; normal recovery may rebind its locator to the child session")
+            } else {
+                await assert.doesNotReject(h.prepare(), "physical pre-handover callbacks must not veto current fork orphan retirement")
+                assert.equal(h.commits.filter((batch) => batch.retire?.includes(product.id)).length, 1)
+                assert.ok((await core.domain.view(sessionID, { presented: false })).records.find((entry) => entry.id === product.id)!.retired)
+            }
+            assert.equal(resetSeen, true, "the fresh fork publication coordinator really received an S14 reset")
+        } else if (race !== undefined) {
             const product = view.records.find((entry) => entry.record === record)!
-            let armed = false, polls = 0
+            let armed = false, polls = 0, restored = false
             const launch = t.core.drive.snapshot().rows.find((row) => (row.message.metadata as any)?.acf?.copyOf === id("copy_launch"))!.message as any
             h = await servicesHarness(undefined, { core: t.core, reading: t.f().reading,
                 wrapChanges: (next) => async (input) => {
-                    if (armed && ++polls === 2 && race) launch.content[0].state.metadata.sessionID = child
+                    if (armed && ++polls === 2 && race) { launch.content[0].state.metadata.sessionID = child; restored = true }
                     return next(input)
                 } })
             await h.prepare(t.f().reading)
@@ -623,8 +664,10 @@ test(`P2 async handover: copied callback stays a real floor candidate with its e
             armed = true
             if (race) {
                 await assert.rejects(h.prepare(t.f().reading), /dependencies changed/)
+                assert.equal(restored, true)
                 assert.equal(h.commits.some((batch) => batch.retire?.includes(product.id)), false, "changed current proof still blocks an obsolete clear")
                 await assert.doesNotReject(h.prepare(t.f().reading))
+                assert.ok(!(await t.core.domain.view(SESSION, { presented: false })).records.find((entry) => entry.id === product.id)!.retired)
             } else {
                 await assert.doesNotReject(h.prepare(t.f().reading), "physical originals must not repeatedly reject a current recovery")
                 assert.equal(h.commits.filter((batch) => batch.retire?.includes(product.id)).length, 1)

@@ -82,7 +82,7 @@ export function forkRegionCensus(view: CoreView, known: ReadonlyMap<string, Fork
  * Refusal leaves Core's presentation standing; readers expose it as foreign, not owned. */
 export async function retireForkRegions(core: ContextDomain, facts: PreRenderFacts, initial: View,
     known: ReadonlyMap<string, ForkRegionLaunch>, logger: Logger, current: () => void, operation?: IcmV2Application,
-    publication?: (id: PreRenderFacts["sessionID"], basis: { mapped: MappedRows; view: View },
+    publication?: (id: PreRenderFacts["sessionID"], basis: { mapped: MappedRows; view: View; handoverBoundary: number | null },
         ids: readonly string[]) => () => Promise<unknown>) {
     let view = initial
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -102,7 +102,7 @@ export async function retireForkRegions(core: ContextDomain, facts: PreRenderFac
         if (census.rawOrphaned.size) {
             if (!publication || !mapped) throw new Error("ICM raw-dependent fork retirement lacks its publication fence")
             const ids = [...census.rawOrphaned]
-            await publication(facts.sessionID, { mapped, view }, ids)()
+            await publication(facts.sessionID, { mapped, view, handoverBoundary: handover }, ids)()
             current()
         }
         if (operation) { operation.check(); operation.dispatched = true }
