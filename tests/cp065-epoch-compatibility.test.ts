@@ -246,7 +246,7 @@ describe("CP-ctx-065 native fork: current epoch statistics, non-crediting copied
                             apiModelID: boundary.id, reading: copied, capacity: { context: 1_000_000, input: 1_000_000,
                                 output: 32000, auto: false, ceiling: 968000 } })
                         const restored = child.owner.sessions.get(sessionID)!.policy!
-                        assert.equal(core.drive.status(), "active", "the real accounting callback must complete")
+                        assert.equal(core.drive.status().status, "active", "the real accounting callback must complete")
                         assert.deepEqual(child.owner.sessions.get(sessionID)!.ownerState.stats, stats)
                         assert.equal(restored.ordinaryCounterEpoch, epoch, "the same native currency is re-derived, not inherited as a bound v1 reading")
                         assert.equal(parseOrdinaryCounterEpoch(restored.ordinaryCounterEpoch)?.structureRevision, GUARDED_STRUCTURE_REVISION)

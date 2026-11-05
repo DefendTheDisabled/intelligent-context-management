@@ -29,7 +29,7 @@
     {
         "id": "activation-source-policy-liveness",
         "file": "lib/host/v2/activation-services.ts",
-        "from": "return !activation.closed && !!slot?.policy && !slot.released",
+        "from": "return !activation.closed && !!slot?.policy",
         "to": "return false",
         "tests": ["tests/host-v2-activation.test.ts"],
         "pattern": "^activation: real enrollment",

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url"
 import { readFileSync } from "node:fs"
 import ts from "typescript"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
-import { SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { SESSION, decodeRow, facts } from "../.c0/packages/core/test/acf/context/suite"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
 import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import { createSessionState } from "../lib/state/state"
@@ -42,6 +42,8 @@ import { buildRawMessageIndex } from "../lib/messages/active-representation"
 import { stableCanonicalJson } from "../lib/state/fingerprints"
 import { validateOutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph"
 import { isSummaryCompaction } from "../lib/host/v2/source"
+import { isForkRegionRestoration } from "../lib/host/v2/fork-regions"
+import { holdFakeFloorWindow } from "./host-v2-floor-window-fixture"
 
 const tool = (call: string, name: string, input: object = {}) => ({ type: "tool", id: call, name,
     state: { status: "completed", input, content: [{ type: "text", text: "completed" }] },
@@ -183,12 +185,14 @@ test("T-COMP A7 compiler supersedes every live same-key predecessor", async () =
     core.drive.append(later(10))
     await commit(core, [withheld("w", "withheld")], ["d"])
     await core.drive.revert(10)
-    core.drive.append(native(11, "stage2", [tool("call_stage2", "extract-distill", { targets: [{ id: "msg0000", distillation: "next" }] })]))
-    core.drive.append(native(12, "execute2", [tool("call_execute2", "execute-management")]))
+    // The revert consumed a revision, so the next rows take the next durable sequences, not the deleted row's.
+    const stage2Seq = core.drive.snapshot().clock + 1
+    core.drive.append(native(stage2Seq, "stage2", [tool("call_stage2", "extract-distill", { targets: [{ id: "msg0000", distillation: "next" }] })]))
+    core.drive.append(native(core.drive.snapshot().clock + 1, "execute2", [tool("call_execute2", "execute-management")]))
     const policy = await readPolicyView(core.domain, SESSION, t.slot, t.config, logger, "latest")
     const graph = structuredClone(policy.basis.policyGraph.graph)
     ;(graph.outputs.revisions.call_body ??= { renderFrom: 0, revisions: [] }).revisions.push({ representation: { kind: "extract-distill", text: "next" },
-        source: "extract-distill", authoredKey: authoredAt(policy.basis.mapped, 11, "call_stage2"),
+        source: "extract-distill", authoredKey: authoredAt(policy.basis.mapped, stage2Seq, "call_stage2"),
         commit: { kind: "tool-call", messageId: id("execute2"), partId: `${id("execute2")}#0`, callId: "call_execute2" } })
     const by: CoreAuthor = { kind: "tool-call", messageID: id("execute2"), callID: "call_execute2" }
     const compiled = compileRecordChange(policy.basis, { graph, regions: policy.basis.policyGraph.regions, state: t.slot.ownerState!, delta: {} }, by)
@@ -206,7 +210,10 @@ test(`F2 real pre-load writer retires every restored WH sibling: ${event}, overf
     await core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
         revision: t.reading.revision!, boundary: t.f.model, request: { messages: [], system: [], tools: [] } as any })
     core.drive.reading({ assistantMessageID: id("reading"), tokens: t.reading.tokens })
-    core.drive.append(native(4, "other", [{ ...tool("call_other", "read"), state: { status: "completed", input: { path: "b" }, content: [{ type: "text", text: body }] } }]))
+    // After enrollment every appended row advances the durable clock, so "other" takes the next sequence and is the
+    // last row of the surviving prefix; the revert boundary and the fork cut below derive from real sequences.
+    const otherSeq = core.drive.snapshot().clock + 1
+    core.drive.append(native(otherSeq, "other", [{ ...tool("call_other", "read"), state: { status: "completed", input: { path: "b" }, content: [{ type: "text", text: body }] } }]))
     ;(core.drive.snapshot().rows.find((row) => row.seq === 1)!.message as any).content.push(tool("call_same_parent", "read"))
     const counters = [activeOrdinaryCounter(t.slot.policy!), overflowCounterForKind("bytelen")!]
     const wh = (name: string, which: number, other: false | "row" | "item" = false): CoreRecord => {
@@ -219,14 +226,17 @@ test(`F2 real pre-load writer retires every restored WH sibling: ${event}, overf
     }
     await commit(core, [{ id: "managed", kind: "replace", target, field: "tool.output", value: "distilled",
         meta: { v: 2, kind: "tool", source: "extract-distill", form: "extract-distill", authored: stage } }], [], author)
-    core.drive.append(later(10)); await commit(core, [wh("w1", 0)], ["managed"])
-    core.drive.append(later(11)); await commit(core, [], ["w1"])
-    core.drive.append(later(12)); await commit(core, [wh("w2", 1), wh("unrelated", 0, "row"), wh("same-parent", 0, "item")])
+    // Each commit consumes a revision from the same clock as row sequences, so every tail row is allocated at append time.
+    const tails: number[] = []
+    const tail = () => { const row = later(core.drive.snapshot().clock + 1); tails.push(row.seq); return row }
+    core.drive.append(tail()); await commit(core, [wh("w1", 0)], ["managed"])
+    core.drive.append(tail()); await commit(core, [], ["w1"])
+    core.drive.append(tail()); await commit(core, [wh("w2", 1), wh("unrelated", 0, "row"), wh("same-parent", 0, "item")])
     let selected = core, session = SESSION
-    if (event === "revert") await core.drive.revert(10)
+    if (event === "revert") await core.drive.revert(tails[0])
     else {
         session = "ses_f2_siblings" as typeof SESSION
-        const copied = core.drive.fork({ sessionID: session, eventID: "evt_f2_siblings", through: 8 })
+        const copied = core.drive.fork({ sessionID: session, eventID: "evt_f2_siblings", through: otherSeq })
         selected = createFake([], { sessionID: session, snapshot: copied.snapshot })
         await selected.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
     }
@@ -379,6 +389,81 @@ async function regionWithholding(change?: (entry: OverflowWithheldRegionEntry) =
     return { t, original }
 }
 
+test("P2 QAL R83: real window keeps the fork retirement pending until next preRender", async () => {
+    const binding = setHostToolBinding(V2_HOST_BINDING), t = await fixture("region")
+    let h: Awaited<ReturnType<typeof harness>> | undefined
+    let window: Awaited<ReturnType<typeof holdFakeFloorWindow>> | undefined
+    const attempts: Array<{ batch: any; result: any }> = []
+    try {
+        const product = await ordinaryRegion(t, "actual orphan product", true)
+        t.fake.drive.reopen(id("launch"))
+        const sessionID = "ses_p2_window_orphan" as typeof SESSION
+        const fork = t.fake.drive.fork({ sessionID, eventID: "evt_p2_window_orphan", through: 8 })
+        assert.equal(fork.snapshot.rows.some((row) => row.seq === 4), false)
+        h = await harness(undefined, { sessionID, snapshot: fork.snapshot,
+            wrapCommit: (next) => async (sid, batch) => {
+                const result = await next(sid, batch)
+                if (isForkRegionRestoration(batch.delta)) attempts.push({ batch, result })
+                return result
+            } })
+        window = await holdFakeFloorWindow(h.core, h.owner.registration, sessionID)
+        await assert.doesNotReject(h.prepare(), "a temporary retirement refusal must not abort preRender or enrollment")
+        assert.equal(attempts.length, 1)
+        assert.deepEqual(attempts[0].result.rejected.map((item: any) => item.code), ["floor-window"])
+        assert.deepEqual(attempts[0].batch.retire, [product])
+        assert.ok(h.owner.sessions.get(sessionID)?.policy)
+        const deferred = await h.core.domain.view(sessionID, { presented: false, bodies: true })
+        assert.equal(deferred.records.find((entry) => entry.id === product)!.retired, undefined)
+        assert.ok(h.logs.some((message) => /retirement refused.*retrying next preparation/.test(message)))
+        await window.close()
+        await assert.doesNotReject(h.prepare())
+        assert.equal(attempts.length, 2)
+        assert.equal(attempts[1].result.ok, true)
+        const final = await h.core.domain.view(sessionID, { presented: false, bodies: true })
+        assert.equal(final.records.find((entry) => entry.id === product)!.retired?.reason, "owner")
+    } finally { await window?.dispose(); await h?.close(); binding() }
+})
+
+for (const race of [false, true])
+test(`P2 QAL withholding: real window defers ${race ? "stale-base precedence" : "floor-window"} until next preRender`, async () => {
+    const binding = setHostToolBinding(V2_HOST_BINDING), { t } = await regionWithholding()
+    let window: Awaited<ReturnType<typeof holdFakeFloorWindow>> | undefined, armed = false, competed = false
+    const attempts: Array<{ batch: any; result: any }> = []
+    const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading,
+        wrapCommit: (next) => async (sid, batch) => {
+            if (armed && batch.retire?.includes("region-wh") && race && !competed) {
+                competed = true
+                const conflict = await h.core.domain.commit(sid, { base: batch.base, author: { kind: "operator" }, records: [] })
+                assert.ok(conflict.ok, "a genuine state-only competing commit remains allowed inside the window")
+            }
+            const result = await next(sid, batch)
+            if (armed && batch.retire?.includes("region-wh")) attempts.push({ batch, result })
+            return result
+        } })
+    try {
+        await h.prepare(t.reading) // establish the actual valid S14 qualification first
+        const launch = h.core.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
+        launch.content[0].state.metadata.sessionID = "ses_p2_wrong_child"
+        armed = true
+        window = await holdFakeFloorWindow(h.core, h.owner.registration)
+        await assert.doesNotReject(h.prepare(t.reading), "expected temporary refusal must not suspend the application or fail preRender")
+        assert.equal(attempts.length, 1, "no immediate recovery retry")
+        assert.deepEqual(attempts[0].result.rejected.map((item: any) => item.code), [race ? "stale-base" : "floor-window"])
+        assert.equal(h.core.drive.status().status, "active")
+        assert.ok(h.logs.some((message) => /withholding recovery deferred.*retrying next preparation/.test(message)))
+        const deferred = await h.core.domain.view(SESSION, { presented: false, bodies: true })
+        assert.ok(deferred.records.find((entry) => entry.id === "region-wh" && !entry.retired))
+        await window.close()
+        await assert.doesNotReject(h.prepare(t.reading), "the retained dependency change must still be recognized next preparation")
+        assert.equal(attempts.length, 2)
+        assert.equal(attempts[1].result.ok, true)
+        const final = await h.core.domain.view(SESSION, { presented: false, bodies: true })
+        assert.equal(final.records.find((entry) => entry.id === "region-wh")!.retired?.reason, "owner")
+        h.clearCalls(); await h.prepare(t.reading)
+        assert.equal(h.calls.changes, 0, "successful recovery releases the now-unneeded S14 qualification")
+    } finally { await window?.dispose(); await h.close(); binding() }
+})
+
 test("F2 withholding scope uses the full message/item/field key and excludes retired, masked and nonrecoverable entries", () => {
     const base = { id: "wh", kind: "replace" as const, field: "tool.output" as const, target,
         value: "notice", recoverable: true as const, meta } satisfies CoreRecord
@@ -459,16 +544,28 @@ test("F2 same-session locator disagreement is not repaired merely because a fork
     }
 })
 
-test("F2 native population transition clears only the excluded WH parent (native-shaped, not a native runtime)", async () => {
+test("F2 pre-enrollment native checkpoint model switch clears only the excluded WH parent", async () => {
     const t = await fixture("withholding", "old raw evidence ".repeat(1200))
-    await commit(t.fake, [{ ...withheld("old-parent", "old notice"), meta: { v: 2, kind: "withholding", tier: "rerun-safe", withheldTokens: 5000, counter: "claude2" } }])
-    t.fake.drive.append({ seq: 10, message: decodeRow({ id: id("native-cut"), type: "compaction", status: "completed", reason: "manual",
-        model: t.f.model, summary: "native fallback summary", native: { messages: [{ role: "user", content: [{ type: "text", text: "native window" }] }] }, time: { created: 1000 } }) })
-    t.fake.drive.append(native(11, "current", [tool("call_current", "read")]))
-    await commit(t.fake, [{ id: "current-parent", kind: "replace", field: "tool.output", recoverable: true,
+    // The checkpoint is INITIAL history, before this Core's first registration.
+    // A foreign model expands it, so ICM can manage the older body. Switching to
+    // its matching model selects the native window without creating a checkpoint
+    // under an owner. This is C0 composition, not a native compaction runner.
+    const core = createFake([...t.fake.drive.snapshot().rows,
+        { seq: 10, message: decodeRow({ id: id("native-cut"), type: "compaction", status: "completed", reason: "manual",
+            model: t.f.model, summary: "native fallback summary", native: { messages: [{ role: "user", content: [{ type: "text", text: "native window" }] }] }, time: { created: 1000 } }) }],
+        { sessionID: SESSION })
+    const foreign = { ...t.f.model, id: `${t.f.model.id}-expanded` as typeof t.f.model.id }
+    await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
+    await core.drive.enroll({ ...facts(), model: foreign, apiModelID: foreign.id })
+    assert.equal((await core.domain.view(SESSION, { presented: false, boundary: foreign })).population!.boundary, 0)
+    assert.ok((await core.domain.bodies(SESSION, undefined, { presented: true, boundary: foreign })).some((row) => row.id === target.messageID))
+    await commit(core, [{ ...withheld("old-parent", "old notice"), meta: { v: 2, kind: "withholding", tier: "rerun-safe", withheldTokens: 5000, counter: "claude2" } }])
+    core.drive.append(native(core.drive.snapshot().clock + 1, "current", [tool("call_current", "read")]))
+    await commit(core, [{ id: "current-parent", kind: "replace", field: "tool.output", recoverable: true,
         value: "current notice", target: { messageID: id("current"), callID: "call_current" },
         meta: { v: 2, kind: "withholding", tier: "rerun-safe", withheldTokens: 5000, counter: "claude2" } }])
-    const h = await harness(undefined, { snapshot: t.fake.drive.snapshot() })
+    assert.equal((await core.domain.view(SESSION, { presented: false, boundary: t.f.model })).population!.boundary, 10)
+    const h = await harness(undefined, { snapshot: core.drive.snapshot() })
     try {
         await assert.doesNotReject(h.prepare(),
             "existing-WH population recovery must succeed without a post-cut usage scope")
@@ -478,12 +575,12 @@ test("F2 native population transition clears only the excluded WH parent (native
         assert.ok(live(earliest, "current-parent"))
         assert.equal(decodeIcmV2State(earliest.state).stats.totalManageTokens, 0)
         assert.equal(h.owner.sessions.get(SESSION)!.policy!.contextAwareness.lastTokenCount, null)
-        h.core.drive.append(native(12, "post-cut-reading", [{ type: "text", text: "post-cut result" }], {
-            tokens: { input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
-        }))
         const head = await h.core.domain.view(SESSION, { presented: false })
         await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("post-cut-reading"), attempt: 0,
             revision: head.revision, boundary: t.f.model, request: { system: [], messages: [], tools: [] } as any })
+        h.core.drive.append(native(h.core.drive.snapshot().clock + 1, "post-cut-reading", [{ type: "text", text: "post-cut result" }], {
+            tokens: { input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+        }))
         h.core.drive.reading({ assistantMessageID: id("post-cut-reading"), tokens: { input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } })
         const reading = (await h.core.domain.readings(SESSION, {})).find((r) => r.assistantMessageID === id("post-cut-reading"))!
         assert.ok(reading)

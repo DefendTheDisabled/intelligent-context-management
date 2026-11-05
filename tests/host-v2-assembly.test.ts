@@ -15,12 +15,13 @@ import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { fixtureRows, facts, SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 
 function deferred() { let resolve!: () => void; const promise = new Promise<void>((done) => resolve = done); return { promise, resolve } }
-async function harness(options: { restore?: () => Promise<void>; runtimeFailure?: boolean; toast?: () => Promise<void>; disabled?: boolean; figure?: (event: IcmV2ContextEvent) => number; beforeCapture?: () => Promise<void> } = {}) {
+async function harness(options: { restore?: () => Promise<void>; runtimeFailure?: boolean; toast?: () => Promise<void>; disabled?: boolean; figure?: (event: IcmV2ContextEvent) => number; beforeCapture?: () => Promise<void>; subagent?: boolean } = {}) {
     const config = deepCloneConfig(defaultConfig)
     config.enabled = !options.disabled
     config.snapshots = "off"
     config.contextAwareness.modelModes = {}
     config.contextAwareness.mode = "optimize"
+    config.contextAwareness.disabledAgents = ["excluded-worker"]
     config.tools.settings.appliedCallPlaceholders = false
     const core = createFake(fixtureRows().filter((row) => row.seq <= 7), { sessionID: SESSION })
     const trace: string[] = [], logs: string[] = [], warnings: string[] = [], revisions: number[] = []
@@ -29,8 +30,18 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
     let subscription: any
     const activation = new Activation()
     let captures = 0
+    const reads = { view: 0, bodies: 0 }, faults: { view?: () => Promise<void> } = {}
+    let synthetic = 0
     const ctx: any = {
-        context: { ...core.domain, register: async (input: any) => {
+        context: { ...core.domain,
+            view: async (...args: Parameters<typeof core.domain.view>) => {
+                reads.view++
+                const view = await core.domain.view(...args)
+                await faults.view?.()
+                return view
+            },
+            bodies: async (...args: Parameters<typeof core.domain.bodies>) => { reads.bodies++; return core.domain.bodies(...args) },
+            register: async (input: any) => {
             trace.push("register")
             assert.deepEqual(trace, ["register"], "CP §2.3: capability precedes native registrations")
             for (const hook of ["preRender", "project", "floor", "prepared", "lifecycle"])
@@ -40,7 +51,7 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
         } },
         session: {
             hook: async (name: string, cb: typeof context) => { assert.equal(name, "context"); trace.push("context"); context = cb; return { dispose: async () => { trace.push("dispose-context") } } },
-            synthetic: async () => ({ id: "msg_waiting" }),
+            synthetic: async () => { synthetic++; return { id: "msg_waiting" } },
         },
         model: { transform: async (cb: (editor: any) => void) => { trace.push("model"); cb({ list: () => [], update() {} }); return { dispose: async () => { trace.push("dispose-model") } } } },
         event: { subscribe: (input: any) => { trace.push("events"); subscription = input; return (async function* () { await new Promise<void>((done) => input.signal.addEventListener("abort", () => { trace.push("abort-events"); done() }, { once: true })) })() } },
@@ -62,7 +73,7 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
         },
     })
     const setup = () => assembleIcmV2Driver(ctx, activation, { config, logger: log as Logger, services,
-        isSubagent: async () => false,
+        isSubagent: async () => !!options.subagent,
         toast: async (body) => { warnings.push(body.message); await options.toast?.() },
         loadRuntime: options.runtimeFailure ? async () => { trace.push("runtime-failed"); throw new Error("runtime failure") } : async () => {
             trace.push("runtime")
@@ -73,8 +84,160 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
         tools: { prune: { description: "fixture", input: {} }, "execute-management": { description: "fixture", input: {} } },
         system: [{ type: "text", text: "original" }], messages: [], tail: [], notices: { requestOnly: "allow", source: "user" } })
     return { setup, core, trace, logs, warnings, activation, context: (event: IcmV2ContextEvent) => context(event), makeEvent,
-        captures: () => captures, subscription: () => subscription, hasContext: () => typeof context === "function", revisions }
+        captures: () => captures, subscription: () => subscription, hasContext: () => typeof context === "function", revisions,
+        reads, faults, synthetic: () => synthetic }
 }
+
+test("P2 admission: plain warm decline is quiet before cached system capture; one authority refresh then no reads", async () => {
+    const h = await harness({ subagent: true }), runtime = (await h.setup())!
+    try {
+        await h.core.drive.enroll(facts())
+        await runtime.owner.registration.hooks.preRender(facts())
+        const managed = h.makeEvent("msg_plain_owned")
+        await h.context(managed)
+        assert.equal(managed.system.length, 2, "owned positive really contributes the ICM system part")
+        const old = runtime.owner.sessions.get(SESSION)!, captures = h.captures(), notices = h.synthetic()
+        assert.equal(old.policy!.contextAwareness.managementPhaseActive, false)
+        assert.equal(old.policy!.stagedOps.length, 0)
+        const declined = { ...facts(), agent: "excluded-worker" as any }
+        await h.core.drive.preRender(declined) // real owns=false handover; no ICM preRender
+        assert.equal(h.core.drive.status().mode, "native")
+        assert.equal(runtime.owner.sessions.get(SESSION), old, "plain path has not hit a rejected writer")
+        const before = h.core.drive.snapshot(), io = { ...h.reads }
+        const native = { ...h.makeEvent("msg_plain_owned"), agent: declined.agent } // strongest cached-row path
+        const original = JSON.stringify(native)
+        await h.context(native)
+        assert.equal(JSON.stringify(native), original, "no new system, notice, tail, label or control contribution")
+        assert.equal(h.captures(), captures)
+        assert.equal(h.synthetic(), notices)
+        assert.equal(old.policy, null)
+        assert.equal(runtime.owner.sessions.has(SESSION), false)
+        assert.deepEqual(h.core.drive.snapshot(), before, "parking is local, never a Core write")
+        assert.deepEqual({ view: h.reads.view - io.view, bodies: h.reads.bodies - io.bodies }, { view: 1, bodies: 1 },
+            "one exceptional authority refresh: metadata plus marked compaction headers")
+        const parkedIO = { ...h.reads }, later = { ...h.makeEvent("msg_plain_later"), agent: declined.agent }
+        const laterOriginal = JSON.stringify(later)
+        await h.context(later)
+        assert.equal(JSON.stringify(later), laterOriginal)
+        assert.deepEqual(h.reads, parkedIO, "a parked lifetime does not poll")
+        assert.equal(h.captures(), captures)
+    } finally { await runtime.dispose() }
+})
+
+test("P2 admission: paired owned retries cost no admission read and preserve the row clock", async () => {
+    const h = await harness(), runtime = (await h.setup())!
+    try {
+        await h.core.drive.enroll(facts())
+        const preparation = facts()
+        for (let attempt = 0; attempt < 2; attempt++) {
+            await runtime.owner.registration.hooks.preRender(preparation) // even the same facts object can be re-entered
+            const io = { ...h.reads }, event = h.makeEvent("msg_paired_retry")
+            await h.context(event)
+            assert.equal(event.system.length, 2)
+            assert.deepEqual(h.reads, io)
+        }
+        assert.equal(h.captures(), 1, "a preparation receipt is not another policy tick")
+    } finally { await runtime.dispose() }
+})
+
+test("P2 admission: an unused aborted preparation is not a receipt for the newly declined agent", async () => {
+    const h = await harness({ subagent: true }), runtime = (await h.setup())!
+    try {
+        await h.core.drive.enroll(facts())
+        await runtime.owner.registration.hooks.preRender(facts())
+        await h.context(h.makeEvent("msg_before_abort"))
+        await runtime.owner.registration.hooks.preRender(facts()) // next load aborted before its context hook
+        const declined = { ...facts(), agent: "excluded-worker" as any }
+        await h.core.drive.preRender(declined)
+        const native = { ...h.makeEvent("msg_after_abort"), agent: declined.agent }, original = JSON.stringify(native)
+        await h.context(native)
+        assert.equal(JSON.stringify(native), original)
+        assert.equal(runtime.owner.sessions.has(SESSION), false)
+    } finally { await runtime.dispose() }
+})
+
+test("P2 admission: never-owned decline and removed activation contribute nothing with zero reads", async () => {
+    const h = await harness({ subagent: true }), runtime = (await h.setup())!
+    try {
+        const declined = { ...facts(), agent: "excluded-worker" as any }
+        await h.core.drive.preRender(declined)
+        assert.equal(h.core.drive.status().mode, "native")
+        const io = { ...h.reads }, event = { ...h.makeEvent("msg_never_owned"), agent: declined.agent }
+        const original = JSON.stringify(event), before = h.core.drive.snapshot()
+        await h.context(event)
+        assert.equal(JSON.stringify(event), original)
+        assert.deepEqual(h.reads, io)
+        assert.deepEqual(h.core.drive.snapshot(), before)
+        assert.equal(h.captures(), 0)
+        assert.equal(h.synthetic(), 0)
+    } finally { await runtime.dispose() }
+    // Core's project -icm handling removes the activation; it is not an ICM config parser.
+    const removed = await harness(), active = (await removed.setup())!
+    await removed.core.drive.enroll(facts())
+    await active.owner.registration.hooks.preRender(facts())
+    await removed.context(removed.makeEvent("msg_before_removal"))
+    await active.dispose()
+    await removed.core.drive.handover({}, facts())
+    const event = removed.makeEvent("msg_project_removed"), original = JSON.stringify(event), io = { ...removed.reads }
+    await removed.context(event)
+    assert.equal(JSON.stringify(event), original)
+    assert.deepEqual(removed.reads, io)
+})
+
+test("P2 admission: a consumed failed-cold receipt cannot supply another fallback without preparation", async () => {
+    const h = await harness({ restore: async () => { throw new Error("owned cold read failed") } }), runtime = (await h.setup())!
+    try {
+        await h.core.drive.enroll(facts())
+        await assert.rejects(runtime.owner.registration.hooks.preRender(facts()), /owned cold read failed/)
+        const owned = h.makeEvent("msg_failed_owned")
+        await h.context(owned)
+        assert.equal(owned.system.length, 2, "known-system fallback remains valid for its owned preparation")
+        await h.core.drive.handover({}, facts())
+        const native = h.makeEvent("msg_failed_native"), original = JSON.stringify(native), io = { ...h.reads }
+        await h.context(native)
+        assert.equal(JSON.stringify(native), original)
+        assert.deepEqual(h.reads, io)
+        assert.equal(h.captures(), 0)
+    } finally { await runtime.dispose() }
+})
+
+test("P2 admission: a late native authority result cannot revoke the returned lifetime", async () => {
+    const h = await harness({ subagent: true }), runtime = (await h.setup())!
+    const entered = deferred(), release = deferred()
+    let pending: Promise<void> | undefined
+    try {
+        await h.core.drive.enroll(facts())
+        await runtime.owner.registration.hooks.preRender(facts())
+        await h.context(h.makeEvent("msg_race_owned"))
+        const old = runtime.owner.sessions.get(SESSION)!
+        const declined = { ...facts(), agent: "excluded-worker" as any }
+        await h.core.drive.preRender(declined)
+        h.faults.view = async () => { h.faults.view = undefined; entered.resolve(); await release.promise }
+        const native = { ...h.makeEvent("msg_race_native"), agent: declined.agent }
+        const expected = JSON.stringify(native)
+        pending = h.context(native)
+        await entered.promise
+        const view = await h.core.domain.view(SESSION, { presented: false })
+        const refused = await runtime.owner.context.commit(SESSION, { base: view.revision, author: { kind: "operator" }, records: [] })
+        assert.ok(!refused.ok && refused.rejected.some((r) => r.code === "handed-over"))
+        assert.equal(old.policy, null, "another real handed-over refusal parks the predecessor")
+        assert.equal(await h.core.drive.returned(), true)
+        const returned = await h.core.domain.view(SESSION, { presented: false })
+        await runtime.owner.registration.hooks.preRender({ ...facts(), revision: returned.revision })
+        const successor = runtime.owner.sessions.get(SESSION)!
+        assert.ok(successor && successor !== old)
+        release.resolve()
+        await pending
+        assert.equal(JSON.stringify(native), expected)
+        assert.equal(runtime.owner.sessions.get(SESSION), successor)
+        assert.ok(successor.policy, "the captured refusal cannot borrow the new policy identity")
+        const event = h.makeEvent("msg_race_returned")
+        await h.context(event)
+        assert.equal(event.system.length, 2)
+        assert.equal(successor.policy!.contextAwareness.managementPhaseActive, false)
+        assert.equal(successor.policy!.stagedOps.length, 0)
+    } finally { release.resolve(); await pending?.catch(() => {}); await runtime.dispose() }
+})
 
 test("M2b assembly: complete callback frame precedes one handshake; native hooks follow runtime and context identity stays stable", async () => {
     const h = await harness()
@@ -232,7 +395,7 @@ test("M2b assembly: operational warnings are immediate to admit and activation-o
     assert.equal(closed, true)
 })
 
-test("M2b assembly: overlapping CP077 preparations serialize, lifecycle reasons and release forget are wired", async () => {
+test("M2b assembly: overlapping CP077 preparations serialize, lifecycle reasons and set-aside forget are wired", async () => {
     const h = await harness()
     const runtime = (await h.setup())!
     await h.core.drive.enroll(facts())
@@ -259,7 +422,8 @@ test("M2b assembly: overlapping CP077 preparations serialize, lifecycle reasons 
     runtime.appliedCalls.forget = (id) => { reasons.push("forget"); forget(id) }
     await runtime.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
     await runtime.owner.registration.hooks.lifecycle({ type: "revert", sessionID: SESSION, boundary: 1000, deletedAssistantIDs: [], droppedSyntheticIDs: [] })
-    await runtime.owner.registration.hooks.lifecycle({ type: "release", sessionID: SESSION })
+    // Part 2 has no release event: the owner's set-aside is what fans out to the applied-call forget wiring.
+    runtime.owner.setAside(SESSION)
     assert.deepEqual(reasons, ["reconcile", "revert", "forget"])
     assert.equal(runtime.owner.sessions.has(SESSION), false)
     await h.context(h.makeEvent("msg_released"))
@@ -443,18 +607,20 @@ test("M2b stored seq assembly: history metadata records the actual row, survivor
     const receipt = runtime.driver.receipts(SESSION)[0]
     rememberNoticeKey(entry.policy!, "reset", "prep:msg_seq_root", "msg_seq_root")
     entry.policy!.resetNoticeShown = true
-    h.core.drive.append({ seq: 8, message: decodeRow({ id: receipt.id, type: "synthetic", text: "notice",
-        metadata: { stored_notice: { producer: "icm", key: "prep:msg_seq_root", kind: "event" } }, time: { created: 8 } }) })
+    // Revisions share the durable clock with rows, so the stored row's seq is whatever the clock allows next.
+    const noticeSeq = h.core.drive.snapshot().clock + 1
+    h.core.drive.append({ seq: noticeSeq, message: decodeRow({ id: receipt.id, type: "synthetic", text: "notice",
+        metadata: { stored_notice: { producer: "icm", key: "prep:msg_seq_root", kind: "event" } }, time: { created: noticeSeq } }) })
     const next = h.makeEvent("msg_seq_observed")
     Object.assign(next, { notices: first.notices })
     next.messages = [{ id: receipt.id, role: "user", content: [{ type: "text", text: "notice" }] }]
     await h.context(next)
-    assert.equal(runtime.driver.receipts(SESSION).find((item) => item.id === receipt.id)?.seq, 8)
+    assert.equal(runtime.driver.receipts(SESSION).find((item) => item.id === receipt.id)?.seq, noticeSeq)
     assert.equal(entry.policy!.noticeDelivery.management?.firstResponseID, null, "raw history is not model first sight")
-    await h.core.drive.revert(9)
+    await h.core.drive.revert(noticeSeq + 1)
     assert.equal(entry.policy!.resetNoticeShown, true)
     assert.ok(runtime.driver.receipts(SESSION).some((item) => item.id === receipt.id))
-    await h.core.drive.revert(8)
+    await h.core.drive.revert(noticeSeq)
     assert.equal(entry.policy!.resetNoticeShown, false)
     assert.equal(entry.policy!.noticeDelivery.successfulKeys.reset, undefined)
     assert.equal(runtime.driver.receipts(SESSION).some((item) => item.id === receipt.id), false)

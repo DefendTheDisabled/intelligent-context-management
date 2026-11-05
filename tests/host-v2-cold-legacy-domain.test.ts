@@ -237,7 +237,8 @@ async function coreLegacyDomain(inspect: (witness: LegacyWitness) => void | Prom
         assert.deepEqual([...selected.suppressed], [], "actual same-facts cold selection matches pinned v1's logical presence")
         assert.equal(h.commits.length, commits, "cold selection neither retires nor hides nor writes K8")
         assert.equal(h.owner.sessions.has(sid), false)
-        assert.throws(() => h.services.getState(sid), /lifecycle policy unavailable/)
+        // Part 2 reworded the unavailable-slot refusal: a missing slot is "not managing", not a lifecycle fault.
+        assert.throws(() => h.services.getState(sid), /ICM is not managing this session now/)
         assert.equal(h.calls.allBodies, 1, "the product graph needs one full raw read, not an extra proof/render read")
         assert.equal(JSON.stringify(await h.core.domain.bodies(sid, undefined, { presented: false })), rawBytes)
         const kept = await h.core.domain.view(sid, { presented: false, bodies: true, boundary: model })

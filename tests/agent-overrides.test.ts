@@ -1012,7 +1012,7 @@ describe("CP-039 policy resolution and lifecycle", () => {
                     const view = await core.domain.view(sessionID, { presented: false, boundary: "latest" })
                     await core.drive.preRender({ ...facts(view.revision, sessionID), agent: "target-agent" as any,
                         model, apiModelID: model.id })
-                    assert.equal(core.drive.status(), "active")
+                    assert.equal(core.drive.status().status, "active")
                     const target = owner.sessions.get(sessionID)!.policy!
                     assert.equal(target.agentName, "target-agent")
                     assert.equal(target.modelId, model.id)

@@ -6,7 +6,7 @@ import {
     normalizeDisabledAgentNames,
     applyEnrollmentContextAwarenessPolicy,
 } from "../../enrollment"
-import { ICM_CONTEXT_API_VERSION, INACTIVE_REPORT, loadContextRuntime } from "./capability"
+import { ICM_CONTEXT_API_VERSION, INACTIVE_REPORT, inactiveRegistrationReport, loadContextRuntime } from "./capability"
 import { icmLabelTemplate, commitLabelTemplate } from "./labels"
 import type {
     ContextDomain,
@@ -21,6 +21,7 @@ import type { IcmV2SessionState } from "./session-state"
 import type { PolicyBasis } from "./policy-view"
 import type { ShellResultSpan } from "./shell-rows"
 import { createIcmV2Lifecycle, type IcmV2LifecycleReader, type LifecycleLog } from "./lifecycle"
+import { accountingRefreshNeeded, ensureAccountingFacts } from "./accounting-facts"
 export { logNonCreditingReadings } from "./lifecycle"
 
 export type IcmV2OwnerSession = IcmV2SessionState<PolicyBasis, ShellResultSpan>
@@ -41,11 +42,13 @@ export function createIcmV2Owner(
         observe?: (sessionID: Session.ID, entry: IcmV2OwnerSession, view: View) => Promise<void | (() => void)>
         reconcileResetInvoker?: (event: LifecycleEvent, entry: IcmV2OwnerSession, view: View) => Promise<void>
         observeLifecycle?: (event: LifecycleEvent) => void | (() => void)
+        /** Drop activation-local work with the lifecycle-owned slot, never Core records. */
+        forget?: (sessionID: Session.ID, entry: IcmV2OwnerSession | undefined) => void
         hooks: IcmV2RequestHooks
         /** Request-driver assembly supplies its synchronous observer here, so a
          * cold restore/label timeout cannot leave context with stale facts. */
         observeFacts?: (facts: PreRenderFacts) => void
-        /** R-77: first substantive await, before cold publication, readers and labels.
+        /** R-77: before cold publication, product readers and labels.
          * Restoring record commits need no policy entry or K-8 write. */
         restoreAppliedCalls?: (facts: PreRenderFacts, cold: boolean) => Promise<void>
         /** An unresolved own application must settle before the first later writer. */
@@ -65,13 +68,31 @@ export function createIcmV2Owner(
     const checkedTemplates = new WeakSet<IcmV2OwnerSession>()
     const initializedPolicies = new WeakSet<IcmV2OwnerSession>()
     const disabled = normalizeDisabledAgentNames(options.config.contextAwareness.disabledAgents)
+    const subagents = new Map<Session.ID, boolean>()
+    const isSubagent = async (sessionID: Session.ID) => {
+        const known = subagents.get(sessionID)
+        if (known !== undefined) return known
+        // Session parentage is immutable. A failed lookup is never memoized.
+        const value = await options.isSubagent(sessionID)
+        subagents.set(sessionID, value)
+        return value
+    }
     let runtimeReady = false
     let closing = false
     const controller = createIcmV2Lifecycle({ context, sessions, ...options, active: () => !closing })
     const now = options.now ?? (() => performance.now())
     const activeHooks = new Set<Promise<unknown>>()
     const currentFacts = new Map<Session.ID, PreRenderFacts>()
+    // One-use pairing receipts, not an ownership cache. Core calls preRender for
+    // every owned preparation and never for a native one; keep currentFacts intact
+    // for the existing late-hook fences after context consumes its receipt.
+    const contextPreparations = new WeakSet<PreRenderFacts>()
     const coldPreparations = new Map<Session.ID, Promise<void>>()
+    const setAside = (sessionID: Session.ID, reason?: string) => {
+        const entry = sessions.get(sessionID)
+        controller.drop(sessionID, reason)
+        options.forget?.(sessionID, entry)
+    }
     const ready = () => {
         if (!runtimeReady || closing) throw new Error("ICM owner request hooks unavailable")
     }
@@ -94,10 +115,10 @@ export function createIcmV2Owner(
         return call
     }
     const owns = async (sessionID: Session.ID, agent: Agent.ID, _model: Model.Ref) => {
-        // Pure enrollment predicate. Core owns released/foreign-owner gating;
+        // Pure ownership predicate. Core owns handover/foreign-owner gating;
         // restoring here would create a negative-cache hazard and partial entry.
-        if (!options.config.enabled || !agent) return false
-        const isSubAgent = await options.isSubagent(sessionID)
+        if (!agent || !disabled.includes(agent)) return true
+        const isSubAgent = await isSubagent(sessionID)
         // v1 exempts configured names only for subagents, not a primary switched to that name.
         if (isSubAgent && disabled.includes(agent)) return false
         return true
@@ -105,10 +126,24 @@ export function createIcmV2Owner(
     const hooks: OwnerHooks = {
         preRender: (facts) => {
             const existing = sessions.get(facts.sessionID)
-            const cold = !existing || !initializedPolicies.has(existing) || coldPreparations.has(facts.sessionID)
+            let cold = !existing || !initializedPolicies.has(existing) || coldPreparations.has(facts.sessionID)
+            const refresh = !!existing?.accounting && accountingRefreshNeeded(existing.accounting, facts)
             const call = timed("preRender", async () => {
                 ready()
                 currentFacts.set(facts.sessionID, facts)
+                contextPreparations.add(facts)
+                // This preparation can fail at the early revision gate, before
+                // the accounting kernel's own invalidation. Never retain old N.
+                if (existing?.policy) existing.policy.nextRequestEstimate = null
+                if (existing?.accounting && refresh) {
+                    const enrolledSeq = existing.accounting.enrolledSeq
+                    const view = await ensureAccountingFacts(context, existing, facts, options.log,
+                        () => !closing && currentFacts.get(facts.sessionID) === facts && sessions.get(facts.sessionID) === existing)
+                    if (view && view.enrolledSeq !== enrolledSeq) {
+                        setAside(facts.sessionID)
+                        cold = true
+                    }
+                }
                 options.observeFacts?.(facts)
                 // A returned lifecycle callback may still owe publication/queue cleanup.
                 // Retry in its existing lane before any reader or warm writer can use it.
@@ -145,9 +180,9 @@ export function createIcmV2Owner(
                     if (entry && view && entry.latestViewRevision !== view.revision)
                         view = undefined
                 }
-                if (!entry || entry.released) return
+                if (!entry?.policy) return
                 if (entry.policy && !initializedPolicies.has(entry)) {
-                    const isSubAgent = await options.isSubagent(facts.sessionID)
+                    const isSubAgent = await isSubagent(facts.sessionID)
                     if (currentFacts.get(facts.sessionID) !== facts) return
                     applyEnrollmentContextAwarenessPolicy(
                         entry.policy,
@@ -165,7 +200,7 @@ export function createIcmV2Owner(
                 if (currentFacts.get(facts.sessionID) !== facts) return
                 await options.hooks.preRender(facts)
                 if (closing) return
-                if (currentFacts.get(facts.sessionID) !== facts || sessions.get(facts.sessionID) !== entry || entry.released) return
+                if (currentFacts.get(facts.sessionID) !== facts || sessions.get(facts.sessionID) !== entry || !entry.policy) return
                 if (!checkedTemplates.has(entry)) {
                     if (view && view.revision !== entry.latestViewRevision) view = undefined
                     // A lifecycle-first cold entry already owns this template census.
@@ -188,7 +223,7 @@ export function createIcmV2Owner(
                     else checkedTemplates.add(entry)
                 }
             })
-            if (cold) {
+            if (cold || refresh) {
                 coldPreparations.set(facts.sessionID, call)
                 // A context event can arrive AFTER rejection and its cleanup microtask.
                 // Keep that rejected receipt until a new preparation replaces it, so the
@@ -234,6 +269,13 @@ export function createIcmV2Owner(
         sessions,
         registration,
         context,
+        setAside,
+        claimContextPreparation(event: Pick<PreRenderFacts, "sessionID" | "agent" | "model">): boolean {
+            const facts = currentFacts.get(event.sessionID)
+            return !closing && !!facts && contextPreparations.delete(facts) &&
+                facts.agent === event.agent && facts.model.providerID === event.model.providerID &&
+                facts.model.id === event.model.id
+        },
         /** Core's budget may stop waiting for a cold preRender. The context hook
          * must still await its initialization; warm requests do not join this lane. */
         async waitForCold(sessionID: Session.ID) {
@@ -272,18 +314,14 @@ export function createIcmV2Owner(
                         // Core, not Activation, invokes these closures. Own their
                         // outstanding calls so a late delegate cannot outlive disposal.
                         await Promise.allSettled([...activeHooks])
-                        for (const id of sessions.keys()) controller.release(id)
+                        for (const id of sessions.keys()) setAside(id)
                         currentFacts.clear()
                         coldPreparations.clear()
+                        subagents.clear()
                         runtimeReady = false
                     }
                 },
             }
-        },
-        async reenroll(sessionID: Session.ID) {
-            const result = await context.reenroll(sessionID) // Core enforces released-only, N4.
-            if (result.ok) sessions.delete(sessionID)
-            return result
         },
     }
 }
@@ -301,13 +339,9 @@ export async function registerIcmV2Owner(
     try {
         return await owner.register()
     } catch (error) {
-        if (
-            error &&
-            typeof error === "object" &&
-            "_tag" in error &&
-            error._tag === "ContextApiIncompatible"
-        ) {
-            await report(INACTIVE_REPORT)
+        const message = inactiveRegistrationReport(error)
+        if (message !== undefined) {
+            await report(message)
             return undefined
         }
         throw error

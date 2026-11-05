@@ -20,7 +20,7 @@ import {
     injectedModernRegistry,
     INJECTED_OPUS_IDENTITY as IDENTITY,
 } from "./cp058-injected-modern-registry.js"
-import { harness, row, id } from "./host-v2-services-fixture"
+import { harness, row, id, initialRows } from "./host-v2-services-fixture"
 import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
 
 const lengthCounter: any = {
@@ -289,10 +289,20 @@ describe("CP-ctx-067 T23 — fixed survives a real restore through the existing 
         assert.match(system, /5K tokens/)
     })
     it("T23: actual v2 services route the withheld-tier line to the session logger", async () => {
-        const h = await harness()
+        // An earlier usage-bearing row has no Core preparation binding. Actual fixed-tier screening must
+        // withhold it, rather than assume its basis. "Earlier" than the bound reading is only possible for a
+        // row that exists before enrollment (an appended row lands after the clock), so it is an initial row.
+        const earlierTokens = { input: 5000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } }
+        const h = await harness(undefined, { rows: [...initialRows(),
+            row(1.5, "first-reading", "assistant", { content: [{ type: "text", text: "earlier reply" }], tokens: earlierTokens })] })
+        const withEarlier = (name: string) => {
+            const event = h.event(name)
+            event.messages.splice(1, 0, { id: id("first-reading"), role: "assistant", content: [{ type: "text", text: "earlier reply" }] })
+            return event
+        }
         try {
         await h.prepare()
-        await h.driver.context(h.event("warm-logger"))
+        await h.driver.context(withEarlier("warm-logger"))
         const root: string[] = [],
             scoped: string[] = []
         const sessions: string[] = []
@@ -310,22 +320,12 @@ describe("CP-ctx-067 T23 — fixed survives a real restore through the existing 
             error: (m: string) => root.push(m),
             forSession: (session: string) => { sessions.push(session); return scope },
         })
-        // An earlier usage-bearing row has no Core preparation binding. Actual
-        // fixed-tier screening must withhold it, rather than assume its basis.
-        h.core.drive.append(row(1.5, "first-reading", "assistant", { content: [{ type: "text", text: "earlier reply" }], tokens: {
-            input: 5000,
-            output: 100,
-            reasoning: 0,
-            cache: { read: 0, write: 0 },
-        } }))
         const state = h.owner.sessions.get(SESSION)!.policy!
         state.contextAwareness.managementPhaseActive = true
         state.managementPhaseActiveLastStep = true
         state.contextAwareness.managementPhaseShown = true
         await h.prepare()
-        const event = h.event("native-logger")
-        event.messages.splice(1, 0, { id: id("first-reading"), role: "assistant", content: [{ type: "text", text: "earlier reply" }] })
-        await h.driver.context(event)
+        await h.driver.context(withEarlier("native-logger"))
         // R47 retired the v1 transform's "Context usage updated" positive control.
         // Native replacement is the real driver-services.ts render producer and
         // its actual forSession call, not a copied logger statement in a helper.

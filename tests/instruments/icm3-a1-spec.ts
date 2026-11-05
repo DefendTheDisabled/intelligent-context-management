@@ -1,8 +1,9 @@
 // Author: Partner-GPT 2026-11-01T00:14-05:00
-// Edited by: Partner-GPT 2026-11-01T01:49-05:00 — integrate M1f gate, explicit R68/Core lifecycle classes, native marker hold and isolated policy-row namespace.
+// Edited by: Associate-GPT 2026-11-04T15:32-06:00 — Part 2 checkpoint reachability, handover/return producer and owned Git inputs.
 // One content-and-v1-operation specification. Both native forms start here, never in lib/.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
+import { fileURLToPath } from "node:url"
 
 export type InputRow = { seq: number; message: Record<string, any> }
 export type Invocation = { messageID: string; callID: string }
@@ -44,6 +45,7 @@ export type CaseSpec = {
     /** C0 import-contract inputs start unenrolled; this does not invoke an importer. */
     enroll?: boolean
     note?: string
+    checkpointClass?: "native-before-enrollment" | "handover-return"
 }
 export const model = { providerID: "test", id: "model" }
 export const mid = (name: string) => `msg_a1_${name}`
@@ -138,7 +140,41 @@ export const bindings = {
 } as const
 
 const INPUT_PIN = "9776782bfd8b5db9e8aa3e5f8e469d88faa93a34"
-const INPUT_REPO = "C:/ai-work/DTD/context-management/intelligent-context-management"
+const INPUT_REPO =
+    process.env.ICM_V1_ORACLE_GIT_ROOT ?? fileURLToPath(new URL("../..", import.meta.url))
+
+/** These four native /compact-after-ICM stories have no producer under Part 2.
+ * Handover has no keepID; a pre-enrollment kept slice cannot contain ICM records. */
+export const retiredPart2Cases = {
+    kept_cut_visible:
+        "Retired: native /compact created a keepID checkpoint after a live ICM compression; accepted sessions cannot create that checkpoint.",
+    kept_cut_hidden:
+        "Retired: native /compact created a keepID checkpoint after ICM compression and block hiding; a handover copies the local presentation without keepID instead.",
+    "kept_cut_owner-retired":
+        "Retired: native /compact created a keepID checkpoint after compress/execute/prune b1/execute; pre-enrollment kept text cannot contain that ICM omission floor.",
+    kept_cut_consuming:
+        "Retired: native /compact created a keepID checkpoint after ICM consumed an earlier unit; neither pre-enrollment compaction nor handover produces that kept population.",
+} as const
+
+export const preEnrollmentCheckpointCases = [
+    "carrier_checkpoint_order",
+    "carrier_after_checkpoint",
+    "compaction_marker_start",
+    "compaction_summary_start",
+    "compaction_next_row_start",
+    "compaction_s7_preserve_summary",
+    "compaction_r73_older_live_at_r",
+    "compaction_r74_same_author",
+    "compaction_r74_unsettled",
+    "cs2_compaction-edge-and-kept-text",
+    "cs2_compaction-anchor-omitted",
+    "cs2_native-inside-omission",
+    "cs2_native-adjacent-omission",
+    "cs2_malformed-native-omitted-reexpands",
+    "cs2_local-reader-skips-native",
+    "cs2_foreign-native-retirement-while-omitted",
+    "lineage_revert_tail",
+] as const
 type FrozenInput = {
     name: string
     slice: CaseSpec["slice"]
@@ -161,7 +197,7 @@ const suppliedContracts: Record<string, string> = {
     "cs2_compaction-edge-and-kept-text":
         "Core checkpoint population, keepID and kept-text selection have no equivalent single v1 checkpoint/kept-population operation.",
     "cs2_compaction-anchor-omitted":
-        "Historical keep-only checkpoint omission is a Core zero-omit contract, not v1 summary hiding. The four pending compaction cases separately exercise actual v1 summary operations.",
+        "Historical pre-enrollment keep-only checkpoint omission is a Core zero-omit contract, not v1 summary hiding. The summary-operation cases separately exercise actual v1 summary operations.",
     "cs2_native-inside-omission":
         "Provider-native window and Core population applicability, not native v1-window parity.",
     "cs2_native-adjacent-omission":
@@ -221,8 +257,9 @@ function inputs(): Map<string, FrozenInput> {
         assert.ok(row, `missing frozen INPUT row ${id}`)
         return structuredClone(row)
     }
+    const admitted = source.cases.filter((entry: any) => !(entry.name in retiredPart2Cases))
     inputCache = new Map(
-        source.cases.map((entry: any) => {
+        admitted.map((entry: any) => {
             const projected: FrozenInput = {
                 name: entry.name,
                 slice: entry.slice,
@@ -268,7 +305,12 @@ function inputs(): Map<string, FrozenInput> {
             return [entry.name, projected]
         }),
     )
-    assert.equal(inputCache.size, 96, "frozen content inventory changed")
+    assert.equal(source.cases.length, 96, "immutable input inventory changed")
+    assert.equal(
+        inputCache.size,
+        92,
+        "retain every frozen input except the four unreachable kept cuts",
+    )
     return inputCache
 }
 
@@ -442,10 +484,6 @@ const existingConversionCases = new Set([
     "label_hosted_last",
     "strip_labels",
     "strip_deny",
-    "kept_cut_visible",
-    "kept_cut_hidden",
-    "kept_cut_owner-retired",
-    "kept_cut_consuming",
 ])
 
 function ordinaryCases(): CaseSpec[] {
@@ -501,6 +539,10 @@ function ordinaryCases(): CaseSpec[] {
             const midstep = sourceInput(name).appended.find(
                 (row) => row.message.id === mid(`${name}_midstep`),
             )!
+            // Initial rows end at 8; enrollment consumes durable seq 9. Preserve
+            // the after-author/before-commit story without reusing enrollment's seq.
+            midstep.seq = 10
+            midstep.message.time.created = 10
             append(spec, midstep)
         }
         if (number !== 1)
@@ -646,7 +688,7 @@ function rowCases(): CaseSpec[] {
         system: "Core system-row persistence/passthrough, not a v1 user/assistant native message.",
         shell: "Core shell lifecycle row; ordinary read pruning is a real-operation substory, not native ! shell adapter parity.",
         compaction:
-            "Appending a new native checkpoint is a Core durability/lifecycle contract: v1's checkSession resets management at that event. The preceding real prune substory is not whole-case v1 compaction parity.",
+            "Part 2 handover/return creates a marked summary boundary and local presentation copies after a real prune application. Native /compact under an accepting owner is unreachable. This intentional Core-only lifecycle contract is not whole-case v1 parity.",
         "location-switched":
             "Core location-switch lifecycle control has no v1 native management message.",
         "agent-switched":
@@ -671,6 +713,26 @@ function rowCases(): CaseSpec[] {
         const name = `row_${kind}`,
             spec = start(name)
         apply(spec, 1, "prune", prune("msg0001-body"))
+        if (kind === "compaction") {
+            spec.oracle = "contract-only"
+            spec.reason = controlReasons.compaction
+            spec.checkpointClass = "handover-return"
+            observe(spec, "managed-before-handover")
+            spec.actions.push({
+                op: "core",
+                step: { op: "handover", input: { eventID: "evt_a1_row_compaction_handover" } },
+            })
+            spec.actions.push({ op: "core", step: { op: "status" } })
+            observe(spec, "native-local-copies")
+            spec.actions.push({ op: "core", step: { op: "return" } })
+            spec.actions.push({ op: "core", step: { op: "status" } })
+            observe(spec, "managed-after-return")
+            spec.actions.push({ op: "restart" })
+            observe(spec, "cold-after-return")
+            spec.note =
+                "Actual prune/execute remains an independently executed native v1 substory. The checkpoint is now produced by Core's real handover driver, not appended while owned. Native mode bypasses owner records/template; return preserves durable state and resumes on the copied local presentation."
+            return spec
+        }
         const sample = sourceInput(name).appended[0]
         // Preserve authored content/membership, but make an actual later append rather
         // than the old artificial insertion at seq3 after an already-stored seq8.
@@ -781,39 +843,6 @@ function contentCases(): CaseSpec[] {
     return specs
 }
 
-function keptCases(): CaseSpec[] {
-    return ["visible", "hidden", "owner-retired", "consuming"].map((variant) => {
-        const spec = start(`kept_cut_${variant}`)
-        spec.oracle = "contract-only"
-        spec.reason =
-            "Real v1 operation substory plus Core-only keepID/population/kept-text contract; no whole-case v1 kept-cut correspondence."
-        apply(spec, 1, "compress", compress("msg0001", "msg0001"))
-        if (variant === "hidden" || variant === "owner-retired") {
-            next(spec, 2, 15)
-            // Crucially NOT raw retire:[carrier]: real block deletion leaves sources omitted.
-            apply(spec, 2, "prune", prune("b1"))
-        } else if (variant === "consuming") {
-            instruction(spec, 14)
-            next(spec, 2, 15)
-            spec.actions.push({ op: "promote", refs: ["msg0000"] })
-            apply(spec, 2, "compress", compress("msg0000", "b1", 2, { replace: ["b1"] }))
-        }
-        const checkpoint = sourceInput(spec.name).appended.find(
-            (row) => row.message.type === "compaction",
-        )!
-        append(spec, checkpoint)
-        if (variant !== "owner-retired")
-            observe(spec, "explicit-kept-population", false, "latest", { lo: 2, hi: 19 })
-        observe(spec, "main-and-kept-text", true, "latest")
-        spec.note =
-            (variant === "owner-retired"
-                ? "Replaces the invalid raw-owner-retirement golden: real compress/execute then prune b1/execute supplies the independent v1 floor-equivalent substory; raw source content stays omitted. No raw retirement is executed or expected value reused. "
-                : "Real operations produce this case's committed substory. ") +
-            "Core's C0 reference independently selects the kept population and formats it through actual converter 56e72bb8c8. Explicit populations have NO convert. Real withRecentText/valid-kept-start/cut construction remains external."
-        return spec
-    })
-}
-
 function lifecycleAndRegions(): CaseSpec[] {
     const specs: CaseSpec[] = []
     for (const mode of ["restart", "fork", "refuse"]) {
@@ -882,7 +911,7 @@ function compactionCases(): CaseSpec[] {
             }),
         ],
         actions: [],
-        note: "M1f cc8e6376 is integrated; real use gated on Core D-1. Native v1 is Uc0/As1/goal2/body3; Core is checkpoint0/goal1/body2. Empty summary still has a NONEMPTY checkpoint wrapper in actual v2 conversion.",
+        note: "Native checkpoint predates ICM enrollment. Native v1 is Uc0/As1/goal2/body3; Core is checkpoint0/goal1/body2. Empty summary still has a NONEMPTY checkpoint wrapper in actual v2 conversion.",
     })
     for (const variant of [
         "marker_start",
@@ -983,7 +1012,7 @@ function compactionCases(): CaseSpec[] {
             ],
             actions: [],
             note:
-                "M1f cc8e6376 is integrated; real use gated on Core D-1. Native refs: goal0/Uc1/As2. As-only compression must use C once, before commit, because R is " +
+                "Native checkpoint predates ICM enrollment. Native refs: goal0/Uc1/As2. As-only compression must use C once, before commit, because R is " +
                 (variant === "same_author"
                     ? "the commit author row itself."
                     : "a stored but unsettled assistant/tool row.") +
@@ -1004,13 +1033,12 @@ export function caseSpecs(): CaseSpec[] {
         ...rowCases(),
         ...floorCases(),
         ...contentCases(),
-        ...keptCases(),
         ...lifecycleAndRegions(),
         ...Object.keys(suppliedContracts).map(contract),
     ]
     const byName = new Map(built.map((spec) => [spec.name, spec]))
     assert.equal(byName.size, built.length, "duplicate authored case")
-    // Keep the established 96-case order/names/slices while changing only their producers.
+    // Keep the surviving 92 frozen-input names/order/slices, without counting retirements as coverage.
     const ordered = [...inputs().values()].map((source) => {
         const spec = byName.get(source.name)
         assert.ok(spec, `missing authored operations/classification for ${source.name}`)
@@ -1019,13 +1047,19 @@ export function caseSpecs(): CaseSpec[] {
     })
     assert.equal(ordered.length, built.length, "unaccounted old-name case")
     const specs = [...ordered, ...compactionCases()]
+    for (const name of preEnrollmentCheckpointCases) {
+        const spec = specs.find((entry) => entry.name === name)
+        assert.ok(spec, `missing pre-enrollment checkpoint reader case ${name}`)
+        spec.checkpointClass = "native-before-enrollment"
+        spec.note = `Native compaction rows are stored before ICM enrollment and all ICM commits; this is not /compact under an accepting owner. ${spec.note ?? ""}`
+    }
     validateSpecs(specs)
     return specs
 }
 
 /** Content/schema checks only. These make no claim that an operation or compiler passed. */
 export function validateSpecs(specs: readonly CaseSpec[]): void {
-    assert.equal(specs.length, 103)
+    assert.equal(specs.length, 99)
     assert.equal(new Set(specs.map((spec) => spec.name)).size, specs.length)
     for (const spec of specs) {
         if (spec.oracle === "contract-only")
@@ -1036,7 +1070,7 @@ export function validateSpecs(specs: readonly CaseSpec[]): void {
             assert.notEqual(
                 spec.pendingM1f,
                 true,
-                `${spec.name}: M1f is integrated; only real Core D-1 use remains gated`,
+                `${spec.name}: M1f is integrated; no pending summary-operation input`,
             )
             if (spec.wrapperBinding.kind === "R68-marker")
                 assert.equal(spec.wrapperBinding.afterBlock, undefined)
@@ -1046,6 +1080,20 @@ export function validateSpecs(specs: readonly CaseSpec[]): void {
                         spec.wrapperBinding.afterBlock! > 0,
                     `${spec.name}: explicit wrapper block required`,
                 )
+        }
+        assert.equal(spec.name in retiredPart2Cases, false, "retired cases are not coverage")
+        if (spec.checkpointClass === "native-before-enrollment") {
+            assert.ok(
+                spec.rows.some((row) => row.message.type === "compaction"),
+                `${spec.name}: pre-enrollment checkpoint must already be stored`,
+            )
+            assert.equal(
+                spec.actions.some(
+                    (action) => action.op === "append" && action.row.message.type === "compaction",
+                ),
+                false,
+                `${spec.name}: cannot append native compaction while owned`,
+            )
         }
         const live = new Map(spec.rows.map((row) => [row.message.id, row]))
         assert.equal(live.size, spec.rows.length, `${spec.name}: duplicate initial row`)
@@ -1082,17 +1130,21 @@ export function validateSpecs(specs: readonly CaseSpec[]): void {
             }
         }
     }
-    const old = specs.slice(0, 96)
+    const old = specs.slice(0, 92)
     const conversions = old.flatMap((spec) =>
         spec.actions.filter((action) => action.op === "observe" && action.convert),
     )
-    assert.equal(conversions.length, 28, "retain the established meaningful conversion selections")
+    assert.equal(conversions.length, 24, "retain all reachable established conversion selections")
     assert.equal(
         old.filter((spec) =>
             spec.actions.some((action) => action.op === "observe" && action.convert),
         ).length,
-        26,
+        22,
     )
     assert.equal(specs.filter((spec) => spec.pendingM1f).length, 0)
     assert.equal(specs.filter((spec) => spec.name.startsWith("compaction_")).length, 7)
+    assert.equal(
+        specs.filter((spec) => spec.checkpointClass === "native-before-enrollment").length,
+        preEnrollmentCheckpointCases.length,
+    )
 }

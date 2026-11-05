@@ -1,7 +1,7 @@
 import type { Context } from "@opencode-v2/plugin"
 import type { LifecycleLog } from "./lifecycle"
 
-/** Core owns fork/revert/compaction/release/import dispatch. The bus subscription
+/** Core owns fork/revert/retirement/import/reconcile dispatch. The bus subscription
  * receives only the remaining event we handle; a move keeps the same session ID
  * and records. No second lifecycle implementation runs from session.* events. */
 export function subscribeOwnerEvents(event: Context["event"], log: LifecycleLog) {

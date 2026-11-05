@@ -24,6 +24,7 @@ import { bindCapacity, creditAfterReading, ensureAccountingFacts, knownWindow, o
 import { pricedAccountingCommit, accountingPriceIndex, observeAccountingTemplate, sameAccountingPresentation } from "./accounting-facts"
 import { accountingDelta, correctedManagementState } from "./accounting-facts"
 import { pendingRestorations, restoreRetirementFacts } from "./restoration-facts"
+import { scopeOrderedHandoverBodies } from "./handover"
 import { canonicalCountingView, policyAnchor, transportAnchor, labelSuffix, type CountingView, type Sources } from "./canonical-counting"
 import { applicationCountingView, applicationPartition, applicationPrice, priceApplicationChange, applicationBasisAt, renderApplicationViews } from "./application-accounting"
 import { priceAppliedInputs, applicationInputPrices, restorationPricer, transitionKey, type PricedAppliedInputs } from "./restoration-pricing"
@@ -49,6 +50,7 @@ import { restorePolicyHistory } from "./lifecycle"
 import { assertIcmReady, icmApplication, type IcmV2Application } from "./state-commit"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { WithholdingPlan } from "./withholding"
+import { readHandoverBoundary, scopeToHandover } from "./handover"
 
 type Cut = Pick<Reading, "assistantMessageID" | "revision">
 interface Preparation {
@@ -130,6 +132,7 @@ export function createIcmV2Accounting(options: {
         return admitted && population && admitted.seq >= population.boundary && !population.skipped.includes(admitted.seq) ? admitted : undefined
     }
     const repair = async (slot: RecordsSession, view: View, reading?: Reading, current?: () => boolean) => {
+        view = scopeToHandover(view, await readHandoverBoundary(context, slot.policy!.sessionId as Session.ID, view))
         const old = slot.accounting
         const draft = { accounting: old, policy: slot.policy }
         refreshAccountingFacts(draft, view)
@@ -310,7 +313,7 @@ export function createIcmV2Accounting(options: {
     const kernel = async (slot: RecordsSession, prep: Preparation, view: CountingView, current?: () => boolean, counter = bind(slot, prep, view),
         change?: ApplicationCountingObservation & { state: SessionState; installedBase?: number }, request = prep.request?.request) => {
         const state = policy(slot)
-        const forecast = (valuation: SessionState) => projectOverflow(valuation, { ...config, compactionAuto: prep.facts.capacity.auto,
+        const forecast = (valuation: SessionState) => projectOverflow(valuation, { ...config, compactionAuto: false,
             contextAwareness: { ...config.contextAwareness, overflowProtection: { ...config.contextAwareness.overflowProtection, enabled: true } } },
             view.messages, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex: view.anchorIndex,
                 prefixTexts: prep.fullViewRequired && request ? [
@@ -472,10 +475,11 @@ export function createIcmV2Accounting(options: {
             classify: async () => {
                 const callback = input.request.messages.some((message) => message.content.some((part) =>
                     part.type === "text" && part.text.startsWith("<subagent ")))
-                // Only a callback floor needs this pull. Pair over complete raw history:
+                // Only a callback floor needs this pull. Pair over the complete raw segment:
                 // an omitted launch and an already-consumed hidden callback still govern
                 // one-to-one correlation. The final request governs candidate membership.
-                const raw = callback ? await context.bodies(input.sessionID, undefined, { presented: false }) : []
+                const physical = callback ? await context.bodies(input.sessionID, undefined, { presented: false }) : []
+                const raw = scopeOrderedHandoverBodies(physical)
                 const evidence = new Map<string, WithParts>(raw.flatMap((row) => {
                     const mapped = mapRow(input.sessionID, row as StoredRow)
                     if (mapped) mapped.host = { row: { id: row.id, type: row.type, metadata: row.metadata,
@@ -762,7 +766,7 @@ export function createIcmV2Accounting(options: {
             slot.policy.toolParameters = new Map([...slot.policy.toolParameters].map(([id, entry]) => [id, { ...entry }]))
             slot.policy.countedProfileIds = new Set(slot.policy.countedProfileIds)
             slot.policy.countedProjectionBasisIds = new Set(slot.policy.countedProjectionBasisIds)
-            const request = source.request, current = () => !live.released && (cold || getSlot(sessionID) === live && preparations.get(live) === source) && source.request === request &&
+            const request = source.request, current = () => (cold || getSlot(sessionID) === live && preparations.get(live) === source) && source.request === request &&
                 Math.max(live.latestViewRevision ?? 0, live.accounting?.expectedRevision ?? 0) <= view.revision
             const fresh = await readPolicyView(context, sessionID as Session.ID, slot, config, logger, undefined, current, cold?.operation ?? icmApplication(live), true)
             if (fresh.basis.revision !== view.revision) throw new Error("ICM correction basis moved")

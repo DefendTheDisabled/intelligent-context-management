@@ -184,7 +184,7 @@ test("Phase B guard: cold metadata never becomes getState authority or an early 
         h.services.forget(f.sessionID)
         h.owner.sessions.clear()
         services = probe(h)
-        const unavailable = (error: unknown) => error instanceof Error && error.message === `ICM lifecycle policy unavailable: ${f.sessionID}`
+        const unavailable = (error: unknown) => error instanceof Error && error.message === `ICM is not managing this session now: ${f.sessionID}`
         assert.throws(() => services!.getState(f.sessionID), unavailable)
         const commits = h.commits.length
         await services.prepareRestoreSelection(f)
@@ -370,7 +370,8 @@ test("Phase B guard: real native callback floor reconstructs its region locator 
         h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "guard_launch", "assistant", { model: gpt, content: [{ type: "tool", id: "call_guard_launch", name: "subagent",
             state: { status: "completed", input: { description: "research", prompt: "research" }, content: [{ type: "text", text: "Async task started" }],
                 metadata: { status: "running", sessionID: child, notificationID: callbackID } }, time: { created: 400, completed: 401 } }] }))
-        h.core.drive.append(row(5, "guard_callback", "synthetic", { description: "research", text,
+        const callbackSeq = h.core.drive.snapshot().clock + 1 // the floor's tail is this row, whatever the durable clock is
+        h.core.drive.append(row(callbackSeq, "guard_callback", "synthetic", { description: "research", text,
             metadata: { source: "subagent", state: "completed", childID: child } }))
         const event = h.event("guard_callback_floor")
         const launch: NativeMessage = { id: launchID, role: "assistant", content: [{ type: "tool-call", id: "call_guard_launch", name: "subagent", input: { description: "research", prompt: "research" } }] }
@@ -379,7 +380,7 @@ test("Phase B guard: real native callback floor reconstructs its region locator 
         event.messages.push(launch, receipt, callback)
         const sources = h.sources(event)
         sources.set(launch, { row: launchID }); sources.set(receipt, { row: launchID, item: 0 }); sources.set(callback, { row: callbackID })
-        const proof = await proveFloor(h, event, sources, 5)
+        const proof = await proveFloor(h, event, sources, callbackSeq)
         const record = proof.proposal.records.find((item) => item.kind === "replace" && item.field === "text" && item.target.messageID === callbackID)
         assert.ok(record, "the actual transport floor selected the callback; no fabricated withholding record: " + JSON.stringify({
             records: proof.proposal.records.map((item) => ({ kind: item.kind, ...(item.kind === "replace" ? { field: item.field, target: item.target } : {}), meta: item.meta })),
@@ -438,7 +439,7 @@ test("Phase B guard: the original real valuer tuple is committed and adopted wit
         const args = { topic: "independent tuple", content: { startId: "msg0001", endId: "msg0001", summary: "The source establishes the evidence." } }
         h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "guard_stage", "assistant", { content: [{ type: "tool", id: "call_guard_compress", name: "compress",
             state: { status: "completed", input: args, content: [{ type: "text", text: "staged" }] }, time: { created: 400, completed: 401 } }] }))
-        h.core.drive.append(row(5, "guard_execute", "assistant", { content: [{ type: "tool", id: "call_guard_execute", name: "execute-management",
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "guard_execute", "assistant", { content: [{ type: "tool", id: "call_guard_execute", name: "execute-management",
             state: { status: "running", input: {}, metadata: {} }, time: { created: 500 } }] }))
         await h.prepare()
         const state = h.services.getState(f.sessionID)
@@ -520,8 +521,7 @@ test("Phase B guard: a post-floor render cannot rearm real stored-notice lifetim
     let h!: ServicesFixture
     const stored: ReturnType<typeof id>[] = []
     h = await harness(undefined, { delivery: "refuse", synthetic: async (input) => {
-        const view = await h.core.domain.view(input.sessionID, { presented: false })
-        const seq = Math.max(0, ...view.rows.map((item) => item.seq)) + 1
+        const seq = h.core.drive.snapshot().clock + 1
         const name = `guard_stored_notice_${stored.length + 1}`
         h.core.drive.append(row(seq, name, "synthetic", { text: input.text, metadata: input.metadata }))
         stored.push(id(name))
@@ -536,8 +536,7 @@ test("Phase B guard: a post-floor render cannot rearm real stored-notice lifetim
         assert.ok(stored.length, JSON.stringify(h.logs))
         facts = await h.prepare(undefined, capacity)
         const presenting = h.event("guard_stored_presented")
-        const opening = await h.core.domain.view(facts.sessionID, { presented: false })
-        const responseSeq = Math.max(0, ...opening.rows.map((item) => item.seq)) + 1
+        const responseSeq = h.core.drive.snapshot().clock + 1
         h.core.drive.append(row(responseSeq, "guard_stored_presented", "assistant", { content: [], time: { created: responseSeq * 100 } }))
         const shown = await h.core.domain.bodies(facts.sessionID, stored, { presented: true, boundary: presenting.model })
         for (const source of shown) {

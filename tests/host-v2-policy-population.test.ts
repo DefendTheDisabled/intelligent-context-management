@@ -554,13 +554,18 @@ test("T-PV-6/10 one phase observes freshness and age-four admission with stable 
     assert.equal(first.chronology.toolOccurrences[0].step, 1)
     assert.equal(isStepProtected(state.policy!, cfg, 1), true, "age three is still held")
     assert.equal(refFor(state, "call_first_output"), undefined)
+    // Enrollment consumed the next durable sequence, so every row that arrives afterwards is allocated from the
+    // clock. Ages below count assistant steps, never sequence numbers, so the gap is not observable.
+    let lateSeq = -1
     for (const age of [3, 4]) {
-        if (age === 4)
+        if (age === 4) {
+            lateSeq = core.drive.snapshot().clock + 1
             core.drive.append(
-                row(15, "late", "assistant", {
+                row(lateSeq, "late", "assistant", {
                     content: [tool("call_late_output", "read", {}, "", true)],
                 }),
             )
+        }
         const coldState = slot()
         const cold = createFake([], { sessionID: SESSION, snapshot: core.drive.snapshot() })
         const read = await readPolicyView(cold.domain, SESSION, coldState, cfg, logger)
@@ -578,8 +583,8 @@ test("T-PV-6/10 one phase observes freshness and age-four admission with stable 
     const stableMessageRef = state.policy!.messageRefs.byRawId.get(id("first"))
     const snapshot = core.drive.snapshot()
     snapshot.rows = snapshot.rows.map((entry) =>
-        entry.seq === 15
-            ? row(15, "late", "assistant", {
+        entry.seq === lateSeq
+            ? row(lateSeq, "late", "assistant", {
                   content: [
                       tool("call_late_output", "read", { path: "fresh" }, "terminal replacement"),
                   ],
@@ -587,9 +592,14 @@ test("T-PV-6/10 one phase observes freshness and age-four admission with stable 
             : entry,
     )
     core = createFake([], { sessionID: SESSION, snapshot })
-    core.drive.append(row(16, "new_result", "assistant", { content: [tool("call_new_output")] }))
+    core.drive.append(
+        row(core.drive.snapshot().clock + 1, "new_result", "assistant", {
+            content: [tool("call_new_output")],
+        }),
+    )
     for (let seq = 16; seq <= 20; seq++) {
-        if (seq > 16) core.drive.append(row(seq, `advance${seq}`, "assistant"))
+        // seq is the logical step clock these ages are written against; the stored sequence is allocated at append.
+        if (seq > 16) core.drive.append(row(core.drive.snapshot().clock + 1, `advance${seq}`, "assistant"))
         const read = await readPolicyView(core.domain, SESSION, state, cfg, logger)
         assert.equal(read.basis.revision, revision, "no ICM commit between any freshness reads")
         assert.equal(state.policy!.contextAwareness.managementPhaseActive, true)
@@ -659,7 +669,7 @@ test("T-PV-7/10 prepared holes and tail growth share v1 chronology without count
         { lo: 13, hi: 15 },
     ])
     core.drive.append(
-        row(16, "invoking", "assistant", {
+        row(core.drive.snapshot().clock + 1, "invoking", "assistant", {
             content: [tool("call_invoking", "read", {}, "", true)],
         }),
     )
@@ -672,7 +682,11 @@ test("T-PV-7/10 prepared holes and tail growth share v1 chronology without count
         undefined,
         "own step would release age three a step early",
     )
-    core.drive.append(row(17, "tail", "assistant", { content: [tool("call_tail_output")] }))
+    core.drive.append(
+        row(core.drive.snapshot().clock + 1, "tail", "assistant", {
+            content: [tool("call_tail_output")],
+        }),
+    )
     read = await readPolicyView(core.domain, SESSION, state, cfg, logger)
     assert.equal(read.basis.revision, revision)
     assert.equal(read.chronology.total, 6)

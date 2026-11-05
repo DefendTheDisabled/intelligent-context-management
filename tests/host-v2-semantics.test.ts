@@ -939,9 +939,10 @@ test("G5 block-prune retains its latest first-stage basis and does not write Cor
             }),
         )
         assert.equal(seeded.ok, true, JSON.stringify(seeded))
+        // The seeding commit consumed a revision, so the stage row takes the next durable sequence.
         sync(() =>
             h.core.drive.append(
-                row(10, "block-stage", "assistant", {
+                row(h.core.drive.snapshot().clock + 1, "block-stage", "assistant", {
                     content: [tool("call_BLOCKPRUNE", "prune")],
                 }),
             ),

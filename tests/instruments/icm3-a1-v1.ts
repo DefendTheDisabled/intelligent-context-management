@@ -1,20 +1,21 @@
 // Author: Partner-GPT 2026-11-01T00:00-05:00
-// Edited by: Partner-GPT 2026-11-01T01:49-05:00 — actual handler/lifecycle rendering, explicit inverse bindings and producer-faithful Task receipt.
+// Edited by: Associate-GPT 2026-11-04T15:56-06:00 — load exact v1 objects and independent locked dependencies inside the owned checkout.
 // A1's independent v1 handler boundary. No worktree lib module belongs on this path.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync } from "node:fs"
 import { registerHooks } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { isDeepStrictEqual } from "node:util"
 import type { CaseSpec, InputRow } from "./icm3-a1-spec"
 import { forkInput, forkMessageID, v2Form } from "./icm3-a1-v2"
+import { A1_ROOT, ownedGitSource } from "./icm3-a1-host"
 
 export const V1_PIN = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
-export const V1_ROOT = "C:/Users/Sean/AppData/Local/Temp/opencode/icm3-a1-oracle"
-const SOURCE = "C:/ai-work/DTD/context-management/intelligent-context-management"
+export const V1_ROOT = join(A1_ROOT, ".c0/a1-native/source")
+const SOURCE = process.env.ICM_V1_ORACLE_GIT_ROOT ?? A1_ROOT
 const sha = (input: Buffer | string) => createHash("sha256").update(input).digest("hex")
 const logger: any = {
     debug() {},
@@ -31,8 +32,6 @@ let loading: Promise<Record<string, any>> | undefined
 export const loadNativeV1 = () => (loading ??= load())
 async function load(): Promise<Record<string, any>> {
     assert.equal(process.env.ICM_TEST_XDG_ISOLATED, "1", "xdg-isolate preload required")
-    const owner = JSON.parse(readFileSync(join(V1_ROOT, "owner.json"), "utf8"))
-    assert.equal(owner.commit, V1_PIN)
     const paths = [
         "lib",
         "tests/ordinary-epoch-fixture.ts",
@@ -40,39 +39,19 @@ async function load(): Promise<Record<string, any>> {
         "package-lock.json",
         "tsconfig.json",
     ]
-    const archive = execFileSync(
-        "git",
-        ["-C", SOURCE, "-c", "core.autocrlf=false", "archive", V1_PIN, "--", ...paths],
-        {
-            maxBuffer: 64 * 1024 * 1024,
-        },
-    )
-    const names = execFileSync("tar", ["-tf", "-"], { input: archive, encoding: "utf8" })
-        .trim()
-        .split(/\r?\n/)
-        .filter((name) => !name.endsWith("/"))
-    for (const name of names)
-        assert.ok(
-            !name.split("/").some((part) => !part || part === ".." || part.startsWith(".env")),
-            `unsafe archive path: ${name}`,
-        )
-    const marker = join(V1_ROOT, "native-handler-archive-sha256.json")
-    if (!existsSync(marker)) {
-        // Existing lib and dependencies are already owned. This adds only the pinned v1 test
-        // helper for a coherent accounting fixture; it supplies no journal or management result.
-        execFileSync("tar", ["-xf", "-", "-C", V1_ROOT], { input: archive })
-        writeFileSync(marker, JSON.stringify({ commit: V1_PIN, archive: sha(archive) }) + "\n")
-    }
-    assert.equal(JSON.parse(readFileSync(marker, "utf8")).archive, sha(archive))
-    for (const name of names)
-        assert.equal(
-            sha(readFileSync(join(V1_ROOT, name))),
-            sha(
-                execFileSync("git", ["-C", SOURCE, "show", `${V1_PIN}:${name}`], {
-                    maxBuffer: 16 * 1024 * 1024,
-                }),
-            ),
-            `pinned v1 source changed: ${name}`,
+    const materialized = ownedGitSource("a1-native", SOURCE, V1_PIN, paths)
+    assert.equal(materialized.source, V1_ROOT)
+    // A separate lockfile-consistent install, never a link to any loading checkout.
+    if (!existsSync(join(V1_ROOT, "node_modules")))
+        execFileSync(
+            process.platform === "win32" ? "npm.cmd" : "npm",
+            ["ci", "--ignore-scripts", "--legacy-peer-deps"],
+            {
+                cwd: V1_ROOT,
+                stdio: "inherit",
+                timeout: 120000,
+                shell: process.platform === "win32",
+            },
         )
     assert.ok(
         existsSync(join(V1_ROOT, "node_modules")),

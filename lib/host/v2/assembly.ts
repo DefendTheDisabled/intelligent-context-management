@@ -23,6 +23,7 @@ import { registerCompactDeliveryDefault } from "./model-defaults"
 import { subscribeOwnerEvents } from "./owner-events"
 import type { loadContextRuntime } from "./capability"
 import type { FloorFacts } from "./floor"
+import { ICM_NOT_MANAGING, observeHandoverContext, captureHandoverRefusal, readHandoverBoundary, isHandedOver } from "./handover"
 
 /** Phase B services are required, not no-op production defaults. The
  * reconciler installs the transform-time figure, applies v1 policy and makes the one fresh
@@ -60,7 +61,7 @@ export async function assembleIcmV2Driver(
     options: {
         config: PluginConfig
         logger: Logger
-        services: (getSlot: (sessionID: Session.ID) => IcmV2OwnerSession | undefined) => IcmV2DriverServices
+        services: (getSlot: (sessionID: Session.ID) => IcmV2OwnerSession | undefined, context: ContextDomain) => IcmV2DriverServices
         isSubagent: (sessionID: Session.ID) => Promise<boolean>
         toast: (body: ToastMessage) => Promise<void>
         loadRuntime?: typeof loadContextRuntime
@@ -72,14 +73,19 @@ export async function assembleIcmV2Driver(
     const warn = (message: string) => warning({ title: "ICM", message, variant: "warning" })
     let owner!: ReturnType<typeof createIcmV2Owner>
     const getSlot = (id: Session.ID) => owner?.sessions.get(id)
+    const context = observeHandoverContext(ctx.context, (id) => {
+        owner?.setAside(id, ICM_NOT_MANAGING)
+        logger.forSession(id).warn(ICM_NOT_MANAGING)
+        void warn(ICM_NOT_MANAGING)
+    }, (id) => getSlot(id)?.policy ?? undefined)
     const authority = { getSlot, active: () => !activation.closed }
-    const services = options.services(getSlot)
-    const observation = createIcmV2Observation(ctx.context, logger, {
+    const services = options.services(getSlot, context)
+    const observation = createIcmV2Observation(context, logger, {
         pending: (id) => driver.receipts(id).filter((receipt) => receipt.seq === undefined).map((receipt) => receipt.id),
         observed: (id, rows) => driver.observeReceiptRows(id, rows),
     })
     const appliedCalls = createAppliedCallReconciler({
-        core: ctx.context, config, select: services.select,
+        core: context, config, select: services.select,
         track: (job) => activation.track(job),
         active: () => !activation.closed,
         restored: services.restored,
@@ -117,9 +123,9 @@ export async function assembleIcmV2Driver(
             observePrepared: (input) => appliedCalls.observePrepared(input),
         },
         reconcile: async (event, facts, entry) => services.reconcile(event, facts, entry, await observation.observe(event, entry)),
-        persist: createPolicyEventWriter(ctx.context, logger, authority),
+        persist: createPolicyEventWriter(context, logger, authority),
     })
-    owner = createIcmV2Owner(ctx, {
+    owner = createIcmV2Owner({ context }, {
         config, reader: services.reader, isSubagent: options.isSubagent,
         hooks: driver.hooks, observeFacts: driver.observeFacts,
         beforeRestoreAppliedCalls: services.settle,
@@ -133,27 +139,26 @@ export async function assembleIcmV2Driver(
             })
         },
         observe: observation.prepareSeed,
+        forget(id, entry) {
+            appliedCalls.forget(id)
+            driver.forget(id)
+            services.forget?.(id)
+            if (entry) observation.forget(entry)
+        },
         reconcileResetInvoker: async (event, entry, view) => {
             if (entry.policy) await services.resetDelivery?.lifecycle(event, view, entry.policy)
         },
         observeLifecycle(event) {
             const entry = getSlot(event.sessionID)
-            if (event.type === "release") {
-                appliedCalls.forget(event.sessionID)
-                driver.forget(event.sessionID)
-                services.forget?.(event.sessionID)
-                if (entry) observation.forget(entry)
-            } else {
-                services.invalidateSelection?.(event.sessionID)
-                appliedCalls.invalidate(event.sessionID, event.type)
-                if (event.type === "revert") {
-                    if (entry) driver.revert(event)
-                    else return () => driver.revert(event) // cold reaction first publishes normalized K-8
-                }
-                if (event.type === "fork") return driver.fork(event)
+            services.invalidateSelection?.(event.sessionID)
+            appliedCalls.invalidate(event.sessionID, event.type)
+            if (event.type === "revert") {
+                if (entry) driver.revert(event)
+                else return () => driver.revert(event) // cold reaction first publishes normalized K-8
             }
+            if (event.type === "fork") return driver.fork(event)
         },
-        // The typed lifecycle observer above owns the reason (or forget on release).
+        // The typed lifecycle observer above owns the reason.
         invalidatePlaceholders: () => {},
         queueDropped: services.queueDropped,
         // The Core hook frame and pure owns predicate already exist. Native
@@ -191,10 +196,23 @@ export async function assembleIcmV2Driver(
         resources.push(await ctx.session.hook("context", (raw) => {
             const event = raw as IcmV2ContextEvent
             if (activation.closed || !installed) return Promise.resolve()
+            const paired = owner.claimContextPreparation(event)
             // Interruption can abandon an unbudgeted context promise without cancelling its
             // RPC. Preserve this session's policy order; no lifecycle/state-writer mutex.
             const previous = contexts.get(event.sessionID) ?? Promise.resolve()
             const job = previous.catch(() => {}).then(async () => {
+                if (!paired) {
+                    const entry = getSlot(event.sessionID), policy = entry?.policy
+                    if (!entry || !policy) return // never owned, or already parked
+                    // A warm slot without this request's owned preparation can be
+                    // the first native load. Inspect Core once, before ANY fallback,
+                    // cached system text, policy capture or stored contribution.
+                    const refuse = captureHandoverRefusal(context, event.sessionID)
+                    const view = await context.view(event.sessionID, { presented: false, boundary: "latest" })
+                    const boundary = await readHandoverBoundary(context, event.sessionID, view, true)
+                    if (isHandedOver(view, boundary)) { refuse?.(); return }
+                    if (activation.closed || getSlot(event.sessionID) !== entry || entry.policy !== policy) return
+                }
                 try { await owner.waitForCold(event.sessionID) }
                 catch (error) {
                     if (activation.closed) return

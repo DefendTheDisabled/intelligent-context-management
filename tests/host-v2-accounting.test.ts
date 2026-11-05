@@ -159,18 +159,24 @@ test("T-ACC context phase write: explained revision changes neither credit nor c
     assert.equal(value.accounting.expectedRevision, 3)
     assert.equal(observeStateOnlyAccountingCommit(slot(), 0, { ok: true, revision: 1 }), false)
     // No Core read is hidden in the observer. Its caller's next gate remains quiet.
+    // AccountingCore now also carries `bodies` (the handover-boundary mark read of a refresh). A quiet
+    // gate must not reach it either, so every stub here refuses a raw read.
+    const noBodies = async () => { throw new Error("unexpected raw body read") }
     await ensureAccountingFacts({
         view: async () => { throw new Error("state-only write was not explained") },
         readings: async () => { throw new Error("unexpected re-derivation") },
+        bodies: noBodies,
     }, value, facts(3), () => {})
     await ensureAccountingFacts({
         view: async () => { throw new Error("the sent load was incorrectly advanced to the state-only head") },
         readings: async () => { throw new Error("unexpected re-derivation") },
+        bodies: noBodies,
     }, value, facts(2), () => {})
     assert.equal(value.accounting.presentationRevision, 2)
     await assert.rejects(ensureAccountingFacts({
         view: async () => { throw new Error("older presentation needs refresh") },
         readings: async () => [],
+        bodies: noBodies,
     }, value, facts(1), () => {}), /older presentation needs refresh/)
 })
 
@@ -189,7 +195,7 @@ test("T-ACC pending facts: queries are read-only; explicit pruning guards a read
     assert.throws(() => pruneAccountingFacts(value.accounting!, reading(10, 100, 1)), /lifecycle repair/)
     // Full replacement resets the monotonic boundary; restoration reconstruction
     // is separately required from the same lifecycle view when effects survive.
-    const view = { revision: 1, released: false, rows: [], records: [], commits: [], template: null }
+    const view = { revision: 1, rows: [], records: [], commits: [], template: null }
     refreshAccountingFacts(value, view)
     assert.equal(value.accounting!.prunedThrough, undefined)
     assert.deepEqual(value.accounting!.restorations, [])

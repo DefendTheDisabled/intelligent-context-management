@@ -39,7 +39,10 @@ async function resetHarness(delivery: "allow" | "refuse", suffixFailure = false,
         config.contextAwareness.overflowProtection.operationalRoom = 4000
     })
     const rawBody = `${padding}Reset started.\n\n${renderResetMethodBlock()}`
-    h.core.drive.append(row(4, "reset_invoker", "assistant", { content: [{ type: "text", text: "before call" }, tool(rawBody)],
+    // The invoker's sequence comes from the durable clock: the harness's own reading already holds the
+    // first sequence after enrollment, and an appended row must advance the clock.
+    const invokerSeq = h.core.drive.snapshot().clock + 1
+    h.core.drive.append(row(invokerSeq, "reset_invoker", "assistant", { content: [{ type: "text", text: "before call" }, tool(rawBody)],
         ...(rawError ? { error: { type: "provider.internal", message: "not a refusal" } } : {}) }))
     let f = await h.prepare()
     const entry = h.owner.sessions.get(SESSION)!, state = entry.policy!
@@ -101,7 +104,7 @@ async function resetHarness(delivery: "allow" | "refuse", suffixFailure = false,
         return facts
     }
     driver.observeFacts({ ...f, notices: { requestOnly: delivery, source: "user" } })
-    return { ...h, entry, state, driver, writes, native, prepare, authority, counts: () => ({ ordinary, suffix }),
+    return { ...h, entry, state, driver, writes, native, prepare, authority, invokerSeq, counts: () => ({ ordinary, suffix }),
         close: async () => { driver.dispose(); await h.close(); restore() } }
 }
 const text = (event: Awaited<ReturnType<Awaited<ReturnType<typeof resetHarness>>["native"]>>["event"]) =>
@@ -149,7 +152,7 @@ test("reset context positive: actual stored method settles at ICM point, no auto
         const request = { ...requestOf(event), messages: event.messages } as LLMRequest
         const prepared = { sessionID: SESSION, assistantMessageID: event.assistantMessageID!, attempt: 0,
             revision: (await h.core.domain.view(SESSION, { presented: false })).revision,
-            boundary: model, population: { boundary: 0, skipped: [] }, intervals: [{ lo: 1, hi: 4 }], request }
+            boundary: model, population: { boundary: 0, skipped: [] }, intervals: [{ lo: 1, hi: h.invokerSeq }], request }
         await h.driver.hooks.prepared(prepared)
         assert.equal(h.state.resetActive, true, "no unearned post-ICM failure/end is added")
         assert.equal(h.state.resetEndThisPreparation, null)
@@ -212,7 +215,7 @@ test(`reset floor ${delivery}${failure ? " P10 failed store" : ""}: real accepte
             request: requestOf(loaded.event), sources })
         assert.equal(projection.overTrigger, true, "M2a measured this fixture's request, not a supplied figure")
         const floor = await h.core.drive.floor({ mode: "prepare", sessionID: SESSION, revision: f.revision,
-            projected: projection.figure, tailSeq: 4 })
+            projected: projection.figure, tailSeq: h.invokerSeq })
         assert.notEqual(floor.floor.accepted, "none", JSON.stringify({ floor, logs: h.logs }))
         await h.prepare(18000) // own Core proof, then current kernel preparation
         const after = await h.native()
@@ -267,12 +270,17 @@ test("reset lifecycle QF4: first context then real revert survivor/delete, parti
         await h.driver.context((await h.native()).event)
         const policy = h.services.resetDelivery
         const view = await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })
-        const keep: LifecycleEvent = { type: "revert", sessionID: SESSION, boundary: 5, deletedAssistantIDs: [], droppedSyntheticIDs: [] }
+        // A revert strictly after the invoker leaves it; the delete case below reverts at the invoker itself.
+        const keep: LifecycleEvent = { type: "revert", sessionID: SESSION, boundary: h.invokerSeq + 1, deletedAssistantIDs: [], droppedSyntheticIDs: [] }
         assert.equal(await policy.lifecycle(keep, view, h.state), "retained")
         assert.equal(await policy.lifecycle(keep, { ...view, rows: [] }, h.state), "no-evidence")
-        assert.equal(await policy.lifecycle({ type: "compaction", sessionID: SESSION, boundary: 5 }, { ...view, rows: [] }, h.state), "no-evidence")
-        await h.core.drive.revert(4)
-        assert.equal(await policy.lifecycle({ ...keep, boundary: 4, deletedAssistantIDs: [id("reset_invoker")] },
+        // Only revert and reconcile may earn deletion evidence. Core has no compaction or handover event, so
+        // the guard is pinned with a still-existing event type over the same empty view; a reconcile over that
+        // view would end the reset (the missed-revert test below proves a real deletion does).
+        assert.equal(await policy.lifecycle({ type: "retired", sessionID: SESSION, ids: [], reason: "content-changed" },
+            { ...view, rows: [] }, h.state), "no-evidence")
+        await h.core.drive.revert(h.invokerSeq)
+        assert.equal(await policy.lifecycle({ ...keep, boundary: h.invokerSeq, deletedAssistantIDs: [id("reset_invoker")] },
             await h.core.domain.view(SESSION, { presented: false, boundary: "latest" }), h.state), "ended")
         assert.equal(h.state.resetEndThisPreparation?.cause, "invoker-gone")
     } finally { await h.close() }
@@ -295,7 +303,7 @@ test("reset missed revert: actual C0 deletion with callback omitted is repaired 
                 outcomes.push(await h.services.resetDelivery.lifecycle(event, view, state))
             },
         } })
-        await h.core.drive.revert(4)
+        await h.core.drive.revert(h.invokerSeq)
         assert.equal(state.resetActive, true, "the omitted callback has not repaired grants")
         const raw = await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })
         assert.ok(raw.rows.length > 0)
@@ -319,7 +327,7 @@ test("reset raw reconcile: a Core-omitted stored invoker survives with exactly o
         await h.driver.context((await h.native()).event)
         const base = await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })
         const accepted = await h.core.domain.commit(SESSION, { base: base.revision, author: { kind: "operator" },
-            records: [{ id: "omit-reset-invoker", kind: "omit", intervals: [{ lo: 4, hi: 4 }] }] })
+            records: [{ id: "omit-reset-invoker", kind: "omit", intervals: [{ lo: h.invokerSeq, hi: h.invokerSeq }] }] })
         assert.ok(accepted.ok)
         const shown = await h.core.domain.view(SESSION, { presented: true, boundary: model })
         assert.equal(shown.rows.some((item) => item.id === id("reset_invoker")), false)

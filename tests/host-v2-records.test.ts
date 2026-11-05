@@ -1181,8 +1181,10 @@ test("T-COMP-3/DS-6 stacked body revisions supersede siblings, retain historical
         assert.equal(cold.basis.view.records.find((entry) => entry.id === "output1")!.masked, true)
         assert.equal(cold.basis.history.graph.outputs.revisions.call_body_123.revisions.length, 2)
         await canonicalModelParity(cold, finished.graph)
-        core.drive.append(row(13, "later", "synthetic", { text: "later than the commit" }))
-        await core.drive.revert(13)
+        // The second commit consumed a revision, so "later than the commit" is the next clock value.
+        const laterSeq = core.drive.snapshot().clock + 1
+        core.drive.append(row(laterSeq, "later", "synthetic", { text: "later than the commit" }))
+        await core.drive.revert(laterSeq)
         assert.equal(
             (await equality(core)).basis.history.graph.outputs.revisions.call_body_123.revisions
                 .length,
@@ -1362,14 +1364,52 @@ test("T-COMP-6/7 fresh state-only base and invocation-local basis; explicit refu
 test("C-7 real normalization: correction identifies the applied revision; post-acceptance failures stay accepted", async () => {
     // Scalar fixture billing identifies its arithmetic; actual accounting is qualified separately.
     const price = (total: number) => ({ counter: "fixture-characters", total, pre: total, post: 0 })
-    for (const failure of ["none", "read", "revalue", "correction"] as const) {
-        const core = await setup(
-                [...sourceRows(), row(4, "floor_tail", "synthetic", { text: "floor" })].sort(
-                    (a, b) => a.seq - b.seq,
-                ),
-            ),
+    // Core's append-only clock cannot place a raw arrival BETWEEN existing rows, so the interior goal is part of
+    // the initial history and the compiler's READ is the stale party: it goes through a domain that does not show
+    // that row, which is what a read taken before an interior arrival would have returned. Core's validator then
+    // finds a host-protected row (a goal's kickoff and newest) inside the omission that the compiler built
+    // without a `keep` for it. That is the real Core normalization this test exists for.
+    const lateGoal = () =>
+        row(3, "late_goal", "user", { text: "new goal", metadata: { source: "goal", goalID: "g1" } })
+    const compilerRead = (core: Awaited<ReturnType<typeof setup>>, hideGoal: boolean): RecordCore => ({
+        ...core.domain,
+        view: async (session, options) => {
+            const view = await core.domain.view(session, options)
+            return hideGoal ? { ...view, rows: view.rows.filter((item) => item.id !== id("late_goal")) } : view
+        },
+        bodies: async (session, ids, options) => {
+            const bodies = await core.domain.bodies(session, ids, options)
+            return hideGoal ? bodies.filter((item) => item.id !== id("late_goal")) : bodies
+        },
+    })
+    const seedRows = () =>
+        [...sourceRows(), row(4, "floor_tail", "synthetic", { text: "floor" }), lateGoal()].sort(
+            (a, b) => a.seq - b.seq,
+        )
+    {
+        // Control through the same path: a compiler that DOES see the protected interior row keeps it, so Core
+        // has nothing to normalize and no correction follows. This is what the stale read changes.
+        const core = await setup(seedRows()),
             state = slot()
-        const current = await readPolicyView(core.domain, SESSION, state, config(), logger)
+        const current = await readPolicyView(compilerRead(core, false), SESSION, state, config(), logger)
+        const finished: FinishedGraph = {
+            graph: structuredClone(current.basis.policyGraph.graph),
+            regions: {},
+            state: state.ownerState,
+            delta: { counter: "fixture-characters", total: 1, pre: 1, post: 0 },
+        }
+        finished.graph.legacyCompressedMessageIds = [id("body"), id("floor_tail")]
+        const result = await commitFinishedGraph(core.domain, SESSION, state, current.basis, finished, author, {
+            revalue: noNormalization,
+        })
+        assert.equal(result.result.ok, true)
+        assert.equal(result.result.ok && (result.result.normalized?.length ?? 0), 0, "a seen protected row is kept, not normalized")
+        assert.equal(result.correction, undefined)
+    }
+    for (const failure of ["none", "read", "revalue", "correction"] as const) {
+        const core = await setup(seedRows()),
+            state = slot()
+        const current = await readPolicyView(compilerRead(core, true), SESSION, state, config(), logger)
         const finished: FinishedGraph = {
             graph: structuredClone(current.basis.policyGraph.graph),
             regions: {},
@@ -1377,13 +1417,7 @@ test("C-7 real normalization: correction identifies the applied revision; post-a
             delta: price(1),
         }
         finished.graph.legacyCompressedMessageIds = [id("body"), id("floor_tail")]
-        // A same-revision raw arrival makes the interior row Core's latest goal, unknown to the compiler.
-        core.drive.append(
-            row(3, "late_goal", "user", {
-                text: "new goal",
-                metadata: { source: "goal", goalID: "g1" },
-            }),
-        )
+        // The interior goal is Core's protected row, unknown to the compiler's read above.
         let commits = 0
         const domain: RecordCore = {
             ...core.domain,

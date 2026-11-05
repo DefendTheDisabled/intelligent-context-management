@@ -1,11 +1,18 @@
-// Edited by: Partner-GPT 2026-11-01T07:35-06:00 — qualify the regenerated independent packet after M1g; retain discrimination and actual-handler witnesses.
+// Edited by: Associate-GPT 2026-11-04T15:32-06:00 — Part 2 reachability and regenerated producer checks; preserve independent discrimination.
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { fakeRun } from "./instruments/icm3-a1-export"
 import { match } from "../.c0/packages/core/test/acf/context/suite"
 import { template } from "../.c0/packages/core/test/acf/context/suite"
-import { caseSpecs } from "./instruments/icm3-a1-spec"
+import {
+    caseSpecs,
+    preEnrollmentCheckpointCases,
+    retiredPart2Cases,
+} from "./instruments/icm3-a1-spec"
+import manifest from "../.c0/packages/core/test/acf/context/manifest.json" with { type: "json" }
+import pin from "../c0-pin.json" with { type: "json" }
 import { v2Form } from "./instruments/icm3-a1-v2"
 import { expectedSpec, executeNativeSubstory, summarizePresented } from "./instruments/icm3-a1-v1"
 import { compileSpec } from "./instruments/icm3-a1-commit"
@@ -20,10 +27,77 @@ test("A1 independent packet validates all compiled cases and catches confusable 
         readFileSync(new URL("./fixtures/icm3-a1.json", import.meta.url), "utf8"),
     )
     const baseline = await fakeRun(data)
-    assert.equal(data.cases.length, 103)
+    assert.equal(data.cases.length, 99)
     assert.equal(data.cases.filter((c: any) => c.note.startsWith("v1-parity:")).length, 67)
-    assert.equal(data.cases.filter((c: any) => c.note.startsWith("contract-only:")).length, 36)
-    assert.equal(baseline.passed.length, 91)
+    const beforePart2 = JSON.parse(
+        execFileSync("git", ["show", `${data.source.commit}:tests/fixtures/icm3-a1.json`], {
+            cwd: new URL("..", import.meta.url),
+            encoding: "utf8",
+            maxBuffer: 16 * 1024 * 1024,
+        }),
+    )
+    const parityNames = (packet: typeof data) =>
+        packet.cases
+            .filter((fixture: any) => fixture.note.startsWith("v1-parity:"))
+            .map((fixture: any) => fixture.name)
+            .sort()
+    assert.deepEqual(
+        parityNames(data),
+        parityNames(beforePart2),
+        "preserve all 67 actual v1-parity cases, not just their count",
+    )
+    assert.equal(data.cases.filter((c: any) => c.note.startsWith("contract-only:")).length, 32)
+    assert.equal(baseline.passed.length, 87)
+    assert.ok(
+        data.source.note.includes(`C0 ${pin.commit}`),
+        "packet must name its actual C0 producer pin",
+    )
+    assert.equal(/gated on Core D-1|real use gated/i.test(JSON.stringify(data)), false)
+    for (const [name, reason] of Object.entries(retiredPart2Cases)) {
+        assert.equal(
+            data.cases.some((fixture: any) => fixture.name === name),
+            false,
+            reason,
+        )
+        assert.equal(
+            data.rows.some((row: any) => row.message.id.includes(name)),
+            false,
+            "retired inputs are not exported coverage",
+        )
+    }
+    assert.deepEqual(
+        data.cases
+            .filter((fixture: any) => fixture.checkpointClass === "native-before-enrollment")
+            .map((fixture: any) => fixture.name)
+            .sort(),
+        [...preEnrollmentCheckpointCases].sort(),
+    )
+    for (const name of preEnrollmentCheckpointCases) {
+        const fixture = data.cases.find((fixture: any) => fixture.name === name)
+        assert.ok(fixture.note.includes("before ICM enrollment"), name)
+        const checkpointIDs = data.rows
+            .filter(
+                (row: any) =>
+                    row.message.type === "compaction" && fixture.rows.includes(row.message.id),
+            )
+            .map((row: any) => row.message.id)
+        assert.ok(
+            checkpointIDs.length > 0,
+            `${name}: checkpoint must be in the initial stored population`,
+        )
+        assert.equal(
+            fixture.steps.some(
+                (step: any) =>
+                    step.op === "append" &&
+                    data.rows.some(
+                        (row: any) =>
+                            row.message.id === step.id && row.message.type === "compaction",
+                    ),
+            ),
+            false,
+            name,
+        )
+    }
     assert.deepEqual(baseline.failures, [])
     assert.equal(
         baseline.passed.length + baseline.failures.length,
@@ -113,17 +187,33 @@ test("A1 independent packet validates all compiled cases and catches confusable 
     assert.equal(refuseRunner.steps[0].notices.requestOnly, "refuse")
     assert.deepEqual(refuseRunner.steps[0].expect, refuseRunner.steps[0].notices)
     assert.ok(baseline.external.includes(refuseRunner.name))
-    const owner = data.cases.find((c: any) => c.name === "kept_cut_owner-retired")
+    const handover = data.cases.find((fixture: any) => fixture.name === "row_compaction")
+    assert.equal(handover.checkpointClass, "handover-return")
+    assert.ok(handover.note.startsWith("contract-only:"))
     assert.ok(
-        owner.note.startsWith("contract-only:") &&
-            owner.note.includes("real compress/execute then prune b1/execute"),
-        "the native floor substory is executable; Core-only kept selection is not whole-case v1 parity",
+        handover.steps.some((step: any) => step.op === "handover"),
+        "use the real handover producer, not a native append while owned",
     )
-    assert.ok(
-        owner.steps.some((step: any) =>
-            step.input?.records?.some((record: any) => record.kind === "hideCarrier"),
-        ),
-        "ordinary prune b1 must remain a hideCarrier, not raw owner retirement",
+    assert.equal(
+        handover.steps.some((step: any) => step.op === "append"),
+        false,
+    )
+    const handoverPresentations = handover.steps.filter((step: any) => step.op === "present")
+    const nativeRows = handoverPresentations[1].expect.rows
+    assert.ok(nativeRows[0].metadata.acf.handover.owner === "icm")
+    assert.equal(nativeRows[0].metadata.keepID, undefined)
+    assert.ok(nativeRows.slice(1).every((row: any) => typeof row.metadata.acf.copyOf === "string"))
+    assert.deepEqual(
+        handover.steps
+            .filter((step: any) => step.op === "status")
+            .map((step: any) => step.expect.mode),
+        ["native", "managed"],
+    )
+    assert.equal(handover.steps.find((step: any) => step.op === "return").expect, true)
+    assert.deepEqual(
+        handoverPresentations[2].expect,
+        handoverPresentations[3].expect,
+        "returned local presentation survives cold restart",
     )
     for (const [name, restored] of [
         ["ds02", 2],
@@ -140,7 +230,7 @@ test("A1 independent packet validates all compiled cases and catches confusable 
         )
     }
     for (const fixture of data.cases.filter((c: any) => c.name.startsWith("compaction_"))) {
-        assert.ok(fixture.note.includes("real use gated on Core D-1"))
+        assert.equal(fixture.checkpointClass, "native-before-enrollment")
         assert.equal(
             fixture.note.startsWith("contract-only:"),
             fixture.name === "compaction_marker_start",
@@ -305,7 +395,7 @@ test("A1 independent expected module graph rejects a confusable indirect lib imp
     const graph = assertExpectedImports(expectedRoots())
     assert.equal(
         graph.c0FilesVerified,
-        20,
+        manifest.paths.length,
         "a trust boundary requires full file hashes, not pin-marker agreement",
     )
     assert.ok(graph.modules.some((path) => path.endsWith("icm3-a1-v2.ts")))
@@ -356,14 +446,18 @@ test("A1 real-v1 handler witnesses independently match compiler commits on C0", 
         })
         assert.deepEqual(result.failures, [], name)
     }
-    const owner = specs.find((entry) => entry.name === "kept_cut_owner-retired")!
-    const substory = await executeNativeSubstory(owner)
+    const handover = specs.find((entry) => entry.name === "row_compaction")!
+    const substory = await executeNativeSubstory(handover)
     assert.ok(substory)
-    const floor = substory.observations.get("native-substory-only")!
-    assert.equal(
-        floor.rows.some((row) => row.message.id.endsWith("_body")),
-        false,
-        "real compress/execute/prune b1/execute retains the omission floor",
+    const prefix = substory.observations.get("native-substory-only")!
+    const output = (rows: any[]) =>
+        rows
+            .find((row) => row.message.id.endsWith("_body"))
+            .message.content.find((part: any) => part.id === "call_body").state.content
+    assert.notDeepEqual(
+        output(prefix.rows),
+        output(handover.rows),
+        "the handover-only case retains its real native prune/execute substory",
     )
     const planted = structuredClone(specs[0])
     ;(planted.actions[0] as any).rejects = true

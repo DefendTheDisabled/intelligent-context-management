@@ -375,7 +375,7 @@ export function createIcmV2Floor(options: Accounting & {
             // Director 2242: this is a proved zero kernel result, not an unidentified
             // empty floor receipt. No record-bearing acceptance rule is relaxed.
             const held = slot.ownerState, heldBase = base, originalBasis = basis!, originalAttempt = attempt!
-            const alive = () => getSlot(input.sessionID) === slot && slot.policy === live && !slot.released
+            const alive = () => getSlot(input.sessionID) === slot && slot.policy === live
             const eligible = () => alive() && current() && capturedPhase.every((value, index) => value === phase()[index]) && equal(live.stats, capturedStats)
             const zero = (value: ReturnType<typeof projectQueue>, source: PolicyBasis) => value.count === 0 && value.bound === null &&
                 isDeepStrictEqual(value.finished.graph, source.policyGraph.graph) && isDeepStrictEqual(value.finished.regions, source.policyGraph.regions)
@@ -565,7 +565,7 @@ export function createIcmV2Floor(options: Accounting & {
         return guard(head())
         } finally {
             if (operation) {
-                if (unsettled && getSlot(sessionID) === slot && !slot.released) operation.suspend()
+                if (unsettled && getSlot(sessionID) === slot) operation.suspend()
                 else operation.finish()
             }
         }

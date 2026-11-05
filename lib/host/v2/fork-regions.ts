@@ -7,6 +7,7 @@ import type { CoreView } from "./records/types"
 import type { ContextDomain, PreRenderFacts, View } from "./owner-contract"
 import type { Logger } from "../../logger"
 import { assertIcmReady, type IcmV2Application } from "./state-commit"
+import { readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
 
 /** Only source coordinates: false is a non-region, null a proved absent launch. */
 export type ForkRegionLaunch = number | null | false
@@ -81,25 +82,27 @@ export function forkRegionCensus(view: CoreView, known: ReadonlyMap<string, Fork
  * Refusal leaves Core's presentation standing; readers expose it as foreign, not owned. */
 export async function retireForkRegions(core: ContextDomain, facts: PreRenderFacts, initial: View,
     known: ReadonlyMap<string, ForkRegionLaunch>, logger: Logger, current: () => void, operation?: IcmV2Application,
-    publication?: (id: PreRenderFacts["sessionID"], basis: { mapped: MappedRows; view: View },
+    publication?: (id: PreRenderFacts["sessionID"], basis: { mapped: MappedRows; view: View; handoverBoundary: number | null },
         ids: readonly string[]) => () => Promise<unknown>) {
     let view = initial
     for (let attempt = 0; attempt < 2; attempt++) {
-        let census = forkRegionCensus(view, known)
+        const handover = await readHandoverBoundary(core, facts.sessionID, view)
+        const scoped = scopeToHandover(view, handover)
+        let census = forkRegionCensus(scoped, known)
         let mapped: MappedRows | undefined
         if (census.unknown) {
             // Compatibility for compiler products written before launchSeq existed. This
             // exceptional read is not a cross-request raw/history cache.
             const raw = await core.bodies(facts.sessionID, undefined, { presented: false })
             current()
-            mapped = mapRows(facts.sessionID, raw as unknown as StoredRow[], view.rows)
-            census = forkRegionCensus(view, known, mapped)
+            mapped = mapRows(facts.sessionID, scopeHandoverBodies(view, raw, handover) as unknown as StoredRow[], scoped.rows)
+            census = forkRegionCensus(scoped, known, mapped)
         }
         if (!census.orphaned.size) return { view, launches: census.launches, committed: false }
         if (census.rawOrphaned.size) {
             if (!publication || !mapped) throw new Error("ICM raw-dependent fork retirement lacks its publication fence")
             const ids = [...census.rawOrphaned]
-            await publication(facts.sessionID, { mapped, view }, ids)()
+            await publication(facts.sessionID, { mapped, view, handoverBoundary: handover }, ids)()
             current()
         }
         if (operation) { operation.check(); operation.dispatched = true }

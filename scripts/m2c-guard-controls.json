@@ -141,6 +141,8 @@
         "file": "lib/host/v2/applied-calls.ts",
         "from": "result.rejected.length > 0 &&",
         "to": "",
+        "count": 2,
+        "occurrence": 0,
         "tests": ["tests/host-v2-applied-calls.test.ts"],
         "pattern": "^T-077 a mixed or empty rejection is a defect",
         "expect": "killed"
