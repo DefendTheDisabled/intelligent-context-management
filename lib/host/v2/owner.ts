@@ -83,6 +83,10 @@ export function createIcmV2Owner(
     const now = options.now ?? (() => performance.now())
     const activeHooks = new Set<Promise<unknown>>()
     const currentFacts = new Map<Session.ID, PreRenderFacts>()
+    // One-use pairing receipts, not an ownership cache. Core calls preRender for
+    // every owned preparation and never for a native one; keep currentFacts intact
+    // for the existing late-hook fences after context consumes its receipt.
+    const contextPreparations = new WeakSet<PreRenderFacts>()
     const coldPreparations = new Map<Session.ID, Promise<void>>()
     const setAside = (sessionID: Session.ID, reason?: string) => {
         const entry = sessions.get(sessionID)
@@ -127,6 +131,7 @@ export function createIcmV2Owner(
             const call = timed("preRender", async () => {
                 ready()
                 currentFacts.set(facts.sessionID, facts)
+                contextPreparations.add(facts)
                 // This preparation can fail at the early revision gate, before
                 // the accounting kernel's own invalidation. Never retain old N.
                 if (existing?.policy) existing.policy.nextRequestEstimate = null
@@ -259,6 +264,12 @@ export function createIcmV2Owner(
         registration,
         context,
         setAside,
+        claimContextPreparation(event: Pick<PreRenderFacts, "sessionID" | "agent" | "model">): boolean {
+            const facts = currentFacts.get(event.sessionID)
+            return !closing && !!facts && contextPreparations.delete(facts) &&
+                facts.agent === event.agent && facts.model.providerID === event.model.providerID &&
+                facts.model.id === event.model.id
+        },
         /** Core's budget may stop waiting for a cold preRender. The context hook
          * must still await its initialization; warm requests do not join this lane. */
         async waitForCold(sessionID: Session.ID) {

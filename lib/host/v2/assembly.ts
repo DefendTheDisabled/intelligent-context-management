@@ -23,7 +23,7 @@ import { registerCompactDeliveryDefault } from "./model-defaults"
 import { subscribeOwnerEvents } from "./owner-events"
 import type { loadContextRuntime } from "./capability"
 import type { FloorFacts } from "./floor"
-import { ICM_NOT_MANAGING, observeHandoverContext } from "./handover"
+import { ICM_NOT_MANAGING, observeHandoverContext, captureHandoverRefusal, readHandoverBoundary, isHandedOver } from "./handover"
 
 /** Phase B services are required, not no-op production defaults. The
  * reconciler installs the transform-time figure, applies v1 policy and makes the one fresh
@@ -196,10 +196,23 @@ export async function assembleIcmV2Driver(
         resources.push(await ctx.session.hook("context", (raw) => {
             const event = raw as IcmV2ContextEvent
             if (activation.closed || !installed) return Promise.resolve()
+            const paired = owner.claimContextPreparation(event)
             // Interruption can abandon an unbudgeted context promise without cancelling its
             // RPC. Preserve this session's policy order; no lifecycle/state-writer mutex.
             const previous = contexts.get(event.sessionID) ?? Promise.resolve()
             const job = previous.catch(() => {}).then(async () => {
+                if (!paired) {
+                    const entry = getSlot(event.sessionID), policy = entry?.policy
+                    if (!entry || !policy) return // never owned, or already parked
+                    // A warm slot without this request's owned preparation can be
+                    // the first native load. Inspect Core once, before ANY fallback,
+                    // cached system text, policy capture or stored contribution.
+                    const refuse = captureHandoverRefusal(context, event.sessionID)
+                    const view = await context.view(event.sessionID, { presented: false, boundary: "latest" })
+                    const boundary = await readHandoverBoundary(context, event.sessionID, view, true)
+                    if (isHandedOver(view, boundary)) { refuse?.(); return }
+                    if (activation.closed || getSlot(event.sessionID) !== entry || entry.policy !== policy) return
+                }
                 try { await owner.waitForCold(event.sessionID) }
                 catch (error) {
                     if (activation.closed) return
