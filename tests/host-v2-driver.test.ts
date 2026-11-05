@@ -344,8 +344,14 @@ test("M2b disposal: drains a cold publisher and clears even when registration di
         fixtureRows().filter((row) => row.seq <= 7),
         { sessionID: SESSION },
     )
+    const delegated: string[] = []
     const h = ownerHarness({
         core,
+        hooks: {
+            project: async () => { delegated.push("project"); return { figure: 37, overTrigger: false } },
+            floor: async () => { delegated.push("floor"); return {} },
+            prepared: async () => { delegated.push("prepared") },
+        },
         context: {
             ...core.domain,
             register: async (input) => {
@@ -368,11 +374,31 @@ test("M2b disposal: drains a cold publisher and clears even when registration di
     const render = h.owner.registration.hooks.preRender(facts())
     const renderRejected = assert.rejects(render, /hooks unavailable|lost authority before publication/)
     await reached.promise
+    const hooks = h.owner.registration.hooks
+    const view = await core.domain.view(SESSION, { presented: false, boundary: "latest" })
+    const request: any = { system: [], messages: [], tools: [] }
+    const calls = [
+        () => hooks.project({ ...facts(), revision: view.revision, assistantMessageID: "msg_attempt" as any,
+            attempt: 0, request, sources: new Map() }),
+        () => hooks.floor({ sessionID: SESSION, revision: view.revision, mode: "prepare", projected: 100,
+            tailSeq: view.rows.at(-1)!.seq }),
+        () => hooks.prepared({ sessionID: SESSION, assistantMessageID: "msg_attempt" as any, attempt: 0,
+            revision: view.revision, boundary: facts().model, population: view.population!, intervals: [], request }),
+    ]
+    for (const call of calls) await assert.doesNotReject(call())
+    assert.deepEqual(delegated, ["project", "floor", "prepared"], "valid captured delegates are live before closing")
     const disposing = handle.dispose()
     const disposalRejected = assert.rejects(disposing, /handle cleanup failed/)
-    await new Promise((resolve) => setImmediate(resolve))
-    release.resolve()
-    await Promise.all([renderRejected, disposalRejected])
+    try {
+        await new Promise((resolve) => setImmediate(resolve))
+        // The real cold publisher still blocks disposal's drain. runtimeReady has
+        // not yet been cleared, so it cannot independently mask the closing gate.
+        for (const call of calls) await assert.rejects(call(), /hooks unavailable/)
+        assert.deepEqual(delegated, ["project", "floor", "prepared"], "no request delegates run during closing")
+    } finally {
+        release.resolve()
+        await Promise.all([renderRejected, disposalRejected])
+    }
     assert.equal(h.owner.sessions.size, 0)
     await assert.rejects(h.owner.registration.hooks.preRender(facts()), /hooks unavailable/)
 })

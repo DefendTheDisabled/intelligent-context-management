@@ -227,6 +227,44 @@ async function harness(options: {
 }
 
 const text = (event: IcmV2ContextEvent) => event.tail!.map((m) => m.content.flatMap((p) => p.type === "text" ? [p.text] : []).join("\n")).join("\n")
+
+/** Consumer contract twins, not worker rewrites: change only author kind OR born
+ * IDs. All other acceptance operands must independently match the actual offer. */
+async function foreignAcceptance(h: Awaited<ReturnType<typeof harness>>,
+    first: Awaited<ReturnType<Awaited<ReturnType<typeof harness>>["prepare"]>>, foreign: "author" | "ids") {
+    // Direct Core commits bind the preceding settled stored row, not either
+    // preparing placeholder and not a shared-clock event minus one.
+    const tail = h.core.drive.snapshot().rows.findLast((row) => row.message.id !== first.prepared.assistantMessageID &&
+        (row.message.type !== "assistant" || row.message.time.completed !== undefined))!
+    const offered = await h.driver.hooks.floor({ mode: "prepare", sessionID: SESSION,
+        revision: first.current.revision, tailSeq: tail.seq, projected: first.projection.figure })
+    assert.ok(offered.commit)
+    const offer = h.entry.floor!.offers.at(-1)!, batch = offer.batches[0]
+    assert.equal(offer.tail, tail.seq)
+    assert.deepEqual(batch.batch, offered.commit)
+    const input = { ...offered.commit, author: { kind: foreign === "author" ? "operator" as const : "preparation" as const },
+        ...(foreign === "ids" ? { records: offered.commit.records.map((record) => ({ ...record, id: `foreign_${record.id}` })) } : {}) }
+    const accepted = await h.core.domain.commit(SESSION, input)
+    assert.ok(accepted.ok, JSON.stringify(accepted))
+    if (!accepted.ok) throw new Error("foreign acceptance prerequisite refused")
+    const actual = await h.core.domain.view(SESSION, { presented: false, bodies: true })
+    const candidate = actual.commits.find((commit) => commit.revision === accepted.revision)!
+    assert.ok(candidate)
+    assert.equal(candidate.authorSeq, offer.tail, "only the intended author-kind/ID term may reject this candidate")
+    assert.equal(candidate.authorKind, input.author.kind)
+    assert.equal(candidate.deltaStale, false)
+    assert.deepEqual(candidate.delta, offered.commit.delta, "complete delta, not merely an equal amount")
+    const born = actual.records.filter((record) => record.createdSeq === accepted.revision)
+    assert.equal(born.length, offered.commit.records.length)
+    assert.deepEqual(new Set(born.map((record) => record.id)), new Set(input.records.map((record) => record.id)))
+    for (const record of batch.freshRetire) {
+        assert.deepEqual(actual.records.find((entry) => entry.id === record)?.retired,
+            { reason: "owner", rev: accepted.revision })
+    }
+    assert.equal(actual.records.some((record) => record.retired?.reason === "owner" &&
+        record.retired.rev === accepted.revision && !offered.commit!.retire?.includes(record.id)), false)
+    return offered
+}
 test("post-floor internal key: unchanged v1 grammar, no host-input override or fabricated response identity", () => {
     assert.equal(preparationNoticeKey({ responseID: "actual" }), "prep:actual")
     assert.equal(preparationNoticeKey({ responseID: "actual", noticeKey: "prep:actual:floor" }), "prep:actual:floor")
@@ -449,17 +487,13 @@ test("post-floor proof refuses same-amount foreign author or substituted record 
     try {
         for (const foreign of ["author", "ids"] as const) {
             const h = await harness(), first = await h.prepare(), op = await h.stage()
-            const offered = await h.driver.hooks.floor({ mode: "prepare", sessionID: SESSION,
-                revision: first.current.revision, tailSeq: 4, projected: first.projection.figure })
-            assert.ok(offered.commit)
-            const accepted = await h.core.domain.commit(SESSION, { ...offered.commit,
-                author: { kind: foreign === "author" ? "operator" : "preparation" },
-                ...(foreign === "ids" ? { records: offered.commit.records.map((record) => ({ ...record, id: `foreign_${record.id}` })) } : {}) })
-            assert.ok(accepted.ok)
+            await foreignAcceptance(h, first, foreign)
             await h.prepare()
             assert.equal(h.state.stagedOps[0], op)
             assert.equal(h.services.floorFacts(SESSION), undefined)
             assert.equal(h.notices.has(`prep:${id("next")}:floor`), false)
+            assert.equal(h.counts().postFloor, 0)
+            assert.equal(h.state.lastOverflowProjection?.withholdingCapped ?? false, false)
             await h.drain()
         }
     } finally { restore() }
@@ -650,14 +684,9 @@ test("post-floor census foreign proof: offered counts never become accepted rend
             const h = await harness(smallCandidates)
             h.config.contextAwareness.overflowProtection.maxWithheldOutputs = 1
             const first = await h.prepare()
-            const offered = await h.driver.hooks.floor({ mode: "prepare", sessionID: SESSION,
-                revision: first.current.revision, tailSeq: 4, projected: first.projection.figure })
-            assert.ok(offered.commit)
+            await foreignAcceptance(h, first, foreign)
             assert.equal(h.entry.floor!.offers[0].batches[0].census!.withholdingCapped, true)
-            const accepted = await h.core.domain.commit(SESSION, { ...offered.commit,
-                author: { kind: foreign === "author" ? "operator" : "preparation" },
-                ...(foreign === "ids" ? { records: offered.commit.records.map((record) => ({ ...record, id: `foreign_${record.id}` })) } : {}) })
-            assert.ok(accepted.ok)
+            const queued = [...h.state.stagedOps]
             // An independently open phase makes the ordinary production renderer consume the
             // fresh records, even though there is no accepted ICM floor event/census.
             h.state.contextAwareness.activated = true
@@ -666,6 +695,9 @@ test("post-floor census foreign proof: offered counts never become accepted rend
             assert.equal(h.services.floorFacts(SESSION), undefined)
             assert.equal(h.state.lastOverflowProjection!.withholdingCapped, false)
             assert.equal(h.state.lastOverflowProjection!.eligibleCount, 0, "unknown is not inferred from visible committed items")
+            assert.deepEqual(h.state.stagedOps, queued)
+            assert.equal(h.notices.has(`prep:${id("foreign")}:floor`), false)
+            assert.equal(h.counts().postFloor, 0)
             assert.doesNotMatch(buildOverflowDirectiveText(h.state, h.config, "refuse"), capWarning)
             await h.drain()
         }

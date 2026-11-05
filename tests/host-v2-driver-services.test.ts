@@ -48,7 +48,12 @@ test("Phase B real services: C0 lifecycle entry, R58 same-view policy/transport 
         assert.equal(p.figure, n.count)
         assert.ok(p.figure > 10000)
         assert.equal(policy.contextAwareness.lastTokenCount, 10000, "projection N/P must not replace the kernel's D")
+        assert.equal(policy.accumulationNeedsDerive, false, "this is live accumulation, not restart derivation")
+        assert.notEqual(policy.accumulationAnchor, undefined, "the ordinary kernel established an actual anchor")
+        assert.equal(render.accumulationAnchor, Math.max(0, 10000 - policy.accumulationCounter))
         assert.equal(render.accumulationAnchor, accumulationAnchorFor(policy, 10000))
+        assert.notEqual(accumulationAnchorFor(policy, 10000), accumulationAnchorFor(policy, p.figure),
+            "the helper results themselves differ; neither a saved-anchor nor a null-anchor fallback masks D/N")
         assert.notEqual(render.accumulationAnchor, accumulationAnchorFor(policy, p.figure))
         assert.equal(e.system[0], system)
         before.forEach((message, index) => assert.equal(e.messages[index], message))
@@ -420,6 +425,14 @@ test(`R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E moder
             h.owner.setAside(SESSION, ICM_NOT_MANAGING)
             assert.equal(await h.core.drive.returned(), true)
         }
+        // The existing Core fixture models a content-mismatch retirement. Its
+        // genuine pending restoration predates this old row's later binding.
+        const bornAt = await h.core.domain.view(SESSION, { presented: false })
+        assert.ok((await h.core.domain.commit(SESSION, { base: bornAt.revision, author: { kind: "operator" }, records: [{
+            id: "r88-refresh-retired", kind: "replace", field: "tool.output",
+            target: { messageID: id("body"), callID: "call_read" }, value: "temporary representation",
+        }] })).ok)
+        await h.core.drive.retire(["r88-refresh-retired"])
         const view = await h.context.view(SESSION, { presented: false })
         await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: h.reading.assistantMessageID,
             attempt: 1, revision: view.revision, boundary: gpt, request: request([]) })
@@ -438,6 +451,24 @@ test(`R88 auxiliary CURRENT selection rejects a genuinely late-bound pre-E moder
         assert.equal(entry.policy!.contextAwareness.lastTokenCount, null)
         assert.equal(entry.accounting!.prunedThrough, undefined, "R88_CURRENT_RETIREMENT_RESTORE")
         await h.prepare(reading) // settle the initial AP/template observation, as on the existing quiet-path witness
+        const head = await h.core.domain.view(SESSION, { presented: false })
+        const retired = head.records.find((record) => record.id === "r88-refresh-retired")!
+        assert.equal(retired.retired?.reason, "content-changed")
+        assert.ok(retired.retired.rev <= reading.revision!, "the old reading would incorrectly discharge this restoration")
+        const saved = decodeIcmV2State(head.state)
+        const moved = await h.core.domain.commit(SESSION, { base: head.revision, author: { kind: "operator" }, records: [],
+            state: encodeIcmV2State({ ...saved, blockLabelHighWater: saved.blockLabelHighWater + 1 }) })
+        assert.ok(moved.ok)
+        if (!moved.ok) throw new Error("state-only refresh prerequisite refused")
+        assert.ok(moved.revision > entry.accounting!.expectedRevision, "unexplained genuine head advance reaches the rare refresh")
+        const refreshes = h.logs.filter((line) => line === "ICM accounting revision refresh").length
+        await h.services.preRender({ ...f, revision: moved.revision, reading })
+        assert.ok(h.logs.filter((line) => line === "ICM accounting revision refresh").length > refreshes)
+        assert.equal(entry.accounting!.prunedThrough, undefined, "the refresh also rejects pre-E pruning")
+        assert.deepEqual(entry.accounting!.restorations, [{ revision: retired.retired.rev,
+            targets: [{ messageID: id("body"), callID: "call_read", field: "tool.output" }], carriers: [] }],
+        "the actual refresh reconstructs rather than discharges the native content-changed restoration")
+        await h.prepare(reading) // let the existing AP/selection observer consume the new record census once
         for (let repeat = 0; repeat < 2; repeat++) {
             h.clearCalls(); await h.prepare(reading)
             assert.deepEqual(h.calls, { view: 0, allBodies: 0, targetedBodies: 0, readings: 0, changes: 0 },

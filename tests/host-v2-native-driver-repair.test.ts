@@ -410,5 +410,22 @@ it("Native repair: flat overflow diagnostics describe the already-computed curre
         assert.equal(bootstrap.projection.components.baseTokens, 0)
         assert.equal(projections().length, count + 1, "the log describes the new actual full projection, not the old measured frame")
         assert.equal(projections().at(-1)!.data.projectedTokens, bootstrap.projection.projected)
+        // R88 full-counts a missing reading, but R71 retains the genuine in-epoch
+        // zero-usage case. Obtain both its row and binding from the actual fixture.
+        await h.prepare("msg_repair_zero_reading")
+        const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+        await h.complete("msg_repair_zero_reading", undefined, [{ type: "text", text: "zero usage" }], { tokens })
+        h.core.drive.reading({ assistantMessageID: "msg_repair_zero_reading" as any, tokens })
+        const zero = await h.reading()
+        assert.ok(zero && zero.revision !== undefined)
+        assert.ok(zero.seq > (await h.core.domain.view(h.sid, { presented: false })).enrolledSeq!)
+        assert.equal(zero.tokens.input + zero.tokens.output + zero.tokens.cache.read + zero.tokens.cache.write, 0)
+        const beforeZero = projections().length
+        await assert.doesNotReject(() => h.prepare("msg_repair_zero_usage", 0, { reading: zero }))
+        const empty = h.services.accounting.getFrame(h.sid)!
+        assert.equal(empty.reading?.assistantMessageID, zero.assistantMessageID)
+        assert.equal(empty.figure, 0)
+        assert.equal(empty.projection, null)
+        assert.equal(projections().length, beforeZero, "a matching frame with no projection has no diagnostic to publish")
     } finally { await h.close() }
 })

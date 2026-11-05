@@ -27,7 +27,7 @@ import {
 } from "../lib/host/v2/state"
 import { reconcileIcmV2Phases } from "../lib/host/v2/phases"
 import type { IcmV2OwnerSession } from "../lib/host/v2/owner"
-import type { OwnerHooks, PreRenderFacts } from "../lib/host/v2/owner-contract"
+import type { ContextDomain, OwnerHooks, PreRenderFacts } from "../lib/host/v2/owner-contract"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { facts, fixtureRows, SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import { createAppliedCallReconciler } from "../lib/host/v2/applied-calls"
@@ -36,6 +36,10 @@ import { resolveManagementCapabilities } from "../lib/state/reset-eligibility"
 import { recordAccumulationZeroing } from "../lib/state/accumulation-zeroing"
 import { restorePolicyHistory } from "../lib/host/v2/lifecycle"
 import type { NoticeLifetime } from "../lib/state/notice-delivery"
+import { Activation } from "../lib/host/v2/activation"
+import { createActivationWarning } from "../lib/host/v2/operator"
+import { loadIcmV2State } from "../lib/host/v2/loaded-state"
+import { bindCapacity } from "../lib/host/v2/accounting-facts"
 
 type Prepared = Parameters<OwnerHooks["prepared"]>[0]
 type Project = Parameters<OwnerHooks["project"]>[0]
@@ -65,6 +69,7 @@ async function harness(
         receiptKind?: "waiting" | "stored"
         floor?: OwnerHooks["floor"]
         sink?: Logger
+        policyCore?: Pick<ContextDomain, "view" | "commit">
     } = {},
 ) {
     const config = deepCloneConfig(defaultConfig)
@@ -151,7 +156,7 @@ async function harness(
     let figure = options.figure ?? 1000
     let reported: { anchor: number | null } | undefined
     const authority = { getSlot: (id: typeof SESSION) => slots.get(id), active: () => true }
-    const persist = createPolicyEventWriter(core.domain, log, authority)
+    const persist = createPolicyEventWriter({ ...core.domain, ...options.policyCore }, log, authority)
     const tracked: Promise<void>[] = []
     const appliedCalls = createAppliedCallReconciler({
         core: core.domain,
@@ -178,7 +183,7 @@ async function harness(
             const notice = {
                 id: `msg_notice_${++noticeSequence}`,
                 text: input.text,
-                row: state.requestContext.responseID!,
+                row: slots.get(input.sessionID)!.policy!.requestContext.responseID!,
                 promoted: false,
                 ...(options.receiptKind ? { kind: options.receiptKind } : {}),
             }
@@ -190,7 +195,8 @@ async function harness(
             if (options.failWarning) throw new Error("warning delivery failed")
             await options.warning?.()
         },
-        reconcile: async () => {
+        reconcile: async (_event, _facts, owned) => {
+            const state = owned.policy!
             captures++
             beginNoticePreparation(state, [base], false)
             setContextCount(state, {
@@ -538,19 +544,26 @@ test("M2b CP077: the real contained restore defect leaves its input but never ve
 })
 
 test("M2b CP077: an unexpected failure and warning rejection are isolated from peer work", async () => {
-    const h = await harness({ failWarning: true })
-    h.appliedCalls.preRender = async () => {
-        throw new Error("injected selection failure")
+    for (const synchronous of [true, false]) {
+        const activation = new Activation(), failures: unknown[] = []
+        const failure = new Error("injected operator send failure")
+        // Assembly's actual warning producer contains delivery failures and owns their
+        // drain. Inject at send, not an alternate warn that violates that contract.
+        const warning = createActivationWarning(activation, () => {
+            if (synchronous) throw failure
+            return Promise.reject(failure)
+        }, (error) => { failures.push(error) })
+        const h = await harness({ warning: () => warning({ title: "ICM", message: "AP failure", variant: "warning" }) })
+        h.appliedCalls.preRender = async () => { throw new Error("injected selection failure") }
+        try {
+            await assert.doesNotReject(h.run("msg_unexpected_restore"))
+            await activation.dispose()
+            assert.equal(h.counts().captures, 1)
+            assert.equal(h.counts().warnings, 1)
+            assert.deepEqual(failures, [failure])
+            assert.ok(h.logs.some((line) => line.message === "ICM applied-call preparation failed; peer work continues"))
+        } finally { await activation.dispose() }
     }
-    await assert.doesNotReject(h.run("msg_unexpected_restore"))
-    assert.equal(h.counts().captures, 1)
-    assert.equal(h.counts().warnings, 1)
-    assert.ok(
-        h.logs.some(
-            (line) => line.message === "ICM applied-call preparation failed; peer work continues",
-        ),
-    )
-    assert.ok(h.logs.some((line) => line.message === "ICM applied-call operator warning failed"))
 })
 
 test("M2b CP077: a slow warning cannot spend the preRender budget", async () => {
@@ -989,6 +1002,80 @@ test("M2b liveness: fork pairs copy stored receipt identities and rearm non-copi
     h.driver.revert({ type: "revert", sessionID: "ses_copied", boundary: 6, deletedAssistantIDs: [], droppedSyntheticIDs: [] } as any)
     assert.equal(copied.policy!.resetNoticeShown, false)
     assert.equal(h.counts().writes, writes)
+})
+
+test("M2b liveness: fork pairs rearm a non-reset opener after an already-active child capture", async () => {
+    const childID = "ses_notice_child" as typeof SESSION
+    let childCore!: ReturnType<typeof createFake>
+    let h!: Awaited<ReturnType<typeof harness>>
+    h = await harness({ figure: 900_000, policyCore: {
+        view: (...args) => (args[0] === childID ? childCore.domain : h.core.domain).view(...args),
+        commit: (...args) => (args[0] === childID ? childCore.domain : h.core.domain).commit(...args),
+    } })
+    await h.run("msg_fork_parent", { deferPrepared: true })
+    const receipt = h.driver.receipts(SESSION).find((item) => item.id ===
+        h.notices.get(h.state.noticeDelivery.management!.key!)!.id)!
+    assert.ok(receipt)
+    const notice = h.notices.get(h.state.noticeDelivery.management!.key!)!
+    const seq = h.core.drive.snapshot().clock + 1
+    h.core.drive.append({ seq, message: decodeRow({ id: receipt.id, type: "synthetic", text: notice.text,
+        metadata: { stored_notice: { producer: "icm", key: h.state.noticeDelivery.management!.key, kind: "event" } },
+        time: { created: seq * 100 } }) })
+    const parentView = await h.core.domain.view(SESSION, { presented: false })
+    h.driver.observeReceiptRows(SESSION, parentView.rows)
+    assert.equal(h.driver.receipts(SESSION).find((item) => item.id === receipt.id)!.seq, seq)
+    const copied = h.core.drive.fork({ sessionID: childID, eventID: "evt_notice_child", through: seq - 1 })
+    assert.equal(copied.event.rows.some(([source]) => source === receipt.id), false)
+    const finish = h.driver.fork(copied.event)
+    childCore = createFake([], { sessionID: childID, snapshot: copied.snapshot })
+    await childCore.domain.register({ owner: "icm", api: 1, owns: async () => true,
+        hooks: { ...h.driver.hooks, lifecycle: async () => {} } })
+    const childView = await childCore.domain.view(childID, { presented: false, boundary: "latest" })
+    const loaded = await loadIcmV2State(childCore.domain, childID, childView)
+    const child = createIcmV2SessionState() as IcmV2OwnerSession
+    child.ownerState = loaded.state
+    child.policy = restorePolicyHistory(loaded.state, childID)
+    applyEnrollmentContextAwarenessPolicy(child.policy, h.config.contextAwareness, {
+        sessionID: childID, isSubAgent: false, agentName: h.f.agent, modelId: h.f.model.id, variant: undefined,
+    })
+    bindCapacity(child.policy, h.f.capacity)
+    child.latestViewRevision = childView.revision
+    h.slots.set(childID, child)
+    const capture = async (row: string) => {
+        h.driver.observeFacts({ ...h.f, sessionID: childID, revision: childCore.drive.snapshot().revision })
+        const event: IcmV2ContextEvent = { sessionID: childID, assistantMessageID: row as any,
+            agent: h.f.agent, model: h.f.model, notices: { requestOnly: "refuse", source: "user" },
+            tools: allOffered(), messages: [], system: [], tail: [] }
+        await h.driver.context(event)
+        return event
+    }
+    // Source-derived callback ordering contract, not an observed worker schedule:
+    // the child is published/captured before the delayed fork completion runs.
+    await capture("msg_child_first")
+    await capture("msg_child_warm")
+    assert.equal(child.policy.noticeDelivery.firstPreparation, false)
+    assert.equal(child.policy.contextAwareness.managementPhaseActive, true)
+    assert.equal(child.policy.resetActive, false)
+    assert.equal(child.policy.resetNoticeShown, false, "reset's independent repair cannot mask this witness")
+    assert.ok(child.policy.noticeDelivery.management)
+    const before = h.counts().writes
+    finish()
+    assert.equal(h.counts().writes, before, "fork completion never replays a draft")
+    await capture("msg_child_fresh")
+    const lifetime = child.policy.noticeDelivery.management!
+    assert.equal(lifetime.key, "prep:msg_child_fresh", "missing copied receipt earns a fresh non-reset opener")
+    assert.ok(h.notices.has(lifetime.key))
+    assert.equal(lifetime.firstResponseID, null, "storing the fresh opener is not presentation")
+    const fresh = h.notices.get(lifetime.key)!
+    const shown: Message = { id: fresh.id, role: "user", content: [{ type: "text", text: fresh.text }] }
+    const request: any = { system: [], messages: [shown], tools: [] }
+    await h.driver.hooks.project({ ...h.f, sessionID: childID, assistantMessageID: "msg_child_seen" as any,
+        revision: childCore.drive.snapshot().revision, attempt: 0, request, sources: new Map([[shown, { row: fresh.id as any }]]) })
+    await h.driver.hooks.prepared({ sessionID: childID, assistantMessageID: "msg_child_seen" as any, attempt: 0,
+        revision: childCore.drive.snapshot().revision, boundary: h.f.model, population: childView.population!, intervals: [], request })
+    assert.equal(lifetime.firstResponseID, "msg_child_seen", "actual prepared/source evidence starts first sight")
+    assert.equal(h.state.noticeDelivery.management!.key, "prep:msg_fork_parent", "parent cadence is untouched")
+    await Promise.all(h.tracked)
 })
 
 for (const scenario of [
