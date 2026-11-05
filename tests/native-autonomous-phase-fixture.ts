@@ -56,9 +56,10 @@ export async function nativeTerminalFloorScene(options: {
     recoverySpare?: boolean
     critical?: number
     floorFault?: "both" | "commit"
+    toast?: NonNullable<Parameters<typeof createA3Fixture>[0]>["toast"]
 }) {
     const { initialTotal, terminal } = options
-    const h = await createA3Fixture({ carrier: options.carrier ?? "allow", initialTotal, floorFault: options.floorFault,
+    const h = await createA3Fixture({ carrier: options.carrier ?? "allow", initialTotal, floorFault: options.floorFault, toast: options.toast,
         model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
         change(config) {
             config.contextAwareness.thresholds.managementPhase = 90

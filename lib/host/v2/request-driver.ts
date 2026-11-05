@@ -135,7 +135,7 @@ export function createIcmV2RequestDriver(options: {
     const factsBySession = new Map<Session.ID, PreRenderFacts>()
     const drafts = new WeakMap<
         IcmV2OwnerSession,
-        { id: SessionMessage.ID; value: Promise<RowDraft>; captured?: RowDraft; suffix?: Promise<RowDraft>; warnedFloor?: number }
+        { id: SessionMessage.ID; value: Promise<RowDraft>; captured?: RowDraft; suffix?: Promise<RowDraft>; ownFloorRevision?: number; warnedFloor?: number }
     >()
     // A receipt is an event, not a perpetual reason to publish. Only this numeric watermark
     // crosses rows; the floor owns the bounded proof metadata and no request is retained here.
@@ -334,7 +334,8 @@ export function createIcmV2RequestDriver(options: {
     const consumeFloor = (entry: IcmV2OwnerSession, receipts: readonly FloorReceipt[]) => {
         if (!receipts.length) return
         const state = entry.policy!
-        consumedFloor.set(entry, Math.max(...receipts.map((receipt) => receipt.revision)))
+        const revision = Math.max(...receipts.map((receipt) => receipt.revision))
+        consumedFloor.set(entry, revision)
         state.overflowEventThisStep = true
         const queues = receipts.flatMap((receipt) => receipt.queueApplied ? [receipt.queueApplied] : [])
         state.overflowQueueAppliedThisStep = queues.length ? {
@@ -348,6 +349,7 @@ export function createIcmV2RequestDriver(options: {
         // status and topology already use the ordinary applied-transformation predicate.
         state.noticeDelivery.phaseLine = null
         state.noticeDelivery.footer = undefined
+        return revision
     }
     const captureFailed = (event: IcmV2ContextEvent, entry: IcmV2OwnerSession, policy: SessionState, afterFloor = false) => (error: unknown): RowDraft => {
         const live = current(event.sessionID, entry, policy)
@@ -426,11 +428,12 @@ export function createIcmV2RequestDriver(options: {
             state.overflowQueueAppliedThisStep = undefined
             // A late accept causes a NEW row. Its complete event belongs in the ordinary
             // prep:<newRow> draft, not a suffix or a made-up response identity.
-            consumeFloor(entry, freshFloor())
+            const ownFloorRevision = consumeFloor(entry, freshFloor())
             // Reconcile may have spent a clock before failing. Without proof of
             // the contrary, consume this row rather than double-spend on retry.
             row = {
                 id,
+                ownFloorRevision,
                 value: capture(event, facts, entry).catch(captureFailed(event, entry, state)),
             }
             drafts.set(entry, row)
@@ -440,7 +443,7 @@ export function createIcmV2RequestDriver(options: {
         row.captured = draft
         const prepareReceipts = freshFloor().filter((receipt) => receipt.mode === "prepare" && receipt.assistantMessageID === id)
         if (!row.suffix && prepareReceipts.length && options.reconcileAfterFloor) {
-            consumeFloor(entry, prepareReceipts)
+            row.ownFloorRevision = consumeFloor(entry, prepareReceipts)
             // Accepted records changed the presentation. A failed suffix must not
             // leave its prior observation usable; this is still the SAME row/clock.
             state.presentationCoordinate = null
@@ -543,10 +546,11 @@ export function createIcmV2RequestDriver(options: {
             const projected = await options.accounting.project(input)
             if (entry && policy && current(input.sessionID, entry, policy) &&
                 policy.lastOverflowProjection?.projectedTokens === projected.figure) {
-                const row = drafts.get(entry), revision = consumedFloor.get(entry)
+                const row = drafts.get(entry), revision = row?.ownFloorRevision
                 // Only an own event already consumed into THIS row can warn here. Its final
                 // request includes the tail/suffix and peer edits; M4's governing severity stays put.
-                if (row?.id === input.assistantMessageID && policy.overflowEventThisStep && revision !== undefined &&
+                // Phase exit may clear its legacy flags, not this row's accepted receipt provenance.
+                if (row?.id === input.assistantMessageID && revision !== undefined &&
                     revision <= input.revision && row.warnedFloor !== revision && warnOverflow(policy))
                     row.warnedFloor = revision
             }

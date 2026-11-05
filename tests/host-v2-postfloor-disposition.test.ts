@@ -527,6 +527,93 @@ for (const above of [false, true]) test(`M2fix F2 accepted floor: actual final r
     } finally { await h.close() }
 })
 
+for (const above of [false, true]) test(`M2fix F2b terminal floor: final ${above ? "above" : "below"} boundary after actual close cannot lend warning authority to the next row`, async () => {
+    const closed = await pinnedFloor(18200, "allow")
+    assert.equal(closed.state.contextAwareness.managementPhaseActive, false)
+    assert.equal(closed.state.contextAwareness.managementCycleCount, 1)
+    assert.equal(closed.state.stagedOps.length, 0)
+    const warning = (text: unknown): text is string => typeof text === "string" && text.startsWith("[ICM] Overflow protection still projects")
+    const failed = await pinnedFloor(105000, "refuse", { fresh: true, outcome: true, safetyMargin: 4000,
+        growthRepeats: 0, excluded: ["read"] })
+    const expectedWarning = failed.notifications.filter(warning)
+    assert.equal(expectedWarning.length, 1, "the actual pinned full transform supplies the existing warning semantics/text")
+    const warnings: string[] = []
+    const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200, carrier: "allow", critical: 100,
+        terminal: { total: 16000, reasoning: 3000, finish: "stop" },
+        toast: async (body) => { if (warning(body.message)) warnings.push(body.message) } })
+    try {
+        assert.equal(before.projection.overTrigger, true)
+        assert.equal(h.services.accounting.getFrame(h.sid)!.counter.kind, "o200kBaseLiteral",
+            "declare the actual GPT projection profile before independent pinned arithmetic")
+        const oracle = await pinnedV1(["lib/token-utils.ts"])
+        const counter = oracle.overflowCounterForKind("o200k")
+        assert.equal(counter.kind, "o200k")
+        const large = "unwithholdable FINAL co-tenant input ".repeat(10000), small = "small final peer input"
+        assert.ok(counter.countBatch([large]) > 20000, "pinned o200k prices the added input ALONE above the declared whole INPUT boundary")
+        assert.ok(counter.countBatch([small]) < 20000)
+        assert.equal((await h.floor(before)).floor.accepted, "commit")
+        const clock = h.calls.reconcile
+        let governing: { figure: number; critical: boolean } | undefined
+        const render = h.services.renderAfterFloor
+        Object.assign(h.services, { renderAfterFloor: async (...args: Parameters<typeof render>) => {
+            const result = await render(...args)
+            governing = { figure: state.lastOverflowProjection!.projectedTokens,
+                critical: state.contextAwareness.criticalActive }
+            return result
+        } })
+        let first = true
+        const peer = (text: string): NonNullable<Parameters<typeof h.prepare>[2]>["mutate"] => (request) => {
+            assert.equal(state.contextAwareness.managementPhaseActive, false, "the ACTUAL accepted-terminal suffix has already closed")
+            assert.equal(state.overflowEventThisStep, false, "real exit cleanup cleared the old phase-scoped overflow flag")
+            assert.equal(state.stagedOps.length, 0)
+            assert.equal(state.outputAuthority.outputs.revisions.call_body.revisions.at(-1)!.representation.kind, "prune")
+            assert.equal(state.contextAwareness.managementCycleCount, closed.state.contextAwareness.managementCycleCount)
+            assert.equal(h.calls.reconcile, clock)
+            if (first) {
+                first = false
+                assert.equal(state.lastOverflowProjection, undefined, "exit also cleared the governing projection before this final request")
+                assert.ok(governing && governing.figure < 20000)
+                assert.equal(governing.critical, false)
+                const receipt = h.services.floorFacts(h.sid)!.acceptedReceipts.at(-1)!
+                assert.equal(receipt.mode, "prepare")
+                assert.equal(receipt.assistantMessageID, before.preparedInput.assistantMessageID)
+                assert.equal(receipt.tier0Applied, true)
+                assert.ok(receipt.recordIDs.length > 0 && receipt.queueApplied!.opCount > 0,
+                    "own-ID/typed-author/tail/delta acceptance applied T0, not a cleared or discarded plan")
+            }
+            request.messages.push({ role: "user", content: [{ type: "text", text }] })
+        }
+        const after = await h.prepare("msg_voluntary_floor", 0, { promote: false, mutate: peer(above ? large : small) })
+        assert.equal(after.projection.figure > 20000, above)
+        assert.equal(state.lastOverflowProjection!.projectedTokens, after.projection.figure)
+        if (above) assert.equal(state.lastOverflowProjection!.outcome, "prevention-failed")
+        else assert.notEqual(state.lastOverflowProjection!.outcome, "prevention-failed")
+        assert.deepEqual(warnings, above ? expectedWarning : [], "F2b: THIS row's own floor survives phase cleanup for its actual final warning")
+        await h.prepare("msg_voluntary_floor", 1, { promote: false, mutate: peer(above ? large : small) })
+        assert.deepEqual(warnings, above ? expectedWarning : [])
+        if (!above) {
+            assert.ok((await h.prepare("msg_voluntary_floor", 2, { promote: false, mutate: peer(large) })).projection.figure > 20000)
+            assert.deepEqual(warnings, expectedWarning, "a safe final request did not spend the closed row's warning")
+            await h.prepare("msg_voluntary_floor", 3, { promote: false, mutate: peer(large) })
+            assert.deepEqual(warnings, expectedWarning)
+        }
+        assert.equal(state.contextAwareness.criticalActive, governing!.critical, "M4 remains at its governing point, not this final request")
+        assert.equal(h.calls.reconcile, clock)
+        const receipts = h.services.floorFacts(h.sid)!.acceptedReceipts.map((receipt) => receipt.revision)
+        assert.ok(receipts.length > 0)
+        await h.complete("msg_voluntary_floor", 10000, [{ type: "text", text: "following ordinary work" }])
+        const following = await h.prepare("msg_f2b_following", 0, { promote: false, mutate: (request) => {
+            assert.equal(state.overflowEventThisStep, false)
+            request.messages.push({ role: "user", content: [{ type: "text", text: large }] })
+        } })
+        assert.equal(h.calls.reconcile, clock + 1, "the actual following ordinary row earns exactly its own clock")
+        assert.ok(following.projection.figure > 20000)
+        assert.deepEqual(h.services.floorFacts(h.sid)!.acceptedReceipts.map((receipt) => receipt.revision), receipts)
+        assert.deepEqual(warnings, expectedWarning, "a following ordinary row cannot borrow the old consumed revision before its own possible floor")
+        // No floor was run for the following row. A later legitimate floor/none-accepted warning is a separate producer.
+    } finally { await h.close() }
+})
+
 test("post-floor native late twin: new row gets an ordinary clock/carrier, never the old candidate", async () => {
     const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200, carrier: "refuse",
         terminal: { total: 15000, reasoning: 3500 } })
