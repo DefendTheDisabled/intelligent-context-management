@@ -21,6 +21,7 @@ import { markPersistPending } from "../../state/persistence"
 import { accumulationAnchorFor } from "./state"
 import type { LifecycleEvent } from "./owner-contract"
 import type { FloorFacts, FloorReceipt } from "./floor"
+import { buildOverflowWarnings } from "../../messages/overflow-protection"
 
 /** The ACF additions are structural: published stock SDK declarations omit them. */
 export interface IcmV2ContextEvent {
@@ -47,6 +48,8 @@ export interface IcmV2PolicyRender {
      * currency; null is the deferred anchor, seeded by the next governing figure. The reconciler
      * owns it: the driver never derives it from a CAS view, a reading or a row position. */
     accumulationAnchor: number | null
+    /** R91: this context's own N predicts a floor round, not its acceptance. */
+    overflowPending?: boolean
 }
 /** Scalar causality only: a new row/terminal/plan, phase entry, reset or lifecycle repair
  * invalidates an older decision. Application evidence A/Q and accounting are NOT restored. */
@@ -165,6 +168,10 @@ export function createIcmV2RequestDriver(options: {
     }
     const current = (id: Session.ID, entry: IcmV2OwnerSession, policy: SessionState) =>
         entryFor(id) === entry && entry.policy === policy
+    const warnOverflow = (state: SessionState) => {
+        const outcome = state.lastOverflowProjection?.outcome
+        if (outcome) for (const warning of buildOverflowWarnings(outcome)) void options.warn(warning.message)
+    }
     const rearmUnknownReset = (entry: IcmV2OwnerSession, rows?: Map<string, NoticeReceipt>) => {
         const state = entry.policy!
         const reset = state.noticeDelivery.successfulKeys.reset
@@ -237,6 +244,7 @@ export function createIcmV2RequestDriver(options: {
         const rendered = await (afterFloor ? options.reconcileAfterFloor! : options.reconcile)(event, facts, entry)
         if (!current(event.sessionID, entry, state))
             throw new Error("ICM row capture was superseded")
+        if (state.overflowEventThisStep) warnOverflow(state)
         const messages = [...rendered.messages]
         const length = messages.length
         const snapshot = shouldSaveContextSnapshot(options.config.snapshots, state)
@@ -248,7 +256,7 @@ export function createIcmV2RequestDriver(options: {
         const currentScope = retained && terminalScope(state)
         const resume = retained && state.contextAwareness.managementPhaseActive && !state.cooldownPending &&
             state.lastExitTier === null && retained.scope.every((value, index) => value === currentScope![index])
-            ? { voluntary: retained.value.voluntary,
+            ? { voluntary: retained.value.voluntary, tier: retained.value.tier,
                 // Successful application resolved old retry evidence. Withholding did not.
                 retry: retained.value.retry && retained.application === state.queueApplicationGeneration }
             : undefined
@@ -266,7 +274,7 @@ export function createIcmV2RequestDriver(options: {
                 rendered.active,
                 rendered.topology,
                 (texts) => nativeTail.push(...texts),
-                afterFloor ? { resume } : { onUnwind: (value) => {
+                afterFloor ? { resume } : { beforeOverflow: rendered.overflowPending, onUnwind: (value) => {
                     terminal = { value, scope: terminalScope(state), application: state.queueApplicationGeneration }
                 } },
             )
@@ -437,7 +445,8 @@ export function createIcmV2RequestDriver(options: {
             state.observationSpine = null
             // A second context after acceptance reuses ordinary policy/text, adding just this
             // once-captured event. A retry after P10 failure consumes the same suffix too.
-            row.suffix = capture(event, facts, entry, true, draft.terminal).catch(captureFailed(event, entry, true))
+            const failedAttempt = state.turnHasUnresolvedManagementRetry && prepareReceipts.some((receipt) => receipt.tier0Failed)
+            row.suffix = capture(event, facts, entry, true, failedAttempt ? undefined : draft.terminal).catch(captureFailed(event, entry, true))
         }
         const parts = [draft, ...(row.suffix ? [await row.suffix] : [])]
         for (const part of parts) {
@@ -545,11 +554,14 @@ export function createIcmV2RequestDriver(options: {
             return options.accounting.project(input)
         },
         async floor(input) {
+            const entry = entryFor(input.sessionID), policy = entry?.policy
             const result = await options.accounting.floor(input)
             const trace = { mode: input.mode, revision: input.revision,
                 commit: floorProposal(result.commit), fallback: floorProposal(result.fallback) }
             floorReturns.set(input.sessionID, [...(floorReturns.get(input.sessionID) ?? []), trace].slice(-2))
             logger(input.sessionID).debug("ICM floor returned", { floorReturn: JSON.stringify(trace) })
+            if (!result.commit && !result.fallback && entry && policy && current(input.sessionID, entry, policy) &&
+                policy.lastOverflowProjection?.projectedTokens === input.projected) warnOverflow(policy)
             return result
         },
         async prepared(input) {
@@ -582,6 +594,8 @@ export function createIcmV2RequestDriver(options: {
                 return
             }
             const state = entry.policy!
+            if (input.floor?.accepted === "none" && ownFloorReturns.some((returned) => returned.mode === input.floor!.mode &&
+                (returned.commit || returned.fallback))) warnOverflow(state)
             const probe = probes.get(input.request)
             probes.delete(input.request)
             if (probe?.row === input.assistantMessageID && probe.attempt === input.attempt)

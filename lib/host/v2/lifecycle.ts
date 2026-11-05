@@ -11,6 +11,7 @@ import { createIcmV2SessionState } from "./session-state"
 import { encodeIcmV2State, type IcmV2State } from "./state"
 import { admitIcmV2Reading, loadIcmV2State } from "./loaded-state"
 import { commitIcmV2StateRebased, assertIcmReady, releaseIcmApplication, type IcmV2FreshState } from "./state-commit"
+import { observeStateOnlyAccountingCommit } from "./accounting-facts"
 import type { ContextDomain, LifecycleEvent, View, Reading } from "./owner-contract"
 import type { CoreResult as CommitResult } from "./records/types"
 
@@ -137,6 +138,24 @@ export function createIcmV2Lifecycle<
 }) {
     type Entry = IcmV2SessionState<Basis, Span>
     const { context, sessions, reader } = options
+    // A successful CAS can consume the invoker before its reaction loses the final
+    // publication race. A fresh read cannot reconstruct that owed close. Retain only
+    // its existing phase scope and captured completion callbacks in THIS coordinator.
+    type Checkpoint = { policy: SessionState; epoch: number }
+    const owed = new WeakMap<Entry, { checkpoint?: Checkpoint; completions: Set<() => void> }>()
+    const duties = (entry: Entry) => {
+        let value = owed.get(entry)
+        if (!value) { value = { completions: new Set() }; owed.set(entry, value) }
+        return value
+    }
+    const checkpoint = (entry: Entry | undefined): Checkpoint | undefined => {
+        const policy = entry?.policy
+        return policy?.contextAwareness.managementPhaseActive && policy.phaseReason === "optimization-checkpoint"
+            ? { policy, epoch: policy.checkpointEpoch } : undefined
+    }
+    const sameCheckpoint = (entry: Entry, scope: Checkpoint | undefined) => !!scope &&
+        entry.policy === scope.policy && scope.policy.checkpointEpoch === scope.epoch &&
+        scope.policy.contextAwareness.managementPhaseActive && scope.policy.phaseReason === "optimization-checkpoint"
     const dropPopulation = (entry: Entry) => {
         entry.preparedPopulation = null
         entry.population = null
@@ -145,7 +164,7 @@ export function createIcmV2Lifecycle<
     }
     const release = (sessionID: Session.ID) => {
         const entry = sessions.get(sessionID)
-        if (entry) entry.released = true
+        if (entry) { entry.released = true; owed.delete(entry) }
         releaseIcmApplication(context, sessionID, entry)
         sessions.delete(sessionID)
     }
@@ -175,12 +194,18 @@ export function createIcmV2Lifecycle<
         let derived = first
         let current = view
         let resetOwed = first.loaded.resetOwed
+        const policy = previous?.policy
         const outcome = await commitIcmV2StateRebased(context, sessionID, {
             base: view.revision,
             author: { kind: "preparation" },
             state: first.loaded.state,
             ownsReset: true,
             check: () => assertOwned(sessionID, previous),
+            accepted: (receipt, _state, _delta, base) => {
+                if (previous && options.active?.() !== false && sessions.get(sessionID) === previous &&
+                    !previous.released && previous.policy === policy)
+                    observeStateOnlyAccountingCommit(previous, base, receipt)
+            },
             rebase: async (fresh) => {
                 derived = await rederive(fresh)
                 current = fresh.view
@@ -357,10 +382,12 @@ export function createIcmV2Lifecycle<
         sessions.set(sessionID, entry)
         return entry
     }
-    const react = async (event: LifecycleEvent): Promise<void> => {
+    const react = async (event: LifecycleEvent, complete?: () => void): Promise<void> => {
         const sessionID = event.sessionID
         if (event.type === "release") { release(sessionID); return }
         const previous = sessions.get(sessionID)
+        const originalCheckpoint = checkpoint(previous)
+        if (previous && complete) duties(previous).completions.add(complete)
         let entry = previous
         try {
             assertIcmReady(context, sessionID, entry)
@@ -387,6 +414,9 @@ export function createIcmV2Lifecycle<
                 )
             }
             let derived = await derive(event, sessionID, view, loaded)
+            if (entry && originalCheckpoint && derived.invoker === "boundary-gone" &&
+                loaded.state.checkpointEpoch === originalCheckpoint.epoch)
+                duties(entry).checkpoint = originalCheckpoint
             let revision = view.revision
             let resetOwed = loaded.resetOwed
             let wrote = false
@@ -408,6 +438,7 @@ export function createIcmV2Lifecycle<
             const cold = !entry || event.type === "import"
             if (cold) entry = await newEntry(sessionID, view, next, revision, resetOwed)
             const target = entry!
+            if (cold && complete) duties(target).completions.add(complete)
             // A successful CAS is this write's authority. Install its K-8 synchronously
             // before any later reader can let another writer compose from stale memory.
             // A separately published newer entry wins; the final read below still gates
@@ -415,7 +446,7 @@ export function createIcmV2Lifecycle<
             let installed = false
             if (!cold && wrote) {
                 assertOwned(sessionID, previous)
-                if ((target.latestViewRevision ?? 0) > revision) return
+                if ((target.latestViewRevision ?? 0) > revision) { target.reconcilePending = true; return }
                 const held = target.ownerState
                 if (resetOwed && target.policy) resetCompactedPolicy(target.policy)
                 target.ownerState = next
@@ -423,8 +454,8 @@ export function createIcmV2Lifecycle<
                 if (target.policy) applyPolicyHistory(target.policy, next, held)
                 installed = true
             }
-            const endCheckpoint = !resetOwed && derived.invoker === "boundary-gone" && target.policy?.contextAwareness.managementPhaseActive &&
-                target.policy.phaseReason === "optimization-checkpoint"
+            const closeScope = owed.get(target)?.checkpoint
+            const endCheckpoint = !resetOwed && !next.initControlRecord && sameCheckpoint(target, closeScope)
             const dead = !resetOwed && !endCheckpoint &&
                 (event.type === "revert" || event.type === "retired" || event.type === "reconcile")
                 ? await findDeadQueue(sessionID, target, view) : undefined
@@ -434,14 +465,15 @@ export function createIcmV2Lifecycle<
             if (options.active?.() === false) return
             if (sessions.get(sessionID) === previous && !target.released && !head.released &&
                 (head.revision !== revision || (target.latestViewRevision ?? 0) > revision)) {
-                if ((target.latestViewRevision ?? 0) < head.revision) target.reconcilePending = true
+                target.reconcilePending = true
+                if (cold) throw new Error("ICM cold lifecycle publication moved; retry restoration")
                 return
             }
             assertPublication(sessionID, previous, target, revision, head)
             const held = cold ? undefined : target.ownerState
             if (!cold && !installed && resetOwed && target.policy) resetCompactedPolicy(target.policy)
             target.latestViewRevision = revision
-            if (endCheckpoint && target.policy) {
+            if (endCheckpoint && sameCheckpoint(target, closeScope) && target.policy) {
                 const dropped = target.policy.stagedOps.length
                 exitManagementPhase(target.policy)
                 if (dropped) options.queueDropped(sessionID, dropped)
@@ -454,6 +486,13 @@ export function createIcmV2Lifecycle<
             target.reconcilePending = false
             sessions.set(sessionID, target)
             options.invalidatePlaceholders(sessionID)
+            const remaining = owed.get(target)
+            for (const done of remaining?.completions ?? []) {
+                assertOwned(sessionID, target)
+                done()
+                remaining!.completions.delete(done)
+            }
+            owed.delete(target)
             options.log("Lifecycle reconcile", {
                 sessionID,
                 type: event.type,
@@ -482,6 +521,7 @@ export function createIcmV2Lifecycle<
             .catch(() => {})
         return current
     }
-    const lifecycle = (event: LifecycleEvent) => runSession(event.sessionID, () => react(event))
-    return { lifecycle, restore, release, runSession }
+    const lifecycle = (event: LifecycleEvent, complete?: () => void) => runSession(event.sessionID, () => react(event, complete))
+    const retry = (sessionID: Session.ID) => runSession(sessionID, () => react({ type: "reconcile", sessionID }))
+    return { lifecycle, restore, release, runSession, retry }
 }

@@ -770,6 +770,8 @@ export function projectPostInstallState(
      * same record, now stated rather than defaulted.
      */
     effects: AppliedEffectsRecord,
+    /** Observe the actual kernel result; no second install or inferred queue length. */
+    appliedOpCount?: (count: number) => void,
 ): SessionState {
     const projected: SessionState = {
         ...state,
@@ -859,6 +861,7 @@ export function projectPostInstallState(
         // §14.1 treats an undisclosed extension of the apply candidate as a blocker.
         settleAppliedReset(projected, now)
     }
+    appliedOpCount?.(applied.opCount)
     return projected
 }
 

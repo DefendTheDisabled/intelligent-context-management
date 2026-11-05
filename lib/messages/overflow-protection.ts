@@ -1469,7 +1469,7 @@ function estimateMessageIdTagBudget(
     return count * MESSAGE_ID_TAG_BUDGET
 }
 
-function buildOverflowWarnings(outcome: OverflowOutcome): OverflowWarning[] {
+export function buildOverflowWarnings(outcome: OverflowOutcome): OverflowWarning[] {
     if (outcome !== "prevention-failed") return []
     return [
         {

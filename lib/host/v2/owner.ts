@@ -110,6 +110,13 @@ export function createIcmV2Owner(
                 ready()
                 currentFacts.set(facts.sessionID, facts)
                 options.observeFacts?.(facts)
+                // A returned lifecycle callback may still owe publication/queue cleanup.
+                // Retry in its existing lane before any reader or warm writer can use it.
+                if (sessions.get(facts.sessionID)?.reconcilePending) {
+                    await controller.retry(facts.sessionID)
+                    ready()
+                    if (currentFacts.get(facts.sessionID) !== facts) return
+                }
                 await options.beforeRestoreAppliedCalls?.(facts)
                 if (options.restoreAppliedCalls) {
                     await options.restoreAppliedCalls(facts, cold)
@@ -212,8 +219,7 @@ export function createIcmV2Owner(
             timed("lifecycle", async () => {
                 ready()
                 const complete = options.observeLifecycle?.(event)
-                await controller.lifecycle(event)
-                if (typeof complete === "function") complete()
+                await controller.lifecycle(event, typeof complete === "function" ? complete : undefined)
             }),
     }
     const registration: RegisterInput = {

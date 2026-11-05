@@ -54,6 +54,7 @@ import { formatTokenCount } from "../lib/ui/utils"
 import { readAppliedCallAccounting } from "../lib/host/v2/applied-call-restorations"
 import { priceAppliedInputs, restorationPricer, transitionKey } from "../lib/host/v2/restoration-pricing"
 import { pendingRestorations } from "../lib/host/v2/restoration-facts"
+import { pinnedV1 } from "./instruments/icm3-pinned-v1"
 
 const id = (name: string) => `msg_floor_${name}` as Reading["assistantMessageID"]
 const usage = (n = 10000) => ({ input: n - 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } })
@@ -146,13 +147,13 @@ async function setup(options: { body?: string; spare?: string; extra?: unknown[]
         assert.ok((await commitLabelTemplate(core.domain, SESSION, view, icmLabelTemplate(c), slot))?.ok)
     }
     await project()
-    const stage = async (replacement = "short", callID = "call_body") => {
+    const stage = async (replacement = "short", callID = "call_body", keyless = false) => {
         slot.policy!.contextAwareness.managementPhaseActive = true
         const current = await readPolicyView(core.domain, SESSION, slot, c, logger), counter = activeOrdinaryCounter(slot.policy!)
         const original = callID === "call_body" ? body : spare
         const op = stageOperation(slot.policy!, { tool: "extract-distill", callID, replacementText: replacement,
             originalTokens: counter.count(original), replacementTokens: counter.count(replacement), plannedDelta: counter.count(original) - counter.count(replacement),
-            origins: new Map(), authoredKey: authoredAt(current.basis.mapped, 3, "call_stage") }).operation
+            origins: new Map(), authoredKey: keyless ? undefined : authoredAt(current.basis.mapped, 3, "call_stage") }).operation
         slot.queueBasis = current.basis
         return op
     }
@@ -370,7 +371,7 @@ test("prepared clearing acknowledges exact captured objects, not a same-scalar r
     assert.equal(t.slot.policy!.composedPlan.valid, false)
 })
 
-test("CB4 slow or unknown fresh-read cost never performs a blind read; withholding continues", async () => {
+test("floor budget: slow or unknown fresh-read cost never performs a blind read; withholding continues", async () => {
     for (const cost of [null, 1000]) {
         const t = await setup(), op = await t.stage(); t.slot.queueBasis = null; t.slot.lastPolicyReadMs = cost
         let reads = 0
@@ -385,7 +386,140 @@ test("CB4 slow or unknown fresh-read cost never performs a blind read; withholdi
     }
 })
 
-test("CB4 a genuinely stale member makes tier zero retain the WHOLE queue while withholding continues", async () => {
+test("M2fix S1 CB4 boundary contract: an empty request prefix differs from an empty native assistant", async () => {
+    const t = await setup({ noNext: false }), seq = t.core.drive.snapshot().clock + 1
+    t.core.drive.append(raw(seq, "cb4_tail", [], { time: { created: seq * 100 } }))
+    await t.stage()
+    const oracle = await pinnedV1()
+    const { resolveRequestTailBoundary } = await import("../lib/state/bind")
+    const absent = oracle.resolveRequestTailBoundary([])
+    assert.equal(absent, null)
+    assert.equal(resolveRequestTailBoundary([]), absent)
+    const mapped = t.slot.queueBasis!.mapped.messages, expected = oracle.resolveRequestTailBoundary(mapped)
+    assert.ok(expected, "the real mapper donates step-start even for an empty native assistant")
+    assert.equal(expected.tailPartId, `${id("cb4_tail")}#step-start`)
+    assert.deepEqual(resolveRequestTailBoundary(mapped), expected)
+})
+
+/** The expected application is the pinned kernel, with its OWN declared legacy
+ * counter. Port state/messages are fixture INPUT, never expected implementation. */
+async function pinnedQueueAttempt(t: Awaited<ReturnType<typeof setup>>) {
+    const v1 = await pinnedV1(["lib/tools/projection-queue-valuation.ts", "lib/accounting/legacy-body-counter.ts",
+        "lib/state/reset-eligibility.ts"])
+    const expected = v1.cloneStateForValuation({ ...t.slot.policy!, ordinaryCounters: v1.LEGACY_ONLY_REGISTRY })
+    const counter = v1.activeOrdinaryCounter(expected)
+    assert.equal(counter.profileId, "legacy-claude2", "pin expected counter identity before any expected arithmetic")
+    const messages = t.slot.queueBasis!.mapped.messages
+    const logger = { debug() {}, info() {}, warn() {}, error() {} }
+    const prepared = v1.prepareStagedQueue(expected, messages, logger, v1.measureMessageTokensFor(expected, new Set()))
+    const boundary = v1.resolveRequestTailBoundary(messages)
+    assert.ok(boundary, "this is a real bind outcome, not CB4 tail unavailability")
+    const valuation = { countSummaryTokens: (text: string) => counter.count(text),
+        valueCertifiedSiblings: v1.createCertifiedSiblingValuer(expected, messages) }
+    const bound = v1.bindPreparedQueue({ state: expected, messages, prepared,
+        currency: v1.resolveQueueCurrencyIdentity(expected, t.c, messages), commitBoundary: boundary,
+        ...valuation, path: "overflow-preflight", logger })
+    const ready = v1.prepareDegradedCommitCandidate(expected, prepared, bound)
+    const effects = v1.valueQueueApplication(ready, bound, valuation, logger)
+    const evidence = v1.capturePreApplyEvidence(expected, t.c.contextAwareness.thresholds.managementPhase, "overflow")
+    const applied = v1.installStagedQueue(expected, ready, bound, effects, logger)
+    return { v1, expected, bound, prepared, applied, evidence }
+}
+
+test("M2fix S1 genuine null bind: a keyless staged output takes pinned v1's degraded application, not universal retention", async () => {
+    const t = await setup(), op = await t.stage("small genuine degraded product", "call_body", true)
+    assert.equal(op.authoredKey, undefined, "admitted policy-level staging input, no forced binder return")
+    const oracle = await pinnedQueueAttempt(t)
+    assert.equal(oracle.bound, null)
+    assert.equal(oracle.prepared.effectiveOps.length, 1)
+    assert.equal(oracle.applied.opCount, 1)
+    assert.equal(oracle.expected.stagedOps.length, 0)
+    const applied = await t.core.drive.floor(await t.inputFor())
+    assert.equal(applied.floor.accepted, "commit")
+    await t.project()
+    assert.equal(t.slot.policy!.stagedOps.length, oracle.expected.stagedOps.length)
+    assert.equal(t.floor.facts(SESSION)!.acceptedReceipts.at(-1)!.queueApplied!.opCount, oracle.applied.opCount)
+    assert.ok(JSON.stringify(await t.core.domain.bodies(SESSION, undefined, { presented: true, boundary: t.f().model }))
+        .includes("small genuine degraded product"))
+    assert.equal(t.slot.policy!.lastManagementSucceeded, false, "the separately adopted autonomous flag decision remains")
+})
+
+for (const withholding of [true, false])
+test(`M2fix S1 all excluded ${withholding ? "with" : "without"} withholding: pinned zero-operation consumption earns no application credit`, async () => {
+    const t = await setup(), live = t.slot.policy!, clock = t.core.drive.snapshot().clock
+    Object.assign(t.f().capacity, { input: 20000, ceiling: 10000 })
+    if (!withholding) t.c.contextAwareness.overflowProtection.excludedTools = ["read"]
+    const goal = id("s1_instruction"), summary = "No empty-removal summary may be installed"
+    t.core.drive.append({ seq: clock + 1, message: decodeRow({ id: goal, type: "user", text: "The authored instruction is current again.",
+        time: { created: (clock + 1) * 100 } }) })
+    t.core.drive.append(raw(clock + 2, "s1_stage", [tool("call_s1_stage", "staged", "compress")]))
+    await t.project()
+    const current = await readPolicyView(t.core.domain, SESSION, t.slot, t.c, { debug() {}, info() {}, warn() {} } as any)
+    const counter = activeOrdinaryCounter(live)
+    // Apply-time form of a previously admitted instruction becoming current. The
+    // actual current-user guard and binder run; this is not a Native staging claim.
+    stageOperation(live, { tool: "compress", anchorMessageId: goal, expandedSummary: summary,
+        consumedBlockIds: [], manageableToolIds: [], manageableMessageIds: [goal], preserveCallIds: [],
+        outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] }, guardCurrentTurn: true,
+        newSummaryTokens: counter.count(summary), liveRemoved: counter.count("The authored instruction is current again."),
+        plannedDelta: 1, origins: new Map(), authoredKey: authoredAt(current.basis.mapped, clock + 2, "call_s1_stage") })
+    t.slot.queueBasis = current.basis
+    live.contextAwareness.managementPhaseActive = true; live.contextAwareness.activated = true
+    live.phaseReason = "capacity-threshold"; live.resetActive = !withholding
+    live.turnHasUnresolvedManagementRetry = true
+    assert.ok(live.ordinaryCounterEpoch)
+    live.stats.counterEpoch = live.ordinaryCounterEpoch
+    live.stats.manageTokenCounter = 13; live.stats.totalManageTokens = 17 // controlled current-epoch input bucket
+    const oracle = await pinnedQueueAttempt(t)
+    assert.equal(oracle.prepared.effectiveOps.length, 0)
+    assert.equal(oracle.bound, null)
+    assert.equal(oracle.applied.opCount, 0)
+    assert.equal(oracle.expected.stagedOps.length, 0)
+    assert.equal(oracle.expected.phaseHadManagementTool, true)
+    assert.equal(oracle.expected.turnHasUnresolvedManagementRetry, false)
+    assert.equal(oracle.expected.stats.totalManageTokens, 30)
+    assert.equal(oracle.v1.qualifiesForCapacityEvidence(oracle.evidence, 0), false)
+    if (withholding)
+        assert.equal(oracle.v1.qualifiesForCapacityEvidence(oracle.evidence, 1), true, "wrong original length would earn capacity evidence")
+    else {
+        assert.equal(oracle.v1.qualifiesForResetCompletion(oracle.evidence, 0, 0, 0), false)
+        assert.equal(oracle.v1.qualifiesForResetCompletion(oracle.evidence, 1, 0, 0), true)
+    }
+    const result = await t.core.drive.floor({ ...await t.inputFor(), tailSeq: clock + 2 })
+    assert.equal(result.floor.accepted, "commit", JSON.stringify(result))
+    if (!withholding) {
+        const batch = t.slot.floor!.offers.at(-1)!.batches[0]
+        assert.equal(batch.appliedCount, 0)
+        assert.equal(batch.batch.records.length, 0)
+        assert.equal(batch.batch.retire?.length ?? 0, 0)
+        assert.equal(batch.batch.supersede?.length ?? 0, 0)
+        const receipt = result.results.find((value) => value.ok)!
+        assert.ok(receipt?.ok)
+        const view = await t.core.domain.view(SESSION, { presented: false, bodies: true })
+        const actual = view.commits.find((commit) => commit.revision === receipt.revision)!
+        assert.equal(actual.authorKind, "preparation")
+        assert.equal(actual.authorSeq, clock + 2)
+        assert.deepEqual(actual.delta, batch.batch.delta)
+        const { decodeIcmV2State } = await import("../lib/host/v2/state")
+        assert.equal(decodeIcmV2State(view.state).stats.totalManageTokens, oracle.expected.stats.totalManageTokens)
+    }
+    await t.project()
+    assert.equal(live.stagedOps.length, oracle.expected.stagedOps.length)
+    assert.equal(live.queueApplicationGeneration, oracle.expected.queueApplicationGeneration)
+    assert.equal(live.phaseHadManagementTool, oracle.expected.phaseHadManagementTool)
+    assert.equal(live.turnHasUnresolvedManagementRetry, oracle.expected.turnHasUnresolvedManagementRetry)
+    assert.equal(live.stats.totalManageTokens, oracle.expected.stats.totalManageTokens)
+    assert.equal(live.stats.manageTokenCounter, oracle.expected.stats.manageTokenCounter)
+    assert.equal(live.capacityManagementOccurred, false)
+    assert.equal(live.resetActive, !withholding)
+    assert.equal(live.managementAppliedSinceNotice, false)
+    assert.equal(live.overflowQueueAppliedThisStep, undefined)
+    assert.equal(t.floor.facts(SESSION)!.acceptedReceipts.at(-1)!.tier0Applied, false)
+    assert.equal((await t.core.domain.bodies(SESSION, undefined, { presented: true, boundary: t.f().model }))
+        .some((row) => "text" in row && row.text === summary), false)
+})
+
+test("floor stale-member valuation retains the WHOLE queue while withholding continues", async () => {
     const t = await setup(), first = await t.stage("first"), second = await t.stage("second", "call_spare")
     const spare = t.core.drive.snapshot().rows.find((row) => row.message.id === id("spare"))!.message as any
     // A changed stored tool identity invalidates only the second staged target.
@@ -401,7 +535,7 @@ test("CB4 a genuinely stale member makes tier zero retain the WHOLE queue while 
     assert.equal(decodeIcmV2State(result.commit.state).stats.totalManageTokens, 0)
 })
 
-test("CB4 omitted valuation currency cannot be replaced by its before-application quote", async () => {
+test("floor omitted valuation currency cannot be replaced by its before-application quote", async () => {
     const t = await setup(), op = await t.stage(), recovery = t.accounting.getFrame(SESSION)!.counter.kind
     const ordinary = activeOrdinaryCounter(t.slot.policy!).profileId
     assert.notEqual(ordinary, recovery, "the missing recovery observation is independent of the primary E observation")

@@ -46,13 +46,20 @@ async function harness(options: {
     suffixWrite?: "throw" | "refuse"
     body?: string
     spare?: string
+    readingContent?: unknown[]
+    readingTokens?: NonNullable<PreRenderFacts["reading"]>["tokens"]
+    optimizeInterval?: number
+    operationalRoom?: number
+    loadedProject?: boolean
 } = {}) {
     const config = deepCloneConfig(defaultConfig)
     config.snapshots = "off"
     config.compactionAuto = false
     config.contextAwareness.mode = "optimize"
     config.contextAwareness.modelModes = {}
-    config.contextAwareness.accumulationInterval.optimize = 1_000_000
+    config.contextAwareness.accumulationInterval.optimize = options.optimizeInterval ?? 1_000_000
+    if (options.operationalRoom !== undefined)
+        config.contextAwareness.overflowProtection.operationalRoom = options.operationalRoom
     config.contextAwareness.thresholds = { advisory: 0, managementPhase: 90, critical: 0 }
     const body = options.body ?? "source material ".repeat(500), spare = options.spare ?? "recoverable spare ".repeat(700)
     const core = createFake([raw(1, "body", [tool("call_body", body)]), raw(2, "spare", [tool("call_spare", spare)]),
@@ -131,8 +138,8 @@ async function harness(options: {
     entry.latestViewRevision = initial.revision
     await core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
         revision: initial.revision, boundary: f.model, request: { system: [], messages: [], tools: [] } as any })
-    const tokens = { input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
-    core.drive.append(raw(core.drive.snapshot().clock + 1, "reading", [{ type: "text", text: "answer" }], { tokens }))
+    const tokens = options.readingTokens ?? { input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
+    core.drive.append(raw(core.drive.snapshot().clock + 1, "reading", options.readingContent ?? [{ type: "text", text: "answer" }], { tokens }))
     core.drive.reading({ assistantMessageID: id("reading"), tokens })
     const reading = (await core.domain.readings(SESSION, {})).find((value) => value.assistantMessageID === id("reading"))!
     core.drive.append(raw(core.drive.snapshot().clock + 1, "seed", [], { time: { created: 500 } }))
@@ -190,7 +197,10 @@ async function harness(options: {
         assert.equal(event.system[0], ownSystem)
         assert.equal(ownSystem.text, ownSystem.metadata.experimental.instructions[0].text)
         const request = { messages: [...event.messages, ...event.tail!], system: event.system, tools: [] } as unknown as LLMRequest
-        const projection = await core.drive.project({ ...current, assistantMessageID: id(name), attempt, request, sources })
+        const projectInput = { ...current, assistantMessageID: id(name), attempt, request, sources }
+        // aaeb's fake drive.project substitutes its CURRENT head. Native1239 instead
+        // forwards this load's revision; preserve it for the fresh C9/CAS witness.
+        const projection = await (options.loadedProject ? driver.hooks.project(projectInput) : core.drive.project(projectInput))
         assert.ok(projection, "the actual Core project admits this response's floor authority")
         const prepared = { sessionID: SESSION, assistantMessageID: id(name), attempt, revision: current.revision,
             boundary: f.model, population: { boundary: 0, skipped: [] }, intervals: [{ lo: 1, hi: seq }], request } as Prepared
@@ -217,9 +227,9 @@ async function harness(options: {
     }
     // Establish the real kernel/currency on an earlier row, as a staged queue's producer would
     // have done. Tests below never insert a staging action into a still-preparing first row.
-    await prepare("seed")
+    const firstPreparation = await prepare("seed")
     ordinary = postFloor = proofReads = bodyViews = 0
-    return { core, context, driver, services, entry, state, config, logs, notices, writes, prepare, stage, floor,
+    return { core, context, driver, services, entry, state, config, logs, notices, writes, initial: firstPreparation, prepare, stage, floor,
         window: (limit: number) => { Object.assign(f.capacity, { input: limit, ceiling: limit }) },
         pulls: () => withholdingPulls,
         io: () => ({ viewCalls, bodyCalls }),
@@ -227,6 +237,49 @@ async function harness(options: {
 }
 
 const text = (event: IcmV2ContextEvent) => event.tail!.map((m) => m.content.flatMap((p) => p.type === "text" ? [p.text] : []).join("\n")).join("\n")
+
+for (const limit of [4, 1000] as const)
+test(`M2fix A6 fresh C9 then floor: native-read limit ${limit} LINES preserves QAB and uses the accepted next CAS base`, async () => {
+    // floorPair's limit is read LINES, not maxWithheldOutputs. This is an in-process
+    // read-shaped C0 fixture, not a Native tool/runner or the retained A6 venue.
+    const lines = Array.from({ length: 800 }, (_, index) => `FLOOR_RAW_${String(index).padStart(4, "0")} ${"evidence ".repeat(14)}`)
+    const output = lines.slice(0, limit).join("\n").slice(0, 51200)
+    const reading = { ...tool("call_a6_fresh_read", output, "read", { path: "floor.txt", limit }),
+        time: { created: 500, completed: 501 } }
+    const h = await harness({ delivery: "allow", inputLimit: 60000, body: "", spare: "",
+        optimizeInterval: 0, operationalRoom: 8000, loadedProject: true, readingContent: [reading],
+        readingTokens: { input: 20000, output: 16, reasoning: 0, cache: { read: 0, write: 0 } } })
+    const first = h.initial, loaded = first.current.revision
+    const own = h.logs.filter((line) => line.message === "Commit accepted" && line.data.records === 0).at(-1)
+    assert.ok(own && own.data.revision > loaded, "an actual first-row C9 write, not a manual watermark or a warmed retry")
+    const accepted = own.data.revision as number
+    assert.ok(accepted - loaded > 1, "Core's durable-event sequence is not guessed as loaded+1")
+    assert.equal(h.entry.latestViewRevision, accepted)
+    assert.equal(first.prepared.revision, loaded, "the loaded prepared candidate is not moved by state-only C9")
+    assert.equal(first.current.reading!.revision, loaded)
+    assert.equal((await h.core.domain.readings(SESSION, {})).find((value) => value.assistantMessageID === id("reading"))!.revision, loaded)
+    assert.equal(h.config.contextAwareness.overflowProtection.maxWithheldOutputs, 16)
+    assert.equal(first.projection.overTrigger, limit === 1000)
+    if (limit === 4) {
+        assert.equal((await h.core.domain.view(SESSION, { presented: false })).records.length, 0)
+        assert.ok(JSON.stringify(first.prepared.request.messages).includes("FLOOR_RAW_0000"))
+    } else {
+        const result = await h.floor(first)
+        const offered = h.entry.floor!.offers.at(-1)!.batches[0].batch
+        assert.equal(offered.base, accepted, "the existing accepted-state-only observer must connect C9 to the next CAS")
+        assert.equal(result.floor.accepted, "commit", JSON.stringify(result))
+        const view = await h.core.domain.view(SESSION, { presented: false, bodies: true })
+        assert.ok(view.records.some((record) => !record.retired && record.record?.kind === "replace" &&
+            record.record.field === "tool.output" && record.record.target.callID === "call_a6_fresh_read" && record.record.recoverable))
+        const shown = await h.core.domain.bodies(SESSION, undefined, { presented: true, boundary: first.current.model })
+        assert.equal(JSON.stringify(shown).includes("FLOOR_RAW_0000"), false)
+        const raw = await h.core.domain.bodies(SESSION, [id("reading")], { presented: false })
+        assert.ok(JSON.stringify(raw).includes("FLOOR_RAW_0000"))
+        assert.equal(first.prepared.revision, loaded)
+        assert.equal(first.current.reading!.revision, loaded)
+    }
+    await h.drain()
+})
 
 /** Consumer contract twins, not worker rewrites: change only author kind OR born
  * IDs. All other acceptance operands must independently match the actual offer. */

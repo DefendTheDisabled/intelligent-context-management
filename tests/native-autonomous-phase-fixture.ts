@@ -52,6 +52,9 @@ export async function nativeTerminalFloorScene(options: {
     stage?: "valid" | "failed" | "none"
     withholding?: boolean
     safetyMargin?: number
+    stagingTotal?: number
+    recoverySpare?: boolean
+    critical?: number
     floorFault?: "both" | "commit"
 }) {
     const { initialTotal, terminal } = options
@@ -59,6 +62,7 @@ export async function nativeTerminalFloorScene(options: {
         model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
         change(config) {
             config.contextAwareness.thresholds.managementPhase = 90
+            config.contextAwareness.thresholds.critical = options.critical ?? 0
             config.contextAwareness.overflowProtection.safetyMargin = options.safetyMargin ?? 2000
             config.contextAwareness.overflowProtection.operationalRoom = 1000
             // Match the original queue-only witness: A3's independent spare cannot silently
@@ -73,7 +77,7 @@ export async function nativeTerminalFloorScene(options: {
         if (options.stage !== "none") {
             const args = { ids: [options.stage === "failed" ? "msg9999-absent" : "msg0001-body"] }
             await h.prepare("msg_voluntary_prune")
-            await h.complete("msg_voluntary_prune", undefined, [tool("call_voluntary_prune", "queued", "prune", args)])
+            await h.complete("msg_voluntary_prune", options.stagingTotal, [tool("call_voluntary_prune", "queued", "prune", args)])
             const invoke = () => createPruneTool(h.toolContext).execute(args,
                 h.invocation("msg_voluntary_prune", "call_voluntary_prune"))
             if (options.stage === "failed") {
@@ -81,6 +85,8 @@ export async function nativeTerminalFloorScene(options: {
                 assert.equal(state.turnHasUnresolvedManagementRetry, true, "real failed management action supplies R")
             } else assert.match(await invoke(), /^Queued prune/)
         }
+        if (options.recoverySpare) await h.complete("msg_voluntary_spare", undefined,
+            [tool("call_recovery_spare", "late recoverable spare ".repeat(500), "bash")])
         await h.prepare("msg_voluntary_terminal")
         await h.complete("msg_voluntary_terminal", undefined, [{ type: "text", text: "work complete" }],
             { finish: terminal.finish ?? "stop", tokens: usage(terminal.total, terminal.reasoning) })

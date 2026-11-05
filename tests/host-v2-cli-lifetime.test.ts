@@ -6,6 +6,7 @@ import { SESSION, facts } from "../.c0/packages/core/test/acf/context/suite"
 import { createIcmIpcServer, type IpcPayload } from "../lib/ipc-server"
 import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
 import { commitIcmV2StateRebased } from "../lib/host/v2/state-commit"
+import { observeStateOnlyAccountingCommit } from "../lib/host/v2/accounting-facts"
 import { loadIcmV2State } from "../lib/host/v2/loaded-state"
 import { readPolicyView } from "../lib/host/v2/policy-view"
 import { restorePolicyHistory } from "../lib/host/v2/lifecycle"
@@ -38,7 +39,7 @@ function gate() {
 }
 
 /** The CAS-window tests decorate only the common-writer call boundary.
- * The entire current adapter module is transpiled unchanged; its five real runtime
+ * The entire current adapter module is transpiled unchanged; its real runtime
  * dependencies are supplied explicitly, with the real common writer behind the pause.
  * This is an adapter contract probe, NOT the production IPC import or a native worker. */
 function adapterAtWriterBoundary(writer: typeof commitIcmV2StateRebased): typeof createIcmV2CommandServices {
@@ -51,6 +52,7 @@ function adapterAtWriterBoundary(writer: typeof commitIcmV2StateRebased): typeof
         "./policy-view": { readPolicyView },
         "./loaded-state": { loadIcmV2State },
         "./state-commit": { commitIcmV2StateRebased: writer },
+        "./accounting-facts": { observeStateOnlyAccountingCommit },
         "./shell": { MISSING_INVOKER_MESSAGE },
     }
     const exports: Record<string, unknown> = {}
@@ -156,6 +158,7 @@ test("CLI-F1 IPC positive: current init and reset keep durable-before-live order
     for (const command of ["init-management", "reset"] as const) {
         const t = await commandFixture()
         if (command === "reset") resetReady(t)
+        const presentation = t.entry.accounting!.presentationRevision
         const server = ipc(t)
         const commit = t.h.context.commit.bind(t.h.context)
         t.context.commit = async (...args) => {
@@ -166,6 +169,8 @@ test("CLI-F1 IPC positive: current init and reset keep durable-before-live order
             const result = await server.invoke()
             assert.equal(result.success, true, result.message)
             assert.equal(controlWrites(t).length, 1)
+            assert.equal(t.entry.accounting!.expectedRevision, (await t.h.core.domain.view(SESSION, { presented: false })).revision)
+            assert.equal(t.entry.accounting!.presentationRevision, presentation, "CLI state-only write keeps the loaded presentation cut")
             assert.equal(t.state.contextAwareness.managementPhaseActive, true)
             if (command === "reset") { assert.equal(t.state.resetActive, true); assert.equal(t.state.contextAwareness.managementCycleCount, 1) }
             else assert.equal(t.state.initManagementUsedThisEpoch, true)

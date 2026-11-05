@@ -19,7 +19,8 @@ export function refreshIcmV2CriticalOnOverflowFigure(
     const policy = ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness,
         (message, details) => logger.warn(message, details))
     if (policy && policy.thresholds.critical > 0) {
-        const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit ?? effectiveBoundary ?? Infinity
+        const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit ?? effectiveBoundary
+        if (usable === null) return
         state.contextAwareness.criticalActive =
             Math.round((figure / usable) * 100) >= policy.thresholds.critical
     }
@@ -32,8 +33,9 @@ export function reconcileIcmV2Phases(
     state: SessionState,
     config: PluginConfig,
     logger: Logger,
-    input: { isNewTurn: boolean; freezeOrdinaryDecisions: boolean; resetsAccumulation: boolean },
+    input: { isNewTurn: boolean; freezeOrdinaryDecisions: boolean; resetsAccumulation: boolean; overflowPending?: boolean },
 ) {
+    const { overflowPending, ...observation } = input
     const policy = ensureEnrolledContextAwarenessPolicy(
         state,
         config.contextAwareness,
@@ -52,7 +54,7 @@ export function reconcileIcmV2Phases(
         usable,
         thresholdPct: pct,
         rawThresholdPct: pct,
-        ...input,
+        ...observation,
         accumulation: {
             counter: state.accumulationCounter,
             anchor: state.accumulationAnchor,
@@ -95,7 +97,7 @@ export function reconcileIcmV2Phases(
         capacityEntered: next.capacityEntered,
     })
     // v1's separate capacity-figure crossing, including its image-only exclusion.
-    enterCapacityPhaseOnFigure(state, config, logger, input.freezeOrdinaryDecisions)
+    if (!overflowPending) enterCapacityPhaseOnFigure(state, config, logger, input.freezeOrdinaryDecisions)
     state.managementPhaseEntryThisStep =
         state.contextAwareness.managementPhaseActive && !state.managementPhaseActiveLastStep
     if (next.checkpointFired)

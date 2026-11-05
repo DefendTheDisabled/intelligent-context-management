@@ -17,6 +17,7 @@ import type { IcmV2OwnerSession } from "./owner"
 import { readPolicyView } from "./policy-view"
 import { loadIcmV2State } from "./loaded-state"
 import { commitIcmV2StateRebased } from "./state-commit"
+import { observeStateOnlyAccountingCommit } from "./accounting-facts"
 import type { IcmV2State } from "./state"
 import { MISSING_INVOKER_MESSAGE } from "./shell"
 
@@ -106,8 +107,9 @@ export function createIcmV2CommandServices(options: {
     const capture = (id: string, expected?: SessionState): IcmNativeCommandInvocation => {
         const entry = slotFor(id), policy = expected ?? entry.policy!
         let acceptedRevision: number | undefined
+        const owned = () => !activation.closed && options.getSlot(id as Session.ID) === entry && !entry.released && entry.policy === policy
         const check = () => {
-            if (activation.closed || options.getSlot(id as Session.ID) !== entry || entry.released || entry.policy !== policy)
+            if (!owned())
                 throw new Error(acceptedRevision === undefined
                     ? "ICM command authorization is no longer current. Check the current phase before retrying."
                     : "Core accepted this command's durable write, but its authorization is no longer current. Check the current phase before retrying.")
@@ -217,7 +219,10 @@ export function createIcmV2CommandServices(options: {
                                     : { kind: "operator" },
                             state,
                             check: checkCommand,
-                            accepted: (receipt) => { acceptedRevision = receipt.revision },
+                            accepted: (receipt, _state, _delta, base) => {
+                                acceptedRevision = receipt.revision
+                                if (owned()) observeStateOnlyAccountingCommit(entry, base, receipt)
+                            },
                             rebase: ({ view, state }) => compose(view, state),
                         })
                         if (result.status === "committed") acceptedState = result.state

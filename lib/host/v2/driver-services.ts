@@ -117,7 +117,7 @@ function overflowProjection(state: SessionState, config: PluginConfig, facts: Pr
         withheldTokens: [...state.overflowWithheldOutputs.values(), ...state.overflowWithheldRegions.values()]
             .reduce((total, entry) => total + entry.estimatedTokens, 0),
         headroomAfter: boundary - figure,
-        outcome: figure <= recoveryTarget ? "full-success" : count ? "partial-success" : "prevention-failed" }
+        outcome: figure <= recoveryTarget ? "full-success" : figure <= boundary ? "partial-success" : "prevention-failed" }
 }
 
 /** Cold/lifecycle target survival uses M1b's actual population projection and v1 replay.
@@ -349,6 +349,11 @@ export function createIcmV2DriverServices(options: {
         const frame = kernel.getFrame(input.sessionID)
         if (frame?.request === input.request && frame.projection) {
             const projection = frame.projection
+            const policy = getState(input.sessionID)
+            const census = policy.overflowEventThisStep ? floor.facts(input.sessionID)?.acceptedReceipts
+                .filter((receipt) => receipt.revision <= input.revision &&
+                    (receipt.mode === "late" || receipt.assistantMessageID === input.assistantMessageID)).at(-1)?.census : undefined
+            overflowProjection(policy, config, input, frame.figure, census)
             logger.forSession(input.sessionID).debug("Overflow projection", {
                 projectedTokens: projection.projected,
                 effectiveBoundary: projection.effectiveBoundary,
@@ -380,12 +385,6 @@ export function createIcmV2DriverServices(options: {
             } as unknown as LLMRequest)
             if (getSlot(event.sessionID) !== entry) throw new Error("ICM post-floor figure was superseded")
         }
-        if (policy.overflowEventThisStep) {
-            // v1's post-withholding severity refresh, after own-record acceptance proof.
-            // N/P governs this disclosure only: do not write it over D or spend a policy step.
-            refreshIcmV2CriticalOnOverflowFigure(policy, config, log, renderFigure,
-                getEffectiveInputBoundary(policy, { ...config, compactionAuto: facts.capacity.auto }))
-        }
         const contextMessages = canonicalCountingView({ messages: event.messages }, facts.reading, policyAnchor, undefined,
             { sessionID: event.sessionID, model: policy.replayedRequestModel ?? undefined }).messages
         resetDelivery.beforeNotices(event, policy, contextMessages, refreshFigure)
@@ -407,6 +406,11 @@ export function createIcmV2DriverServices(options: {
             const census = policy.overflowEventThisStep ? floor.facts(event.sessionID)?.acceptedReceipts
                 .filter((receipt) => receipt.revision <= Math.min(facts.revision, view.basis.view.revision) &&
                     (receipt.mode === "late" || receipt.assistantMessageID === event.assistantMessageID)).at(-1)?.census : undefined
+            if (census && census.selectedCount > 0) {
+                // v1 refreshes critical severity after NEW withholding, not a queue-only event.
+                refreshIcmV2CriticalOnOverflowFigure(policy, config, log, renderFigure,
+                    getEffectiveInputBoundary(policy, { ...config, compactionAuto: facts.capacity.auto }))
+            }
             if (refreshFigure) {
                 // Proof/adoption already happened. This is a fresh figure, not a policy
                 // reconciliation: no beginNoticePreparation, phase/step clock or grant.
@@ -493,17 +497,20 @@ export function createIcmV2DriverServices(options: {
                 messages: event.messages, system: event.system, tools: event.tools,
             } as unknown as LLMRequest)
             const policy = entry.policy!
+            const boundary = getEffectiveInputBoundary(policy, { ...config, compactionAuto: facts.capacity.auto })
+            const overflowPending = config.contextAwareness.overflowProtection.enabled && figure !== null && boundary !== null &&
+                figure >= Math.max(0, boundary - config.contextAwareness.overflowProtection.safetyMargin)
             const freezeOrdinaryDecisions = policy.modelLimitsFor !== null && policy.ordinaryReadingIdentity !== null &&
                 !requestMatchesOrdinaryReading(policy.modelLimitsFor, policy.ordinaryReadingIdentity)
             const wasCheckpoint = policy.assessmentCheckpointActive
             if (config.contextAwareness.enabled)
                 reconcileIcmV2Phases(policy, config, logger.forSession(event.sessionID), {
-                    ...observation, freezeOrdinaryDecisions,
+                    ...observation, freezeOrdinaryDecisions, overflowPending,
                     // The accounting applier has already sanitized the currency and recorded
                     // its explicit process serial; forwarding it again would double the event.
                     resetsAccumulation: false,
                 })
-            return render(event, facts, entry, !wasCheckpoint && policy.assessmentCheckpointActive, false, figure)
+            return { ...await render(event, facts, entry, !wasCheckpoint && policy.assessmentCheckpointActive, false, figure), overflowPending }
         },
         renderAfterFloor: (event, facts, entry) => render(event, facts, entry, false, true),
     }

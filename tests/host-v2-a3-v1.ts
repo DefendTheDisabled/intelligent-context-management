@@ -28,11 +28,11 @@ export async function loadA3V1(root: string) {
         "state/ordinary-accounting", "state/utils", "message-ids", "state/current-compression",
         "messages/target-classification", "messages/topology-adapter", "messages/async-task-return",
         "messages/overflow-protection", "messages/utils", "state/reading-provenance", "state/tool-cache", "tools/prune",
-        "accounting/registry", "accounting/legacy-body-counter",
+        "accounting/registry", "accounting/legacy-body-counter", "state/staged-queue",
     ].map((path) => import(pathToFileURL(`${root}/lib/${path}.ts`).href)))
     const [factory, configuration, sync, hooks, delivery, inject, stored, notice, shared,
         persistence, mode, epoch, ordinary, chronology, ids, compression, targets, topology,
-        callbacks, overflow, messageUtils, provenance, toolCache, prune, registry, legacy] = modules
+        callbacks, overflow, messageUtils, provenance, toolCache, prune, registry, legacy, queue] = modules
     const text = git("show", `${A3_V1_PIN}:lib/hooks.ts`)
     // Execute exact, qualified transform glue instead of reimplementing its turn flags,
     // post-injection cleanup or the first-sight/store ordering in this test oracle.
@@ -75,10 +75,13 @@ export async function loadA3V1(root: string) {
     })
     const entry = compile(span("state.managementPhaseEntryThisStep =\n",
         "syncToolCache(state, config, slog"), {})
+    const settleOverflowFailure = new Function("settleFailedManagementAttempt", `return function(state, logger, error) {
+        ${span('settleFailedManagementAttempt(state, logger, { stage: "overflow-commit", error })', "\n        return null")}
+    }`)(queue.settleFailedManagementAttempt) as (state: any, logger: any, error: unknown) => void
     let comparisons = 0
     return {
         evidence: { pin: A3_V1_PIN, root, hashes, hostPin: A3_HOST_PIN },
-        configuration, factory, persistence,
+        configuration, factory, persistence, settleOverflowFailure,
         // Actual pinned public entry points for the small full-transform floor witness. The
         // existing prepare/prepareHistory slices above are NOT a floor-application oracle.
         transform: hooks.createChatMessageTransformHandler,
