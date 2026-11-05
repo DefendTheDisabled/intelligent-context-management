@@ -2,7 +2,7 @@
     {
         "id": "postfloor-critical-refresh-call",
         "file": "lib/host/v2/driver-services.ts",
-        "from": "refreshIcmV2CriticalOnOverflowFigure(policy, config, log, renderFigure,\n                getEffectiveInputBoundary(policy, { ...config, compactionAuto: false }))",
+        "from": "refreshIcmV2CriticalOnOverflowFigure(policy, config, log, renderFigure,\n                    getEffectiveInputBoundary(policy, { ...config, compactionAuto: false }))",
         "to": "void 0",
         "tests": ["tests/host-v2-postfloor-critical.test.ts"],
         "pattern": "^post-floor critical: a proved late batch",
@@ -11,17 +11,17 @@
     {
         "id": "postfloor-critical-proven-event-only",
         "file": "lib/host/v2/driver-services.ts",
-        "from": "if (policy.overflowEventThisStep) {",
+        "from": "if (census && census.selectedCount > 0) {",
         "to": "if (true) {",
-        "tests": ["tests/host-v2-postfloor-critical.test.ts"],
-        "pattern": "^post-floor critical: unaccepted projection",
+        "tests": ["tests/host-v2-postfloor-critical.test.ts", "tests/host-v2-postfloor-disposition.test.ts"],
+        "pattern": "^post-floor critical: unaccepted projection|^M2fix M4 queue-only event keeps pinned v1's ordinary critical severity$",
         "expect": "killed"
     },
     {
         "id": "postfloor-critical-late-new-row",
         "file": "lib/host/v2/driver-services.ts",
-        "from": "if (policy.overflowEventThisStep) {",
-        "to": "if (refreshFigure && policy.overflowEventThisStep) {",
+        "from": "if (census && census.selectedCount > 0) {",
+        "to": "if (refreshFigure && census && census.selectedCount > 0) {",
         "tests": ["tests/host-v2-postfloor-critical.test.ts"],
         "pattern": "^post-floor critical: a proved late batch",
         "expect": "killed"

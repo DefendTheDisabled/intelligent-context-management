@@ -292,6 +292,9 @@ export function createIcmV2DriverServices(options: {
     }
     const floor = createIcmV2Floor({ ...kernel, context, getSlot, config, logger, select, applied,
         publicationFence: withholding.publicationFence })
+    const floorCensusAt = (sessionID: string, revision: number, assistantMessageID?: string) => floor.facts(sessionID)?.acceptedReceipts
+        .filter((receipt) => receipt.revision <= revision &&
+            (receipt.mode === "late" || receipt.assistantMessageID === assistantMessageID)).at(-1)?.census
     const settle = async (facts: PreRenderFacts) => {
         const slot = options.getSlot(facts.sessionID)
         if (!slot) return // The existing cold-selection read owns unpublished restoration.
@@ -357,9 +360,7 @@ export function createIcmV2DriverServices(options: {
         if (frame?.request === input.request && frame.projection) {
             const projection = frame.projection
             const policy = getState(input.sessionID)
-            const census = policy.overflowEventThisStep ? floor.facts(input.sessionID)?.acceptedReceipts
-                .filter((receipt) => receipt.revision <= input.revision &&
-                    (receipt.mode === "late" || receipt.assistantMessageID === input.assistantMessageID)).at(-1)?.census : undefined
+            const census = policy.overflowEventThisStep ? floorCensusAt(input.sessionID, input.revision, input.assistantMessageID) : undefined
             overflowProjection(policy, config, input, frame.figure, census)
             logger.forSession(input.sessionID).debug("Overflow projection", {
                 projectedTokens: projection.projected,
@@ -410,9 +411,8 @@ export function createIcmV2DriverServices(options: {
             const view = await readPolicyView(context, event.sessionID, entry, config, log)
             if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy render was superseded")
             overflowMetadata(policy, view)
-            const census = policy.overflowEventThisStep ? floor.facts(event.sessionID)?.acceptedReceipts
-                .filter((receipt) => receipt.revision <= Math.min(facts.revision, view.basis.view.revision) &&
-                    (receipt.mode === "late" || receipt.assistantMessageID === event.assistantMessageID)).at(-1)?.census : undefined
+            const census = policy.overflowEventThisStep ? floorCensusAt(event.sessionID,
+                Math.min(facts.revision, view.basis.view.revision), event.assistantMessageID) : undefined
             if (census && census.selectedCount > 0) {
                 // v1 refreshes critical severity after NEW withholding, not a queue-only event.
                 refreshIcmV2CriticalOnOverflowFigure(policy, config, log, renderFigure,

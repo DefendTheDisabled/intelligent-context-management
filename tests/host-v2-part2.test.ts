@@ -23,6 +23,7 @@ import {
     observeHandoverContext, rejectHandedOver, captureHandoverRefusal, ICM_NOT_MANAGING, commitRefusalMessage,
 } from "../lib/host/v2/handover"
 import { harness as createHarness, id, initialRows, request } from "./host-v2-services-fixture"
+import { createA3Fixture, tool, usage } from "./host-v2-a3-phaseb-fixture"
 
 // Expected-success operations are assertions too. A semantic refusal must be an
 // assertion failure, never credited as a syntax/import/runtime mutation kill.
@@ -591,20 +592,38 @@ test("P2 auto: owned true and false both use the non-degraded input boundary wit
 })
 
 test("P2 auto fallback: post-floor severity uses the known input window, not native-auto degradation", async () => {
-    const h = await harness((cfg) => { cfg.contextAwareness.thresholds = { advisory: 0, managementPhase: 0, critical: 1 } })
+    const h = await createA3Fixture({ carrier: "allow", model: facts().model,
+        change(cfg) { cfg.contextAwareness.thresholds = { advisory: 0, managementPhase: 0, critical: 1 } } })
     try {
-        const f = await h.prepare(undefined, { context: 1_000_000, input: 900_000, output: 50_000, auto: true, ceiling: 500_000 })
-        const entry = h.owner.sessions.get(SESSION)!, policy = entry.policy!
-        // Exercise the retained helper's explicit fallback, not a claim that a
-        // healthy prepared session normally lacks both nominal/usable fields.
-        Reflect.deleteProperty(policy, "modelContextLimit")
-        Reflect.deleteProperty(policy.contextAwareness, "usableCapacity")
-        policy.contextAwareness.criticalActive = false
-        policy.overflowEventThisStep = true
-        const event = h.event("input_fallback", "current input evidence ".repeat(20_000))
-        await succeeds(() => h.services.renderAfterFloor(event, f, entry))
-        assert.ok(policy.lastOverflowProjection!.projectedTokens > 9_000, "the actual figure exceeds one percent of the known input window")
-        assert.equal(policy.contextAwareness.criticalActive, true, "900k is known; the auto-on fallback would supply null and incorrectly use Infinity")
+        h.window(500_000, 900_000)
+        await succeeds(() => h.prepare("msg_p2_fallback_reading"))
+        await h.complete("msg_p2_fallback_reading", undefined, [{ type: "text", text: "counted" }], { tokens: usage(100_000) })
+        h.append({ id: "msg_p2_fallback_source", type: "assistant", agent: "build", model: facts().model, finish: "tool-calls",
+            time: { created: 1000, completed: 1001 }, content: [tool("call_p2_fallback_source", "current input evidence ".repeat(60_000))] })
+        const step = await succeeds(() => h.prepare("msg_p2_fallback_floor", 0, { finish: false }))
+        assert.equal(h.services.accounting.getFrame(h.sid)!.counter.kind, "bytelen")
+        assert.equal(step.projection.overTrigger, true)
+        assert.equal((await h.floor(step)).floor.accepted, "commit")
+        const render = h.services.renderAfterFloor
+        let governing: { figure?: number; critical: boolean } | undefined
+        Object.assign(h.services, { renderAfterFloor: async (...args: Parameters<typeof render>) => {
+            const policy = h.state()
+            // The explicit component fallback is still the subject. The event is
+            // now genuine new withholding, not an unproved overflowEvent flag.
+            Reflect.deleteProperty(policy, "modelContextLimit")
+            Reflect.deleteProperty(policy.contextAwareness, "usableCapacity")
+            policy.contextAwareness.criticalActive = false
+            Object.assign(args[1].capacity, { auto: true })
+            const result = await render(...args)
+            assert.equal(policy.modelContextLimit, undefined)
+            assert.equal(policy.contextAwareness.usableCapacity, undefined)
+            governing = { figure: policy.lastOverflowProjection?.projectedTokens, critical: policy.contextAwareness.criticalActive }
+            return result
+        } })
+        await succeeds(() => h.prepare("msg_p2_fallback_floor", 0, { promote: false }))
+        assert.ok(h.services.floorFacts(h.sid)!.acceptedReceipts.at(-1)!.census!.selectedCount > 0)
+        assert.ok(governing?.figure != null && governing.figure > 9_000, "the governing figure exceeds one percent of the known 900k input window")
+        assert.equal(governing.critical, true, "the auto-on fallback would supply null and leave the cleared severity unrefreshed")
     } finally { await h.close() }
 })
 

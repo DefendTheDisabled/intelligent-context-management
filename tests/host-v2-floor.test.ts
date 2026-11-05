@@ -528,6 +528,7 @@ test(`M2fix S1 all excluded ${withholding ? "with" : "without"} withholding: pin
     assert.equal(live.turnHasUnresolvedManagementRetry, oracle.expected.turnHasUnresolvedManagementRetry)
     assert.equal(live.stats.totalManageTokens, oracle.expected.stats.totalManageTokens)
     assert.equal(live.stats.manageTokenCounter, oracle.expected.stats.manageTokenCounter)
+    assert.deepEqual(live.stats, oracle.expected.stats, "zero-result consumption preserves the complete pinned statistics outcome")
     assert.equal(live.capacityManagementOccurred, false)
     assert.equal(live.resetActive, !withholding)
     assert.equal(live.managementAppliedSinceNotice, false)
@@ -555,6 +556,33 @@ test("M2fix S1 zero-result unchanged durable state completes locally with zero e
     assert.equal(live.phaseHadManagementTool, true)
     assert.equal(live.turnHasUnresolvedManagementRetry, false)
     assert.equal(t.floor.facts(SESSION), undefined)
+})
+
+test("M2fix S1 zero-result stats CAS is admitted inside the actual preparation floor window", async () => {
+    const { t, live, input } = await excludedQueue(), commit = t.context.commit
+    let windowRefusedPresentation = false, acceptedState = false
+    Object.assign(t.context, { async commit(...args: Parameters<ContextDomain["commit"]>) {
+        const probe = await t.core.domain.commit(SESSION, { base: args[1].base, author: { kind: "preparation" },
+            records: [{ id: "icm_s1_window_probe", kind: "replace", target: { messageID: id("body"), callID: "call_body" },
+                field: "tool.output", value: "valid presentation change", recoverable: true }] })
+        windowRefusedPresentation = !probe.ok && probe.rejected.length > 0 && probe.rejected.every((item) => item.code === "floor-window")
+        assert.equal(windowRefusedPresentation, true, "the actual Core window, not a synthetic refusal")
+        assert.equal("labels" in args[1], false)
+        assert.equal(args[1].records.length, 0)
+        const result = await commit(...args)
+        acceptedState = result.ok
+        return result
+    } })
+    const result = await t.core.drive.floor({ mode: "prepare", sessionID: input.sessionID, revision: input.revision,
+        tailSeq: input.tailSeq, projected: input.projected })
+    assert.equal(windowRefusedPresentation, true)
+    assert.equal(acceptedState, true)
+    assert.equal(result.floor.accepted, "none")
+    assert.equal(live.stagedOps.length, 0)
+    assert.equal(live.stats.totalManageTokens, 30)
+    const view = await t.core.domain.view(SESSION, { presented: false, bodies: true })
+    assert.equal(view.records.some((record) => record.id === "icm_s1_window_probe"), false)
+    assert.equal(decodeIcmV2State(view.state).stats.totalManageTokens, 30)
 })
 
 test("M2fix S1 genuine CB4: real empty Core prefix retains the captured queue without a failed attempt", async () => {
@@ -626,7 +654,7 @@ test("M2fix S1 zero-result stale CAS re-evaluates a genuinely new current instru
             t.core.drive.append({ seq, message: decodeRow({ id: id("s1_new_instruction"), type: "user", text: "A genuinely new instruction is now current.",
                 time: { created: seq * 100 } }) })
             assert.ok((await commitIcmV2State(t.core.domain, SESSION, { base, author: { kind: "operator" },
-                state: { ...t.slot.ownerState, blockLabelHighWater: 42 } })).ok)
+                state: { ...t.slot.ownerState, resetNoticeShown: true } })).ok)
             const view = await t.core.domain.view(SESSION, { presented: false, bodies: true })
             const rows = await t.core.domain.bodies(SESSION, undefined, { presented: false })
             const mapped = mapRows(SESSION, rows as unknown as readonly StoredRow[], view.rows)
@@ -640,7 +668,7 @@ test("M2fix S1 zero-result stale CAS re-evaluates a genuinely new current instru
     assert.equal(writes, 1, "no second CAS may store the old zero candidate")
     assert.equal(live.stagedOps[0], original)
     assert.equal(live.stats.totalManageTokens, 17)
-    assert.equal(decodeIcmV2State((await t.core.domain.view(SESSION, { presented: false })).state).blockLabelHighWater, 42)
+    assert.equal(decodeIcmV2State((await t.core.domain.view(SESSION, { presented: false })).state).resetNoticeShown, true)
 })
 
 test("M2fix S1 zero-result accepted settlement consumes captured objects only and invalidates the surviving new preview", async () => {
