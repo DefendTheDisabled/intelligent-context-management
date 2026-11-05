@@ -315,6 +315,7 @@ export function createIcmV2Owner(
                         // outstanding calls so a late delegate cannot outlive disposal.
                         await Promise.allSettled([...activeHooks])
                         for (const id of sessions.keys()) setAside(id)
+                        controller.dispose() // includes unpublished cold completions with no sessions-map entry
                         currentFacts.clear()
                         coldPreparations.clear()
                         subagents.clear()

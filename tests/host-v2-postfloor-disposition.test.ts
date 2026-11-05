@@ -8,6 +8,7 @@ import { createA3Fixture, initialInputs, v1Input, usage, tool } from "./host-v2-
 import { nativeTerminalFloorScene } from "./native-autonomous-phase-fixture"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle"
 import { createIcmV2Floor } from "../lib/host/v2/floor"
+import { pinnedV1 } from "./instruments/icm3-pinned-v1"
 
 async function pinnedFloor(initialTotal: number, carrier: "allow" | "refuse", options: {
     fresh?: boolean; noFloor?: boolean; safetyMargin?: number; stagingTotal?: number; recoverySpare?: boolean
@@ -446,6 +447,83 @@ for (const scenario of [
             await h.prepare("msg_z_overflow_floor", 1, { promote: false })
             assert.deepEqual(warnings, expected, "a same-event retry reuses the warning disposition")
         }
+    } finally { await h.close() }
+})
+
+for (const above of [false, true]) test(`M2fix F2 accepted floor: actual final request ${above ? "above" : "below"} boundary settles one operator warning`, async () => {
+    // The full pinned transform supplies the warning text and the safe limited-candidate contrast.
+    // The later co-tenant input has no v1 transform position analogue: price it with pinned v1's
+    // declared byte counter instead of deriving an expected answer from the port's final figure.
+    const safe = await pinnedFloor(70000, "allow", { fresh: true, outcome: true, safetyMargin: 4000,
+        growthRepeats: 10000, growthTool: "bash", excluded: ["read"] })
+    const warning = (text: string) => text.startsWith("[ICM] Overflow protection still projects")
+    assert.equal(safe.state.lastOverflowProjection.outcome, "full-success")
+    assert.deepEqual(safe.notifications.filter(warning), [])
+    const failed = await pinnedFloor(105000, "refuse", { fresh: true, outcome: true, safetyMargin: 4000,
+        growthRepeats: 0, excluded: ["read"] })
+    const expectedWarning = failed.notifications.filter(warning)
+    assert.equal(expectedWarning.length, 1, "actual pinned v1 emits the exact existing builder text")
+    const warnings: string[] = []
+    const h = await createA3Fixture({ carrier: "allow", initialTotal: 70000,
+        toast: async (body) => { if (warning(body.message)) warnings.push(body.message) },
+        change(config) {
+            config.contextAwareness.thresholds.managementPhase = 90
+            config.contextAwareness.thresholds.critical = 100
+            Object.assign(config.contextAwareness.overflowProtection, { safetyMargin: 4000, operationalRoom: 1000,
+                excludedTools: ["read"], maxWithheldOutputs: 1 })
+        } })
+    try {
+        h.window(100000)
+        await h.complete("msg_f2_growth", undefined,
+            [tool("call_f2_growth", "new recoverable evidence ".repeat(10000), "bash")])
+        const before = await h.prepare("msg_f2_floor", 0, { finish: false })
+        assert.equal(before.projection.overTrigger, true)
+        assert.equal(h.services.accounting.getFrame(h.sid)!.counter.kind, "bytelen",
+            "pin the declared actual-side counter BEFORE independent expected arithmetic")
+        const oracle = await pinnedV1(["lib/token-utils.ts"])
+        const counter = oracle.overflowCounterForKind("bytelen")
+        const peer = above ? "co-tenant FINAL request evidence ".repeat(10000) : "small co-tenant final input"
+        const peerPrice = counter.countBatch([peer])
+        assert.equal(peerPrice > 100000, above, "pinned v1 alone proves whether this added input exceeds the whole boundary")
+        assert.equal((await h.floor(before)).floor.accepted, "commit")
+        const clock = h.calls.reconcile
+        let governing: { figure: number; critical: boolean } | undefined
+        const render = h.services.renderAfterFloor
+        Object.assign(h.services, { renderAfterFloor: async (...args: Parameters<typeof render>) => {
+            const result = await render(...args)
+            governing = { figure: h.state().lastOverflowProjection!.projectedTokens,
+                critical: h.state().contextAwareness.criticalActive }
+            return result
+        } })
+        const mutate: NonNullable<Parameters<typeof h.prepare>[2]>["mutate"] = (request) => {
+            request.messages.push({ role: "user", content: [{ type: "text", text: peer }] })
+        }
+        const after = await h.prepare("msg_f2_floor", 0, { promote: false, mutate })
+        const receipt = h.services.floorFacts(h.sid)!.acceptedReceipts.at(-1)!
+        assert.equal(receipt.assistantMessageID, "msg_f2_floor")
+        assert.equal(receipt.mode, "prepare")
+        assert.equal(receipt.census!.eligibleCount, 1)
+        assert.equal(receipt.census!.selectedCount, 1)
+        assert.ok(governing && governing.figure < 100000, "the real accepted-floor governing request was within the INPUT boundary")
+        assert.equal(governing.critical, false)
+        assert.equal(after.projection.figure > 100000, above, "observe the ACTUAL completed request, including allow tail/suffix and peer input")
+        assert.equal(h.state().lastOverflowProjection!.projectedTokens, after.projection.figure)
+        assert.equal(h.state().contextAwareness.criticalActive, governing.critical, "M4 is not refreshed at this final bookkeeping point")
+        assert.deepEqual(warnings, above ? expectedWarning : [], "F2: warning follows final request evidence, not the earlier governing prediction")
+        await h.prepare("msg_f2_floor", 1, { promote: false, mutate })
+        assert.deepEqual(warnings, above ? expectedWarning : [], "same own-floor event warns at most once across an actual retry")
+        if (!above) {
+            const larger = "later co-tenant FINAL input ".repeat(10000)
+            assert.ok(counter.countBatch([larger]) > 100000)
+            const later = (request: Parameters<NonNullable<typeof mutate>>[0]) => {
+                request.messages.push({ role: "user", content: [{ type: "text", text: larger }] })
+            }
+            assert.ok((await h.prepare("msg_f2_floor", 2, { promote: false, mutate: later })).projection.figure > 100000)
+            assert.deepEqual(warnings, expectedWarning, "an earlier safe final request does not spend this event's warning")
+            await h.prepare("msg_f2_floor", 3, { promote: false, mutate: later })
+            assert.deepEqual(warnings, expectedWarning)
+        }
+        assert.equal(h.calls.reconcile, clock, "neither final warning nor retry spends another ordinary clock")
     } finally { await h.close() }
 })
 

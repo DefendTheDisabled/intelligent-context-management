@@ -1140,17 +1140,58 @@ test("W-LIFE: the rebase re-derives against the fresh read's rows, not the first
             used: false,
         }
     })
-    h.hooks.beforeCommit = async (n) => void (n === 1 && (await bump(h.core)))
+    const policy = entry.policy!, queued = op(1)
+    policy.contextAwareness.managementPhaseActive = true
+    policy.phaseReason = "optimization-checkpoint"
+    policy.stagedOps = [queued]
+    policy.promotedCallIds.add("c1")
+    const quiet: any = { debug() {}, info() {}, warn() {}, error() {} }
+    const read = await readPolicyView(h.context, SESSION, entry, deepCloneConfig(defaultConfig), quiet)
+    entry.queueBasis = read.basis
+    entry.preparedPopulation = { assistantMessageID: mid("msg_previous"), boundary: "latest",
+        population: entry.population!, intervals: [] }
+    entry.shellResultSpans.set(mid("msg_shell"), { bodyStart: 0, bodyEnd: 3, callID: "shell-call", command: "echo old", head: "", tail: "" })
+    h.hooks.beforeCommit = async (n) => {
+        if (n !== 1) return
+        assert.equal(policy.contextAwareness.managementPhaseActive, true)
+        assert.equal(policy.phaseReason, "optimization-checkpoint")
+        assert.equal(policy.stagedOps[0], queued)
+        assert.ok((await h.core.domain.view(SESSION, { presented: false })).rows.some((row) => row.seq === 3),
+            "the first derivation can remap the missed-fork invoker, not close it")
+        await bump(h.core)
+    }
     let reads = 0
-    // The second read (the rebase's) no longer has the invoker row: a revert landed meanwhile.
+    // Fresh-row/missed-callback contract input, not an executed Native revert or scheduler claim.
+    // Core's real competing CAS forces the rebase; its fresh metadata no longer contains the invoker.
     h.hooks.view = (view) =>
         ++reads < 2 ? view : { ...view, rows: view.rows.filter((row) => row.seq !== 3) }
     await reconcile(h)
     assert.equal(h.attempts.length, 2)
+    assert.deepEqual(h.attempts[0].result, stale)
+    assert.equal(h.attempts[1].result.ok, true)
     const durable = await stored(h.core)
     assert.equal(durable.initControlRecord, null, "boundary gone on the fresh rows")
     assert.equal(durable.initManagementUsedThisEpoch, false)
     assert.deepEqual(entry.ownerState, durable)
+    const oracle = await pinnedV1(["lib/state/init-control.ts"]), expected = oracle.createSessionState()
+    expected.contextAwareness.managementPhaseActive = true
+    expected.phaseReason = "optimization-checkpoint"
+    expected.checkpointEpoch = 0
+    expected.initManagementUsedThisEpoch = true
+    expected.initControlRecord = { checkpointEpoch: 0, preCommandInitManagementUsedThisEpoch: false,
+        invoker: { messageId: "old_id", partId: "old-part", callId: "c1" } }
+    expected.stagedOps = [queued]
+    assert.equal(oracle.reconcileInitControlRecord(expected, [], quiet), "restored-boundary-gone")
+    assert.equal(policy.contextAwareness.managementPhaseActive, expected.contextAwareness.managementPhaseActive,
+        "F1: the SURVIVING rebase's boundary-gone result still owes the old checkpoint close")
+    assert.equal(policy.stagedOps.length, expected.stagedOps.length)
+    assert.equal(policy.promotedCallIds.size, expected.promotedCallIds.size)
+    assert.deepEqual(h.dropped, [1])
+    assert.equal(entry.population, null)
+    assert.equal(entry.preparedPopulation, null)
+    assert.equal(entry.queueBasis, null)
+    assert.equal(entry.shellResultSpans.size, 0)
+    assert.equal(entry.reconcilePending, false)
 })
 
 // ─────────────────────── the exported kernel sync an event writer reuses ───────────────────────

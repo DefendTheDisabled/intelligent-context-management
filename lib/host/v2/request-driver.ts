@@ -135,7 +135,7 @@ export function createIcmV2RequestDriver(options: {
     const factsBySession = new Map<Session.ID, PreRenderFacts>()
     const drafts = new WeakMap<
         IcmV2OwnerSession,
-        { id: SessionMessage.ID; value: Promise<RowDraft>; captured?: RowDraft; suffix?: Promise<RowDraft> }
+        { id: SessionMessage.ID; value: Promise<RowDraft>; captured?: RowDraft; suffix?: Promise<RowDraft>; warnedFloor?: number }
     >()
     // A receipt is an event, not a perpetual reason to publish. Only this numeric watermark
     // crosses rows; the floor owns the bounded proof metadata and no request is retained here.
@@ -170,7 +170,9 @@ export function createIcmV2RequestDriver(options: {
         entryFor(id) === entry && entry.policy === policy
     const warnOverflow = (state: SessionState) => {
         const outcome = state.lastOverflowProjection?.outcome
-        if (outcome) for (const warning of buildOverflowWarnings(outcome)) void options.warn(warning.message)
+        const warnings = outcome ? buildOverflowWarnings(outcome) : []
+        for (const warning of warnings) void options.warn(warning.message)
+        return warnings.length > 0
     }
     const rearmUnknownReset = (entry: IcmV2OwnerSession, rows?: Map<string, NoticeReceipt>) => {
         const state = entry.policy!
@@ -244,7 +246,6 @@ export function createIcmV2RequestDriver(options: {
         const rendered = await (afterFloor ? options.reconcileAfterFloor! : options.reconcile)(event, facts, entry)
         if (!current(event.sessionID, entry, state))
             throw new Error("ICM row capture was superseded")
-        if (state.overflowEventThisStep) warnOverflow(state)
         const messages = [...rendered.messages]
         const length = messages.length
         const snapshot = shouldSaveContextSnapshot(options.config.snapshots, state)
@@ -509,6 +510,7 @@ export function createIcmV2RequestDriver(options: {
         },
         async project(input) {
             const entry = entryFor(input.sessionID)
+            const policy = entry?.policy
             if (entry) {
                 const pending = new Map<string, string>()
                 for (const lifetime of [entry.policy!.noticeDelivery.checkpoint, entry.policy!.noticeDelivery.management]) {
@@ -538,7 +540,17 @@ export function createIcmV2RequestDriver(options: {
             }
             // First-sight evidence survives a counting failure/timeout. That
             // failure must not turn a genuinely shown opener into an unseen one.
-            return options.accounting.project(input)
+            const projected = await options.accounting.project(input)
+            if (entry && policy && current(input.sessionID, entry, policy) &&
+                policy.lastOverflowProjection?.projectedTokens === projected.figure) {
+                const row = drafts.get(entry), revision = consumedFloor.get(entry)
+                // Only an own event already consumed into THIS row can warn here. Its final
+                // request includes the tail/suffix and peer edits; M4's governing severity stays put.
+                if (row?.id === input.assistantMessageID && policy.overflowEventThisStep && revision !== undefined &&
+                    revision <= input.revision && row.warnedFloor !== revision && warnOverflow(policy))
+                    row.warnedFloor = revision
+            }
+            return projected
         },
         async floor(input) {
             const entry = entryFor(input.sessionID), policy = entry?.policy
