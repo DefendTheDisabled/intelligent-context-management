@@ -74,7 +74,7 @@ const config = () => { const c = structuredClone(defaultConfig); c.compactionAut
     c.contextAwareness.overflowProtection.maxWithheldOutputs = 16; return c }
 type FloorInput = Parameters<OwnerHooks["floor"]>[0]
 
-async function setup(options: { body?: string; spare?: string; extra?: unknown[]; now?: () => number; noReading?: boolean; noNext?: boolean;
+async function setup(options: { body?: string; spare?: string; extra?: unknown[]; now?: () => number; accountingNow?: () => number; noReading?: boolean; noNext?: boolean;
     rows?: Parameters<typeof createFake>[0]; produceReadingAfterEnrollment?: true;
     model?: ReturnType<typeof facts>["model"]; actualLabels?: boolean } = {}) {
     const logs: { message: string; data: any }[] = [], logger: any = { info(message: string, data: any) { logs.push({ message, data }) },
@@ -105,7 +105,7 @@ async function setup(options: { body?: string; spare?: string; extra?: unknown[]
         (await core.domain.readings(SESSION, {})).find((reading) => reading.assistantMessageID === id("reading"))
     let f = { ...facts(revision), reading, capacity: { ...facts().capacity, context: 1_000_000, input: 1_000_000, ceiling: 900_000, auto: false } }
     if (options.model) f = { ...f, model: options.model, apiModelID: options.model.id }
-    const accounting = createIcmV2Accounting({ context: core.domain, getSlot: () => slot, config: c, logger })
+    const accounting = createIcmV2Accounting({ context: core.domain, getSlot: () => slot, config: c, logger, now: options.accountingNow })
     let reads = 0
     const context: ContextDomain = { ...core.domain, view: async (...args) => { reads++; return core.domain.view(...args) } }
     const floor = createIcmV2Floor({ ...accounting, context, getSlot: () => slot, config: c, logger, now: options.now })
@@ -814,7 +814,8 @@ test("floor omitted valuation currency cannot be replaced by its before-applicat
 })
 
 test("no-base/no-counts and missing frame return no batch; counts-only uses a token quote, never bytes", async () => {
-    const t = await setup({ noReading: true })
+    // Currency/null-projection contracts assume floor AND token-quote admission, not wall-clock latency.
+    const t = await setup({ noReading: true, now: () => 0, accountingNow: () => 0 })
     const unknown = await t.inputFor("late", 0)
     assert.deepEqual(await t.floor.floor(unknown), {})
     const requested = { ...unknown, mode: "late" as const, target: 0, rejected: { raw: "unchanged" }, counts: { input: 21000, limit: 20000, unit: "tokens" as const } }
@@ -826,8 +827,21 @@ test("no-base/no-counts and missing frame return no batch; counts-only uses a to
     assert.deepEqual(await noFrame.floor(requested), {})
 })
 
+test("counts-only token quote keeps its own declared budget through restoration", async () => {
+    let quoteNow = 0
+    const t = await setup({ noReading: true, now: () => 0, accountingNow: () => quoteNow })
+    const quote = await t.accounting.tokenQuote(t.slot, 100, () => true)
+    assert.ok(quote)
+    assert.doesNotThrow(() => quote.restoration(quote.view.messages))
+    quoteNow = 100
+    assert.doesNotThrow(() => quote.restoration(quote.view.messages), "the actual quote guard admits its exact inclusive boundary")
+    quoteNow = 101
+    assert.throws(() => quote.restoration(quote.view.messages), /accounting budget expired/,
+        "floor admission does not override the token quote's independent retained budget")
+})
+
 for (const long of [false, true]) test(`Core supplied ${long ? "long provider-limit" : "short effective-window"} facts are consumed without parsing raw error`, async () => {
-    const t = await setup({ noReading: true }), rejected = { message: long ? "prompt is too long: 210000 tokens > 200000 maximum" : "prompt is too long: 210000 tokens" }
+    const t = await setup({ noReading: true, now: () => 0, accountingNow: () => 0 }), rejected = { message: long ? "prompt is too long: 210000 tokens > 200000 maximum" : "prompt is too long: 210000 tokens" }
     const input = { ...await t.inputFor("late", 0), mode: "late" as const, target: 0, rejected, counts: { input: 210000, limit: 200000, unit: "tokens" as const } }
     assert.equal(floorNeed(input, t.c, 1000000), 26000)
     const result = await t.floor.floor(input)
