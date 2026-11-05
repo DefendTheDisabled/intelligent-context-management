@@ -12,6 +12,7 @@ import { commitIcmV2State, encodeIcmV2StateForSession } from "../lib/host/v2/sta
 import { commitLabelTemplate, icmLabelTemplate, labelTemplateHash,
     observeLabelTemplate, labelTemplateIncluded } from "../lib/host/v2/labels"
 import type { ContextDomain, LabelTemplate, Reading } from "../lib/host/v2/owner-contract"
+import { holdFakeFloorWindow } from "./host-v2-floor-window-fixture"
 
 const template = icmLabelTemplate(defaultConfig), off = { ...template, emit: false }
 const tokens = { input: 9_999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
@@ -192,6 +193,39 @@ test("R70 rejected template write neither installs its fact nor consumes enrollm
     assert.ok(rejected && !rejected.ok)
     assert.deepEqual(h.entry.ownerState, original)
     assert.equal(h.entry.labelEnrollmentPending, true)
+})
+
+test("P2 QAL labels: real window keeps the template and K8 fact pending until next preRender", async () => {
+    const h = await fixture(), attempts: Awaited<ReturnType<typeof commitLabelTemplate>>[] = []
+    h.entry.labelEnrollmentPending = true
+    const before = structuredClone(h.entry.ownerState)
+    const window = await holdFakeFloorWindow(h.core, { ...FOUNDATION_OWNER, owns: async () => true, labels: off,
+        hooks: { ...FOUNDATION_OWNER.hooks, preRender: async () => {
+            const view = await h.core.domain.view(SESSION, { presented: false })
+            attempts.push(await commitLabelTemplate(h.core.domain, SESSION, view, template, h.entry))
+        } } })
+    try {
+        await h.core.drive.preRender(facts())
+        assert.equal(attempts.length, 1, "one attempt, never an immediate window retry")
+        const refused = attempts[0]!
+        assert.ok(refused && !refused.ok)
+        if (!refused || refused.ok) return
+        assert.deepEqual(refused.rejected.map((item) => item.code), ["floor-window"])
+        assert.equal(h.core.drive.status().status, "active", "no thrown preRender behind Core's hook wrapper")
+        assert.equal(h.entry.labelEnrollmentPending, true)
+        assert.deepEqual(h.entry.ownerState, before)
+        const unchanged = await h.core.domain.view(SESSION, { presented: false })
+        assert.deepEqual(unchanged.template, off)
+        assert.equal(unchanged.state, undefined, "neither half of the atomic template/stamp write landed")
+        await window.close()
+        await h.core.drive.preRender(facts())
+        assert.equal(attempts.length, 2)
+        assert.ok(attempts[1]?.ok)
+        assert.equal(h.entry.labelEnrollmentPending, false)
+        const saved = await h.core.domain.view(SESSION, { presented: false })
+        assert.deepEqual(saved.template, template)
+        assert.equal(decodeIcmV2State(saved.state).labelTemplateHash, labelTemplateHash(template))
+    } finally { await window.dispose() }
 })
 
 test("R70 fork regression: a copied parent revision proves neither unknown nor child-owned label inclusion", async () => {

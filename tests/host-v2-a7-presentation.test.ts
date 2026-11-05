@@ -42,6 +42,8 @@ import { buildRawMessageIndex } from "../lib/messages/active-representation"
 import { stableCanonicalJson } from "../lib/state/fingerprints"
 import { validateOutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph"
 import { isSummaryCompaction } from "../lib/host/v2/source"
+import { isForkRegionRestoration } from "../lib/host/v2/fork-regions"
+import { holdFakeFloorWindow } from "./host-v2-floor-window-fixture"
 
 const tool = (call: string, name: string, input: object = {}) => ({ type: "tool", id: call, name,
     state: { status: "completed", input, content: [{ type: "text", text: "completed" }] },
@@ -386,6 +388,81 @@ async function regionWithholding(change?: (entry: OverflowWithheldRegionEntry) =
             ...(noDigest ? {} : { withholdingLocator: withholdingLocatorDigest(original) }) } }])
     return { t, original }
 }
+
+test("P2 QAL R83: real window keeps the fork retirement pending until next preRender", async () => {
+    const binding = setHostToolBinding(V2_HOST_BINDING), t = await fixture("region")
+    let h: Awaited<ReturnType<typeof harness>> | undefined
+    let window: Awaited<ReturnType<typeof holdFakeFloorWindow>> | undefined
+    const attempts: Array<{ batch: any; result: any }> = []
+    try {
+        const product = await ordinaryRegion(t, "actual orphan product", true)
+        t.fake.drive.reopen(id("launch"))
+        const sessionID = "ses_p2_window_orphan" as typeof SESSION
+        const fork = t.fake.drive.fork({ sessionID, eventID: "evt_p2_window_orphan", through: 8 })
+        assert.equal(fork.snapshot.rows.some((row) => row.seq === 4), false)
+        h = await harness(undefined, { sessionID, snapshot: fork.snapshot,
+            wrapCommit: (next) => async (sid, batch) => {
+                const result = await next(sid, batch)
+                if (isForkRegionRestoration(batch.delta)) attempts.push({ batch, result })
+                return result
+            } })
+        window = await holdFakeFloorWindow(h.core, h.owner.registration, sessionID)
+        await assert.doesNotReject(h.prepare(), "a temporary retirement refusal must not abort preRender or enrollment")
+        assert.equal(attempts.length, 1)
+        assert.deepEqual(attempts[0].result.rejected.map((item: any) => item.code), ["floor-window"])
+        assert.deepEqual(attempts[0].batch.retire, [product])
+        assert.ok(h.owner.sessions.get(sessionID)?.policy)
+        const deferred = await h.core.domain.view(sessionID, { presented: false, bodies: true })
+        assert.equal(deferred.records.find((entry) => entry.id === product)!.retired, undefined)
+        assert.ok(h.logs.some((message) => /retirement refused.*retrying next preparation/.test(message)))
+        await window.close()
+        await assert.doesNotReject(h.prepare())
+        assert.equal(attempts.length, 2)
+        assert.equal(attempts[1].result.ok, true)
+        const final = await h.core.domain.view(sessionID, { presented: false, bodies: true })
+        assert.equal(final.records.find((entry) => entry.id === product)!.retired?.reason, "owner")
+    } finally { await window?.dispose(); await h?.close(); binding() }
+})
+
+for (const race of [false, true])
+test(`P2 QAL withholding: real window defers ${race ? "stale-base precedence" : "floor-window"} until next preRender`, async () => {
+    const binding = setHostToolBinding(V2_HOST_BINDING), { t } = await regionWithholding()
+    let window: Awaited<ReturnType<typeof holdFakeFloorWindow>> | undefined, armed = false, competed = false
+    const attempts: Array<{ batch: any; result: any }> = []
+    const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading,
+        wrapCommit: (next) => async (sid, batch) => {
+            if (armed && batch.retire?.includes("region-wh") && race && !competed) {
+                competed = true
+                const conflict = await h.core.domain.commit(sid, { base: batch.base, author: { kind: "operator" }, records: [] })
+                assert.ok(conflict.ok, "a genuine state-only competing commit remains allowed inside the window")
+            }
+            const result = await next(sid, batch)
+            if (armed && batch.retire?.includes("region-wh")) attempts.push({ batch, result })
+            return result
+        } })
+    try {
+        await h.prepare(t.reading) // establish the actual valid S14 qualification first
+        const launch = h.core.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
+        launch.content[0].state.metadata.sessionID = "ses_p2_wrong_child"
+        armed = true
+        window = await holdFakeFloorWindow(h.core, h.owner.registration)
+        await assert.doesNotReject(h.prepare(t.reading), "expected temporary refusal must not suspend the application or fail preRender")
+        assert.equal(attempts.length, 1, "no immediate recovery retry")
+        assert.deepEqual(attempts[0].result.rejected.map((item: any) => item.code), [race ? "stale-base" : "floor-window"])
+        assert.equal(h.core.drive.status().status, "active")
+        assert.ok(h.logs.some((message) => /withholding recovery deferred.*retrying next preparation/.test(message)))
+        const deferred = await h.core.domain.view(SESSION, { presented: false, bodies: true })
+        assert.ok(deferred.records.find((entry) => entry.id === "region-wh" && !entry.retired))
+        await window.close()
+        await assert.doesNotReject(h.prepare(t.reading), "the retained dependency change must still be recognized next preparation")
+        assert.equal(attempts.length, 2)
+        assert.equal(attempts[1].result.ok, true)
+        const final = await h.core.domain.view(SESSION, { presented: false, bodies: true })
+        assert.equal(final.records.find((entry) => entry.id === "region-wh")!.retired?.reason, "owner")
+        h.clearCalls(); await h.prepare(t.reading)
+        assert.equal(h.calls.changes, 0, "successful recovery releases the now-unneeded S14 qualification")
+    } finally { await window?.dispose(); await h.close(); binding() }
+})
 
 test("F2 withholding scope uses the full message/item/field key and excludes retired, masked and nonrecoverable entries", () => {
     const base = { id: "wh", kind: "replace" as const, field: "tool.output" as const, target,

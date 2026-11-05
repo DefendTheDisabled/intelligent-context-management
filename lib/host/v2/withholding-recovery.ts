@@ -245,7 +245,16 @@ export function createWithholdingRecovery(options: {
                     revalue: async () => { throw new Error("ICM withholding-only commit unexpectedly normalized an omission") },
                 })
                 current()
-                if (!result.result.ok) throw new Error(commitRefusalMessage(result.result))
+                if (!result.result.ok) {
+                    if (result.result.rejected.length && result.result.rejected.every((item) => item.code === "floor-window" || item.code === "stale-base")) {
+                        // Keep the prior qualification/cursor: this recovery is still owed.
+                        // The next preparation re-derives it; never retry inside the window
+                        // or turn an expected temporary refusal into a failed owner hook.
+                        logger.forSession(facts.sessionID).debug("ICM withholding recovery deferred; retrying next preparation", { rejected: result.result.rejected })
+                        return supplied
+                    }
+                    throw new Error(commitRefusalMessage(result.result))
+                }
                 const view = await context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
                 current()
                 if (view.revision !== result.result.revision) throw new Error("ICM withholding recovery was overtaken before publication")

@@ -50,6 +50,7 @@ import {
 } from "../lib/state/fingerprints"
 import { recomputeRecordIntegrity } from "../lib/state/migration"
 import { mintCallIdFragment } from "../lib/ref-grammar"
+import { holdFakeFloorWindow } from "./host-v2-floor-window-fixture"
 
 // These are in-memory Core-fake tests. The manual preparation commit below is NOT M2 integration.
 // No helpers import another node:test entry point or depend on a scratch asset.
@@ -843,9 +844,7 @@ test("T-COMP-3/4 stacked region revisions retain masked bodies across cold read 
 // Exhaustive for the frozen Core RejectionCode union; these are STUBBED settlement cases.
 // Part 2 (C0 b8882ba): `handed-over` replaces `released`, and `floor-window` is new. Both run through
 // the same code-independent settlement invariants below (queue retained whole, nothing installed,
-// explicit retry commits once). The USER-FACING wording of those two refusals belongs to the W-5
-// mapping (`commitRefusalMessage`); the message equality in `failedHandler` is still the generic
-// CorePreInstallRefusal text for them until that mapping is wired into the tool path.
+// explicit retry commits once). W-5 also supplies their actual agent-facing messages.
 const rejectionCodes: Record<RejectionCode, true> = {
     "stale-base": true,
     "handed-over": true,
@@ -865,6 +864,36 @@ const rejectionCodes: Record<RejectionCode, true> = {
     "import-not-empty": true,
     schema: true,
 }
+
+test("P2 QAL compiler: real window refuses execute clearly and keeps the whole queue for explicit retry", async () => {
+    const h = await handlers(ordinaryRows(), [mid("stage")])
+    await createCompressTool(h.ctx).execute(compressArgs(), at(mid("stage"), "call_STAGE123"))
+    const queue = structuredClone(h.state.stagedOps)
+    assert.equal(queue.length, 1)
+    const window = await holdFakeFloorWindow(h.core, { ...FOUNDATION_OWNER, owns: async () => true, labels: null })
+    try {
+        const saved = await h.core.domain.view(SESSION, { presented: false, bodies: true })
+        await assert.rejects(createExecuteTool(h.ctx).execute({}, at(mid("execute"), "call_EXECUTE")), (error: unknown) => {
+            assert.ok(error instanceof CorePreInstallRefusal)
+            assert.equal(error.message, "ICM management is busy preparing a request; retry after the current preparation.")
+            assert.match(error.detail, /floor-window/)
+            return true
+        })
+        assert.equal(h.calls.length, 1, "the compiler made one real commit, with no futile immediate retry")
+        rejected(h.calls[0].result, "floor-window")
+        assert.deepEqual(h.state.stagedOps, queue)
+        assert.deepEqual(await h.core.domain.view(SESSION, { presented: false, bodies: true }), saved)
+        assert.equal(h.state.turnHasUnresolvedManagementRetry, true)
+        assert.equal(h.state.contextAwareness.managementPhaseActive, true)
+        await window.close()
+        await assert.doesNotReject(createExecuteTool(h.ctx).execute({}, at(mid("execute"), "call_EXECUTE")))
+        assert.equal(h.calls.length, 2)
+        assert.equal(h.calls[1].result.ok, true)
+        assert.equal(h.state.stagedOps.length, 0)
+        assert.equal(h.state.turnHasUnresolvedManagementRetry, false)
+    } finally { await window.dispose() }
+})
+
 async function failedHandler(mode: string, stub: boolean) {
     const previousProduct = "Previously accepted product. ".repeat(100)
     const rows = ordinaryRows()
