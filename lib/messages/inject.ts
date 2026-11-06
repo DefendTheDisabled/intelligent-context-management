@@ -938,18 +938,47 @@ export interface UnwoundTerminalDisposition {
     readonly tier?: 0 | 2 | 3
 }
 
+/**
+ * Native N-2 only. A row whose exit was unwound for its floor ended with no accepted batch to
+ * resume it, so its post-overflow figure is the final projection. PATH A holding there is
+ * v1's own answer (the branch below): the phase stays open and the ended turn's retry evidence
+ * is consumed. Returns false when PATH A does not hold; the caller resolves the exit later.
+ */
+export const settleUnwoundOnPathA = (
+    state: SessionState,
+    config: PluginConfig,
+    logger: Logger,
+    value: UnwoundTerminalDisposition,
+): boolean => {
+    const policy = ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness,
+        (message, details) => logger.warn(message, details))
+    if (!policy || !capacityPathAHolds(state, policy, logger)) return false
+    const exitTier = value.tier ?? 2
+    state.stepsSinceManagement = 0
+    if (exitTier === 2) state.turnHasUnresolvedManagementRetry = false
+    logger.debug("Post-overflow disposition kept management phase open — PATH A", {
+        exitTier,
+        terminalGrade: exitTier === 2 ? (value.voluntary ? "V" : "I") : null,
+        thresholdPct: getThresholdPct(state),
+        managementPhaseThreshold: policy.thresholds.managementPhase,
+    })
+    return true
+}
+
 /** Resolve every provisional exit against the freshest post-overflow lifecycle state. */
 const resolvePostOverflowDisposition = (
     state: SessionState,
     policy: EnrolledContextAwarenessPolicy,
     logger: Logger,
     onTerminalUnwind?: (value: UnwoundTerminalDisposition) => void,
+    /** N-2: PATH A already failed at the row's own post-overflow figure. */
+    pathAFailed = false,
 ): void => {
     const exitTier = state.lastExitTier
     const terminalGrade = exitTier === 2 ? (state.turnBoundaryVoluntary ? "V" : "I") : null
     const thresholdPct = getThresholdPct(state)
     const thresholds = policy.thresholds
-    const pathABinds = capacityPathAHolds(state, policy, logger)
+    const pathABinds = !pathAFailed && capacityPathAHolds(state, policy, logger)
 
     if (pathABinds && state.contextAwareness.managementPhaseActive) {
         // B3 PATH A holds on EVERY high-figure step, not just when unwinding an exit.
@@ -1047,6 +1076,9 @@ export const insertManagementContext = (
      * it does not observe termination, evaluate a new exit tier, or replay a policy clock. */
     terminal?: {
         resume?: UnwoundTerminalDisposition
+        /** N-2: the previous row's exit, unwound for a floor that accepted nothing. That floor
+         * has passed, so it resolves now, even while this row awaits its own. */
+        carried?: UnwoundTerminalDisposition & { readonly pathAFailed: boolean }
         onUnwind?: (value: UnwoundTerminalDisposition) => void
         beforeOverflow?: boolean
     },
@@ -1132,7 +1164,14 @@ export const insertManagementContext = (
 
     // CP-042: finalize the provisional exit only after overflow queue application and
     // withholding have updated the canonical threshold field, and before any injection gate.
-    if (terminal?.beforeOverflow && state.cooldownPending) {
+    const carried = terminal?.carried && !state.cooldownPending ? terminal.carried : undefined
+    if (carried) {
+        state.cooldownPending = true
+        state.lastExitTier = carried.tier ?? 2
+        state.turnBoundaryVoluntary = carried.voluntary
+        state.turnHasUnresolvedManagementRetry ||= carried.retry
+        resolvePostOverflowDisposition(state, enrolledPolicy, logger, undefined, carried.pathAFailed)
+    } else if (terminal?.beforeOverflow && state.cooldownPending) {
         if (state.lastExitTier !== null) terminal.onUnwind?.({ tier: state.lastExitTier,
             voluntary: state.turnBoundaryVoluntary, retry: state.turnHasUnresolvedManagementRetry })
         stayOpenManagementPhase(state)
@@ -1142,7 +1181,7 @@ export const insertManagementContext = (
         state.turnBoundaryVoluntary = terminal.resume.voluntary
         state.turnHasUnresolvedManagementRetry ||= terminal.resume.retry
     }
-    if (!terminal?.beforeOverflow) resolvePostOverflowDisposition(state, enrolledPolicy, logger, terminal?.onUnwind)
+    if (!carried && !terminal?.beforeOverflow) resolvePostOverflowDisposition(state, enrolledPolicy, logger, terminal?.onUnwind)
 
     const shouldInjectCritical = thresholds.critical > 0 && state.contextAwareness.criticalActive
     const shouldInjectManagementPhase =
