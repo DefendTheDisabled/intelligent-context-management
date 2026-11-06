@@ -1118,7 +1118,7 @@ const absent = (
 
 /**
  * SHAPE DISPATCH NEVER ESTABLISHES MEMBERSHIP, and this function is where that separation is
- * enforced. After the synchronous lookup genuinely misses (`routesToRegion`), a ref is routed here
+ * enforced. After the synchronous lookup genuinely misses (`bodyToolLane`), a ref is routed here
  * because the fragment has the SHAPE of a region tag — `msg0042-foo_bar` satisfies that too.
  * Whether the named message actually exposes the named region is decided below, from the
  * classification, and produces its own distinct absent outcome (§3.4).

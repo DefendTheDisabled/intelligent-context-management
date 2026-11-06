@@ -35,15 +35,16 @@
  *
  * THE SAME RULE GOVERNS PARSING. The mint's codomain is "a prefix of a provider's CallID", and a
  * CallID is any string, so a minted fragment can fall outside BOTH grammar alternatives (`acf_3_`,
- * an uppercase-and-underscore prefix, a short ID that mints as itself). When the grammar rejects a
- * fragment's shape, `resolveParent` asks the named message's CallIDs before calling the ref invalid:
- * only a genuine zero-match keeps the `invalid-ref` verdict, so a well-formed miss and a malformed
- * typo still read exactly as before.
+ * an uppercase-and-underscore prefix, a short ID that mints as itself). So the grammar's refusal of a
+ * fragment's SHAPE is not a parse verdict either: `resolveParent` accepts any non-empty fragment
+ * under a canonical, indexed message — still without decoding a sibling, so the two-step order
+ * holds — and `resolveOutput` reports a genuine zero-match on such a fragment as `invalid-ref`, the
+ * same verdict the grammar used to give it first.
  *
- * AND THE BODY TOOLS' LANE. `routesToRegion` is the one dispatch question extract-distill and prune
- * ask: a ref takes the async-region lane only after the synchronous lookup genuinely misses. It
- * answers identity only; every admission, protection and promotion check stays in the tool, in its
- * existing order.
+ * AND THE BODY TOOLS' LANE. `bodyToolLane` is the one dispatch question extract-distill and prune
+ * ask: a ref takes the async-region lane only after the synchronous lookup genuinely misses, and an
+ * ambiguous one takes neither, so no admission binding can pick a winner. It answers identity only;
+ * every admission, protection and promotion check stays in the tool, in its existing order.
  */
 import type { RawMessageIndex } from "../state/types"
 import {
@@ -79,6 +80,8 @@ export type ToolOutputRefResolution =
     | { kind: "region-ref"; target: ToolOutputRefParent }
     /** Zero synchronous matches and no region reading either. */
     | { kind: "output-not-found"; target: ToolOutputRefParent }
+    /** Zero synchronous matches, and the fragment's shape is in neither grammar alternative. */
+    | { kind: "invalid-ref"; target: ToolOutputRefParent }
 
 export interface ToolOutputRefResolver {
     /** Step 1 — ref → containing message. Applies no range, view, or authority judgment. */
@@ -136,20 +139,21 @@ export function createToolOutputRefResolver(deps: {
             const parsed = parseCompoundRef(ref)
             if (!parsed) {
                 // LOOKUP BEFORE KIND, at the parse. The grammar refused the fragment's SHAPE, which
-                // is a hint, not a verdict: if the named message holds an output this fragment
-                // names, the ref is the one ICM minted for it. Anything else stays invalid.
+                // is a hint, not a verdict: a minted fragment can lie outside both alternatives.
+                // Name the parent without decoding a sibling, so the caller's gates still run
+                // first; `resolveOutput` turns a genuine zero-match into `invalid-ref`.
                 const hyphen = ref.indexOf("-")
-                if (hyphen <= 0) return { kind: "invalid-ref", ref }
+                if (hyphen <= 0 || hyphen === ref.length - 1) return { kind: "invalid-ref", ref }
                 const messageRef = ref.slice(0, hyphen)
-                const fragment = ref.slice(hyphen + 1)
                 if (!isCanonicalMessageRef(messageRef)) return { kind: "invalid-ref", ref }
                 const parentMessageId = messageIdsByRef.get(messageRef)
                 if (!parentMessageId || !raw.messagesById.has(parentMessageId)) {
                     return { kind: "invalid-ref", ref }
                 }
-                const identity = resolveCallIdFragmentDetailed(fragment, siblingCallIds(parentMessageId))
-                if (identity.kind === "not-found") return { kind: "invalid-ref", ref }
-                return { kind: "parent", target: { ref, messageRef, parentMessageId, fragment } }
+                return {
+                    kind: "parent",
+                    target: { ref, messageRef, parentMessageId, fragment: ref.slice(hyphen + 1) },
+                }
             }
             const parentMessageId = messageIdsByRef.get(parsed.messageRef)
             // Both halves are one cause: a ref whose sticky mapping is gone and a ref whose mapped
@@ -184,25 +188,40 @@ export function createToolOutputRefResolver(deps: {
                 }
             }
             // ONLY a genuine zero-match reaches the grammar. See the module note.
-            return classifyCompoundRefFragment(target.fragment) === "region"
+            const kind = classifyCompoundRefFragment(target.fragment)
+            return kind === "region"
                 ? { kind: "region-ref", target }
-                : { kind: "output-not-found", target }
+                : kind === "call-id"
+                  ? { kind: "output-not-found", target }
+                  : { kind: "invalid-ref", target }
         },
     }
 }
 
 /**
- * Does this body-tool ref take the async-region lane? (extract-distill and prune.)
+ * Which lane does this body-tool ref take? (extract-distill and prune.)
  *
- * Yes only when no synchronous output in its message matches: a resolved or ambiguous fragment is
- * an output ref, whatever its grammar kind, and goes to the output lane, whose admission map,
- * protection, step and form checks then decide it. A region-shaped ref whose message is unknown has
- * no synchronous candidate either, so it keeps the region lane and that lane's absence text. The
- * region lane itself resolves only the tag the callback's classification exposes.
+ * `region` only when no synchronous output in its message matches: a resolved fragment is an output
+ * ref, whatever its grammar kind, and goes to the `output` lane, whose admission map, protection,
+ * step and form checks then decide it. A region-shaped ref whose message is unknown has no
+ * synchronous candidate either, so it keeps the region lane and that lane's absence text; the region
+ * lane itself resolves only the tag the callback's classification exposes.
+ *
+ * `ambiguous` when the fragment names more than one output. The caller refuses it with its identity
+ * text: two CallIDs whose stripped forms coincide mint one fragment, and the admission map keeps
+ * only one binding for it, so letting that binding answer would stage an output the agent did not
+ * single out.
  */
-export function routesToRegion(resolver: ToolOutputRefResolver, ref: string): boolean {
+export function bodyToolLane(
+    resolver: ToolOutputRefResolver,
+    ref: string,
+): "output" | "region" | "ambiguous" {
     const parent = resolver.resolveParent(ref)
-    if (parent.kind === "parent") return resolver.resolveOutput(parent.target).kind === "region-ref"
-    if (parent.kind === "invalid-ref") return false
-    return classifyCompoundRefFragment(ref.slice(ref.indexOf("-") + 1)) === "region"
+    if (parent.kind === "parent") {
+        const output = resolver.resolveOutput(parent.target)
+        if (output.kind === "region-ref") return "region"
+        return output.kind === "output-ambiguous" ? "ambiguous" : "output"
+    }
+    if (parent.kind === "invalid-ref") return "output"
+    return classifyCompoundRefFragment(ref.slice(ref.indexOf("-") + 1)) === "region" ? "region" : "output"
 }

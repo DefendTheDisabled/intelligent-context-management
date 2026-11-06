@@ -31,7 +31,7 @@ import {
 } from "../messages/target-classification"
 import type { AsyncRegionContext } from "../messages/target-classification"
 import { parseCompoundRef, regionGrantKey } from "../messages/utils"
-import { createToolOutputRefResolver, routesToRegion } from "../messages/tool-output-ref-resolution"
+import { bodyToolLane, createToolOutputRefResolver } from "../messages/tool-output-ref-resolution"
 import { parseMessageRef } from "../ref-grammar"
 import { getManageableRegionBody } from "../messages/async-task-return"
 import {
@@ -508,7 +508,14 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     // `task_result`), so only a ref whose message holds no matching synchronous
                     // output takes this lane. Membership is then decided from classification
                     // evidence; an output ref goes on to the admission/protection checks below.
-                    if (routesToRegion(refResolver, ref)) {
+                    const lane = bodyToolLane(refResolver, ref)
+                    if (lane === "ambiguous") {
+                        // More than one output answers this fragment; no admission binding may
+                        // choose between them (`bodyToolLane`).
+                        failures.push({ ref, message: identityReject(ref) })
+                        continue
+                    }
+                    if (lane === "region") {
                         if (!regionContext) regionContext = buildAsyncRegionContext(state, messages, undefined, compression)
                         const outcome = resolveRegionDistillTarget(
                             state,

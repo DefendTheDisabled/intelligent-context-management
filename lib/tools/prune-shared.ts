@@ -54,7 +54,7 @@ import {
 import { isStepHeldToolRef } from "../messages/step-hold"
 import { stepChronology } from "../state/utils"
 import { parseCompoundRef, regionGrantKey } from "../messages/utils"
-import { createToolOutputRefResolver, routesToRegion } from "../messages/tool-output-ref-resolution"
+import { bodyToolLane, createToolOutputRefResolver } from "../messages/tool-output-ref-resolution"
 import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../messages/active-representation"
 import type { StagedRegionTarget } from "../state/types"
 import { asyncRegionTargets } from "./queue-result"
@@ -180,8 +180,9 @@ export async function executePruneOperation(
         messageIdsByRef: state.messageRefs.byRef,
         raw: compression.raw,
     })
-    const regionRefs = outputRefs.filter((ref) => routesToRegion(refResolver, ref))
-    const toolRefs = outputRefs.filter((ref) => !routesToRegion(refResolver, ref))
+    const lanes = new Map(outputRefs.map((ref) => [ref, bodyToolLane(refResolver, ref)] as const))
+    const regionRefs = outputRefs.filter((ref) => lanes.get(ref) === "region")
+    const toolRefs = outputRefs.filter((ref) => lanes.get(ref) !== "region")
 
     const currentParams = getCurrentParams(state, messages, logger)
 
@@ -221,6 +222,12 @@ export async function executePruneOperation(
 
     // Validate and filter IDs — compound refs resolved via Map lookup
     for (const ref of toolRefs) {
+        // More than one output answers this fragment; no admission binding may choose between
+        // them (`bodyToolLane`).
+        if (lanes.get(ref) === "ambiguous") {
+            skipped.push({ ref, message: identityReject(ref) })
+            continue
+        }
         // §3.2's SCALE-MISMATCH cause. A bare `msgNNNN` is not a missing tool output, and the
         // generic identity cause below would name no reachable target for a form that cannot
         // carry one. That is the misdirection shape the wave-end audit repaired. What it did

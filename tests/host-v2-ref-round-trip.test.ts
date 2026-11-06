@@ -310,6 +310,43 @@ it("round trip: genuine misses keep their existing texts", async () => {
     } finally { await h.close() }
 })
 
+it("round trip: identical stripped forms publish one ref for two outputs, and every body tool refuses it as ambiguous", async () => {
+    const h = await createA3Fixture({ carrier: "allow" })
+    try {
+        await h.prepare("msg_rt_warm")
+        appendOutputs(h, "msg_rt_twins", ["toolu_task_result", "call_task_result"])
+        const state = await render(h, "msg_rt_render")
+        const ref = `${state.messageRefs.byRawId.get("msg_rt_twins")}-task_result`
+        assert.ok(["toolu_task_result", "call_task_result"].includes(state.manageableIdMap.get(ref)!),
+            "PREMISE: the actual admission keeps ONE binding for the shared fragment")
+        assert.equal(enumerated(h, "tools").filter((published) => published === ref).length, 2,
+            "PREMISE: enumerate publishes the same ref for both outputs")
+        await assert.rejects(() => createPruneTool(h.toolContext).execute({ ids: [ref] }, h.invocation("msg_rt_render", "call_rt_twin_p")),
+            (error: any) => { assert.match(String(error?.message), new RegExp(`failed for all targets:\\nFailed: ${ref}: no matching tool output\\.$`)); return true })
+        const distilled = String(await createDistillTool(h.toolContext).execute({ targets: [{ id: ref, distillation: "x" }] },
+            h.invocation("msg_rt_render", "call_rt_twin_d")))
+        assert.match(distilled, new RegExp(`${ref}: no matching tool output\\.`), distilled)
+        assert.equal(state.stagedOps.length, 0, "the surviving admission binding does not choose a winner")
+        const startId = state.messageRefs.byRawId.get("msg_rt_twins")!
+        await assert.rejects(() => createCompressTool(h.toolContext).execute({ topic: "twins", content: { startId, endId: startId,
+            summary: "s" }, preserve: [ref] }, h.invocation("msg_rt_render", "call_rt_twin_c")),
+            (error: any) => { assert.equal(error?.message, `preserve ref ${ref}: ambiguous, 2 candidates`); return true })
+    } finally { await h.close() }
+})
+
+it("compress: an opaque ref's parent gate runs before any output lookup, so a minted ref and a miss read alike", async () => {
+    const { h, state, ref } = await roundTripFixture()
+    try {
+        const startId = state.messageRefs.byRawId.get("msg_rt_plain")!
+        for (const opaque of [ref("msg_rt_acf", "acf_3_"), ref("msg_rt_acf", "acf_9_")]) {
+            await assert.rejects(() => createCompressTool(h.toolContext).execute({ topic: "gate", content: { startId, endId: startId,
+                summary: "s" }, preserve: [opaque] }, h.invocation("msg_rt_render", "call_rt_gate")),
+                (error: any) => { assert.equal(error?.message, `preserve ref ${opaque}: not found`); return true })
+        }
+        assert.equal(state.stagedOps.length, 0)
+    } finally { await h.close() }
+})
+
 // ------------------------------------------------------------------------------------------------
 // The user-message hold must see through the same identity, not the grammar.
 // ------------------------------------------------------------------------------------------------

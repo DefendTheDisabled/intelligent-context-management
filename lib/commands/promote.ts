@@ -212,6 +212,13 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
         basis: () => basisCache ??= resolveInformationalBasis(state),
     }
 
+    // Promotion's gates all follow identity, so it may ask the output question here: an opaque
+    // fragment is a compound ref only if its message holds an output it names.
+    const namesAnOutput = (ref: string): boolean => {
+        const parent = views.refs().resolveParent(ref)
+        return parent.kind === "parent" && views.refs().resolveOutput(parent.target).kind !== "invalid-ref"
+    }
+
     for (const ref of args) {
         if (isMessageRef(ref)) {
             const result = promoteMessageRef(
@@ -227,8 +234,7 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
             failures.push(...result.failures)
         } else if (
             isCompoundRef(ref) ||
-            (isMessageRef(ref.slice(0, Math.max(0, ref.indexOf("-")))) &&
-                views.refs().resolveParent(ref).kind === "parent")
+            (isMessageRef(ref.slice(0, Math.max(0, ref.indexOf("-")))) && namesAnOutput(ref))
         ) {
             // The second arm is CP-ctx-061's lookup-before-kind at the parse: a minted fragment
             // the grammar cannot classify (`acf_3_`) is still a compound ref when its message holds

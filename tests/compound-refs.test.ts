@@ -21,8 +21,8 @@ import {
 import { EXPOSED_ASYNC_REGION_TAGS } from "../lib/messages/async-task-return.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import {
+    bodyToolLane,
     createToolOutputRefResolver,
-    routesToRegion,
 } from "../lib/messages/tool-output-ref-resolution.js"
 import { assignMessageRefs } from "./message-refs-fixture.js"
 
@@ -645,6 +645,15 @@ describe("CP-040 §3.2.1 — message-ref width widens on crossing", () => {
 // Native A6 §0.0 / CP-ctx-061 §3.1 — every minted fragment names its own output, and dispatch
 // and parsing both look up before reading the grammar's kind
 // ================================================================
+/**
+ * THE CLAIM IS PER CLASS, NOT UNIVERSAL. Each row is a class of the mint's codomain that real or
+ * fixture CallIDs reach. Two degenerate cases are known NOT to round-trip and are deliberately not
+ * claimed here (reported, not fixed: fixing them means changing the mint): an empty stripped ID
+ * (`toolu_` mints ``), and an exact-raw capture where one sibling's raw ID spells another's minted
+ * prefix (`call_call_abcdef111` mints `call_abcdef`, which exact-raw resolution hands to a sibling
+ * `call_abcdef`). The identical-stripped-forms case (`toolu_X` beside `call_X`) is ambiguous by
+ * construction and is refused as ambiguous, below and in `host-v2-ref-round-trip.test.ts`.
+ */
 describe("A6 §0.0 — the mint's whole codomain resolves to the output that minted it", () => {
     /** [CallID, its message's CallIDs, the fragment the mint must publish, that fragment's grammar class]. */
     const codomain: ReadonlyArray<readonly [string, readonly string[], string, "call-id" | "region" | null]> = [
@@ -668,6 +677,7 @@ describe("A6 §0.0 — the mint's whole codomain resolves to the output that min
         }
     })
 
+    /** One parent `m1` holding `calls`, with a counter on how often its tool pairs are decoded. */
     function resolverFor(calls: readonly string[]) {
         const messages: any[] = [
             { info: { id: "u0", sessionID: "s", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "go" }] },
@@ -675,40 +685,49 @@ describe("A6 §0.0 — the mint's whole codomain resolves to the output that min
                 type: "tool", id: `p-${callID}`, callID, tool: "read", messageID: "m1", sessionID: "s",
                 state: { status: "completed", input: {}, output: callID } })) },
         ]
-        return createToolOutputRefResolver({
+        const raw: any = buildRawMessageIndex(messages as any)
+        const entry = raw.partsByMessageId.get("m1")
+        const decodes = { count: 0 }
+        const real = entry.toolPairs
+        const parts = new Map(raw.partsByMessageId)
+        parts.set("m1", { ...entry, toolPairs: { [Symbol.iterator]() { decodes.count++; return real[Symbol.iterator]() } } })
+        const resolver = createToolOutputRefResolver({
             messageIdsByRef: new Map([["msg0001", "m1"]]),
-            raw: buildRawMessageIndex(messages as any),
+            raw: { ...raw, partsByMessageId: parts },
         })
+        return Object.assign(resolver, { decodes })
     }
 
-    it("PARSE: a grammar-unclassifiable fragment is a compound ref exactly when its message holds the output", () => {
+    it("PARSE: a grammar-unclassifiable fragment names its parent without a decode; lookup then decides", () => {
         const resolver = resolverFor(["call_acf_3_0", "call_ab"])
-        for (const [fragment, callID] of [["acf_3_", "call_acf_3_0"], ["ab", "call_ab"]] as const) {
+        for (const fragment of ["acf_3_", "ab", "acf_9_", "abc"]) {
             assert.equal(parseCompoundRef(`msg0001-${fragment}`), null, `PREMISE: the grammar rejects ${fragment}`)
-            const parent = resolver.resolveParent(`msg0001-${fragment}`)
-            assert.equal(parent.kind, "parent", `${fragment} names a real output`)
-            const output = resolver.resolveOutput((parent as any).target)
-            assert.deepEqual(output.kind === "resolved" ? output.callID : output.kind, callID)
+            assert.equal(resolver.resolveParent(`msg0001-${fragment}`).kind, "parent", `${fragment} names a parent`)
         }
-        // Genuine misses keep the invalid verdict: an unmatched fragment, an unknown message, a
-        // non-canonical message component.
-        assert.equal(resolver.resolveParent("msg0001-acf_9_").kind, "invalid-ref")
-        assert.equal(resolver.resolveParent("msg0001-abc").kind, "invalid-ref")
+        assert.equal(resolver.decodes.count, 0, "TWO STEPS: naming the parent decodes no sibling, so the caller's gates run first")
+        const output = (fragment: string) => resolver.resolveOutput((resolver.resolveParent(`msg0001-${fragment}`) as any).target)
+        assert.deepEqual(output("acf_3_"), { kind: "resolved", target: (resolver.resolveParent("msg0001-acf_3_") as any).target, callID: "call_acf_3_0" })
+        assert.equal((output("ab") as any).callID, "call_ab")
+        // A genuine zero-match on an unclassifiable fragment is still the invalid verdict.
+        assert.equal(output("acf_9_").kind, "invalid-ref")
+        assert.equal(output("abc").kind, "invalid-ref")
+        // No parent can be named: unknown message, non-canonical message component, empty fragment.
         assert.equal(resolver.resolveParent("msg0009-acf_3_").kind, "invalid-ref")
         assert.equal(resolver.resolveParent("msg01-acf_3_").kind, "invalid-ref")
         assert.equal(resolver.resolveParent("msg0001-").kind, "invalid-ref")
     })
 
-    it("LANE: only a genuine synchronous zero-match lets a region-shaped ref take the region lane", () => {
+    it("LANE: only a genuine synchronous zero-match takes the region lane; an ambiguous fragment takes neither", () => {
         const resolver = resolverFor(["call_a6_31141d76_5", "toolu_task_result", "toolu_task_resultX"])
-        assert.equal(routesToRegion(resolver, "msg0001-a6_311"), false, "the A6 ref names its output")
-        assert.equal(routesToRegion(resolver, "msg0001-task_result"), false, "an exposed-tag spelling that names an output")
-        assert.equal(routesToRegion(resolver, "msg0001-task_r"), false, "ambiguous between two outputs is still an output question")
-        assert.equal(routesToRegion(resolver, "msg0001-task_error"), true, "an exposed tag naming no output")
-        assert.equal(routesToRegion(resolver, "msg0001-foo_bar"), true, "region-shaped, zero match")
-        assert.equal(routesToRegion(resolver, "msg0009-task_result"), true, "unknown message: no synchronous candidate")
-        assert.equal(routesToRegion(resolver, "msg0001-zzzzzz"), false, "a CallID-shaped miss is never a region")
-        assert.equal(routesToRegion(resolver, "msg0001-acf_9_"), false, "an unclassifiable miss is never a region")
-        assert.equal(routesToRegion(resolver, "msg0001"), false, "a message ref is never a region ref")
+        const lanes = (refs: string[]) => refs.map((ref) => bodyToolLane(resolver, ref))
+        assert.deepEqual(lanes(["msg0001-a6_311", "msg0001-task_result", "msg0001-task_resultX"]), ["output", "output", "output"],
+            "region-shaped and unclassifiable fragments that name an output are output refs")
+        assert.equal(bodyToolLane(resolver, "msg0001-task_r"), "ambiguous", "a prefix of two outputs")
+        assert.deepEqual(lanes(["msg0001-task_error", "msg0001-foo_bar", "msg0009-task_result"]), ["region", "region", "region"],
+            "zero match, or no synchronous candidate at all")
+        assert.deepEqual(lanes(["msg0001-zzzzzz", "msg0001-acf_9_", "msg0001"]), ["output", "output", "output"],
+            "CallID-shaped, unclassifiable and message-scale misses are never region refs")
+        // Identical stripped forms mint one fragment for two outputs: refused as ambiguous.
+        assert.equal(bodyToolLane(resolverFor(["toolu_task_result", "call_task_result"]), "msg0001-task_result"), "ambiguous")
     })
 })

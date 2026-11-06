@@ -67,7 +67,7 @@ const check = (_: never): never => _
  *
  * THAT INTENT IS PRESERVED AND STRENGTHENED, not reversed. The misdirection is now prevented by
  * DISPATCH rather than by a special-cased string: both body tools split their refs with
- * `routesToRegion` before the admission lookup, so a region-shaped ref that names no synchronous
+ * `bodyToolLane` before the admission lookup, so a region-shaped ref that names no synchronous
  * output never reaches `identityReject` and instead earns one of the region causes below. A minted
  * CallID fragment can itself be region-shaped, so the synchronous lookup goes first (CP-ctx-061
  * §3.1). That is strictly better — the old branch could only describe a reach the region did not
