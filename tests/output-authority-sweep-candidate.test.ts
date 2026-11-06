@@ -63,18 +63,35 @@ it("missing/raced target and failed raw read return specific refusal, no partial
     assert.deepEqual(prepareSweepCandidateAtBoundary(() => { throw Error("unavailable") }, ["read"]), { status: "refused", reason: "sweep-raw-read-failed", installable: false })
 })
 it("live sweep uses fresh-bound canonical revisions and persists before install", () => {
-    const source = readFileSync(new URL("../lib/commands/sweep.ts", import.meta.url), "utf8")
+    const source = readFileSync(new URL("../lib/commands/sweep.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n")
     const flatWrite = /state\.manage\.toolIds\.add\(id\)/
     assert.match("state.manage.toolIds.add(id)", flatWrite)
     assert.doesNotMatch("state.outputAuthority.outputs.revisions[id]", flatWrite)
     assert.doesNotMatch(source, flatWrite)
-    const steps = ["await client.session.messages(", "prepareSweepCandidateAtBoundary(",
-        "state.outputAuthority.outputs.revisions[id]", "validateOutputAuthorityCandidateGraph(",
-        "await saveSessionState(", "Object.assign(ctx.state, state)"]
-    let previous = -1
-    for (const step of steps) {
-        const index = source.indexOf(step)
-        assert.ok(index > previous, `missing or reordered sweep authority step: ${step}`)
-        previous = index
+    // The necessity slice split the v1 command into shared pieces (the native /icm sweep reuses
+    // selection and crediting), so the authority order is checked per function body: the v1
+    // command fetches, credits, persists and only then installs; crediting prepares the
+    // fresh-bound candidate, writes its revisions and validates the graph, in that order.
+    const body = (start: string, end: string) => {
+        const from = source.indexOf(start), to = source.indexOf(end, from + 1)
+        assert.ok(from >= 0 && to > from, `cannot isolate ${start}`)
+        return source.slice(from, to)
     }
+    const ordered = (text: string, steps: string[]) => {
+        let previous = -1
+        for (const step of steps) {
+            const index = text.indexOf(step)
+            assert.ok(index > previous, `missing or reordered sweep authority step: ${step}`)
+            previous = index
+        }
+    }
+    ordered(body("export async function handleSweepCommand(", "\nexport "), ["await client.session.messages(",
+        "creditSweepCandidate(", "await saveSessionState(", "Object.assign(ctx.state, state)"])
+    ordered(body("export function creditSweepCandidate(", "\n}\n"), ["prepareSweepCandidateAtBoundary(",
+        "state.outputAuthority.outputs.revisions[id]", "validateOutputAuthorityCandidateGraph("])
+    // The native sweep persists through Core before it installs anything (CP-ctx-074 C-33).
+    const native = readFileSync(new URL("../lib/host/v2/sweep.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n")
+    assert.doesNotMatch(native, flatWrite)
+    ordered(native, ["creditSweepCandidate(", "persist: async", "bridge.commitPolicyGraph(", "install: (candidate)",
+        "accepted?.beforeInstall?.()"])
 })
