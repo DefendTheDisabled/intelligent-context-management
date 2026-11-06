@@ -126,8 +126,8 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
             const result = computeReconciliation({ state, config: { ...config,
                 contextAwareness: { ...config.contextAwareness, enabled: true } }, policy, messages: [selected.message],
                 compressionOmittedMessageIds: new Set(), isNewTurn: false, deferPhasePolicy: true,
-                resumeUnestablished: state.accumulationNeedsDerive, selectedReading: selected,
-                ordinaryCurrency: currency, journalReconciliation: noJournal })
+                resumeUnestablished: state.accumulationNeedsDerive, accumulate: config.contextAwareness.enabled,
+                selectedReading: selected, ordinaryCurrency: currency, journalReconciliation: noJournal })
             if (!result.readingUsable)
                 throw new IcmV2RestoreSelectionRefusal("ICM restore selection could not establish the ordinary kernel's currency")
             applyContextUsageTransition(state, result.transition)

@@ -146,6 +146,7 @@ async function nativeUnrenderableDrain(blockIds: number[], preparations = 1) {
             if (n === 0) {
                 live.pendingUnrenderableBlockIds = [...blockIds]
                 for (const blockId of blockIds) live.unrenderableBlocksWarned.add(blockId)
+                live.renderSuppressedBlockIds = new Set(blockIds) // the render that sighted them (fu2)
             }
             const before = h.logs.length
             await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: h.reading.assistantMessageID,
@@ -178,7 +179,7 @@ test("F-17: newly suppressed blocks become ONE operator warning naming them, as 
     assert.deepEqual(native.remaining, v1.state.pendingUnrenderableBlockIds)
     assert.deepEqual(native.warned, [...v1.state.unrenderableBlocksWarned])
     assert.ok(native.logs.includes("Unrenderable compression blocks reported to the operator"), "the record v1 writes at its drain")
-    assert.deepEqual(native.suppressedAfter, [2, 4], "CP-077 still treats both blocks as suppressed after the drain")
+    assert.deepEqual(native.suppressedAfter, [2, 4], "the drain leaves CP-077's per-render suppression alone")
 })
 
 test("F-17 NEGATIVE CONTROL: with nothing newly suppressed, neither pinned v1 nor the native drain warns", async () => {

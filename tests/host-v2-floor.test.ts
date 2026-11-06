@@ -4029,3 +4029,28 @@ test(`PUBLIC stats epoch discriminator: ${growthHeavy ? "normalized zero credit 
         }
     } finally { restore() }
 })
+
+// fu2 Q9 review finding 1 (Associate-GPT ses_e4eddb803ffe8KDt79G74aWAYc): restoreWork rebuilt the accumulation
+// counter after its accounting adoption whatever the user's awareness setting. v1 with awareness off leaves a
+// pending rebuild pending until the first enabled step. Input-state plant over an established currency.
+for (const enabled of [false, true])
+test(`fu2 Q9: restoreWork with awareness ${enabled ? "on rebuilds the counter (control)" : "off keeps the pending rebuild pending"}`, async () => {
+    const { t } = await normalizedAcceptedFixture()
+    const h = await servicesHarness((config) => Object.assign(config, t.c),
+        { snapshot: t.core.drive.snapshot(), reading: t.f().reading })
+    try {
+        const f = await h.prepare(t.f().reading)
+        const slot = h.owner.sessions.get(SESSION)!, p = slot.policy!
+        const read = await readPolicyView(h.context, SESSION, slot, h.config, h.logger)
+        h.config.contextAwareness.enabled = enabled
+        p.accumulationAnchor = 7000
+        p.accumulationCounter = 0
+        p.accumulationNeedsDerive = true
+        await h.services.accounting.restoreWork(f, slot as any, read)
+        const after = { counter: p.accumulationCounter, anchor: p.accumulationAnchor, derive: p.accumulationNeedsDerive }
+        if (enabled) {
+            assert.equal(after.derive, false, "PREMISE: the fixture reaches the rebuild")
+            assert.ok(after.counter > 0)
+        } else assert.deepEqual(after, { counter: 0, anchor: 7000, derive: true })
+    } finally { await h.close() }
+})

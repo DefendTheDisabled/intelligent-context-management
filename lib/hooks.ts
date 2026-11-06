@@ -341,6 +341,7 @@ export function updateContextUsage(
         currencySelected?: import("./messages/sync").ProviderReadingSelection
         deferPhasePolicy?: boolean
         resumeUnestablished?: boolean
+        accumulate?: boolean
         positionGrowth?: boolean
         journalReconciliation?: import("./messages/sync").ReconciliationInput["journalReconciliation"]
     },
@@ -556,6 +557,7 @@ export function updateContextUsage(
         isNewTurn,
         deferPhasePolicy: binding?.deferPhasePolicy,
         resumeUnestablished: binding?.resumeUnestablished,
+        accumulate: binding?.accumulate,
         positionGrowth: binding?.positionGrowth,
         selectedReading: ordinary.selected,
         ordinaryCurrency: ordinary.currency ?? {

@@ -238,7 +238,8 @@ export function createIcmV2Accounting(options: {
             state.modelContextLimit ??= Infinity
             try { updateContextUsage(state, { ...config, contextAwareness: { ...config.contextAwareness, enabled: true } },
                 logger, [selected.message], new Set(), false, { selected, deferPhasePolicy: true,
-                    resumeUnestablished: state.accumulationNeedsDerive, journalReconciliation: noJournal }) }
+                    resumeUnestablished: state.accumulationNeedsDerive, accumulate: config.contextAwareness.enabled,
+                    journalReconciliation: noJournal }) }
             finally { state.modelContextLimit = limit }
         }
         if (slot.accounting) pruneAccountingFacts(slot.accounting, facts.reading)
@@ -332,7 +333,8 @@ export function createIcmV2Accounting(options: {
                 // The presented copy carries no step-finish part, so it cannot match the binding
                 // preRender accepted from this same reading row. Currency identity reads that row (R-92).
                 view.messages, new Set(), false, { selected: { ...prep.selected, message }, currencySelected: prep.selected, deferPhasePolicy: true,
-                    positionGrowth: true, resumeUnestablished: state.accumulationNeedsDerive, journalReconciliation: noJournal }) }
+                    positionGrowth: true, resumeUnestablished: state.accumulationNeedsDerive, accumulate: config.contextAwareness.enabled,
+                    journalReconciliation: noJournal }) }
             finally { state.modelContextLimit = limit }
         }
         return resolveStepOverflowCounter(state, config, view.messages)
@@ -974,8 +976,12 @@ export function createIcmV2Accounting(options: {
                     const last = [...accountingPriceIndex(slot.accounting!, counter.kind)]
                         .filter(([revision]) => revision > prep.facts.reading!.revision!).at(-1)
                     adoptInstallation(facts.sessionID, count, last?.[1].value, last?.[0] ?? prep.facts.reading!.revision!, slot)
-                    state.accumulationCounter = Math.max(0, count.adjustment.count - anchor)
-                    state.accumulationNeedsDerive = false
+                    // v1 with awareness off leaves a pending rebuild pending; the first enabled step
+                    // derives it (fu2 Q9). The accounting adoption above is still owed for the figure.
+                    if (config.contextAwareness.enabled) {
+                        state.accumulationCounter = Math.max(0, count.adjustment.count - anchor)
+                        state.accumulationNeedsDerive = false
+                    }
                     restored = true
                 }
             } finally {
