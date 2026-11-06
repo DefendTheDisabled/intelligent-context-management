@@ -274,6 +274,12 @@ export function createIcmV2Owner(
                 return (await controller.restore(sessionID, view)) ?? undefined
             })
         },
+        /** Whether a preparation in this process has initialized the session's entry (so the
+         * accounting kernel holds a prepared reading); a command-loaded entry has not. */
+        preparedHere(sessionID: Session.ID): boolean {
+            const entry = sessions.get(sessionID)
+            return !closing && !!entry && initializedPolicies.has(entry)
+        },
         /** Core's budget may stop waiting for a cold preRender. The context hook
          * must still await its initialization; warm requests do not join this lane. */
         async waitForCold(sessionID: Session.ID) {

@@ -25,8 +25,9 @@ import { createOperatorOutput, runNativeCommand } from "./operator"
 import { registerManagementTools } from "./tools"
 import { createShellEnvironment, shellMayReceiveIpc } from "./shell"
 import { appendNativeShellReset } from "./reset"
+import { ICM_NOT_MANAGING } from "./handover"
 import { registerTextCompletion, type TextCompletionHost } from "./text"
-import { runNativeSweep } from "./sweep"
+import { runNativeSweep, SWEEP_BEFORE_PREPARATION } from "./sweep"
 import { createCommandExecuteHandler } from "../../hooks"
 
 // Multiple Location activations share this semantic table. Restore only after the last
@@ -253,11 +254,19 @@ export async function activateIcmV2Services(
                 {
                     client: commandClient,
                     getState: policyOf,
-                restore: async (id) => activation.closed ? undefined
-                    : (await assembly!.owner.restoreForCommand(id as Session.ID))?.policy ?? undefined,
+                restore: async (id) => {
+                    if (activation.closed) return undefined
+                    try {
+                        return (await assembly!.owner.restoreForCommand(id as Session.ID))?.policy ?? undefined
+                    } catch (error) {
+                        // Core keeps a handed-over session's enrollment; its policy read refuses it.
+                        if (error instanceof Error && error.message === ICM_NOT_MANAGING) return undefined
+                        throw error
+                    }
+                },
                     readMessages: (id) => native.readMessages(id),
-                    sweep: (id, live, args) =>
-                        runNativeSweep({
+                    sweep: async (id, live, args) => !assembly!.owner.preparedHere(id as Session.ID)
+                        ? SWEEP_BEFORE_PREPARATION : runNativeSweep({
                             sessionID: id,
                             live,
                             args,

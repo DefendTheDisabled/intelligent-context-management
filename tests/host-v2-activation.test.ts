@@ -913,6 +913,11 @@ test("C-33 /icm: a managed session this process has not prepared (a restart) loa
     try {
         const result = await h.start()
         assert.equal(await h.core.drive.enroll(facts()), true)
+        // A settled, sweepable output, so the cold sweep below has a real target to decline.
+        h.core.drive.append({ seq: h.core.drive.snapshot().clock + 1, message: decodeRow({ id: "msg_cold_read", type: "assistant",
+            agent: "build", model: facts().model, time: { created: 3, completed: 4 }, content: [{ type: "tool", id: "call_cold_read",
+                name: "read", state: { status: "completed", input: { path: "cold.ts" }, content: [{ type: "text", text: "cold evidence ".repeat(300) }] },
+                time: { created: 3, completed: 4 } }] }) })
         // Durable history no process has loaded: a restart's starting point, no preRender here.
         const before = await h.core.domain.view(SESSION, { presented: false })
         const durable = { ...createIcmV2State(), writerSessionID: SESSION, activated: true,
@@ -932,12 +937,42 @@ test("C-33 /icm: a managed session this process has not prepared (a restart) loa
         assert.equal(stats.text, lines.slice(0, last + 1).join("\n"), "v1's /icm stats over the loaded state")
         const [context] = await run("context")
         assert.deepEqual([context.text], await v1.slash("context", loaded, messages, h.config))
+        // Sweep needs a reading this process prepared (the kernel credits only against one), so
+        // before the first preparation it says so and how to proceed, rather than v1's
+        // no-reading text, which would be wrong here: the stored history has a reading.
+        const commits = (await h.core.domain.view(SESSION, { presented: false })).revision
+        const [sweep] = await run("sweep")
+        assert.equal(sweep.text, "Nothing swept: ICM has not prepared a request in this session since OpenCode started. " +
+            "Send a message in it, then run /icm sweep again.")
+        assert.equal((await h.core.domain.view(SESSION, { presented: false })).revision, commits, "a declined sweep writes nothing")
         assert.equal(h.core.drive.snapshot().rows.length, rows, "the command writes no session row")
         // The next preparation adopts the loaded entry and still applies its enrollment policy.
         await h.core.drive.preRender(facts())
         assert.strictEqual(result.services!.getState(SESSION), loaded)
         assert.ok(loaded.enrolledContextAwareness, "the preparation's cold enrollment step still ran")
         assert.equal(loaded.stats.totalManageTokens, 5678)
+        const [warm] = await run("sweep")
+        assert.notEqual(warm.text, sweep.text, "once prepared, sweep runs its ordinary path")
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("C-33 /icm: a handed-over session this process has not prepared reports that ICM is not managing it", async () => {
+    const { h, run } = await commandHarness()
+    try {
+        await h.start()
+        assert.equal(await h.core.drive.enroll(facts()), true)
+        assert.ok(await h.core.drive.handover({}, facts()), "Core handed the session over")
+        const view = await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })
+        // The precondition the owner/enrolled gate cannot see: Core keeps both after a handover.
+        assert.equal(view.owner, "icm")
+        assert.notEqual(view.enrolledSeq, undefined)
+        for (const args of ["context", "stats", "sweep"]) {
+            const [report, ...rest] = await run(args)
+            assert.equal(rest.length, 0, args)
+            assert.equal(report.text, "ICM is not managing this session now; no runtime state is available.", args)
+        }
     } finally {
         await h.dispose()
     }
