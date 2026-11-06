@@ -194,8 +194,11 @@ export function createIcmV2RestoreSelection(options: Options) {
         prepare(facts: PreRenderFacts): Promise<void> {
             const enabled = options.config.tools.settings.appliedCallPlaceholders !== false
             const slot = options.getSlot(facts.sessionID)
+            // A reader that found a fork-region record unconfirmed (a null launch) reopens the latch until
+            // the R-83 batch retires it; a launch row can change without a lifecycle event.
             const needsRecordCheck = !!options.prepareRecords &&
-                (!slot?.accounting || (!!slot.accounting.fork && !forkSettled.has(slot)))
+                (!slot?.accounting || (!!slot.accounting.fork &&
+                    (!forkSettled.has(slot) || [...slot.forkRegionLaunches.values()].includes(null))))
             if (!enabled && !needsRecordCheck) return Promise.resolve()
             if (closed) return Promise.reject(new IcmV2RestoreSelectionRefusal("ICM restore selection activation is closed"))
             const old = pending.get(facts.sessionID)

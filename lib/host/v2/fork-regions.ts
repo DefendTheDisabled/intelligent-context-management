@@ -70,12 +70,14 @@ export function forkRegionCensus(view: CoreView, known: ReadonlyMap<string, Fork
         // continues (V async-task-return.ts corroborateRegionRecord). A fork child can lose a pairing its
         // parent had: fork re-mints row IDs, so correlation falls back to the child ID, and a settled
         // child relaunched before its callback was admitted leaves two candidates. A launch coordinate
-        // alone therefore does not prove the product still reads. Confirm it against this session's raw
-        // correlation once (a confirmed launch is the caller's cache); an unconfirmed product joins the
-        // R-83 retirement batch instead of refusing the whole read.
+        // alone therefore does not prove the product still reads. A reader holding raw (`mapped`) always
+        // confirms it, because a launch row's content can change without a lifecycle event; only the
+        // raw-free preparation census may use the caller's cached confirmation. An unconfirmed product
+        // joins the R-83 retirement batch instead of refusing the whole read; its null entry keeps the
+        // preparation census running until that batch lands (cold-selection's R8 latch).
         if (meta.kind === "region" && row.type === "synthetic") {
             const expected = meta.region?.launchSeq, cached = known.get(entry.id)
-            if (typeof cached === "number" && assistants.has(cached) && (expected === undefined || cached === expected))
+            if (!mapped && typeof cached === "number" && assistants.has(cached) && (expected === undefined || cached === expected))
                 launch = cached
             else if (!mapped) { unknown = true; continue }
             else {

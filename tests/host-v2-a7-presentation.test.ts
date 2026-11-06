@@ -371,7 +371,7 @@ test(`fu1 item 7: a ${immutable ? "current-compiler" : "pre-launchSeq"} region p
 })
 
 // Review recheck: a confirmed launch is cached per slot; a lifecycle that changes an earlier callback can make a later
-// one ambiguous, so the cache is re-established on every lifecycle observation (host/v2/assembly.ts).
+// one ambiguous. Readers holding raw reconfirm (fork-regions.ts), and the unconfirmed entry reopens the preparation census.
 test("fu1 item 7: a lifecycle that makes a later callback unpairable re-establishes its cached confirmation", async () => {
     const restore = setHostToolBinding(V2_HOST_BINDING)
     const t = await fixture("region", "raw output", "native body", undefined, false, true)
@@ -408,6 +408,47 @@ test("fu1 item 7: a lifecycle that makes a later callback unpairable re-establis
         const healed = await h.context.view(sessionID, { presented: false, bodies: true })
         assert.equal(healed.records.find((r) => r.id === productID)!.retired?.reason, "owner",
             "the now-unpairable later product is retired through the ordinary R-83 batch")
+    } finally { await h?.close(); restore() }
+})
+
+// Review round 3: a launch row's content can be replaced (session.message.content.updated) without a context
+// lifecycle, because Core hashes replace-record targets only. A reader holding raw therefore always reconfirms
+// a region product, and an unconfirmed one reopens the preparation census (cold-selection's R8 latch).
+test("fu1 item 7: an untargeted launch row's content change revokes a cached confirmation without a lifecycle", async () => {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    const t = await fixture("region", "raw output", "native body", undefined, false, true)
+    let h: Awaited<ReturnType<typeof harness>> | undefined
+    try {
+        // Only the later callback has a product; its raw launch is not a Core record target.
+        const productID = await ordinaryRegion(t, "later managed product", true, 7, 8, 6)
+        const sessionID = "ses_fu1_item7_nonlifecycle" as typeof SESSION
+        const fork = t.fake.drive.fork({ sessionID, eventID: "evt_fu1_item7_nonlifecycle", through: 9 })
+        h = await harness(undefined, { sessionID, snapshot: fork.snapshot })
+        await h.prepare()
+        assert.equal(h.owner.sessions.get(sessionID)!.forkRegionLaunches.get(productID), 6, "PREMISE: a cached confirmation")
+        const launch = h.core.drive.snapshot().rows.find((r) => r.seq === 6)!
+        assert.equal(launch.message.type, "assistant")
+        const before = await h.context.view(sessionID, { presented: false, bodies: true })
+        assert.ok(before.records.every((r) => !r.targets.includes(launch.message.id)),
+            "PREMISE: ContextLifecycle.update finds no content-hash target for the launch row")
+        // SessionMessageUpdater's session.message.content.updated replaces an assistant's content in place.
+        const content = (launch.message as any).content
+        ;(launch.message as any).content = content.map((item: any) => item.type === "tool" && item.id === "call_native_resumed"
+            ? { ...item, state: { ...item.state, metadata: { ...item.state.metadata, receipt: "joined-async" } } } : item)
+        const raw = await h.context.bodies(sessionID, undefined, { presented: false })
+        const mapped = mapRows(sessionID, raw as unknown as StoredRow[], before.rows)
+        const callbackID = before.rows.find((r) => r.seq === 7)!.id
+        assert.equal(classifyAsyncCallbacks(mapped.messages).get(callbackID)?.kind, "not-classified",
+            "PREMISE: the same classifier really loses the later callback's launch")
+        const failures: string[] = []
+        for (let i = 0; i < 3; i++) {
+            try { await h.prepare(); await h.services.toolBridge.readPolicyView(sessionID) }
+            catch (error) { failures.push(String(error)) }
+        }
+        assert.deepEqual(failures, [], "management reads work without an unrelated lifecycle")
+        const healed = await h.context.view(sessionID, { presented: false, bodies: true })
+        assert.equal(healed.records.find((r) => r.id === productID)!.retired?.reason, "owner",
+            "the unconfirmed product is retired through the ordinary R-83 batch")
     } finally { await h?.close(); restore() }
 })
 

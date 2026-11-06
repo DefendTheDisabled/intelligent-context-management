@@ -487,14 +487,7 @@ export function createIcmV2DriverServices(options: {
         accounting, floor, preRender, settle, floorFacts: floor.facts, floorFailedRow: floor.failedRow, toolBridge, getState, select, resetDelivery,
         publicationFence: withholding.publicationFence,
         prepareRestoreSelection: restoreSelection.prepare,
-        // The lifecycle invalidation (an application calls restoreSelection.invalidate directly). A
-        // lifecycle can change which launch a fork child's callback pairs with (a changed earlier callback
-        // stops consuming its launch), so the cached fork-region launches are re-established too.
-        invalidateSelection(sessionID: Session.ID) {
-            restoreSelection.invalidate(sessionID)
-            const slot = options.getSlot(sessionID)
-            if (slot) slot.forkRegionLaunches = new Map()
-        },
+        invalidateSelection: restoreSelection.invalidate,
         forget(id) {
             restoreSelection.forget(id)
             withholding.forget(id)
