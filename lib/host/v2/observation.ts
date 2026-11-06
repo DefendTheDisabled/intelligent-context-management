@@ -88,7 +88,8 @@ export function createIcmV2Observation(core: ContextDomain, logger: Logger, rece
         prepareSeed,
         forget(entry: IcmV2OwnerSession) { observations.delete(entry) },
         dispose() { observations = new WeakMap() },
-        async observe(event: IcmV2ContextEvent, entry: IcmV2OwnerSession) {
+        /** `terminalAt`: the prepared row this row's context hook saw, for a capture run later (F5). */
+        async observe(event: IcmV2ContextEvent, entry: IcmV2OwnerSession, terminalAt?: { readonly prepared: string | undefined }) {
             let observation = observations.get(entry)
             if (!observation) {
                 await seed(event.sessionID, entry, await core.view(event.sessionID, { presented: false, boundary: "latest" }))
@@ -136,7 +137,7 @@ export function createIcmV2Observation(core: ContextDomain, logger: Logger, rece
             const isNewTurn = currentTurn !== null && policy.lastUserMessageId !== null && currentTurn !== policy.lastUserMessageId
             policy.isNewTurnThisStep = isNewTurn || (currentTurn !== null && policy.lastUserMessageId === null && policy.contextAwareness.activated)
             policy.lastUserMessageId = currentTurn
-            const terminal = entry.preparedPopulation?.assistantMessageID ?? observation.terminal
+            const terminal = (terminalAt ? terminalAt.prepared : entry.preparedPopulation?.assistantMessageID) ?? observation.terminal
             const latest = event.messages.findLast((message) => message.role === "assistant" && !!message.id && !message.id.startsWith("ctx_"))
             const assistant = latest?.id === terminal ? latest : undefined
             policy.lastStepHadManagementTool = !!assistant && Array.isArray(assistant.content) && assistant.content.some((part) => part.type === "tool-call" && management.has(part.name))

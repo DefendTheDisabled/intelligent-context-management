@@ -226,7 +226,11 @@ export async function activateIcmV2Services(
                 },
             },
             () => !activation.closed,
-            (_id, work) => activation.track(work()),
+            // v1's tools followed the lane's application and their row's transform (beforeTool).
+            (id, work) => activation.track((async () => {
+                await assembly!.driver.beforeTool(id as Session.ID)
+                return work()
+            })()),
         )
         // The live policy for one session, or nothing once this activation closes.
         const policyOf = (id: string) =>

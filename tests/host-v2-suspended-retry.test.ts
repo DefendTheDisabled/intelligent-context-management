@@ -27,9 +27,11 @@ test(`N-1 a suspended application ${withLifecycle ? "with an owed lifecycle reac
         assert.equal(icmApplication(entry)?.running, false, "fixture: a suspended (failed-dispatch) application is pending")
         const before = h.logs.filter((log) => log === "Lifecycle reconcile").length
         if (withLifecycle) {
-            await assert.rejects(h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION }),
-                /application settlement is pending/, "the reaction itself declines while the write is suspended")
-            assert.equal(entry.reconcilePending, true, "fixture: the declined reaction is owed, not lost")
+            // D4: the reaction declines while the write is suspended, but the hook returns normally: the
+            // reaction stays owed for the retry after settlement, and Core never sees a failed owner.
+            await assert.doesNotReject(h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION }),
+                "a reaction declined only for readiness does not fail the hook")
+            assert.equal(entry.reconcilePending, true, "the declined reaction is owed, not lost")
         }
         for (let i = 1; i <= 3; i++) {
             await assert.doesNotReject(h.prepare(), `preparation ${i} must not be refused`)
@@ -77,9 +79,11 @@ for (const event of [false, true]) test(`G-2 Core-normalized floor batch before 
         assert.equal(pendingIcmV2Normalizations(view, decodeIcmV2State(view.state)).length, 1)
         assert.equal(icmApplication(h.entry()), undefined, "floor acceptance precedes ICM's receipt observer")
         if (event) {
-            await assert.rejects(h.runtime.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: h.sid } as any),
-                /normalization must settle before a lifecycle writer/)
+            // D4: declined on the outstanding normalization, owed, and returned normally.
+            await assert.doesNotReject(h.runtime.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: h.sid } as any))
             assert.equal(h.entry().reconcilePending, true)
+            assert.ok(h.logs.some((log) => log.message === "ICM hook deferred behind its own application" &&
+                /normalization must settle before a lifecycle writer/.test(log.data?.reason)), "the decline is the normalization's")
         }
         const failures: unknown[] = []
         for (let i = 0; i < 3; i++) {

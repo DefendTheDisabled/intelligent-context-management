@@ -68,6 +68,8 @@ export async function assembleIcmV2Driver(
         isSubagent: (sessionID: Session.ID) => Promise<boolean>
         toast: (body: ToastMessage) => Promise<void>
         loadRuntime?: typeof loadContextRuntime
+        /** Test seam for the request driver's ICM_CAPTURE_WAIT_MS. */
+        captureWaitMs?: number
     },
 ) {
     if (!options.config.enabled) return undefined
@@ -111,7 +113,8 @@ export async function assembleIcmV2Driver(
         return activation.track(job)
     }
     const driver = createIcmV2RequestDriver({
-        config, logger, getSlot, warn,
+        config, logger, getSlot, warn, captureWaitMs: options.captureWaitMs,
+        prepareSkipped: (id) => owner.prepareSkipped(id),
         active: authority.active,
         synthetic: (input) => ctx.session.synthetic(input),
         accounting: services.accounting,
@@ -127,7 +130,11 @@ export async function assembleIcmV2Driver(
             },
             observePrepared: (input) => appliedCalls.observePrepared(input),
         },
-        reconcile: async (event, facts, entry) => services.reconcile(event, facts, entry, await observation.observe(event, entry)),
+        // F10: a row is observed once. A capture deferred after its observation (F4) reuses the result: observing
+        // again would find this turn already recorded and lose the row's new-turn signal, which defers a
+        // checkpoint at a turn boundary (V lib/messages/sync.ts:499-520).
+        reconcile: async (event, facts, entry, row) => services.reconcile(event, facts, entry,
+            row ? (row.observed ??= await observation.observe(event, entry, row)) : await observation.observe(event, entry)),
         persist: createPolicyEventWriter(context, logger, authority),
     })
     owner = createIcmV2Owner({ context }, {

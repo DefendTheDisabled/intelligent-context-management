@@ -20,7 +20,7 @@ import {
 } from "./ordinary-counter-epoch"
 import { isAtOrBeforeAnchor } from "./post-management-baseline"
 import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
-import { resolveEpochBodyCounter } from "./ordinary-accounting"
+import { epochBodyDescriptor, resolveEpochBodyCounter } from "./ordinary-accounting"
 import { hasTokenizedAssistantUsage } from "../token-utils"
 
 export const MAX_ORDINARY_REQUEST_OBSERVATIONS = 32
@@ -86,6 +86,44 @@ export function validateAcceptedReadingBinding(
         }),
         ...(v.conflicted ? { conflicted: true as const } : {}),
     })
+}
+
+/**
+ * CP-ctx-053/058 restore ingress for a saved binding and its epoch: v1's own lines
+ * (`state.ts` restore), single-homed so the v2 K-8 restore (R-92) runs the same rules.
+ * The binding must validate against the saved epoch and this session (a binding bound in another
+ * session is never trusted), the epoch's BODY descriptor is prepared at this async point, and the
+ * epoch is restored only when this build's arithmetic reproduces it. Otherwise the epoch is null,
+ * which is fresh state. Returns whether the epoch was restored.
+ */
+export async function restoreAcceptedReadingBinding(
+    state: SessionState,
+    binding: unknown,
+    epoch: unknown,
+    sessionId: string,
+): Promise<boolean> {
+    const validatedBinding = validateAcceptedReadingBinding(binding, epoch, sessionId)
+    // CP-ctx-058 L1b-ii: `resolveEpochBodyCounter` returning null clears the epoch, so preparation
+    // must complete here. Failure is absorbed by `prepareDescriptor`; it never throws.
+    const persistedEpochDescriptor = epochBodyDescriptor(epoch)
+    if (persistedEpochDescriptor) {
+        await state.ordinaryCounters?.prepareDescriptor(persistedEpochDescriptor)
+    }
+    const restoredCounter = validatedBinding ? resolveEpochBodyCounter(state, epoch) : null
+    const bindingArithmeticMatches =
+        validatedBinding !== null &&
+        restoredCounter !== null &&
+        buildOrdinaryCounterEpoch(
+            validatedBinding.identity,
+            restoredCounter,
+            parseOrdinaryCounterEpoch(epoch)?.structureRevision,
+        ) === epoch
+    // Identity evidence and arithmetic availability are independent. A valid old-profile binding
+    // may identify the same historical reading, but its unavailable BODY descriptor cannot restore
+    // an active epoch or numeric continuity.
+    state.acceptedReadingBinding = validatedBinding
+    state.ordinaryCounterEpoch = bindingArithmeticMatches ? (epoch as string) : null
+    return bindingArithmeticMatches
 }
 
 /** Available corroborators must agree; a saved part cannot be substituted or silently lost. */
