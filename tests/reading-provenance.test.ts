@@ -10,9 +10,8 @@ import { createKernelStepFixture as createChatMessageTransformHandler } from "./
 import { computeReconciliation, selectProviderReading } from "../lib/messages/sync.js"
 import { selectReplayedRequestModel } from "../lib/messages/replayed-reasoning.js"
 import { ensureEnrolledContextAwarenessPolicy } from "../lib/config.js"
-import { loadSessionState, saveSessionState, snapshotPersistedSessionState, savePersistedSessionState } from "../lib/state/persistence.js"
+import { loadSessionState, saveSessionState, snapshotPersistedSessionState, saveCandidateSessionState } from "../lib/state/persistence.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
-import { createSessionDeletedHandler } from "../lib/session-delete.js"
 import { buildOrdinaryCounterEpoch, GUARDED_STRUCTURE_REVISION, LEGACY_STRUCTURE_REVISION, parseOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import { LEGACY_BODY_COUNTER, LEGACY_BODY_PROFILE_ID } from "../lib/accounting/legacy-body-counter.js"
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
@@ -116,7 +115,7 @@ async function owningApplyProbe(exactReading: boolean, owned: typeof A, withID: 
         assert.ok(raw.outputRepresentationAuthority === "journal")
         delete meta(raw).acceptedReadingBinding
         delete meta(raw).ordinaryCounterEpoch
-        await savePersistedSessionState(sid, raw, logger, { raw: [old] })
+        await saveCandidateSessionState(sid, raw, logger, [old])
         Object.assign(e.state, createSessionState())
         e.state.sessionId = sid
         await restoreFromPersistence(e.state, sid, logger, [old])
@@ -566,7 +565,7 @@ async function restartBaselineProbe(options: {
     assert.equal(meta(persisted).contextAwareness?.postManagementBaseline?.anchorMessageId, "b1")
     if (options.changeSnapshot) {
         options.changeSnapshot(persisted)
-        assert.equal(await savePersistedSessionState(e.state.sessionId!, persisted, log, { raw: transcript }), true)
+        assert.equal(await saveCandidateSessionState(e.state.sessionId!, persisted, log, transcript), true)
     }
     if (options.resume !== false) {
         const sid = e.state.sessionId!
@@ -1009,7 +1008,7 @@ describe("CP053 accepted binding persistence and corroboration", () => {
             if (variant === "bad-binding") meta(raw).acceptedReadingBinding.reading.timeCreated = -1
             if (variant === "wrong-epoch") meta(raw).ordinaryCounterEpoch = buildOrdinaryCounterEpoch(B, LEGACY_BODY_COUNTER, LEGACY_STRUCTURE_REVISION)
             if (variant === "old-modern") meta(raw).ordinaryCounterEpoch = meta(raw).ordinaryCounterEpoch.replace("legacy-claude2", "modern-profile")
-            assert.equal(await savePersistedSessionState(e.state.sessionId!, raw, logger, { raw: [e.reading] }), true)
+            assert.equal(await saveCandidateSessionState(e.state.sessionId!, raw, logger, [e.reading]), true)
             const restored = createSessionState()
             restored.sessionId = e.state.sessionId
             await restoreFromPersistence(restored, restored.sessionId!, logger, [e.reading])
@@ -1030,7 +1029,7 @@ describe("CP053 accepted binding persistence and corroboration", () => {
         const raw = snapshotPersistedSessionState(e.state)
         assert.ok(raw.outputRepresentationAuthority === "journal")
         meta(raw).ordinaryCounterEpoch = meta(raw).ordinaryCounterEpoch!.replace("legacy-claude2", "old-modern-profile")
-        await savePersistedSessionState(e.state.sessionId!, raw, logger, { raw: [e.reading] })
+        await saveCandidateSessionState(e.state.sessionId!, raw, logger, [e.reading])
         const restored = createSessionState()
         restored.sessionId = e.state.sessionId
         await restoreFromPersistence(restored, restored.sessionId!, logger, [e.reading])
@@ -1059,13 +1058,14 @@ describe("CP053 graph projection and lifecycle; R47 copied-reading replacement",
         assert.equal(e.state.acceptedReadingBinding, null)
         assert.equal(e.state.ordinaryCounterEpoch, null)
     })
-    it("session disposal releases the map and late params cannot recreate it", async () => {
+    // v1's `session.deleted` handler (`session-delete.ts`) was removed from the 3.x line; native
+    // disposal is lifecycle-owned. What stays is the reading handler's own duty: late params for a
+    // session no longer in the map cannot recreate its entry.
+    it("late params for a released session cannot recreate its map entry", async () => {
         const e = await bound()
-        await createSessionDeletedHandler(e.sessions, logger)({ event: { type: "session.deleted", properties: { info: { id: e.state.sessionId! } } } })
+        e.sessions.delete(e.state.sessionId!)
         assert.equal(e.sessions.size, 0)
-        assert.equal(e.state.ordinaryRequestObservations.size, 0)
         await e.request("late")
         assert.equal(e.sessions.size, 0)
-        assert.equal(e.state.ordinaryRequestObservations.size, 0)
     })
 })

@@ -18,7 +18,7 @@ import {
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
 import {
     type CurrentSessionMetadata,
-    savePersistedSessionState,
+    saveCandidateSessionState,
     snapshotPersistedSessionState,
 } from "../lib/state/persistence.js"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
@@ -129,7 +129,7 @@ describe("CP-ctx-065 epoch compatibility: BODY family is not the arithmetic era"
             "the known old-save zero pair is readable; this does not claim preservation through that save",
         )
         assert.equal(
-            await savePersistedSessionState(f.sid, snapshot, f.logger, { raw: f.raw }),
+            await saveCandidateSessionState(f.sid, snapshot, f.logger, f.raw),
             true,
         )
         const restored = createSessionState(f.state.ordinaryCounters)
@@ -280,7 +280,7 @@ describe("CP-ctx-065 pre-binding historical HOLD admission", () => {
                 sourceEpoch === "absent" ? undefined : f.epoch,
             )
             assert.equal(
-                await savePersistedSessionState(f.sid, snapshot, f.logger, { raw: f.raw }),
+                await saveCandidateSessionState(f.sid, snapshot, f.logger, f.raw),
                 true,
             )
             const restored = createSessionState(f.state.ordinaryCounters)
@@ -346,7 +346,7 @@ describe("CP-ctx-065 pre-binding historical HOLD admission", () => {
             if (sourceEpoch === "absent") f.state.ordinaryCounterEpoch = null
             const snapshot = snapshotPersistedSessionState(f.state)
             assert.equal(
-                await savePersistedSessionState(f.sid, snapshot, f.logger, { raw: f.raw }),
+                await saveCandidateSessionState(f.sid, snapshot, f.logger, f.raw),
                 true,
             )
             const restored = createSessionState(f.state.ordinaryCounters)

@@ -18,7 +18,7 @@ import {
     parseOrdinaryCounterEpoch,
 } from "../lib/state/ordinary-counter-epoch.js"
 import { establishTestOrdinaryEpoch, observeTestReadingRequest } from "./ordinary-epoch-fixture.js"
-import { flushPendingPersistence, loadSessionState } from "../lib/state/persistence.js"
+import { loadSessionState, saveSessionState } from "../lib/state/persistence.js"
 import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
 
 // STORAGE ISOLATION — this suite reaches ICM persistence, and before this block it wrote
@@ -441,17 +441,12 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         const cfg = config("optimize")
         cfg.contextAwareness.enabled = false
         const logger = captureLogger()
-        // R47 retires the host fire-and-forget tail, NOT same-epoch dirty marking.
-        // Drive the real CONDITIONAL flusher and prove a clean second flush writes
-        // nothing; an unconditional save here would conceal the duty under test.
-        let completeWrites!: () => void
-        const writesCompleted = new Promise<void>((resolve) => { completeWrites = resolve })
-        let writes = 0
-        const logInfo = logger.info
-        logger.info = (name: string, detail: unknown) => {
-            logInfo(name, detail)
-            if (name === "Saved session state to disk" && ++writes === 2) completeWrites()
-        }
+        // R47 retires the host fire-and-forget tail, NOT same-epoch dirty marking. v1's
+        // conditional sidecar flusher (`flushPendingPersistence`) was removed from the 3.x line;
+        // v2 clears the mark only when Core accepts the policy event (`host/v2/policy-event.ts`).
+        // So this case clears the mark between steps as that acceptance would, and the second
+        // step must mark the state dirty AGAIN; the persisted shape is read through the real
+        // writer the flusher wrapped (`saveSessionState`).
         const handler = createChatMessageTransformHandler(
             clientWith(body({ context: 1_000_000, output: 32_000 })),
             new Map([[current.sessionId, current]]),
@@ -465,10 +460,7 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         const first = messages("provider-a", "model-a", 950_000)
         await handler({}, { messages: first })
         assert.equal(current.persistPending, true, "first bound usage marked actual state dirty")
-        await flushPendingPersistence(current, logger, first)
-        assert.equal(writes, 1)
-        await flushPendingPersistence(current, logger, first)
-        assert.equal(writes, 1, "clean flush cannot manufacture the second write")
+        current.persistPending = false // as an accepted policy commit clears it
         assert.equal(current.ordinaryReadingIdentity.apiModelId, identity.apiModelId)
         assert.equal(current.accumulationCounter, 0)
         assert.equal(current.accumulationAnchor, undefined)
@@ -484,8 +476,7 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         await handler({}, { messages: next })
         assert.equal(current.ordinaryCounterEpoch, epoch)
         assert.equal(current.persistPending, true, "new reading in the SAME epoch marks state dirty")
-        await flushPendingPersistence(current, logger, next)
-        await writesCompleted
+        assert.equal(await saveSessionState(current, logger, next), true)
         // v7: `loadSessionState` decodes against raw messages and returns an envelope whose
         // non-output metadata lives on `.session`. Same assertion, new access path.
         assert.equal(

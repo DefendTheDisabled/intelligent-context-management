@@ -16,7 +16,8 @@ import {
     getSessionFilePath,
     loadSessionState,
     saveSessionState,
-    savePersistedSessionState,
+    saveCandidateSessionState,
+    snapshotPersistedSessionState,
     PERSISTED_VERSION,
 } from "../lib/state/persistence.js"
 import {
@@ -586,14 +587,14 @@ describe("CP054 P4 candidate sidecar transaction", () => {
         const io = memoryStorage(bytes)
         const a = new CandidateSidecarTransaction(bytes, [])
         const b = new CandidateSidecarTransaction(bytes, [])
+        // The fourth racer was v1's `savePersistedSessionState` (removed from the 3.x line); it is
+        // now the live explicit-candidate writer, queued in the same lane with a VALID candidate,
+        // so its refusal is the publication fence's doing, not a malformed payload.
         const results = await Promise.all([
             a.publish(state.sessionId, io.storage),
             b.publish(state.sessionId, io.storage),
             saveSessionState(state, logger, []),
-            savePersistedSessionState(state.sessionId, old as any, logger, {
-                backupExisting: true,
-                raw: [],
-            }),
+            saveCandidateSessionState(state.sessionId, snapshotPersistedSessionState(state), logger, []),
         ])
         assert.equal(results[0].status, "published")
         assert.deepEqual(results[1], {

@@ -948,8 +948,8 @@ export interface SessionState {
      *
      * CLEARED WITH THE STORE IT STANDS IN FOR, at all three sites that empty it - the
      * whole-session reset and the resume in `state.ts`, and compaction in `state/utils.ts`.
-     * (`session-delete.ts` clears the store and then drops the whole state object on the next
-     * line, so it needs no clear of its own.) The message-id key makes a stale slot inert rather
+     * (v1's `session-delete.ts`, removed from the 3.x line, cleared the store and then dropped the
+     * whole state object, so it needed no clear of its own.) The message-id key makes a stale slot inert rather
      * than wrong, but inertness is a SECOND line, and it rests on a claim about host behaviour
      * ICM does not control: a slot whose store was deliberately emptied has no evidence left to
      * stand in for, so it goes with it and the inference is never needed.
@@ -1249,9 +1249,11 @@ export interface SessionState {
      *
      * Its one reader was v1's overflow tier zero, `applyQueueOnOverflowPreflight` (§9 rule 7),
      * which declined to auto-apply while persistence was unhealthy; that orchestrator was
-     * removed from the 3.x line, so the field is currently written but not read (the v2 floor
-     * commits through Core instead). Transient by design: nothing is outstanding after a
-     * restart, so it is not persisted.
+     * removed from the 3.x line, and so was its runtime writer, v1's coalesced flush
+     * (`flushPendingPersistence`). What remains is initialization, reset and the restore-failure
+     * mark in `state.ts`; nothing reads it (the v2 floor commits through Core instead), so it is a
+     * removal candidate once its test fixtures move. Transient by design: nothing is outstanding
+     * after a restart, so it is not persisted.
      */
     persistFailedOutstanding: boolean
     /** True for the first post-resume step: updateContextUsage reconstructs

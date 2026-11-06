@@ -35,7 +35,6 @@ let LEGACY_STATS_EPOCH: string
 let LEGACY_STRUCTURE_REVISION: string
 let updateContextUsage: any
 let markPersistPending: any
-let flushPendingPersistence: any
 let applyManagement: any
 let resetOnCompaction: any
 let insertManagementContext: any
@@ -106,7 +105,6 @@ before(async () => {
         loadAllSessionStats,
         snapshotPersistedSessionState,
         markPersistPending,
-        flushPendingPersistence,
         PERSISTED_VERSION,
         __setPhysicalWriteForTests: setPhysicalWriteForTests,
     } = await import("../lib/state/persistence.js"))
@@ -490,41 +488,9 @@ describe("atomic + ordered write (DD-6)", () => {
     })
 })
 
-// ================================================================
-// A1 — coalesced flush cadence (markPersistPending + flushPendingPersistence)
-// ================================================================
-describe("coalesced flush cadence (A1)", () => {
-    it("multiple marks in a step → one flag → one flush that clears the flag and writes state", async () => {
-        const s = createSessionState()
-        s.sessionId = "flush"
-        s.contextAwareness.activated = true
-        s.checkpointEpoch = 9
-        assert.equal(s.persistPending, false)
-
-        markPersistPending(s, "set-site-a")
-        markPersistPending(s, "set-site-b")
-        assert.equal(s.persistPending, true, "marks set the dirty flag")
-
-        await flushPendingPersistence(s, noopLogger, [])
-        assert.equal(s.persistPending, false, "flag cleared on successful flush")
-
-        const r = createSessionState()
-        await restoreFromPersistence(r, "flush", noopLogger, [])
-        assert.equal(r.checkpointEpoch, 9, "coalesced flush wrote the state")
-    })
-
-    it("is a no-op when persistPending is false (no per-step write — §3.9)", async () => {
-        const s = createSessionState()
-        s.sessionId = "noflush"
-        s.persistPending = false
-        await flushPendingPersistence(s, noopLogger, [])
-        assert.equal(
-            existsSync(join(ICM_DIR, "noflush.json")),
-            false,
-            "no file written when not pending",
-        )
-    })
-})
+// A1 (coalesced flush cadence: one flag, one flush, no-op when clean) RETIRED with its subject,
+// v1's `flushPendingPersistence`, removed from the 3.x line. The set-site duty stays asserted
+// below (F5: each set-site arms `persistPending` and the saved state carries the field).
 
 // ================================================================
 // DD-2/B1 — persist extractDistillReplacements (fixes §1.2 downgrade-on-resume)
@@ -1346,44 +1312,10 @@ describe("persistedVersion + v0→v1 migration (DD-4/B3)", () => {
     })
 })
 
-// ================================================================
-// F1 (audit MUST) — flush-flag race: a mark during an in-flight flush must not be lost
-// ================================================================
-describe("flush-flag race (F1)", () => {
-    it("a persisted-field mutation made while a prior flush is in flight survives", async () => {
-        const s = createSessionState()
-        s.sessionId = "flush-race"
-        s.contextAwareness.activated = true
-        s.checkpointEpoch = 1
-        markPersistPending(s, "step-N")
-
-        // Start flush A WITHOUT awaiting. flushPendingPersistence + saveSessionState run
-        // synchronously up to saveSessionState's internal `await thisWrite`, so by the time
-        // control returns here the snapshot (epoch=1) is captured and — with the optimistic
-        // clear — persistPending has already been cleared.
-        const flushA = flushPendingPersistence(s, noopLogger, [])
-
-        // Step N+1 lifecycle event mutates a persisted field and re-marks WHILE flush A is
-        // still in flight (its queued write has not resolved yet).
-        s.checkpointEpoch = 2
-        markPersistPending(s, "step-N+1")
-
-        await flushA
-
-        // Mechanism: the N+1 mark must survive flush A's completion. Clear-on-success clears it
-        // here (flag was true throughout, so flush A's success clears the mark step N+1 set) -> RED.
-        // Optimistic-clear cleared BEFORE the snapshot await, so the N+1 mark sets it true and
-        // flush A's success is a no-op -> GREEN.
-        assert.equal(s.persistPending, true, "later mark survives an in-flight flush")
-
-        // Consequence: a follow-up flush persists the NEWER value. (Under clear-on-success the
-        // flag is false here, so the follow-up no-ops and disk stays epoch=1.)
-        await flushPendingPersistence(s, noopLogger, [])
-        const r = createSessionState()
-        await restoreFromPersistence(r, "flush-race", noopLogger, [])
-        assert.equal(r.checkpointEpoch, 2, "newer lifecycle mutation reaches disk")
-    })
-})
+// F1 (flush-flag race: a mark made during an in-flight coalesced flush survives) RETIRED with
+// its subject, v1's `flushPendingPersistence`, removed from the 3.x line. v2 clears the mark only
+// when Core accepts the policy event, and only for the still-current reason
+// (`host/v2/policy-event.ts`), so a later mark is never cleared by an older commit.
 
 // ================================================================
 // CP-ICM-sticky-baseline-accounting — post-management baseline persistence (T7 partial)
@@ -1868,7 +1800,7 @@ describe("save-side cadence integration (F5)", () => {
             modelID: state.ordinaryReadingIdentity.modelId })
         return reading
     }
-    it("checkpoint-fire arms the flush; the coalesced flush persists activated/epoch/anchor", async () => {
+    it("checkpoint-fire arms persistence; the saved state persists activated/epoch/anchor", async () => {
         const state = createSessionState()
         state.sessionId = "cp-integration"
         state.modelContextLimit = 1_000_000
@@ -1885,7 +1817,7 @@ describe("save-side cadence integration (F5)", () => {
         assert.equal(state.accumulationAnchor, 800_000, "re-anchored at the zeroing count")
         assert.equal(state.persistPending, true, "checkpoint-fire armed the flush")
 
-        await flushPendingPersistence(state, noopLogger, msgs(800_000)) // the handler's coalesced flush
+        assert.equal(await saveSessionState(state, noopLogger, msgs(800_000)), true)
         const r = createSessionState()
         await restoreFromPersistence(r, "cp-integration", noopLogger, msgs(800_000))
         assert.equal(
@@ -1898,7 +1830,7 @@ describe("save-side cadence integration (F5)", () => {
         assert.equal(r.accumulationNeedsDerive, true)
     })
 
-    it("capacity-entry arms the flush; the coalesced flush persists activated/anchor", async () => {
+    it("capacity-entry arms persistence; the saved state persists activated/anchor", async () => {
         const state = createSessionState()
         state.sessionId = "cap-integration"
         state.modelContextLimit = 1_000_000
@@ -1913,7 +1845,7 @@ describe("save-side cadence integration (F5)", () => {
         assert.equal(state.accumulationAnchor, 950_000)
         assert.equal(state.persistPending, true, "capacity-entry armed the flush")
 
-        await flushPendingPersistence(state, noopLogger, msgs(950_000))
+        assert.equal(await saveSessionState(state, noopLogger, msgs(950_000)), true)
         const r = createSessionState()
         await restoreFromPersistence(r, "cap-integration", noopLogger, msgs(950_000))
         assert.equal(r.contextAwareness.activated, true)
@@ -1960,7 +1892,7 @@ describe("save-side cadence integration (F5)", () => {
         assert.equal(r.contextAwareness.managementPhaseActive, false, "PT not restored")
     })
 
-    it("E.12 reset-notice arms the flush; resetNoticeShown is persisted", async () => {
+    it("E.12 reset-notice arms persistence; resetNoticeShown is persisted", async () => {
         const state = createSessionState()
         state.sessionId = "e12-integration"
         state.contextAwareness.activated = true
@@ -1978,7 +1910,7 @@ describe("save-side cadence integration (F5)", () => {
         assert.equal(state.resetNoticeShown, true, "E.12 fired")
         assert.equal(state.persistPending, true, "E.12 armed the flush")
 
-        await flushPendingPersistence(state, noopLogger, [])
+        assert.equal(await saveSessionState(state, noopLogger, []), true)
         const r = createSessionState()
         await restoreFromPersistence(r, "e12-integration", noopLogger, [])
         assert.equal(r.resetNoticeShown, true, "resetNoticeShown persisted (partner present)")
