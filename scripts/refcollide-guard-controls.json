@@ -1,0 +1,146 @@
+[
+  {
+    "id": "RC_CAPTURE_REMOVED",
+    "file": "lib/ref-grammar.ts",
+    "from": "() => uncaptured(attempt((id) => id, exact)),",
+    "to": "() => attempt((id) => id, exact),",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: a captured minted ref is refused by",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_CAPTURE_REMOVED_PROMOTE",
+    "file": "lib/ref-grammar.ts",
+    "from": "() => uncaptured(attempt((id) => id, exact)),",
+    "to": "() => attempt((id) => id, exact),",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip under S=\\[read\\]: promote refuses the captured ref",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_CAPTURE_REMOVED_RESOLVER",
+    "file": "lib/ref-grammar.ts",
+    "from": "() => uncaptured(attempt((id) => id, exact)),",
+    "to": "() => attempt((id) => id, exact),",
+    "tests": ["tests/compound-refs.test.ts"],
+    "pattern": "^A6 .*each listed codomain class",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_CAPTURE_EVERY_RAW_HIT",
+    "file": "lib/ref-grammar.ts",
+    "from": "return competing.length === 0 ? hit : { kind: \"ambiguous\", candidateCount: competing.length + 1 }",
+    "to": "return { kind: \"ambiguous\", candidateCount: competing.length + 1 }",
+    "tests": ["tests/compound-refs.test.ts"],
+    "pattern": "^A6 .*each listed codomain class",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_CAPTURE_BELOW_FLOOR",
+    "file": "lib/ref-grammar.ts",
+    "from": "if (hit?.kind !== \"resolved\" || !prefixesAllowed) return hit",
+    "to": "if (hit?.kind !== \"resolved\") return hit",
+    "tests": ["tests/compound-refs.test.ts"],
+    "pattern": "^A6 .*each listed codomain class",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_ALIAS_DECLINE_REMOVED",
+    "file": "lib/commands/promote.ts",
+    "from": "const admittedRef = usableRef() ?? admitted ?? ref",
+    "to": "const admittedRef = admitted ?? ref",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip under S=\\[\\]: promoting the longer ref",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_REPORT_FIRST_BINDING",
+    "file": "lib/commands/promote.ts",
+    "from": "const admittedRef = usableRef() ?? admitted ?? ref",
+    "to": "const admittedRef = (usableRef(), admitted ?? ref)",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip under S=\\[\\]: promoting the longer ref",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_ALIAS_DUPLICATE_GRANT_REMOVED",
+    "file": "lib/commands/promote.ts",
+    "from": "    if (state.promotedCallIds.has(callID)) {\n        if (branch.kind !== \"compress-only\") usableRef()\n",
+    "to": "    if (state.promotedCallIds.has(callID)) {\n",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip under S=\\[read\\]: after message-scale promotion",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_ALIAS_EVERY_TYPED_REF",
+    "file": "lib/commands/promote.ts",
+    "from": "            if (mapped === callID && resolveRefToOccurrence(key, views.refs())?.callID === callID) return key",
+    "to": "            if (false) return key",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: an ordinary output promoted by a longer typed ref",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_ADVICE_UNVERIFIED",
+    "file": "lib/messages/certified-closure-valuation.ts",
+    "from": "    if (resolveCallIdFragment(fragment, siblings) !== callId) return null\n",
+    "to": "",
+    "tests": ["tests/cp058-l10e-agent-text.test.ts"],
+    "pattern": "a captured sibling ref is never offered",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_PROMOTE_MAPPED_AMBIGUITY_ADMITTED",
+    "file": "lib/commands/promote.ts",
+    "from": "        const ambiguity = ambiguousRefReject(ref, views.refs())\n        if (ambiguity) return { success: false, error: ambiguity }\n",
+    "to": "",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: identical stripped forms publish one ref for two outputs",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_PROMOTE_MAPPED_CAPTURE_ADMITTED",
+    "file": "lib/commands/promote.ts",
+    "from": "        const ambiguity = ambiguousRefReject(ref, views.refs())\n        if (ambiguity) return { success: false, error: ambiguity }\n",
+    "to": "",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: promotion refuses the captured key though the admission map holds it",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_POINTER_REMOVED",
+    "file": "lib/commands/promote.ts",
+    "from": "const fragment = minters.length === 1 ? unambiguousFragment(minters[0], siblings) : null",
+    "to": "const fragment = null",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: promotion refuses the captured key though the admission map holds it",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_POINTER_FOR_EVERY_MINTER",
+    "file": "lib/commands/promote.ts",
+    "from": "const fragment = minters.length === 1 ? unambiguousFragment(minters[0], siblings) : null",
+    "to": "const fragment = minters.length >= 1 ? unambiguousFragment(minters[0], siblings) : null",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: identical stripped forms publish one ref for two outputs",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_POINTER_UNVERIFIED",
+    "file": "lib/ref-grammar.ts",
+    "from": "        if (resolveCallIdFragment(candidate, siblingCallIDs) === callID) return candidate",
+    "to": "        return candidate",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: promotion refuses the captured key though the admission map holds it",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_EQUIVALENT_SELF_EXCLUSION",
+    "file": "lib/ref-grammar.ts",
+    "from": "const competing = siblingCallIDs.filter((id) => id !== hit.callID && prefix(stripCallIdPrefix(id)))",
+    "to": "const competing = siblingCallIDs.filter((id) => prefix(stripCallIdPrefix(id)))",
+    "tests": ["tests/compound-refs.test.ts", "tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^(A6 .*each listed codomain class|round trip)",
+    "expect": "survived"
+  }
+]

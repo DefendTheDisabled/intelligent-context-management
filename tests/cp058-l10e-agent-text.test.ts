@@ -33,6 +33,7 @@ import {
 } from "../lib/messages/certified-closure-valuation.js"
 import { createToolOutputRefResolver } from "../lib/messages/tool-output-ref-resolution.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
+import { mintCallIdFragment } from "../lib/ref-grammar.js"
 import {
     BODYLESS_CALL_ID,
     OPERATOR_ONLY_DIAGNOSIS,
@@ -128,6 +129,25 @@ describe("CP-ctx-058 L10e §C — the split holds in both directions", () => {
         }
         // POSITIVE CONTROL — without it the loop passes against an empty message.
         assert.ok(error.message.length > 60, "the agent must actually have been told something")
+    })
+})
+
+describe("CP-ctx-058 L10e §F — a captured sibling ref is never offered as the move", () => {
+    it("when the refused output's minted ref is another sibling's whole raw CallID, the agent gets the queue-level move", async () => {
+        // A mints `call_abcdef` (C forces the length), which is also B's whole raw CallID, so the
+        // resolver refuses it as ambiguous. Advising `preserve` with it would be advice that cannot succeed.
+        const collide = ["call_call_abcdef111", "call_abcdef", "call_call_abcdeg222"]
+        assert.equal(mintCallIdFragment(collide[0], collide), "call_abcdef", "PREMISE: the refused output mints the captured fragment")
+        const f = await stageBodylessSiblingRefusal({ bodyless: collide[0], retaining: [collide[1], collide[2]] })
+        let error: any
+        try {
+            await f.execute()
+        } catch (caught) {
+            error = caught
+        }
+        assert.ok(error, "the staged batch must refuse")
+        assert.equal(error.message, CERTIFIED_CLOSURE_AGENT_TEXT)
+        assert.doesNotMatch(error.message, /call_abcdef/, "no unusable handle reaches the agent")
     })
 })
 

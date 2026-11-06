@@ -51,7 +51,7 @@ import {
 // CP-ctx-060 DD-3 — the size helper `enumerate` and the `<context-topology>` grid already
 // share, so one occurrence renders `~1.1K` identically on every surface that names it.
 import { formatTopologyTokens } from "../messages/topology-surface"
-import { mintCallIdFragment } from "../ref-grammar"
+import { mintCallIdFragment, unambiguousFragment } from "../ref-grammar"
 import {
     createToolOutputRefResolver,
     type ToolOutputRefResolver,
@@ -356,6 +356,29 @@ function formatToolDescription(entry: ToolParameterEntry): string {
 const ABSENT_REJECT = (ref: string): string =>
     `${ref}: no matching tool part in the conversation.`
 
+/**
+ * The refusal of an identity-ambiguous compound ref, or null when the ref is not ambiguous.
+ *
+ * It uses compress `preserve`'s form, `ambiguous, N candidates`. When exactly one sibling minted
+ * the fragment, that sibling is the output `enumerate` listed under the ref, and an exact-raw
+ * capture has made its minted ref unusable. The refusal then also names the ref that resolves to
+ * that output alone, when `unambiguousFragment` finds one. Identical stripped twins have two
+ * minters, and a typed fragment no sibling minted has none, so neither names one.
+ */
+function ambiguousRefReject(ref: string, resolver: ToolOutputRefResolver): string | null {
+    const parent = resolver.resolveParent(ref)
+    if (parent.kind !== "parent") return null
+    const output = resolver.resolveOutput(parent.target)
+    if (output.kind !== "output-ambiguous") return null
+    const head = `${ref}: ambiguous, ${output.candidateCount} candidates`
+    const siblings = resolver.siblingCallIds(parent.target.parentMessageId)
+    const minters = siblings.filter((id) => mintCallIdFragment(id, siblings) === parent.target.fragment)
+    const fragment = minters.length === 1 ? unambiguousFragment(minters[0], siblings) : null
+    return fragment
+        ? `${head}; ${parent.target.messageRef}-${fragment} names the output listed under that ref.`
+        : `${head}.`
+}
+
 const UNCACHED_REJECT = (ref: string): string =>
     `${ref}: present in the conversation but not addressable by ref now; compress may still reach its containing message.`
 
@@ -498,10 +521,33 @@ function promoteCompoundRef(
         deliveryStep: () => number | undefined
     },
 ): { success: boolean; line?: string; error?: string } {
+    // An identity-ambiguous compound ref is refused before the admission map is read, so promotion
+    // answers it the way `preserve` and the body tools do. The map's binding cannot decide it: for
+    // identical stripped forms that binding is arbitrary. A message-scale expansion supplies its
+    // occurrence (`resolved`) and is not a submitted ref.
+    if (!resolved) {
+        const ambiguity = ambiguousRefReject(ref, views.refs())
+        if (ambiguity) return { success: false, error: ambiguity }
+    }
     // Resolve to callID: frozen map (authoritative this phase) then message scan. Retain the
     // occurrence proof so a real-but-uncached part earns a truthful cause.
     const occurrence = resolved?.occurrence ?? resolveRefToOccurrence(ref, views.refs())
     const callID = state.manageableIdMap.get(ref) ?? occurrence?.callID
+    // The ref an agent can use for this output where promotion mints no grant below. It is the first
+    // key the output holds that resolves back to it by identity. When none does, the submitted ref is
+    // admitted if it named this output uniquely. An exact-raw capture (`resolveCallIdFragmentDetailed`)
+    // leaves the minted key one every body tool refuses as ambiguous. Without this, a duplicate grant
+    // or an ordinary decline would leave no body-tool route to an output the agent's own ref singles
+    // out, or would hand back the refused key.
+    const usableRef = (): string | null => {
+        if (resolved || !callID) return null
+        for (const [key, mapped] of state.manageableIdMap) {
+            if (mapped === callID && resolveRefToOccurrence(key, views.refs())?.callID === callID) return key
+        }
+        if (occurrence?.callID !== callID || state.manageableIdMap.has(ref)) return null
+        state.manageableIdMap.set(ref, callID)
+        return ref
+    }
     if (!callID) {
         // Defect-1 fix: bare `ref not found` asserted a false identity — the ref may be
         // perfectly well-formed and name a real part that simply is not listed, which is the
@@ -577,6 +623,7 @@ function promoteCompoundRef(
     // A duplicate grant is not ordinary eligibility. Key directly on the one authority datum
     // after form consultation so managed and compress-only forms cannot re-mint.
     if (state.promotedCallIds.has(callID)) {
+        if (branch.kind !== "compress-only") usableRef()
         return { success: false, error: alreadyPromotedOutput(ref, branch) }
     }
 
@@ -604,7 +651,8 @@ function promoteCompoundRef(
         // under an unprotected configuration, been left out of an entry map built while a grant
         // was still required. Admit through the same collision-aware path as list construction,
         // but mint no protection grant and emit no capacity delta from this decline.
-        const admittedRef = admitManageableCallID(state, callID, messages) ?? ref
+        const admitted = admitManageableCallID(state, callID, messages)
+        const admittedRef = usableRef() ?? admitted ?? ref
         return branch.kind === "raw-special"
             ? {
                   success: false,
