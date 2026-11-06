@@ -166,14 +166,27 @@ export function processConditionals(template: string, flags: ToolFlags): string 
     return result.replace(/\n([ \t]*\n)+/g, "\n\n").trim()
 }
 
+/** The prompt is a pure function of these booleans and the generated constants, so it is rendered
+ * once per distinct flag set (CP-ctx-074 §2.4) and reused; a process sees a handful of sets. */
+const renderedSystemPrompts = new Map<string, string>()
+
 export function renderSystemPrompt(flags: ToolFlags): string {
+    const key = JSON.stringify(
+        Object.keys(flags)
+            .sort()
+            .map((name) => [name, flags[name as keyof ToolFlags]]),
+    )
+    const cached = renderedSystemPrompts.get(key)
+    if (cached !== undefined) return cached
     // Mode isolation: only the active mode's prompt is appended.
-    // Agent never sees the other mode's instructions — no mode boundaries to navigate.
+    // Agent never sees the other mode's instructions - no mode boundaries to navigate.
     const modePrompt = (
         flags.modeCompact ? MODE_COMPACT : flags.modeOptimize ? MODE_OPTIMIZE : MODE_CYCLIC
     ).replace("{{assessment-checkpoint-protocol}}", ASSESSMENT_CHECKPOINT_PROTOCOL.trim())
     const systemBase = processConditionals(SYSTEM_PROMPT, flags)
-    return systemBase + "\n\n" + modePrompt.trim()
+    const rendered = systemBase + "\n\n" + modePrompt.trim()
+    renderedSystemPrompts.set(key, rendered)
+    return rendered
 }
 
 const PROMPTS: Record<string, string> = {

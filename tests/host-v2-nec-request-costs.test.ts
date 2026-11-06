@@ -11,6 +11,7 @@ import type { Logger } from "../lib/logger"
 import { createIcmV2DriverServices } from "../lib/host/v2/driver-services"
 import { createIcmV2Owner } from "../lib/host/v2/owner"
 import { labelGrowthScope } from "../lib/host/v2/accounting"
+import { renderSystemPrompt } from "../lib/prompts"
 import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compression"
 import { buildManagementActiveView } from "../lib/messages/target-classification"
 import type { ContextDomain } from "../lib/host/v2/owner-contract"
@@ -167,6 +168,32 @@ test("necw2: a long session's carried input-price cache keeps only the current c
     // adds to an encrypted-reasoning message still in the request (v1 reads the same number from
     // each stored message's step-finish usage). It grows with readings, never with attempts.
     assert.equal(t.slot.accounting!.reasoning?.size, steps + 1, "one entry per reading (the fixture's own plus each step)")
+})
+
+// Recheck §7.7 (outer 8114d03): the system prompt was re-rendered on every context call (~0.17 ms
+// and a 23K-character string each, measured), though CP §2.4 says it is cached by flags.
+test("necw2: the system prompt renders once per distinct flag set", () => {
+    const flags = { prune: true, distill: false, compress: true, executeManagement: true, contextAwareness: true,
+        modeCompact: true, taskCompressAnchored: true }
+    const replace = String.prototype.replace
+    let calls = 0
+    String.prototype.replace = function (this: string, ...args: any[]) {
+        calls++
+        return (replace as any).apply(this, args)
+    } as typeof replace
+    let first: string, second: string, other: string, rendering: number, reuse: number, change: number
+    try {
+        first = renderSystemPrompt({ ...flags }); rendering = calls; calls = 0
+        second = renderSystemPrompt({ ...flags }); reuse = calls; calls = 0
+        other = renderSystemPrompt({ ...flags, compress: false }); change = calls
+    } finally {
+        String.prototype.replace = replace
+    }
+    assert.ok(rendering > 0, "calibration: a first render runs the conditional pass")
+    assert.equal(reuse, 0, "the same flags reuse the rendered prompt")
+    assert.equal(second, first)
+    assert.ok(change > 0, "a flag change renders again")
+    assert.notEqual(other, first)
 })
 
 test("R8: a fork child's R-83 check runs on its first warm load and after invalidation, not every step", async () => {
