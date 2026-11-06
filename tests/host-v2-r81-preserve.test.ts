@@ -21,6 +21,7 @@ import * as retainedOrdinary from "../lib/state/ordinary-accounting"
 import * as retainedOverflow from "../lib/messages/overflow-protection"
 import * as retainedSiblings from "../lib/messages/certified-closure-valuation"
 import * as retainedEpoch from "./ordinary-epoch-fixture"
+import { checkSession as v1CheckSession } from "./v1-sidecar-save"
 
 const logger: any = { debug() {}, info() {}, warn() {}, error() {}, forSession: () => logger }
 const retained: Engine = Object.assign(
@@ -30,6 +31,9 @@ const retained: Engine = Object.assign(
     // The retained handler takes its raw messages through the tool context's policy view (S-31);
     // this harness supplies them from its own transcript, as v1's fetch did.
     { createCompressTool: kernelCompressTool },
+    // v1's installing-caller compaction check left the 3.x line (necessity N3); this harness runs
+    // v1's own copy on both engines (no compaction in these transcripts, so it changes nothing).
+    { checkSession: v1CheckSession },
 )
 
 const mid = (name: string) => `msg_r81_${name}` as StoredRow["message"]["id"]
