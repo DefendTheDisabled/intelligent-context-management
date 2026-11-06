@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { createSessionState } from "../lib/state/state.js"
 import { deriveCurrentCompressionSnapshot } from "../lib/messages/apply-management.js"
+import { buildUnrenderableBlocksWarning } from "../lib/state/compress-journal.js"
 import { analyzeTokens, handleContextCommand } from "../lib/commands/context.js"
 import { handleStatsCommand } from "../lib/commands/stats.js"
 import { handleHelpCommand } from "../lib/commands/help.js"
@@ -193,10 +194,14 @@ describe("CP-ctx-051 lane E — truthful human surfaces", () => {
         )
     })
 
-    // RETIRED (v1-only): "the unrenderable warning distinguishes exact restoration from legacy
-    // residual". Its text builder, `buildUnrenderableBlocksWarning`, had no 3.x caller: v1's
-    // transform drained `pendingUnrenderableBlockIds` into that operator warning, and 3.x has no
-    // drain (necessity recheck N4; flagged for parity in the removal ledger). Canonical v1 keeps it.
+    // v1's own expectations (V tests/human-surfaces.test.ts:196-202); 3.x drains it again (fu1 F-17).
+    it("the unrenderable warning distinguishes exact restoration from legacy residual", () => {
+        const text = buildUnrenderableBlocksWarning([1, 4])
+        assert.match(text, /b1, b4/)
+        assert.match(text, /source messages return/)
+        assert.match(text, /may keep source messages omitted without its summary/)
+        assert.match(text, /Nothing is deleted/)
+    })
 
     it("native forks carry or drop whole units, without a v1 reduced-carry/view-repair toast", async () => {
         // CP074 §2.13 retires v1 custody. Exercise the replacement guarantee in both directions;

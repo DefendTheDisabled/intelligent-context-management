@@ -23,6 +23,7 @@ import type { LifecycleEvent } from "./owner-contract"
 import type { FloorFacts, FloorReceipt } from "./floor"
 import { buildOverflowWarnings } from "../../messages/overflow-protection"
 import { COMMIT_DEGRADED_USER_WARNING } from "../../state/bind"
+import { buildUnrenderableBlocksWarning } from "../../state/compress-journal"
 
 /** The ACF additions are structural: published stock SDK declarations omit them. */
 export interface IcmV2ContextEvent {
@@ -681,6 +682,15 @@ export function createIcmV2RequestDriver(options: {
                 logger(input.sessionID).debug("Degraded commit reported to the operator", { events: state.pendingDegradeWarnings })
                 state.pendingDegradeWarnings = 0
                 void options.warn(COMMIT_DEGRADED_USER_WARNING)
+            }
+            // F-17, v1's next drain (V `lib/hooks.ts:3087-3092`): blocks the policy read newly
+            // suppressed (once per block per process, `noteUnrenderableBlocks`) become ONE operator
+            // warning naming them all, on the same channel.
+            if (current(input.sessionID, entry, state) && state.pendingUnrenderableBlockIds.length > 0) {
+                const blockIds = [...state.pendingUnrenderableBlockIds]
+                state.pendingUnrenderableBlockIds = []
+                logger(input.sessionID).warn("Unrenderable compression blocks reported to the operator", { blockIds })
+                void options.warn(buildUnrenderableBlocksWarning(blockIds))
             }
             await snapshot
         },

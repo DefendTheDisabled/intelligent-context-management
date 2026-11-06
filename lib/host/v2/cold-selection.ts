@@ -17,7 +17,7 @@ import { enrollmentReading, loadIcmV2State } from "./loaded-state"
 import { applyPolicyHistory, resetCompactedPolicy, restorePolicyHistory } from "./lifecycle"
 import { readPolicyRecordGraph, readRecordHistory, policyRecords } from "./records/read"
 import { CorePreInstallRefusal } from "./records/errors"
-import type { AppliedCallSelection, SelectAppliedCalls } from "./applied-call-policy"
+import { suppressedBlocks, type AppliedCallSelection, type SelectAppliedCalls } from "./applied-call-policy"
 import type { ContextDomain, PreRenderFacts, View } from "./owner-contract"
 import type { IcmV2OwnerSession } from "./owner"
 import { observeReadingCurrency } from "../../state/reading-provenance"
@@ -53,7 +53,7 @@ const noJournal = () => ({ changes: [], postReadingOutputGrowth: 0, postReadingR
 function selection(state: NonNullable<IcmV2OwnerSession["policy"]>): AppliedCallSelection {
     const counter = unwrapCounter(activeOrdinaryCounter(state))
     return { counter: { kind: counter.profileId, count: (text) => counter.count(text),
-        countBatch: (texts) => counter.countBatch(texts) }, suppressed: new Set(state.pendingUnrenderableBlockIds) }
+        countBatch: (texts) => counter.countBatch(texts) }, suppressed: suppressedBlocks(state) }
 }
 
 /** No owner, publication, getter alias, writer, phase clock or retained raw material. The

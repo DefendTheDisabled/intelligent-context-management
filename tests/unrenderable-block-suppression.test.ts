@@ -35,6 +35,7 @@ let deriveCompressionSnapshot: any
 let assertRenderable: any
 let composeCompressionJournal: any
 let legacyOmitFloor: any
+let buildUnrenderableBlocksWarning: any
 let UnrenderableCompressionError: any
 let buildRawMessageIndex: any
 let defaultConfig: any
@@ -60,6 +61,7 @@ before(async () => {
         assertRenderable,
         composeCompressionJournal,
         legacyOmitFloor,
+        buildUnrenderableBlocksWarning,
         UnrenderableCompressionError,
     } = await import("../lib/state/compress-journal.js"))
     ;({ buildRawMessageIndex } = await import("../lib/messages/active-representation.js"))
@@ -571,7 +573,14 @@ describe("F-17 unrenderable blocks suppress per-block, never per-session", () =>
         })
     })
 
-    // RETIRED (v1-only): "the warning distinguishes exact restoration from legacy residual". Its
-    // text builder had no 3.x caller (v1's transform drained `pendingUnrenderableBlockIds` into it;
-    // 3.x has no drain), so it left lib (necessity recheck N4). The suppression itself is above.
+    // v1's own expectations (V tests/unrenderable-block-suppression.test.ts:576-583). 3.x drains the
+    // report at `prepared` again (fu1 F-17; tests/host-v2-degrade-warning.test.ts compares the drain).
+    it("the warning distinguishes exact restoration from legacy residual", () => {
+        const text = buildUnrenderableBlocksWarning([1, 4])
+        assert.match(text, /b1, b4/)
+        assert.match(text, /source messages return/)
+        assert.match(text, /may keep source messages omitted without its summary/)
+        assert.match(text, /Nothing is deleted/)
+        assert.match(text, /renders again as soon as its anchor message is present/)
+    })
 })
