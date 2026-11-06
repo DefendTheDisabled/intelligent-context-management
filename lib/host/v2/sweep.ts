@@ -19,12 +19,12 @@ import { getDisplayCeiling } from "../../shared-utils"
 import { CorePreInstallRefusal } from "./records/errors"
 import { operatorBoundSeq } from "./records/compile"
 
-/** v1's decline text when no reading can value the application (`commands/sweep.ts`). */
 /** A session loaded for a command (a restart) has its history but no accounting yet: the kernel
  * credits an application only against a reading this process prepared, which the session's next
  * request supplies. Said plainly, with what to do, rather than v1's no-reading text. */
 export const SWEEP_BEFORE_PREPARATION =
     "Nothing swept: ICM has not prepared a request in this session since OpenCode started. Send a message in it, then run /icm sweep again."
+/** v1's decline text when no reading can value the application. */
 const NO_READING =
     "Nothing swept: the current request has no accepted provider reading in the same ordinary counter epoch."
 

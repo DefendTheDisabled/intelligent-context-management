@@ -12,13 +12,10 @@ import { updateContextUsage } from "../lib/hooks.js"
 import {
     createTestSessionState as createRawSessionState,
     establishTestOrdinaryEpoch,
-    observeTestReadingRequest,
 } from "./ordinary-epoch-fixture.js"
-import { handleSweepCommand } from "../lib/commands/sweep.js"
+import { nativeSweep } from "./native-sweep-fixture.js"
 import { getDisplayCeiling } from "../lib/shared-utils.js"
 import type { PostManagementBaseline } from "../lib/state/types.js"
-import { buildOrdinaryCounterEpoch, LEGACY_STRUCTURE_REVISION } from "../lib/state/ordinary-counter-epoch.js"
-import { hostSessionClient } from "./host-session-fixture.js"
 
 const createSessionState = (): any => {
     const state = createRawSessionState()
@@ -780,11 +777,10 @@ describe("validateRestoredBaseline (MED-2 consume)", () => {
 })
 
 // ================================================================
-// T1 — sweep self-arm (handleSweepCommand); the one site with no prior coverage
+// T1 - sweep self-arm (the native /icm sweep; necessity N3 retired v1's handler)
 // ================================================================
-describe("T1 sweep self-arm (handleSweepCommand)", () => {
+describe("T1 sweep self-arm (native /icm sweep)", () => {
     const sweepLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
-    const sweepClient: any = { session: { prompt: async () => ({}) } }
     const sweepConfig: any = {
         commands: { protectedTools: [] },
         protectedFilePatterns: [],
@@ -851,16 +847,7 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
                 parts: [toolPart("t1"), toolPart("t2")],
             },
         ]
-        await handleSweepCommand({
-            client: { session: { ...sweepClient.session, messages: async () => ({ data: messages }) } },
-            state,
-            config: sweepConfig,
-            logger: sweepLogger,
-            sessionId: "ses_sweep",
-            messages,
-            args: ["2"], // last-2 mode (deterministic)
-            workingDirectory: "",
-        } as any)
+        await nativeSweep({ state, config: sweepConfig, logger: sweepLogger, messages, args: ["2"] }) // last-2 mode
 
         const b = state.contextAwareness.postManagementBaseline
         assert.ok(b, "sweep self-armed a baseline")
@@ -880,243 +867,11 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
         )
     })
 
-    it("declines request-B/reading-A before representation, stats, baseline, or persistence mutation", async () => {
-        const modelA = {
-            providerId: "anthropic",
-            modelId: "alias-a",
-            apiModelId: "claude-opus-5",
-        }
-        const state = createSessionState()
-        establishTestOrdinaryEpoch(state, modelA)
-        state.modelLimitsFor = {
-            providerId: "anthropic",
-            modelId: "alias-b",
-            apiModelId: "claude-sonnet-5",
-        }
-        state.modelContextLimit = 1_000_000
-        state.contextAwareness.usableCapacity = 1_000_000
-        state.contextAwareness.lastTokenCount = 200_000
-        state.stats.totalManageTokens = 91
-        const messages: any[] = [
-            {
-                info: {
-                    id: "u-b",
-                    sessionID: "ses_sweep_mismatch", // Actual prompt identity, not an ambient user-role fragment.
-                    role: "user",
-                    time: { created: 100 },
-                    model: { providerID: "anthropic", modelID: "alias-b" },
-                    agent: "build",
-                },
-                parts: [{ type: "text", text: "switch" }],
-            },
-            {
-                info: {
-                    id: "a-old",
-                    role: "assistant",
-                    providerID: "anthropic",
-                    modelID: "alias-a",
-                    time: { created: 90 },
-                    tokens: {
-                        input: 199_900,
-                        output: 100,
-                        reasoning: 0,
-                        cache: { read: 0, write: 0 },
-                    },
-                },
-                parts: [toolPart("t1")],
-            },
-        ]
-        const prompts: string[] = []
-        const client: any = {
-            ...hostSessionClient(messages),
-        }
-        client.session.prompt = async (request: any) => prompts.push(request.body.parts[0].text)
-        const before = {
-            epoch: state.ordinaryCounterEpoch,
-            reading: structuredClone(state.ordinaryReadingIdentity),
-            manage: Object.keys(state.outputAuthority.outputs.revisions).sort(),
-            stats: structuredClone(state.stats),
-            baseline: structuredClone(state.contextAwareness.postManagementBaseline),
-            persistPending: state.persistPending,
-        }
-
-        await handleSweepCommand({
-            client,
-            state,
-            config: sweepConfig,
-            logger: sweepLogger,
-            sessionId: "ses_sweep_mismatch",
-            messages,
-            args: ["1"],
-            workingDirectory: "",
-        } as any)
-
-        assert.match(prompts.join("\n"), /Nothing swept: the current request has no accepted provider reading/)
-        assert.deepEqual(
-            {
-                epoch: state.ordinaryCounterEpoch,
-                reading: state.ordinaryReadingIdentity,
-                manage: Object.keys(state.outputAuthority.outputs.revisions).sort(),
-                stats: state.stats,
-                baseline: state.contextAwareness.postManagementBaseline,
-                persistPending: state.persistPending,
-            },
-            before,
-        )
-    })
-
-    it("preserves a matching legacy held baseline while sweep establishes its exact epoch", async () => {
-        const modelA = {
-            providerId: "anthropic",
-            modelId: "alias-a",
-            apiModelId: "claude-opus-5",
-        }
-        const state = createSessionState()
-        state.sessionId = "ses_sweep_legacy"
-        await observeTestReadingRequest(state, "a-legacy", modelA)
-        state.ordinaryCounterEpoch = null
-        state.ordinaryReadingIdentity = null
-        state.stats.counterEpoch = "legacy-unscoped"
-        state.modelLimitsFor = modelA
-        state.modelContextLimit = 1_000_000
-        state.contextAwareness.usableCapacity = 1_000_000
-        state.contextAwareness.lastTokenCount = 220_000
-        state.contextAwareness.lastTokenCountProvenance = "derived"
-        state.contextAwareness.postManagementBaseline = {
-            active: true,
-            baselineCount: 220_000,
-            baselineUsagePct: 22,
-            anchorMessageId: "a-legacy",
-            anchorCreatedAt: 200,
-            overflowReasoningCarry: 17,
-        }
-        state.contextAwareness.overflowReasoningCarry = 17
-        state.postManagementBaselineNeedsValidation = true
-        state.accumulationCounter = 999
-        state.accumulationAnchor = 180_000
-        state.accumulationNeedsDerive = true
-        const messages: any[] = [
-            {
-                info: {
-                    id: "u-a",
-                    role: "user",
-                    time: { created: 100 },
-                    model: { providerID: "anthropic", modelID: "alias-a" },
-                    agent: "build",
-                },
-                parts: [{ type: "text", text: "continue" }],
-            },
-            {
-                info: {
-                    id: "a-legacy",
-                    role: "assistant",
-                    providerID: "anthropic",
-                    modelID: "alias-a",
-                    time: { created: 200 },
-                    tokens: {
-                        input: 199_900,
-                        output: 100,
-                        reasoning: 17,
-                        cache: { read: 0, write: 0 },
-                    },
-                },
-                parts: [toolPart("t1", "legacy held sweep output ".repeat(200))],
-            },
-        ]
-
-        await handleSweepCommand({
-            client: hostSessionClient(messages),
-            state,
-            config: sweepConfig,
-            logger: sweepLogger,
-            sessionId: "ses_sweep_legacy",
-            messages,
-            args: ["1"],
-            workingDirectory: "",
-        } as any)
-
-        assert.equal(state.ordinaryCounterEpoch,
-            buildOrdinaryCounterEpoch(modelA, undefined, LEGACY_STRUCTURE_REVISION),
-            "sweep preserves the pre-binding HOLD's historical arithmetic rather than relabelling it v3")
-        assert.equal(state.stats.counterEpoch, state.ordinaryCounterEpoch)
-        assert.equal(
-            state.contextAwareness.postManagementBaseline?.baselineCount,
-            220_000 - state.stats.totalManageTokens,
-            "sweep subtracts from the preserved held estimate rather than the lower raw reading",
-        )
-        assert.equal(state.contextAwareness.overflowReasoningCarry, 17)
-        assert.equal(state.postManagementBaselineNeedsValidation, false)
-        assert.equal(state.accumulationCounter, 0)
-        assert.equal(state.accumulationAnchor, undefined)
-        assert.equal(state.accumulationAnchorNeedsReset, true)
-    })
-
-    it("synchronizes a completed B reading before sweep and resets the old stats group", async () => {
-        const modelA = {
-            providerId: "anthropic",
-            modelId: "alias-a",
-            apiModelId: "claude-opus-5",
-        }
-        const modelB = {
-            providerId: "anthropic",
-            modelId: "alias-b",
-            apiModelId: "claude-sonnet-5",
-        }
-        const state = createSessionState()
-        state.sessionId = "ses_sweep_transition"
-        await observeTestReadingRequest(state, "b-done", modelB)
-        establishTestOrdinaryEpoch(state, modelA)
-        state.modelLimitsFor = modelB
-        state.modelContextLimit = 1_000_000
-        state.contextAwareness.usableCapacity = 1_000_000
-        state.contextAwareness.lastTokenCount = 200_000
-        state.stats.totalManageTokens = 10_000
-        const messages: any[] = [
-            {
-                info: {
-                    id: "u-b",
-                    role: "user",
-                    time: { created: 100 },
-                    model: { providerID: "anthropic", modelID: "alias-b" },
-                    agent: "build",
-                },
-                parts: [{ type: "text", text: "switch" }],
-            },
-            {
-                info: {
-                    id: "b-done",
-                    role: "assistant",
-                    providerID: "anthropic",
-                    modelID: "alias-b",
-                    time: { created: 200 },
-                    tokens: {
-                        input: 199_900,
-                        output: 100,
-                        reasoning: 13,
-                        cache: { read: 0, write: 0 },
-                    },
-                },
-                parts: [toolPart("t1", "substantial swept output ".repeat(200))],
-            },
-        ]
-
-        await handleSweepCommand({
-            client: hostSessionClient(messages),
-            state,
-            config: sweepConfig,
-            logger: sweepLogger,
-            sessionId: "ses_sweep_transition",
-            messages,
-            args: ["1"],
-            workingDirectory: "",
-        } as any)
-
-        assert.equal(state.ordinaryCounterEpoch, buildOrdinaryCounterEpoch(modelB))
-        assert.deepEqual(state.ordinaryReadingIdentity, modelB)
-        assert.equal(state.contextAwareness.overflowReasoningCarry, 13)
-        assert.equal(state.stats.counterEpoch, state.ordinaryCounterEpoch)
-        assert.ok(state.stats.totalManageTokens > 0)
-        assert.ok(state.stats.totalManageTokens < 10_000, "old stats group was reset before credit")
-        assert.equal(state.contextAwareness.postManagementBaseline?.anchorMessageId, "b-done")
-    })
+    // RETIRED (necessity N3), v1-only, canonical v1 keeps them: "declines request-B/reading-A
+    // before representation, stats, baseline, or persistence mutation", "preserves a matching
+    // legacy held baseline while sweep establishes its exact epoch" and "synchronizes a completed
+    // B reading before sweep and resets the old stats group" drove handleSweepCommand's own
+    // reading-currency re-binding. On v2 the accounting kernel owns currency and transitions; the
+    // native sweep declines without an established epoch and maps a kernel refusal
+    // (host-v2-nec-sweep), and installs the accepted stats epoch with its credit.
 })

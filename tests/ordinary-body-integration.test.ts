@@ -45,13 +45,13 @@ import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { bindCommitCandidate } from "../lib/state/bind.js"
 import { projectPostInstallState } from "../lib/tools/execute.js"
 import { capturePreApplyEvidence } from "../lib/state/reset-eligibility.js"
-import { preflightOverflowAccounting, updateContextUsage } from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
 import { cloneStateForValuation } from "../lib/tools/projection-queue-valuation.js"
 import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind.js"
 import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
 import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection.js"
 import { measureMessageTokensFor } from "../lib/tools/compress.js"
-import { handleSweepCommand } from "../lib/commands/sweep.js"
+import { nativeSweep } from "./native-sweep-fixture.js"
 import { estimateTokensBatch } from "../lib/token-utils.js"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
 import { projectOverflow } from "../lib/messages/overflow-protection.js"
@@ -65,7 +65,6 @@ import {
 } from "../lib/state/persistence.js"
 import { serializeCandidateV7 } from "../lib/state/output-authority-transaction-candidate.js"
 import { historicalV6Snapshot } from "./output-authority-fixtures.js"
-import { hostSessionClient } from "./host-session-fixture.js"
 import { establishTestAcceptedReading } from "./ordinary-epoch-fixture.js"
 import type {
     ActiveRepresentationTable,
@@ -1155,67 +1154,12 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
     // arm/HOLD/release/reset cases above remain; current accepted applications,
     // restoration and restart have host-v2-accounting-kernel/HOLD and host-v2-floor/C9.
 
-    it("prices a direct sweep in the selected counter and rebases on raw input", async () => {
-        const { registry: counters } = await registry()
-        const state = acceptedState(counters)
-        state.agentName = "test-agent"
-        state.resolvedMode = "optimize"
-        const user = {
-            info: {
-                id: "u1",
-                sessionID: state.sessionId,
-                role: "user",
-                time: { created: 50 },
-                agent: "test-agent",
-                model: { providerID: "anthropic", modelID: "opus-alias" },
-            },
-            parts: [{ type: "text", text: "sweep" }],
-        } as unknown as WithParts
-        const reading = assistant(state, "a1", 100)
-        reading.parts.unshift({
-            type: "tool",
-            id: "sweep-part",
-            callID: "sweep-call",
-            tool: "read",
-            state: { status: "completed", input: {}, output: "PERTURB swept body", time: { start: 1, end: 2 } },
-        } as any)
-        await handleSweepCommand({
-            client: hostSessionClient([user, reading]),
-            state,
-            config: testConfig(),
-            logger: noopLogger,
-            sessionId: state.sessionId!,
-            messages: [user, reading],
-            args: ["1"],
-            workingDirectory: "",
-        } as any)
-        // CP-ctx-058 L6b — RE-HOMED, and it lands on a term that answers the question more
-        // directly than the twin did. The retired `notEqual(ordinaryCount, legacyCount)` proved
-        // that the sweep had priced the swept body with the SELECTED counter rather than the
-        // Claude-2 one — inferred from the two figures disagreeing, which only worked because the
-        // fixture's "PERTURB" body makes them disagree by 7. §5.5 row 2's `contextCountBasis`
-        // states it outright: `basisId` is "what counted this value". Asserted positively against
-        // the modern profile id, since an inequality across two id formats would pass vacuously.
-        assert.equal(state.contextCountBasis?.basisId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
-
-        // ⚠ CP-ctx-058 L6b — MEASURED, and it RETIRES a claim rather than re-homing it. The old
-        // second half asserted `ordinaryCounterpart.baseline === null` after an awareness-disabled
-        // raw preflight. Re-homing that onto the real sticky baseline was tried and came back
-        // FALSE: `postManagementBaseline` is still {active:true, baselineCount:79996,
-        // anchorMessageId:'a1'} at this point.
-        //
-        // So the pair's baseline was NOT a faithful mirror of the real one — it had its own
-        // lifecycle, and "clears the pair baseline" was a claim about the pair's copy. That claim
-        // retires with the pair; asserting it of `postManagementBaseline` would pin a falsehood.
-        //
-        // The re-home IS sound on the overflow paths, where it was checked the same way and held:
-        // see "uses the ordinary base after real HOLD" and "retains the valid baseline branch
-        // across an actual overflow write", both of which assert the real baseline is undisturbed
-        // and both of which pass. Two of three re-homes verified, one falsified — recorded so a
-        // successor does not re-attempt the third.
-        preflightOverflowAccounting(state, testConfig(false), noopLogger, [user, reading])
-        assert.equal(state.contextAwareness.lastTokenCountProvenance, "measured")
-    })
+    // RETIRED (necessity N3): "prices a direct sweep in the selected counter and rebases on raw
+    // input" drove v1's handleSweepCommand reading-currency re-binding (its setContextCount
+    // basis) and v1's raw preflightOverflowAccounting, both retired from the 3.x line; canonical
+    // v1 keeps the test. The native sweep values in the selected counter
+    // (cp058-l9r-sweep-producer, through runNativeSweep) and installs the kernel's accepted
+    // credit and baseline (host-v2-nec-sweep).
 
     it("saves modern numeric continuity (CP-ctx-068 R2), still hides tagged stats, and holds then releases after restart", async () => {
         const { registry: counters } = await registry()
@@ -1569,7 +1513,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
 /**
  * CP-ctx-058 L1b-ii — each ingress prepares its dependencies before its synchronous region.
  *
- * These drive the REAL producers (`restoreFromPersistence`, `handleSweepCommand`) against a
+ * These drive the REAL producers (`restoreFromPersistence`, the native sweep) against a
  * registry whose engine is registered but NOT loaded, which is the only state in which an ingress
  * has anything to do. The load-bearing assertion in each is `synchronousFallbacks()` being empty:
  * the counts are correct either way, so a wrong implementation still returns usable numbers — what
@@ -1717,18 +1661,9 @@ async function lazyRegistry(opts: { failing?: boolean; routes?: Map<string, any>
             },
         } as any)
 
-        // Sweep can be a session's FIRST actual use, reaching counting through neither
-        // `updateContextUsage` nor `preflightOverflowAccounting`.
-        await handleSweepCommand({
-            client: hostSessionClient([user, reading]),
-            state,
-            config: testConfig(),
-            logger: noopLogger,
-            sessionId: state.sessionId!,
-            messages: [user, reading],
-            args: ["1"],
-            workingDirectory: "",
-        } as any)
+        // Sweep can be a session's FIRST actual use, reaching counting through no other ingress.
+        // The native /icm sweep (necessity N3 retired v1's handler from the 3.x line).
+        await nativeSweep({ state, config: testConfig(), logger: noopLogger, messages: [user, reading], args: ["1"] })
 
         assert.equal(counts.async, 1, "the sweep ingress must prepare, asynchronously")
         assert.equal(counts.sync, 0)

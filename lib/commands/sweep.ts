@@ -1,6 +1,7 @@
 /**
- * ICM Sweep command handler.
- * Removes tool outputs since the last user message, or the last N tools.
+ * ICM sweep: v1's selection, valuation and report, used by the native `/icm sweep`
+ * (`lib/host/v2/sweep.ts`), which commits through Core. Removes tool outputs since the last user
+ * message, or the last N tools.
  *
  * Usage:
  *   /icm sweep        - Remove all tools since the previous user message
@@ -16,49 +17,15 @@ import { buildRawMessageIndex, classifyOperation } from "../messages/active-repr
 import type { Logger } from "../logger"
 import type { SessionState, WithParts, ToolParameterEntry } from "../state"
 import type { PluginConfig } from "../config"
-import { sendIgnoredMessage } from "../ui/notification"
 import { formatManagedItemsList } from "../ui/utils"
-import { getCurrentParams, calculateToolTokenReductions } from "../token-utils"
+import { calculateToolTokenReductions } from "../token-utils"
 import { buildToolIdList, isIcmTurnBoundaryMessage } from "../messages/utils"
-import { markPersistPending, saveSessionState } from "../state/persistence"
-import { recordAccumulationZeroing } from "../state/accumulation-zeroing"
-import {
-    armPostManagementBaseline,
-    findLastAssistantMessage,
-} from "../state/post-management-baseline"
-import { isMessageOutsideModelView, getLastUserMessage, getDisplayCeiling } from "../shared-utils"
+import { isMessageOutsideModelView, getLastUserMessage } from "../shared-utils"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { syncToolCache } from "../state/tool-cache"
 import { isStepProtected } from "../state/utils"
-import { selectProviderReading } from "../messages/sync"
-import {
-    rekeyOrdinaryEpochState,
-    prepareStatsForPositiveCredit,
-    logOrdinaryEpochObservation,
-} from "../state/ordinary-counter-epoch"
-import {
-    observeReadingCurrency,
-    owningRequestMatchesReading,
-    sameAcceptedReadingBinding,
-} from "../state/reading-provenance"
-import { setContextCount } from "../state/context-count"
-import { recomposeStagedPlan } from "../state/bind"
-import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
-import { prepareOrdinaryDependencies } from "../state/ordinary-accounting"
-import { checkSession } from "../state/state"
-import { isUnfinishedCompactionSummary } from "../state/compaction-timestamp"
-
-export interface SweepCommandContext {
-    client: any
-    state: SessionState
-    config: PluginConfig
-    logger: Logger
-    sessionId: string
-    messages: WithParts[]
-    args: string[]
-    workingDirectory: string
-}
+import { prepareStatsForPositiveCredit } from "../state/ordinary-counter-epoch"
 
 interface SweepSkippedCounts {
     managed: number
@@ -227,248 +194,7 @@ export type SweepSelection =
           active: ReturnType<typeof buildManagementActiveView>
       }
 
-export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void> {
-    const { client, config, logger, sessionId, args, workingDirectory } = ctx
-    const response = await client.session.messages({ path: { id: sessionId } })
-    const messages: WithParts[] = response.data
-    if (!Array.isArray(messages)) throw new Error("Sweep refused: fresh raw messages unavailable")
-    // CP-ctx-068 R3 step 4 — process a completed compaction on the state sweep was GIVEN, before
-    // the detached candidate, its views and its eligibility are built. Sweep's save point is the
-    // raw tail, so without this an older-style sweep run after a new compaction and before any
-    // model request would save the pre-compaction state together with marks dated after the
-    // summary — a mixed state restore would read as processed. Every return below, the no-target
-    // one and each refusal included, therefore also processes the compaction.
-    await checkSession(ctx.state, logger, messages)
-    const state = detachSweepState(ctx.state)
-
-    // CP-ctx-058 L1b-ii — SWEEP INGRESS. `handleSweepCommand` is async, but everything from
-    // `syncToolCache` below is synchronous, and sweep is the one ingress that can be a session's
-    // FIRST actual use — reaching counting through neither `updateContextUsage` nor
-    // `preflightOverflowAccounting`. Prepare what the DETACHED clone names: it carries the epoch
-    // copied above, and the registry is process-shared, so the work is not repeated per sweep.
-    // F-E — the detached clone's reading is prepared too: sweep can be a session's FIRST actual
-    // use, so a self-qualified or class-proxy selection from the raw reading has had no earlier
-    // ingress to prepare it.
-    await prepareOrdinaryDependencies(state, selectProviderReading(messages))
-    const params = getCurrentParams(state, messages, logger)
-    const selection = selectSweepTargets(state, config, logger, messages, args)
-    if (selection.kind === "report") {
-        await sendIgnoredMessage(client, sessionId, selection.message, params, logger)
-        return
-    }
-    const { mode, newToolIds, skipped } = selection
-    const selected = selectProviderReading(messages)
-    const currency = selected ? observeReadingCurrency(state, messages, selected) : null
-    const identity = currency?.identity
-    const owner = findLastAssistantMessage(messages)
-    const latestUser = getLastUserMessage(messages)
-    const userAfterOwner =
-        latestUser &&
-        owner &&
-        (latestUser.info.time.created > owner.info.time.created ||
-            (latestUser.info.time.created === owner.info.time.created &&
-                latestUser.info.id > owner.info.id))
-    // CP-ctx-068 Sweep admission. When the owner IS the selected reading, both owner checks run
-    // against the binding and epoch sweep is about to install, not the saved one. Under R1 an
-    // unrecorded resumed reading carries the inferred API model, and the saved binding names an
-    // OLDER message, so `hasKnownOwningRequestMismatch` would refuse a sweep the running process
-    // admits. A shallow projection: the owner checks read only the binding, the epoch, the
-    // session ID and the (shared) request-observation map. Explicit execute's guards unchanged.
-    const ownerAuthority =
-        currency && owner && selected && owner.info.id === selected.info.id
-            ? {
-                  ...state,
-                  acceptedReadingBinding: currency.binding,
-                  ordinaryCounterEpoch: currency.epoch,
-              }
-            : state
-    if (
-        !selected ||
-        !currency ||
-        !identity ||
-        !owner ||
-        // A new request can be admitted before its processor/params exists. The older
-        // completed assistant is not the owner of that request, even if its observation survives.
-        userAfterOwner ||
-        // Sweep can precede params, unlike an invoking tool. Without forward evidence a
-        // newer unmeasured anchor could later become exact and invalidate this in-response apply.
-        (!state.ordinaryRequestObservations.has(owner.info.id) &&
-            owner.info.id !== selected.info.id) ||
-        !owningRequestMatchesReading(ownerAuthority, owner.info.id, owner, identity)
-    ) {
-        await sendIgnoredMessage(
-            client,
-            sessionId,
-            "Nothing swept: the current request has no accepted provider reading in the same ordinary counter epoch.",
-            params,
-            logger,
-        )
-        logger.info("Sweep command declined during ordinary model mismatch")
-        return
-    }
-    // CP-ctx-068 — refuse while a compaction is still RUNNING, before anything is installed or
-    // saved. OpenCode stores the summary before the compaction request runs, and a command's
-    // plugin hook is not held behind that request, so a commit on the unfinished summary would
-    // save the pre-compaction state with a mark dated after the summary — which restore would read
-    // as processed (closure C4-M1). The boundary is the newest message (the after-part commit's
-    // message); the owner is the newest assistant, so the refusal still holds once this command's
-    // own ignored line has become the newest message. A finished summary was processed by the
-    // `checkSession` above; a failed one (`error`) is no compaction; a crash-left one stops
-    // blocking once a newer assistant exists.
-    if (
-        isUnfinishedCompactionSummary(messages.at(-1)) ||
-        isUnfinishedCompactionSummary(owner)
-    ) {
-        await sendIgnoredMessage(
-            client,
-            sessionId,
-            "Nothing swept: a compaction is in progress; run /icm sweep again when it finishes.",
-            params,
-            logger,
-        )
-        logger.info("Sweep command declined during unfinished compaction")
-        return
-    }
-
-    const { epoch: nextEpoch, relation, preserveLegacyBaseline } = currency
-    const previousEpoch = state.ordinaryCounterEpoch
-    if (relation === "refinement" && previousEpoch !== null) {
-        rekeyOrdinaryEpochState(state, previousEpoch, nextEpoch)
-    } else {
-        state.ordinaryCounterEpoch = nextEpoch
-    }
-    state.ordinaryReadingIdentity = identity
-    const bindingChanged = !sameAcceptedReadingBinding(
-        state.acceptedReadingBinding,
-        currency.binding,
-    )
-    state.acceptedReadingBinding = currency.binding
-    if (relation === "transition" || (relation === "unestablished" && !preserveLegacyBaseline)) {
-        const tokens = selected.info.tokens
-        const rawCount =
-            (tokens?.input ?? 0) +
-            (tokens?.cache?.read ?? 0) +
-            (tokens?.cache?.write ?? 0) +
-            (tokens?.output ?? 0)
-        const displayCeiling = getDisplayCeiling(state)
-        setContextCount(state, {
-            count: rawCount,
-            usagePct: displayCeiling > 0 ? Math.round((rawCount / displayCeiling) * 100) : 0,
-            provenance: "measured",
-            // R1 — the producer is a genuine provider measurement on sweep's detached state, so it
-            // establishes its own lineage. Never carry here: sweep can run as a session's FIRST
-            // use, and inheriting whatever a previous step left would attribute this reading's
-            // number to a producer that had no part in it.
-            basis: { kind: "establish" },
-        })
-        state.contextAwareness.postManagementBaseline = null
-        state.postManagementBaselineNeedsValidation = false
-        state.contextAwareness.overflowReasoningCarry = tokens?.reasoning ?? 0
-        state.accumulationCounter = 0
-        state.accumulationAnchor = rawCount
-        state.accumulationNeedsDerive = false
-        state.accumulationAnchorNeedsReset = false
-        recordAccumulationZeroing(state, "currency-transition")
-    } else if (relation === "unestablished") {
-        // Matching legacy baselines remain valid, but their accumulation anchor has no proved
-        // epoch. Preserve the held estimate and arm a clean-reading capture exactly as ordinary
-        // reconciliation does; the sweep below may then replace the baseline atomically.
-        state.postManagementBaselineNeedsValidation = false
-        state.accumulationCounter = 0
-        state.accumulationAnchor = undefined
-        state.accumulationNeedsDerive = false
-        state.accumulationAnchorNeedsReset = true
-        recordAccumulationZeroing(state, "currency-transition")
-    } else if (state.contextAwareness.lastTokenCount === null) {
-        // CP-ctx-068 Sweep count. `same`/`refinement` with no count yet - a cold `/icm` state
-        // with no restored hold, which before R1 was `unestablished` and seeded itself. Set the
-        // count from the selected reading as the establish branch does, WITHOUT touching the
-        // accumulation fields (R2's restored anchor and pending rebuild stay as restored), so
-        // the post-sweep hold below arms.
-        const tokens = selected.info.tokens
-        const rawCount =
-            (tokens?.input ?? 0) +
-            (tokens?.cache?.read ?? 0) +
-            (tokens?.cache?.write ?? 0) +
-            (tokens?.output ?? 0)
-        const displayCeiling = getDisplayCeiling(state)
-        setContextCount(state, {
-            count: rawCount,
-            usagePct: displayCeiling > 0 ? Math.round((rawCount / displayCeiling) * 100) : 0,
-            provenance: "measured",
-            basis: { kind: "establish" },
-        })
-    }
-    if (relation !== "same" || bindingChanged) {
-        markPersistPending(state, `ordinary-counter-epoch-${relation}`)
-    }
-    if (relation !== "same") {
-        recomposeStagedPlan(
-            state,
-            messages,
-            resolveQueueCurrencyIdentity(state, config, messages),
-        )
-    }
-    logOrdinaryEpochObservation(logger, {
-        source: "sweep",
-        relation,
-        requestMismatch: false,
-        identity,
-        counterEpoch: nextEpoch,
-    })
-
-    const { tokensSaved, toolMetadata } = creditSweepCandidate(state, messages, selection, logger)
-
-    // Arm the sticky post-management baseline (CP-ICM-sticky-baseline-accounting). Sweep is a
-    // separate handler that writes no post-op estimate today, so it self-arms via the same
-    // helper (the shared tool path does NOT cover it). The existing save below already sits
-    // after this block → atomic (§2.5/§2.6). Display ceiling (limit.input || contextLimit)
-    // matches updateContextUsage and the three tool sites — NOT raw contextLimit — so the
-    // post-management % cannot flip denominators vs a clean step.
-    const lastTokens = state.contextAwareness.lastTokenCount
-    const ctxLimit = state.modelContextLimit
-    if (lastTokens !== null && ctxLimit && ctxLimit > 0) {
-        const approxNewTokens = Math.max(0, lastTokens - tokensSaved)
-        const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
-        // CP-ctx-058 L6b — the second base and its "Sweep has no legacy-path base" throw are gone
-        // with `currentLegacyPathCount`. `lastTokens - tokensSaved` above is the base, in the one
-        // selected currency, from the same certified valuation pass that produced `tokensSaved`.
-        armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct)
-    }
-
-    // Persist state. Awaited + checked (CP-038 §2.14 / DD-61 `required` half): sweep is a
-    // durable-candidate class mutation, and `saveSessionState` never rejects, so the former
-    // `.catch()` was dead code that let a failed write diverge from disk permanently.
-    if (!(await saveSessionState(state, logger, messages))) {
-        logger.error("Failed to persist state after sweep", { sessionId: state.sessionId })
-        throw new Error("Sweep candidate could not be persisted; nothing applied")
-    }
-    Object.assign(ctx.state, state)
-
-    const message = formatSweepMessage(
-        newToolIds.length,
-        tokensSaved,
-        mode,
-        newToolIds,
-        toolMetadata,
-        workingDirectory,
-        skipped,
-    )
-    await sendIgnoredMessage(client, sessionId, message, params, logger)
-
-    logger.info("Sweep command completed", {
-        toolsSwept: newToolIds.length,
-        tokensSaved,
-        skipped,
-        mode,
-        tools: Array.from(toolMetadata.entries()).map(([id, entry]) => ({
-            id,
-            tool: entry.tool,
-        })),
-    })
-}
-
-/** Selection and protection, shared by the v1 handler and the native v2 sweep. A `report`
+/** Selection and protection for the native sweep, as v1 selects. A `report`
  * result is v1's own no-target text; nothing is mutated except the detached tool cache. */
 export function selectSweepTargets(
     state: SessionState,

@@ -10,7 +10,7 @@ import {
 import { snapshotPersistedSessionState, saveCandidateSessionState, loadAllSessionStats } from "../lib/state/persistence"
 import { assignMessageRefs } from "./message-refs-fixture.js"
 import { overflowSelectionFixture } from "./overflow-selection-fixture.js"
-import { handleSweepCommand } from "../lib/commands/sweep"
+import { nativeSweep } from "./native-sweep-fixture"
 import { applyManagement } from "../lib/messages/apply-management"
 import { buildManagementActiveView } from "../lib/messages/target-classification"
 import { defaultConfig } from "../lib/config"
@@ -153,19 +153,17 @@ for (const validTail of [true, false]) test(`real sweep ${validTail ? "captures 
     config.contextAwareness.stepProtection = 0
     config.stepProtection.enabled = false
     state.toolParameters.set("call-read", { tool: "read", parameters: {}, status: "completed", step: 0, tokenCount: 500 })
-    let reads = 0
-    const ctx = {
-        state, config, logger, sessionId: state.sessionId, messages: raw, args: ["10"], workingDirectory: "",
-        client: { session: { messages: async () => { reads++; return { data: raw } }, prompt: async () => {} } },
-    }
+    // The native /icm sweep (necessity N3 retired v1's handler from the 3.x line); its one policy
+    // read is the bridge's view, so v1's fresh-raw fetch count has no counterpart.
+    const run = () => nativeSweep({ state, config, logger, messages: raw, args: ["10"] })
     const before = structuredClone(state.outputAuthority)
     if (!validTail) {
-        await assert.rejects(handleSweepCommand(ctx), /Sweep refused/)
+        await assert.rejects(run(), /Sweep refused/)
         assert.deepEqual(state.outputAuthority, before)
         return
     }
-    await handleSweepCommand(ctx)
-    assert.equal(reads, 1)
+    const { commits } = await run()
+    assert.equal(commits.length, 1)
     assert.deepEqual(state.outputAuthority.outputs.revisions["call-read"].revisions[0].commit,
         { kind: "after-part", messageId: "tail", partId: "tail-part" })
     assert.equal(buildManagementActiveView(state, raw, ["call-read"]).get("call-read")?.kind, "journal-prune")

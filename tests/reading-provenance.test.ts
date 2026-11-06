@@ -17,7 +17,6 @@ import { LEGACY_BODY_COUNTER, LEGACY_BODY_PROFILE_ID } from "../lib/accounting/l
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
-import { handleSweepCommand } from "../lib/commands/sweep.js"
 import { runExclusive } from "../lib/state/mutation-lane.js"
 import { armPostManagementBaseline, estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
@@ -163,12 +162,7 @@ async function owningApplyProbe(exactReading: boolean, owned: typeof A, withID: 
         owner.parts.push({ id: "owner-finish", type: "step-finish" })
         e.accept(transcript)
     }
-    const sweep = () => {
-        assert.ok(e.state.ordinaryCounters?.legacy, "sweep fixture retains its process counter registry")
-        return handleSweepCommand({ client, state: e.state, config, logger,
-            sessionId: e.state.sessionId!, messages: transcript, args: ["all"], workingDirectory: "" })
-    }
-    return { ...e, old, owner, transcript, client, run, finish, sweep }
+    return { ...e, old, owner, transcript, client, run, finish }
 }
 
 describe("CP053 owner-bound cold-resume application seam", () => {
@@ -297,36 +291,12 @@ describe("CP053 owner-bound cold-resume application seam", () => {
         assert.equal(e.state.contextAwareness.postManagementBaseline, null)
     })
 
-    it("unbound in-flight sweep declines, while completed-reading old-host sweep works", async () => {
-        const e = await owningApplyProbe(false, A, false)
-        await e.sweep()
-        assert.equal(appliedCount(e.state), 0)
-        e.finish()
-        await e.sweep()
-        assert.ok(isApplied(e.state, "old-call"))
-        assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, null)
-    })
-
-    it("bound in-flight sweep refuses unknown currency but permits exact same-API currency", async () => {
-        const cold = await owningApplyProbe(false, A, true)
-        await cold.sweep()
-        assert.equal(appliedCount(cold.state), 0)
-        const equal = await owningApplyProbe(true, A, true, B)
-        await equal.sweep()
-        assert.ok(isApplied(equal.state, "old-call"))
-        const held = equal.state.contextAwareness.lastTokenCount
-        equal.finish()
-        assert.equal(equal.state.contextAwareness.lastTokenCount, held)
-    })
-
-    it("a newer admitted user request is not authorized by the older assistant observation", async () => {
-        const e = await owningApplyProbe(true, A, true)
-        e.transcript.push({ info: { id: "u-next", sessionID: e.state.sessionId, role: "user", time: { created: 300 },
-            model: { providerID: A.providerId, modelID: A.modelId }, agent: "test-agent" },
-            parts: [{ id: "next-user", type: "text", text: "continue" }] })
-        await e.sweep()
-        assert.equal(appliedCount(e.state), 0)
-    })
+    // RETIRED (necessity N3), v1-only, canonical v1 keeps them: "unbound in-flight sweep declines,
+    // while completed-reading old-host sweep works", "bound in-flight sweep refuses unknown currency
+    // but permits exact same-API currency" and "a newer admitted user request is not authorized by
+    // the older assistant observation" drove handleSweepCommand's v1 owner/currency admission. On v2
+    // the native sweep never targets an unsettled row's outputs and the kernel's accepted reading
+    // prices its commit (host-v2-nec-sweep).
 })
 
 describe("CP053 forward hook-to-reading evidence", () => {

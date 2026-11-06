@@ -15,7 +15,8 @@
  * in the suite." These two leaves are that runtime evidence.
  *
  * ⚠ WHY THE INSTRUMENT REACHES INSIDE SWEEP, which is not obvious and is the reason this test can
- * exist at all. `handleSweepCommand` runs on a DETACHED clone (`sweep.ts:198-199`), and a spread
+ * exist at all. (Necessity N3: the producer is now the native `/icm sweep`, `runNativeSweep`, over a
+ * stand-in Core bridge; v1's handler is retired from the 3.x line.) Sweep runs on a DETACHED clone (`sweep.ts:198-199`), and a spread
  * cannot carry `ordinaryCounters` because the property is non-enumerable - so sweep copies the
  * registry across explicitly by reference (`:205-210`). A wrapper installed on the outer state's
  * registry before the call is therefore the same object the detached clone counts through.
@@ -34,7 +35,7 @@ import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
 import { LEGACY_BODY_PROFILE_ID } from "../lib/accounting/legacy-body-counter.js"
 import type { OrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
-import { handleSweepCommand } from "../lib/commands/sweep.js"
+import { nativeSweep } from "./native-sweep-fixture.js"
 import { message, productionFixture, text, toolPart } from "./cp054-production-fixture.js"
 
 const MODERN = { providerId: "anthropic", modelId: "opus-alias", apiModelId: "claude-opus-5" }
@@ -160,17 +161,8 @@ async function sweepFixture(identity: any, modern: boolean) {
     return f
 }
 
-function sweepCtx(f: any) {
-    return {
-        client: f.context.client,
-        state: f.state,
-        config: f.config,
-        logger: f.logger,
-        sessionId: f.state.sessionId!,
-        messages: f.raw,
-        args: [] as string[],
-        workingDirectory: "",
-    }
+function runSweep(f: any) {
+    return nativeSweep({ state: f.state, config: f.config, logger: f.logger, messages: f.raw, args: [] })
 }
 
 /** Sweep's own completion event - the premise that the producer actually reached valuation. */
@@ -195,7 +187,7 @@ describe("CP-ctx-058 L9-R - §6 row 9: sweep, producer-witnessed", () => {
         // `state.ordinaryCounters.legacy` at call time rather than capturing it, so the wrapper is
         // observed by all of them and the measurement stays about the ARM rather than about setup.
         forbidLegacyCalls(f.state)
-        await handleSweepCommand(sweepCtx(f))
+        await runSweep(f)
 
         const done = completion(f)
         assert.ok(done.toolsSwept > 0, "PREMISE: sweep actually swept a candidate")
@@ -217,7 +209,7 @@ describe("CP-ctx-058 L9-R - §6 row 9: sweep, producer-witnessed", () => {
         )
 
         const calls = recordLegacyCalls(f.state)
-        await handleSweepCommand(sweepCtx(f))
+        await runSweep(f)
 
         const done = completion(f)
         assert.ok(done.toolsSwept > 0, "PREMISE: the same sweep swept a candidate")
