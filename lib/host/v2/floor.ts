@@ -25,6 +25,7 @@ import type { IcmV2Accounting } from "./accounting"
 import type { AccountingInstallation, ApplicationCountingObservation } from "./accounting-contract"
 import type { CountingView } from "./canonical-counting"
 import type { OwnerHooks, ContextDomain, Reading, View } from "./owner-contract"
+import { ICM_HOOK_BUDGETS } from "./owner-contract"
 import { readPolicyView, type PolicyBasis, type RecordsSession } from "./policy-view"
 import { planApplicationAppliedCalls, type AppliedCallPlan } from "./applied-calls"
 import { compileRecordChange, type FinishedGraph } from "./records/compile"
@@ -32,7 +33,7 @@ import type { CoreRecord } from "./records/types"
 import { ICM_RECORD_META_VERSION } from "./records/meta"
 import { creditAfterReading, decodeAccountingDelta, readingCount, sameAccountingPresentation, observeStateOnlyAccountingCommit, type AccountingDelta } from "./accounting-facts"
 import { applicationPartition, applicationPrice, priceApplicationChange } from "./application-accounting"
-import { encodeIcmV2StateForSession, assertIcmReady, beginIcmApplication, settleIcmV2Normalization, icmApplication, commitIcmV2StateRebased } from "./state-commit"
+import { encodeIcmV2StateForSession, assertIcmReady, awaitIcmApplication, icmApplicationRunning, beginIcmApplication, settleIcmV2Normalization, icmApplication, commitIcmV2StateRebased, ICM_HOOK_WAIT_SHARE } from "./state-commit"
 import { decodeIcmV2State, type IcmV2State } from "./state"
 
 type Input = Parameters<OwnerHooks["floor"]>[0]
@@ -238,7 +239,12 @@ export function createIcmV2Floor(options: Accounting & {
     }
     const floor: OwnerHooks["floor"] = async (input) => {
         if (!config.contextAwareness.overflowProtection.enabled) return {}
-        const start = clock(), slot = getSlot(input.sessionID), live = policy(slot), data = options.request(slot)
+        const start = clock(), slot = getSlot(input.sessionID), live = policy(slot)
+        // An own application a late hook left running is awaited within half of this floor's budget,
+        // which planning then shares, so the floor can still withhold on this request.
+        if (icmApplicationRunning(options.context, input.sessionID, slot))
+            await awaitIcmApplication(options.context, input.sessionID, slot, ICM_HOOK_BUDGETS.floor * ICM_HOOK_WAIT_SHARE - (clock() - start))
+        const data = options.request(slot)
         assertIcmReady(options.context, input.sessionID, slot)
         let base = slot.accounting?.expectedRevision ?? input.revision
         let head = Math.max(base, slot.latestViewRevision ?? 0)

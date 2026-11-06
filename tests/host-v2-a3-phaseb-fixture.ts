@@ -93,6 +93,7 @@ export async function createA3Fixture(options: {
     toast?: Parameters<typeof assembleIcmV2Driver>[2]["toast"]
     writeFault?: "throw" | "refuse"; floorFault?: "both" | "commit"
     change?: (config: ReturnType<typeof deepCloneConfig>) => void
+    captureWaitMs?: number
 } = {}) {
     const model = options.model ?? facts().model
     const config = deepCloneConfig(defaultConfig), sid = options.sessionID ?? SESSION
@@ -165,6 +166,7 @@ export async function createA3Fixture(options: {
     event: { subscribe: ({ signal }: { signal: AbortSignal }) => (async function* () {
         await new Promise<void>((done) => signal.addEventListener("abort", () => done(), { once: true }))
     })() } as any }, activation, { config, logger, toast: options.toast ?? (async () => {}), isSubagent: async () => false,
+        captureWaitMs: options.captureWaitMs,
         services: (getSlot) => {
             services = createIcmV2DriverServices({ context, getSlot, config, logger, ordinaryCounters,
                 changes: createS14Fixture(() => core.drive.snapshot().rows),

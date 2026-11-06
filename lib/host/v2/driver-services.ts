@@ -431,7 +431,7 @@ export function createIcmV2DriverServices(options: {
         }
         if (management || refreshFigure || (checkpoint && capabilities.anyStageTool)) {
             // Exactly one fresh M1b read per management render, also reused for regions/topology.
-            const view = await readPolicyView(context, event.sessionID, entry, config, log)
+            const view = await readPolicyView(context, event.sessionID, entry, config, log, undefined, undefined, undefined, false, true)
             if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy render was superseded")
             overflowMetadata(policy, view)
             const census = policy.overflowEventThisStep ? floorCensusAt(event.sessionID,

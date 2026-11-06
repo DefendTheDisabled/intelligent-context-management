@@ -130,7 +130,7 @@ export function recordsToolBridge(
     return {
         async readPolicyView(sessionID) {
             const slot = getSlot(sessionID)
-            const view = await readPolicyView(core, sessionID as Session.ID, slot, config, logger)
+            const view = await readPolicyView(core, sessionID as Session.ID, slot, config, logger, undefined, undefined, undefined, false, true)
             return {
                 ...view,
                 retainQueueBasis() {

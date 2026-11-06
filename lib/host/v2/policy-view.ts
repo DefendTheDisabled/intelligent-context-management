@@ -185,11 +185,14 @@ export async function readPolicyView(
     current?: () => boolean,
     operation?: IcmV2Application,
     pricing = false,
+    /** D3: a row capture or management tool reads past a SUSPENDED own application, as v1 staged and
+     * transformed under a tombstoned lane; any writer still refuses until settle. */
+    admitSuspended = false,
 ) {
     const policy = slot.policy
     const ready = () => {
         if (operation) operation.check()
-        else assertIcmReady(core, sessionID, slot)
+        else assertIcmReady(core, sessionID, slot, admitSuspended)
         if (slot.policy !== policy)
             throw new IcmV2ReadinessDeclined("ICM policy read authorization is no longer current; retry the action")
     }

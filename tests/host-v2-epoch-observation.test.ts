@@ -54,20 +54,23 @@ async function v1Observation(sessionID: string, assistantMessageID: string, f: {
 const EMPTY = { system: [], messages: [], tools: [] } as any
 
 /** Core's order for one request (host `acf/context/prepare.ts` before/observe at d0532f32): preRender, project,
- * prepared, here with an ICM application settling, so preRender and project decline (the owner shows failing).
- * project still carries the request's own model facts. `settleBeforePrepared` lets prepared pass its gate with
- * the kernel still holding the PREVIOUS request's preparation. */
+ * prepared, here with an ICM application running throughout, so each hook waits out its bound and answers
+ * neutrally (ruling 3: never a failing owner). project still carries the request's own model facts.
+ * `settleBeforePrepared` lets prepared pass its gate with the kernel still holding the PREVIOUS request's
+ * preparation, which the skipped preRender left in place. */
 async function declinedRequest(h: A3Fixture, warm: Awaited<ReturnType<A3Fixture["prepare"]>>, id: string,
     overrides: { model?: typeof model; apiModelID?: string } = {}, settleBeforePrepared = false) {
     const application = beginIcmApplication(h.context, h.sid, h.entry())
     const revision = h.core.drive.snapshot().revision
     const f = { ...warm.f, ...overrides, revision, reading: await h.reading() }
     await h.core.drive.preRender(f)
-    assert.equal(h.core.drive.status().status, "failing", "fixture: the preparation itself was declined")
-    await h.core.drive.project({ ...f, assistantMessageID: id as any, attempt: 0, request: EMPTY, sources: new Map() })
+    const projected = await h.core.drive.project({ ...f, assistantMessageID: id as any, attempt: 0, request: EMPTY, sources: new Map() })
+    assert.deepEqual(projected && { figure: projected.figure, overTrigger: projected.overTrigger }, { figure: 0, overTrigger: false },
+        "project answers Core's no-figure, not a stale frame")
     if (settleBeforePrepared) application.finish()
     await h.core.drive.prepared({ sessionID: h.sid, assistantMessageID: id as any, attempt: 0, revision, boundary: f.model, request: EMPTY })
     application.finish()
+    assert.equal(h.core.drive.status().status, "active", "behind ICM's own application no hook failed the owner (ruling 3)")
     return f
 }
 

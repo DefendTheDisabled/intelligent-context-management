@@ -24,6 +24,11 @@ import type { FloorFacts, FloorReceipt } from "./floor"
 import { buildOverflowWarnings } from "../../messages/overflow-protection"
 import { COMMIT_DEGRADED_USER_WARNING } from "../../state/bind"
 import { buildUnrenderableBlocksWarning } from "../../state/compress-journal"
+import { awaitIcmApplication, icmApplicationRunning, IcmV2ReadinessDeclined } from "./state-commit"
+
+/** The context hook holds its request and Core sets it no budget, so a deadlock must not hang it: past
+ * Core's longest ICM budget (lifecycle's 1 s), the row's capture is deferred to a management tool. */
+export const ICM_CAPTURE_WAIT_MS = 1000
 
 /** The ACF additions are structural: published stock SDK declarations omit them. */
 export interface IcmV2ContextEvent {
@@ -138,11 +143,17 @@ export function createIcmV2RequestDriver(options: {
         entry: IcmV2OwnerSession,
         accumulationAnchor?: number | null,
     ) => Promise<boolean>
+    /** Test seam for ICM_CAPTURE_WAIT_MS. */
+    captureWaitMs?: number
+    /** The owner's preparation this request skipped behind a running own application, if any is owed. */
+    prepareSkipped?: (sessionID: Session.ID) => Promise<void> | undefined
 }) {
     const factsBySession = new Map<Session.ID, PreRenderFacts>()
     const drafts = new WeakMap<
         IcmV2OwnerSession,
-        { id: SessionMessage.ID; value: Promise<RowDraft>; captured?: RowDraft; suffix?: Promise<RowDraft>; ownFloorRevision?: number; warnedFloor?: number }
+        { id: SessionMessage.ID; value: Promise<RowDraft>; captured?: RowDraft; suffix?: Promise<RowDraft>; ownFloorRevision?: number; warnedFloor?: number
+            /** Captures this row deferred past their bound behind ICM's own running application. */
+            deferred: Array<{ suffix: boolean; take: () => Promise<RowDraft> }>; recompute?: Promise<void> }
     >()
     // A receipt is an event, not a perpetual reason to publish. Only this numeric watermark
     // crosses rows; the floor owns the bounded proof metadata and no request is retained here.
@@ -380,6 +391,33 @@ export function createIcmV2RequestDriver(options: {
             snapshot: live && shouldSaveContextSnapshot(options.config.snapshots, policy),
             storedAttempted: true, persistAttempted: true }
     }
+    const deferredDraft = (event: IcmV2ContextEvent, policy: SessionState): RowDraft => ({ id: event.assistantMessageID!, tail: [],
+        snapshot: shouldSaveContextSnapshot(options.config.snapshots, policy), storedAttempted: true, persistAttempted: true })
+    const captureWait = async (sessionID: Session.ID, entry: IcmV2OwnerSession) => !icmApplicationRunning(undefined, sessionID, entry) ||
+        awaitIcmApplication(undefined, sessionID, entry, options.captureWaitMs ?? ICM_CAPTURE_WAIT_MS)
+    const persistParts = async (sessionID: Session.ID, entry: IcmV2OwnerSession, state: SessionState, parts: readonly RowDraft[]) => {
+        for (const part of parts) if (!part.persistAttempted) {
+            if (!current(sessionID, entry, state)) return false
+            part.persistAttempted = true
+            const pending = pendingAnchor.get(entry)
+            if (
+                pending &&
+                (pending.previous !== entry.ownerState.accumulationAnchor ||
+                    pending.marker !== entry.ownerState.compactionProcessedSeq)
+            )
+                pendingAnchor.delete(entry)
+            try {
+                const saved = await options.persist(sessionID, entry, pendingAnchor.get(entry)?.anchor)
+                if (!current(sessionID, entry, state)) return false
+                if (saved)
+                    pendingAnchor.delete(entry)
+            } catch (error) {
+                if (!current(sessionID, entry, state)) return false
+                logger(sessionID).error("ICM policy event deferred", { error: String(error) })
+            }
+        }
+        return true
+    }
     const context = async (event: IcmV2ContextEvent) => {
         const entry = entryFor(event.sessionID)
         if (!entry) return
@@ -454,13 +492,21 @@ export function createIcmV2RequestDriver(options: {
             const previous = row?.captured?.terminal
             const carried = previous?.deferred && !row!.suffix && options.floorFailedRow?.(event.sessionID) !== row!.id
                 ? previous : undefined
+            // Behind ICM's own application a late hook left running, wait as v1's transform followed the
+            // lane, but bounded: Core sets this hook no budget. Past the bound the request goes without the
+            // row's capture; a management tool runs it first (beforeTool), or the next row decides policy.
+            const settled = !icmApplicationRunning(undefined, event.sessionID, entry) || await captureWait(event.sessionID, entry)
+            if (!current(event.sessionID, entry, state)) return
+            // A preparation this request skipped behind the application runs first: the capture decides
+            // on this request's own capacity and usage facts, never the previous request's.
+            const skipped = settled ? options.prepareSkipped?.(event.sessionID) : undefined
+            if (skipped) { await skipped; if (!current(event.sessionID, entry, state)) return }
+            const take = () => capture(event, facts, entry, false, undefined, carried).catch(captureFailed(event, entry, state))
             // Reconcile may have spent a clock before failing. Without proof of
             // the contrary, consume this row rather than double-spend on retry.
-            row = {
-                id,
-                ownFloorRevision,
-                value: capture(event, facts, entry, false, undefined, carried).catch(captureFailed(event, entry, state)),
-            }
+            row = settled ? { id, ownFloorRevision, value: take(), deferred: [] }
+                : { id, ownFloorRevision, value: Promise.resolve(deferredDraft(event, state)), deferred: [{ suffix: false, take }] }
+            if (!settled) logger(event.sessionID).info("ICM row capture deferred behind its own running application", { assistantMessageID: id })
             drafts.set(entry, row)
         }
         const draft = await row.value
@@ -476,7 +522,11 @@ export function createIcmV2RequestDriver(options: {
             // A second context after acceptance reuses ordinary policy/text, adding just this
             // once-captured event. A retry after P10 failure consumes the same suffix too.
             const failedAttempt = state.turnHasUnresolvedManagementRetry && prepareReceipts.some((receipt) => receipt.tier0Failed)
-            row.suffix = capture(event, facts, entry, true, failedAttempt ? undefined : draft.terminal).catch(captureFailed(event, entry, state, true))
+            const frame = row
+            const take = () => capture(event, facts, entry, true, failedAttempt ? undefined : frame.captured?.terminal).catch(captureFailed(event, entry, state, true))
+            frame.suffix = Promise.resolve(deferredDraft(event, state))
+            if (icmApplicationRunning(undefined, event.sessionID, entry) && !await captureWait(event.sessionID, entry)) frame.deferred.push({ suffix: true, take })
+            else if (current(event.sessionID, entry, state)) frame.suffix = take()
         }
         const parts = [draft, ...(row.suffix ? [await row.suffix] : [])]
         for (const part of parts) {
@@ -489,27 +539,39 @@ export function createIcmV2RequestDriver(options: {
                 }
             } else event.tail!.push(...part.tail)
         }
-        for (const part of parts) if (!part.persistAttempted) {
-            if (!current(event.sessionID, entry, state)) return
-            part.persistAttempted = true
-            const pending = pendingAnchor.get(entry)
-            if (
-                pending &&
-                (pending.previous !== entry.ownerState.accumulationAnchor ||
-                    pending.marker !== entry.ownerState.compactionProcessedSeq)
-            )
-                pendingAnchor.delete(entry)
-            try {
-                const saved = await options.persist(event.sessionID, entry, pendingAnchor.get(entry)?.anchor)
-                if (!current(event.sessionID, entry, state)) return
-                if (saved)
-                    pendingAnchor.delete(entry)
-            } catch (error) {
-                if (!current(event.sessionID, entry, state)) return
-                logger(event.sessionID).error("ICM policy event deferred", { error: String(error) })
-            }
-        }
+        if (!await persistParts(event.sessionID, entry, state, parts)) return
         appendSystem()
+    }
+    /** v1's tools ran after the lane's application and after their row's transform. Before a management
+     * tool, wait, unbounded, for this session's running ICM application; then run the capture this row
+     * deferred past its bound, so the tool meets the policy v1's transform would have given it. Its
+     * notice takes the stored carrier (next call), as when a host offers no tail: its request has gone. */
+    const beforeTool = async (sessionID: Session.ID) => {
+        const entry = entryFor(sessionID)
+        if (!entry) return
+        if (icmApplicationRunning(undefined, sessionID, entry)) await awaitIcmApplication(undefined, sessionID, entry)
+        const row = drafts.get(entry), state = entry.policy
+        if (!row || !state || !current(sessionID, entry, state)) return
+        if (row.deferred.length && !row.recompute) row.recompute = (async () => {
+            const skipped = options.prepareSkipped?.(sessionID)
+            if (skipped) { await skipped; if (!current(sessionID, entry, state)) return }
+            state.requestContext.requestOnly = "refuse"
+            const drafted: RowDraft[] = []
+            const queued = row.deferred
+            row.deferred = []
+            for (const { suffix, take } of queued) {
+                if (!current(sessionID, entry, state)) return
+                const part = await take()
+                if (suffix) row.suffix = Promise.resolve(part)
+                else { row.value = Promise.resolve(part); row.captured = part }
+                if (!current(sessionID, entry, state)) return
+                part.storedAttempted = true
+                await store(sessionID, entry, part.notice)
+                drafted.push(part)
+            }
+            await persistParts(sessionID, entry, state, drafted)
+        })().finally(() => { row.recompute = undefined })
+        await row.recompute
     }
     const hooks: Omit<OwnerHooks, "lifecycle"> = {
         async preRender(facts) {
@@ -658,7 +720,16 @@ export function createIcmV2RequestDriver(options: {
                     lifetime.firstResponseID = input.assistantMessageID
             }
             observePreparedPopulation(entry, input)
-            await options.accounting.prepared(input)
+            // ICM's own unsettled application defers only the readiness-bound work: floor observation
+            // (the next preparation's) and PATH A below, whose exit then carries to the next row. The
+            // drains are still owed now (D1).
+            let settledAccounting = true
+            try { await options.accounting.prepared(input) }
+            catch (error) {
+                if (!(error instanceof IcmV2ReadinessDeclined)) throw error
+                settledAccounting = false
+                logger(input.sessionID).debug("ICM prepared deferred behind its own application", { assistantMessageID: input.assistantMessageID })
+            }
             // N-2: this row's exit waited for its floor and no accepted prepare batch resumed it. v1
             // resolves it after the overflow round (V `lib/messages/inject.ts` resolvePostOverflowDisposition),
             // and with nothing accepted the post-round figure is this final projection. PATH A holding
@@ -666,7 +737,7 @@ export function createIcmV2RequestDriver(options: {
             // A settled tier-zero failure for this row already consumed the exit, as v1's settlement
             // does (G-1); the accepted-suffix path has the same precedence (failedAttempt).
             const unwound = draft?.terminal
-            if (unwound?.deferred && !frame!.suffix && current(input.sessionID, entry, state)) {
+            if (settledAccounting && unwound?.deferred && !frame!.suffix && current(input.sessionID, entry, state)) {
                 const scope = terminalScope(state)
                 if (options.floorFailedRow?.(input.sessionID) === input.assistantMessageID) unwound.deferred = false
                 else if (state.contextAwareness.managementPhaseActive && !state.cooldownPending && state.lastExitTier === null &&
@@ -696,7 +767,7 @@ export function createIcmV2RequestDriver(options: {
         },
     }
     return {
-        context, hooks, observeFacts,
+        context, hooks, observeFacts, beforeTool,
         /** Stored seq >= Core's inclusive boundary proves deletion; unknown stored/ambiguous
          * receipts re-arm conservatively. Known waiting receipts use Q-AJ2, never a tail guess. */
         revert(event: Extract<LifecycleEvent, { type: "revert" }>) {

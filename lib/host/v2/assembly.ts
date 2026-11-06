@@ -65,6 +65,8 @@ export async function assembleIcmV2Driver(
         isSubagent: (sessionID: Session.ID) => Promise<boolean>
         toast: (body: ToastMessage) => Promise<void>
         loadRuntime?: typeof loadContextRuntime
+        /** Test seam for the request driver's ICM_CAPTURE_WAIT_MS. */
+        captureWaitMs?: number
     },
 ) {
     if (!options.config.enabled) return undefined
@@ -107,7 +109,8 @@ export async function assembleIcmV2Driver(
         return activation.track(job)
     }
     const driver = createIcmV2RequestDriver({
-        config, logger, getSlot, warn,
+        config, logger, getSlot, warn, captureWaitMs: options.captureWaitMs,
+        prepareSkipped: (id) => owner.prepareSkipped(id),
         active: authority.active,
         synthetic: (input) => ctx.session.synthetic(input),
         accounting: services.accounting,

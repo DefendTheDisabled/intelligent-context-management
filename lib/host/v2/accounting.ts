@@ -474,6 +474,8 @@ export function createIcmV2Accounting(options: {
     const project: OwnerHooks["project"] = async (input) => {
         const slot = getSlot(input.sessionID), prep = preparations.get(slot)
         await observeRequest(slot, input)
+        // A declined projection has no frame: an older attempt's view must not reach this request's floor.
+        if (prep) prep.frame = undefined
         assertIcmReady(context, input.sessionID, slot)
         if (!prep) throw new Error("ICM project requires preRender")
         const data = { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision,
@@ -570,9 +572,10 @@ export function createIcmV2Accounting(options: {
     }
     const policyFigure = async (sessionID: string, request: LLMRequest): Promise<number | null> => {
         const slot = getSlot(sessionID), prep = preparations.get(slot)
-        assertIcmReady(context, sessionID, slot)
+        // D3: the row capture reads its figure past a suspended own application, never a running one.
+        assertIcmReady(context, sessionID, slot, true)
         if (!prep || (!prep.selected && !prep.fullViewRequired)) return null
-        const data = prep.request, current = () => preparations.get(slot) === prep && prep.request === data && !icmApplication(slot)
+        const data = prep.request, current = () => preparations.get(slot) === prep && prep.request === data && !icmApplication(slot)?.running
         const result = await kernel(slot, prep, await counting(slot, prep, request, undefined, false, current), current, undefined, undefined, request)
         check(current)
         const transaction = policy(slot).overflowBoundEffects.transaction
