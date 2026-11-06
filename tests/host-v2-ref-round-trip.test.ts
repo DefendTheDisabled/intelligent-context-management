@@ -349,6 +349,47 @@ it("round trip: identical stripped forms publish one ref for two outputs, and ev
     } finally { await h.close() }
 })
 
+it("round trip: whole-message promotion grants every twin, under each protection that makes them promotable", async () => {
+    // Twins share one minted ref, which compound-ref promotion refuses as ambiguous. Each twin's raw
+    // CallID also resolves uniquely, but agents do not see raw CallIDs, so promoting the message is
+    // the route that needs none. Each expansion step must grant the occurrence it was handed, not
+    // whichever twin the admission map's one binding names.
+    const TWINS = ["toolu_task_result", "call_task_result"]
+    const settings: Array<[string, (config: any) => void]> = [
+        ["S=[read]", (config) => { config.tools.settings.protectedTools = ["read"] }],
+        ["C=[read]", (config) => { config.tools.compress.protectedTools = ["read"] }],
+        ["S=C=[read]", (config) => { config.tools.settings.protectedTools = ["read"]; config.tools.compress.protectedTools = ["read"] }],
+    ]
+    for (const [label, change] of settings) {
+        const h = await createA3Fixture({ carrier: "allow", change })
+        try {
+            await h.prepare("msg_rt_warm")
+            appendOutputs(h, "msg_rt_twins", TWINS)
+            const state = await render(h, "msg_rt_render")
+            const messageRef = state.messageRefs.byRawId.get("msg_rt_twins")!
+            const message = await promote(h, [messageRef])
+            for (const call of TWINS) {
+                assert.equal(state.promotedCallIds.has(call), true, `${label}: ${call} granted\n${message}`)
+            }
+            assert.doesNotMatch(message, /already promoted/, `${label}: no twin is answered for the other\n${message}`)
+            assert.equal(message.split("\n").filter((line) => line.startsWith(`${messageRef}-task_result  read`)).length, 2,
+                `${label}: one grant line per twin\n${message}`)
+        } finally { await h.close() }
+    }
+})
+
+it("round trip: whole-message promotion of a single protected output is unchanged", async () => {
+    const { h, state, ref } = await roundTripFixture((config) => { config.tools.settings.protectedTools = ["read"] })
+    try {
+        const minted = ref("msg_rt_plain", "01NFqK")
+        const message = await promote(h, [minted.slice(0, minted.indexOf("-"))])
+        assert.match(message, /^Promoted for management:/, message)
+        assert.ok(message.includes(`${minted}  read`), message)
+        assert.equal(state.promotedCallIds.has("toolu_01NFqKabcdefghij"), true)
+        assert.equal(state.manageableIdMap.get(minted), "toolu_01NFqKabcdefghij")
+    } finally { await h.close() }
+})
+
 // ------------------------------------------------------------------------------------------------
 // The exact-raw capture: a doubly-prefixed CallID mints a fragment that is a sibling's whole raw
 // CallID. Before the capture rule, compress `preserve` and an unmapped promote named the SIBLING.
