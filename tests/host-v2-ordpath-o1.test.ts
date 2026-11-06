@@ -14,7 +14,9 @@ import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
 import { decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
 import { handleInitManagement } from "../lib/commands/init-management"
-import { assertIcmReady, awaitIcmApplication, holdIcmReceiptDecision, icmApplicationRunning } from "../lib/host/v2/state-commit"
+import { assertIcmReady, awaitIcmApplication, holdIcmReceiptDecision, icmApplicationRunning, icmReceiptDecisionHeld,
+    settleIcmReceiptDecision } from "../lib/host/v2/state-commit"
+import { reconcileIcmV2Phases } from "../lib/host/v2/phases"
 
 type Fixture = Awaited<ReturnType<typeof createA3Fixture>>
 const REQUESTS = 8
@@ -349,6 +351,195 @@ test("O1 F1: a held receipt decision is waited behind like a running application
     release()
     assert.equal(await waited, true)
     assert.equal(icmApplicationRunning(context, "ses_hold", entry), false)
+})
+
+/** Review F1-R1 (recheck at 8d5b7193; the reviewer's reproducer, attributed). Core has committed the revert
+ * before the preparation starts; its subscriber has not yet entered the owner. The capture pauses at the
+ * actual terminal-body read in observation.observe, after its entry wait and before its clock. The owner is
+ * entered then, and the capture resumes while the presence decision reads (released 30 ms later, inside its
+ * bound). The seq reference decides synchronously at entry. Compared beyond phase/queue: the step clock,
+ * turn-boundary and cooldown signals, and the notice keys/restatement the decision re-arms. */
+async function clockFixture() {
+    const h = await createA3Fixture({ carrier: "refuse", initialTotal: 10000, budgets: { lifecycle: 1000 } })
+    await h.prepare("msg_warm")
+    await h.complete("msg_warm", 16000)
+    await h.prepare("msg_checkpoint")
+    assert.equal(h.state().assessmentCheckpointActive, true)
+    await h.complete("msg_checkpoint", 16000)
+    const commandID = "msg_review_init", created = (h.core.drive.snapshot().clock + 1) * 100
+    h.append({ id: commandID, type: "shell", command: "icm-cmd init-management", shellID: "sh_review123456",
+        status: "running", time: { created } })
+    const services = createIcmV2CommandServices({ context: h.context, config: h.config, logger: h.toolContext.logger,
+        getSlot: (sid) => h.runtime.owner.sessions.get(sid), activation: h.activation })
+    const authority = await services.authorize({ command: "init-management", args: [], sessionId: h.sid,
+        shellSource: "session", messageID: commandID } as any)
+    const messages = await services.readMessages(h.sid, authority.check)
+    const result = await handleInitManagement({ client: h.toolContext.client, state: h.state(), config: h.config,
+        logger: h.toolContext.logger, sessionId: h.sid, messages, invoker: authority.invoker, check: authority.beforeInstall,
+        persistCandidate: (candidate: any) => authority.persistCandidate("init-management", candidate) })
+    assert.equal(result.success, true, result.message)
+    const native = h.core.drive.snapshot().rows.find((row) => row.message.id === commandID)!
+    const size = Buffer.byteLength(result.message)
+    Object.assign(native.message, decodeRow({ id: commandID, type: "shell", command: "icm-cmd init-management",
+        shellID: "sh_review123456", status: "exited", exit: 0,
+        output: { output: result.message, cursor: size, size, truncated: false }, time: { created, completed: created + 1 } }))
+    await h.stage("Retained authored synthesis, whose author precedes the notice delivery.")
+    assert.equal(h.state().contextAwareness.managementPhaseActive, true)
+    assert.equal(h.state().stagedOps.length, 1)
+    for (let i = 0; h.state().stepsSinceManagement < 5; i++) {
+        assert.ok(i < 10)
+        await h.prepare(`msg_ordinary_${i}`)
+        await h.complete(`msg_ordinary_${i}`, 16000, [{ type: "text", text: "ordinary" }])
+    }
+    return h
+}
+const cadence = (h: Fixture) => {
+    const s = h.state()
+    return { active: s.contextAwareness.managementPhaseActive, queued: s.stagedOps.length, steps: s.stepsSinceManagement,
+        turnBoundaryExit: s.turnBoundaryExit, cooldownPending: s.cooldownPending, lastExitTier: s.lastExitTier,
+        keys: Object.keys(s.noticeDelivery.successfulKeys).sort(), restatement: s.noticeDelivery.managementRestatement }
+}
+async function inFlightCapture(variant: "seq" | "presence", survives = false) {
+    const h = await clockFixture()
+    const gate = () => {
+        let enter!: () => void, release!: () => void
+        const entered = new Promise<void>((done) => { enter = done }), wait = new Promise<void>((done) => { release = done })
+        return { enter, release, entered, wait }
+    }
+    const delivery = gate(), capture = gate(), decision = gate()
+    const bodies = h.core.domain.bodies, revert = h.runtime.driver.revert
+    const hooks = h.runtime.owner.registration.hooks, lifecycle = hooks.lifecycle
+    let work: Promise<void> | undefined, preparing: Promise<unknown> | undefined
+    let releaseTimer: ReturnType<typeof setTimeout> | undefined
+    try {
+        const key = h.state().noticeDelivery.management!.key!
+        const id = h.inbox.get(key)!.id
+        const receipt = h.runtime.driver.receipts(h.sid).find((row) => row.id === id)!
+        assert.ok(receipt.rowSeen && receipt.seq === undefined)
+        const noticeSeq = h.core.drive.snapshot().rows.find((row) => row.message.id === id)!.seq
+        const boundary = survives ? h.core.drive.snapshot().rows.at(-1)!.seq : noticeSeq
+        assert.equal(boundary > noticeSeq, survives)
+        assert.ok(h.core.drive.snapshot().rows.find((row) => row.message.id === "msg_stage")!.seq < boundary)
+        const terminal = h.entry().preparedPopulation!.assistantMessageID
+        assert.ok(terminal)
+        if (variant === "seq") {
+            h.runtime.driver.observeReceiptRows(h.sid, (await h.core.domain.view(h.sid, { presented: false })).rows)
+            h.runtime.driver.revert = (event, waitMs) => {
+                const out = revert(event, waitMs)
+                assert.equal(out, undefined)
+                decision.enter()
+                return decision.wait
+            }
+        }
+        Object.assign(hooks, { lifecycle: async (event: Parameters<typeof lifecycle>[0]) => {
+            delivery.enter()
+            await delivery.wait
+            return lifecycle(event)
+        } })
+        let captured = false, decided = false
+        Object.assign(h.core.domain, { bodies: async (...args: Parameters<typeof bodies>) => {
+            const stack = new Error().stack ?? ""
+            const result = await bodies(...args)
+            if (!captured && args[1]?.includes(terminal as never)) {
+                assert.match(stack, /lib[\\/]host[\\/]v2[\\/]observation\.ts:/, "the gated call is observation.observe's read")
+                captured = true
+                capture.enter()
+                await capture.wait
+            }
+            if (variant === "presence" && !decided && args[1]?.includes(id as never)) {
+                decided = true
+                decision.enter()
+                await decision.wait
+            }
+            return result
+        } })
+        work = h.core.drive.revert(boundary)
+        await delivery.entered
+        assert.equal(h.core.drive.snapshot().rows.some((row) => row.message.id === id), survives, "Core's deletion precedes this preparation")
+        preparing = h.prepare("msg_inflight_overlap")
+        await capture.entered
+        assert.equal(h.state().stepsSinceManagement, 5, "the capture has not spent its clock")
+        assert.equal(icmApplicationRunning(h.context, h.sid, h.entry()), false)
+        delivery.release()
+        await decision.entered
+        const held = icmApplicationRunning(h.context, h.sid, h.entry())
+        releaseTimer = setTimeout(decision.release, 30) // inside the 500 ms bound
+        capture.release()
+        await preparing
+        await work
+        assert.equal(h.core.drive.status().status, "active")
+        assert.equal(h.core.drive.warnings().some((row) => row.hook === "lifecycle"), false)
+        assert.equal(h.logs.filter((row) => row.message.includes("receipt rows unavailable at revert")).length, 0,
+            "the actual read completed, not conservative timeout/failure")
+        return { held, settled: cadence(h), deferredRow: h.logs.some((row) => row.message.includes("deferred one row")) }
+    } finally {
+        if (releaseTimer !== undefined) clearTimeout(releaseTimer)
+        delivery.release(); capture.release(); decision.release()
+        await Promise.allSettled([work, preparing])
+        Object.assign(hooks, { lifecycle }); Object.assign(h.core.domain, { bodies }); h.runtime.driver.revert = revert
+        await h.close()
+    }
+}
+
+test("O1 F1-R1: a capture already past its wait when lifecycle starts settles the decision before its clock, as seq does", { timeout: 30_000 }, async (t) => {
+    const seq = await inFlightCapture("seq")
+    const presence = await inFlightCapture("presence")
+    t.diagnostic(JSON.stringify({ seq, presence }))
+    assert.equal(presence.held, true, "the decision was in flight while the capture resumed")
+    assert.equal(seq.settled.active, true, "reference: the deleted opener re-arms, no sunset")
+    assert.equal(seq.settled.queued, 1)
+    assert.deepEqual(presence.settled, seq.settled)
+    assert.equal(presence.deferredRow, false, "settled by the wait, not the phase backstop")
+})
+
+test("O1 F1-R1 negative: the same in-flight schedule sunsets as seq does when the opener survives", { timeout: 30_000 }, async (t) => {
+    const seq = await inFlightCapture("seq", true)
+    const presence = await inFlightCapture("presence", true)
+    t.diagnostic(JSON.stringify({ seq, presence }))
+    assert.equal(seq.settled.active, false, "a legitimate sunset discards the queue")
+    assert.equal(seq.settled.queued, 0)
+    assert.deepEqual(presence.settled, seq.settled)
+})
+
+test("O1 F1-R1 backstop: while a receipt decision is held, the phase applier makes no ordinary decision; released, it decides", { timeout: 30_000 }, async () => {
+    // Real state at five steps with a staged queue: the next ordinary decision is the sunset.
+    const outcome = async (held: boolean) => {
+        const h = await clockFixture()
+        try {
+            const state = h.state(), lines: string[] = []
+            const logger = { info: (message: string) => lines.push(message), warn: () => {}, error: () => {}, debug: () => {} } as any
+            const release = held ? holdIcmReceiptDecision(h.entry(), state) : () => {}
+            assert.equal(icmReceiptDecisionHeld(state), held)
+            reconcileIcmV2Phases(state, h.config, logger, { isNewTurn: false, freezeOrdinaryDecisions: false, resetsAccumulation: false })
+            const decided = { steps: state.stepsSinceManagement, cooldownPending: state.cooldownPending, lastExitTier: state.lastExitTier }
+            release()
+            return { decided, logged: lines.some((line) => line.includes("deferred one row")) }
+        } finally { await h.close() }
+    }
+    const free = await outcome(false), held = await outcome(true)
+    assert.equal(free.decided.steps, 6)
+    assert.equal(free.decided.cooldownPending, true, "unheld: the sixth step sunsets")
+    assert.deepEqual(held.decided, { steps: 5, cooldownPending: false, lastExitTier: null }, "held: no ordinary decision")
+    assert.equal(held.logged, true)
+    assert.equal(free.logged, false)
+})
+
+test("O1 F1-R1: settleIcmReceiptDecision is synchronous when nothing is held and waits through a successor decision", async () => {
+    const entry = {}, policy = {}
+    assert.equal(settleIcmReceiptDecision(entry), undefined, "no hold: no await, ordinary ordering")
+    assert.equal(settleIcmReceiptDecision(undefined), undefined)
+    const first = holdIcmReceiptDecision(entry, policy)
+    assert.equal(icmReceiptDecisionHeld(policy), true)
+    let done = false
+    const settling = settleIcmReceiptDecision(entry)!.then(() => { done = true })
+    first()
+    const second = holdIcmReceiptDecision(entry, policy) // a later revert's decision before the waiter resumes
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.equal(done, false, "still waiting on the successor")
+    second()
+    await settling
+    assert.equal(done, true)
+    assert.equal(icmReceiptDecisionHeld(policy), false)
 })
 
 /** Type canary: a new lifecycle kind from Core fails typecheck here, so O1's premise is reviewed for it. */

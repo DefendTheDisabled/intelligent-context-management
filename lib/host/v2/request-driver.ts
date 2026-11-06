@@ -24,7 +24,7 @@ import type { FloorFacts, FloorReceipt } from "./floor"
 import { buildOverflowWarnings } from "../../messages/overflow-protection"
 import { COMMIT_DEGRADED_USER_WARNING } from "../../state/bind"
 import { buildUnrenderableBlocksWarning } from "../../state/compress-journal"
-import { awaitIcmApplication, icmApplicationRunning, IcmV2ReadinessDeclined, IcmV2CaptureDeferred, ICM_CAPTURE_WAIT_MS, icmApplicationsBegun, holdIcmReceiptDecision } from "./state-commit"
+import { awaitIcmApplication, icmApplicationRunning, IcmV2ReadinessDeclined, IcmV2CaptureDeferred, ICM_CAPTURE_WAIT_MS, icmApplicationsBegun, holdIcmReceiptDecision, settleIcmReceiptDecision } from "./state-commit"
 
 export { ICM_CAPTURE_WAIT_MS }
 /** A row's observation witness, as of its context hook: the prepared row whose response its capture observes as
@@ -277,6 +277,9 @@ export function createIcmV2RequestDriver(options: {
     ) => {
         const state = entry.policy!
         const rendered = await (afterFloor ? options.reconcileAfterFloor!(event, facts, entry) : options.reconcile(event, facts, entry, terminalAt))
+        // F1-R1: a receipt decision begun across that await re-arms notices before injection reads them.
+        const settling = settleIcmReceiptDecision(entry)
+        if (settling) await settling
         if (!current(event.sessionID, entry, state))
             throw new Error("ICM row capture was superseded")
         const messages = [...rendered.messages]
@@ -866,7 +869,7 @@ export function createIcmV2RequestDriver(options: {
                 return settle()
             }
             const read = options.storedRows
-            const release = holdIcmReceiptDecision(entry) // before the first await
+            const release = holdIcmReceiptDecision(entry, policy) // before the first await
             return (async () => {
                 try {
                     let present: Set<string> | null

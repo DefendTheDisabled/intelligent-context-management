@@ -47,7 +47,7 @@ import { accumulationAnchorFor, readingBindingFor, type IcmV2State } from "./sta
 import type { ProviderReadingSelection } from "../../messages/sync"
 import { createIcmV2SessionState } from "./session-state"
 import { restorePolicyHistory, restoreSavedCurrency } from "./lifecycle"
-import { assertIcmReady, icmApplication, IcmV2ReadinessDeclined, type IcmV2Application } from "./state-commit"
+import { assertIcmReady, icmApplication, IcmV2ReadinessDeclined, settleIcmReceiptDecision, type IcmV2Application } from "./state-commit"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { WithholdingPlan } from "./withholding"
 import { readHandoverBoundary, scopeToHandover } from "./handover"
@@ -630,6 +630,10 @@ export function createIcmV2Accounting(options: {
         const transaction = policy(slot).overflowBoundEffects.transaction
         policy(slot).nextRequestEstimate = { count: result.figure, currency: transaction?.currency.identity ?? result.counter.kind,
             requiresPValuation: transaction?.requiresPValuation ?? false, imageMediaTokens: result.projection?.components.imageMediaTokens ?? 0 }
+        // F1-R1: the row's phase applier reads the policy next, with no await between; a revert's receipt
+        // decision begun across this figure's reads lands first, as the synchronous seq decision had.
+        const settling = settleIcmReceiptDecision(slot)
+        if (settling) { await settling; check(current) }
         return result.figure
     }
     const prepared: OwnerHooks["prepared"] = async (input) => {

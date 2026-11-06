@@ -6,6 +6,7 @@ import { markPersistPending } from "../../state/persistence"
 import { recordPhaseZeroings } from "../../state/accumulation-zeroing"
 import { reconcilePhaseOnFigure } from "../../messages/sync"
 import { enterCapacityPhaseOnFigure } from "../../hooks"
+import { icmReceiptDecisionHeld } from "./state-commit"
 
 /** v1's post-withholding severity only, not another phase/cadence reconciliation. */
 export function refreshIcmV2CriticalOnOverflowFigure(
@@ -35,7 +36,13 @@ export function reconcileIcmV2Phases(
     logger: Logger,
     input: { isNewTurn: boolean; freezeOrdinaryDecisions: boolean; resetsAccumulation: boolean; overflowPending?: boolean },
 ) {
-    const { overflowPending, ...observation } = input
+    const { overflowPending, ...rest } = input
+    // F1-R1 backstop: a revert's receipt decision that began after the figure settled it (microtask hops,
+    // no read) may re-arm this phase's notice cadence. Make no ordinary decision on its stale cadence: v1's
+    // own freeze; the next row decides on the settled one. Synchronous with the decisions it guards.
+    const deferred = icmReceiptDecisionHeld(state)
+    if (deferred) logger.info("ICM phase decisions deferred one row behind a revert's notice-receipt decision")
+    const observation = { ...rest, freezeOrdinaryDecisions: rest.freezeOrdinaryDecisions || deferred }
     const policy = ensureEnrolledContextAwarenessPolicy(
         state,
         config.contextAwareness,
@@ -97,7 +104,7 @@ export function reconcileIcmV2Phases(
         capacityEntered: next.capacityEntered,
     })
     // v1's separate capacity-figure crossing, including its image-only exclusion.
-    if (!overflowPending) enterCapacityPhaseOnFigure(state, config, logger, input.freezeOrdinaryDecisions)
+    if (!overflowPending) enterCapacityPhaseOnFigure(state, config, logger, observation.freezeOrdinaryDecisions)
     state.managementPhaseEntryThisStep =
         state.contextAwareness.managementPhaseActive && !state.managementPhaseActiveLastStep
     if (next.checkpointFired)

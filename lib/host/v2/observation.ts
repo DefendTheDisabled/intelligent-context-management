@@ -10,6 +10,7 @@ import { mapSourceRow, nativeNoticeMarker, type StoredRow } from "./evidence"
 import type { ContextDomain, View } from "./owner-contract"
 import type { IcmV2OwnerSession } from "./owner"
 import type { IcmV2ContextEvent } from "./request-driver"
+import { settleIcmReceiptDecision } from "./state-commit"
 
 interface Observation {
     turn: string | null
@@ -121,6 +122,10 @@ export function createIcmV2Observation(core: ContextDomain, logger: Logger, rece
                     logger.forSession(event.sessionID).warn("ICM notice receipt rows unavailable; revert will recompose conservatively", { error: String(error) })
                 }
             }
+            // F1-R1: a revert's receipt decision begun across these reads lands before this row's
+            // notice preparation and turn, as the synchronous seq decision already had.
+            const settling = settleIcmReceiptDecision(entry)
+            if (settling) await settling
             const mapped = ids.flatMap((id) => {
                 const row = raw.get(id)
                 if (!row) return []
@@ -154,6 +159,9 @@ export function createIcmV2Observation(core: ContextDomain, logger: Logger, rece
                     clearTurnBoundary(policy)
                 } else {
                     const rows = await read(event.sessionID, [terminal])
+                    // F1-R1: and before the terminal grade a re-armed management notice resets.
+                    const settled = settleIcmReceiptDecision(entry)
+                    if (settled) await settled
                     const row = rows.find((row) => row.id === terminal && row.type === "assistant")
                     const message = row && mapSourceRow(event.sessionID, row)
                     if (message) observeTerminalAssistant(policy, [message], logger.forSession(event.sessionID))
