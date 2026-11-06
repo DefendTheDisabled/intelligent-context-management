@@ -397,7 +397,7 @@ test("C-6 per-row merge keeps legacy SDK and native callback classifications", a
         jobId: child,
         parentSessionId: SESSION,
     }
-    const messages = await mappedCallbacks([
+    const mapped = await mappedCallbacks([
         row(0, "legacy-launch", "assistant", { content: [launch] }),
         row(1, "legacy-callback", "synthetic", {
             text:
@@ -408,9 +408,10 @@ test("C-6 per-row merge keeps legacy SDK and native callback classifications", a
         nativeLaunch(),
         nativeCallback(),
     ])
-    // SDK-classifier control, not an assertion about M3's importer framing.
-    for (const message of messages.filter((message) => message.info.id.startsWith("msg_legacy-")))
-        delete message.host
+    // SDK-classifier control, not an assertion about M3's importer framing. Built on the test's own
+    // copies: raw mapped rows are frozen in tests (cost fix S1), so dropping `host` copies them.
+    const messages = mapped.map((message) => message.info.id.startsWith("msg_legacy-")
+        ? { info: message.info, parts: message.parts.map((part) => ({ ...part })) } : message)
     messages.find((message) => message.info.id === id("legacy-callback"))!.parts[0].id =
         "prt_legacy_callback"
     const outcomes = classifyAsyncCallbacks(messages)

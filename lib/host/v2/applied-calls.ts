@@ -361,6 +361,9 @@ export function createAppliedCallReconciler(options: {
     select: SelectAppliedCalls
     track: (work: Promise<void>) => unknown
     restored: (sessionID: Session.ID, fact: AppliedCallRestore) => void
+    /** Cost fix D5: every accepted applied-call write, with its CAS base and the view it was built
+     * from, so the restore selection can recognize its own input-only commit as no record change. */
+    committed?: (sessionID: Session.ID, base: number, revision: number, batch: CoreCommit, view: CoreView) => void
     log: (message: string, details: Record<string, unknown>) => void
     warn: (sessionID: Session.ID, message: string, details: Record<string, unknown>) => void
     now?: () => number
@@ -483,6 +486,11 @@ export function createAppliedCallReconciler(options: {
         } else {
             const fact = acceptedAppliedCallRestore(result.revision, inputs, batch)
             observation.accepted(run, result.revision, inputs, heads)
+            try {
+                options.committed?.(id, batch.base, result.revision, batch, view)
+            } catch (error) {
+                options.log("ICM applied-call commit observer failed", { sessionID: id, error: String(error) })
+            }
             if (fact)
                 try {
                     options.restored(id, fact)

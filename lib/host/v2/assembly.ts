@@ -12,6 +12,7 @@ import { createActivationWarning } from "./operator"
 import type { ToastMessage } from "../notifications"
 import type { Activation } from "./activation"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, LifecycleEvent, View } from "./owner-contract"
+import type { CoreCommit, CoreView } from "./records/types"
 import { createIcmV2Owner, type IcmV2OwnerSession } from "./owner"
 import type { IcmV2LifecycleReader } from "./lifecycle"
 import { createIcmV2RequestDriver, type IcmV2ContextEvent, type IcmV2PolicyRender } from "./request-driver"
@@ -34,6 +35,8 @@ export interface IcmV2DriverServices {
      * entry is published. No invented counter or empty suppression fallback. */
     select: SelectAppliedCalls
     restored: (sessionID: Session.ID, fact: AppliedCallRestore) => void
+    /** Cost fix D5: an accepted applied-call write (see createAppliedCallReconciler). */
+    committed?: (sessionID: Session.ID, base: number, revision: number, batch: CoreCommit, view: CoreView) => void
     reconcile: (event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession,
         observation: { isNewTurn: boolean }) => Promise<IcmV2PolicyRender>
     queueDropped: (sessionID: Session.ID, count: number) => void
@@ -91,6 +94,7 @@ export async function assembleIcmV2Driver(
         track: (job) => activation.track(job),
         active: () => !activation.closed,
         restored: services.restored,
+        committed: services.committed,
         log: (message, detail) => logger.debug(message, detail),
         warn: (_id, message, detail) => { logger.warn(message, detail); void warn(message) },
     })

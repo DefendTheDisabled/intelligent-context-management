@@ -333,11 +333,49 @@ export function mapSourceRow(sessionID: string, row: StoredRow, shell?: ShellRes
     return mapped
 }
 
+/**
+ * Test-only guard for the policy view's copy-on-write contract (cost fix S1). Raw mapped rows are
+ * shared, not cloned, by every consumer of a policy basis (render, valuation, withholding, CP-077
+ * restore selection), so an in-place write into one would silently change the evidence the next
+ * consumer reads. The test preload sets `ICM_TEST_RAW_FREEZE=1`, and every object `mapRows` creates
+ * is then frozen: a writer throws instead of corrupting the basis. Objects shared with Core's
+ * decoded rows (tool `input`, tool and row `metadata`, token records) are not ours to freeze.
+ * Production never freezes: the flag is read once, and the call is a no-op without it.
+ */
+const RAW_FREEZE = process.env.ICM_TEST_RAW_FREEZE === "1"
+export const rawFreezeActive = (): boolean => RAW_FREEZE
+export function sealRawRows(messages: readonly WithParts[]): void {
+    if (!RAW_FREEZE) return
+    const freeze = (value: unknown) => {
+        if (value && typeof value === "object") Object.freeze(value)
+    }
+    for (const message of messages) {
+        if (Object.isFrozen(message)) continue
+        const info = message.info as unknown as Record<string, unknown>
+        for (const key of ["time", "path", "error", "notice", "model"]) freeze(info[key])
+        freeze(info)
+        if (message.host) { freeze(message.host.row); freeze(message.host.request); freeze(message.host) }
+        for (const part of message.parts) {
+            const state = (part as { state?: Record<string, unknown> }).state
+            if (state) {
+                freeze(state.time)
+                if (Array.isArray(state.attachments)) { state.attachments.forEach(freeze); freeze(state.attachments) }
+                freeze(state)
+            }
+            freeze((part as { metadata?: unknown }).metadata)
+            freeze(part)
+        }
+        freeze(message.parts)
+        freeze(message)
+    }
+}
+
 export function mapRows(
     sessionID: string,
     rows: readonly StoredRow[],
     metadata: readonly CoreViewRow[],
     importedCompanions: readonly number[] = [],
+    options: { readonly seal?: boolean } = {},
 ): MappedRows {
     const rowByID = new Map(metadata.map((row) => [row.id, row]))
     const metadataBySeq = new Map(metadata.map((row) => [row.seq, row]))
@@ -383,6 +421,8 @@ export function mapRows(
         bySeq.set(rowMeta.seq, mapped)
         messages.push(mapped)
     }
+    // The policy view annotates request facts first and seals afterwards (`policy-view.ts`).
+    if (options.seal !== false) sealRawRows(messages)
     return {
         messages,
         bySeq,

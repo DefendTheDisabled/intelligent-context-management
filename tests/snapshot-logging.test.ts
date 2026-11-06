@@ -1161,6 +1161,37 @@ describe("CP-044 step 7 — select, detach, verify, and publish without deletion
         )
     })
 
+    it("cost fix D3: a compact one-line prepared-request snapshot archives and reads back", async () => {
+        // The shape `savePreparedRequest` now writes: one compact JSON line, ~1 MB, with
+        // escaped newlines inside content and a needle deep in the line.
+        const request = {
+            system: [{ type: "text", text: "system\nprompt" }],
+            messages: Array.from({ length: 400 }, (_, index) => ({
+                role: index % 2 ? "assistant" : "user",
+                content: [{ type: "text", text: `${index === 333 ? "needle-d3 " : ""}${"x".repeat(2500)}\nmore` }],
+            })),
+            tools: [{ name: "read" }],
+        }
+        const body = Buffer.from(JSON.stringify(request), "utf8")
+        assert.equal(body.includes(0x0a), false, "one line")
+        const snapshots: SnapshotFixture[] = [["2026-07-07T00-00-00-000Z.json", body]]
+        const fixture = await requirePublished(await archiveFixture("costfix-d3", "ses_d3", snapshots))
+        const readerDirectory = join(fixture.root, "archive-reader")
+        await fixture.maintenance.syncArchiveReaderFiles(readerDirectory)
+        const readerPath = join(readerDirectory, "read-archive.mjs")
+        const extractedDirectory = join(fixture.root, "d3-extract")
+        const extracted = runArchiveReader(readerPath, ["extract", fixture.result.finalPath, extractedDirectory])
+        assert.equal(extracted.status, 0, extracted.output)
+        const back = await readFile(join(extractedDirectory, snapshots[0][0]))
+        assert.deepEqual(back, body, "byte-for-byte")
+        assert.deepEqual(JSON.parse(back.toString("utf8")), request, "parses to the same request")
+        const search = runArchiveReader(readerPath, ["search", "needle-d3", "--root", fixture.contextDirectory])
+        assert.equal(search.status, 0, search.output)
+        const hit = search.output.split("\n").find((line) => line.includes("needle-d3"))
+        assert.ok(hit, search.output.slice(0, 500))
+        assert.ok(hit!.length < 1000, "a long line is reported as a clipped window, not the whole snapshot")
+        assert.match(hit!, /^ses_d3 {2}2026-07-07T00-00-00-000Z\.json {2}1: .\[\d+ chars\].*needle-d3/)
+    })
     it("T-66: cap selection takes oldest whole days to 75%, preserves two days, and stays disjoint", async () => {
         const maintenance = await import("../lib/log-maintenance.js")
         const sessionId = "ses_t66"

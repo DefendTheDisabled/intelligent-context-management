@@ -103,10 +103,11 @@ export function applyPolicyHistory(
         policy.resetNoticeShown = state.resetNoticeShown
     if (follows(policy.stats, held?.stats)) policy.stats = structuredClone(state.stats)
     // The block-label high-water only rises: a warm compile may have allocated past K-8.
-    policy.outputAuthority.nextCompressBlockId = Math.max(
-        policy.outputAuthority.nextCompressBlockId,
-        state.blockLabelHighWater + 1,
-    )
+    // Cost fix D4: a graph may be shared with a valuation clone, so raise it by replacement, never
+    // in place, and only when it moves (an unchanged graph keeps its identity).
+    const next = Math.max(policy.outputAuthority.nextCompressBlockId, state.blockLabelHighWater + 1)
+    if (next !== policy.outputAuthority.nextCompressBlockId)
+        policy.outputAuthority = { ...policy.outputAuthority, nextCompressBlockId: next }
 }
 
 /** v1's policy reset without retiring the record-derived graph. Legacy scratch

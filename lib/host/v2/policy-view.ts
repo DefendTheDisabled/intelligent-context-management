@@ -16,7 +16,7 @@ import { decodeIcmV2State } from "./state"
 import { buildToolIdList, generateStableId, stripIcmMessageIdTags } from "../../messages/utils"
 import { formatMessageRef } from "../../ref-grammar"
 import { isNativelyCompacted } from "../../shared-utils"
-import { mapRows, type StoredRow } from "./evidence"
+import { mapRows, sealRawRows, type StoredRow } from "./evidence"
 import {
     readRecordHistory,
     readPolicyRecordGraph,
@@ -70,22 +70,38 @@ export function observePreparedPopulation(
     }
 }
 
-/** The same source-only echo cleaning as Core; products are applied after this pass. */
-function cleanSources(messages: WithParts[], enabled: boolean): void {
-    if (!enabled) return
-    for (const message of messages)
-        for (const part of message.parts) {
-            const row = message.host?.row
-            const sourceText =
-                row && row.type !== "location-switched" && !row.nativeWindow
-            if (part.type === "text" && sourceText) part.text = stripIcmMessageIdTags(part.text)
-            if (
+/** The same source-only echo cleaning as Core; products are applied after this pass.
+ *
+ * Copy-on-write (cost fix S1): returns a NEW array whose unchanged messages are the raw objects
+ * themselves. A message is copied, with only its changed parts, when stripping changes a text or a
+ * completed output - rare on v2, whose storage stripping removes echoed labels at `text.completed`.
+ * Every consumer after this point leaves its input rows alone: `applyManagement` rebuilds the array
+ * from its own copies (`apply-management.ts:249-257`), and `placeCoreCarriers`/`applyFrozen` write
+ * only into those. The raw basis therefore stays the evidence every later reader of this read sees;
+ * the test preload freezes it (`sealRawRows`) so an in-place writer fails. */
+export function cleanSources(messages: readonly WithParts[], enabled: boolean): WithParts[] {
+    if (!enabled) return [...messages]
+    return messages.map((message) => {
+        const row = message.host?.row
+        const sourceText = row && row.type !== "location-switched" && !row.nativeWindow
+        let parts: WithParts["parts"] | undefined
+        message.parts.forEach((part, index) => {
+            let next: typeof part | undefined
+            if (part.type === "text" && sourceText) {
+                const text = stripIcmMessageIdTags(part.text)
+                if (text !== part.text) next = { ...part, text }
+            } else if (
                 part.type === "tool" &&
                 part.metadata?.providerExecuted !== true &&
                 part.state.status === "completed"
-            )
-                part.state.output = stripIcmMessageIdTags(part.state.output)
-        }
+            ) {
+                const output = stripIcmMessageIdTags(part.state.output)
+                if (output !== part.state.output) next = { ...part, state: { ...part.state, output } }
+            }
+            if (next) (parts ??= [...message.parts])[index] = next
+        })
+        return parts ? { ...message, parts } : message
+    })
 }
 export function applyFrozen(entries: readonly (Pick<CoreRecordView, "record"> & Partial<Pick<CoreRecordView, "masked" | "retired">>)[], messages: WithParts[]): void {
     const byID = new Map(messages.map((message) => [message.info.id, message]))
@@ -236,7 +252,7 @@ export async function readPolicyView(
     ready()
     observeBlockHighWater(ownerState, unscoped)
     const mapped = mapRows(sessionID, scopeHandoverBodies(unscoped, bodies, handover), view.rows,
-        ownerState.importedCompanions.filter((seq) => handover === null || seq >= handover))
+        ownerState.importedCompanions.filter((seq) => handover === null || seq >= handover), { seal: false })
     for (const seq of mapped.skippedCompanions)
         logger.warn("ICM imported companion skipped; its current row shape does not prove a pair", {
             seq,
@@ -259,6 +275,8 @@ export async function readPolicyView(
                 model: { providerID: model.providerID, modelID: model.id },
             })
     }
+    // Annotated; from here on this read's raw rows are shared evidence (test-only freeze).
+    sealRawRows(mapped.messages)
     const projectedRecords = policyRecords(view, await loadContextRuntime())
     const forkRegions = forkRegionCensus(view, slot.forkRegionLaunches, mapped)
     // R-83's rejected retirement is still an enrolled, Core-visible foreign product.
@@ -412,8 +430,8 @@ export async function readPolicyView(
     buildToolIdList(policy, mapped.messages, logger, snapshot.view.omittedMessageIds)
     if (policy.contextAwareness.managementPhaseActive)
         growManageableIdMap(policy, config, logger, mapped.messages, active)
-    const messages = structuredClone(mapped.messages)
-    cleanSources(messages, view.template !== null)
+    // S1: no whole-session clone. Only stripping copies, and only what it changes.
+    const messages = cleanSources(mapped.messages, view.template !== null)
     const renderConfig = {
         ...config,
         tools: {

@@ -2487,8 +2487,21 @@ test("R81 accepted revalue owns writable products and leaves live policy, inputs
     assert.deepEqual(snapshot(), before)
     assert.deepEqual(storedView, input)
     assert.ok(value.effects.acceptedProducts)
-    value.effects.acceptedProducts.outputAuthority.records.length = 0
-    assert.deepEqual(snapshot(), before, "accepted products do not alias installed authority")
+    // Cost fix D4: output-authority graphs are immutable values (shared with valuations, raised by
+    // replacement), so ownership is proved by identity, not by writing into the products: the
+    // accepted graph shares no object with the installed one.
+    const graph = value.effects.acceptedProducts.outputAuthority, live = t.slot.policy!.outputAuthority
+    const objects = (root: unknown) => { const out = new Set<object>(), visit = (node: unknown) => {
+        if (!node || typeof node !== "object" || out.has(node)) return
+        out.add(node)
+        if (node instanceof Map) for (const [key, item] of node) { visit(key); visit(item) }
+        else if (node instanceof Set) for (const item of node) visit(item)
+        else for (const item of Object.values(node)) visit(item)
+    }; visit(root); return out }
+    const installed = objects(live)
+    assert.ok(graph.records.length > 0, "the accepted products carry the graph this check is about")
+    assert.deepEqual([...objects(graph)].filter((node) => installed.has(node)), [], "accepted products do not alias installed authority")
+    assert.deepEqual(snapshot(), before)
 })
 
 test("NORMALIZED accepted A repairs changed model-visible mass, not the distinguishable last-valued alternative B", async () => {

@@ -731,15 +731,10 @@ export function createIcmV2RequestDriver(options: {
                 (options.config.snapshots === "management" &&
                     ((entry && shouldSaveContextSnapshot("management", entry.policy!)) ||
                         (input.floor && input.floor.accepted !== "none")))
-            // The logger serializes synchronously here, before accounting or
-            // any I/O await can outlive Core's observation budget.
-            const snapshot = save
-                ? logger(input.sessionID).savePreparedRequest(input.sessionID, input.request)
-                : undefined
-            if (!entry) {
-                await snapshot
-                return
-            }
+            // Cost fix D3: the logger serializes and writes after this hook returns; the hook never
+            // waits for it (Core runs prepared inside its bounded wait before transport).
+            if (save) void logger(input.sessionID).savePreparedRequest(input.sessionID, input.request)
+            if (!entry) return
             const state = entry.policy!
             if (input.floor?.accepted === "none" && ownFloorReturns.some((returned) => returned.mode === input.floor!.mode &&
                 returned.proposed)) warnOverflow(state)
@@ -806,7 +801,6 @@ export function createIcmV2RequestDriver(options: {
                 logger(input.sessionID).warn("Unrenderable compression blocks reported to the operator", { blockIds })
                 void options.warn(buildUnrenderableBlocksWarning(blockIds))
             }
-            await snapshot
         },
     }
     return {
