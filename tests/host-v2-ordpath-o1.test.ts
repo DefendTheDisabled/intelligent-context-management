@@ -154,6 +154,22 @@ test("O1: a failed receipt-row read at revert re-arms those receipts, as an unre
     assert.notDeepEqual(failed.state.kept, kept.state.kept, "discrimination: a successful read keeps them")
 })
 
+test("O1: the revert decision is applied before the owner's lifecycle hook returns, even when the row read is slow", async () => {
+    // Otherwise Core can run the next preparation against receipts the revert already invalidated.
+    const { h } = await run()
+    try {
+        const notice = receiptRows(h).at(-1)!
+        const bodies = h.core.domain.bodies
+        Object.assign(h.core.domain, { bodies: (async (...args: Parameters<typeof bodies>) => {
+            if (args[1]?.includes(notice.message.id as never)) await new Promise((done) => setTimeout(done, 30))
+            return bodies(...args)
+        }) as typeof bodies })
+        await h.core.drive.revert(notice.seq)
+        assert.equal(h.runtime.driver.receipts(h.sid).some((receipt) => receipt.id === notice.message.id), false,
+            "the reverted receipt is gone when Core's revert delivery completes")
+    } finally { await h.close() }
+})
+
 test("O1 premise canary: in Core's contract fake rows leave only by revert, as the suffix, before the owner's revert event", async () => {
     const { h, total } = await run()
     try {
