@@ -1,7 +1,7 @@
 {
   "source": {
     "commit": "797aa2af4ab2852eba9da02531a79adfffa46e5d",
-    "note": "Independent A1 rebuild. Actual ICM produces ONLY commit inputs; expected roots are import-guarded. V1 92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e, native host 9d75c7495e; C0 e3cfb86bfaeb50b66bb6d825cdc46fa35ec4e2a2 (renoted from 1b7a9c3faa: ICM declaration shapes and A1 cases unchanged, run on it); actual v2 converter 56e72bb8c8. Frozen 9776782 input content/explicit Core contract inputs only; all historical expected fields discarded. Four unreachable native /compact-after-ICM kept-cut stories are retired, not coverage. Checkpoint cases identify native-before-enrollment versus real handover/return. Case notes distinguish v1-parity UNDER DECLARED HOST BINDINGS from contract-only. A C0 contract checks application of supplied/compiled inputs, not their policy values. Fixture config: stepProtection=0, protected body/command/compress tools=[], protectedFilePatterns=[], M1 appliedCallPlaceholders=false (v1 default=true); M2 supplied-worker cases external. Bindings: {\"v1\":\"92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e\",\"v1Host\":\"9d75c7495e\",\"converter\":\"56e72bb8c8\",\"stepProtection\":0,\"placeholders\":false,\"compaction\":\"A plain completed Core checkpoint becomes native v1 Uc (id + _marker, user compaction part), then As (the checkpoint id, assistant summary:true). Refs in actions are native-v1 refs, including Uc. The commit runner translates by independent row correspondence; Core counts the checkpoint once.\",\"wrappers\":\"Retain real native order. Default fold places the wrapper at the native marker seam. Only wrapperBinding may change that fold: R68-marker has no separate Core marker input, uses the summary-start Core counterpart, and is a known host difference/not red; R73/R74 place the wrapper after the declared block. Never derive wrapper position from compiled records. S7 preserves As with ordinary block-before-wrapper folding.\",\"structuredOutput\":\"Preserve files; replace the first text item; drop later text items; prepend text if absent. A changed assistant text loses its native proof. Structured-result labels are separate final items.\",\"labels\":\"Stable Core ordinals and final label-item placement are host bindings. Filter hosted calls only in the v1 tagger binding view; hosted-only rows use the adopted trailing binding.\",\"terminal\":\"Retain diagnostic rows/ordinals/labels. Conversion suppresses only the qualified terminal suffix of otherwise-empty assistant label placeholders; never meaningful or nonterminal turns. This is the accepted Core guard, not v1 host-byte equality.\",\"nativeWindows\":\"Native-window selection/placement and Core kept-text selection are contract-only; the pinned v2 converter formats their independently selected inputs.\"} Convert projection is optional id, role and content[{type,text?,toolCallId=part.id,output=WHOLE part.result}]; tool input/name, providerExecuted/providerMetadata, message metadata and top-level media data excluded. Nested stored file items remain, not converted media (56e72 TODO). Boundary object supplies model, otherwise test/model. C0 match uses exact array lengths and expected keys only. Real Core alone executes convert; M2/M3 do not count at M1."
+    "note": "Independent A1 rebuild. Actual ICM produces ONLY commit inputs; expected roots are import-guarded. V1 92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e, native host 9d75c7495e; C0 e3cfb86bfaeb50b66bb6d825cdc46fa35ec4e2a2; actual v2 converter 56e72bb8c8. Frozen 9776782 input content/explicit Core contract inputs only; all historical expected fields discarded. Four unreachable native /compact-after-ICM kept-cut stories are retired, not coverage. Checkpoint cases identify native-before-enrollment versus real handover/return. Case notes distinguish v1-parity UNDER DECLARED HOST BINDINGS from contract-only. A C0 contract checks application of supplied/compiled inputs, not their policy values. Fixture config: stepProtection=0, protected body/command/compress tools=[], protectedFilePatterns=[], M1 appliedCallPlaceholders=false (v1 default=true); M2 supplied-worker cases external. Bindings: {\"v1\":\"92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e\",\"v1Host\":\"9d75c7495e\",\"converter\":\"56e72bb8c8\",\"stepProtection\":0,\"placeholders\":false,\"compaction\":\"A plain completed Core checkpoint becomes native v1 Uc (id + _marker, user compaction part), then As (the checkpoint id, assistant summary:true). Refs in actions are native-v1 refs, including Uc. The commit runner translates by independent row correspondence; Core counts the checkpoint once.\",\"wrappers\":\"Retain real native order. Default fold places the wrapper at the native marker seam. Only wrapperBinding may change that fold: R68-marker has no separate Core marker input, uses the summary-start Core counterpart, and is a known host difference/not red; R73/R74 place the wrapper after the declared block. Never derive wrapper position from compiled records. S7 preserves As with ordinary block-before-wrapper folding.\",\"structuredOutput\":\"Preserve files; replace the first text item; drop later text items; prepend text if absent. A changed assistant text loses its native proof. Structured-result labels are separate final items.\",\"labels\":\"Stable Core ordinals and final label-item placement are host bindings. Filter hosted calls only in the v1 tagger binding view; hosted-only rows use the adopted trailing binding.\",\"terminal\":\"Retain diagnostic rows/ordinals/labels. Conversion suppresses only the qualified terminal suffix of otherwise-empty assistant label placeholders; never meaningful or nonterminal turns. This is the accepted Core guard, not v1 host-byte equality.\",\"nativeWindows\":\"Native-window selection/placement and Core kept-text selection are contract-only; the pinned v2 converter formats their independently selected inputs.\"} Convert projection is optional id, role and content[{type,text?,toolCallId=part.id,output=WHOLE part.result}]; tool input/name, providerExecuted/providerMetadata, message metadata and top-level media data excluded. Nested stored file items remain, not converted media (56e72 TODO). Boundary object supplies model, otherwise test/model. C0 match uses exact array lengths and expected keys only. Real Core alone executes convert; M2/M3 do not count at M1."
   },
   "template": {
     "emit": true,
@@ -17907,6 +17907,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -18088,6 +18089,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -18283,6 +18285,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -18592,6 +18595,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -18919,6 +18923,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -19217,6 +19222,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -19508,6 +19514,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -19790,6 +19797,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -20081,6 +20089,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -20363,6 +20372,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -20728,6 +20738,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -21000,6 +21011,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -21197,6 +21209,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -21454,6 +21467,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -21941,6 +21955,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -22138,6 +22153,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -22395,6 +22411,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -22822,6 +22839,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -23019,6 +23037,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -23386,6 +23405,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -23535,6 +23555,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -23856,6 +23877,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -24042,6 +24064,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -24742,6 +24765,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -24993,6 +25017,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -25313,6 +25338,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -25584,6 +25610,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -25938,6 +25965,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -26292,6 +26320,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -26534,6 +26563,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -26720,6 +26750,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -27256,6 +27287,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -27442,6 +27474,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -29199,6 +29232,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -29937,6 +29971,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -30140,6 +30175,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -30435,6 +30471,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -30721,6 +30758,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -30937,6 +30975,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -31131,6 +31170,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -31325,6 +31365,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -31519,6 +31560,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -31738,6 +31780,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -31958,6 +32001,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -32156,6 +32200,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -33115,6 +33160,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -33330,6 +33376,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -33545,6 +33592,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -33787,6 +33835,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -33857,6 +33906,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -34120,6 +34170,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -34190,6 +34241,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -34592,6 +34644,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -34662,6 +34715,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -36960,6 +37014,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -37030,6 +37085,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -37389,6 +37445,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -37459,6 +37516,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -37690,6 +37748,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -37989,6 +38048,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -38288,6 +38348,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -39351,6 +39412,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": 9,
                 "labelTemplateHash": "662972ad2eb5ad9bc83dc868ed9bef66d7cb5b726701d5ffba3bae5596fcef99",
+                "readingBinding": null,
                 "importedCompanions": []
               }
             }
@@ -39610,6 +39672,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -40739,6 +40802,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -40938,6 +41002,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -45994,6 +46059,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -46265,6 +46331,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -46541,6 +46608,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -46812,6 +46880,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -47047,6 +47116,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -47323,6 +47393,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -47630,6 +47701,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -47922,6 +47994,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -48214,6 +48287,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -48503,6 +48577,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -48717,6 +48792,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -49171,6 +49247,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
@@ -49434,6 +49511,7 @@
                 "normalizationsAdoptedThrough": 0,
                 "labelTemplateBase": null,
                 "labelTemplateHash": null,
+                "readingBinding": null,
                 "importedCompanions": []
               }
             },
