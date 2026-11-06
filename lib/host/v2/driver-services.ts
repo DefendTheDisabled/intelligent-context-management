@@ -363,9 +363,6 @@ export function createIcmV2DriverServices(options: {
         restoreSelection.observedWarm(facts)
     }
     const prepared: OwnerHooks["prepared"] = async (input) => {
-        // The floor's receipt observer declines while an ICM application settles; the request's model
-        // observation must not (v1 chat.params). kernel.prepared repeats it, idempotently.
-        await kernel.observeRequest(input)
         await floor.prepared(input)
         await kernel.prepared(input)
     }

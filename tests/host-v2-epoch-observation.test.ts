@@ -9,9 +9,11 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createA3Fixture, model, usage, type A3Fixture } from "./host-v2-a3-phaseb-fixture"
-import { beginIcmApplication } from "../lib/host/v2/state-commit"
+import { beginIcmApplication, IcmV2ReadinessDeclined } from "../lib/host/v2/state-commit"
+import { createIcmV2Accounting } from "../lib/host/v2/accounting"
 import { handleQueueClear } from "../lib/commands/queue-clear"
 import { pinnedV1 } from "./instruments/icm3-pinned-v1"
+import { setup as accountingSetup, id, request, logger } from "./instruments/icm3-accounting-fixture"
 
 const STALE = "Queued management was staged under a different ordinary counter epoch; queue retained."
 
@@ -37,6 +39,36 @@ async function rawMessages(h: A3Fixture) {
     return (await h.services.toolBridge.readPolicyView(h.sid)).rawMessages
 }
 
+/** Pinned v1's producer over one request's own model facts: what v1's chat.params records for it. */
+async function v1Observation(sessionID: string, assistantMessageID: string, f: { model: typeof model; apiModelID: string }) {
+    const v1 = await pinnedV1(["lib/state/reading-provenance.ts"])
+    const state = v1.createSessionState()
+    state.sessionId = sessionID
+    await v1.createReadingProvenanceHandler(new Map([[sessionID, state]]))({ sessionID, assistantMessageID,
+        model: { providerID: f.model.providerID, id: f.model.id, api: { id: f.apiModelID } } })
+    return state.ordinaryRequestObservations.get(assistantMessageID)
+}
+
+const EMPTY = { system: [], messages: [], tools: [] } as any
+
+/** Core's order for one request (host `acf/context/prepare.ts` before/observe at d0532f32): preRender, project,
+ * prepared, here with an ICM application settling, so preRender and project decline (the owner shows failing).
+ * project still carries the request's own model facts. `settleBeforePrepared` lets prepared pass its gate with
+ * the kernel still holding the PREVIOUS request's preparation. */
+async function declinedRequest(h: A3Fixture, warm: Awaited<ReturnType<A3Fixture["prepare"]>>, id: string,
+    overrides: { model?: typeof model; apiModelID?: string } = {}, settleBeforePrepared = false) {
+    const application = beginIcmApplication(h.context, h.sid, h.entry())
+    const revision = h.core.drive.snapshot().revision
+    const f = { ...warm.f, ...overrides, revision, reading: await h.reading() }
+    await h.core.drive.preRender(f)
+    assert.equal(h.core.drive.status().status, "failing", "fixture: the preparation itself was declined")
+    await h.core.drive.project({ ...f, assistantMessageID: id as any, attempt: 0, request: EMPTY, sources: new Map() })
+    if (settleBeforePrepared) application.finish()
+    await h.core.drive.prepared({ sessionID: h.sid, assistantMessageID: id as any, attempt: 0, revision, boundary: f.model, request: EMPTY })
+    application.finish()
+    return f
+}
+
 const SETTLING = {
     none: "with nothing settling (CONTROL)",
     prepared: "while an ICM application settles at its prepared observation",
@@ -55,15 +87,8 @@ test(`epoch: a request prepared ${SETTLING[settling]} keeps the epoch, and its s
         assert.match(String(before), /"api:/, "fixture: the session's epoch is established on the API identity")
 
         // R: Core prepares this request while an ICM application is still settling.
-        if (settling === "preparation") {
-            const application = beginIcmApplication(h.context, h.sid, h.entry())
-            const revision = h.core.drive.snapshot().revision
-            await h.core.drive.preRender({ ...warm.f, revision, reading: await h.reading() })
-            assert.equal(h.core.drive.status().status, "failing", "fixture: the preparation itself was declined")
-            await h.core.drive.prepared({ sessionID: h.sid, assistantMessageID: "msg_epoch_r" as any, attempt: 0, revision,
-                boundary: model, request: { system: [], messages: [], tools: [] } as any })
-            application.finish()
-        } else {
+        if (settling === "preparation") await declinedRequest(h, warm, "msg_epoch_r")
+        else {
             const r = await h.prepare("msg_epoch_r", 0, { finish: false })
             const application = settling === "prepared" ? beginIcmApplication(h.context, h.sid, h.entry()) : undefined
             await h.core.drive.prepared(r.preparedInput)
@@ -96,31 +121,40 @@ test(`epoch: a request prepared ${SETTLING[settling]} keeps the epoch, and its s
     } finally { await h.close() }
 })
 
-// A declined preparation leaves the previous request's facts. They must not label a request Core prepared for
-// another model: v1 records the request's own model; with no facts for it, recording nothing is the truthful
-// answer (its reading then derives the alias identity, as any unobserved request does).
-test("epoch: a declined preparation's previous facts never label a request prepared for another model", async () => {
+// A declined preparation leaves the kernel holding the previous request's preparation. The observation must be
+// the request's OWN model facts, exactly what v1's chat.params records: never the previous API identity under an
+// unchanged catalog model (review B1), never nothing for a changed model, and a later prepared must not overwrite
+// or conflict with it.
+const DECLINED = {
+    "same model (CONTROL)": {},
+    "same catalog model, different API model (B1)": { apiModelID: "model-new-api" },
+    "changed catalog model": { model: { ...model, id: "another-model" } as typeof model, apiModelID: "another-model" },
+} as const
+for (const [name, overrides] of Object.entries(DECLINED)) for (const settleBeforePrepared of [false, true])
+test(`epoch: a declined preparation records the request's own model facts, as v1 does: ${name}${settleBeforePrepared ? ", settled before prepared" : ""}`, async () => {
     const h = await createA3Fixture()
     try {
         const warm = await h.prepare("msg_epoch_warm")
-        const application = beginIcmApplication(h.context, h.sid, h.entry())
-        const revision = h.core.drive.snapshot().revision
-        const other = { ...model, id: "another-model" } as typeof model
-        await h.core.drive.preRender({ ...warm.f, model: other, apiModelID: other.id, revision, reading: await h.reading() })
-        assert.equal(h.core.drive.status().status, "failing", "fixture: the preparation itself was declined")
-        await h.core.drive.prepared({ sessionID: h.sid, assistantMessageID: "msg_epoch_switch" as any, attempt: 0, revision,
-            boundary: other, request: { system: [], messages: [], tools: [] } as any })
-        application.finish()
-        assert.equal(h.state().ordinaryRequestObservations.has("msg_epoch_switch"), false,
-            "no observation names the previous model for this request")
-        // CONTROL: the same declined preparation for the same model is recorded from those facts.
-        const again = beginIcmApplication(h.context, h.sid, h.entry())
-        await h.core.drive.prepared({ sessionID: h.sid, assistantMessageID: "msg_epoch_same" as any, attempt: 0, revision,
-            boundary: model, request: { system: [], messages: [], tools: [] } as any })
-        again.finish()
-        assert.deepEqual(h.state().ordinaryRequestObservations.get("msg_epoch_same"),
-            { providerId: model.providerID, modelId: model.id, apiModelId: model.id })
+        const f = await declinedRequest(h, warm, "msg_epoch_declined", overrides, settleBeforePrepared)
+        const expected = await v1Observation(h.sid, "msg_epoch_declined", f)
+        assert.ok(expected, "v1 records the request")
+        assert.deepEqual(h.state().ordinaryRequestObservations.get("msg_epoch_declined"), expected)
     } finally { await h.close() }
+})
+
+// With no successful preparation at all (a new kernel, e.g. the first request after a cold restore) the
+// observation still comes from the request's own facts.
+test("epoch: with no prior preparation, a declined project still records the request's model, as v1 does", async () => {
+    const t = await accountingSetup()
+    const fresh = createIcmV2Accounting({ context: t.fake.domain, getSlot: () => t.slot, config: t.config, logger })
+    const application = beginIcmApplication(t.fake.domain, t.f.sessionID, t.slot)
+    try {
+        await assert.rejects(fresh.project({ ...t.f, assistantMessageID: id("cold"), attempt: 0, request: request([]), sources: new Map() }),
+            IcmV2ReadinessDeclined, "fixture: the request is declined")
+    } finally { application.finish() }
+    const expected = await v1Observation(t.f.sessionID, id("cold"), t.f)
+    assert.ok(expected)
+    assert.deepEqual(t.slot.policy!.ordinaryRequestObservations.get(id("cold")), expected)
 })
 
 // The path out of a genuine epoch change is v1's: execute refuses and retains; queue-clear, then re-stage.

@@ -74,8 +74,6 @@ interface RevaluationSubject { slot: RecordsSession; preparation: PricingPrepara
 const noJournal = () => ({ changes: [], postReadingOutputGrowth: 0, postReadingRegionGrowth: 0, compressionUndoGrowth: 0, restoredOutputGrowth: 0 })
 export interface IcmV2Accounting extends Pick<OwnerHooks, "preRender" | "project" | "prepared"> {
     policyFigure(sessionID: string, request: LLMRequest): Promise<number | null>
-    /** The request's forward model observation, recorded whatever ICM's readiness (v1 chat.params). */
-    observeRequest(input: Parameters<OwnerHooks["prepared"]>[0]): Promise<void>
     select: SelectAppliedCalls
     valueApplication: ValueIcmApplication
     valueFloorApplication: ValueIcmApplication
@@ -460,8 +458,20 @@ export function createIcmV2Accounting(options: {
         }
         return adapt(slot, prep, request, sources, transport, shells, evidence)
     }
+    // v1 records each request's model on every chat.params, whatever ICM's state (V `index.ts:187`). Behind a
+    // readiness gate, a request prepared while an ICM application settled went unrecorded: its reading then
+    // took the alias identity, the ordinary counter epoch flapped, and every operation staged in that step
+    // was refused as stale for good. Core's project input carries this request's own model and API identity
+    // even when its preparation was declined, so project records them before any gate.
+    const observeRequest = (slot: RecordsSession,
+        input: Pick<PreRenderFacts, "sessionID" | "model" | "apiModelID"> & { readonly assistantMessageID: string }) =>
+        slot.policy && createReadingProvenanceHandler(new Map([[input.sessionID, slot.policy]]))({
+            sessionID: input.sessionID, assistantMessageID: input.assistantMessageID,
+            model: { ...input.model, api: { id: input.apiModelID } },
+        })
     const project: OwnerHooks["project"] = async (input) => {
         const slot = getSlot(input.sessionID), prep = preparations.get(slot)
+        await observeRequest(slot, input)
         assertIcmReady(context, input.sessionID, slot)
         if (!prep) throw new Error("ICM project requires preRender")
         const data = { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision,
@@ -568,25 +578,14 @@ export function createIcmV2Accounting(options: {
             requiresPValuation: transaction?.requiresPValuation ?? false, imageMediaTokens: result.projection?.components.imageMediaTokens ?? 0 }
         return result.figure
     }
-    // v1 records each request's model on every chat.params, whatever ICM's state (V `index.ts:187`). Behind
-    // a readiness gate, a request prepared while an ICM application settled went unrecorded: its reading
-    // then took the alias identity, the ordinary counter epoch flapped, and every operation staged in that
-    // step was refused as stale for good. A declined preparation keeps the previous facts, so they label
-    // this request only when they name the model Core prepared it for. Equal observations are idempotent.
-    const observeRequest: IcmV2Accounting["observeRequest"] = async (input) => {
-        const slot = getSlot(input.sessionID), facts = preparations.get(slot)?.facts, boundary = input.boundary
-        if (!facts || (typeof boundary === "object" &&
-            (boundary.providerID !== facts.model.providerID || boundary.id !== facts.model.id))) return
-        await createReadingProvenanceHandler(new Map([[input.sessionID, policy(slot)]]))({
-            sessionID: input.sessionID, assistantMessageID: input.assistantMessageID,
-            model: { ...facts.model, api: { id: facts.apiModelID } },
-        })
-    }
     const prepared: OwnerHooks["prepared"] = async (input) => {
-        await observeRequest(input)
         const slot = getSlot(input.sessionID), prep = preparations.get(slot)
         assertIcmReady(context, input.sessionID, slot)
         if (prep) prep.prepared = { assistantMessageID: input.assistantMessageID, revision: input.revision }
+        // Only a request project never observed, from a preparation that was not declined: a declined
+        // preparation keeps the previous request's facts, which must not label or conflict with this one.
+        if (prep && !policy(slot).ordinaryRequestObservations.has(input.assistantMessageID))
+            await observeRequest(slot, { ...prep.facts, assistantMessageID: input.assistantMessageID })
     }
     const select: SelectAppliedCalls = (sessionID, input) => {
         const state = input.kind === "application" ? input.projected : policy(getSlot(sessionID))
@@ -732,7 +731,7 @@ export function createIcmV2Accounting(options: {
         if (prep) { prep.heldThrough = revision; prep.absorbed = { ...installed, delta, revision } }
     }
     const api: IcmV2Accounting = {
-        preRender, project, prepared, observeRequest, policyFigure, select, valueApplication,
+        preRender, project, prepared, policyFigure, select, valueApplication,
         valueFloorApplication: (input, observe, current) => value(input, observe, true, [], current),
         request: (slot: RecordsSession) => { const prep = preparations.get(slot); return prep?.frame ?? prep?.request },
         getFrame: (sessionID: string) => preparations.get(getSlot(sessionID))?.frame,
