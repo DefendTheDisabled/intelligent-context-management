@@ -10,6 +10,7 @@ import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import { harness, row, body, initialRows } from "./host-v2-services-fixture"
 import { runNativeSweep } from "../lib/host/v2/sweep"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
+import { decodeIcmV2State } from "../lib/host/v2/state"
 
 const V1_PIN = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
 const tokensLine = /^Tokens managed: ~[\d,]+$/m
@@ -26,7 +27,7 @@ async function v1Session(config: any) {
     const state = createSessionState()
     state.sessionId = SESSION
     const logger = { debug() {}, info() {}, warn() {}, error() {} }
-    return async (messages: any[], args: string[] = []) => {
+    return Object.assign(async (messages: any[], args: string[] = []) => {
         const copy = structuredClone(messages)
         // v1's own owning-currency fixture path, as v1's sweep suites use it; it binds v1's reading only.
         const owner = [...copy].reverse().find((message) => message.info.role === "assistant")
@@ -41,7 +42,7 @@ async function v1Session(config: any) {
         })
         assert.equal(sent.length, 1)
         return sent[0]
-    }
+    }, { state })
 }
 
 const sweep = (h: Awaited<ReturnType<typeof harness>>, args: string[] = [], bridge = h.services.toolBridge) =>
@@ -103,6 +104,42 @@ test("C-33 native sweep: the accepted application's credit, not the prepared est
         const reported = Number(/~([\d,]+)/.exec(report)![1].replace(/,/g, ""))
         assert.equal(reported, seen.accepted! + 7)
         assert.equal(live.stats.totalManageTokens, before + seen.accepted! + 7)
+    } finally {
+        await h.close()
+    }
+})
+
+// N-5. Pinned v1's sweep folds its credit: counter 0, total + credit (V `lib/commands/sweep.ts:536-538`).
+// The caller's estimate is understated here by a consistent 7 (its folded total and its credit both), so
+// the kernel's credit exceeds it: the saved statistics must still be v1's folded form, equal to live.
+test("N-5 native sweep: an estimate short of the kernel's credit still saves v1's folded stats, equal to live", async () => {
+    const h = await harness()
+    try {
+        await h.prepare()
+        const live = h.owner.sessions.get(SESSION)!.policy!
+        const messages = (await h.services.toolBridge.readPolicyView(SESSION)).rawMessages
+        const v1 = await v1Session(h.config), v1Before = { ...v1.state.stats }
+        const v1Credit = Number(/~([\d,]+)/.exec(await v1(messages))![1].replace(/,/g, ""))
+        assert.ok(v1Credit > 0)
+        assert.deepEqual([v1.state.stats.manageTokenCounter, v1.state.stats.totalManageTokens],
+            [0, v1Before.totalManageTokens + v1Before.manageTokenCounter + v1Credit], "pinned v1 folds its credit")
+        const real = h.services.toolBridge, before = { ...live.stats }
+        let estimate: number | undefined
+        const understated = { readPolicyView: real.readPolicyView,
+            commitPolicyGraph: async (input: Parameters<typeof real.commitPolicyGraph>[0]) => {
+                estimate = input.effects.credit - 7
+                const projected = Object.assign(Object.create(Object.getPrototypeOf(input.projected)), input.projected,
+                    { stats: { ...input.projected.stats, totalManageTokens: input.projected.stats.totalManageTokens - 7 } })
+                return real.commitPolicyGraph({ ...input, projected, effects: { ...input.effects, credit: estimate } })
+            } }
+        const credit = Number(/~([\d,]+)/.exec(await sweep(h, [], understated as typeof real))![1].replace(/,/g, ""))
+        assert.equal(credit, v1Credit, "the kernel's credit equals v1's in this fixture")
+        assert.ok(credit > estimate!, "and exceeds the understated estimate")
+        const saved = decodeIcmV2State((await h.core.domain.view(SESSION, { presented: false })).state).stats
+        assert.deepEqual([live.stats.manageTokenCounter, live.stats.totalManageTokens],
+            [0, before.totalManageTokens + before.manageTokenCounter + credit], "live: v1's folded form with the kernel's credit")
+        assert.deepEqual([saved.manageTokenCounter, saved.totalManageTokens], [live.stats.manageTokenCounter, live.stats.totalManageTokens],
+            "saved equals live")
     } finally {
         await h.close()
     }

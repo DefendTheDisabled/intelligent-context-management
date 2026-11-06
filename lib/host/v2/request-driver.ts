@@ -9,7 +9,7 @@ import { deriveEffectiveProtection } from "../../effective-protection"
 import type { SessionState } from "../../state/types"
 import { resolveRequestMode } from "../../request-mode"
 import { renderIcmSystemPrompt, shouldSaveContextSnapshot } from "../../hooks"
-import { insertManagementContext, type UnwoundTerminalDisposition } from "../../messages/inject"
+import { insertManagementContext, settleUnwoundOnPathA, type UnwoundTerminalDisposition } from "../../messages/inject"
 import { storePreparedNotice, type PreparedIcmNotice } from "../../messages/stored-notices"
 import { observePreparedPopulation } from "./policy-view"
 import type { IcmV2OwnerSession } from "./owner"
@@ -22,6 +22,7 @@ import { accumulationAnchorFor } from "./state"
 import type { LifecycleEvent } from "./owner-contract"
 import type { FloorFacts, FloorReceipt } from "./floor"
 import { buildOverflowWarnings } from "../../messages/overflow-protection"
+import { COMMIT_DEGRADED_USER_WARNING } from "../../state/bind"
 
 /** The ACF additions are structural: published stock SDK declarations omit them. */
 export interface IcmV2ContextEvent {
@@ -66,7 +67,10 @@ interface RowDraft {
     readonly snapshot: boolean
     storedAttempted: boolean
     persistAttempted: boolean
-    terminal?: { value: UnwoundTerminalDisposition; scope: ReturnType<typeof terminalScope>; application: number }
+    /** `deferred`: unwound to wait for THIS row's floor (R-91), not yet decided. `pathAFailed`: the
+     * row's prepared found PATH A failing at the final projection, so the next row decides it. */
+    terminal?: { value: UnwoundTerminalDisposition; scope: ReturnType<typeof terminalScope>; application: number
+        deferred: boolean; pathAFailed?: boolean }
 }
 
 let absentToastShown = false
@@ -116,6 +120,8 @@ export function createIcmV2RequestDriver(options: {
     accounting: Pick<OwnerHooks, "project" | "floor" | "prepared"> & Partial<Pick<OwnerHooks, "preRender">>
     /** Already proved by floor.preRender, never proposals, a figure, or prepared.floor. */
     floorFacts?: (sessionID: string) => FloorFacts | undefined
+    /** N-2: the row whose own tier-zero failure the floor settled (v1's settlement consumes its exit). */
+    floorFailedRow?: (sessionID: string) => string | undefined
     /** Current figure/render only, including real withholding metadata from its one fresh
      * management read. MUST NOT run beginNoticePreparation or the semantic phase clock. */
     reconcileAfterFloor?: (
@@ -239,6 +245,7 @@ export function createIcmV2RequestDriver(options: {
         entry: IcmV2OwnerSession,
         afterFloor = false,
         retained?: RowDraft["terminal"],
+        carried?: RowDraft["terminal"],
     ) => {
         const state = entry.policy!
         const rendered = await (afterFloor ? options.reconcileAfterFloor! : options.reconcile)(event, facts, entry)
@@ -259,6 +266,19 @@ export function createIcmV2RequestDriver(options: {
                 // Successful application resolved old retry evidence. Withholding did not.
                 retry: retained.value.retry && retained.application === state.queueApplicationGeneration }
             : undefined
+        // N-2: the previous row's exit, unwound for a floor that accepted no prepare batch and not
+        // settled by PATH A at that row's prepared, resolves in this row's ordinary decision: a
+        // one-request delay like P-18 (2458), never a loss. Its own floor has passed, so it does not
+        // wait for this row's. A newer exit, management activity or phase/reset change supersedes it.
+        // Outside that scope: the new row's presentation generation and the response to the old row,
+        // which this row necessarily observes; a new admitted exit arrives as cooldownPending instead.
+        const carriedScope = terminalScope(state).slice(2)
+        const carriedValue = !afterFloor && carried && state.contextAwareness.managementPhaseActive && !state.cooldownPending &&
+            state.lastExitTier === null && carried.scope.slice(2).every((value, index) => value === carriedScope[index])
+            ? { voluntary: carried.value.voluntary, tier: carried.value.tier,
+                retry: carried.value.retry && carried.application === state.queueApplicationGeneration,
+                pathAFailed: carried.pathAFailed === true }
+            : undefined
         // Only the key changes. The actual response identity stays the row for both the
         // deferred shown closures and v1's later-row/first-sight clocks.
         state.requestContext.noticeKey = afterFloor ? key : undefined
@@ -273,8 +293,9 @@ export function createIcmV2RequestDriver(options: {
                 rendered.active,
                 rendered.topology,
                 (texts) => nativeTail.push(...texts),
-                afterFloor ? { resume } : { beforeOverflow: rendered.overflowPending, onUnwind: (value) => {
-                    terminal = { value, scope: terminalScope(state), application: state.queueApplicationGeneration }
+                afterFloor ? { resume } : { beforeOverflow: rendered.overflowPending, carried: carriedValue, onUnwind: (value) => {
+                    terminal = { value, scope: terminalScope(state), application: state.queueApplicationGeneration,
+                        deferred: !!rendered.overflowPending }
                 } },
             )
         } finally { state.requestContext.noticeKey = undefined }
@@ -427,12 +448,17 @@ export function createIcmV2RequestDriver(options: {
             // A late accept causes a NEW row. Its complete event belongs in the ordinary
             // prep:<newRow> draft, not a suffix or a made-up response identity.
             const ownFloorRevision = consumeFloor(entry, freshFloor())
+            // N-2: the previous row's exit still awaited its floor, no accepted prepare receipt resumed
+            // it there (a suffix), and PATH A did not settle it at prepared, so this row decides it.
+            const previous = row?.captured?.terminal
+            const carried = previous?.deferred && !row!.suffix && options.floorFailedRow?.(event.sessionID) !== row!.id
+                ? previous : undefined
             // Reconcile may have spent a clock before failing. Without proof of
             // the contrary, consume this row rather than double-spend on retry.
             row = {
                 id,
                 ownFloorRevision,
-                value: capture(event, facts, entry).catch(captureFailed(event, entry, state)),
+                value: capture(event, facts, entry, false, undefined, carried).catch(captureFailed(event, entry, state)),
             }
             drafts.set(entry, row)
         }
@@ -556,6 +582,7 @@ export function createIcmV2RequestDriver(options: {
         },
         async floor(input) {
             const entry = entryFor(input.sessionID), policy = entry?.policy
+            const queued = policy?.stagedOps.length ?? 0
             const result = await options.accounting.floor(input)
             const returned = { mode: input.mode, proposed: !!(result.commit || result.fallback) }
             floorReturns.set(input.sessionID, [...(floorReturns.get(input.sessionID) ?? []), returned].slice(-2))
@@ -563,7 +590,20 @@ export function createIcmV2RequestDriver(options: {
             logger(input.sessionID).debug("ICM floor returned", { floorReturn: JSON.stringify({ mode: input.mode,
                 revision: input.revision, commit: floorProposal(result.commit), fallback: floorProposal(result.fallback) }) })
             if (!result.commit && !result.fallback && entry && policy && current(input.sessionID, entry, policy) &&
-                policy.lastOverflowProjection?.projectedTokens === input.projected) warnOverflow(policy)
+                policy.lastOverflowProjection?.projectedTokens === input.projected) {
+                // N-4, v1's image rule (V `lib/messages/overflow-protection.ts:1234-1262`): with nothing
+                // selected and no queue applied, a projection that crosses the trigger only by the image
+                // heuristic is not an overflow, so it warns no one. A late round follows an actual
+                // provider rejection, so the heuristic cannot excuse it.
+                const images = policy.nextRequestEstimate?.count === input.projected ? policy.nextRequestEstimate.imageMediaTokens : 0
+                const trigger = policy.lastOverflowProjection.triggerThreshold
+                if (input.mode === "prepare" && policy.stagedOps.length === queued && images > 0 && trigger !== undefined && input.projected - images <= trigger)
+                    logger(input.sessionID).debug("Overflow trigger suppressed — image heuristic was the sole threshold-crossing component", {
+                        projected: input.projected, projectedWithoutImageMedia: input.projected - images,
+                        imageMediaTokens: images, triggerThreshold: trigger,
+                        effectiveBoundary: policy.lastOverflowProjection.effectiveBoundary })
+                else warnOverflow(policy)
+            }
             return result
         },
         async prepared(input) {
@@ -618,6 +658,30 @@ export function createIcmV2RequestDriver(options: {
             }
             observePreparedPopulation(entry, input)
             await options.accounting.prepared(input)
+            // N-2: this row's exit waited for its floor and no accepted prepare batch resumed it. v1
+            // resolves it after the overflow round (V `lib/messages/inject.ts` resolvePostOverflowDisposition),
+            // and with nothing accepted the post-round figure is this final projection. PATH A holding
+            // here is v1's answer on this request; otherwise the next row resolves the exit.
+            // A settled tier-zero failure for this row already consumed the exit, as v1's settlement
+            // does (G-1); the accepted-suffix path has the same precedence (failedAttempt).
+            const unwound = draft?.terminal
+            if (unwound?.deferred && !frame!.suffix && current(input.sessionID, entry, state)) {
+                const scope = terminalScope(state)
+                if (options.floorFailedRow?.(input.sessionID) === input.assistantMessageID) unwound.deferred = false
+                else if (state.contextAwareness.managementPhaseActive && !state.cooldownPending && state.lastExitTier === null &&
+                    unwound.scope.every((value, index) => value === scope[index])) {
+                    if (settleUnwoundOnPathA(state, options.config, logger(input.sessionID), unwound.value)) unwound.deferred = false
+                    else unwound.pathAFailed = true
+                }
+            }
+            // F-6, v1's per-step drain (V `lib/hooks.ts:3068-3080`): degrades counted by explicit
+            // execute or by an accepted floor batch become ONE operator warning, on the channel the
+            // overflow warnings use, never in the model's context.
+            if (current(input.sessionID, entry, state) && state.pendingDegradeWarnings > 0) {
+                logger(input.sessionID).debug("Degraded commit reported to the operator", { events: state.pendingDegradeWarnings })
+                state.pendingDegradeWarnings = 0
+                void options.warn(COMMIT_DEGRADED_USER_WARNING)
+            }
             await snapshot
         },
     }

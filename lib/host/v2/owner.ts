@@ -21,6 +21,7 @@ import type { PolicyBasis } from "./policy-view"
 import type { ShellResultSpan } from "./shell-rows"
 import { createIcmV2Lifecycle, type IcmV2LifecycleReader, type LifecycleLog } from "./lifecycle"
 import { accountingRefreshNeeded, ensureAccountingFacts } from "./accounting-facts"
+import { icmApplication, IcmV2ReadinessDeclined } from "./state-commit"
 
 export type IcmV2OwnerSession = IcmV2SessionState<PolicyBasis, ShellResultSpan>
 export type IcmV2RequestHooks = Omit<OwnerHooks, "lifecycle">
@@ -130,13 +131,25 @@ export function createIcmV2Owner(
                 }
                 options.observeFacts?.(facts)
                 // A returned lifecycle callback may still owe publication/queue cleanup.
-                // Retry in its existing lane before any reader or warm writer can use it.
-                if (sessions.get(facts.sessionID)?.reconcilePending) {
-                    await controller.retry(facts.sessionID)
+                // Retry in its existing lane before any reader or warm writer can use it,
+                // EXCEPT while an application or normalization is unsettled: the reaction
+                // declines (IcmV2ReadinessDeclined) until the settle step below resumes or
+                // observes it, so failing here refused every later preparation and never
+                // settled (N-1; G-2 for a normalized floor batch). Then retry, uncaught.
+                const retryReaction = async (beforeSettle: boolean) => {
+                    const entry = sessions.get(facts.sessionID)
+                    if (!entry?.reconcilePending || icmApplication(entry)) return true
+                    try {
+                        await controller.retry(facts.sessionID)
+                    } catch (error) {
+                        if (!beforeSettle || !(error instanceof IcmV2ReadinessDeclined)) throw error
+                    }
                     ready()
-                    if (currentFacts.get(facts.sessionID) !== facts) return
+                    return currentFacts.get(facts.sessionID) === facts
                 }
+                if (!await retryReaction(true)) return
                 await options.beforeRestoreAppliedCalls?.(facts)
+                if (!await retryReaction(false)) return
                 if (options.restoreAppliedCalls) {
                     await options.restoreAppliedCalls(facts, cold)
                 }

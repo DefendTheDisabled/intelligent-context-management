@@ -51,6 +51,7 @@ export interface IcmV2ComposedDriverServices extends IcmV2DriverServices {
     accounting: IcmV2Accounting & Pick<OwnerHooks, "floor">
     floor: IcmV2Floor
     floorFacts: IcmV2Floor["facts"]
+    floorFailedRow: IcmV2Floor["failedRow"]
     toolBridge: ReturnType<typeof recordsToolBridge>
     /** Same activation-owned fence used by both publication adapters. */
     publicationFence: WithholdingPublicationFence
@@ -473,7 +474,7 @@ export function createIcmV2DriverServices(options: {
     }
 
     return {
-        accounting, floor, preRender, settle, floorFacts: floor.facts, toolBridge, getState, select, resetDelivery,
+        accounting, floor, preRender, settle, floorFacts: floor.facts, floorFailedRow: floor.failedRow, toolBridge, getState, select, resetDelivery,
         publicationFence: withholding.publicationFence,
         prepareRestoreSelection: restoreSelection.prepare,
         invalidateSelection: restoreSelection.invalidate,
@@ -535,8 +536,10 @@ export function createIcmV2DriverServices(options: {
             } as unknown as LLMRequest)
             const policy = entry.policy!
             const boundary = getEffectiveInputBoundary(policy, { ...config, compactionAuto: false })
+            // Strictly above the trigger, as v1's floor fires (V `lib/hooks.ts:430`, `projected <= trigger`
+            // declines) and as this kernel's own overTrigger reads (N-3).
             const overflowPending = config.contextAwareness.overflowProtection.enabled && figure !== null && boundary !== null &&
-                figure >= Math.max(0, boundary - config.contextAwareness.overflowProtection.safetyMargin)
+                figure > Math.max(0, boundary - config.contextAwareness.overflowProtection.safetyMargin)
             const freezeOrdinaryDecisions = policy.modelLimitsFor !== null && policy.ordinaryReadingIdentity !== null &&
                 !requestMatchesOrdinaryReading(policy.modelLimitsFor, policy.ordinaryReadingIdentity)
             const wasCheckpoint = policy.assessmentCheckpointActive

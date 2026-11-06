@@ -6,6 +6,7 @@ import type { Logger } from "../../logger"
 import type { SessionState, StagedOperation, WithParts } from "../../state/types"
 import type { OverflowTokenCounter } from "../../token-utils"
 import { activeOrdinaryCounter } from "../../state/ordinary-accounting"
+import { hasStaleOrdinaryEpochOperation } from "../../state/ordinary-counter-epoch"
 import { resolveRequestTailBoundary, bindPreparedQueue } from "../../state/bind"
 import { prepareStagedQueue, prepareDegradedCommitCandidate, valueQueueApplication, rebuildStagedPrimaryTargets, settleFailedManagementAttempt } from "../../state/staged-queue"
 import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
@@ -50,6 +51,8 @@ interface OfferedBatch {
     appliedCount?: number
     evidence?: PreApplyEvidenceCapture
     queuePostTokens?: number | null
+    /** Degrades `noteCommitDegraded` counted on the valuation clone; they land with the batch. */
+    degraded?: number
     accepted?: number
 }
 interface Offer {
@@ -90,8 +93,12 @@ export interface FloorReceipt {
     readonly census?: FloorSelectionCensus
 }
 /** At most late + its new preparation. Own products, receipts and scoped failed-attempt facts only. */
-export interface FloorState { offers: Offer[]; facts?: FloorFacts }
-export interface IcmV2Floor extends Pick<OwnerHooks, "floor" | "preRender" | "prepared"> { facts(sessionID: string): FloorFacts | undefined }
+export interface FloorState { offers: Offer[]; facts?: FloorFacts
+    /** The row whose own tier-zero failure observe last settled. v1's settlement keeps the phase open
+     * and so consumes the row's provisional exit (V `lib/state/staged-queue.ts` settleFailedManagementAttempt). */
+    failedRow?: string }
+export interface IcmV2Floor extends Pick<OwnerHooks, "floor" | "preRender" | "prepared"> { facts(sessionID: string): FloorFacts | undefined
+    failedRow(sessionID: string): string | undefined }
 type Accounting = Pick<IcmV2Accounting, "request" | "getFrame" | "quote" | "tokenQuote" | "readBasis" | "valueFloorApplication" | "select" | "applied" | "finishFloor" | "adoptFloor" | "observeCommit" | "revalue">
 const positive = (n: number | undefined): n is number => typeof n === "number" && Number.isFinite(n) && n > 0
 const failureScope = (state: SessionState) => [state, state.checkpointEpoch, state.phaseReason,
@@ -207,13 +214,14 @@ export function createIcmV2Floor(options: Accounting & {
         const valuation = { countSummaryTokens: (text: string) => selection.counter.count(text), valueCertifiedSiblings: createCertifiedSiblingValuer(local, messages) }
         const bound = bindPreparedQueue({ state: local, messages, prepared, currency: resolveQueueCurrencyIdentity(local, config, messages),
             commitBoundary: boundary, ...valuation, path: "overflow-preflight", logger })
+        const degraded = local.pendingDegradeWarnings - source.pendingDegradeWarnings
         const ready = prepareDegradedCommitCandidate(local, prepared, bound), effects = valueQueueApplication(ready, bound, valuation, logger)
         const evidence = capturePreApplyEvidence(local, config.contextAwareness.thresholds.managementPhase, "overflow")
         let count: number | undefined
         const projected = projectPostInstallState(local, ready, bound, Date.now(), evidence, config, messages, effects, (value) => { count = value })
         const finished: FinishedGraph = { graph: projected.outputAuthority, regions: projected.manage.regionRevisions, state: { ...owner,
             stats: { ...projected.stats }, blockLabelHighWater: Math.max(owner.blockLabelHighWater, projected.outputAuthority.nextCompressBlockId - 1) } }
-        return { projected, selection, effects, evidence, count, bound, finished }
+        return { projected, selection, effects, evidence, count, bound, finished, degraded }
     }
     const consumeQueue = (slot: RecordsSession, ops: readonly StagedOperation[], count: number | undefined, revision?: number) => {
         const live = policy(slot)
@@ -235,6 +243,10 @@ export function createIcmV2Floor(options: Accounting & {
         let base = slot.accounting?.expectedRevision ?? input.revision
         let head = Math.max(base, slot.latestViewRevision ?? 0)
         const ops = [...live.stagedOps]
+        // v1's tier-zero epoch gate (V `lib/hooks.ts:420-427`), read with the snapshot: a queue staged
+        // under another ordinary counter epoch is retained whole and withholding recovers. It is never
+        // bound, so its compile-invalid result cannot become a degraded application.
+        const staleEpoch = ops.length > 0 && hasStaleOrdinaryEpochOperation(live)
         const scope = failureScope(live)
         const phase = () => [live.checkpointEpoch, live.phaseReason, live.contextAwareness.managementPhaseActive,
             live.contextAwareness.managementCycleCount, live.resetCount, live.resetActive,
@@ -271,7 +283,9 @@ export function createIcmV2Floor(options: Accounting & {
         let attempt: ReturnType<typeof projectQueue> | undefined
         let afterQuotes = quotes
         let publication: (() => Promise<unknown>) | undefined
-        if (ops.length) try {
+        if (staleEpoch) logger.warn("Overflow queue auto-apply skipped — stale ordinary counter epoch; withholding instead", {
+            disposition: "retained-and-withheld", opCount: ops.length, ordinaryCounterEpoch: live.ordinaryCounterEpoch })
+        else if (ops.length) try {
             basis = slot.queueBasis ?? await options.readBasis(slot, remaining(), current)
             if (!current()) return {}
             if (!basis) throw new FloorQueueDeferred("ICM floor cannot admit a fresh queue basis")
@@ -353,7 +367,7 @@ export function createIcmV2Floor(options: Accounting & {
                 typeof value === "number" && typeof (beforeStats as any)[key] === "number" ? [[key, value - (beforeStats as any)[key]]] : [])) : {}
             return { name: tier0 || !compiled ? "commit" : "fallback", batch, installation: own.installation, stats, census,
                 freshRetire: (batch.retire ?? []).filter((id) => !basis?.view.records.find((r) => r.id === id)?.retired),
-                ...(tier0 ? { products: { graph: finished!.graph, regions: finished!.regions }, plan,
+                ...(tier0 ? { products: { graph: finished!.graph, regions: finished!.regions }, plan, degraded: attempt?.degraded,
                     evidence, appliedCount, queuePostTokens: valued!.effects.removalGuard?.count ?? projected.contextAwareness.lastTokenCount,
                     ...((appliedCount ?? 0) > 0 ? { queueApplied: { opCount: appliedCount!, totalDelta: valued!.effects.totalDelta,
                         guardedRemoval: !!valued!.effects.removalGuard?.withheldCredit, completedReset: false } } : {}) } : {}) }
@@ -469,6 +483,7 @@ export function createIcmV2Floor(options: Accounting & {
             if (!offer.failure.scope.every((value, index) => value === scope[index])) continue
             settleFailedManagementAttempt(live, logger, { stage: "overflow-commit", error: offer.failure.error,
                 attempted: offer.ops.map((op) => op.seq) })
+            s.failedRow = offer.assistantMessageID
             logger.warn("Overflow queue auto-apply failed — withholding instead; queue retained", {
                 opCount: offer.ops.length, error: offer.failure.error })
         }
@@ -528,6 +543,9 @@ export function createIcmV2Floor(options: Accounting & {
             }
             if (batch.products) {
                 consumeQueue(slot, offer.ops, batch.appliedCount, commit.revision)
+                // A degrade is a capability loss once its batch is accepted, as at v1's install;
+                // the request driver drains it into the operator warning.
+                if (batch.degraded) live.pendingDegradeWarnings += batch.degraded
                 if (installable && actual?.effects.acceptedProducts) {
                     Object.assign(live, actual.effects.acceptedProducts); live.stats = structuredClone(actual.state.stats)
                 } else if (installable) { live.outputAuthority = batch.products.graph; live.manage.regionRevisions = batch.products.regions
@@ -580,5 +598,6 @@ export function createIcmV2Floor(options: Accounting & {
             s.facts = { ...s.facts, figure: frame.figure, assistantMessageID: frame.assistantMessageID, attempt: frame.attempt }
         s.offers = []
     }
-    return { floor, preRender, prepared, facts: (sessionID: string) => state(getSlot(sessionID)).facts }
+    return { floor, preRender, prepared, facts: (sessionID: string) => state(getSlot(sessionID)).facts,
+        failedRow: (sessionID: string) => state(getSlot(sessionID)).failedRow }
 }

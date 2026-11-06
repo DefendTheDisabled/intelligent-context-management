@@ -60,12 +60,17 @@ export async function nativeTerminalFloorScene(options: {
     floorFault?: "both" | "commit"
     toast?: NonNullable<Parameters<typeof createA3Fixture>[0]>["toast"]
     finalContribution?: (request: { messages: Message[] }, state: SessionState) => void
+    /** N-2: mode, capacity thresholds and a fixture input applied just before the floor row. */
+    mode?: "optimize" | "compact"; managementPhase?: number; compactThreshold?: unknown
+    beforeFloor?: (state: SessionState) => void
 }) {
     const { initialTotal, terminal } = options
     const h = await createA3Fixture({ carrier: options.carrier ?? "allow", initialTotal, floorFault: options.floorFault, toast: options.toast,
+        mode: options.mode,
         model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
         change(config) {
-            config.contextAwareness.thresholds.managementPhase = 90
+            config.contextAwareness.thresholds.managementPhase = options.managementPhase ?? 90
+            if (options.compactThreshold !== undefined) (config.contextAwareness as any).compactThreshold = options.compactThreshold
             config.contextAwareness.thresholds.critical = options.critical ?? 0
             config.contextAwareness.overflowProtection.safetyMargin = options.safetyMargin ?? 2000
             config.contextAwareness.overflowProtection.operationalRoom = 1000
@@ -94,6 +99,7 @@ export async function nativeTerminalFloorScene(options: {
         await h.prepare("msg_voluntary_terminal")
         await h.complete("msg_voluntary_terminal", undefined, [{ type: "text", text: "work complete" }],
             { finish: terminal.finish ?? "stop", tokens: usage(terminal.total, terminal.reasoning) })
+        options.beforeFloor?.(state)
         const before = await h.prepare("msg_voluntary_floor", 0, { finish: false,
             mutate: options.finalContribution ? (request) => options.finalContribution!(request, state) : undefined })
         const observed = h.logs.findLast((line) => line.message === "Terminal assistant observed" &&

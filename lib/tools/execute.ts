@@ -150,14 +150,19 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
             // restores an ABSOLUTE value, so it would erase any increment that landed in the
             // window, not only this attempt's. It is correct today, and the precondition is
             // recorded rather than left implicit (the F-8 lesson from this same wave — a
-            // sound behaviour resting on an unstated premise): the ONLY incrementers are
-            // `noteCommitDegraded` at the CB-3 branch below and inside `bindPreparedQueue`,
-            // both within this `prepare`, under the lane — and they are mutually exclusive
-            // branches, so an attempt notes at most one. A decrement, or a per-attempt count
+            // sound behaviour resting on an unstated premise): inside this lane the ONLY
+            // incrementers are `noteCommitDegraded` at the CB-3 branch below and inside
+            // `bindPreparedQueue`, both within this `prepare` — and they are mutually exclusive
+            // branches, so an attempt notes at most one. Outside it, the v2 floor adds an
+            // accepted batch's degrades and the request driver drains the counter to zero, both
+            // in this session's request-preparation hooks, which do not run while this session's
+            // tool call executes (v1's tier zero and transform drain had the same placement).
+            // A decrement, or a per-attempt count
             // reconciled at the end, would be invariant to that precondition instead of
             // depending on it; both need per-attempt state threaded through
             // `bindPreparedQueue`, which is why this stays a recorded premise rather than a
-            // refactor. **If any site ever increments outside this lane, this must change.**
+            // refactor. **If any site can ever increment or drain while this window is open, this
+            // must change.**
             const degradeMark = state.pendingDegradeWarnings
             const withdrawUnlandedDegrade = (): void => {
                 state.pendingDegradeWarnings = degradeMark
