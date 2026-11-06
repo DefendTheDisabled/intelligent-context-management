@@ -211,9 +211,10 @@ export function createToolOutputRefResolver(deps: {
  * text: two CallIDs whose stripped forms coincide mint one fragment, and the admission map keeps
  * only one binding for it, so letting that binding answer would stage an output the agent did not
  * single out. The same verdict covers a minted fragment that is also another sibling's whole raw
- * CallID (`resolveCallIdFragmentDetailed`'s capture rule): compress `preserve` and promotion read
- * identity without the admission map, so this one verdict is what keeps them from naming the wrong
- * output.
+ * CallID (`resolveCallIdFragmentDetailed`'s capture rule). Compress `preserve`, and promotion of a
+ * ref the admission map does not hold, read identity without the map, so this one verdict keeps
+ * them from naming the wrong output. Promotion admits a longer, uniquely resolving ref when the
+ * captured key is all the output holds (`promoteCompoundRef`'s `keepAddressable`).
  */
 export function bodyToolLane(
     resolver: ToolOutputRefResolver,

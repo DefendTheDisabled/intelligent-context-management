@@ -5,7 +5,7 @@
     "from": "() => uncaptured(attempt((id) => id, exact)),",
     "to": "() => attempt((id) => id, exact),",
     "tests": ["tests/host-v2-ref-round-trip.test.ts"],
-    "pattern": "^round trip: a captured minted ref is refused on every surface",
+    "pattern": "^round trip: a captured minted ref is refused by",
     "expect": "killed"
   },
   {
@@ -29,8 +29,8 @@
   {
     "id": "RC_CAPTURE_EVERY_RAW_HIT",
     "file": "lib/ref-grammar.ts",
-    "from": "return minted.length === 0 ? hit : { kind: \"ambiguous\", candidateCount: minted.length + 1 }",
-    "to": "return { kind: \"ambiguous\", candidateCount: minted.length + 1 }",
+    "from": "return competing.length === 0 ? hit : { kind: \"ambiguous\", candidateCount: competing.length + 1 }",
+    "to": "return { kind: \"ambiguous\", candidateCount: competing.length + 1 }",
     "tests": ["tests/compound-refs.test.ts"],
     "pattern": "^A6 .*each listed codomain class",
     "expect": "killed"
@@ -45,10 +45,46 @@
     "expect": "killed"
   },
   {
+    "id": "RC_ALIAS_DECLINE_REMOVED",
+    "file": "lib/commands/promote.ts",
+    "from": "const admittedRef = keepAddressable() ?? admitted ?? ref",
+    "to": "const admittedRef = admitted ?? ref",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip under S=\\[\\]: promoting the longer ref",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_ALIAS_DUPLICATE_GRANT_REMOVED",
+    "file": "lib/commands/promote.ts",
+    "from": "    if (state.promotedCallIds.has(callID)) {\n        keepAddressable()\n",
+    "to": "    if (state.promotedCallIds.has(callID)) {\n",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip under S=\\[read\\]: after message-scale promotion",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_ALIAS_EVERY_TYPED_REF",
+    "file": "lib/commands/promote.ts",
+    "from": "            if (mapped === callID && resolveRefToOccurrence(key, views.refs())?.callID === callID) return null",
+    "to": "            if (false) return null",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: an ordinary output promoted by a longer typed ref",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_ADVICE_UNVERIFIED",
+    "file": "lib/messages/certified-closure-valuation.ts",
+    "from": "    if (resolveCallIdFragment(fragment, siblings) !== callId) return null\n",
+    "to": "",
+    "tests": ["tests/cp058-l10e-agent-text.test.ts"],
+    "pattern": "a captured sibling ref is never offered",
+    "expect": "killed"
+  },
+  {
     "id": "RC_EQUIVALENT_SELF_EXCLUSION",
     "file": "lib/ref-grammar.ts",
-    "from": "const minted = siblingCallIDs.filter((id) => id !== hit.callID && prefix(stripCallIdPrefix(id)))",
-    "to": "const minted = siblingCallIDs.filter((id) => prefix(stripCallIdPrefix(id)))",
+    "from": "const competing = siblingCallIDs.filter((id) => id !== hit.callID && prefix(stripCallIdPrefix(id)))",
+    "to": "const competing = siblingCallIDs.filter((id) => prefix(stripCallIdPrefix(id)))",
     "tests": ["tests/compound-refs.test.ts", "tests/host-v2-ref-round-trip.test.ts"],
     "pattern": "^(A6 .*each listed codomain class|round trip)",
     "expect": "survived"

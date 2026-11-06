@@ -358,7 +358,7 @@ async function collisionFixture(change?: (config: any) => void) {
     return { h, state, at, captured, others }
 }
 
-it("round trip: a captured minted ref is refused on every surface; it never names the sibling whose raw CallID it spells", async () => {
+it("round trip: a captured minted ref is refused by `preserve` and the body tools; it never names the sibling whose raw CallID it spells", async () => {
     const { h, state, captured, others } = await collisionFixture()
     try {
         const tools = enumerated(h, "tools")
@@ -408,6 +408,63 @@ it("round trip under S=[read]: promote refuses the captured ref without granting
         assert.equal(state.manageableIdMap.get(longer), COLLIDE[0], "the longer fragment names the captured ref's own output")
         await staged(createPruneTool(h.toolContext).execute({ ids: [longer] }, h.invocation("msg_rt_render", "call_rt_cap_owner")))
         assert.deepEqual(stagedToolCalls(state, "prune"), [COLLIDE[0]])
+    } finally { await h.close() }
+})
+
+it("round trip under S=[]: promoting the longer ref makes it the body tools' route to the captured output", async () => {
+    const { h, state, at, captured } = await collisionFixture()
+    try {
+        assert.equal(state.manageableIdMap.get(captured), COLLIDE[0], "PREMISE: admitted, under the captured key only")
+        const longer = at("call_abcdef1")
+        const declined = await promote(h, [longer])
+        assert.ok(declined.includes(`${longer}: already eligible`), `the decline names the ref that works:\n${declined}`)
+        assert.equal(state.manageableIdMap.get(longer), COLLIDE[0])
+        assert.equal(state.promotedCallIds.size, 0, "no protection grant: nothing was protected")
+        await staged(createPruneTool(h.toolContext).execute({ ids: [longer] }, h.invocation("msg_rt_render", "call_rt_cap_alias_p")))
+        assert.deepEqual(stagedToolCalls(state, "prune"), [COLLIDE[0]])
+        await clearQueue(h)
+        await staged(createDistillTool(h.toolContext).execute({ targets: [{ id: longer, distillation: "kept" }] },
+            h.invocation("msg_rt_render", "call_rt_cap_alias_d")))
+        assert.deepEqual(stagedToolCalls(state, "extract-distill"), [COLLIDE[0]])
+    } finally { await h.close() }
+})
+
+it("round trip under S=[read]: after message-scale promotion, the longer ref still becomes the captured output's route", async () => {
+    const { h, state, at, captured } = await collisionFixture((config) => { config.tools.settings.protectedTools = ["read"] })
+    try {
+        const messageRef = captured.slice(0, captured.indexOf("-"))
+        const whole = await promote(h, [messageRef])
+        assert.match(whole, /^Promoted for management:/, whole)
+        assert.equal(state.promotedCallIds.has(COLLIDE[0]), true, "PREMISE: message promotion granted the captured output")
+        const longer = at("call_abcdef1")
+        const again = await promote(h, [longer])
+        assert.ok(again.includes(`${longer}: already promoted`), again)
+        assert.equal(state.manageableIdMap.get(longer), COLLIDE[0], "the duplicate grant still admits the unique ref")
+        await staged(createPruneTool(h.toolContext).execute({ ids: [longer] }, h.invocation("msg_rt_render", "call_rt_cap_after_msg")))
+        assert.deepEqual(stagedToolCalls(state, "prune"), [COLLIDE[0]])
+    } finally { await h.close() }
+})
+
+it("round trip: an ordinary output promoted by a longer typed ref still declines under its minted ref, adding no alias", async () => {
+    const { h, state, ref } = await roundTripFixture()
+    try {
+        const minted = ref("msg_rt_plain", "01NFqK"), typed = ref("msg_rt_plain", "01NFqKab")
+        assert.equal(state.manageableIdMap.get(minted), "toolu_01NFqKabcdefghij", "PREMISE: the minted key names the output")
+        const declined = await promote(h, [typed])
+        assert.ok(declined.includes(`${minted}: already eligible`), `CP-ctx-054's decline names the minted ref:\n${declined}`)
+        assert.equal(state.manageableIdMap.has(typed), false, "an output whose own key resolves gains no alias")
+    } finally { await h.close() }
+})
+
+it("round trip: promotion of the captured key itself answers from the admission map, naming its mint owner, never the sibling", async () => {
+    // Compress protection alone: the outputs are admitted, and promoting one mints a grant.
+    const { h, state, captured } = await collisionFixture((config) => { config.tools.compress.protectedTools = ["read"] })
+    try {
+        assert.equal(state.manageableIdMap.get(captured), COLLIDE[0], "PREMISE: admitted under the captured key")
+        const message = await promote(h, [captured])
+        assert.ok(message.includes(`${captured}  read`), message)
+        assert.equal(state.promotedCallIds.has(COLLIDE[0]), true, "the map's binding is the output that minted the key")
+        assert.equal(state.promotedCallIds.has(COLLIDE[1]), false, "the sibling whose raw CallID the key spells is never granted")
     } finally { await h.close() }
 })
 

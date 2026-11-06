@@ -757,6 +757,13 @@ describe("A6 §0.0 — each listed codomain class resolves to the output that mi
         assert.equal(resolver.resolveOutput((resolver.resolveParent("msg0001-call_abcdef") as any).target).kind, "output-ambiguous")
         assert.equal(bodyToolLane(resolver, "msg0001-call_abcdef"), "ambiguous")
         assert.equal(bodyToolLane(resolver, "msg0001-abcdef"), "output")
+        // The rule reads the fragment, not who minted it: in a doubly-prefixed set a TYPED raw
+        // CallID in the same position is two-readable too. Here A mints `call_a`, and the typed
+        // `call_abcdef` (B's raw CallID, and a prefix of A's stripped form) is refused.
+        const pair = ["call_call_abcdef111", "call_abcdef"]
+        assert.equal(mintCallIdFragment(pair[0], pair), "call_a", "PREMISE: without C, A mints a short fragment")
+        assert.deepEqual(resolveCallIdFragmentDetailed("call_abcdef", pair), { kind: "ambiguous", candidateCount: 2 })
+        assert.equal(resolveCallIdFragment("abcdef", pair), "call_abcdef", "B's own minted ref still names it")
     })
 
     it("CAPTURE NEGATIVES: a typed raw CallID still resolves when no stripped prefix names another output", () => {

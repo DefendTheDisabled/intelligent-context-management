@@ -335,9 +335,14 @@ const FRAGMENT_NOT_FOUND: CallIdFragmentResolution = { kind: "not-found" }
  * beside `call_call_abcdeg222`) and another sibling's whole raw CallID is that fragment
  * (`call_abcdef`), the fragment reads as both, and the raw reading used to win silently: the
  * minted ref named the wrong output. When exact-raw decides and a stripped prefix also names a
- * DIFFERENT sibling, the fragment is `ambiguous`, so every surface refuses rather than picks. This
- * needs a doubly-prefixed CallID: if the raw winner had no strippable prefix, exact-stripped
- * would have found it first.
+ * DIFFERENT sibling, the fragment is `ambiguous`, so every reading by identity refuses rather than
+ * picks.
+ * - This needs a doubly-prefixed CallID: if the raw winner had no strippable prefix, exact-stripped
+ *   would have found it first.
+ * - It refuses any fragment in that position, not only a published mint. A typed raw `call_abcdef`
+ *   beside `call_call_abcdef111` is two-readable too.
+ * - A surface that answers from the admission map before identity (promotion of a mapped ref)
+ *   keeps the map's binding, which names the output that minted the key.
  */
 export function resolveCallIdFragmentDetailed(
     fragment: string,
@@ -358,8 +363,8 @@ export function resolveCallIdFragmentDetailed(
     const prefix = (projected: string): boolean => projected.startsWith(fragment)
     const uncaptured = (hit: CallIdFragmentResolution | undefined): CallIdFragmentResolution | undefined => {
         if (hit?.kind !== "resolved" || !prefixesAllowed) return hit
-        const minted = siblingCallIDs.filter((id) => id !== hit.callID && prefix(stripCallIdPrefix(id)))
-        return minted.length === 0 ? hit : { kind: "ambiguous", candidateCount: minted.length + 1 }
+        const competing = siblingCallIDs.filter((id) => id !== hit.callID && prefix(stripCallIdPrefix(id)))
+        return competing.length === 0 ? hit : { kind: "ambiguous", candidateCount: competing.length + 1 }
     }
     for (const run of [
         () => attempt(stripCallIdPrefix, exact),

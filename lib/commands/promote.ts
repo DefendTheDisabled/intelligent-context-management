@@ -502,6 +502,19 @@ function promoteCompoundRef(
     // occurrence proof so a real-but-uncached part earns a truthful cause.
     const occurrence = resolved?.occurrence ?? resolveRefToOccurrence(ref, views.refs())
     const callID = state.manageableIdMap.get(ref) ?? occurrence?.callID
+    // The submitted ref named this output uniquely by identity. Where promotion mints no grant
+    // below, keep that ref addressable if no key the output already holds resolves back to it. An
+    // exact-raw capture (`resolveCallIdFragmentDetailed`) leaves the minted key one every body tool
+    // refuses as ambiguous. Without this, a duplicate grant or an ordinary decline would leave no
+    // body-tool route to an output the agent's own ref singles out.
+    const keepAddressable = (): string | null => {
+        if (resolved || !callID || occurrence?.callID !== callID || state.manageableIdMap.has(ref)) return null
+        for (const [key, mapped] of state.manageableIdMap) {
+            if (mapped === callID && resolveRefToOccurrence(key, views.refs())?.callID === callID) return null
+        }
+        state.manageableIdMap.set(ref, callID)
+        return ref
+    }
     if (!callID) {
         // Defect-1 fix: bare `ref not found` asserted a false identity — the ref may be
         // perfectly well-formed and name a real part that simply is not listed, which is the
@@ -577,6 +590,7 @@ function promoteCompoundRef(
     // A duplicate grant is not ordinary eligibility. Key directly on the one authority datum
     // after form consultation so managed and compress-only forms cannot re-mint.
     if (state.promotedCallIds.has(callID)) {
+        keepAddressable()
         return { success: false, error: alreadyPromotedOutput(ref, branch) }
     }
 
@@ -604,7 +618,8 @@ function promoteCompoundRef(
         // under an unprotected configuration, been left out of an entry map built while a grant
         // was still required. Admit through the same collision-aware path as list construction,
         // but mint no protection grant and emit no capacity delta from this decline.
-        const admittedRef = admitManageableCallID(state, callID, messages) ?? ref
+        const admitted = admitManageableCallID(state, callID, messages)
+        const admittedRef = keepAddressable() ?? admitted ?? ref
         return branch.kind === "raw-special"
             ? {
                   success: false,
