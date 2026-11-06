@@ -25,6 +25,7 @@ let hooksApi: typeof import("../lib/hooks.js")
 let injectApi: typeof import("../lib/messages/inject.js")
 let initManagementApi: typeof import("../lib/commands/init-management.js")
 let enrollmentApi: typeof import("../lib/enrollment.js")
+let requestModeApi: typeof import("../lib/request-mode.js")
 let harness: typeof import("./host-v2-services-fixture")["harness"]
 let createA3Fixture: typeof import("./host-v2-a3-phaseb-fixture")["createA3Fixture"]
 let tool: typeof import("./host-v2-a3-phaseb-fixture")["tool"]
@@ -43,27 +44,6 @@ const noopLogger: any = {
     error() {},
 }
 
-type SystemPromptModelInput = Parameters<
-    ReturnType<typeof hooksApi.createSystemPromptHandler>
->[0]["model"]
-
-/**
- * Legacy host model payload: `modelID` + `limit` only, carrying neither SDK `Model` identity
- * field. `createSystemPromptHandler` is written for exactly this shape — it reads
- * `input.model.modelID ?? input.model.id` for the observed model and treats an absent
- * `providerID` as "no catalog identity" (`state.modelLimitsFor = null`) — while
- * `SystemObservedModel` declares `id`/`providerID` required. Supplying them here would
- * change behaviour (a non-null `modelLimitsFor`) and stop these fixtures exercising the
- * legacy path, so the omission is deliberate and asserted through this helper rather than
- * widening each fixture's runtime shape.
- */
-function legacyObservedModel(model: {
-    modelID: string
-    limit: { context: number; input?: number; output: number }
-}): SystemPromptModelInput {
-    return model as unknown as SystemPromptModelInput
-}
-
 before(async () => {
     process.env.XDG_CONFIG_HOME = TEST_CONFIG_HOME
     process.env.XDG_DATA_HOME = TEST_DATA_HOME
@@ -78,6 +58,7 @@ before(async () => {
     injectApi = await import("../lib/messages/inject.js")
     initManagementApi = await import("../lib/commands/init-management.js")
     enrollmentApi = await import("../lib/enrollment.js")
+    requestModeApi = await import("../lib/request-mode.js")
     // config.ts captures GLOBAL_CONFIG_DIR at evaluation. Native fixtures transitively
     // import it too, so load them only AFTER this suite's isolated config home is set.
     ;({ harness } = await import("./host-v2-services-fixture"))
@@ -1026,112 +1007,12 @@ describe("CP-039 policy resolution and lifecycle", () => {
         } finally { await h.close() }
     })
 
-    it("cold recovery pins the first model for precedence and stores policy before use", async () => {
-        const sessionID = `ses_cp039_cold_${Date.now()}`
-        const seed = makeManagedState("cold-agent")
-        seed.sessionId = sessionID
-        assert.equal(await persistenceApi.saveSessionState(seed, noopLogger, []), true)
-
-        const config = freshConfig()
-        config.contextAwareness.modelModes = {
-            "first-model": "optimize",
-            "later-model": "cyclic",
-        }
-        const sessions = new Map<string, any>()
-        const policyLogs: Array<{ message: string; details: any }> = []
-        const logger = {
-            ...noopLogger,
-            forSession() {
-                return this
-            },
-            info(message: string, details: any) {
-                if (message === "Enrolled context-awareness policy") {
-                    policyLogs.push({ message, details })
-                }
-            },
-        }
-        const handler = hooksApi.createSystemPromptHandler(sessions, logger, config, hostSessionClient([]))
-        const output = { system: ["base system"] }
-        await handler(
-            {
-                sessionID,
-                model: legacyObservedModel({
-                    modelID: "first-model",
-                    limit: { context: 400_000, output: 32_000 },
-                }),
-            },
-            output,
-        )
-        const recovered = sessions.get(sessionID)
-        assert.ok(recovered)
-        assert.equal(recovered.modelId, "first-model")
-        assert.equal(recovered.enrolledContextAwareness.configuredMode, "optimize")
-        assert.equal(recovered.enrolledContextAwareness.modeSource, "modelMode")
-        assert.equal(policyLogs.length, 1)
-        assert.deepEqual(
-            policyLogs[0].details.thresholds,
-            recovered.enrolledContextAwareness.thresholds,
-        )
-        assert.deepEqual(
-            policyLogs[0].details.accumulationInterval,
-            recovered.enrolledContextAwareness.accumulationInterval,
-        )
-        const enrolled = recovered.enrolledContextAwareness
-
-        await handler(
-            {
-                sessionID,
-                model: legacyObservedModel({
-                    modelID: "later-model",
-                    limit: { context: 100_000, output: 16_000 },
-                }),
-            },
-            output,
-        )
-        assert.equal(recovered.modelId, "first-model")
-        assert.strictEqual(recovered.enrolledContextAwareness, enrolled)
-        assert.equal(recovered.resolvedMode, "optimize")
-        assert.equal(policyLogs.length, 1)
-    })
-
-    it("leaves cold legacy recovery without persisted agent identity outside managed recovery", async () => {
-        const sessionID = `ses_cp039_cold_absent_${Date.now()}`
-        const seed = stateApi.createSessionState()
-        seed.sessionId = sessionID
-        assert.equal(await persistenceApi.saveSessionState(seed, noopLogger, []), true)
-
-        const config = freshConfig()
-        config.contextAwareness.modelModes = { "cold-model": "optimize" }
-        config.contextAwareness.agentOverrides = { known: { mode: "cyclic" } }
-        const warnings: string[] = []
-        const logger = {
-            ...noopLogger,
-            forSession() {
-                return this
-            },
-            warn(message: string) {
-                warnings.push(message)
-            },
-        }
-        const sessions = new Map<string, any>()
-        const handler = hooksApi.createSystemPromptHandler(sessions, logger, config, hostSessionClient([]))
-        await handler(
-            {
-                sessionID,
-                model: legacyObservedModel({
-                    modelID: "cold-model",
-                    limit: { context: 400_000, output: 32_000 },
-                }),
-            },
-            { system: ["base"] },
-        )
-
-        assert.equal(sessions.has(sessionID), false)
-        assert.equal(warnings.length, 1)
-        assert.match(warnings[0], /outside managed recovery/)
-    })
-
-    it("re-resolves enrolled auto against each system limit without reselecting policy", async () => {
+    // The v1 system hook's cold sidecar recovery (first-model pin, absent-identity refusal)
+    // was removed with the hook; native cold activation and enrollment are covered by the
+    // host-v2 owner/cold suites and by the fork-target case above. Its auto-mode duty is a
+    // property of the live resolver, which v2's request driver calls after Core facts set
+    // the limit, so it is asserted there directly with a supplied serving model.
+    it("re-resolves enrolled auto against each current limit without reselecting policy", () => {
         const config = freshConfig()
         config.contextAwareness.modeAutoThreshold = 300_000
         config.contextAwareness.agentOverrides = { autoAgent: { mode: "auto" } }
@@ -1142,42 +1023,16 @@ describe("CP-039 policy resolution and lifecycle", () => {
             "enrollment-model",
         )
         const enrolled = state.enrolledContextAwareness
-        const sessions = new Map([["ses-auto", state]])
-        const handler = hooksApi.createSystemPromptHandler(sessions, noopLogger, config, hostSessionClient([]))
-
-        await handler(
-            {
-                sessionID: "ses-auto",
-                model: legacyObservedModel({
-                    modelID: "later-one",
-                    limit: { context: 200_000, output: 16_000 },
-                }),
-            },
-            { system: ["base"] },
-        )
-        assert.equal(state.resolvedMode, "cyclic")
-        await handler(
-            {
-                sessionID: "ses-auto",
-                model: legacyObservedModel({
-                    modelID: "later-two",
-                    limit: { context: 300_000, output: 32_000 },
-                }),
-            },
-            { system: ["base"] },
-        )
-        assert.equal(state.resolvedMode, "optimize")
-        await handler(
-            {
-                sessionID: "ses-auto",
-                model: legacyObservedModel({
-                    modelID: "later-three",
-                    limit: { context: 500_000, output: 32_000 },
-                }),
-            },
-            { system: ["base"] },
-        )
-        assert.equal(state.resolvedMode, "optimize")
+        for (const [modelID, limit, expected] of [
+            ["later-one", 200_000, "cyclic"],
+            ["later-two", 300_000, "optimize"],
+            ["later-three", 500_000, "optimize"],
+        ] as const) {
+            state.requestContext = { servingModel: { providerID: "test", modelID } }
+            state.modelContextLimit = limit
+            assert.equal(requestModeApi.resolveRequestMode(state, config), expected, modelID)
+            assert.equal(state.resolvedMode, expected, modelID)
+        }
         assert.strictEqual(state.enrolledContextAwareness, enrolled)
     })
 })

@@ -9,9 +9,8 @@ import { existsSync } from "node:fs"
 import { checkSession, createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { getSessionFilePath, saveSessionState } from "../lib/state/persistence.js"
 import { handleSweepCommand } from "../lib/commands/sweep.js"
-import { handleInitManagement } from "../lib/commands/init-management.js"
 import { createChatMessageEnrollmentHandler } from "../lib/enrollment.js"
-import { createCommandExecuteHandler, createSystemPromptHandler } from "../lib/hooks.js"
+import { createCommandExecuteHandler } from "../lib/hooks.js"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { establishExactAcceptedReading } from "./ordinary-epoch-fixture.js"
 import { hostSessionClient } from "./host-session-fixture.js"
@@ -254,30 +253,6 @@ describe("CP-ctx-068 R3 — installing callers process before install (T14b)", (
         assert.equal(await saveSessionState(state, logger, raw), true)
         return { sid, raw, logger }
     }
-    const model = { id: A.modelId, providerID: A.providerId, api: { id: A.apiModelId },
-        limit: { context: 1_000_000, output: 32_000 } }
-
-    it("T14b: system-hook recovery resets and saves before install; init-management then dates a clean state", async () => {
-        const { sid, raw, logger } = await unprocessedSidecar("t14b")
-        const sessions = new Map<string, SessionState>()
-        const cfg = fullConfig()
-        await createSystemPromptHandler(sessions, logger, cfg, hostSessionClient(raw))({ sessionID: sid, model } as any, { system: [] })
-        const installed = sessions.get(sid)
-        assert.ok(installed, "premise: system-hook recovery installed the session")
-        assert.equal(installed.lastCompaction, T, "processed before install")
-        assert.deepEqual(installed.outputAuthority.legacyCompressedMessageIds, [], "stale entry reset")
-        const result = await handleInitManagement({ client: promptClient(() => raw), state: installed, config: cfg, logger,
-            sessionId: sid, messages: raw, invoker: { kind: "tool-call", messageId: "a3", partId: "p-bash-call", callId: "bash-call" } })
-        assert.equal(result.success, true, result.message)
-        // Live restore into the active state, as mutation-lane recovery does.
-        assert.ok(await restoreFromPersistence(installed, sid, logger, raw))
-        const before = resets(logger)
-        await checkSession(installed, logger, raw)
-        assert.equal(resets(logger), before, "the invoker record votes post over a clean state")
-        assert.deepEqual(installed.outputAuthority.legacyCompressedMessageIds, [])
-        assert.equal(installed.initManagementUsedThisEpoch, true, "the command's latch is kept")
-    })
-
     it("T14b control: enrollment processes the same sidecar before install and saves the reset", async () => {
         const { sid, raw, logger } = await unprocessedSidecar("t14be")
         const sessions = new Map<string, SessionState>()

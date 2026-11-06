@@ -1056,8 +1056,8 @@ export interface SessionState {
     /** Immutable per-session context policy selected once at enrollment. Process-local only. */
     enrolledContextAwareness: EnrolledContextAwarenessPolicy | undefined
     /** Runtime-resolved mode: "auto" resolved to "cyclic" or "optimize" based on model context limit.
-     *  May be resolved by the messages-transform limit prerequisite before the system hook; otherwise
-     *  undefined until an accepted system prompt handler runs. Used by updateContextUsage. */
+     *  Written by `resolveRequestMode` (`request-mode.ts`), which v2's request driver and the
+     *  cold-failure fallback call; undefined until it first runs. Used by updateContextUsage. */
     resolvedMode: ManagementMode | undefined
     /** Exit tier that triggered management phase exit (0=execute, 2=turn-end, 3=sunset).
      *  null when not exiting. Typed `ExitTier` rather than `number` so an out-of-domain

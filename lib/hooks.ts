@@ -1,4 +1,3 @@
-import { readHostMessages } from "./shared-utils"
 import { semanticToolInList } from "./host/tool-binding"
 import {
     guardQueueApplication,
@@ -12,7 +11,6 @@ import {
     type RemovalAdjustment,
     type ScopedRemovalAccounting,
 } from "./accounting/removal-guard"
-import type { OpencodeClient } from "@opencode-ai/sdk"
 import type {
     ContextUsageTransition,
     EnrolledContextAwarenessPolicy,
@@ -31,11 +29,7 @@ import {
     compressedBlocksProtected,
     distilledOutputsProtected,
 } from "./messages/body-protected"
-import {
-    ensureEnrolledContextAwarenessPolicy,
-    resolveEnrolledContextAwarenessPolicy,
-} from "./config"
-import { logEnrolledContextAwarenessPolicy, normalizeDisabledAgentNames } from "./enrollment"
+import { ensureEnrolledContextAwarenessPolicy } from "./config"
 import {
     projectOverflow,
     resolveOverflowAnchorIndex,
@@ -2259,8 +2253,10 @@ function applyCurrencyMetadataOnly(
     })
 }
 
-/** Pure rendering shared by the v1 system hook and v2's context hook. The latter
- * must not run v1's sidecar restore or model-limit hydration just to render text. */
+/** Pure rendering of ICM's system-prompt text, used by v2's context hook
+ * (`host/v2/request-driver.ts`) and the cold-failure fallback (`host/v2/assembly.ts`).
+ * It performs no sidecar restore or model-limit hydration; v1's system-hook wrapper
+ * that did both was removed from the 3.x line. */
 export function renderIcmSystemPrompt(
     state: SessionState,
     config: PluginConfig,
@@ -2306,173 +2302,6 @@ export function renderIcmSystemPrompt(
     // suppress the entire management prompt (CP-036's unchanged distinction).
     if (!promptCapabilities.anyStageTool) return undefined
     return renderSystemPrompt({ ...flags, executeManagement: true })
-}
-
-export function createSystemPromptHandler(
-    sessions: Map<string, SessionState>,
-    logger: Logger,
-    config: PluginConfig,
-    client: Pick<OpencodeClient, "session">,
-    ordinaryCounters?: import("./accounting/ordinary-body-counter").OrdinaryCounterRegistry,
-) {
-    return async (
-        input: {
-            sessionID?: string
-            model: SystemObservedModel
-        },
-        output: { system: string[] },
-    ) => {
-        // H2 fix: check internal-agent signatures BEFORE caching model limits.
-        // Title generator and summarizer use small models — caching their limits
-        // would overwrite the real session's modelContextLimit/usableCapacity.
-        const systemText = output.system.join("\n")
-        if (INTERNAL_AGENT_SIGNATURES.some((sig) => systemText.includes(sig))) {
-            logger.info("Skipping ICM system prompt injection for internal agent")
-            return
-        }
-
-        // Guard against missing sessionID (internal agents like title gen may not provide it)
-        if (!input.sessionID) {
-            return
-        }
-
-        // Session-scoped logger (DD-1/R1): everything past this point logs to this
-        // session's per-session daily file.
-        const slog = logger.forSession(input.sessionID)
-
-        // Map-based gating: look up session state
-        let state = sessions.get(input.sessionID)
-
-        // Compaction-restart recovery: if no managed Map state reaches this accepted system hook,
-        // restore from persistence. Current OpenCode compaction does invoke messages.transform first,
-        // but that handler returns when the Map entry is absent; this system hook remains the
-        // second-chance recovery path rather than the only hook that fires.
-        if (!state) {
-            const recovered = createSessionState(ordinaryCounters)
-            recovered.sessionId = input.sessionID
-            const raw = await readHostMessages(client, input.sessionID)
-            const persisted = await restoreFromPersistence(recovered, input.sessionID, slog, raw)
-            if (persisted) {
-                if (!recovered.agentName) {
-                    slog.warn(
-                        "Cold recovery agent identity unavailable; session remains outside managed recovery",
-                        {
-                            sessionID: input.sessionID,
-                            observedModelId: input.model?.modelID ?? input.model?.id,
-                        },
-                    )
-                    return
-                }
-                // The policy is process-local, so cold recovery seeds the first observed model
-                // only when absent and derives once from the persisted enrollment identity.
-                recovered.modelId ??= input.model?.modelID ?? input.model?.id
-                // Preserve the subagent hard-off gate; primary and non-disabled sessions recover.
-                const disabledAgents = normalizeDisabledAgentNames(
-                    config.contextAwareness.disabledAgents,
-                )
-                const isExempt =
-                    recovered.isSubAgent &&
-                    recovered.agentName != null &&
-                    disabledAgents.includes(recovered.agentName)
-                if (!isExempt) {
-                    // CP-ctx-068 R3 — the messages transform has already returned for want of a
-                    // map entry, so this restored state would otherwise stay unprocessed until the
-                    // next request while an IPC command (`init-management`) can write to it.
-                    // Process a pending compaction here, before installation (closure C3-M2).
-                    if (recovered.persistedStateUnreadable === null) {
-                        await checkSession(recovered, slog, raw)
-                    }
-                    recovered.enrolledContextAwareness = resolveEnrolledContextAwarenessPolicy(
-                        config.contextAwareness,
-                        recovered.agentName,
-                        recovered.modelId,
-                    )
-                    logEnrolledContextAwarenessPolicy(slog, config.contextAwareness, recovered)
-                    sessions.set(input.sessionID, recovered)
-                    state = recovered
-                    slog.info("Compaction-restart recovery: restored session from persistence", {
-                        sessionID: input.sessionID,
-                        agentName: recovered.agentName,
-                        isSubAgent: recovered.isSubAgent,
-                        enrollmentModelId: recovered.modelId,
-                        configuredMode: recovered.enrolledContextAwareness.configuredMode,
-                        modeSource: recovered.enrolledContextAwareness.modeSource,
-                    })
-                }
-            }
-            if (!state) {
-                return
-            }
-        }
-
-        // Cache model limits on the session-specific state
-        const suppliedModel = state.requestContext.servingModel
-        const observedId = input.model?.modelID ?? input.model?.id
-        const matchingObservation =
-            !suppliedModel ||
-            (suppliedModel.providerID === input.model?.providerID &&
-                suppliedModel.modelID === observedId)
-        if (matchingObservation && input.model?.limit?.context) {
-            state.modelContextLimit = input.model.limit.context
-            // Display ceiling for input-limited models (codex/GPT-5.x): undefined for
-            // Anthropic/Google. Consumed by getDisplayCeiling (CP-ICM-displaypct-input-ceiling).
-            state.modelInputLimit = input.model.limit.input
-
-            // Compute usableCapacity from model limits — matches OpenCode core isOverflow().
-            // config.compactionReserved is OpenCode's actual configured reserve captured by the
-            // `config` plugin hook (undefined → default fallback inside computeUsableCapacity).
-            const usable = computeUsableCapacity(input.model, config.compactionReserved)
-            state.contextAwareness.usableCapacity = usable
-            const observedModelId = input.model.modelID ?? input.model.id
-            const apiModelId =
-                typeof input.model.api?.id === "string" && input.model.api.id.length > 0
-                    ? input.model.api.id
-                    : null
-            state.modelLimitsFor =
-                input.model.providerID && observedModelId
-                    ? { providerId: input.model.providerID, modelId: observedModelId, apiModelId }
-                    : null
-            slog.debug("Cached model limits", {
-                contextLimit: state.modelContextLimit,
-                usableCapacity: usable,
-                modelOutputLimit: input.model.limit.output,
-                modelInputLimit: input.model.limit.input,
-            })
-            slog.debug("System prompt handler model object keys", {
-                keys: Object.keys(input.model),
-            })
-        }
-
-        const enrolledPolicy = ensureEnrolledContextAwarenessPolicy(
-            state,
-            config.contextAwareness,
-            (message, details) => slog.warn(message, details),
-        )
-        if (!enrolledPolicy) return
-
-        // === REQUEST-MODE RESOLUTION (CP-ctx-065 §4.8) ===
-        // A supplied serving-model rule wins mode preferences; older hosts keep enrollment's
-        // mode fallback. Numeric enrollment policy remains pinned in either path.
-        resolveRequestMode(
-            state,
-            config,
-            { providerID: input.model?.providerID, modelID: observedId },
-            (message, details) => slog.warn(message, details),
-        )
-
-        // CP-036 change 20 — the third of three sites that independently computed the
-        // stage-tool view (with `inject.ts` and the reset predicate). Host permissions
-        // ("most restrictive wins" between ICM config and opencode.json) now live in the
-        // shared resolver; this site consumes it, so the conditional prompt cannot render a
-        // tool the notice and handler consider unusable.
-        // System prompt is ALWAYS present from turn 1 when ICM is enabled.
-        // No activation gate. Modes of Management section orients the model.
-        // This is part of the static cached prefix — identical every turn.
-        const text = renderIcmSystemPrompt(state, config)
-        if (text !== undefined) output.system.push(text)
-        // CP-ctx-065 §6: reset adds nothing here, in any mode. Its method arrives in the result
-        // of the `icm-cmd reset` call that starts it (`messages/reset-carrier.ts`).
-    }
 }
 
 /**

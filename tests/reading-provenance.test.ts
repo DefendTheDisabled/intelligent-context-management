@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { createSessionState, resetSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { bindingMatchesMessage, createReadingProvenanceHandler, MAX_ORDINARY_REQUEST_OBSERVATIONS, observeReadingCurrency, owningRequestMatchesReading, validateAcceptedReadingBinding } from "../lib/state/reading-provenance.js"
-import { createSystemPromptHandler, updateContextUsage } from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { computeReconciliation, selectProviderReading } from "../lib/messages/sync.js"
 import { selectReplayedRequestModel } from "../lib/messages/replayed-reasoning.js"
@@ -22,7 +22,6 @@ import { handleSweepCommand } from "../lib/commands/sweep.js"
 import { runExclusive } from "../lib/state/mutation-lane.js"
 import { armPostManagementBaseline, estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
-import { hostSessionClient } from "./host-session-fixture.js"
 
 // v7 access paths (CP-ctx-054), narrowed in ONE place so every assertion below keeps its
 // original meaning with only its access path changed:
@@ -127,15 +126,19 @@ async function owningApplyProbe(exactReading: boolean, owned: typeof A, withID: 
         e.accept([old])
         assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, null)
     }
-    const system = createSystemPromptHandler(e.sessions, logger, config, hostSessionClient([old]))
-    const observeSystem = (model: typeof A) => system({ sessionID: e.state.sessionId!, model: {
-        providerID: model.providerId, id: model.modelId, api: { id: model.apiModelId },
-        limit: { context: 1_000_000, output: 32_000 },
-    } }, { system: ["Return a concise project name."] })
-    await observeSystem(owned)
+    // Declared request metadata (the R47 pattern used by `restartBaselineProbe`). The removed v1
+    // system hook was only this probe's way of writing these fields - the global tuple and a
+    // non-input-limited model's limits (context minus the 32K output reserve) - so the
+    // interleaving below still overwrites the global tuple with auxiliary metadata.
+    const observeSystem = (model: typeof A) => {
+        e.state.modelLimitsFor = { ...model }
+        e.state.modelContextLimit = 1_000_000
+        e.state.contextAwareness.usableCapacity = 968_000
+    }
+    observeSystem(owned)
     await e.request(withID ? "owner" : undefined, owned)
     if (auxiliary) {
-        await observeSystem(auxiliary)
+        observeSystem(auxiliary)
         await e.request(undefined, auxiliary)
         assert.equal(e.state.modelLimitsFor?.apiModelId, auxiliary.apiModelId, "auxiliary metadata actually interleaved")
     }
@@ -627,11 +630,9 @@ describe("CP053 legacy baseline admission across actual restart", () => {
     it("a different current request freezes decisions without relabelling B or undoing held-baseline sanitation", async () => {
         const e = await restartBaselineProbe()
         e.finish()
-        await createSystemPromptHandler(e.sessions, e.log, e.cfg, hostSessionClient(e.transcript))({
-            sessionID: e.state.sessionId!,
-            model: { providerID: B.providerId, id: B.modelId, api: { id: B.apiModelId },
-                limit: { context: 2_000_000, output: 32_000 } },
-        }, { system: ["You are a test agent."] })
+        // Declared observed metadata for the different current request B; `run()` then derives
+        // the request tuple from it exactly as for A (the removed v1 system hook supplied it).
+        e.state.modelLimitsFor = { ...B }
         e.transcript.push({ info: { id: "u-next", sessionID: e.state.sessionId, role: "user",
             time: { created: 250 }, agent: "test-agent", model: { providerID: B.providerId, modelID: B.modelId } },
             parts: [{ id: "u-next-part", type: "text", text: "continue" }] })

@@ -26,8 +26,8 @@ import {
 import { getCurrentParams } from "../lib/token-utils"
 import { getLastUserMessage } from "../lib/shared-utils"
 import {
-    createSystemPromptHandler,
     enterCapacityPhaseOnFigure,
+    renderIcmSystemPrompt,
     hydrateCurrentModelLimits,
     updateContextUsage,
 } from "../lib/hooks"
@@ -335,65 +335,29 @@ describe("CP065 §4.1/4.8 — effective policy and serving-model authority", () 
         )
         assert.equal(refreshTransformRequestMode(state, cfg), "optimize")
     })
-    it("system transform uses the same request delivery/mode and cannot overwrite a supplied tuple", async () => {
+    it("system-prompt text follows the request's delivery and the history's stored notices", () => {
+        // Ported from the removed v1 system hook onto the live renderer it called, which v2's
+        // context hook and cold fallback call directly. The hook's own observed-model tuple gate
+        // (a supplied tuple is not overwritten) retired with the hook: v2 has no observing hook.
         const cfg = config()
-        cfg.contextAwareness.modelModes = {
-            "anthropic/serving": "compact",
-            "anthropic/selected": "optimize",
-        }
+        cfg.contextAwareness.modelModes = { "anthropic/serving": "compact" }
         const state = compactState()
         state.requestContext = {
             servingModel: { providerID: "anthropic", modelID: "serving" },
             requestOnly: "refuse",
         }
-        state.modelLimitsFor = { providerId: "anthropic", modelId: "serving", apiModelId: null }
-        const handler = createSystemPromptHandler(
-            new Map([[state.sessionId, state]]),
-            log,
-            cfg,
-            {} as any,
-        )
-        const out: any = { system: [] }
-        await handler(
-            {
-                sessionID: state.sessionId,
-                model: {
-                    id: "selected",
-                    providerID: "anthropic",
-                    limit: { context: 100_000, output: 10_000 },
-                },
-            } as any,
-            out,
-        )
-        assert.equal(state.modelContextLimit, 1_000_000)
-        assert.equal(state.modelLimitsFor.modelId, "serving")
-        assert.ok(out.system.join("\n").includes("## Structured Context Renewal"))
-        assert.ok(
-            out.system
-                .join("\n")
-                .includes("These notices are recorded events, replayed where they first appeared."),
-        )
+        assert.equal(resolveRequestMode(state, cfg), "compact")
+        const refuse = renderIcmSystemPrompt(state, cfg)!
+        assert.ok(refuse.includes("## Structured Context Renewal"))
+        assert.ok(refuse.includes("These notices are recorded events, replayed where they first appeared."))
         state.requestContext.requestOnly = "allow"
         state.historyHoldsNotice = true
-        const allow: any = { system: [] }
-        await handler(
-            {
-                sessionID: state.sessionId,
-                model: {
-                    id: "serving",
-                    providerID: "anthropic",
-                    limit: { context: 1_000_000, output: 128_000 },
-                },
-            } as any,
-            allow,
-        )
-        assert.equal(state.resolvedMode, "optimize")
-        assert.ok(
-            allow.system.join("\n").includes("stored notice text counted separately in `notices`"),
-        )
-        assert.ok(!allow.system.join("\n").includes("These notices are recorded events"))
+        assert.equal(resolveRequestMode(state, cfg), "optimize")
+        const allow = renderIcmSystemPrompt(state, cfg)!
+        assert.ok(allow.includes("stored notice text counted separately in `notices`"))
+        assert.ok(!allow.includes("These notices are recorded events"))
     })
-    it("failed H4 hydration exposes the prior limits precisely; the matching same-request system hook repairs them", async () => {
+    it("failed H4 hydration exposes the prior limits precisely", async () => {
         const cfg = config()
         cfg.contextAwareness.modelModes = { "anthropic/old": "compact", "openai/new": "optimize" }
         const failures: Array<[string, any]> = [
@@ -474,26 +438,8 @@ describe("CP065 §4.1/4.8 — effective policy and serving-model authority", () 
                 modelID: "new",
             })
             assert.equal(diagnostic[0].details.limitsFor.modelId, "old")
-            const system = createSystemPromptHandler(
-                new Map([[state.sessionId, state]]),
-                logger,
-                cfg,
-                client,
-            )
-            await system(
-                {
-                    sessionID: state.sessionId,
-                    model: {
-                        id: "new",
-                        providerID: "openai",
-                        limit: { context: 400_000, input: 258_400, output: 128_000 },
-                    },
-                } as any,
-                { system: [] },
-            )
-            assert.equal(state.modelContextLimit, 400_000)
-            assert.equal(state.contextAwareness.usableCapacity, 238_400)
-            assert.equal(state.modelLimitsFor.modelId, "new")
+            // The v1 system hook's same-request repair leg was removed with the hook; v2
+            // installs serving-model limits from Core facts (`host-v2-accounting`).
         }
         const legacy = compactState()
         legacy.requestContext = {}
