@@ -220,8 +220,11 @@ describe("CP-ctx-058 R11 — a transaction's currency has exactly one producer",
         const inProtection = callSites.filter((s) =>
             s.file.endsWith("messages/overflow-protection.ts"),
         )
+        // fu1 F5: two known sites remain in overflow-currency.ts (the constructor's route read and
+        // `resolveTransactionCounter`'s kind read); v1's third, `incumbentKindForIdentity`, left with
+        // the O continuation.
         assert.ok(
-            inCurrency.length >= 3,
+            inCurrency.length >= 2,
             `HARVEST CONTROL: expected the constructor's own call sites to be found, got ${inCurrency.length}`,
         )
         assert.ok(
