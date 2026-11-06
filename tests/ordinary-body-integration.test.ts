@@ -45,7 +45,7 @@ import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { bindCommitCandidate } from "../lib/state/bind.js"
 import { projectPostInstallState } from "../lib/tools/execute.js"
 import { capturePreApplyEvidence } from "../lib/state/reset-eligibility.js"
-import { preflightOverflowAccounting, updateContextUsage } from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
 import { cloneStateForValuation } from "../lib/tools/projection-queue-valuation.js"
 import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind.js"
 import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
@@ -1213,8 +1213,8 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         // across an actual overflow write", both of which assert the real baseline is undisturbed
         // and both of which pass. Two of three re-homes verified, one falsified — recorded so a
         // successor does not re-attempt the third.
-        preflightOverflowAccounting(state, testConfig(false), noopLogger, [user, reading])
-        assert.equal(state.contextAwareness.lastTokenCountProvenance, "measured")
+        // v1 ended with an awareness-disabled raw preflight (`preflightOverflowAccounting`) and asserted
+        // its measured provenance; that overflow-only binder left the 3.x line (necessity recheck N2).
     })
 
     it("saves modern numeric continuity (CP-ctx-068 R2), still hides tagged stats, and holds then releases after restart", async () => {

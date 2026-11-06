@@ -45,7 +45,7 @@ import { markCounterUsed } from "../lib/accounting/basis-notice.js"
 import { buildOrdinaryCounterEpoch, hasStaleOrdinaryEpochOperation } from "../lib/state/ordinary-counter-epoch.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
-import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
 import {
     buildOverflowReplacementNotice,
     projectOverflow,
@@ -934,73 +934,16 @@ describe("CP-ctx-058 R9 — a continuation prices in the arithmetic that produce
 // ================================================================================================
 
 describe("CP-ctx-058 R8 — E for the gate is the retained ordinary epoch, never a synthetic one", () => {
-    /** Drives the OVERFLOW-ONLY binder, whose `contextAwareness.enabled` is false. */
-    function overflowOnly(state: SessionState, messages: WithParts[]) {
-        const cfg = testConfig(false)
-        preflightOverflowAccounting(state, cfg, noopLogger, messages)
-        return state.overflowBoundEffects.transaction
-    }
+    // RETIRED (v1-only): "bx - the overflow-only binder resolves E from the RETAINED epoch, not
+    // from the outgoing model", "CONTROL - with the outgoing route ON the epoch's own model, E is
+    // unchanged" and "both binders resolve E by the same rule for the same session", with their
+    // `overflowOnly` driver.
+    // v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
+    // N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
+    // `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
+    // the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
+    // (flagged in the removal ledger). Canonical v1 keeps these cases.
 
-    it("bx — the overflow-only binder resolves E from the RETAINED epoch, not from the outgoing model", async () => {
-        const counters = await registry()
-        const state = acceptedState(counters, 50_000)
-        const epochIdentity = epochBodyDescriptor(state.ordinaryCounterEpoch)?.profileId
-        assert.equal(epochIdentity, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "PREMISE: E is Opus")
-
-        // The outgoing route is a DIFFERENT model from the epoch. This binder builds a synthetic
-        // epoch from it — legitimately, since that is how a session with no ordinary accounting
-        // obtains a P at all — and the defect was reusing that synthetic value as E.
-        state.modelLimitsFor = { providerId: "openai", modelId: "gpt-6-astra", apiModelId: "gpt-6-astra" } as any
-        const messages = [assistant(state, "a1", 100, 40_000)]
-        const tx = overflowOnly(state, messages)
-
-        assert.ok(tx, "PREMISE: the overflow-only binder bound a transaction")
-        assert.equal(
-            tx.gateEpochIdentity,
-            epochIdentity,
-            "E is the retained epoch's identity — deriving it from the outgoing model compared P with itself",
-        )
-    })
-
-    it("CONTROL — with the outgoing route ON the epoch's own model, E is unchanged", async () => {
-        // One variable moved. Fails if E is ever sourced from the outgoing route, since here the two
-        // coincide and the assertion above could pass for the wrong reason.
-        const counters = await registry()
-        const state = acceptedState(counters, 50_000)
-        const epochIdentity = epochBodyDescriptor(state.ordinaryCounterEpoch)?.profileId
-        const tx = overflowOnly(state, [assistant(state, "a1", 100, 40_000)])
-        assert.ok(tx)
-        assert.equal(tx.gateEpochIdentity, epochIdentity)
-    })
-
-    it("both binders resolve E by the same rule for the same session", async () => {
-        // The asymmetry F1 measured: identical session, identical E, two different answers. Asserted
-        // as EQUALITY of the resolved identity rather than of the gate's boolean, so the case stays
-        // about the resolution rule and does not silently depend on which profiles happen to differ.
-        const counters = await registry()
-        const a = acceptedState(counters, 50_000)
-        const b = acceptedState(counters, 50_000)
-        a.modelLimitsFor = { providerId: "openai", modelId: "gpt-6-astra", apiModelId: "gpt-6-astra" } as any
-        b.modelLimitsFor = { ...a.modelLimitsFor } as any
-
-        updateContextUsage(a, testConfig(), noopLogger, [assistant(a, "a1", 100, 40_000)], new Set(), false)
-        const ordinaryTx = a.overflowBoundEffects.transaction
-        const overflowOnlyTx = overflowOnly(b, [assistant(b, "a1", 100, 40_000)])
-
-        assert.ok(ordinaryTx && overflowOnlyTx, "PREMISE: both binders bound")
-        assert.equal(
-            overflowOnlyTx.gateEpochIdentity,
-            ordinaryTx.gateEpochIdentity,
-            "the two binders must not disagree about what arithmetic valued the queue",
-        )
-    })
-})
-
-// ================================================================================================
-// The carried should-fix, resolved — A STALE TRANSACTION IS NEVER CONSUMED
-// ================================================================================================
-
-describe("CP-ctx-058 L5b-ii — a stale transaction is refused by every consumer", () => {
     it("the base and the counter both fall back once the record is marked stale", async () => {
         const counters = await registry()
         const state = acceptedState(counters)
@@ -1279,79 +1222,16 @@ describe("CP-ctx-058 R11 cc/cd - what the writer stores, the reader accepts", ()
     })
 })
 
-describe("CP-ctx-058 R11 ca - a refusal is THIS transform's decision, not a standing condition", () => {
-    /** Produces a refusal on the OVERFLOW-ONLY binder and leaves the session there. */
-    async function refusedOverflowOnly() {
-        const { state } = await oUnderForeignP(true)
-        const damaged: any = structuredClone(state.contextCountBasis)
-        assert.equal(damaged.origin, "overflow-projection", "PREMISE: a real O basis to damage")
-        delete damaged.projectionIdentity
-        setContextCount(state, {
-            count: 56_732,
-            usagePct: 10,
-            provenance: "derived",
-            basis: damaged,
-        })
-        const cfg = testConfig(false)
-        preflightOverflowAccounting(state, cfg, noopLogger, [toolMessage(state, "t2", 300, "later")])
-        assert.equal(
-            state.overflowBoundEffects.projectionRefused,
-            true,
-            "PREMISE: this transform refused an unprovable lineage",
-        )
-        assert.equal(state.overflowBoundEffects.transaction, undefined, "PREMISE: and bound nothing")
-        return { state, cfg }
-    }
-
-    it("a genuine reading on the NEXT overflow-only transform binds and projects normally", async () => {
-        const { state, cfg } = await refusedOverflowOnly()
-        const withReading = [assistant(state, "a9", 900, 12_010)]
-        preflightOverflowAccounting(state, cfg, noopLogger, withReading)
-
-        const tx = state.overflowBoundEffects.transaction
-        assert.ok(tx, "a valid new transaction is bound")
-        assert.equal(tx.base, 12_010, "on the reading this transform actually took")
-        assert.notEqual(
-            state.overflowBoundEffects.projectionRefused,
-            true,
-            "the PREVIOUS transform's refusal is not this transform's decision",
-        )
-        assert.notEqual(
-            projectOverflow(state, cfg, withReading, new Set()),
-            null,
-            "so the transport floor projects again rather than staying blind",
-        )
-    })
-
-    it("an armed post-management baseline on the NEXT overflow-only transform likewise recovers", async () => {
-        const { state, cfg } = await refusedOverflowOnly()
-        const view = [toolMessage(state, "t3", 400, "later")]
-        armPostManagementBaseline(state, view, 45_000, 5)
-        assert.equal(
-            state.contextAwareness.lastTokenCount,
-            45_000,
-            "PREMISE: the baseline replaced the value, ending the overflow lineage",
-        )
-
-        preflightOverflowAccounting(state, cfg, noopLogger, view)
-        const tx = state.overflowBoundEffects.transaction
-        assert.ok(tx, "a valid new transaction is bound")
-        assert.equal(tx.base, 45_000)
-        assert.notEqual(state.overflowBoundEffects.projectionRefused, true)
-        assert.notEqual(projectOverflow(state, cfg, view, new Set()), null)
-    })
-
-    it("CONTROL - a refusal that is STILL this transform's decision continues to refuse", async () => {
-        // The confusable negative: clearing the flag per transform must not make refusal inert. The
-        // same damaged lineage, re-presented with no new evidence, refuses again.
-        const { state, cfg } = await refusedOverflowOnly()
-        const view = [toolMessage(state, "t4", 500, "later still")]
-        preflightOverflowAccounting(state, cfg, noopLogger, view)
-        assert.equal(state.overflowBoundEffects.projectionRefused, true, "still unprovable, so still refused")
-        assert.equal(state.overflowBoundEffects.transaction, undefined)
-        assert.equal(projectOverflow(state, cfg, view, new Set()), null)
-    })
-})
+// RETIRED (v1-only): describe "CP-ctx-058 R11 ca - a refusal is THIS transform's decision, not a
+// standing condition" (3 cases: "a genuine reading on the NEXT overflow-only transform binds and
+// projects normally", "an armed post-management baseline on the NEXT overflow-only transform
+// likewise recovers", "CONTROL - a refusal that is STILL this transform's decision continues to
+// refuse"). Each drove the overflow-only binder's own refusal reset.
+// v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
+// N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
+// `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
+// the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
+// (flagged in the removal ledger). Canonical v1 keeps these cases.
 
 /** `PER_MESSAGE_OVERHEAD` — `overflow-protection.ts:64`. Named here so the identity below reads. */
 const PER_MESSAGE_OVERHEAD = 4

@@ -1,4 +1,4 @@
-import { updateContextUsage, observeTerminalAssistant, preflightOverflowAccounting } from "../lib/hooks"
+import { updateContextUsage, observeTerminalAssistant } from "../lib/hooks"
 import { resolveRequestMode } from "../lib/request-mode"
 import { effectiveDelivery, type RequestContext } from "../lib/request-context"
 import { beginNoticePreparation, recordRequestOnlyPresentation } from "../lib/state/notice-delivery"
@@ -92,7 +92,8 @@ export function createKernelStepFixture(client: any, sessions: Map<string, Sessi
             part.type === "tool" && management.has(part.tool))
         observeTerminalAssistant(state, raw, logger)
         updateContextUsage(state, config, logger, raw, before.view.omittedMessageIds, isNewTurn)
-        preflightOverflowAccounting(state, config, logger, raw)
+        // v1's overflow-only binder ran here (`preflightOverflowAccounting`); it left the 3.x line
+        // (necessity recheck N2). Callers seed awareness on, where it returned without effect.
         // A per-preparation edge, not a sticky flag from an earlier entry. The
         // actual accounting/phase functions above have already decided the state.
         state.managementPhaseEntryThisStep = state.contextAwareness.managementPhaseActive && !state.managementPhaseActiveLastStep

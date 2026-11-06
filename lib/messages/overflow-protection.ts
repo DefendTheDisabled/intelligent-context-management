@@ -454,8 +454,9 @@ function getProjectionBase(state: SessionState, appliedCallOffCharge = 0): numbe
     // REACHABILITY, MEASURED, because the brief asked whether those three drive a production path
     // or a test-only shape. They call `applyOverflowProtection` directly on a hand-built state —
     // tier 3's own "a tool running outside a transform". But the unbound path is NOT test-only:
-    // `updateContextUsage` returns at its unenrolled guard without binding, `preflightOverflowAccounting`
-    // returns immediately when `contextAwareness.enabled` is true, and `projectOverflow` has no
+    // `updateContextUsage` returns at its unenrolled guard without binding, v1's overflow-only binder
+    // (`preflightOverflowAccounting`, which left the 3.x line, necessity recheck N2) returned
+    // immediately when `contextAwareness.enabled` was true, and `projectOverflow` has no
     // enrollment guard at all — so an enabled-but-unenrolled session projects, withholds, and
     // writes O every step with no transaction ever bound. Refusing outright would blind the floor
     // on that whole configuration.
@@ -508,8 +509,9 @@ function getProjectionBase(state: SessionState, appliedCallOffCharge = 0): numbe
  *
  * So threading IS correctness. Downstream consumers must take the step's bound identity via
  * `resolveStepOverflowCounter` rather than call this again; the remaining direct callers are
- * the two BINDING sites (`updateContextUsage`'s enrolled path and
- * `preflightOverflowAccounting`'s overflow-only path), which resolve before any mutation.
+ * the BINDING site (`updateContextUsage`'s enrolled path, which 3.x runs with awareness forced on,
+ * `host/v2/accounting.ts`), which resolves before any mutation. v1's second, overflow-only binder
+ * (`preflightOverflowAccounting`) left the 3.x line (necessity recheck N2).
  *
  * Exported for §9.4's growth charge (C-4): that charge adjusts `getProjectionBase`, so it must
  * be denominated in THIS counter and not the display estimator.

@@ -28,7 +28,7 @@ import {
 import { measureMessageTokensFor } from "../lib/tools/compress.js"
 import { executePruneOperation } from "./kernel-tool-context.js"
 import { blockGrantKey } from "../lib/messages/utils.js"
-import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
 import { projectOverflow } from "../lib/messages/overflow-protection.js"
 import { cold, message, observe, productionFixture, text } from "./cp054-production-fixture.js"
 
@@ -104,7 +104,8 @@ async function stagedOverflowFixture(
     // the first and flipping the flag afterwards does NOT produce the overflow-only path — it
     // produces an enrolled binding a later flag change cannot retract, which is what this fixture
     // did until measurement caught it.
-    if (!enabled) preflightOverflowAccounting(f.state, f.config, f.logger, f.raw)
+    // 3.x has one binder (host/v2/accounting.ts forces awareness on), and no caller passes
+    // enabled=false since v1's overflow-only arms retired (necessity recheck N2).
     const bound = f.state.overflowBoundEffects?.transaction
     assert.ok(
         bound,

@@ -834,39 +834,16 @@ describe("CP053 legacy baseline admission across actual restart", () => {
         assert.equal(e.state.stats.totalManageTokens, 88)
     })
 
-    it("awareness-disabled restart preserves eligible baseline metadata and sanitation, not ordinary HOLD accounting", async () => {
-        // CP-ctx-068 R1 withheld (no catalog API): pins the CP-053 route R1 leaves in force.
-        const e = await restartBaselineProbe({ enabled: false, catalogApiModelId: null })
-        e.finish()
-        await e.run()
-        assert.equal(e.state.acceptedReadingBinding?.reading.messageId, "b1")
-        assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, null)
-        assert.equal(e.state.contextAwareness.postManagementBaseline?.baselineCount, 400_000)
-        assert.equal(e.state.contextAwareness.lastTokenCount, 900_000, "incumbent overflow-only path uses the raw reading")
-        assert.equal(e.state.contextAwareness.lastTokenCountProvenance, "measured")
-        assert.equal(e.state.contextAwareness.overflowReasoningCarry, 23)
-        assert.equal(e.state.accumulationCounter, 0)
-        assert.equal(e.state.accumulationAnchor, undefined)
-        assert.equal(e.state.accumulationAnchorNeedsReset, true)
-        assert.equal(e.state.contextAwareness.managementPhaseActive, false)
-        assert.equal(e.state.assessmentCheckpointActive, false)
-        assert.equal(e.state.stats.totalManageTokens, 88)
-    })
+    // RETIRED (v1-only), 2 cases: "awareness-disabled restart preserves eligible baseline metadata and
+    // sanitation, not ordinary HOLD accounting" and "awareness-disabled restart still retires a known
+    // different API baseline". Both ran the kernel fixture with awareness off, whose accounting was v1's
+    // overflow-only binder ("incumbent overflow-only path uses the raw reading").
+    // v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
+    // N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
+    // `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
+    // the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
+    // (flagged in the removal ledger). Canonical v1 keeps these cases.
 
-    it("awareness-disabled restart still retires a known different API baseline", async () => {
-        const e = await restartBaselineProbe({ enabled: false })
-        e.finish()
-        await e.request("b1", { ...A, apiModelId: B.apiModelId })
-        await e.run()
-        assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, B.apiModelId)
-        assert.equal(e.state.contextAwareness.postManagementBaseline, null)
-        assert.equal(e.state.contextAwareness.lastTokenCount, 900_000)
-        assert.equal(e.state.accumulationCounter, 0)
-        assert.equal(e.state.accumulationAnchor, undefined)
-        assert.equal(e.state.accumulationAnchorNeedsReset, true)
-        assert.equal(e.state.contextAwareness.managementPhaseActive, false)
-        assert.equal(e.state.assessmentCheckpointActive, false)
-    })
 })
 
 describe("CP053 accepted binding persistence and corroboration", () => {

@@ -22,10 +22,7 @@ import { createSessionState } from "../lib/state/state.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
-import {
-    updateContextUsage,
-    preflightOverflowAccounting,
-} from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
 import { overflowSelectionFixture } from "./overflow-selection-fixture.js"
 import {
     projectOverflow,
@@ -427,37 +424,12 @@ describe("CP-058 L5a fixes B3 — failure and declared fallback are different th
      * process where preparation now fails, and no outgoing limits yet resolved — so the
      * overflow-only binder falls back to that retained epoch and SELECTS a P it cannot resolve.
      */
-    it("PROBE B3a — a selected-but-unavailable P drops candidates with zero credit and does not throw", async () => {
-        const { registry: counters } = await registry(undefined, { failSelected: true })
-        const state = measuredState(counters, OPUS, OPUS)
-        // The epoch is built FROM THE DESCRIPTOR, not from `resolvePreferred`: with the engine
-        // failing, `resolvePreferred` returns the legacy fallback and no P is ever selected, which
-        // is case (a). My first fixture did exactly that and tested (a) while claiming (b).
-        state.ordinaryCounterEpoch = buildOrdinaryCounterEpoch(
-            OPUS,
-            createOrdinaryBodyCounter(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR, () => 0),
-        )
-        // No outgoing limits resolved yet, so the overflow-only binder falls back to the retained
-        // epoch rather than resolving Q.
-        state.modelLimitsFor = null as any
-        state.modelInputLimit = 10_000
-        const anchor = assistant(state, "a1", 100, 400_000)
-        const messages = [anchor, toolMessage(state, "m1", 200, "recoverable ".repeat(2_000))]
-        preflightOverflowAccounting(state, testConfig(false), noopLogger, messages)
-
-        const tx = state.overflowBoundEffects.transaction
-        assert.ok(tx)
-        assert.ok(tx.currency.profile, "P WAS selected — this is a failure case, not a declared fallback")
-
-        const result = overflowSelectionFixture(state, testConfig(), messages)
-        // Nothing may be credited from bytes.
-        assert.equal(result.candidates.length, 0)
-        assert.equal(result.netSaved, 0)
-        const degradation = state.overflowBoundEffects.transaction?.degradation
-        assert.ok(degradation, "the unavailable engine is recorded")
-        assert.equal(degradation.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
-        assert.equal(degradation.status, degradedStatusFor(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId))
-    })
+    // RETIRED (v1-only): "PROBE B3a - a selected-but-unavailable P drops candidates with zero credit and does not throw".
+    // v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
+    // N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
+    // `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
+    // the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
+    // (flagged in the removal ledger). Canonical v1 keeps these cases.
 
     it("CONFUSABLE NEGATIVE — an UNQUALIFIED route keeps its declared incumbent unchanged", async () => {
         // (a) vs (b): both end with "no qualified engine counted this", and only the transaction
@@ -535,26 +507,12 @@ describe("CP-058 L5a fixes — should-fix set", () => {
     // its own ledger, because "ICM counted your context for transport safety" is a different claim
     // from "ICM counted it for management" — and on a GPT class-proxy route both jobs resolve the
     // same profile id, so one shared set made them indistinguishable exactly where they diverge.
-    it("overflow arithmetic records PROJECTION use, distinctly from ordinary use", async () => {
-        // PROBE, as observed: overflow-only on an unqualified route produced growth 255 and ZERO
-        // notices, because only the ordinary path marked use and this session has no ordinary path.
-        const { registry: counters } = await registry()
-        const state = baseState(counters, UNKNOWN)
-        const messages = [
-            user(state, "u1", 50, { providerID: "acme", modelID: "acme-1" }),
-            assistant(state, "a1", 100, 90_000, UNKNOWN),
-            toolMessage(state, "m1", 200, "growth body that must be counted"),
-        ]
-        preflightOverflowAccounting(state, testConfig(false), noopLogger, messages)
-        projectOverflow(state, testConfig(false), messages, new Set())
-        assert.ok(
-            state.countedProjectionBasisIds.size > 0,
-            "the projection counter's actual use is recorded, incumbent fallbacks included",
-        )
-        // THE DISTINCTNESS CLAIM, and it is the stronger half: a projection-only session must not
-        // look like it did ordinary accounting, or the notice names the wrong job.
-        assert.equal(state.countedProfileIds.size, 0, "projection use is not ordinary use")
-    })
+    // RETIRED (v1-only): "overflow arithmetic records PROJECTION use, distinctly from ordinary use".
+    // v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
+    // N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
+    // `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
+    // the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
+    // (flagged in the removal ledger). Canonical v1 keeps these cases.
 
     it("CONFUSABLE NEGATIVE — a session that never counts discloses nothing", async () => {
         const { registry: counters } = await registry()
@@ -755,27 +713,13 @@ describe("CP-058 L5a fixes 2 B7 + disclosure", () => {
         )
     })
 
-    it("DISCLOSURE — an unqualified overflow-only projection records its DECLARED basis", async () => {
-        // PROBE, as observed: growth counted, zero notices, because the mark recorded the
-        // projection basis while the gate tested the ordinary fallback id `legacy-claude2`.
-        const { registry: counters } = await registry()
-        const state = baseState(counters, UNKNOWN)
-        const messages = [
-            user(state, "u1", 50, { providerID: "acme", modelID: "acme-1" }),
-            assistant(state, "a1", 100, 90_000, UNKNOWN),
-            toolMessage(state, "m1", 200, "growth body that must be counted"),
-        ]
-        preflightOverflowAccounting(state, testConfig(false), noopLogger, messages)
-        projectOverflow(state, testConfig(false), messages, new Set())
-        const tx = state.overflowBoundEffects.transaction
-        assert.ok(tx)
-        assert.equal(tx.projectionBasisId, "bytelen", "the declared fallback IS the basis")
-        assert.equal(
-            state.countedProjectionBasisIds.has("bytelen"),
-            true,
-            "the gate can now ask about the basis that actually counted",
-        )
-    })
+    // RETIRED (v1-only): "DISCLOSURE - an unqualified overflow-only projection records its DECLARED basis".
+    // v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
+    // N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
+    // `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
+    // the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
+    // (flagged in the removal ledger). Canonical v1 keeps these cases.
+
 })
 
 // ================================================================================================

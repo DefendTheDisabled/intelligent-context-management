@@ -4,7 +4,7 @@ import { fixture, render, compress, distill, execute, appendExecute, findTool, S
 import { cold, message, text, toolPart } from "./cp054-production-fixture"
 import { saveSessionState } from "../lib/state/persistence"
 import { projectOverflow, resolveOverflowCounter, resolveStepOverflowCounter, computeAppliedCallFeatureOffCharge } from "../lib/messages/overflow-protection"
-import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks"
+import { updateContextUsage } from "../lib/hooks"
 import { collectMessageContents, requiresFullCurrentViewProjection, observeAppliedCallFirstTransform,
     requiresAppliedCallFeatureOffCharge, resolveOverflowTokenCounter } from "../lib/token-utils"
 import { applyManagement, deriveCurrentCompressionSnapshot } from "../lib/messages/apply-management"
@@ -52,7 +52,12 @@ function highCapacity(f: ReturnType<typeof fixture>) {
 }
 
 describe("CP077 E1 — reverse-direction projection", () => {
-    for (const enabled of [true, false]) {
+    // The `false` arm (ordinary=false, 4 cases) is RETIRED (v1-only): it drove v1's overflow-only
+    // binder, `preflightOverflowAccounting`, which left the 3.x line (necessity recheck N2). On 3.x an
+    // awareness-off session runs the enrolled binder (`host/v2/accounting.ts` forces it on), which is
+    // the `true` arm. Its preflight calls were no-ops (that binder returned on enabled=true after
+    // the idempotent `observeAppliedCallFirstTransform` updateContextUsage already ran).
+    for (const enabled of [true]) {
         it(`T-20 feature-off cold restart prices restored input, earns a reading, and resumes after undo (ordinary=${enabled})`, async (t) => {
             const f = fixture(); highCapacity(f)
             const summary = SUMMARY.repeat(40)
@@ -71,7 +76,6 @@ describe("CP077 E1 — reverse-direction projection", () => {
             // production binder installs that reading before projection on BOTH configurations.
             updateContextUsage(loaded.state, loaded.config, loaded.logger, f.raw,
                 deriveCurrentCompressionSnapshot(loaded.state, f.raw).view.omittedMessageIds, false)
-            preflightOverflowAccounting(loaded.state, loaded.config, loaded.logger, f.raw)
             const view = render(loaded, f.raw)
             const counter = resolveStepOverflowCounter(loaded.state, loaded.config, f.raw)
             const raw = deriveCurrentCompressionSnapshot(loaded.state, f.raw).raw
@@ -92,14 +96,12 @@ describe("CP077 E1 — reverse-direction projection", () => {
             await observeTestReadingRequest(loaded.state, "off-earned", IDENTITY)
             updateContextUsage(loaded.state, loaded.config, loaded.logger, withEarned,
                 deriveCurrentCompressionSnapshot(loaded.state, withEarned).view.omittedMessageIds, false)
-            preflightOverflowAccounting(loaded.state, loaded.config, loaded.logger, withEarned)
             const earnedView = render(loaded, withEarned)
             assert.equal(requiresAppliedCallFeatureOffCharge(loaded.state, withEarned), false)
             assert.equal(computeAppliedCallFeatureOffCharge(loaded.state, loaded.config, earnedView, new Set(), counter,
                 deriveCurrentCompressionSnapshot(loaded.state, withEarned).raw), 0)
             updateContextUsage(loaded.state, loaded.config, loaded.logger, f.raw,
                 deriveCurrentCompressionSnapshot(loaded.state, f.raw).view.omittedMessageIds, false)
-            preflightOverflowAccounting(loaded.state, loaded.config, loaded.logger, f.raw)
             assert.equal(requiresAppliedCallFeatureOffCharge(loaded.state, f.raw), true, "undo removed the earned reading; cutoff was never cleared")
             const again = projectOverflow(loaded.state, loaded.config, view, new Set(),
                 resolveStepOverflowCounter(loaded.state, loaded.config, f.raw), { survivalSource: raw })!
@@ -112,7 +114,6 @@ describe("CP077 E1 — reverse-direction projection", () => {
             f.config.contextAwareness.enabled = enabled
             f.config.tools.settings.appliedCallPlaceholders = false
             updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
-            preflightOverflowAccounting(f.state, f.config, f.logger, f.raw)
             render(f, f.raw)
             assert.equal(requiresAppliedCallFeatureOffCharge(f.state, f.raw), false)
             await compress(f); await execute(f)
@@ -184,7 +185,6 @@ describe("CP077 E1 — reverse-direction projection", () => {
                 const snapshot = deriveCurrentCompressionSnapshot(loaded.state, f.raw)
                 assert.equal(snapshot.view.omittedMessageIds.has(authorMessage), false, "current view presents A's author")
                 updateContextUsage(loaded.state, loaded.config, loaded.logger, f.raw, snapshot.view.omittedMessageIds, false)
-                preflightOverflowAccounting(loaded.state, loaded.config, loaded.logger, f.raw)
                 const view = render(loaded, f.raw)
                 const counter = resolveStepOverflowCounter(loaded.state, loaded.config, f.raw)
                 assert.equal(loaded.state.contextAwareness.lastTokenCountProvenance, "measured")
