@@ -40,7 +40,7 @@ import type { ContextDomain, OwnerHooks, PreRenderFacts, Reading, View, LabelTem
 import type { AccountingRequest, AccountingRequestData, AccountingTokenQuote, AccountingInstallation, ValueIcmApplication, ApplicationCountingObservation } from "./accounting-contract"
 import { LEGACY_BODY_PROFILE_ID } from "../../accounting/legacy-body-counter"
 import type { RecordApplicationValuation, RecordApplicationValued } from "./records/tool-bridge"
-import type { SelectAppliedCalls } from "./applied-call-policy"
+import { suppressedBlocks, type SelectAppliedCalls } from "./applied-call-policy"
 import type { AppliedCallPlan } from "./applied-calls"
 import type { AppliedCallRestore } from "./applied-call-restorations"
 import { accumulationAnchorFor, readingBindingFor, type IcmV2State } from "./state"
@@ -593,7 +593,7 @@ export function createIcmV2Accounting(options: {
         const state = input.kind === "application" ? input.projected : policy(getSlot(sessionID))
         const counter = activeOrdinaryCounter(state)
         return { counter: { kind: counter.profileId, count: (text) => counter.count(text), countBatch: (texts) => counter.countBatch(texts) },
-            suppressed: new Set(state.pendingUnrenderableBlockIds) }
+            suppressed: suppressedBlocks(state) }
     }
     const installation = (slot: RecordsSession, after: CountingView, projected: SessionState, delta: AccountingDelta,
         counter: OverflowTokenCounter, flags = { withheldCredit: false, degraded: false }, prep: PricingPreparation | undefined = preparations.get(slot), exceptRevision?: number): AccountingInstallation | undefined => {

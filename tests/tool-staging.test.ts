@@ -12,6 +12,9 @@ import { formatTokenCount } from "../lib/ui/utils.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors.js"
+import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge.js"
+import { beginIcmApplication } from "../lib/host/v2/state-commit.js"
+import { createIcmV2SessionState } from "../lib/host/v2/session-state.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import { countTokens } from "../lib/token-utils.js"
 import { blockGrantKey } from "../lib/messages/utils.js"
@@ -1731,6 +1734,81 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
             assert.equal(state.pendingDegradeWarnings, 1, "and the operator is told once")
         })
     }
+
+    // D-11 (fu1): Core's hook wrapper stops waiting on an over-budget hook without cancelling it, so a
+    // late floor observation can add an accepted batch's degrades, or a late `prepared` can drain the
+    // counter, while this session's execute persists. The CB-3 fixture gives the attempt one degrade.
+    async function runExecuteCommitting(state: any, messages: any[], commitPolicyGraph: (input: any) => Promise<any>) {
+        acceptExecutionReading(state, messages)
+        const { logger } = capturingLogger()
+        const client = makeClient(messages, { prompts: [] as string[] })
+        const execute = createExecuteTool({ client, config: makeConfig(), workingDirectory: "", logger,
+            getState: () => state, commitPolicyGraph } as any) as any
+        return execute.execute({}, { sessionID: null as any, messageID: "a3" })
+    }
+
+    it("D-11: degrades another writer adds while the attempt persists survive its refusal; its own is withdrawn", async () => {
+        const state = makeState()
+        stagedPrune(state)
+        let seen = -1
+        await assert.rejects(() => runExecuteCommitting(state, unidentifiableExecutePart(), async () => {
+            seen = state.pendingDegradeWarnings
+            state.pendingDegradeWarnings += 2 // a late floor observation installs an accepted degraded batch
+            throw new CorePreInstallRefusal("planted refusal")
+        }), (error: unknown) => error instanceof CorePreInstallRefusal)
+        assert.equal(seen, 0, "the attempt's unlanded CB-3 degrade is held out of the counter")
+        assert.equal(state.pendingDegradeWarnings, 2, "the other writer's degrades survive the withdrawal")
+        assert.equal(state.stagedOps.length, 1, "nothing applied")
+    })
+
+    it("D-11: a drain while the attempt persists reports only landed degrades; the attempt's lands once on acceptance", async () => {
+        const state = makeState()
+        stagedPrune(state)
+        state.pendingDegradeWarnings = 3 // earlier landed degrades awaiting the drain
+        let drained = -1
+        await runExecuteCommitting(state, unidentifiableExecutePart(), async () => {
+            drained = state.pendingDegradeWarnings
+            state.pendingDegradeWarnings = 0 // a late `prepared` drains into one operator warning
+        })
+        assert.equal(drained, 3, "the drain sees no unlanded degrade")
+        assert.equal(state.stagedOps.length, 0, "the queue applied")
+        assert.equal(state.pendingDegradeWarnings, 1, "the attempt's degrade is counted once, after Core accepted it")
+    })
+
+    it("D-11: a commit Core accepted before the bridge threw keeps the attempt's degrade", async () => {
+        // The records bridge throws a plain Error after Core accepts when normalization is unsettled
+        // (host/v2/records/tool-bridge.ts); only a typed CorePreInstallRefusal proves nothing was written.
+        const state = makeState()
+        stagedPrune(state)
+        await assert.rejects(() => runExecuteCommitting(state, unidentifiableExecutePart(), async () => {
+            throw new Error("ICM application is durable but normalization is unsettled; live installation was withheld")
+        }), (error: unknown) => !(error instanceof CorePreInstallRefusal))
+        assert.equal(state.pendingDegradeWarnings, 1, "the accepted attempt's degrade is still reported")
+    })
+
+    // Review recheck: admission (another application holds the readiness slot) fails before Core dispatch; the
+    // records bridge now types every pre-dispatch failure as CorePreInstallRefusal (host/v2/records/tool-bridge.ts).
+    it("D-11: a real bridge admission refusal writes nothing and does not land this attempt's warning", async () => {
+        const state = makeState()
+        stagedPrune(state)
+        let writes = 0
+        const core: any = { commit: async () => { writes++; throw new Error("unreachable commit") } }
+        const slot = createIcmV2SessionState()
+        slot.policy = state
+        const bridge = recordsToolBridge(core, () => slot as any, makeConfig(), noopLogger, {
+            select: () => { throw new Error("unreachable selection") },
+            revalue: async () => { throw new Error("unreachable revalue") },
+        })
+        await assert.rejects(() => runExecuteCommitting(state, unidentifiableExecutePart(), async (input) => {
+            // A competing application acquires the real readiness slot after execute's preparation.
+            const other = beginIcmApplication(core, input.sessionID, slot)
+            try { return await bridge.commitPolicyGraph(input) }
+            finally { other.finish() }
+        }), (error: unknown) => error instanceof CorePreInstallRefusal && /settlement is pending/.test(String((error as any).detail)))
+        assert.equal(writes, 0, "actual Core commit was never reached")
+        assert.equal(state.stagedOps.length, 1, "no operation applied")
+        assert.equal(state.pendingDegradeWarnings, 0, "a proven no-write admission failure must not report applied degradation")
+    })
 
     it("POSITIVE CONTROL: a resolvable authoring part binds and emits no degrade signature", async () => {
         // The same execute, differing only in whether the authoring part is uniquely

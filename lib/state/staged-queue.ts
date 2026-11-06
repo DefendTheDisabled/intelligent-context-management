@@ -82,7 +82,7 @@ import { isMessageOutsideModelView } from "../shared-utils"
 // module. Safe direction: `exact-candidate-topology.ts`'s own file header states it imports
 // from neither `staged-queue.ts` nor `bind.ts`, so no cycle closes.
 import { deriveOutputAuthorityCandidate } from "./exact-candidate-topology"
-import { deriveCurrentCompressionSnapshot } from "./current-compression"
+import { deriveCurrentCompressionSnapshot, isPolicyReadSnapshot, type CurrentCompressionSnapshot } from "./current-compression"
 
 export interface SupersededTarget {
     callID: string
@@ -1984,6 +1984,9 @@ export function prepareStagedQueue(
      * the DD-5 rung (claim nothing), never a silent zero. Both production callers supply it.
      */
     measureMessageTokens?: MeasureMessageTokens,
+    /** fu1 F1: explicit execute's certified snapshot of this same graph and `messages` array; the
+     * overflow path supplies none and derives here as before. */
+    current?: CurrentCompressionSnapshot,
 ): PreparedQueueApplication {
     const ops = [...state.stagedOps].sort(compareStagedOps)
     if (ops.length > 0) {
@@ -2023,7 +2026,9 @@ export function prepareStagedQueue(
         // This sits on the SHARED preparation path deliberately. Explicit `execute-management`
         // and autonomous overflow both converge here, so neither can be protected while the
         // other is not.
-        const compression = deriveCurrentCompressionSnapshot(state, raw)
+        const compression = isPolicyReadSnapshot(current, state, messages)
+            ? current
+            : deriveCurrentCompressionSnapshot(state, raw)
         const preservedParentIsCurrent = (messageId: string): boolean => {
             const index = raw.messageIndexById.get(messageId)
             const message = index === undefined ? undefined : messages[index]

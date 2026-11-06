@@ -55,6 +55,25 @@ export function deriveCurrentCompressionSnapshot(
     return { ...snapshot, commitSurvives: survives, authority: state.outputAuthority, source: messages, mode }
 }
 
+/** fu1 F1: a management tool reuses the certified snapshot its policy read already derived over the
+ * same graph and raw array (nothing after that derivation in the read changes either), instead of
+ * replaying it again. A read that supplies none, or a replaced graph or array, derives as before. */
+export function policyReadSnapshot(
+    state: CompressionAuthorityState,
+    messages: WithParts[],
+    existing: CurrentCompressionSnapshot | undefined,
+): CurrentCompressionSnapshot {
+    return isPolicyReadSnapshot(existing, state, messages) ? existing : deriveCurrentCompressionSnapshot(state, messages)
+}
+
+export function isPolicyReadSnapshot(
+    existing: CurrentCompressionSnapshot | undefined,
+    state: CompressionAuthorityState,
+    messages: WithParts[],
+): existing is CurrentCompressionSnapshot {
+    return existing?.mode === "certifying" && existing.authority === state.outputAuthority && existing.source === messages
+}
+
 /** Reuse only a certified view of this invocation's unchanged source and graph. Callers keep
  * those inputs immutable until the synchronous consumers finish; this identity fence detects
  * replacement, not arbitrary in-place host mutation. Fresh calls never consult a prior cache. */

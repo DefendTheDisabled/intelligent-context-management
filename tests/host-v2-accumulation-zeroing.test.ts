@@ -545,25 +545,12 @@ describe("R41 Phase A - v1 accounting records its zeroings from their source eve
         assert.deepEqual(fact(p.state), zeroing(1, "currency-transition"))
     })
 
-    it("awareness off still records the currency zeroing, once", async () => {
-        const off: any = {
-            ...fixtureConfig,
-            contextAwareness: { ...fixtureConfig.contextAwareness, enabled: false },
-        }
-        const p = lineup("zero-off")
-        p.msgs.push(
-            userMessage(p.sid, "u1", 100),
-            assistantMessage(p.sid, "a1", 150, { tokens: 50_000, tools: [toolPart("c-a1")] }),
-        )
-        await observe(p.state, "a1")
-        updateContextUsage(p.state, off, p.logger, [...p.msgs], new Set(), false)
-        assert.deepEqual(fact(p.state), zeroing(1, "currency-transition"))
-        assert.equal(p.state.accumulationAnchorNeedsReset, true, "premise: the off path zeroed")
-        await observe(p.state, "a1")
-        updateContextUsage(p.state, off, p.logger, [...p.msgs], new Set(), false)
-        assert.deepEqual(fact(p.state), zeroing(1, "currency-transition"), "a same-currency pass")
-    })
-
+    // RETIRED (v1-only): "awareness off still records the currency zeroing, once". It drove
+    // `updateContextUsage` with `contextAwareness.enabled: false`, i.e. v1's metadata-only branch
+    // (`applyCurrencyMetadataOnly`), which fu1 F2 removed: 3.x's only callers (`host/v2/accounting.ts`)
+    // force awareness on, so an awareness-off session's currency zeroing is the enrolled path's,
+    // covered by the cases above. Native awareness-off through the floor is compared with pinned
+    // v1 in host-v2-fu1o-awareness-off. Canonical v1 keeps this case.
     it("the applier records exactly the typed events it is told of; a bare call records none", () => {
         const cfg: any = {
             contextAwareness: {

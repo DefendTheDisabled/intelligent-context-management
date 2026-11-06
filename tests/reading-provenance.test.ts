@@ -812,8 +812,8 @@ describe("CP053 legacy baseline admission across actual restart", () => {
     // v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
     // N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
     // `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
-    // the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
-    // (flagged in the removal ledger). Canonical v1 keeps these cases.
+    // the enrolled binder, whose cases stay. Awareness-off through the native floor is
+    // compared with pinned v1 in host-v2-fu1o-awareness-off (fu1 F2). Canonical v1 keeps these cases.
 
 })
 

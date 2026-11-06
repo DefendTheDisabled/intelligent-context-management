@@ -35,6 +35,7 @@ import {
     applyManagement,
     deriveCurrentCompressionSnapshot,
 } from "../messages/apply-management"
+import { policyReadSnapshot } from "../state/current-compression"
 import { Logger } from "../logger"
 import type { MeasureMessageTokens } from "../state/staged-queue"
 import { isStepProtected } from "../state/utils"
@@ -199,10 +200,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // supplies it, walked over the prepared population (`host/v2/policy-view.ts`), and
             // `state.currentStep` remains the comparison clock every body/list/promotion consumer
             // reads.
-            const compressionSnapshotForStage = deriveCurrentCompressionSnapshot(
-                state,
-                rawMessages,
-            )
+            const compressionSnapshotForStage = policyReadSnapshot(state, rawMessages, policyView.snapshot)
             const compressionOmittedMessageIds = compressionSnapshotForStage.view.omittedMessageIds
             const absoluteChronology = policyView.chronology
             // Classify once against the same full raw snapshot. Callback delivery age is

@@ -213,7 +213,7 @@ export type ProjectionPartMask = (key: string, side: "pre" | "post", kind: keyof
 /**
  * Price one rendered view in P, inside the projection base's counted scope, split at the anchor.
  *
- * `presentedPartContribution` is the SAME single definition the O writeback and the growth walk use
+ * `presentedPartContribution` is the SAME single definition the growth walk and restoration pricing use
  * — two descriptions of "a part's presented form" is the drift class this CP has closed three times
  * at other addresses, and a before/after subtraction is precisely where a second description would
  * hide. Media tokens are added alongside the counted text for the same reason the growth walk keeps

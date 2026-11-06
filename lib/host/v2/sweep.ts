@@ -115,6 +115,7 @@ export async function runNativeSweep(input: {
                 })
                 if (accepted) candidate.accepted = accepted
             },
+            abandon: (candidate) => { if (candidate.kind === "sweep") candidate.accepted?.abandon?.() },
             install: (candidate) => {
                 if (candidate.kind !== "sweep") return candidate
                 const accepted = candidate.accepted

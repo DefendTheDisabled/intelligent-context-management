@@ -66,7 +66,7 @@ const canonical = (messages: readonly WithParts[]) => messages.map((message) => 
             ? { type: "tool", callID: part.callID, tool: part.tool, state: { ...part.state, time: undefined } }
             : part.type === "text" || part.type === "reasoning" ? { type: part.type, text: part.text } : part) }))
 
-async function fixture(kind: "distill" | "withholding" | "drop" | "region", content = "raw output", callbackBody = "native body", participant?: "child" | "reservation") {
+async function fixture(kind: "distill" | "withholding" | "drop" | "region", content = "raw output", callbackBody = "native body", participant?: "child" | "reservation", overlap = false, sequential = false) {
     const t = await setup({}, kind === "drop" ? "Edit applied successfully." : content,
         kind === "drop" ? { filePath: "a", oldString: "x", newString: "y" } : { path: "a" }, [], kind === "drop" ? "edit" : "read")
     t.config.tools.settings.appliedCallPlaceholders = false
@@ -77,19 +77,34 @@ async function fixture(kind: "distill" | "withholding" | "drop" | "region", cont
     if (kind === "region") {
         const launch = tool("call_native", "subagent")
         ;(launch.state as any).metadata = { status: "running", sessionID: "ses_a7_native_child",
-            ...(participant === "child" ? {} : { notificationID: id(participant === "reservation" ? "early" : "callback") }) }
+            ...(participant === "child" ? {} : { notificationID: id(sequential ? "callback_earlier" : participant === "reservation" ? "early" : "callback") }) }
         t.fake.drive.append(native(4, "launch", [launch]))
+        if (sequential) {
+            t.fake.drive.append({ seq: 5, message: decodeRow({ id: id("callback_earlier"), type: "synthetic",
+                time: { created: 350 }, text: envelope("earlier raw"), description: "native work",
+                metadata: { source: "subagent", childID: "ses_a7_native_child", state: "completed" } }) })
+            const resumed = tool("call_native_resumed", "subagent")
+            ;(resumed.state as any).metadata = { status: "running", sessionID: "ses_a7_native_child",
+                notificationID: id("callback"), receipt: "started" }
+            t.fake.drive.append(native(6, "launch_resumed", [resumed]))
+        }
+        if (overlap) {
+            const resumed = tool("call_native_resumed", "subagent")
+            ;(resumed.state as any).metadata = { status: "running", sessionID: "ses_a7_native_child",
+                notificationID: id("callback_later"), receipt: "started" }
+            t.fake.drive.append(native(5, "launch_resumed", [resumed]))
+        }
         if (participant) t.fake.drive.append({ seq: 5, message: decodeRow({ id: id("early"), type: "synthetic",
             time: { created: 350 }, text: envelope("Reply written before your follow-up was read. The subagent is still working on the follow-up; its reply will follow.\n\nearly answer"),
             description: "native work", metadata: { source: "subagent", childID: "ses_a7_native_child", agent: "build",
                 state: "completed", reply: id("early-answer") } }) })
-        t.fake.drive.append({ seq: participant ? 6 : 5, message: decodeRow({ id: id("callback"), type: "synthetic",
+        t.fake.drive.append({ seq: sequential ? 7 : participant || overlap ? 6 : 5, message: decodeRow({ id: id("callback"), type: "synthetic",
             time: { created: 400 }, text: envelope(callbackBody), description: "native work",
             metadata: { source: "subagent", childID: "ses_a7_native_child", state: "completed" } }) })
     }
-    t.fake.drive.append(native(participant ? 7 : stage.seq, "stage", [tool("call_stage", kind === "drop" ? "prune" : "extract-distill",
+    t.fake.drive.append(native(sequential ? 8 : participant || overlap ? 7 : stage.seq, "stage", [tool("call_stage", kind === "drop" ? "prune" : "extract-distill",
         kind === "drop" ? { ids: ["msg0000"] } : { targets: [{ id: "msg0000", distillation: "distilled" }] })]))
-    t.fake.drive.append(native(8, "execute", [tool("call_execute", "execute-management")]))
+    t.fake.drive.append(native(sequential ? 9 : 8, "execute", [tool("call_execute", "execute-management")]))
     return t
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>
@@ -290,13 +305,13 @@ function sourceFunctions(source: string, names: readonly string[], bindings: Rec
 
 /** Run the real common compiler for its pre-launchSeq region format.
  * The immutable twin runs today's compiler over the same actual journal/rows. */
-async function ordinaryRegion(t: Fixture, text: string, immutable: boolean) {
+async function ordinaryRegion(t: Fixture, text: string, immutable: boolean, callbackSeq = 5, stageSeq = stage.seq, launchSeq = 4) {
     const read = await readPolicyView(t.fake.domain, SESSION, t.slot, t.config, logger, "latest")
     const key = asyncRegionKey({ kind: "async-task-return-region", parentMessageId: id("callback"),
         partId: `${id("callback")}#0`, region: "task_result" })
     const regions = structuredClone(read.basis.policyGraph.regions)
     ;(regions[key] ??= []).push({ source: "extract-distill", representation: { kind: "extract-distill", text },
-        authoredKey: authoredAt(read.basis.mapped, stage.seq, stage.callId),
+        authoredKey: authoredAt(read.basis.mapped, stageSeq, stage.callId),
         commit: { kind: "tool-call", messageId: id("execute"), partId: `${id("execute")}#0`, callId: "call_execute" } } as any)
     const gitRoot = process.env.ICM_V1_ORACLE_GIT_ROOT || fileURLToPath(new URL("../", import.meta.url))
     const compile = immutable ? compileRecordChange : sourceFunctions(execFileSync("git",
@@ -309,11 +324,133 @@ async function ordinaryRegion(t: Fixture, text: string, immutable: boolean) {
     assert.equal(compiled.records.length, 1)
     const product = compiled.records[0]
     assert.equal(product.meta.kind, "region")
-    assert.deepEqual(product.meta.region, { seq: 5, tag: "task_result", ...(immutable ? { launchSeq: 4 } : {}) },
+    assert.deepEqual(product.meta.region, { seq: callbackSeq, tag: "task_result", ...(immutable ? { launchSeq } : {}) },
         "actual producer metadata, not an invented legacy/no-WH record")
     await commit(t.fake, compiled.records, compiled.retire, author, SESSION, { supersede: compiled.supersede, units: compiled.units })
     return product.id as string
 }
+
+// fu1 item 7 (review finding 1): Core joins only a running child generation, so a settled child can be
+// relaunched before its first callback is admitted. The parent pairs that callback by its exact
+// notification ID and the current compiler writes a launchSeq product; the fork re-mints row IDs, so the
+// child falls back to the child ID and finds two launches. v1 drops such a region (renders raw, keeps
+// managing; V async-task-return.ts corroborateRegionRecord); refusing every read left the child unmanaged.
+for (const { overlap, immutable } of [{ overlap: false, immutable: true }, { overlap: true, immutable: true }, { overlap: true, immutable: false }])
+test(`fu1 item 7: a ${immutable ? "current-compiler" : "pre-launchSeq"} region product in a fork child ${overlap ? "whose child was relaunched before its callback is retired raw and the child stays managed" : "with one launch stays live (control)"}`, async () => {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    const t = await fixture("region", "raw output", "native body", undefined, overlap)
+    let h: Awaited<ReturnType<typeof harness>> | undefined
+    try {
+        const productID = await ordinaryRegion(t, "current compiler product", immutable, overlap ? 6 : 5, overlap ? 7 : 6)
+        const sessionID = `ses_fu1_item7_${overlap}_${immutable}` as typeof SESSION
+        const fork = t.fake.drive.fork({ sessionID, eventID: `evt_fu1_item7_${overlap}_${immutable}`, through: 8 })
+        h = await harness(undefined, { sessionID, snapshot: fork.snapshot })
+        const failures: string[] = [], rawReads: number[] = []
+        for (let i = 0; i < 3; i++) {
+            try { await h.prepare() }
+            catch (error) { failures.push(String(error)) }
+            rawReads.push(h.calls.allBodies)
+        }
+        assert.deepEqual(failures, [], "the fork child stays managed on every preparation")
+        assert.ok(h.owner.sessions.get(sessionID)?.policy, "and its policy is published")
+        assert.equal(rawReads[2], rawReads[0], "the raw confirmation is made once, not on every step (R8)")
+        const stored = await h.context.view(sessionID, { presented: false, bodies: true })
+        const product = stored.records.find((r) => r.id === productID)
+        assert.ok(product, "PREMISE: the product was copied into the fork child")
+        const callback = h.core.drive.present({}).rows.find((row) => row.message.type === "synthetic" &&
+            (JSON.stringify(row.message).includes("native body") || JSON.stringify(row.message).includes("current compiler product")))
+        assert.ok(callback, "PREMISE: the callback is presented")
+        if (overlap) {
+            assert.equal(product!.retired?.reason, "owner", "the unpairable product is retired (v1 drops it)")
+            assert.ok(JSON.stringify(callback!.message).includes("native body"), "the callback presents raw")
+        } else {
+            assert.equal(product!.retired, undefined, "a product whose callback still pairs stays live")
+            assert.ok(JSON.stringify(callback!.message).includes("current compiler product"), "and presents")
+        }
+    } finally { await h?.close(); restore() }
+})
+
+// Review recheck: a confirmed launch is cached per slot; a lifecycle that changes an earlier callback can make a later
+// one ambiguous. Readers holding raw reconfirm (fork-regions.ts), and the unconfirmed entry reopens the preparation census.
+test("fu1 item 7: a lifecycle that makes a later callback unpairable re-establishes its cached confirmation", async () => {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    const t = await fixture("region", "raw output", "native body", undefined, false, true)
+    let h: Awaited<ReturnType<typeof harness>> | undefined
+    try {
+        const productID = await ordinaryRegion(t, "later managed product", true, 7, 8, 6)
+        const parent = await t.fake.domain.view(SESSION, { presented: false, bodies: true })
+        const product = parent.records.find((r) => r.id === productID)!.record!
+        const earlierID = "review_earlier_region"
+        const earlier: any = { ...product, id: earlierID, target: { messageID: id("callback_earlier") },
+            value: envelope("earlier managed product"), meta: { ...(product.meta as object),
+                region: { seq: 5, tag: "task_result", launchSeq: 4 } } }
+        await commit(t.fake, [earlier], [], author)
+        const sessionID = "ses_fu1_item7_lifecycle" as typeof SESSION
+        const fork = t.fake.drive.fork({ sessionID, eventID: "evt_fu1_item7_lifecycle", through: 9 })
+        h = await harness(undefined, { sessionID, snapshot: fork.snapshot })
+        await h.prepare()
+        assert.equal(h.owner.sessions.get(sessionID)!.forkRegionLaunches.get(productID), 6,
+            "the later callback has a real cached positive confirmation")
+        const row = h.core.drive.snapshot().rows.find((r) => r.seq === 5)!
+        assert.equal(row.message.type, "synthetic")
+        ;(row.message as any).text = "a changed earlier callback no longer has a native envelope"
+        // Models ContextLifecycle.update: changing this target retires its own product and emits retired;
+        // the independent later product is not a content-hash target of this earlier row.
+        await h.core.drive.retire([earlierID])
+        const failures: string[] = []
+        for (let i = 0; i < 3; i++) {
+            try {
+                await h.prepare()
+                await h.services.toolBridge.readPolicyView(sessionID)
+            } catch (error) { failures.push(String(error)) }
+        }
+        assert.deepEqual(failures, [], "preparations and management reads keep working after the lifecycle")
+        const healed = await h.context.view(sessionID, { presented: false, bodies: true })
+        assert.equal(healed.records.find((r) => r.id === productID)!.retired?.reason, "owner",
+            "the now-unpairable later product is retired through the ordinary R-83 batch")
+    } finally { await h?.close(); restore() }
+})
+
+// Review round 3: a launch row's content can be replaced (session.message.content.updated) without a context
+// lifecycle, because Core hashes replace-record targets only. A reader holding raw therefore always reconfirms
+// a region product, and an unconfirmed one reopens the preparation census (cold-selection's R8 latch).
+test("fu1 item 7: an untargeted launch row's content change revokes a cached confirmation without a lifecycle", async () => {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    const t = await fixture("region", "raw output", "native body", undefined, false, true)
+    let h: Awaited<ReturnType<typeof harness>> | undefined
+    try {
+        // Only the later callback has a product; its raw launch is not a Core record target.
+        const productID = await ordinaryRegion(t, "later managed product", true, 7, 8, 6)
+        const sessionID = "ses_fu1_item7_nonlifecycle" as typeof SESSION
+        const fork = t.fake.drive.fork({ sessionID, eventID: "evt_fu1_item7_nonlifecycle", through: 9 })
+        h = await harness(undefined, { sessionID, snapshot: fork.snapshot })
+        await h.prepare()
+        assert.equal(h.owner.sessions.get(sessionID)!.forkRegionLaunches.get(productID), 6, "PREMISE: a cached confirmation")
+        const launch = h.core.drive.snapshot().rows.find((r) => r.seq === 6)!
+        assert.equal(launch.message.type, "assistant")
+        const before = await h.context.view(sessionID, { presented: false, bodies: true })
+        assert.ok(before.records.every((r) => !r.targets.includes(launch.message.id)),
+            "PREMISE: ContextLifecycle.update finds no content-hash target for the launch row")
+        // SessionMessageUpdater's session.message.content.updated replaces an assistant's content in place.
+        const content = (launch.message as any).content
+        ;(launch.message as any).content = content.map((item: any) => item.type === "tool" && item.id === "call_native_resumed"
+            ? { ...item, state: { ...item.state, metadata: { ...item.state.metadata, receipt: "joined-async" } } } : item)
+        const raw = await h.context.bodies(sessionID, undefined, { presented: false })
+        const mapped = mapRows(sessionID, raw as unknown as StoredRow[], before.rows)
+        const callbackID = before.rows.find((r) => r.seq === 7)!.id
+        assert.equal(classifyAsyncCallbacks(mapped.messages).get(callbackID)?.kind, "not-classified",
+            "PREMISE: the same classifier really loses the later callback's launch")
+        const failures: string[] = []
+        for (let i = 0; i < 3; i++) {
+            try { await h.prepare(); await h.services.toolBridge.readPolicyView(sessionID) }
+            catch (error) { failures.push(String(error)) }
+        }
+        assert.deepEqual(failures, [], "management reads work without an unrelated lifecycle")
+        const healed = await h.context.view(sessionID, { presented: false, bodies: true })
+        assert.equal(healed.records.find((r) => r.id === productID)!.retired?.reason, "owner",
+            "the unconfirmed product is retired through the ordinary R-83 batch")
+    } finally { await h?.close(); restore() }
+})
 
 for (const { immutable, maskedWH } of [{ immutable: false, maskedWH: false }, { immutable: true, maskedWH: false }, { immutable: false, maskedWH: true }])
 test(`R89 no-WH ordinary region fork: ${immutable ? "immutable coordinate" : "common8d legacy producer"}${maskedWH ? " with masked WH predecessor" : ""} retires the full batch without S14`, async () => {

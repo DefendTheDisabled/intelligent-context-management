@@ -275,60 +275,16 @@ describe("CP-046 kernel accounting over current-facts limits", () => {
         assert.equal(current.contextAwareness.lastTokenCount, 90_000)
     })
 
-    it("overflow-only mode accepts and persists forward-bound readings without ordinary phase decisions", { timeout: 5_000 }, async () => {
-        const current = state("optimize")
-        const cfg = config("optimize")
-        cfg.contextAwareness.enabled = false
-        const logger = captureLogger()
-        // R47 retires the host fire-and-forget tail, NOT same-epoch dirty marking. v1's
-        // conditional sidecar flusher (`flushPendingPersistence`) was removed from the 3.x line;
-        // v2 clears the mark only when Core accepts the policy event (`host/v2/policy-event.ts`).
-        // So this case clears the mark between steps as that acceptance would, and the second
-        // step must mark the state dirty AGAIN; the persisted shape is read through the real
-        // writer the flusher wrapped (`saveSessionState`).
-        const handler = await kernelStep(
-            { context: 1_000_000, output: 32_000 },
-            new Map([[current.sessionId, current]]),
-            logger,
-            cfg,
-        )
-        const identity = { providerId: "provider-a", modelId: "model-a", apiModelId: "exact-model-a" }
-        await observeTestReadingRequest(current, "a1", identity)
-        current.accumulationCounter = 149_999
-        current.accumulationAnchor = 1
-        const first = messages("provider-a", "model-a", 950_000)
-        await handler({}, { messages: first })
-        assert.equal(current.persistPending, true, "first bound usage marked actual state dirty")
-        current.persistPending = false // as an accepted policy commit clears it
-        assert.equal(current.ordinaryReadingIdentity.apiModelId, identity.apiModelId)
-        assert.equal(current.accumulationCounter, 0)
-        assert.equal(current.accumulationAnchor, undefined)
-        assert.equal(current.contextAwareness.managementPhaseActive, false)
-        assert.equal(current.assessmentCheckpointActive, false)
-        assert.equal(current.checkpointEpoch, 0)
-        const epoch = current.ordinaryCounterEpoch
+    // RETIRED (v1-only): "overflow-only mode accepts and persists forward-bound readings without
+    // ordinary phase decisions". It ran the kernel-step fixture's direct `updateContextUsage` with
+    // `contextAwareness.enabled: false`, i.e. v1's metadata-only branch (`applyCurrencyMetadataOnly`:
+    // accept the reading, zero accumulation, decide no phase), which fu1 F2 removed because 3.x's only
+    // callers (`host/v2/accounting.ts`) force awareness on. Native awareness-off through the floor is
+    // compared with pinned v1 in host-v2-fu1o-awareness-off. Canonical v1 keeps this case.
 
-        const next = messages("provider-a", "model-a", 960_000)
-        next[1].info.id = "a2"
-        next[1].info.time.created = 4
-        await observeTestReadingRequest(current, "a2", identity)
-        await handler({}, { messages: next })
-        assert.equal(current.ordinaryCounterEpoch, epoch)
-        assert.equal(current.persistPending, true, "new reading in the SAME epoch marks state dirty")
-        assert.equal(await saveSessionState(current, logger, next), true)
-        // v7: `loadSessionState` decodes against raw messages and returns an envelope whose
-        // non-output metadata lives on `.session`. Same assertion, new access path.
-        assert.equal(
-            (
-                (await loadSessionState(current.sessionId, logger, next))?.session as {
-                    acceptedReadingBinding?: { reading: { messageId: string } }
-                } | undefined
-            )?.acceptedReadingBinding?.reading.messageId,
-            "a2",
-        )
-        assert.equal(current.contextAwareness.managementPhaseActive, false)
-    })
-
+    // fu1 F2: since the awareness flag no longer selects a branch in `updateContextUsage`, the case
+    // below drives the enrolled path; its assertions (no forward evidence, the legacy baseline kept,
+    // accumulation reset) hold there unchanged. Its title keeps v1's name.
     it("overflow-only legacy baseline retention never restores its unverified accumulation", async () => {
         const current = state("optimize")
         const cfg = config("optimize")

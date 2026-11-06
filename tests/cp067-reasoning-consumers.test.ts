@@ -292,7 +292,12 @@ describe("CP-ctx-067 T11/T12 — message reasoning components", () => {
         post.parts.push({ type: "step-finish", tokens: { reasoning: 0 } } as any)
         assert.equal(unknown - estimatePostAnchorGrowth(f.state, f.raw, baseline, new Set()), 11)
     })
-    it("T12: continued projection does not reprice covered R, but reprices usage and eligibility changes", () => {
+    // fu1 F5 PORT — was "T12: continued projection does not reprice covered R, but reprices usage
+    // and eligibility changes". Its covered-R half needed a continued O value's coverage
+    // (`transaction.coveredParts`), which 3.x cannot produce (no O value is written), so that half
+    // retires with the field. The usage and eligibility repricing it also pinned is live on every
+    // 3.x projection and keeps its original expected deltas.
+    it("T12: projection reprices post-reading R on usage and eligibility changes", () => {
         const f = productionFixture()
         const post = message("covered", 10, encrypted(1000))
         f.raw.push(post)
@@ -310,14 +315,6 @@ describe("CP-ctx-067 T11/T12 — message reasoning components", () => {
                 contextLimit: 20_000,
             },
         })
-        transaction.coveredParts = [
-            {
-                id: "replayed-reasoning:covered",
-                formId: "reported:1000",
-                tokens: 1000,
-                mediaTokens: 0,
-            },
-        ]
         f.state.overflowBoundEffects = { transaction, fullProjectionRequired: true } as any
         const original = projectOverflow(f.state, f.config, f.raw, new Set())!.components
             .postReadingGrowth

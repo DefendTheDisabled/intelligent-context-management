@@ -92,12 +92,9 @@ const SANCTIONED: ReadonlyArray<{
         call: null,
         reason: "THE CONSTRUCTOR. The one legitimate route read in the system: a fresh binding's incumbent is whatever the current route declares, which is what stops the rule freezing a session to its first arithmetic. Region-sanctioned deliberately — route derivation IS its contract.",
     },
-    {
-        file: "messages/overflow-currency.ts",
-        anchor: "function incumbentKindForIdentity",
-        call: "overflowCounterForKind(kind)",
-        reason: "the PARSE half of the constructor's normalization pair. The argument is the STORED kind parsed out of an identity — never a route — and that is the whole reason it is allowed.",
-    },
+    // fu1 F5: v1's `incumbentKindForIdentity` site (`overflowCounterForKind(kind)`, the parse half
+    // of the constructor's normalization pair, reading a STORED kind) left with the continuation it
+    // served; 3.x builds every currency from the route, so there is no stored identity to parse.
     {
         file: "messages/overflow-currency.ts",
         anchor: "export function resolveTransactionCounter",
@@ -223,8 +220,11 @@ describe("CP-ctx-058 R11 — a transaction's currency has exactly one producer",
         const inProtection = callSites.filter((s) =>
             s.file.endsWith("messages/overflow-protection.ts"),
         )
+        // fu1 F5: two known sites remain in overflow-currency.ts (the constructor's route read and
+        // `resolveTransactionCounter`'s kind read); v1's third, `incumbentKindForIdentity`, left with
+        // the O continuation.
         assert.ok(
-            inCurrency.length >= 3,
+            inCurrency.length >= 2,
             `HARVEST CONTROL: expected the constructor's own call sites to be found, got ${inCurrency.length}`,
         )
         assert.ok(
@@ -368,10 +368,11 @@ describe("CP-ctx-058 R11 — a transaction's currency has exactly one producer",
             join(LIB, "messages", "overflow-currency.ts"),
             "utf8",
         )
+        // fu1 F5: 3.x mints one provenance. v1's `continued-from-stored` (a continued O value's
+        // currency) left with the continuation, so the control requires only the one that remains.
         assert.ok(
-            constructorSource.includes('provenance: "fresh-from-route"') &&
-                constructorSource.includes('provenance: "continued-from-stored"'),
-            "CONTROL: both provenances are minted in the constructor, so the scan above could have found them elsewhere",
+            constructorSource.includes('provenance: "fresh-from-route"'),
+            "CONTROL: the provenance is minted in the constructor, so the scan above could have found it elsewhere",
         )
     })
 })

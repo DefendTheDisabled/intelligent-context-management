@@ -17,7 +17,6 @@ import {
 import { ensureEnrolledContextAwarenessPolicy } from "./config"
 import { resolveOverflowCounterIdentity, resolveQueueCurrencyIdentity } from "./messages/overflow-protection"
 import {
-    applyRetainedOverflowContinuation,
     buildOverflowProjectionTransaction,
     resolveTransactionCounter,
 } from "./messages/overflow-currency"
@@ -350,16 +349,16 @@ export function updateContextUsage(
     // C-4 — retire LAST step's counter identity before any guard can return.
     //
     // Cleared at entry rather than on each early-return path, and the difference is not
-    // stylistic: there are THREE returns above the resolution below (disabled, no model
-    // limits, unenrolled), so a per-path clear is three obligations a later fourth guard
-    // would silently omit. Clearing once here makes the field's meaning structural — it holds
+    // stylistic: there are two returns above the resolution below (no model limits,
+    // unenrolled; v1's third, awareness disabled, is not on 3.x — fu1 F2), so a per-path clear
+    // is an obligation a later guard would silently omit. Clearing once here makes the field's meaning structural — it holds
     // THIS step's identity or nothing — and a stale identity from a step whose accounting
     // never ran is exactly the value that would silently misdenominate the projection.
     state.overflowBoundEffects.counter = null
     // CP-ctx-058 L5a fixes — THE TRANSACTION OBEYS THE SAME RULE, and it was omitted.
     //
     // Clearing only `counter` left the previous step's transaction in place, so a transform that
-    // returned on one of those three guards presented yesterday's P, base and scope to every
+    // returned on one of those guards presented yesterday's P, base and scope to every
     // consumer as if bound today — the stale-identity defect the paragraph above describes,
     // reintroduced one field over.
     //
@@ -385,9 +384,8 @@ export function updateContextUsage(
     // transaction is attached to the still-previous record.
     state.overflowBoundEffects.projectionRefused = false
 
-    // Currency observation is shared with overflow-only operation. It establishes no ordinary
-    // phase decision by itself; the enabled path below hands the same selected reading to the
-    // pure reconciliation.
+    // Currency observation. It establishes no ordinary phase decision by itself; the path below
+    // hands the same selected reading to the pure reconciliation.
     const ordinary = binding ? { selected: binding.selected,
         currency: binding.selected ? observeReadingCurrency(state, messages, binding.currencySelected ?? binding.selected) : null } :
         observeOrdinaryCurrency(state, messages)
@@ -397,11 +395,13 @@ export function updateContextUsage(
     // --- guards / preconditions (CP-038 §2.8 PA-1: these STAY here) --------
     // `ensureEnrolledContextAwarenessPolicy` has an ensure side-effect, so it cannot move
     // into the pure producer.
-    if (!config.contextAwareness.enabled) {
-        applyCurrencyMetadataOnly(state, config, logger, messages, ordinary)
-        return freezeOrdinaryDecisions
-    }
-
+    //
+    // fu1 F2 — v1's first guard, `!config.contextAwareness.enabled` → `applyCurrencyMetadataOnly`
+    // (currency metadata only, for v1's overflow-only configuration), is not on 3.x. The only
+    // callers are `host/v2/accounting.ts`'s two binders, and both pass `contextAwareness` with
+    // `enabled: true`, so the branch could not be taken; an awareness-off session's surfaces are
+    // gated downstream (`driver-services.ts` reconcile, `inject.ts`), as host-v2-fu1o-awareness-off
+    // compares with pinned v1.
     if (state.modelContextLimit === undefined || state.modelContextLimit === 0) {
         return freezeOrdinaryDecisions // No model limits captured yet
     }
@@ -604,39 +604,12 @@ export function updateContextUsage(
         ? (outcome.transition.providerReading?.identity ?? null)
         : null
 
-    // CP-ctx-058 R2 — §5.2 ROW 5: NO USABLE READING, SO CONTINUE THE VALUE'S OWN LINEAGE.
-    //
-    // Applied at this seam and not at the builder because the builder runs above, before the
-    // observer's decision exists — this is the same place the bound `reading` is settled for the
-    // same reason. `!readingUsable` is the whole condition: the applier is reached only below the
-    // early return underneath this block, so no HOLD recomputation can have run on this path.
-    //
-    // Without it the successor rebinds P from the ordinary epoch and projects a base it did not
-    // produce: the audit measured an o200k O value of 56,732 continuing under Opus.
-    const continuation = !outcome.readingUsable
-        ? applyRetainedOverflowContinuation(projectionTransaction, state.contextCountBasis)
-        : "not-applicable"
-    if (continuation === "refused") {
-        // R10 — AN UNPROVABLE O IS DECLINED, AND DECLINING MEANS NO TRANSACTION.
-        //
-        // Leaving the freshly built transaction in place is what made the previous refusal
-        // ineffective: the binder simply continued on a guessed currency. With no transaction the
-        // consumers take §5.2's null-base row, which is the honest answer for a value whose lineage
-        // cannot be proved — a projection is not owed, and a wrong one is worse than none.
-        state.overflowBoundEffects.transaction = undefined
-        // R10 — and the FLAG, which is the load-bearing half. Clearing the transaction alone leaves
-        // the state indistinguishable from a caller that never bound one, and that path reads the
-        // shared scalar (R4's deliberately preserved unbound behaviour) — handing the unproved
-        // number straight back. Refusal is a DECISION, and this is what records it as one.
-        state.overflowBoundEffects.projectionRefused = true
-    }
-    if (continuation === "continued") {
-        // P moved, so the executable counter is re-resolved: this call also refreshes
-        // `projectionBasisId`, which the first-use notice gate and §5.4's degraded labels read.
-        // Leaving the pre-continuation basis id there would disclose an arithmetic that did not
-        // denominate this projection.
-        resolveTransactionCounter(state, projectionTransaction)
-    }
+    // fu1 F5 — v1's §5.2 row 5 continuation stood here: with no usable reading, a retained O value
+    // (one the overflow floor had written) continued in its own currency, or an unprovable one was
+    // refused. It applied only when `state.contextCountBasis.origin` was `overflow-projection`, and
+    // no 3.x code writes that origin (`setContextCount`'s disposition no longer admits a full basis),
+    // so on this line the step keeps the fresh transaction bound above, exactly as v1 did whenever
+    // the retained basis was not an O. v1 keeps the continuation.
 
     // §9.4 F2-FIRST-PROJECTION is NOT retired here, deliberately.
     //
@@ -699,12 +672,10 @@ export function enterCapacityPhaseOnFigure(
     logger: Logger,
     freezeOrdinaryDecisions: boolean,
 ): void {
-    if (
-        !config.contextAwareness.enabled ||
-        freezeOrdinaryDecisions ||
-        state.contextAwareness.managementPhaseActive
-    )
-        return
+    // fu1 F2 — v1 also returned here when `!config.contextAwareness.enabled`. The one 3.x caller,
+    // `reconcileIcmV2Phases` (`host/v2/phases.ts`), runs only when `driver-services.ts`'s reconcile
+    // finds awareness enabled and passes that same config, so the disjunct was always false.
+    if (freezeOrdinaryDecisions || state.contextAwareness.managementPhaseActive) return
     const policy = ensureEnrolledContextAwarenessPolicy(
         state,
         config.contextAwareness,
@@ -787,10 +758,10 @@ export function enterCapacityPhaseOnFigure(
  *   - `postManagementBaselineNeedsValidation` — armed at restore and consumed/cleared by the
  *     first-use validation in `post-management-baseline.ts`, as PA-3 specifies. CP-036 §6.3
  *     added a writer in this file (v1's overflow tier zero released the held pre-reset
- *     baseline's flag on the first reset apply; that orchestrator was removed from the 3.x
- *     line), and `applyCurrencyMetadataOnly` below also clears it on a currency transition.
- *     So "never assigned in `hooks.ts`" — the premise this row originally rested on — is
- *     still untrue. The exclusion stands on the same ground
+ *     baseline's flag on the first reset apply), and v1's `applyCurrencyMetadataOnly` here also
+ *     cleared it; both left the 3.x line (the orchestrator earlier, the latter in fu1 F2). The
+ *     exclusion does not rest on "never assigned in `hooks.ts`" — the premise this row
+ *     originally rested on — but on the same ground
  *     as the row above it: the per-step accounting APPLIER must not own the flag, because
  *     consuming it on every accounting step would discard the one-shot resume check that
  *     `post-management-baseline.ts` owns.
@@ -1024,68 +995,6 @@ function observeOrdinaryCurrency(
     const selected = selectProviderReading(messages)
     if (!selected) return { selected, currency: null }
     return { selected, currency: observeReadingCurrency(state, messages, selected) }
-}
-
-function applyCurrencyMetadataOnly(
-    state: SessionState,
-    config: PluginConfig,
-    logger: Logger,
-    messages: WithParts[],
-    observation: ReturnType<typeof observeOrdinaryCurrency>,
-): void {
-    const currency = observation.currency
-    if (!currency) return
-    const previousEpoch = state.ordinaryCounterEpoch
-    if (currency.relation === "refinement" && previousEpoch !== null) {
-        rekeyOrdinaryEpochState(state, previousEpoch, currency.epoch)
-    } else {
-        state.ordinaryCounterEpoch = currency.epoch
-    }
-    state.ordinaryReadingIdentity = currency.identity
-    const bindingChanged = !sameAcceptedReadingBinding(
-        state.acceptedReadingBinding,
-        currency.binding,
-    )
-    state.acceptedReadingBinding = currency.binding
-    // Currency observation remains live when ordinary awareness is disabled because the
-    // overflow-preflight queue still needs a truthful epoch. A non-equivalent accepted reading
-    // cannot, however, leave durable A-denominated local state underneath a B epoch. Retire that
-    // state without running thresholds, accumulation deltas, checkpoints, or phase transitions;
-    // the next enabled clean reading will establish a fresh accumulation anchor normally.
-    if (
-        currency.relation === "transition" ||
-        (currency.relation === "unestablished" && !currency.preserveLegacyBaseline)
-    ) {
-        state.contextAwareness.postManagementBaseline = null
-        state.contextAwareness.overflowReasoningCarry =
-            observation.selected?.info.tokens?.reasoning ?? 0
-        state.postManagementBaselineNeedsValidation = false
-    }
-    if (currency.relation === "transition" || currency.relation === "unestablished") {
-        // A preserved legacy sticky baseline proves no accumulation anchor, even with awareness off.
-        state.accumulationCounter = 0
-        state.accumulationAnchor = undefined
-        state.accumulationNeedsDerive = false
-        state.accumulationAnchorNeedsReset = true
-        recordAccumulationZeroing(state, "currency-transition")
-    }
-    if (currency.relation !== "same" || bindingChanged) {
-        markPersistPending(state, `ordinary-counter-epoch-${currency.relation}`)
-    }
-    if (currency.relation !== "same") {
-        recomposeStagedPlan(
-            state,
-            messages,
-            resolveQueueCurrencyIdentity(state, config, messages),
-        )
-    }
-    logOrdinaryEpochObservation(logger, {
-        source: "overflow-only",
-        relation: currency.relation,
-        requestMismatch: currency.requestMismatch,
-        identity: currency.identity,
-        counterEpoch: currency.epoch,
-    })
 }
 
 /** Pure rendering of ICM's system-prompt text, used by v2's context hook
