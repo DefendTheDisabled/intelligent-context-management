@@ -4,7 +4,7 @@
  * assembly, services and kernel on Core's fake, with a control that differs only in that interleaving. */
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { beginIcmApplication } from "../lib/host/v2/state-commit"
+import { beginIcmApplication, IcmV2CaptureDeferred } from "../lib/host/v2/state-commit"
 import { ICM_FLOOR_REPROJECTION_MS } from "../lib/host/v2/floor"
 import { createA3Fixture, tool, usage, type A3Fixture } from "./host-v2-a3-phaseb-fixture"
 import { nativeTerminalFloorScene } from "./native-autonomous-phase-fixture"
@@ -313,7 +313,7 @@ test(`F8 fence: a reprojection whose floor ${arm === "alive throughout (CONTROL)
 
 // F9 (re-check): a capture deferred twice, the second time behind an application begun at its own retry and finished at
 // once, is still completed for the same management tool (ruling 3: the tool meets its row's policy).
-async function twiceDeferred(twice: boolean) {
+async function deferredAgain(extra: number, fabricated = false) {
     const h = await entryFixture()
     h.window(20000)
     const own = ownApplication(h)
@@ -322,14 +322,17 @@ async function twiceDeferred(twice: boolean) {
     assert.ok(h.logs.slice(from).some((log) => log.message === "ICM row capture deferred behind its own running application"),
         "PREMISE: the row's capture was deferred")
     own.app.finish()
-    if (twice) {
-        const reconcile = h.services.reconcile
-        h.services.reconcile = async (...args) => {
-            h.services.reconcile = reconcile
+    // Each of the first `extra` capture retries meets an application begun at its reconcile and finished at once;
+    // `fabricated`: every retry is declined with no application at all.
+    const reconcile = h.services.reconcile
+    let seen = 0
+    h.services.reconcile = async (...args) => {
+        if (fabricated) throw new IcmV2CaptureDeferred("fixture: a decline no application caused")
+        if (++seen <= extra) {
             const again = beginIcmApplication(h.context, h.sid, h.entry())
             queueMicrotask(() => again.finish())
-            return reconcile(...args)
         }
+        return reconcile(...args)
     }
     const args = { ids: ["msg0001-body"] }
     await h.complete("msg_f9_entry", undefined, [tool("call_f9_prune", "staging", "prune", args)])
@@ -338,17 +341,41 @@ async function twiceDeferred(twice: boolean) {
     const result = await createPruneTool(h.toolContext).execute(args, h.invocation("msg_f9_entry", "call_f9_prune"))
         .then((value) => value, (error: Error) => error.message)
     const deferrals = h.logs.slice(from).filter((log) => log.message === "ICM row capture deferred behind its own application").length
-    return { h, result, deferrals }
+    const stopped = h.logs.slice(from).some((log) => log.message === "ICM row capture deferred again with no own application begun; the tool proceeds")
+    return { h, result, deferrals, stopped }
 }
 
 test("F9: a capture deferred again at its retry is completed before the management tool runs", { timeout: 60_000 }, async () => {
-    const control = await twiceDeferred(false), twice = await twiceDeferred(true)
+    const control = await deferredAgain(0), twice = await deferredAgain(1)
     try {
         assert.match(String(control.result), /^Queued prune/, "CONTROL: one deferral, completed by the tool")
         assert.equal(twice.deferrals, 1, "PREMISE: the retry was declined behind the second application")
         assert.match(String(twice.result), /^Queued prune/)
         for (const arm of [control, twice]) assert.equal(arm.h.core.drive.status().status, "active")
     } finally { await control.h.close(); await twice.h.close() }
+})
+
+// F11 (second re-check at 602e252a): an application that begins and finishes within one retry is progress, however
+// many there are; only a retry declined with no application begun stops (it is not an application's decline), so the
+// tool neither spins nor refuses a policy its own short applications only delayed.
+for (const extra of [2, 3])
+test(`F11: a capture declined at ${extra} successive retries by short applications is completed before the tool`, { timeout: 60_000 }, async () => {
+    const arm = await deferredAgain(extra)
+    try {
+        assert.equal(arm.deferrals, extra, "PREMISE: each retry was declined behind its own short application")
+        assert.equal(arm.stopped, false)
+        assert.match(String(arm.result), /^Queued prune/)
+        assert.equal(arm.h.core.drive.status().status, "active")
+    } finally { await arm.h.close() }
+})
+
+test("F11 CONTROL: a retry declined with no application begun stops after one pass", { timeout: 60_000 }, async () => {
+    const arm = await deferredAgain(0, true)
+    try {
+        assert.equal(arm.stopped, true, "the tool proceeds rather than replay a decline no application caused")
+        assert.equal(arm.deferrals, 1)
+        assert.match(String(arm.result), /respect phase boundaries/, "it meets no row policy, as without its capture")
+    } finally { await arm.h.close() }
 })
 
 // F10 (re-check): a deferred capture retried after the row's observation reuses it. v1 defers a checkpoint at a turn

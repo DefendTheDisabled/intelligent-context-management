@@ -61,9 +61,13 @@ export async function awaitIcmApplication(context: object | undefined, sessionID
         if (late) return !pendingApplications(context, sessionID, entry).some((pending) => pending.running)
     }
 }
+/** Applications begun or resumed per owner entry. One can begin and stop between two looks at `running`, so a
+ * waiter that retries work an application declined counts these as its progress evidence (review F11). */
+const begun = new WeakMap<object, number>()
+export const icmApplicationsBegun = (entry: object) => begun.get(entry) ?? 0
 export function beginIcmApplication(context: object, sessionID: string, entry: object, recover = false): IcmV2Application {
     const pending = applyingEntries.get(entry) ?? applications.get(context)?.get(sessionID)
-    if (recover && pending && !pending.running) { pending.resume(); return pending }
+    if (recover && pending && !pending.running) { pending.resume(); begun.set(entry, icmApplicationsBegun(entry) + 1); return pending }
     assertIcmReady(context, sessionID, entry)
     const active = applications.get(context) ?? new Map<string, IcmV2Application>()
     let running = true, revoked: string | undefined, stop!: () => void
@@ -83,6 +87,7 @@ export function beginIcmApplication(context: object, sessionID: string, entry: o
             halt() },
     }
     applications.set(context, active); active.set(sessionID, operation); applyingEntries.set(entry, operation)
+    begun.set(entry, icmApplicationsBegun(entry) + 1)
     return operation
 }
 export const icmApplication = (entry: object) => applyingEntries.get(entry)

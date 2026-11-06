@@ -24,7 +24,7 @@ import type { FloorFacts, FloorReceipt } from "./floor"
 import { buildOverflowWarnings } from "../../messages/overflow-protection"
 import { COMMIT_DEGRADED_USER_WARNING } from "../../state/bind"
 import { buildUnrenderableBlocksWarning } from "../../state/compress-journal"
-import { awaitIcmApplication, icmApplicationRunning, IcmV2ReadinessDeclined, IcmV2CaptureDeferred, ICM_CAPTURE_WAIT_MS } from "./state-commit"
+import { awaitIcmApplication, icmApplicationRunning, IcmV2ReadinessDeclined, IcmV2CaptureDeferred, ICM_CAPTURE_WAIT_MS, icmApplicationsBegun } from "./state-commit"
 
 export { ICM_CAPTURE_WAIT_MS }
 /** A row's observation witness, as of its context hook: the prepared row whose response its capture observes as
@@ -578,20 +578,16 @@ export function createIcmV2RequestDriver(options: {
     const beforeTool = async (sessionID: Session.ID) => {
         const entry = entryFor(sessionID)
         if (!entry) return
-        // F9: a take that defers again behind a later application is completed for this same tool call. Each
-        // deferral is a decline behind an application of ICM's own, so a pass admitted with none running is the
-        // retry after one that already stopped; a third such pass in a row is not, and the tool proceeds.
-        for (let idle = 0; ;) {
-            if (icmApplicationRunning(undefined, sessionID, entry)) { await awaitIcmApplication(undefined, sessionID, entry); idle = 0 }
-            else idle++
+        // F9: a take that defers again behind a later application is completed for this same tool call. F11: a
+        // capture defers only behind a running application of ICM's own, which may begin and stop within the pass;
+        // a pass that defers again with none begun or resumed while it ran made no progress, and the tool proceeds.
+        for (;;) {
+            if (icmApplicationRunning(undefined, sessionID, entry)) await awaitIcmApplication(undefined, sessionID, entry)
             const row = drafts.get(entry), state = entry.policy
             if (!row || !state || !current(sessionID, entry, state)) return
             if (row.recompute) { await row.recompute; continue }
             if (!row.deferred.length) return
-            if (idle > 2) {
-                logger(sessionID).warn("ICM row capture still deferred with no own application running; the tool proceeds", { assistantMessageID: row.id })
-                return
-            }
+            const begun = icmApplicationsBegun(entry)
             row.recompute = (async () => {
                 const skipped = options.prepareSkipped?.(sessionID)
                 if (skipped) { await skipped; if (!current(sessionID, entry, state)) return }
@@ -614,6 +610,10 @@ export function createIcmV2RequestDriver(options: {
                 await persistParts(sessionID, entry, state, drafted)
             })().finally(() => { row.recompute = undefined })
             await row.recompute
+            if (row.deferred.length && icmApplicationsBegun(entry) === begun) {
+                logger(sessionID).warn("ICM row capture deferred again with no own application begun; the tool proceeds", { assistantMessageID: row.id })
+                return
+            }
         }
     }
     const hooks: Omit<OwnerHooks, "lifecycle"> = {
