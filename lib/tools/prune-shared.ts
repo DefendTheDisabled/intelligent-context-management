@@ -53,7 +53,8 @@ import {
 } from "./manage-rejects"
 import { isStepHeldToolRef } from "../messages/step-hold"
 import { stepChronology } from "../state/utils"
-import { compoundRefFragmentKind, parseCompoundRef, regionGrantKey } from "../messages/utils"
+import { parseCompoundRef, regionGrantKey } from "../messages/utils"
+import { createToolOutputRefResolver, routesToRegion } from "../messages/tool-output-ref-resolution"
 import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../messages/active-representation"
 import type { StagedRegionTarget } from "../state/types"
 import { asyncRegionTargets } from "./queue-result"
@@ -169,12 +170,18 @@ export async function executePruneOperation(
     // together, because both are body operations on occurrences in the same conversation and
     // forcing the agent to split them would buy nothing.
     //
-    // Dispatch is on the ref's GRAMMAR, never on a producer registry, and grammar never settles
-    // membership: `msg0042-foo_bar` is region-SHAPED and routes here, then earns
-    // `region-not-exposed` from the classifier's own answer rather than from a hardcoded tag
-    // list (§3.4).
-    const regionRefs = outputRefs.filter((ref) => compoundRefFragmentKind(ref) === "region")
-    const toolRefs = outputRefs.filter((ref) => compoundRefFragmentKind(ref) !== "region")
+    // LOOKUP BEFORE KIND (CP-ctx-061 §3.1): a minted CallID fragment can be region-shaped
+    // (`a6_311`, `task_result`), so a ref takes the region lane only when its message holds no
+    // matching synchronous output. Grammar never settles membership either: an unmatched
+    // `msg0042-foo_bar` is region-SHAPED and routes here, then earns `region-not-exposed` from the
+    // classifier's own answer rather than from a hardcoded tag list (§3.4). Output refs keep every
+    // admission, protection and form check in the loop below.
+    const refResolver = createToolOutputRefResolver({
+        messageIdsByRef: state.messageRefs.byRef,
+        raw: compression.raw,
+    })
+    const regionRefs = outputRefs.filter((ref) => routesToRegion(refResolver, ref))
+    const toolRefs = outputRefs.filter((ref) => !routesToRegion(refResolver, ref))
 
     const currentParams = getCurrentParams(state, messages, logger)
 

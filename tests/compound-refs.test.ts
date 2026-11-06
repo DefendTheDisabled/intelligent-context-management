@@ -19,6 +19,11 @@ import {
     CALL_ID_FRAGMENT_MIN_LENGTH,
 } from "../lib/ref-grammar.js"
 import { EXPOSED_ASYNC_REGION_TAGS } from "../lib/messages/async-task-return.js"
+import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
+import {
+    createToolOutputRefResolver,
+    routesToRegion,
+} from "../lib/messages/tool-output-ref-resolution.js"
 import { assignMessageRefs } from "./message-refs-fixture.js"
 
 // ================================================================
@@ -133,10 +138,16 @@ describe("D-11 fragment rule — tolerant resolution", () => {
         }
     })
 
-    it("below the floor resolves to nothing, and the floor is the grammar's own constant", () => {
+    it("a PREFIX below the floor resolves to nothing, and the floor is the grammar's own constant", () => {
         assert.equal(CALL_ID_FRAGMENT_MIN_LENGTH, 6)
         assert.equal(resolveCallIdFragment("01NFq", [g]), null)
         assert.equal(resolveCallIdFragment("", [g]), null)
+        // A6 §0.0 — the floor bounds prefixes, not identities: the mint publishes a short stripped
+        // ID as itself, so its EXACT spelling must reach it. A shorter prefix of it still cannot.
+        assert.equal(resolveCallIdFragment("ab", ["call_ab"]), "call_ab", "an exact short identity resolves")
+        assert.equal(resolveCallIdFragment("a", ["call_ab"]), null, "a prefix below the floor still names nothing")
+        assert.equal(resolveCallIdFragment("ab", ["call_abcdef"]), null, "a short PREFIX of a longer ID names nothing")
+        assert.equal(resolveCallIdFragment("", ["toolu_"]), null, "the empty fragment names nothing")
     })
 
     it("an unknown fragment and an AMBIGUOUS one both resolve to null", () => {
@@ -627,5 +638,77 @@ describe("CP-040 §3.2.1 — message-ref width widens on crossing", () => {
         ]
         stripHallucinations(messages)
         assert.equal(messages[0].parts[0].text, "narrow  wide  block ")
+    })
+})
+
+// ================================================================
+// Native A6 §0.0 / CP-ctx-061 §3.1 — every minted fragment names its own output, and dispatch
+// and parsing both look up before reading the grammar's kind
+// ================================================================
+describe("A6 §0.0 — the mint's whole codomain resolves to the output that minted it", () => {
+    /** [CallID, its message's CallIDs, the fragment the mint must publish, that fragment's grammar class]. */
+    const codomain: ReadonlyArray<readonly [string, readonly string[], string, "call-id" | "region" | null]> = [
+        ["call_a6_31141d76_5", ["call_a6_31141d76_5"], "a6_311", "region"],
+        ["call_a6_31141d77_1", ["call_a6_31141d77_1", "call_a6_31141d77_2"], "a6_31141d77_1", "region"],
+        ["toolu_task_result", ["toolu_task_result", "toolu_task_resultX"], "task_result", "region"],
+        ["toolu_task_resultX", ["toolu_task_result", "toolu_task_resultX"], "task_resultX", null],
+        ["toolu_task_resultXXXX", ["toolu_task_resultXXXX"], "task_r", "region"],
+        ["call_acf_3_0", ["call_acf_3_0"], "acf_3_", null],
+        ["toolu_vrtx_01AbC111", ["toolu_vrtx_01AbC111", "toolu_vrtx_01AbD222"], "vrtx_01AbC", null],
+        ["call_0_d2f3c5a1-77", ["call_0_d2f3c5a1-77"], "0_d2f3", null],
+        ["call_ab", ["call_ab"], "ab", null],
+        ["toolu_01NFqKabcdefghij", ["toolu_01NFqKabcdefghij"], "01NFqK", "call-id"],
+    ]
+
+    it("each minted fragment is the stated one, in the stated class, and resolves back to its CallID", () => {
+        for (const [callID, siblings, fragment, kind] of codomain) {
+            assert.equal(mintCallIdFragment(callID, siblings), fragment, `mint for ${callID}`)
+            assert.equal(classifyCompoundRefFragment(fragment), kind, `${fragment} is in the ${kind} class`)
+            assert.equal(resolveCallIdFragment(fragment, siblings), callID, `${fragment} names ${callID}`)
+        }
+    })
+
+    function resolverFor(calls: readonly string[]) {
+        const messages: any[] = [
+            { info: { id: "u0", sessionID: "s", role: "user", time: { created: 1 } }, parts: [{ type: "text", text: "go" }] },
+            { info: { id: "m1", sessionID: "s", role: "assistant", time: { created: 2 } }, parts: calls.map((callID) => ({
+                type: "tool", id: `p-${callID}`, callID, tool: "read", messageID: "m1", sessionID: "s",
+                state: { status: "completed", input: {}, output: callID } })) },
+        ]
+        return createToolOutputRefResolver({
+            messageIdsByRef: new Map([["msg0001", "m1"]]),
+            raw: buildRawMessageIndex(messages as any),
+        })
+    }
+
+    it("PARSE: a grammar-unclassifiable fragment is a compound ref exactly when its message holds the output", () => {
+        const resolver = resolverFor(["call_acf_3_0", "call_ab"])
+        for (const [fragment, callID] of [["acf_3_", "call_acf_3_0"], ["ab", "call_ab"]] as const) {
+            assert.equal(parseCompoundRef(`msg0001-${fragment}`), null, `PREMISE: the grammar rejects ${fragment}`)
+            const parent = resolver.resolveParent(`msg0001-${fragment}`)
+            assert.equal(parent.kind, "parent", `${fragment} names a real output`)
+            const output = resolver.resolveOutput((parent as any).target)
+            assert.deepEqual(output.kind === "resolved" ? output.callID : output.kind, callID)
+        }
+        // Genuine misses keep the invalid verdict: an unmatched fragment, an unknown message, a
+        // non-canonical message component.
+        assert.equal(resolver.resolveParent("msg0001-acf_9_").kind, "invalid-ref")
+        assert.equal(resolver.resolveParent("msg0001-abc").kind, "invalid-ref")
+        assert.equal(resolver.resolveParent("msg0009-acf_3_").kind, "invalid-ref")
+        assert.equal(resolver.resolveParent("msg01-acf_3_").kind, "invalid-ref")
+        assert.equal(resolver.resolveParent("msg0001-").kind, "invalid-ref")
+    })
+
+    it("LANE: only a genuine synchronous zero-match lets a region-shaped ref take the region lane", () => {
+        const resolver = resolverFor(["call_a6_31141d76_5", "toolu_task_result", "toolu_task_resultX"])
+        assert.equal(routesToRegion(resolver, "msg0001-a6_311"), false, "the A6 ref names its output")
+        assert.equal(routesToRegion(resolver, "msg0001-task_result"), false, "an exposed-tag spelling that names an output")
+        assert.equal(routesToRegion(resolver, "msg0001-task_r"), false, "ambiguous between two outputs is still an output question")
+        assert.equal(routesToRegion(resolver, "msg0001-task_error"), true, "an exposed tag naming no output")
+        assert.equal(routesToRegion(resolver, "msg0001-foo_bar"), true, "region-shaped, zero match")
+        assert.equal(routesToRegion(resolver, "msg0009-task_result"), true, "unknown message: no synchronous candidate")
+        assert.equal(routesToRegion(resolver, "msg0001-zzzzzz"), false, "a CallID-shaped miss is never a region")
+        assert.equal(routesToRegion(resolver, "msg0001-acf_9_"), false, "an unclassifiable miss is never a region")
+        assert.equal(routesToRegion(resolver, "msg0001"), false, "a message ref is never a region ref")
     })
 })

@@ -32,10 +32,23 @@
  * (likewise). A resolver that read the grammar's kind first would tell an agent its own listed
  * output does not exist. So `resolveOutput` consults the concrete CallIDs first and only a genuine
  * zero-match may fall through to a region verdict.
+ *
+ * THE SAME RULE GOVERNS PARSING. The mint's codomain is "a prefix of a provider's CallID", and a
+ * CallID is any string, so a minted fragment can fall outside BOTH grammar alternatives (`acf_3_`,
+ * an uppercase-and-underscore prefix, a short ID that mints as itself). When the grammar rejects a
+ * fragment's shape, `resolveParent` asks the named message's CallIDs before calling the ref invalid:
+ * only a genuine zero-match keeps the `invalid-ref` verdict, so a well-formed miss and a malformed
+ * typo still read exactly as before.
+ *
+ * AND THE BODY TOOLS' LANE. `routesToRegion` is the one dispatch question extract-distill and prune
+ * ask: a ref takes the async-region lane only after the synchronous lookup genuinely misses. It
+ * answers identity only; every admission, protection and promotion check stays in the tool, in its
+ * existing order.
  */
 import type { RawMessageIndex } from "../state/types"
 import {
     classifyCompoundRefFragment,
+    isCanonicalMessageRef,
     parseCompoundRef,
     resolveCallIdFragmentDetailed,
 } from "../ref-grammar"
@@ -121,7 +134,23 @@ export function createToolOutputRefResolver(deps: {
 
         resolveParent(ref: string): ToolOutputRefParentResolution {
             const parsed = parseCompoundRef(ref)
-            if (!parsed) return { kind: "invalid-ref", ref }
+            if (!parsed) {
+                // LOOKUP BEFORE KIND, at the parse. The grammar refused the fragment's SHAPE, which
+                // is a hint, not a verdict: if the named message holds an output this fragment
+                // names, the ref is the one ICM minted for it. Anything else stays invalid.
+                const hyphen = ref.indexOf("-")
+                if (hyphen <= 0) return { kind: "invalid-ref", ref }
+                const messageRef = ref.slice(0, hyphen)
+                const fragment = ref.slice(hyphen + 1)
+                if (!isCanonicalMessageRef(messageRef)) return { kind: "invalid-ref", ref }
+                const parentMessageId = messageIdsByRef.get(messageRef)
+                if (!parentMessageId || !raw.messagesById.has(parentMessageId)) {
+                    return { kind: "invalid-ref", ref }
+                }
+                const identity = resolveCallIdFragmentDetailed(fragment, siblingCallIds(parentMessageId))
+                if (identity.kind === "not-found") return { kind: "invalid-ref", ref }
+                return { kind: "parent", target: { ref, messageRef, parentMessageId, fragment } }
+            }
             const parentMessageId = messageIdsByRef.get(parsed.messageRef)
             // Both halves are one cause: a ref whose sticky mapping is gone and a ref whose mapped
             // message has left this snapshot are equally unable to name a containing message.
@@ -160,4 +189,20 @@ export function createToolOutputRefResolver(deps: {
                 : { kind: "output-not-found", target }
         },
     }
+}
+
+/**
+ * Does this body-tool ref take the async-region lane? (extract-distill and prune.)
+ *
+ * Yes only when no synchronous output in its message matches: a resolved or ambiguous fragment is
+ * an output ref, whatever its grammar kind, and goes to the output lane, whose admission map,
+ * protection, step and form checks then decide it. A region-shaped ref whose message is unknown has
+ * no synchronous candidate either, so it keeps the region lane and that lane's absence text. The
+ * region lane itself resolves only the tag the callback's classification exposes.
+ */
+export function routesToRegion(resolver: ToolOutputRefResolver, ref: string): boolean {
+    const parent = resolver.resolveParent(ref)
+    if (parent.kind === "parent") return resolver.resolveOutput(parent.target).kind === "region-ref"
+    if (parent.kind === "invalid-ref") return false
+    return classifyCompoundRefFragment(ref.slice(ref.indexOf("-") + 1)) === "region"
 }

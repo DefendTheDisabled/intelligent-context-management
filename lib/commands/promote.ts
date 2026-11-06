@@ -39,7 +39,6 @@ import { isContextNoticeMessage } from "../messages/notice"
 import {
     isCompoundRef,
     isMessageRef,
-    parseCompoundRef,
     extractParameterKey,
     getInstructionBeingExecuted,
     isProtectedUserMessage,
@@ -226,7 +225,15 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
             )
             successes.push(...result.successes)
             failures.push(...result.failures)
-        } else if (isCompoundRef(ref)) {
+        } else if (
+            isCompoundRef(ref) ||
+            (isMessageRef(ref.slice(0, Math.max(0, ref.indexOf("-")))) &&
+                views.refs().resolveParent(ref).kind === "parent")
+        ) {
+            // The second arm is CP-ctx-061's lookup-before-kind at the parse: a minted fragment
+            // the grammar cannot classify (`acf_3_`) is still a compound ref when its message holds
+            // the output it names. A genuine miss still falls through to the invalid-format cause.
+            // The message-prefix check keeps block refs and malformed input off the lazy resolver.
             const result = promoteCompoundRef(ref, state, messages, config, views)
             if (result.success) {
                 successes.push(result.line!)
@@ -530,8 +537,12 @@ function promoteCompoundRef(
         return { success: false, error: `${ref}: protected file path — not promotable.` }
     }
     if (config.protectedUserMessages) {
-        const parsed = parseCompoundRef(ref)
-        const rawId = parsed ? state.messageRefs.byRef.get(parsed.messageRef) : undefined
+        // The containing message comes from the identity resolver, not the grammar: a ref whose
+        // fragment the grammar cannot classify resolves through it too, and a parse-only lookup
+        // would find no container and so skip this guard for exactly that ref.
+        const parent = views.refs().resolveParent(ref)
+        const parsed = parent.kind === "parent" ? parent.target : null
+        const rawId = parsed?.parentMessageId
         const containing = resolved?.parent ?? (rawId ? messages.find((m) => m.info.id === rawId) : undefined)
         if (containing && containing.info.role === "user") {
             // CP-037 F-10: this guard is unchanged and correct — it protects a tool PART inside

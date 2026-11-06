@@ -1,0 +1,333 @@
+/** Native A6 §0.0 and CP-ctx-061 §3.1: every compound ref ICM mints for a synchronous output resolves
+ * to that output on every ref-taking surface — prune, extract-distill, compress `preserve`,
+ * `icm-cmd promote`, and `icm-cmd enumerate` output fed back to each.
+ *
+ * Producer-faithful: the actual native assembly over the C0 Core fake publishes the refs, and the
+ * real tools and commands consume them through the policy view. CallIDs are legal Core
+ * `ToolCallID` strings chosen to land in each class of the mint's codomain: region-shaped
+ * (`a6_311`, `task_result`, `task_r`), outside both grammar alternatives (`acf_3_`, an
+ * uppercase-and-underscore prefix, a digit-led prefix, a short ID that mints as itself) and an
+ * ordinary CallID fragment. The expected fragments and grammar classes are literals stated here,
+ * not computed by the code under test. Expected verdicts follow the v1 resolver's own contract:
+ * concrete lookup first; ambiguity and genuine misses keep their existing texts. */
+import assert from "node:assert/strict"
+import { it } from "node:test"
+import { handleEnumerate } from "../lib/commands/enumerate"
+import { handlePromote } from "../lib/commands/promote"
+import { handleQueueClear } from "../lib/commands/queue-clear"
+import { classifyCompoundRefFragment } from "../lib/ref-grammar"
+import { createCompressTool } from "../lib/tools/compress"
+import { createDistillTool } from "../lib/tools/distill"
+import { createPruneTool } from "../lib/tools/prune"
+import { createSessionState } from "../lib/state"
+import { createA3Fixture, tool, type A3Fixture } from "./host-v2-a3-phaseb-fixture"
+
+const callbackID = "msg_rt_callback", childID = "ses_rt_callback_child"
+
+/** The Native subagent callback shape `host-v2-native-driver-repair.test.ts` uses: a launch, then
+ * the synthetic completed return. Its exposed region is `task_result`. */
+function appendCallback(h: A3Fixture, body: string) {
+    const description = "round trip evidence"
+    const launch = tool("call_rt_launch", "Async task started", "subagent", { description })
+    Object.assign(launch.state, { metadata: { status: "running", sessionID: childID, notificationID: callbackID } })
+    h.append({ id: "msg_rt_launch", type: "assistant", agent: "build", model: h.entry().boundary,
+        content: [launch], time: { created: 5000, completed: 5001 }, finish: "tool-calls" })
+    h.append({ id: callbackID, type: "synthetic", description,
+        text: `<subagent sessionID="${childID}" state="completed" description="${description}">\n${body}\n</subagent>`,
+        metadata: { source: "subagent", childID, state: "completed" } })
+}
+
+let clock = 2000
+function appendOutputs(h: A3Fixture, id: string, calls: readonly string[]) {
+    clock += 100
+    h.append({ id, type: "assistant", agent: "build", model: h.entry().boundary,
+        content: [{ type: "text", text: `working on ${id} `.repeat(20) },
+            ...calls.map((call, index) => tool(call, `KEEP-${call}-BEGIN finding KEEP-${call}-END ` + `RAW ${call} `.repeat(120),
+                "read", { path: `${id}-${index}.ts` }))],
+        time: { created: clock, completed: clock + 1 }, finish: "tool-calls" })
+}
+
+/** Open a management phase the way the Native repair tests do, then render it so the phase's
+ * address map is built and the observation spine published by the real driver. */
+async function render(h: A3Fixture, id: string) {
+    const state = h.state()
+    state.contextAwareness.activated = true
+    state.contextAwareness.managementPhaseActive = true
+    state.managementPhaseActiveLastStep = true
+    state.phaseReason = "optimization-checkpoint"
+    await h.prepare(id)
+    assert.ok(state.observationSpine?.kind === "available", "FIXTURE GUARD: a management render published the spine")
+    return state
+}
+
+function enumerated(h: A3Fixture, view: "tools" | "regions"): string[] {
+    const result = handleEnumerate({ state: h.state(), config: h.config, logger: h.toolContext.logger, args: [view] })
+    assert.equal(result.success, true, result.message)
+    return result.message.split("\n").filter((line) => /^msg\d{4,}-/.test(line)).map((line) => line.split("  ")[0])
+}
+
+async function rawMessages(h: A3Fixture) {
+    return (await h.services.toolBridge.readPolicyView(h.sid)).rawMessages
+}
+
+async function promote(h: A3Fixture, args: string[]) {
+    const result = await handlePromote({ client: {}, state: h.state(), config: h.config, logger: h.toolContext.logger,
+        sessionId: h.sid, messages: await rawMessages(h), args } as any)
+    return result.message
+}
+
+async function clearQueue(h: A3Fixture) {
+    handleQueueClear(h.state(), [], h.toolContext.logger, await rawMessages(h), h.config)
+    assert.equal(h.state().stagedOps.length, 0, "FIXTURE GUARD: queue cleared between surfaces")
+}
+
+const stagedToolCalls = (state: any, toolName: string): string[] =>
+    state.stagedOps.filter((op: any) => op.tool === toolName).flatMap((op: any) =>
+        op.callIDs ?? (op.callID ? [op.callID] : []))
+
+const stagedRegionRefs = (state: any, toolName: string): string[] =>
+    state.stagedOps.filter((op: any) => op.tool === toolName).flatMap((op: any) =>
+        [...(op.regions ?? []), ...(op.region ? [op.region] : [])].map((region: any) => region.ref))
+
+// ------------------------------------------------------------------------------------------------
+// The A6 reproduction: three genuine reads whose CallIDs mint region-shaped `a6_311` refs.
+// ------------------------------------------------------------------------------------------------
+
+it("Native A6 ref dispatch: extract-distill, compress and prune of published `a6_311` refs all stage and apply", async () => {
+    const h = await createA3Fixture({ mode: "compact", carrier: "refuse" })
+    try {
+        await h.prepare("msg_a6_warm")
+        appendOutputs(h, "msg_a6_five", ["call_a6_31141d76_5"])
+        appendOutputs(h, "msg_a6_six", ["call_a6_31141d76_6"])
+        appendOutputs(h, "msg_a6_seven", ["call_a6_31141d76_7"])
+        const state = await render(h, "msg_a6_render")
+        const refs = ["msg_a6_five", "msg_a6_six", "msg_a6_seven"].map((id) => `${state.messageRefs.byRawId.get(id)}-a6_311`)
+        assert.deepEqual(enumerated(h, "tools").filter((ref) => ref.endsWith("-a6_311")), refs, "enumerate publishes the three A6 refs")
+        for (const [ref, call] of refs.map((ref, index) => [ref, `call_a6_31141d76_${index + 5}`])) {
+            assert.equal(state.manageableIdMap.get(ref), call, `admission maps ${ref} to its own output`)
+        }
+        assert.equal(classifyCompoundRefFragment("a6_311"), "region", "PREMISE: the published fragment is region-shaped")
+
+        const authored = async (name: string, args: any, run: (id: string, call: string) => Promise<unknown>) => {
+            const id = `msg_a6_${name}`, call = `call_a6_author_${name}`
+            await h.prepare(id)
+            h.append({ id, type: "assistant", agent: "build", model: h.entry().boundary,
+                content: [tool(call, "queued", name, args)], time: { created: (clock += 100), completed: clock + 1 }, finish: "tool-calls" })
+            return String(await run(id, call))
+        }
+        const distillArgs = { targets: [{ id: refs[0], extractions: [{ startString: "KEEP-call_a6_31141d76_5-BEGIN", endString: "KEEP-call_a6_31141d76_5-END" }],
+            distillation: "A6 FIVE DISTILLED PRODUCT" }] }
+        assert.match(await authored("extract-distill", distillArgs, (id, call) =>
+            createDistillTool(h.toolContext).execute(distillArgs, h.invocation(id, call))), /^Queued extract-distill for 1 target/)
+        const sixRef = state.messageRefs.byRawId.get("msg_a6_six")!
+        const compressArgs = { topic: "A6 six", content: { startId: sixRef, endId: sixRef, summary: "A6 SIX COMPRESSED SUMMARY" } }
+        assert.match(await authored("compress", compressArgs, (id, call) =>
+            createCompressTool(h.toolContext).execute(compressArgs, h.invocation(id, call))), /Queued/)
+        const pruneArgs = { ids: [refs[2]] }
+        assert.match(await authored("prune", pruneArgs, (id, call) =>
+            createPruneTool(h.toolContext).execute(pruneArgs, h.invocation(id, call))), /^Queued prune for 1 target/)
+        assert.deepEqual(state.stagedOps.map((op: any) => op.tool), ["extract-distill", "compress", "prune"], "all three decisions staged")
+        assert.deepEqual(stagedToolCalls(state, "prune"), ["call_a6_31141d76_7"])
+
+        assert.match(String(await h.execute()), /Executed: 3 op/, "execute applies the three staged operations")
+        const after = JSON.stringify((await h.prepare("msg_a6_after")).request)
+        assert.ok(after.includes("A6 FIVE DISTILLED PRODUCT"), "the distill product is presented")
+        assert.ok(after.includes("KEEP-call_a6_31141d76_5-BEGIN finding KEEP-call_a6_31141d76_5-END"), "the extracted span is kept")
+        assert.equal(after.includes("RAW call_a6_31141d76_5"), false, "the distilled remainder is gone from the wire")
+        assert.ok(after.includes("A6 SIX COMPRESSED SUMMARY"), "the compress product is presented")
+        assert.equal(after.includes("RAW call_a6_31141d76_7"), false, "the pruned body is gone from the wire")
+        assert.equal(after.includes("RAW call_a6_31141d76_6"), false, "the compressed source is gone from the wire")
+    } finally { await h.close() }
+})
+
+// ------------------------------------------------------------------------------------------------
+// The round-trip invariant over every surface.
+// ------------------------------------------------------------------------------------------------
+
+/** [message, CallID, expected minted fragment, its grammar class]. */
+const OUTPUTS = [
+    ["msg_rt_pair", "call_a6_31141d77_1", "a6_31141d77_1", "region"],
+    ["msg_rt_pair", "call_a6_31141d77_2", "a6_31141d77_2", "region"],
+    ["msg_rt_witness", "toolu_task_result", "task_result", "region"],
+    ["msg_rt_witness", "toolu_task_resultX", "task_resultX", null],
+    ["msg_rt_taskr", "toolu_task_resultXXXX", "task_r", "region"],
+    ["msg_rt_acf", "call_acf_3_0", "acf_3_", null],
+    ["msg_rt_vertex", "toolu_vrtx_01AbC111", "vrtx_01AbC", null],
+    ["msg_rt_vertex", "toolu_vrtx_01AbD222", "vrtx_01AbD", null],
+    ["msg_rt_short", "call_ab", "ab", null],
+    ["msg_rt_digit", "call_0_d2f3c5a1-77", "0_d2f3", null],
+    ["msg_rt_plain", "toolu_01NFqKabcdefghij", "01NFqK", "call-id"],
+] as const
+const MESSAGES = [...new Set(OUTPUTS.map(([message]) => message))]
+
+async function roundTripFixture(change?: (config: any) => void) {
+    const h = await createA3Fixture({ carrier: "allow", change })
+    await h.prepare("msg_rt_warm")
+    for (const message of MESSAGES) {
+        appendOutputs(h, message, OUTPUTS.filter(([id]) => id === message).map(([, call]) => call))
+    }
+    // An unpreserved message, so a range that preserves every output still has something to fold.
+    appendOutputs(h, "msg_rt_filler", [])
+    appendCallback(h, "callback return body ".repeat(300))
+    const state = await render(h, "msg_rt_render")
+    const ref = (message: string, fragment: string) => `${state.messageRefs.byRawId.get(message)}-${fragment}`
+    const published = OUTPUTS.map(([message, call, fragment]) => ({ call, ref: ref(message, fragment) }))
+    const region = ref(callbackID, "task_result")
+    return { h, state, ref, published, region }
+}
+
+it("round trip: enumerate publishes exactly the minted refs, each in its stated grammar class", async () => {
+    const { h, state, published, region } = await roundTripFixture()
+    try {
+        for (const [, , fragment, kind] of OUTPUTS) {
+            assert.equal(classifyCompoundRefFragment(fragment), kind, `PREMISE: ${fragment} exercises the ${kind} class`)
+        }
+        const tools = enumerated(h, "tools")
+        for (const { call, ref } of published) {
+            assert.ok(tools.includes(ref), `enumerate publishes ${ref}`)
+            assert.equal(state.manageableIdMap.get(ref), call, `admission and enumeration agree on ${ref}`)
+        }
+        assert.deepEqual(enumerated(h, "regions"), [region], "the real callback region is published beside them")
+    } finally { await h.close() }
+})
+
+it("round trip: prune stages every published output ref, and a real region ref in the same call", async () => {
+    const { h, state, published, region } = await roundTripFixture()
+    try {
+        const result = String(await createPruneTool(h.toolContext).execute({ ids: [...published.map(({ ref }) => ref), region] },
+            h.invocation("msg_rt_render", "call_rt_prune")))
+        assert.doesNotMatch(result, /Failed|Skipped|not a recognized/, result)
+        assert.deepEqual(stagedToolCalls(state, "prune").sort(), published.map(({ call }) => call).sort())
+        assert.deepEqual(stagedRegionRefs(state, "prune"), [region], "the region still takes the region lane")
+    } finally { await h.close() }
+})
+
+it("round trip: extract-distill stages every published output ref, and a real region ref in the same call", async () => {
+    const { h, state, published, region } = await roundTripFixture()
+    try {
+        const targets = [...published.map(({ ref }) => ref), region].map((id) => ({ id, distillation: `distilled ${id}` }))
+        const result = String(await createDistillTool(h.toolContext).execute({ targets }, h.invocation("msg_rt_render", "call_rt_distill")))
+        assert.doesNotMatch(result, /Failed|not a recognized/, result)
+        assert.deepEqual(stagedToolCalls(state, "extract-distill").sort(), published.map(({ call }) => call).sort())
+        assert.deepEqual(stagedRegionRefs(state, "extract-distill"), [region])
+    } finally { await h.close() }
+})
+
+it("round trip: compress `preserve` resolves every published output ref to its own CallID", async () => {
+    const { h, state, published } = await roundTripFixture()
+    try {
+        const startId = state.messageRefs.byRawId.get(MESSAGES[0])!, endId = state.messageRefs.byRawId.get("msg_rt_filler")!
+        await createCompressTool(h.toolContext).execute({ topic: "round trip", content: { startId, endId, summary: "ROUND TRIP SUMMARY" },
+            preserve: published.map(({ ref }) => ref) }, h.invocation("msg_rt_render", "call_rt_compress"))
+        const [operation] = state.stagedOps.filter((op: any) => op.tool === "compress") as any[]
+        assert.ok(operation, "compress staged")
+        assert.deepEqual([...operation.preserveCallIds].sort(), published.map(({ call }) => call).sort())
+        assert.deepEqual(operation.preserveRefLabels.map((label: any) => [label.ref, label.callID]),
+            published.map(({ ref, call }) => [ref, call]), "each label pairs the submitted ref with its own output")
+    } finally { await h.close() }
+})
+
+it("round trip: promote resolves every published ref; with S=[] each is already eligible under its own ref", async () => {
+    const { h, published } = await roundTripFixture()
+    try {
+        const message = await promote(h, published.map(({ ref }) => ref))
+        for (const { ref } of published) assert.ok(message.includes(`${ref}: already eligible`), `${ref} in:\n${message}`)
+        assert.doesNotMatch(message, /invalid ref format|no matching tool part/, message)
+    } finally { await h.close() }
+})
+
+it("round trip under S=[read]: body tools refuse before promotion, promote grants each ref's own output, then prune stages", async () => {
+    const { h, state, published } = await roundTripFixture((config) => { config.tools.settings.protectedTools = ["read"] })
+    try {
+        const tools = enumerated(h, "tools")
+        for (const { ref } of published) assert.ok(tools.includes(ref), `enumerate still publishes protected ${ref}`)
+        assert.equal(published.some(({ ref }) => state.manageableIdMap.has(ref)), false, "PREMISE: S keeps them out of admission")
+        await assert.rejects(() => createPruneTool(h.toolContext).execute({ ids: published.map(({ ref }) => ref) },
+            h.invocation("msg_rt_render", "call_rt_refused")), (error: any) => {
+            const text = String(error?.message)
+            for (const { ref } of published) assert.ok(text.includes(`Failed: ${ref}: no matching tool output.`), `${ref} in:\n${text}`)
+            assert.doesNotMatch(text, /async task return/, "a protected output is never misreported as a region")
+            return true
+        })
+        assert.equal(state.stagedOps.length, 0)
+
+        const message = await promote(h, published.map(({ ref }) => ref))
+        assert.match(message, /^Promoted for management:/, message)
+        for (const { ref, call } of published) {
+            assert.ok(message.includes(`${ref}  read`), `${ref} promoted in:\n${message}`)
+            assert.ok(state.promotedCallIds.has(call), `grant keyed on ${call}`)
+            assert.equal(state.manageableIdMap.get(ref), call)
+        }
+        await createPruneTool(h.toolContext).execute({ ids: published.map(({ ref }) => ref) }, h.invocation("msg_rt_render", "call_rt_granted"))
+        assert.deepEqual(stagedToolCalls(state, "prune").sort(), published.map(({ call }) => call).sort())
+    } finally { await h.close() }
+})
+
+it("round trip: an ambiguous region-shaped fragment stays an output question on every surface", async () => {
+    const { h, state, ref } = await roundTripFixture()
+    try {
+        const ambiguous = ref("msg_rt_pair", "a6_311")
+        assert.equal(classifyCompoundRefFragment("a6_311"), "region", "PREMISE: region-shaped")
+        await assert.rejects(() => createPruneTool(h.toolContext).execute({ ids: [ambiguous] }, h.invocation("msg_rt_render", "call_rt_amb_p")),
+            (error: any) => { assert.match(String(error?.message), new RegExp(`Failed: ${ambiguous}: no matching tool output\\.$`)); return true })
+        const distilled = String(await createDistillTool(h.toolContext).execute({ targets: [{ id: ambiguous, distillation: "x" }] },
+            h.invocation("msg_rt_render", "call_rt_amb_d")))
+        assert.match(distilled, new RegExp(`${ambiguous}: no matching tool output\\.`), distilled)
+        assert.doesNotMatch(distilled, /async task return/, distilled)
+        assert.equal(state.stagedOps.length, 0, "an ambiguous ref stages nothing")
+        const startId = state.messageRefs.byRawId.get("msg_rt_pair")!
+        await assert.rejects(() => createCompressTool(h.toolContext).execute({ topic: "ambiguous", content: { startId, endId: startId,
+            summary: "s" }, preserve: [ambiguous] }, h.invocation("msg_rt_render", "call_rt_amb_c")),
+            (error: any) => { assert.equal(error?.message, `preserve ref ${ambiguous}: ambiguous, 2 candidates`); return true })
+        assert.ok((await promote(h, [ambiguous])).includes(`${ambiguous}: no matching tool part in the conversation.`))
+    } finally { await h.close() }
+})
+
+it("round trip: genuine misses keep their existing texts", async () => {
+    const { h, state, ref, region } = await roundTripFixture()
+    try {
+        const regionShapedMiss = ref("msg_rt_pair", "zz_999"), outsideBothMiss = ref("msg_rt_acf", "acf_9_")
+        const callIdMiss = ref("msg_rt_plain", "zzzzzz"), wrongTag = region.replace("task_result", "task_error")
+        const pruned = await createPruneTool(h.toolContext).execute({ ids: [regionShapedMiss, outsideBothMiss, callIdMiss, wrongTag] },
+            h.invocation("msg_rt_render", "call_rt_miss")).then(() => "", (error: any) => String(error?.message))
+        assert.ok(pruned.includes(`Failed: ${regionShapedMiss}: this message is not a recognized async task return.`), pruned)
+        assert.ok(pruned.includes(`Failed: ${outsideBothMiss}: no matching tool output.`), pruned)
+        assert.ok(pruned.includes(`Failed: ${callIdMiss}: no matching tool output.`), pruned)
+        assert.ok(pruned.includes(`Failed: ${wrongTag}: this callback exposes no region named "task_error"`), pruned)
+        assert.equal(state.stagedOps.length, 0)
+        const startId = state.messageRefs.byRawId.get("msg_rt_acf")!
+        await assert.rejects(() => createCompressTool(h.toolContext).execute({ topic: "miss", content: { startId, endId: startId, summary: "s" },
+            preserve: [outsideBothMiss] }, h.invocation("msg_rt_render", "call_rt_miss_c")), (error: any) => {
+            assert.equal(error?.message, `preserve ref ${outsideBothMiss}: not a valid message ref or synchronous tool-output compound ref`)
+            return true
+        })
+        assert.ok((await promote(h, [outsideBothMiss])).includes(`${outsideBothMiss}: invalid ref format`))
+        await clearQueue(h)
+    } finally { await h.close() }
+})
+
+// ------------------------------------------------------------------------------------------------
+// The user-message hold must see through the same identity, not the grammar.
+// ------------------------------------------------------------------------------------------------
+
+it("promote: a grammar-unclassifiable ref to a tool output inside a user message is still refused by the user-message hold", async () => {
+    const call = "call_acf_3_0", ref = "msg0001-acf_3_"
+    assert.equal(classifyCompoundRefFragment("acf_3_"), null, "PREMISE: outside both grammar alternatives")
+    const state: any = createSessionState()
+    state.contextAwareness.managementPhaseActive = true
+    state.messageRefs.byRef.set("msg0001", "u2"); state.messageRefs.byRawId.set("u2", "msg0001")
+    state.toolParameters.set(call, { tool: "read", parameters: { filePath: "target.txt" }, status: "completed", step: 0, tokenCount: 200 })
+    const messages = [
+        { info: { id: "u1", sessionID: "ses_rt_user", role: "user", time: { created: 100 } }, parts: [{ type: "text", text: "go" }] },
+        { info: { id: "u2", sessionID: "ses_rt_user", role: "user", time: { created: 200 } }, parts: [{ type: "tool", id: "prt_u2", callID: call,
+            tool: "read", messageID: "u2", sessionID: "ses_rt_user", state: { status: "completed", input: { filePath: "target.txt" },
+                output: "user-container output", time: { start: 200, end: 201 } } }] },
+    ]
+    const config: any = (await import("../lib/config")).deepCloneConfig((await import("../lib/config")).defaultConfig)
+    config.tools.settings.protectedTools = ["read"]
+    config.protectedUserMessages = true
+    const result = await handlePromote({ client: {}, state, config, logger: { info() {}, debug() {}, warn() {}, error() {} },
+        sessionId: "ses_rt_user", messages, args: [ref] } as any)
+    assert.equal(result.message, `Not promoted:\n${ref}: a tool output inside a user message — not promotable. \`icm-cmd promote msg0001\` promotes the message itself.`)
+    assert.equal(state.promotedCallIds.has(call), false)
+})

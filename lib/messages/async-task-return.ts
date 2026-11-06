@@ -1118,10 +1118,10 @@ const absent = (
 
 /**
  * SHAPE DISPATCH NEVER ESTABLISHES MEMBERSHIP, and this function is where that separation is
- * enforced. `compoundRefFragmentKind(ref) === "region"` routes a ref here because the fragment
- * has the SHAPE of a region tag — `msg0042-foo_bar` satisfies that too. Whether the named message
- * actually exposes the named region is decided below, from the classification, and produces its
- * own distinct absent outcome (§3.4).
+ * enforced. After the synchronous lookup genuinely misses (`routesToRegion`), a ref is routed here
+ * because the fragment has the SHAPE of a region tag — `msg0042-foo_bar` satisfies that too.
+ * Whether the named message actually exposes the named region is decided below, from the
+ * classification, and produces its own distinct absent outcome (§3.4).
  *
  * A ref naming the WRONG region for the resolved state — `task_error` on a `completed` callback —
  * is an ordinary unresolved ref, not a special case: §3.3 says so directly, and it follows from

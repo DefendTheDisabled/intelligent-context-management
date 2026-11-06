@@ -30,7 +30,8 @@ import {
     materializeRegionRef,
 } from "../messages/target-classification"
 import type { AsyncRegionContext } from "../messages/target-classification"
-import { compoundRefFragmentKind, parseCompoundRef, regionGrantKey } from "../messages/utils"
+import { parseCompoundRef, regionGrantKey } from "../messages/utils"
+import { createToolOutputRefResolver, routesToRegion } from "../messages/tool-output-ref-resolution"
 import { parseMessageRef } from "../ref-grammar"
 import { getManageableRegionBody } from "../messages/async-task-return"
 import {
@@ -464,6 +465,12 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 // Built at most once per call (AM-7), and only when a region ref is actually
                 // present — an ordinary tool-output call pays nothing for this lane.
                 let regionContext: AsyncRegionContext | null = null
+                // One identity resolver for the call (CP-ctx-061 DD-1), over the raw index the
+                // compression snapshot already built; it chooses the lane and grants nothing.
+                const refResolver = createToolOutputRefResolver({
+                    messageIdsByRef: state.messageRefs.byRef,
+                    raw: compression.raw,
+                })
                 let totalTokensSaved = 0
                 const refsByCallID = new Map<string, string>()
                 const stagedSuperseded: ReturnType<typeof stageOperation>["superseded"] = []
@@ -495,12 +502,13 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         continue
                     }
 
-                    // CP-040 §3.5.2 — REGION DISPATCH, before identity resolution. A region has no
-                    // callID and so no `manageableIdMap` entry; letting it reach the lookup below is
-                    // exactly how it used to earn a rejection pointing at a list that can never
-                    // contain it. Dispatch is on the ref's GRAMMAR — membership is decided later,
-                    // from classification evidence.
-                    if (compoundRefFragmentKind(ref) === "region") {
+                    // CP-040 §3.5.2 — REGION DISPATCH, before the admission lookup below, because a
+                    // region has no callID and so no `manageableIdMap` entry. But LOOKUP BEFORE KIND
+                    // (CP-ctx-061 §3.1): a minted CallID fragment can be region-shaped (`a6_311`,
+                    // `task_result`), so only a ref whose message holds no matching synchronous
+                    // output takes this lane. Membership is then decided from classification
+                    // evidence; an output ref goes on to the admission/protection checks below.
+                    if (routesToRegion(refResolver, ref)) {
                         if (!regionContext) regionContext = buildAsyncRegionContext(state, messages, undefined, compression)
                         const outcome = resolveRegionDistillTarget(
                             state,
