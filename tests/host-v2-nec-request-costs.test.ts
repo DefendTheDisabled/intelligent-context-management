@@ -61,7 +61,8 @@ test("R5: projection leaves the floor-only snapshot and correlation copy to the 
         assert.equal(cloned.filter((value) => value === frame.view.messages).length, 0)
     } finally {
         globalThis.structuredClone = clone
-        Object.defineProperty(authority, "records", { configurable: true, enumerable: true, writable: true, value: records })
+        // Cost fix D4: tests freeze a graph once a valuation shares it; a frozen fixture needs no restore.
+        if (!Object.isFrozen(authority)) Object.defineProperty(authority, "records", { configurable: true, enumerable: true, writable: true, value: records })
     }
 })
 

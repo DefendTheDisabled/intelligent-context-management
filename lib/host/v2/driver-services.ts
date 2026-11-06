@@ -223,11 +223,14 @@ export function createIcmV2DriverServices(options: {
             const slot = getSlot(id), state = slot.policy!, held = slot.ownerState
             const products = value.effects.acceptedProducts
             if (!products) throw new Error("ICM withholding recovery has no accepted products")
-            products.outputAuthority.nextCompressBlockId = Math.max(products.outputAuthority.nextCompressBlockId, state.outputAuthority.nextCompressBlockId)
+            // Cost fix D4: graphs are shared with valuations, so raise the high-water by replacement.
+            const nextBlock = Math.max(products.outputAuthority.nextCompressBlockId, state.outputAuthority.nextCompressBlockId)
+            const outputAuthority = nextBlock === products.outputAuthority.nextCompressBlockId
+                ? products.outputAuthority : { ...products.outputAuthority, nextCompressBlockId: nextBlock }
             slot.ownerState = decodeIcmV2State(view.state)
             slot.latestViewRevision = view.revision; slot.accounting = accounting; slot.queueBasis = null
             applyPolicyHistory(state, slot.ownerState, held)
-            state.outputAuthority = products.outputAuthority; state.manage = products.manage
+            state.outputAuthority = outputAuthority; state.manage = products.manage
             if (products.withholding) {
                 state.overflowWithheldCallIds = products.withholding.calls; state.overflowWithheldOutputs = products.withholding.outputs
                 state.overflowWithheldRegionKeys = products.withholding.keys; state.overflowWithheldRegions = products.withholding.regions
@@ -536,6 +539,22 @@ export function createIcmV2DriverServices(options: {
             const entry = options.getSlot(id)
             if (!entry?.policy) return
             kernel.applied(id, undefined, fact.revision, fact)
+        },
+        committed(id, base, revision, batch, view) {
+            // Cost fix D5: an accepted write made only of applied-call input replacements changes
+            // nothing the restore selection derives (its counter and block suppression), so a warm
+            // selection at `base` stays current at `revision` instead of re-deriving from full history
+            // on the next request. Any other record, or a retired record not provably an input
+            // replacement, leaves the selection to re-derive as before. "Applied-call" metadata is
+            // the selection's own discriminator: the record-graph reader routes exactly those records
+            // out of the graph (records/read.ts), whereas a journal-prune tool.input stays in it.
+            const input = (record: { kind?: string; field?: string; meta?: unknown } | undefined) =>
+                record?.kind === "replace" && record.field === "tool.input" &&
+                (record.meta as { kind?: unknown } | undefined)?.kind === "applied-call"
+            const byID = new Map(view.records.map((entry) => [entry.id, entry.record]))
+            if (batch.records.every(input) && (batch.retire ?? []).every((id) => input(byID.get(id))) &&
+                (batch.supersede ?? []).every((edge) => edge.ids.every((id) => input(byID.get(id)))))
+                restoreSelection.advance(id, base, revision, view)
         },
         queueDropped: options.queueDropped,
         async reconcile(event, facts, entry, observation) {

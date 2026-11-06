@@ -1,0 +1,136 @@
+## Reads of body fields on rows/fields not presented raw
+file.url | lib/messages/apply-management.ts:256 <anonymous> | policy:outside=4 | presented=5 | files=5
+reasoning.text | <no lib frame> | -:untagged=40 | presented=0 | files=2
+text.text | <no lib frame> | -:untagged=1515 policy:replaced=10 policy:omitted=48 | presented=34 | files=13
+text.text | lib/host/v2/application-accounting.ts:69 after | policy:replaced=56 policy:omitted=32 policy:outside=10 | presented=942 | files=19
+text.text | lib/host/v2/async.ts:163 classifyV2Callbacks | -:untagged=29 policy:replaced=429 policy:omitted=30 | presented=288 | files=14
+text.text | lib/host/v2/async.ts:188 classifyV2Callbacks | -:untagged=26 policy:replaced=415 policy:omitted=30 | presented=284 | files=14
+text.text | lib/host/v2/fork-regions.ts:49 sourceLaunch | policy:replaced=34 -:untagged=31 | presented=0 | files=3
+text.text | lib/host/v2/policy-view.ts:81 cleanSources | policy:omitted=351 policy:replaced=79 policy:outside=197 | presented=6879 | files=45
+text.text | lib/host/v2/records/compile.ts:542 compileRecordChange | policy:replaced=2 | presented=15 | files=7
+text.text | lib/host/v2/records/compile.ts:544 compileRecordChange | policy:replaced=2 | presented=15 | files=7
+text.text | lib/host/v2/records/read.ts:619 decodeRecordFacts | -:untagged=4 policy:replaced=44 | presented=0 | files=7
+text.text | lib/messages/apply-management.ts:256 <anonymous> | policy:outside=490 policy:replaced=412 -:untagged=19 | presented=13869 | files=61
+text.text | lib/messages/async-task-return.ts:1235 presentResolvedRegion | policy:replaced=80 | presented=232 | files=9
+text.text | lib/messages/async-task-return.ts:257 admitStructuralCandidate | -:untagged=4 | presented=0 | files=1
+text.text | lib/messages/async-task-return.ts:663 classifyAsyncTaskReturnPart | -:untagged=2 | presented=0 | files=1
+text.text | lib/messages/overflow-protection.ts:270 presentedPartContribution | -:untagged=7 | presented=5 | files=2
+text.text | lib/messages/overflow-protection.ts:271 presentedPartContribution | -:untagged=7 | presented=5 | files=2
+text.text | lib/messages/topology-adapter.ts:194 <anonymous> | policy:omitted=8 | presented=470 | files=24
+text.text | lib/messages/topology-adapter.ts:198 <anonymous> | policy:omitted=8 | presented=470 | files=24
+text.text | lib/token-utils.ts:500 collectMessageContents | policy:replaced=12 -:untagged=4 | presented=172 | files=12
+text.text | lib/token-utils.ts:501 collectMessageContents | policy:replaced=12 -:untagged=4 | presented=172 | files=12
+tool.attachments | <no lib frame> | -:untagged=275 | presented=0 | files=5
+tool.attachments | lib/messages/active-representation.ts:206 withAppliedCallPlaceholders | -:untagged=23 policy:omitted=3 | presented=105 | files=9
+tool.attachments | lib/messages/active-representation.ts:212 withAppliedCallPlaceholders | -:untagged=1 | presented=0 | files=1
+tool.attachments | lib/messages/active-representation.ts:228 withAppliedCallPlaceholders | -:untagged=80 | presented=57 | files=6
+tool.attachments | lib/messages/active-representation.ts:511 cloneToolPart | policy:outside=1 policy:replaced=4 | presented=5 | files=3
+tool.attachments | lib/messages/active-representation.ts:528 cloneToolPart | policy:replaced=565 policy:outside=1 cold:replaced=29 | presented=456 | files=27
+tool.attachments | lib/messages/apply-management.ts:255 <anonymous> | policy:replaced=394 policy:outside=27 cold:replaced=10 | presented=0 | files=20
+tool.attachments | lib/state/output-authority-candidate-render.ts:617 projectCandidateModelView | policy:replaced=130 policy:outside=6 cold:replaced=24 policy:omitted=6 -:untagged=8 | presented=13971 | files=55
+tool.error | <no lib frame> | -:untagged=2 | presented=0 | files=1
+tool.input | <no lib frame> | -:untagged=1352 policy:replaced=1 | presented=6 | files=11
+tool.input | lib/host/v2/applied-calls.ts:902 <anonymous> | -:untagged=1 | presented=0 | files=1
+tool.input | lib/messages/active-representation.ts:178 withAppliedCallPlaceholders | -:untagged=1 | presented=0 | files=1
+tool.input | lib/messages/active-representation.ts:179 withAppliedCallPlaceholders | -:untagged=1 | presented=0 | files=1
+tool.input | lib/messages/active-representation.ts:194 withAppliedCallPlaceholders | -:untagged=144 policy:replaced=5 policy:omitted=3 | presented=231 | files=15
+tool.input | lib/messages/active-representation.ts:195 withAppliedCallPlaceholders | -:untagged=144 policy:replaced=5 policy:omitted=3 | presented=231 | files=15
+tool.input | lib/messages/active-representation.ts:206 withAppliedCallPlaceholders | -:untagged=23 policy:replaced=4 policy:omitted=3 | presented=101 | files=9
+tool.input | lib/messages/active-representation.ts:212 withAppliedCallPlaceholders | -:untagged=1 | presented=0 | files=1
+tool.input | lib/messages/active-representation.ts:228 withAppliedCallPlaceholders | -:untagged=80 | presented=57 | files=6
+tool.input | lib/messages/active-representation.ts:233 <anonymous> | -:untagged=1 | presented=0 | files=1
+tool.input | lib/messages/active-representation.ts:511 cloneToolPart | policy:outside=1 | presented=11 | files=4
+tool.input | lib/messages/active-representation.ts:528 cloneToolPart | policy:outside=1 policy:replaced=6 | presented=1076 | files=29
+tool.input | lib/messages/apply-management.ts:255 <anonymous> | policy:outside=27 | presented=406 | files=20
+tool.input | lib/messages/async-task-return.ts:406 <anonymous> | -:untagged=2 | presented=0 | files=1
+tool.input | lib/state/output-authority-candidate-render.ts:617 projectCandidateModelView | policy:replaced=135 policy:outside=6 cold:replaced=5 policy:omitted=6 -:untagged=8 | presented=14672 | files=55
+tool.input | lib/state/output-authority-candidate-render.ts:618 projectCandidateModelView | policy:replaced=1 | presented=20 | files=4
+tool.input | lib/state/tool-cache.ts:100 syncToolCache | policy:replaced=15 policy:omitted=24 | presented=6117 | files=43
+tool.input | lib/state/tool-cache.ts:119 syncToolCache | policy:replaced=29 | presented=4205 | files=49
+tool.input | lib/token-utils.ts:457 extractToolContent | policy:replaced=41 policy:outside=1 | presented=10031 | files=49
+tool.input | lib/token-utils.ts:459 extractToolContent | policy:replaced=41 policy:outside=1 | presented=10031 | files=49
+tool.input | lib/token-utils.ts:461 extractToolContent | policy:replaced=41 policy:outside=1 | presented=10031 | files=49
+tool.input | lib/token-utils.ts:510 extractToolContent | policy:outside=1 | presented=7 | files=2
+tool.input | lib/token-utils.ts:512 extractToolContent | policy:outside=1 | presented=7 | files=2
+tool.input | lib/token-utils.ts:514 extractToolContent | policy:outside=1 | presented=7 | files=2
+tool.input | lib/tools/compress.ts:381 Object.execute | policy:replaced=1 | presented=231 | files=18
+tool.metadata | <no lib frame> | -:untagged=278 | presented=1 | files=6
+tool.metadata | lib/host/tool-binding.ts:189 asyncLaunchOf | -:untagged=49 policy:omitted=32 policy:replaced=6 | presented=1114 | files=15
+tool.metadata | lib/messages/active-representation.ts:206 withAppliedCallPlaceholders | -:untagged=23 policy:omitted=3 | presented=105 | files=9
+tool.metadata | lib/messages/active-representation.ts:212 withAppliedCallPlaceholders | -:untagged=1 | presented=0 | files=1
+tool.metadata | lib/messages/active-representation.ts:228 withAppliedCallPlaceholders | -:untagged=80 | presented=57 | files=6
+tool.metadata | lib/messages/active-representation.ts:511 cloneToolPart | policy:outside=1 policy:replaced=4 | presented=7 | files=4
+tool.metadata | lib/messages/active-representation.ts:528 cloneToolPart | policy:replaced=565 policy:outside=1 cold:replaced=29 | presented=488 | files=29
+tool.metadata | lib/messages/apply-management.ts:255 <anonymous> | policy:replaced=394 policy:outside=27 cold:replaced=10 | presented=2 | files=20
+tool.metadata | lib/messages/async-task-return.ts:372 <anonymous> | -:untagged=1 | presented=0 | files=1
+tool.metadata | lib/state/output-authority-candidate-render.ts:617 projectCandidateModelView | policy:replaced=130 policy:outside=6 cold:replaced=24 policy:omitted=6 -:untagged=8 | presented=14658 | files=55
+tool.metadata | lib/token-utils.ts:449 extractToolContent | policy:replaced=2 policy:outside=1 | presented=10116 | files=49
+tool.metadata | lib/token-utils.ts:471 extractToolContent | policy:replaced=2 policy:outside=1 | presented=9970 | files=49
+tool.output | <no lib frame> | -:untagged=1449 policy:replaced=1 | presented=8 | files=13
+tool.output | lib/host/v2/application-accounting.ts:70 after | policy:omitted=24 policy:replaced=52 | presented=1002 | files=18
+tool.output | lib/host/v2/policy-view.ts:87 cleanSources | policy:replaced=166 policy:omitted=137 policy:outside=7 | presented=4931 | files=40
+tool.output | lib/messages/active-representation.ts:206 withAppliedCallPlaceholders | -:untagged=23 policy:omitted=3 | presented=105 | files=9
+tool.output | lib/messages/active-representation.ts:212 withAppliedCallPlaceholders | -:untagged=1 | presented=0 | files=1
+tool.output | lib/messages/active-representation.ts:228 withAppliedCallPlaceholders | -:untagged=80 | presented=57 | files=6
+tool.output | lib/messages/active-representation.ts:511 cloneToolPart | policy:outside=1 policy:replaced=4 | presented=7 | files=4
+tool.output | lib/messages/active-representation.ts:528 cloneToolPart | policy:replaced=565 policy:outside=1 cold:replaced=29 | presented=480 | files=29
+tool.output | lib/messages/apply-management.ts:255 <anonymous> | policy:replaced=394 policy:outside=27 cold:replaced=10 | presented=2 | files=20
+tool.output | lib/messages/async-task-return.ts:393 <anonymous> | -:untagged=1 | presented=0 | files=1
+tool.output | lib/messages/async-task-return.ts:398 <anonymous> | -:untagged=1 | presented=0 | files=1
+tool.output | lib/state/output-authority-candidate-render.ts:617 projectCandidateModelView | policy:replaced=130 policy:outside=6 cold:replaced=24 policy:omitted=6 -:untagged=8 | presented=14008 | files=55
+tool.output | lib/token-utils.ts:466 extractToolContent | policy:replaced=2 policy:outside=1 | presented=9975 | files=49
+tool.output | lib/token-utils.ts:468 extractToolContent | policy:replaced=2 policy:outside=1 | presented=9970 | files=49
+tool.output | lib/token-utils.ts:469 extractToolContent | policy:replaced=2 policy:outside=1 | presented=9970 | files=49
+tool.output | lib/token-utils.ts:519 extractToolContent | policy:outside=1 | presented=7 | files=2
+tool.output | lib/token-utils.ts:521 extractToolContent | policy:outside=1 | presented=7 | files=2
+tool.output | lib/token-utils.ts:522 extractToolContent | policy:outside=1 | presented=7 | files=2
+
+## structuredClone of traced rows (rows copied, by state)
+<no lib frame> | -:untagged=64 policy:presented=57 policy:omitted=4 | files=8
+lib/host/v2/application-accounting.ts:62 after < lib/host/v2/application-accounting.ts:101 renderApplicationViews < lib/host/v2/accounting.ts:278 basis | policy:presented=2208 policy:omitted=12 | files=4
+lib/host/v2/application-accounting.ts:62 after < lib/host/v2/application-accounting.ts:101 renderApplicationViews < lib/host/v2/accounting.ts:615 value | policy:presented=3660 policy:outside=18 policy:omitted=40 | files=20
+lib/host/v2/application-accounting.ts:62 after < lib/host/v2/application-accounting.ts:101 renderApplicationViews | policy:presented=342 policy:omitted=12 policy:outside=4 | files=5
+lib/host/v2/cold-selection.ts:160 derive < lib/host/v2/cold-selection.ts:243 async <anonymous> < lib/host/v2/owner.ts:154 async <anonymous> | cold:presented=199 cold:omitted=24 | files=2
+lib/host/v2/cold-selection.ts:160 derive < lib/host/v2/cold-selection.ts:243 async <anonymous> | cold:presented=214 cold:omitted=2 | files=4
+lib/host/v2/policy-view.ts:133 blankSummaryFrame < lib/host/v2/policy-view.ts:157 placeCoreCarriers < lib/host/v2/policy-view.ts:435 readPolicyView | policy:omitted=54 | files=2
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/accounting.ts:314 async reprice < lib/host/v2/accounting.ts:366 async kernel | policy:presented=24 | files=3
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/accounting.ts:796 async Object.readBasis < lib/host/v2/floor.ts:289 async Object.floor | policy:presented=13 | files=1
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/accounting.ts:796 async Object.readBasis | policy:presented=6 | files=2
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/accounting.ts:808 async Object.revalue < lib/host/v2/accounting.ts:908 async coldValues | policy:presented=90 | files=2
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/accounting.ts:808 async Object.revalue < lib/host/v2/state-commit.ts:272 async revalue | policy:presented=116 policy:omitted=2 | files=2
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/accounting.ts:808 async Object.revalue | policy:presented=84 | files=1
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/command-services.ts:273 async Object.readMessages < lib/hooks.ts:1139 async <anonymous> | policy:presented=5 | files=1
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/command-services.ts:273 async Object.readMessages < lib/hooks.ts:1151 async <anonymous> | policy:presented=5 | files=1
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/command-services.ts:273 async Object.readMessages < lib/ipc-server.ts:232 async sessionCommand | policy:presented=108 | files=2
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/command-services.ts:273 async Object.readMessages | policy:presented=249 policy:omitted=8 | files=4
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/driver-services.ts:331 async Object.settle < lib/host/v2/owner.ts:151 async <anonymous> | policy:presented=19 policy:omitted=1 | files=2
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/driver-services.ts:368 async Object.preRender < lib/host/v2/request-driver.ts:520 async Object.preRender | policy:presented=29 | files=1
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/driver-services.ts:433 async render < lib/host/v2/driver-services.ts:567 async Object.reconcile | policy:presented=2753 policy:omitted=55 policy:outside=22 | files=25
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/driver-services.ts:433 async render < lib/host/v2/request-driver.ts:252 async capture | policy:presented=352 policy:omitted=4 | files=10
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/driver-services.ts:433 async render | policy:presented=41 policy:omitted=2 | files=3
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/driver-services.ts:506 async Object.restore < lib/host/v2/lifecycle.ts:364 async newEntry | policy:presented=2064 policy:outside=15 policy:omitted=22 | files=34
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/floor.ts:429 async Object.rebase < lib/host/v2/state-commit.ts:243 async commitIcmV2StateRebased | policy:presented=13 | files=1
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/records/tool-bridge.ts:133 async Object.readPolicyView < lib/host/v2/sweep.ts:69 async Object.prepare | policy:presented=49 | files=3
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/records/tool-bridge.ts:133 async Object.readPolicyView < lib/tools/compress.ts:192 async Object.execute | policy:outside=86 policy:presented=2017 policy:omitted=46 | files=23
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/records/tool-bridge.ts:133 async Object.readPolicyView < lib/tools/distill.ts:422 async Object.execute | policy:presented=586 policy:omitted=8 | files=10
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/records/tool-bridge.ts:133 async Object.readPolicyView < lib/tools/execute.ts:234 async Object.prepare | policy:outside=77 policy:presented=1928 policy:omitted=48 | files=23
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/records/tool-bridge.ts:133 async Object.readPolicyView < lib/tools/prune-shared.ts:142 async executePruneOperation | policy:presented=664 policy:omitted=7 policy:outside=6 | files=12
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/records/tool-bridge.ts:133 async Object.readPolicyView | policy:presented=732 policy:omitted=16 policy:outside=8 | files=11
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/state-commit.ts:229 async commitIcmV2StateRebased < lib/host/v2/floor.ts:413 async Object.floor | policy:presented=6 | files=1
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/withholding-recovery.ts:218 async Object.run < lib/host/v2/driver-services.ts:275 async Object.prepareRecords | policy:presented=266 policy:outside=4 | files=2
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/withholding-recovery.ts:218 async Object.run < lib/host/v2/driver-services.ts:294 async Object.prepareRecords | policy:presented=54 | files=2
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/withholding-recovery.ts:218 async Object.run < lib/host/v2/driver-services.ts:372 async Object.preRender | policy:presented=524 policy:omitted=4 | files=15
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/host/v2/withholding-recovery.ts:218 async Object.run | policy:presented=6 | files=1
+lib/host/v2/policy-view.ts:415 readPolicyView < lib/ipc-server.ts:232 async sessionCommand < lib/ipc-server.ts:378 async fetch | policy:presented=15 | files=1
+lib/host/v2/policy-view.ts:415 readPolicyView | policy:presented=5926 policy:outside=314 policy:omitted=527 | files=37
+lib/host/v2/withholding.ts:88 planWithholdingRecovery < lib/host/v2/floor.ts:298 Object.floor < lib/host/v2/request-driver.ts:587 async Object.floor | policy:presented=14 | files=1
+lib/host/v2/withholding.ts:88 planWithholdingRecovery < lib/host/v2/floor.ts:298 Object.floor | policy:presented=73 | files=2
+lib/host/v2/withholding.ts:88 planWithholdingRecovery < lib/host/v2/records/tool-bridge.ts:163 <anonymous> < lib/host/v2/records/tool-bridge.ts:81 beforeWrite | policy:presented=105 | files=2
+lib/host/v2/withholding.ts:88 planWithholdingRecovery < lib/host/v2/withholding-recovery.ts:226 Object.run < lib/host/v2/driver-services.ts:275 async Object.prepareRecords | policy:presented=266 policy:outside=4 | files=2
+lib/host/v2/withholding.ts:88 planWithholdingRecovery < lib/host/v2/withholding-recovery.ts:226 Object.run < lib/host/v2/driver-services.ts:294 async Object.prepareRecords | policy:presented=54 | files=2
+lib/host/v2/withholding.ts:88 planWithholdingRecovery < lib/host/v2/withholding-recovery.ts:226 Object.run < lib/host/v2/driver-services.ts:372 async Object.preRender | policy:presented=524 policy:omitted=4 | files=15
+lib/host/v2/withholding.ts:88 planWithholdingRecovery < lib/host/v2/withholding-recovery.ts:226 Object.run | policy:presented=6 | files=1
+lib/state/output-authority-candidate-render.ts:673 copyCandidateMessageForWrite < lib/commands/context.ts:237 analyzeTokens < lib/commands/context.ts:741 handleContextCommand | policy:presented=2 | files=1
+lib/state/output-authority-candidate-render.ts:674 copyCandidateMessageForWrite < lib/commands/context.ts:237 analyzeTokens < lib/commands/context.ts:741 handleContextCommand | policy:presented=2 | files=1
+lib/tools/compress.ts:1448 resolveRemovedMassRepresentation < lib/tools/compress.ts:1543 computeLiveRemoved < lib/tools/compress.ts:945 Object.execute | policy:presented=341 policy:omitted=19 -:untagged=7 | files=24
+lib/tools/compress.ts:192 Object.execute | -:untagged=27 | files=1

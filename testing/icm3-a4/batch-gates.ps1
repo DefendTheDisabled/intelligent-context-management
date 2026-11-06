@@ -1,0 +1,59 @@
+# Author: Partner-Opus 2026-11-06T05:05-06:00
+# A4 gate batch: sequential timed runs for one or more sizes, each arm on its own fresh copy of the
+# post-setup DB. Run ONLY inside a granted ISC timing/memory claim. Writes a batch ledger.
+param(
+  [Parameter(Mandatory)][string[]]$Sizes,          # e.g. g1k,g5k
+  [string[]]$Steps = @('icm','noop','stock','v1','icm','v1','lean'),
+  [string]$Tag = 'b1',
+  [string]$PlanSuffix = ''                         # e.g. -live: plans\<size>-live.json for icm/lean/prof/plant/v1 steps
+)
+$ErrorActionPreference = 'Stop'
+# pwsh -File passes "a,b" as one string; split comma lists here.
+$Sizes = @($Sizes | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$Steps = @($Steps | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$root = 'C:\ai-work\testing\_test-runs\icm3-a4-main'
+$here = $PSScriptRoot
+$ledger = "$root\results\batch-$Tag.ndjson"
+function Note($o) { Add-Content -LiteralPath $ledger -Value ($o | ConvertTo-Json -Compress) }
+function Fresh($src, $dst) {
+  Get-ChildItem -LiteralPath "$root\db" -Filter "$(Split-Path $dst -Leaf)*" -ErrorAction SilentlyContinue | Remove-Item -Force
+  Copy-Item -LiteralPath $src -Destination $dst -Force
+  foreach ($x in '-wal','-shm') { if (Test-Path -LiteralPath "$src$x") { Copy-Item -LiteralPath "$src$x" -Destination "$dst$x" -Force } }
+}
+foreach ($n in $Sizes) {
+  $i = 0
+  foreach ($step in $Steps) {
+    $i++
+    $t0 = Get-Date
+    $load = (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average
+    $free = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
+    $label = "$n-$Tag-$step$i"
+    try {
+      switch -Regex ($step) {
+        '^(icm|lean|noop|prof|plant-.+)$' {
+          $db = "$root\db\run-$label.db"; Fresh "$root\db\$n.db" $db
+          $arm = if ($step -eq 'noop') { 'noop' } else { 'icm' }
+          $planFile = if ($step -eq 'noop') { "$root\plans\$n-noop.json" } else { "$root\plans\$n$PlanSuffix.json" }
+          $cfg = if ($step -eq 'lean') { 'lean' } else { 'prod' }
+          $plant = if ($step -like 'plant-*') { $step.Substring(6) } else { '' }
+          $r = & "$here\run-a4.ps1" -Label $label -Phase measure -Arm $arm -Plan $planFile -Database $db -Config $cfg -Plant $plant -CpuProf:($step -eq 'prof') 2>&1 | Out-String
+        }
+        '^stock$' {
+          $db = "$root\db\run-$label.db"; Fresh "$root\db\$n-stock.db" $db
+          $r = & "$here\run-a4.ps1" -Label $label -Phase measure -Arm stock -Plan "$root\plans\$n-stock.json" -Database $db 2>&1 | Out-String
+        }
+        '^v1$' {
+          $r = & "$here\run-a4v1.ps1" -Label $n -Plan "$root\plans\$n$PlanSuffix.json" -Source "$root\db\$n.db" -Stage measure -FlushMs 3000 2>&1 | Out-String
+        }
+      }
+      $m = [regex]::Matches($r, 'A4(V1)?_RESULT (\S+)') | Select-Object -Last 1
+      $result = if ($m) { $m.Groups[2].Value } else { (Get-ChildItem -LiteralPath $root -Filter "result-$label-*.json" | Sort-Object LastWriteTime | Select-Object -Last 1).FullName }
+      Note ([ordered]@{ size=$n; step=$step; label=$label; started=$t0.ToString('o'); seconds=[int]((Get-Date)-$t0).TotalSeconds; cpuLoadBefore=$load; freeGB=$free; result=$result; tail=($r.Split("`n") | Select-Object -Last 3) -join ' | ' })
+    } catch {
+      Note ([ordered]@{ size=$n; step=$step; label=$label; started=$t0.ToString('o'); error=$_.Exception.Message })
+    }
+    # measured DB copies are disposable once the result exists
+    Get-ChildItem -LiteralPath "$root\db" -Filter "run-$label.db*" -ErrorAction SilentlyContinue | Remove-Item -Force
+  }
+}
+"batch $Tag done: $ledger"

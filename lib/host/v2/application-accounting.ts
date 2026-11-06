@@ -59,18 +59,31 @@ export function renderApplicationViews(
                 state.overflowWithheldRegionKeys.add(key); state.overflowWithheldRegions.set(key, region)
             }
         }
-        const messages = structuredClone(input.basis.mapped.messages)
-        for (const message of messages) {
-            message.parts = message.parts.filter((part) => part.type !== "reasoning" || !message.host?.row.reasoningDropped)
-            for (const part of message.parts) {
+        // S1: copy-on-write over the shared raw basis, not a whole-session clone. A message is
+        // copied only when its counting form differs from raw: dropped reasoning removed, native
+        // reasoning metadata mirrored to `openai`, echoed labels stripped. Unchanged messages are the
+        // raw objects, which `applyManagement` and the writers below never modify in place.
+        const strip = input.basis.view.template !== null
+        const messages = input.basis.mapped.messages.map((message) => {
+            let parts: WithParts["parts"] | undefined
+            const kept = message.host?.row.reasoningDropped
+                ? message.parts.filter((part) => part.type !== "reasoning") : message.parts
+            if (kept !== message.parts) parts = kept
+            kept.forEach((part, index) => {
+                let next: typeof part | undefined
                 if (part.type === "reasoning" && (part as any).metadata?.native)
-                    (part as any).metadata.openai = (part as any).metadata.native
-                if (input.basis.view.template !== null) {
-                    if (part.type === "text") part.text = stripIcmMessageIdTags(part.text)
-                    if (part.type === "tool" && part.state.status === "completed") part.state.output = stripIcmMessageIdTags(part.state.output)
+                    next = { ...part, metadata: { ...(part as any).metadata, openai: (part as any).metadata.native } } as typeof part
+                else if (strip && part.type === "text") {
+                    const text = stripIcmMessageIdTags(part.text)
+                    if (text !== part.text) next = { ...part, text }
+                } else if (strip && part.type === "tool" && part.state.status === "completed") {
+                    const output = stripIcmMessageIdTags(part.state.output)
+                    if (output !== part.state.output) next = { ...part, state: { ...part.state, output } }
                 }
-            }
-        }
+                if (next) (parts ??= [...kept])[index] = next
+            })
+            return parts ? { ...message, parts } : message
+        })
         applyManagement(state, logger, { ...config, tools: { ...config.tools, settings: {
             ...config.tools.settings, appliedCallPlaceholders: false,
         } } }, messages, { overflowCounter: input.counter })

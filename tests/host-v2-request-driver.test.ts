@@ -1302,7 +1302,7 @@ test("M2b notice delta: absence from an incomplete observation is not raw deleti
     assert.equal(state.noticeDelivery.restartPhaseDue, true)
 })
 
-test("M2b prepared serializer captures before its first I/O await, retaining the final canonical fields", async () => {
+test("M2b prepared serializer (cost fix D3): compact JSON written after the hook's turn, never on it", async () => {
     const log = new Logger(false, "all", false)
     let captured: string | undefined
     ;(log as any).logDir = "unused-by-the-controlled-publisher"
@@ -1312,21 +1312,69 @@ test("M2b prepared serializer captures before its first I/O await, retaining the
     }
     const request = {
         system: [{ type: "text", text: "final system" }],
-        messages: [],
+        messages: [{ role: "user", content: [{ type: "text", text: "line one\nline two" }] }],
         tools: [{ name: "final-tool" }],
     }
-    const expected = JSON.stringify(request, null, 2)
-    const writing = log.savePreparedRequest(SESSION, request)
-    request.system[0].text = "later adapter change"
-    await writing
-    assert.equal(captured, expected)
-    assert.ok(captured!.includes("final-tool"))
+    const stringify = JSON.stringify
+    let serializedOnCallerTurn = 0, onCallerTurn = true
+    JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+        if (onCallerTurn && args[0] === request) serializedOnCallerTurn++
+        return stringify(...args)
+    }) as typeof JSON.stringify
+    let writing: Promise<void>
+    try {
+        writing = log.savePreparedRequest(SESSION, request)
+        // Microtasks the hook's own awaits would drain still run before serialization.
+        await Promise.resolve(); await Promise.resolve()
+        assert.equal(serializedOnCallerTurn, 0, "the hook's turn does no serialization")
+        assert.equal(captured, undefined, "nothing is written before the hook's turn ends")
+        onCallerTurn = false
+        await writing
+    } finally {
+        JSON.stringify = stringify
+    }
+    // Compact, one line per snapshot, and a faithful parse of the final request.
+    const written = captured as unknown as string // narrowed by the earlier undefined check
+    assert.equal(written, stringify(request))
+    assert.equal(written.includes("\n"), false, "compact JSON: newlines in content stay escaped")
+    assert.deepEqual(JSON.parse(written), request)
     log.snapshotMode = "off"
     captured = undefined
     await log.savePreparedRequest(SESSION, request)
     assert.equal(captured, undefined)
 })
 
+test("M2b prepared (cost fix D3): the real prepared hook neither serializes nor waits for the snapshot publisher", async () => {
+    const h = await harness()
+    const a = await h.run("msg_d3_snapshot", { deferPrepared: true })
+    h.config.snapshots = "all"
+    let calls = 0
+    ;(h.log as any).savePreparedRequest = (_id: string, request: unknown) => {
+        calls++
+        assert.equal(request, a.prepared.request, "the final request is handed over as is")
+        return new Promise<void>(() => {}) // a publisher that never finishes
+    }
+    const outcome = await Promise.race([
+        h.driver.hooks.prepared(a.prepared).then(() => "returned"),
+        new Promise((resolve) => setTimeout(() => resolve("blocked"), 2000)),
+    ])
+    assert.equal(outcome, "returned", "prepared does not await the snapshot")
+    assert.equal(calls, 1)
+})
+test("M2b prepared (cost fix D3): the hook returns without waiting for a slow snapshot publisher", async () => {
+    const log = new Logger(false, "all", false)
+    ;(log as any).logDir = "unused-by-the-controlled-publisher"
+    let release!: () => void, published = false
+    ;(log as any).saveSnapshot = async () => { await new Promise<void>((resolve) => { release = resolve }); published = true }
+    const writing = log.savePreparedRequest(SESSION, { messages: [] })
+    // The caller's `void` contract: a publisher still blocked does not hold the returned hook.
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(published, false, "the publisher is still blocked")
+    release()
+    await writing
+    assert.equal(published, true)
+})
 test("M2b inject binding: a native subagent hold suppresses the task-fold suggestion", async () => {
     setHostToolBinding(V2_HOST_BINDING)
     try {

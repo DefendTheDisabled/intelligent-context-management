@@ -120,6 +120,10 @@ process.env.XDG_CACHE_HOME = join(ownTemp, "cache")
 // Presence marker: lets the guard test distinguish "preload ran" from "this file happened to set
 // its own XDG", which are indistinguishable from the value alone.
 process.env.ICM_TEST_XDG_ISOLATED = "1"
+// Cost fix S1: raw policy-basis rows are shared, not cloned, so every test run freezes the rows
+// `mapRows` creates and any in-place writer throws (`lib/host/v2/evidence.ts` `sealRawRows`).
+// Set `ICM_TEST_RAW_FREEZE=0` only to bisect a failure; the guard test asserts it is on.
+if (process.env.ICM_TEST_RAW_FREEZE === undefined) process.env.ICM_TEST_RAW_FREEZE = "1"
 
 // Best-effort teardown. A locked handle on Windows must not fail the run, and by `exit` every
 // pending fire-and-forget write is moot regardless. Recursive removal deletes a link inside the
