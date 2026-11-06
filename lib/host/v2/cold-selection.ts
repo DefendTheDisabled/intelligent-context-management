@@ -49,6 +49,7 @@ const unconfirmed = (launches: ReadonlyMap<string, unknown>) => {
     return false
 }
 const tuple = (facts: PreRenderFacts) => JSON.stringify([facts.agent, facts.model.providerID, facts.model.id, facts.apiModelID])
+const RECORDS_CURRENT = Symbol("records-current")
 const noJournal = () => ({ changes: [], postReadingOutputGrowth: 0, postReadingRegionGrowth: 0,
     compressionUndoGrowth: 0, restoredOutputGrowth: 0 })
 
@@ -63,7 +64,7 @@ function selection(state: NonNullable<IcmV2OwnerSession["policy"]>): AppliedCall
 /** No owner, publication, getter alias, writer, phase clock or retained raw material. The
  * local state is a read-model for the SAME public M1b and v1 kernels the real owner uses. */
 async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerSession | undefined,
-    current: () => void, preparedView?: View): Promise<AppliedCallSelection> {
+    current: () => void, preparedView?: View, recordsCurrent = false): Promise<AppliedCallSelection> {
     const { context, config, logger } = options
     const latest = preparedView ?? await context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
     current()
@@ -129,7 +130,13 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     // A complete zero-record census proves an empty product graph. On that arm
     // the read-model's initial empty suppression list is established, not a fallback;
     // there is no reason to pull full history just to render an observed empty graph.
-    if (view.records.length) {
+    // Cost fix D5: when `quiet` proved the warm slot has already observed these exact records
+    // (same tuple, accounting presentation and record revision) and only the reading's counter or
+    // identity must be re-established, the warm graph and its suppression are current. The record
+    // branch below would rebuild the same suppression from full history (O(stored) per request,
+    // twice after a re-enrollment), so it is skipped. A reset owed by the load still rebuilds.
+    const recordsKnown = recordsCurrent && !!warm?.policy && !loaded.resetOwed && latest.revision === facts.revision
+    if (view.records.length && !recordsKnown) {
         const bodies = await context.bodies(facts.sessionID, undefined, { presented: false })
         current()
         const mapped = mapRows(facts.sessionID, scopeHandoverBodies(view, bodies, handover) as unknown as readonly StoredRow[], view.rows,
@@ -173,7 +180,10 @@ export function createIcmV2RestoreSelection(options: Options) {
         const slot = options.getSlot(id)
         if (slot) { warm.delete(slot); forkSettled.delete(slot) }
     }
-    const quiet = async (facts: PreRenderFacts, slot: IcmV2OwnerSession | undefined) => {
+    /** A selection when the warm slot proves it; RECORDS_CURRENT when only the reading's counter or
+     * identity is unproved (the records gate passed); undefined when the records are not proved. */
+    const quiet = async (facts: PreRenderFacts, slot: IcmV2OwnerSession | undefined):
+        Promise<AppliedCallSelection | typeof RECORDS_CURRENT | undefined> => {
         if (!slot?.policy || slot.reconcilePending) return
         const known = warm.get(slot), state = slot.policy
         if (!known || known.tuple !== tuple(facts) || !sameAccountingPresentation(slot.accounting, facts.revision) ||
@@ -183,15 +193,15 @@ export function createIcmV2RestoreSelection(options: Options) {
         const saved = state.acceptedReadingBinding
         const forward = state.ordinaryRequestObservations.get(reading.assistantMessageID)
         const identity = saved?.reading.messageId === reading.assistantMessageID ? saved.identity : forward
-        if (!identity || identity.providerId !== facts.model.providerID || identity.modelId !== facts.model.id) return
-        if (forward === null || (forward && (forward.providerId !== identity.providerId || forward.modelId !== identity.modelId))) return
+        if (!identity || identity.providerId !== facts.model.providerID || identity.modelId !== facts.model.id) return RECORDS_CURRENT
+        if (forward === null || (forward && (forward.providerId !== identity.providerId || forward.modelId !== identity.modelId))) return RECORDS_CURRENT
         const identities = [identity, { ...identity, apiModelId: null }]
         for (const candidate of identities) await options.ordinaryCounters.prepareFor(candidate)
         const active = unwrapCounter(activeOrdinaryCounter(state))
         // This is a discrimination proof, not last-request-counter reuse: every possible
         // same-model API/null reading resolution must choose the actual active arithmetic.
         if (identities.some((candidate) => !ordinaryBodyCounterDescriptorsEqual(active,
-            options.ordinaryCounters.resolvePreferred(candidate)))) return
+            options.ordinaryCounters.resolvePreferred(candidate)))) return RECORDS_CURRENT
         return selection(state)
     }
     return {
@@ -235,7 +245,9 @@ export function createIcmV2RestoreSelection(options: Options) {
                 }
                 next.operation?.finish()
                 if (!enabled) return
-                const value = await quiet(facts, slot) ?? await derive(options, facts, slot, current, prepared)
+                const quick = await quiet(facts, slot)
+                const value = quick !== undefined && quick !== RECORDS_CURRENT ? quick
+                    : await derive(options, facts, slot, current, prepared, quick === RECORDS_CURRENT && !needsRecordCheck)
                 current()
                 next.value = value
                 } finally { next.operation?.finish() }
@@ -254,6 +266,18 @@ export function createIcmV2RestoreSelection(options: Options) {
             const slot = options.getSlot(facts.sessionID), prepared = pending.get(facts.sessionID)
             if (slot?.policy && prepared?.facts === facts && prepared.value)
                 warm.set(slot, { tuple: tuple(facts), presentation: slot.accounting?.recordRevision ?? slot.accounting?.presentationRevision })
+        },
+        /** Cost fix D5: ICM's own accepted write that changed no record the selection depends on
+         * (applied-call `tool.input` replacements) keeps a warm slot current. `view` is the CAS base
+         * the write was built from: when none of its records was created or retired after the warm
+         * proof's record revision, the records at `revision` are the proved ones plus this write. */
+        advance(id: Session.ID, base: number, revision: number,
+            view: { readonly revision: number; readonly records: readonly { readonly createdSeq: number; readonly retired?: { readonly rev: number } }[] }) {
+            const slot = options.getSlot(id), known = slot && warm.get(slot)
+            if (!slot || !known || known.presentation === undefined || view.revision !== base) return
+            const proved = known.presentation
+            if (view.records.some((record) => record.createdSeq > proved || (record.retired && record.retired.rev > proved))) return
+            warm.set(slot, { ...known, presentation: revision })
         },
         invalidate,
         forget: invalidate,
