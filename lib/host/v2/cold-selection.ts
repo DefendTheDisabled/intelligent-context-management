@@ -15,7 +15,7 @@ import { mapRows, type StoredRow } from "./evidence"
 import { loadContextRuntime } from "./capability"
 import { enrollmentReading, loadIcmV2State } from "./loaded-state"
 import { applyPolicyHistory, resetCompactedPolicy, restorePolicyHistory } from "./lifecycle"
-import { readPolicyRecordGraph, policyRecords } from "./records/read"
+import { readPolicyRecordGraph, readRecordHistory, policyRecords } from "./records/read"
 import { CorePreInstallRefusal } from "./records/errors"
 import type { AppliedCallSelection, SelectAppliedCalls } from "./applied-call-policy"
 import type { ContextDomain, PreRenderFacts, View } from "./owner-contract"
@@ -132,8 +132,11 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
             loaded.state.importedCompanions.filter((seq) => handover === null || seq >= handover))
         const foreign = forkRegionCensus(view, warm?.forkRegionLaunches, mapped).orphaned
         const readable = foreign.size ? { ...view, records: view.records.filter((entry) => !foreign.has(entry.id)) } : view
-        // The population projection remains M1b's; no new codec. (A second, discarded whole-history
-        // decode here served only its throw; the warm policy read keeps that refusal: necessity R4.)
+        // Historical decoding and the population projection remain M1b's; no new codec. The history
+        // decode is not a duplicate (necessity R4, disproved): it is the cold path's own historical
+        // D/O certification, without which a retired summary hide would render a legacy projection
+        // the history cannot certify (host-v2-suppression-producer).
+        readRecordHistory(readable, mapped, loaded.state.blockLabelHighWater)
         const graph = readPolicyRecordGraph(readable, mapped, loaded.state.blockLabelHighWater,
             policyRecords(view, await loadContextRuntime()).filter((entry) => !foreign.has(entry.id)))
         current()

@@ -463,8 +463,10 @@ test("W-HELPER: author is kept, the first attempt's delta is not carried, invali
 // ─────────────────────────── the lifecycle, through the real owner ───────────────────────────
 
 interface Hooks {
-    /** Inside the reaction's `readings` await, after its first read: a concurrent writer lands here. */
-    readings?: () => Promise<void> | void
+    /** One-shot, after the reaction's next view read returns (its captured head), before it loads,
+     * derives or commits: a concurrent writer lands here. (Necessity R12 removed the reconcile's
+     * debug-only readings() await that used to host this race; the window is the same.) */
+    afterView?: () => Promise<void> | void
     /** Ahead of Core's answer to the Nth K-8-bearing commit the lifecycle sends (1-based). */
     beforeCommit?: (n: number) => Promise<void> | void
     /** After Core accepted the Nth commit, before the plugin continues. */
@@ -499,11 +501,9 @@ function fixture(
         view: async (session, options) => {
             const view = await core.domain.view(session, options)
             reads.push(view.revision)
+            const after = hooks.afterView
+            if (after) { hooks.afterView = undefined; await after() }
             return hooks.view ? hooks.view(view) : view
-        },
-        readings: async (session, options) => {
-            await hooks.readings?.()
-            return core.domain.readings(session, options)
         },
         commit: async (session, input) => {
             if (!input.state) return core.domain.commit(session, input)
@@ -749,8 +749,8 @@ test("M2fix S6: a no-write race retries dead-queue, population and history publi
 test("W-LIFE: a lost CAS rebases once; the repair is recomputed on fresh K-8 and newer slots survive, in memory too", async () => {
     const { h, entry } = await warm()
     let competing = -1
-    h.hooks.readings = async () => {
-        h.hooks.readings = undefined
+    h.hooks.afterView = async () => {
+        h.hooks.afterView = undefined
         competing = await write(h.core, (state) => {
             state.stats = { manageTokenCounter: 41, totalManageTokens: 99 }
             state.managementCycleCount = 14
@@ -791,8 +791,8 @@ test("W-LIFE: the repair is recomputed against fresh state, not copied from the 
     // A checkpoint landed: the init-control record now belongs to an earlier epoch. The first
     // attempt (boundary-gone) would have restored the used latch to false; against the fresh
     // epoch the record is simply stale, and the latch the checkpoint left alone stays.
-    h.hooks.readings = async () => {
-        h.hooks.readings = undefined
+    h.hooks.afterView = async () => {
+        h.hooks.afterView = undefined
         await write(h.core, (state) => {
             state.checkpointEpoch = 1
             state.initManagementUsedThisEpoch = true
@@ -809,8 +809,8 @@ test("W-LIFE: the repair is recomputed against fresh state, not copied from the 
 
 test("W-LIFE: when the concurrent writer already converged, the rebase writes nothing", async () => {
     const { h, entry } = await warm()
-    h.hooks.readings = async () => {
-        h.hooks.readings = undefined
+    h.hooks.afterView = async () => {
+        h.hooks.afterView = undefined
         await write(h.core, (state) => {
             state.initControlRecord = null
             state.stats = { manageTokenCounter: 30, totalManageTokens: 90 }
@@ -900,8 +900,8 @@ test("W-LIFE: a no-write reaction that a warm writer overtakes never lowers the 
     const startRevision = entry.latestViewRevision!
     let newer: IcmV2State | undefined
     let committed = -1
-    h.hooks.readings = async () => {
-        h.hooks.readings = undefined
+    h.hooks.afterView = async () => {
+        h.hooks.afterView = undefined
         // A warm writer commits and installs what it committed in the same synchronous step.
         committed = await write(h.core, (state) => {
             state.stats = { manageTokenCounter: 41, totalManageTokens: 99 }

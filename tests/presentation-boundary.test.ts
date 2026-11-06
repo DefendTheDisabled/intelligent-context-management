@@ -98,7 +98,9 @@ const COUNTING_VALUATION = [
     "lib/host/v2/canonical-counting.ts#canonicalCountingView",
     "lib/host/v2/application-accounting.ts#render",
     "lib/host/v2/application-accounting.ts#applicationCountingView",
-    "lib/host/v2/accounting.ts#project",
+    // R5 (necessity): project's floor-only correlation clone, built lazily on first use; it strips
+    // floor suffixes from its own structuredClone of the view's messages only.
+    "lib/host/v2/accounting.ts#correlated",
     "lib/host/v2/accounting.ts#value",
     // Actual accepted-revision products remain detached; host-v2-floor's R81 writable-input witness.
     "lib/host/v2/accounting.ts#revalue",
@@ -282,7 +284,7 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
     it("pins the exact mutation sites, with counts", () => {
         assert.deepEqual(tally(scan(findMutationsInSource)), [
             // --- detached counting/valuation, not provider-presentation authorities ---
-            "lib/host/v2/accounting.ts#project×1",
+            "lib/host/v2/accounting.ts#correlated×1",
             "lib/host/v2/accounting.ts#revalue×1",
             "lib/host/v2/accounting.ts#value×1",
             "lib/host/v2/application-accounting.ts#applicationCountingView×1",
