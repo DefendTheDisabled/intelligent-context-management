@@ -1362,7 +1362,13 @@ test("T-077 hidden compress carrier remains historical evidence; suppression and
     f.driver.invalidate(SESSION)
     await f.pre()
     assert.equal((await f.shownInput()).content.summary, product)
+    // fu2: suppression is decided per render, as v1 does. A block that renders again shrinks the
+    // selector's set; the reconciler raises on the changed set alone (no lifecycle invalidation)
+    // and the call is placeholdered again, so the saving returns before any restart.
     f.setSuppressed(new Set())
+    await f.pre()
+    await f.quiesce()
+    assert.equal((await f.shownInput()).content.summary, appliedSummaryPlaceholder(1))
     f.driver.invalidate(SESSION)
     await f.quiesce()
     f.cfg.tools.settings.appliedCallPlaceholders = false
