@@ -321,14 +321,20 @@ const FRAGMENT_NOT_FOUND: CallIdFragmentResolution = { kind: "not-found" }
  * THE DETAILED RESOLVER. Precedence is byte-identical to the string-or-null projection below:
  * exact-stripped, exact-raw, prefix-stripped, prefix-raw, and the FIRST attempt with any hit at
  * all decides — a two-hit exact match is `ambiguous` and never falls through to a prefix attempt
- * that might have found one. A fragment below the floor cannot name anything and reports
- * `not-found`, the same zero-match verdict the projection renders as `null`.
+ * that might have found one.
+ *
+ * THE FLOOR BOUNDS PREFIXES, NOT IDENTITIES. A prefix shorter than six characters cannot name
+ * anything and reports `not-found`. An EXACT match below the floor still resolves, because the mint
+ * produces exactly that fragment for a stripped ID shorter than six characters ("it mints as
+ * itself"); refusing it would publish a ref that can never reach the output that minted it. The
+ * empty fragment names nothing.
  */
 export function resolveCallIdFragmentDetailed(
     fragment: string,
     siblingCallIDs: readonly string[],
 ): CallIdFragmentResolution {
-    if (fragment.length < CALL_ID_FRAGMENT_MIN_LENGTH) return FRAGMENT_NOT_FOUND
+    if (fragment.length === 0) return FRAGMENT_NOT_FOUND
+    const prefixesAllowed = fragment.length >= CALL_ID_FRAGMENT_MIN_LENGTH
     const attempt = (
         project: (id: string) => string,
         matches: (projected: string) => boolean,
@@ -343,8 +349,9 @@ export function resolveCallIdFragmentDetailed(
     for (const run of [
         () => attempt(stripCallIdPrefix, exact),
         () => attempt((id) => id, exact),
-        () => attempt(stripCallIdPrefix, prefix),
-        () => attempt((id) => id, prefix),
+        ...(prefixesAllowed
+            ? [() => attempt(stripCallIdPrefix, prefix), () => attempt((id) => id, prefix)]
+            : []),
     ]) {
         const hit = run()
         if (hit !== undefined) return hit

@@ -345,6 +345,13 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     if (output.kind === "output-not-found") {
                         throw new Error(`preserve ref ${ref}: no match`)
                     }
+                    // A fragment the grammar cannot classify that also names no output: the same
+                    // invalid verdict as above, now reached only after lookup and the parent gates.
+                    if (output.kind === "invalid-ref") {
+                        throw new Error(
+                            `preserve ref ${ref}: not a valid message ref or synchronous tool-output compound ref`,
+                        )
+                    }
                     if (!preserveCallIds.has(output.callID)) {
                         preserveCallIds.add(output.callID)
                         // §3.4 — a bounded DIAGNOSTIC label, never identity or policy evidence:
