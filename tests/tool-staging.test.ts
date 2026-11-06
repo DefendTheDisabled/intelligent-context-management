@@ -1732,6 +1732,46 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
         })
     }
 
+    // D-11 (fu1): Core's hook wrapper stops waiting on an over-budget hook without cancelling it, so a
+    // late floor observation can add an accepted batch's degrades, or a late `prepared` can drain the
+    // counter, while this session's execute persists. The CB-3 fixture gives the attempt one degrade.
+    async function runExecuteCommitting(state: any, messages: any[], commitPolicyGraph: () => Promise<void>) {
+        acceptExecutionReading(state, messages)
+        const { logger } = capturingLogger()
+        const client = makeClient(messages, { prompts: [] as string[] })
+        const execute = createExecuteTool({ client, config: makeConfig(), workingDirectory: "", logger,
+            getState: () => state, commitPolicyGraph } as any) as any
+        return execute.execute({}, { sessionID: null as any, messageID: "a3" })
+    }
+
+    it("D-11: degrades another writer adds while the attempt persists survive its refusal; its own is withdrawn", async () => {
+        const state = makeState()
+        stagedPrune(state)
+        let seen = -1
+        await assert.rejects(() => runExecuteCommitting(state, unidentifiableExecutePart(), async () => {
+            seen = state.pendingDegradeWarnings
+            state.pendingDegradeWarnings += 2 // a late floor observation installs an accepted degraded batch
+            throw new CorePreInstallRefusal("planted refusal")
+        }), (error: unknown) => error instanceof CorePreInstallRefusal)
+        assert.equal(seen, 0, "the attempt's unlanded CB-3 degrade is held out of the counter")
+        assert.equal(state.pendingDegradeWarnings, 2, "the other writer's degrades survive the withdrawal")
+        assert.equal(state.stagedOps.length, 1, "nothing applied")
+    })
+
+    it("D-11: a drain while the attempt persists reports only landed degrades; the attempt's lands once on acceptance", async () => {
+        const state = makeState()
+        stagedPrune(state)
+        state.pendingDegradeWarnings = 3 // earlier landed degrades awaiting the drain
+        let drained = -1
+        await runExecuteCommitting(state, unidentifiableExecutePart(), async () => {
+            drained = state.pendingDegradeWarnings
+            state.pendingDegradeWarnings = 0 // a late `prepared` drains into one operator warning
+        })
+        assert.equal(drained, 3, "the drain sees no unlanded degrade")
+        assert.equal(state.stagedOps.length, 0, "the queue applied")
+        assert.equal(state.pendingDegradeWarnings, 1, "the attempt's degrade is counted once, after Core accepted it")
+    })
+
     it("POSITIVE CONTROL: a resolvable authoring part binds and emits no degrade signature", async () => {
         // The same execute, differing only in whether the authoring part is uniquely
         // identifiable. Without this the two cases above could pass on a build where execute
