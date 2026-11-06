@@ -210,7 +210,10 @@ export function createToolOutputRefResolver(deps: {
  * `ambiguous` when the fragment names more than one output. The caller refuses it with its identity
  * text: two CallIDs whose stripped forms coincide mint one fragment, and the admission map keeps
  * only one binding for it, so letting that binding answer would stage an output the agent did not
- * single out.
+ * single out. The same verdict covers a minted fragment that is also another sibling's whole raw
+ * CallID (`resolveCallIdFragmentDetailed`'s capture rule): compress `preserve` and promotion read
+ * identity without the admission map, so this one verdict is what keeps them from naming the wrong
+ * output.
  */
 export function bodyToolLane(
     resolver: ToolOutputRefResolver,

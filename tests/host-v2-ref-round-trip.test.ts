@@ -339,6 +339,78 @@ it("round trip: identical stripped forms publish one ref for two outputs, and ev
     } finally { await h.close() }
 })
 
+// ------------------------------------------------------------------------------------------------
+// The exact-raw capture: a doubly-prefixed CallID mints a fragment that is a sibling's whole raw
+// CallID. Before the capture rule, compress `preserve` and an unmapped promote named the SIBLING.
+// ------------------------------------------------------------------------------------------------
+
+const COLLIDE = ["call_call_abcdef111", "call_abcdef", "call_call_abcdeg222"] as const
+
+async function collisionFixture(change?: (config: any) => void) {
+    const h = await createA3Fixture({ carrier: "allow", change })
+    await h.prepare("msg_rt_warm")
+    appendOutputs(h, "msg_rt_collide", COLLIDE)
+    appendOutputs(h, "msg_rt_filler", [])
+    const state = await render(h, "msg_rt_render")
+    const at = (fragment: string) => `${state.messageRefs.byRawId.get("msg_rt_collide")}-${fragment}`
+    // [ref ICM publishes, the CallID that minted it]; literals, not computed by the code under test.
+    const captured = at("call_abcdef"), others = [[at("abcdef"), COLLIDE[1]], [at("call_abcdeg"), COLLIDE[2]]] as const
+    return { h, state, at, captured, others }
+}
+
+it("round trip: a captured minted ref is refused on every surface; it never names the sibling whose raw CallID it spells", async () => {
+    const { h, state, captured, others } = await collisionFixture()
+    try {
+        const tools = enumerated(h, "tools")
+        for (const ref of [captured, ...others.map(([ref]) => ref)]) assert.ok(tools.includes(ref), `PREMISE: enumerate publishes ${ref}`)
+        assert.equal(state.manageableIdMap.get(captured), COLLIDE[0], "PREMISE: admission binds the captured ref to its mint owner")
+
+        await assert.rejects(() => createPruneTool(h.toolContext).execute({ ids: [captured] }, h.invocation("msg_rt_render", "call_rt_cap_p")),
+            (error: any) => { assert.match(String(error?.message), new RegExp(`Failed: ${captured}: no matching tool output\\.$`)); return true })
+        const distilled = String(await createDistillTool(h.toolContext).execute({ targets: [{ id: captured, distillation: "x" }] },
+            h.invocation("msg_rt_render", "call_rt_cap_d")))
+        assert.match(distilled, new RegExp(`${captured}: no matching tool output\\.`), distilled)
+        assert.equal(state.stagedOps.length, 0, "the captured ref stages nothing on the body tools")
+        const startId = state.messageRefs.byRawId.get("msg_rt_collide")!, endId = state.messageRefs.byRawId.get("msg_rt_filler")!
+        await assert.rejects(() => createCompressTool(h.toolContext).execute({ topic: "capture", content: { startId, endId, summary: "s" },
+            preserve: [captured] }, h.invocation("msg_rt_render", "call_rt_cap_c")),
+            (error: any) => { assert.equal(error?.message, `preserve ref ${captured}: ambiguous, 2 candidates`); return true })
+
+        // The message's other refs, and every surface's ordinary work on them, are untouched.
+        await staged(createCompressTool(h.toolContext).execute({ topic: "others", content: { startId, endId, summary: "s" },
+            preserve: others.map(([ref]) => ref) }, h.invocation("msg_rt_render", "call_rt_cap_c2")))
+        const [operation] = state.stagedOps.filter((op: any) => op.tool === "compress") as any[]
+        assert.deepEqual([...operation.preserveCallIds].sort(), others.map(([, call]) => call).sort())
+        await clearQueue(h)
+        await staged(createPruneTool(h.toolContext).execute({ ids: others.map(([ref]) => ref) }, h.invocation("msg_rt_render", "call_rt_cap_p2")))
+        assert.deepEqual(stagedToolCalls(state, "prune").sort(), others.map(([, call]) => call).sort())
+    } finally { await h.close() }
+})
+
+it("round trip under S=[read]: promote refuses the captured ref without granting the sibling; one more character reaches its owner", async () => {
+    const { h, state, at, captured, others } = await collisionFixture((config) => { config.tools.settings.protectedTools = ["read"] })
+    try {
+        assert.equal(state.manageableIdMap.has(captured), false, "PREMISE: S keeps the outputs out of admission, so promote reads identity")
+        const refused = await promote(h, [captured])
+        assert.ok(refused.includes(`${captured}: no matching tool part in the conversation.`), refused)
+        assert.equal(state.manageableIdMap.has(captured), false, "no binding was made")
+        assert.equal(state.promotedCallIds.has(COLLIDE[1]), false, "the sibling whose raw CallID the ref spells was NOT granted")
+        assert.equal(state.promotedCallIds.has(COLLIDE[0]), false)
+
+        const granted = await promote(h, others.map(([ref]) => ref))
+        for (const [ref, call] of others) {
+            assert.ok(granted.includes(`${ref}  read`), `${ref} promoted in:\n${granted}`)
+            assert.equal(state.manageableIdMap.get(ref), call)
+        }
+        const longer = at("call_abcdef1")
+        const owner = await promote(h, [longer])
+        assert.ok(owner.includes(`${longer}  read`), owner)
+        assert.equal(state.manageableIdMap.get(longer), COLLIDE[0], "the longer fragment names the captured ref's own output")
+        await staged(createPruneTool(h.toolContext).execute({ ids: [longer] }, h.invocation("msg_rt_render", "call_rt_cap_owner")))
+        assert.deepEqual(stagedToolCalls(state, "prune"), [COLLIDE[0]])
+    } finally { await h.close() }
+})
+
 it("compress: an opaque ref's parent gate runs before any output lookup, so a minted ref and a miss read alike", async () => {
     const { h, state, ref } = await roundTripFixture()
     try {

@@ -1,0 +1,56 @@
+[
+  {
+    "id": "RC_CAPTURE_REMOVED",
+    "file": "lib/ref-grammar.ts",
+    "from": "() => uncaptured(attempt((id) => id, exact)),",
+    "to": "() => attempt((id) => id, exact),",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: a captured minted ref is refused on every surface",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_CAPTURE_REMOVED_PROMOTE",
+    "file": "lib/ref-grammar.ts",
+    "from": "() => uncaptured(attempt((id) => id, exact)),",
+    "to": "() => attempt((id) => id, exact),",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip under S=\\[read\\]: promote refuses the captured ref",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_CAPTURE_REMOVED_RESOLVER",
+    "file": "lib/ref-grammar.ts",
+    "from": "() => uncaptured(attempt((id) => id, exact)),",
+    "to": "() => attempt((id) => id, exact),",
+    "tests": ["tests/compound-refs.test.ts"],
+    "pattern": "^A6 .*each listed codomain class",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_CAPTURE_EVERY_RAW_HIT",
+    "file": "lib/ref-grammar.ts",
+    "from": "return minted.length === 0 ? hit : { kind: \"ambiguous\", candidateCount: minted.length + 1 }",
+    "to": "return { kind: \"ambiguous\", candidateCount: minted.length + 1 }",
+    "tests": ["tests/compound-refs.test.ts"],
+    "pattern": "^A6 .*each listed codomain class",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_CAPTURE_BELOW_FLOOR",
+    "file": "lib/ref-grammar.ts",
+    "from": "if (hit?.kind !== \"resolved\" || !prefixesAllowed) return hit",
+    "to": "if (hit?.kind !== \"resolved\") return hit",
+    "tests": ["tests/compound-refs.test.ts"],
+    "pattern": "^A6 .*each listed codomain class",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_EQUIVALENT_SELF_EXCLUSION",
+    "file": "lib/ref-grammar.ts",
+    "from": "const minted = siblingCallIDs.filter((id) => id !== hit.callID && prefix(stripCallIdPrefix(id)))",
+    "to": "const minted = siblingCallIDs.filter((id) => prefix(stripCallIdPrefix(id)))",
+    "tests": ["tests/compound-refs.test.ts", "tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^(A6 .*each listed codomain class|round trip)",
+    "expect": "survived"
+  }
+]
