@@ -15,7 +15,7 @@ import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compressi
 import { buildManagementActiveView } from "../lib/messages/target-classification"
 import type { ContextDomain } from "../lib/host/v2/owner-contract"
 import type { StagedOperation } from "../lib/state/types"
-import { setup, canonical } from "./instruments/icm3-accounting-fixture"
+import { setup, canonical, id, native, request, usage } from "./instruments/icm3-accounting-fixture"
 import { harness } from "./host-v2-services-fixture"
 
 test("R5: projection leaves the floor-only snapshot and correlation copy to the floor's first use", async () => {
@@ -118,6 +118,55 @@ test("R7: the kernel's label walk copies no message prefix when no non-anchor la
     } finally {
         Array.prototype.slice = slice
     }
+})
+
+// Recheck §7.3 (outer 8114d03): the input-price cache is carried from preparation to preparation
+// and was never pruned, one key per reading and counter. The instrument finds it by its key shape,
+// JSON [assistantMessageID, revision, counter], since it lives inside the accounting closure.
+test("necw2: a long session's carried input-price cache keeps only the current cuts", async () => {
+    const t = await setup()
+    const caches = new Set<Map<unknown, unknown>>()
+    const set = Map.prototype.set
+    Map.prototype.set = function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
+        if (typeof key === "string" && key.startsWith('["msg_')) {
+            try {
+                const parsed = JSON.parse(key)
+                if (Array.isArray(parsed) && parsed.length === 3 && typeof parsed[2] === "string") caches.add(this)
+            } catch {}
+        }
+        return set.call(this, key, value)
+    } as typeof set
+    const steps = 12
+    try {
+        for (let n = 1; n <= steps; n++) {
+            const name = `step${n}`
+            const before = (await t.fake.domain.view(SESSION, { presented: false })).revision
+            await t.fake.drive.prepared({ sessionID: SESSION, assistantMessageID: id(name), attempt: 0,
+                revision: before, boundary: facts().model, request: request([]) })
+            t.fake.drive.append(native(t.fake.drive.snapshot().clock + 1, name, [{ type: "text", text: `step ${n}` }],
+                { tokens: usage(), time: { created: 300 + 2 * n, completed: 301 + 2 * n } }))
+            t.fake.drive.reading({ assistantMessageID: id(name), tokens: usage() })
+            const reading = (await t.fake.domain.readings(SESSION, {})).find((item) => item.assistantMessageID === id(name))!
+            const head = (await t.fake.domain.view(SESSION, { presented: false })).revision
+            const f = { ...facts(head), reading, capacity: { ...facts().capacity, auto: false } }
+            await t.accounting.preRender(f)
+            await t.accounting.preRender(f) // a retried attempt over the same reading
+            const current = canonical("assistant", id(name), [{ type: "text", text: `step ${n}` }])
+            const sources = new Map(t.sources).set(current, { row: id(name) })
+            await t.accounting.project({ ...f, assistantMessageID: id(`next${n}`), attempt: 0,
+                request: request([t.a, t.b, t.r, current]), sources })
+        }
+    } finally {
+        Map.prototype.set = set
+    }
+    assert.ok(caches.size > 0, "premise: the instrument found the price cache")
+    const largest = Math.max(...[...caches].map((cache) => cache.size))
+    // One counter here: the current reading's key, plus at most the prepared cut's.
+    assert.ok(largest <= 2, `the cache holds ${largest} keys after ${steps} readings`)
+    // The reasoning map is one number per assistant reading, the replay count canonical counting
+    // adds to an encrypted-reasoning message still in the request (v1 reads the same number from
+    // each stored message's step-finish usage). It grows with readings, never with attempts.
+    assert.equal(t.slot.accounting!.reasoning?.size, steps + 1, "one entry per reading (the fixture's own plus each step)")
 })
 
 test("R8: a fork child's R-83 check runs on its first warm load and after invalidation, not every step", async () => {
