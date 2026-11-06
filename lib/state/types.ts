@@ -1232,6 +1232,12 @@ export interface SessionState {
      * and a fresh process re-deriving the condition should re-report it to whoever is there.
      */
     unrenderableBlocksWarned: Set<number>
+    /**
+     * The suppressed blocks of the latest authoritative (non-speculative) render. CP-077 keeps a
+     * call's full input while its block is suppressed and decides it per render, as v1 does
+     * (V apply-management.ts passes the render's `suppressedBlockIds`). Transient, NOT persisted.
+     */
+    renderSuppressedBlockIds: ReadonlySet<number>
     // === Persistence transients (CP-ICM-state-persistence — NOT persisted) ===
     /** Set at every persisted-field set-site (via markPersistPending); drives the coalesced
      *  end-of-step flush (A1). Reset false on compaction. */
