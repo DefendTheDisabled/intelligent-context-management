@@ -66,11 +66,12 @@ const check = (_: never): never => _
  * cannot be is worse than a bare refusal.
  *
  * THAT INTENT IS PRESERVED AND STRENGTHENED, not reversed. The misdirection is now prevented by
- * DISPATCH rather than by a special-cased string: both body tools split their refs on
- * `compoundRefFragmentKind(ref) === "region"` BEFORE identity resolution, so a region-shaped ref
- * never reaches `identityReject` at all and instead earns one of the region causes below. That
- * is strictly better — the old branch could only describe a reach the region did not have, while
- * dispatch gives it the reach and then reports truthfully on the outcome.
+ * DISPATCH rather than by a special-cased string: both body tools split their refs with
+ * `bodyToolLane` before the admission lookup, so a region-shaped ref that names no synchronous
+ * output never reaches `identityReject` and instead earns one of the region causes below. A minted
+ * CallID fragment can itself be region-shaped, so the synchronous lookup goes first (CP-ctx-061
+ * §3.1). That is strictly better — the old branch could only describe a reach the region did not
+ * have, while dispatch gives it the reach and then reports truthfully on the outcome.
  *
  * AND THE BRANCH HAD TO GO, not merely become redundant: its text asserted an async task
  * return's region "is not addressable by a body tool", which this lane makes FALSE. A dead
