@@ -18,6 +18,10 @@ import type { ContextDomain } from "../lib/host/v2/owner-contract"
 import type { StagedOperation } from "../lib/state/types"
 import { setup, canonical, id, native, request, usage } from "./instruments/icm3-accounting-fixture"
 import { harness } from "./host-v2-services-fixture"
+import { createCompressTool } from "../lib/tools/compress"
+import { createDistillTool } from "../lib/tools/distill"
+import { createPruneTool } from "../lib/tools/prune"
+import { createA3Fixture, tool as a3Tool, type A3Fixture } from "./host-v2-a3-phaseb-fixture"
 
 test("R5: projection leaves the floor-only snapshot and correlation copy to the floor's first use", async () => {
     const t = await setup()
@@ -265,5 +269,65 @@ test("R9: one lifecycle reaction reads history once, however many operations are
         assert.equal(three.kept, 3)
         assert.deepEqual({ allBodies: three.allBodies, view: three.view }, { allBodies: one.allBodies, view: one.view },
             "two more staged operations add no history read")
+    } finally { await h.close() }
+})
+
+/** fu1 F1 (necw2 delegate ledger 7): every management tool action read its policy view, whose
+ * certified compression snapshot the tool then derived again over the same graph and raw array;
+ * explicit execute derived it a third time inside the shared queue preparation. The tools now
+ * reuse the read's snapshot (`policyReadSnapshot`), and execute passes it to the preparation.
+ * Instrument: a certifying derivation reads `unrenderableBlocksWarned` once (current-compression.ts);
+ * each read whose caller is `deriveCurrentCompressionSnapshot` is attributed to the policy read or
+ * not by its stack. A fresh derivation compared field by field with each reused one is the separate
+ * equivalence evidence, not this test. */
+test("F1: a tool action derives the compression snapshot only in its policy read, through the real bridge", async () => {
+    const h = await createA3Fixture({ mode: "compact", carrier: "refuse" })
+    let clock = 2000
+    const outputs = (msg: string, call: string) => h.append({ id: msg, type: "assistant", agent: "build", model: h.entry().boundary,
+        content: [{ type: "text", text: `working on ${msg} `.repeat(20) }, a3Tool(call, `RAW ${call} `.repeat(120), "read", { path: `${msg}.ts` })],
+        time: { created: (clock += 100), completed: clock + 1 }, finish: "tool-calls" })
+    try {
+        await h.prepare("msg_f1_warm")
+        outputs("msg_f1_five", "call_f1five"); outputs("msg_f1_six", "call_f1six"); outputs("msg_f1_seven", "call_f1seven")
+        const state = h.state()
+        Object.assign(state.contextAwareness, { activated: true, managementPhaseActive: true })
+        state.managementPhaseActiveLastStep = true
+        state.phaseReason = "optimization-checkpoint"
+        await h.prepare("msg_f1_render")
+        const warned = state.unrenderableBlocksWarned
+        const derivations: boolean[] = [] // true: inside the policy read
+        Object.defineProperty(state, "unrenderableBlocksWarned", { configurable: true, get() {
+            const frames = (new Error().stack ?? "").split("\n").slice(2)
+            if (/deriveCurrentCompressionSnapshot/.test(frames[0] ?? "")) derivations.push(frames.some((line) => /readPolicyView/.test(line)))
+            return warned
+        } })
+        const ref = (msg: string, call: string) => `${state.messageRefs.byRawId.get(msg)}-${call.slice(5, 11)}`
+        const counted = async (name: string, args: unknown, run: (id: string, call: string) => Promise<unknown>) => {
+            const id = `msg_f1_${name}`, call = `call_f1_author_${name}`
+            await h.prepare(id)
+            h.append({ id, type: "assistant", agent: "build", model: h.entry().boundary,
+                content: [a3Tool(call, "queued", name, args)], time: { created: (clock += 100), completed: clock + 1 }, finish: "tool-calls" })
+            derivations.length = 0
+            const result = String(await run(id, call))
+            return { result, read: derivations.filter(Boolean).length, tool: derivations.filter((inRead) => !inRead).length }
+        }
+        const distillArgs = { targets: [{ id: ref("msg_f1_five", "call_f1five"), distillation: "F1 FIVE" }] }
+        const six = state.messageRefs.byRawId.get("msg_f1_six")!
+        const compressArgs = { topic: "F1", content: { startId: six, endId: six, summary: "F1 SIX" } }
+        const pruneArgs = { ids: [ref("msg_f1_seven", "call_f1seven")] }
+        const actions = {
+            distill: await counted("extract-distill", distillArgs, (id, call) => createDistillTool(h.toolContext).execute(distillArgs, h.invocation(id, call))),
+            compress: await counted("compress", compressArgs, (id, call) => createCompressTool(h.toolContext).execute(compressArgs, h.invocation(id, call))),
+            prune: await counted("prune", pruneArgs, (id, call) => createPruneTool(h.toolContext).execute(pruneArgs, h.invocation(id, call))),
+        }
+        derivations.length = 0
+        const executed = String(await h.execute())
+        const execute = { result: executed, read: derivations.filter(Boolean).length, tool: derivations.filter((inRead) => !inRead).length }
+        assert.deepEqual(state.stagedOps, [], "the three staged operations applied")
+        assert.match(executed, /^Executed: 3 op/)
+        for (const [name, action] of Object.entries({ ...actions, execute })) {
+            assert.ok(action.read >= 1, `INSTRUMENT: ${name}'s policy read is seen deriving (${action.result.slice(0, 60)})`)
+            assert.equal(action.tool, 0, `${name} reuses its read's snapshot instead of deriving it again`)
+        }
     } finally { await h.close() }
 })

@@ -142,6 +142,6 @@ test("block-only promote and prune batches each derive one certifying view from 
     assert.equal(snapshots, 1, "one invocation-local certifying supplier, not one per block")
     snapshots = 0
     await prune(f, refs)
-    assert.equal(snapshots, SYNC_INPUT_CERTIFICATIONS + 1, "prune reuses its pre-cache-sync view rather than replaying in the target loop")
+    assert.equal(snapshots, SYNC_INPUT_CERTIFICATIONS, "prune reuses its pre-cache-sync view rather than replaying in the target loop")
     assert.equal("blocks" in f.state.stagedOps[0] && f.state.stagedOps[0].blocks.length, 12)
 })

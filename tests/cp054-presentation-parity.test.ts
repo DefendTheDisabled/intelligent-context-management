@@ -215,12 +215,12 @@ test("public multi-target prune, distill and promotion each certify once, not pe
     const sites: string[] = []
     Object.defineProperty(f.state, "unrenderableBlocksWarned", { configurable: true, get() { certifications++; sites.push(new Error().stack ?? ""); return warned } })
     await createPruneTool(f.context).execute({ ids: refs }, f.callContext("body-author", "prune-call"))
-    assert.equal(certifications, SYNC_INPUT_CERTIFICATIONS + 1, sites.join("\n"))
+    assert.equal(certifications, SYNC_INPUT_CERTIFICATIONS, sites.join("\n"))
     assert.equal(f.state.stagedOps[0].tool, "prune")
     f.state.stagedOps = []
     certifications = 0
     await createDistillTool(f.context).execute({ targets: refs.map((id) => ({ id, distillation: "replacement" })) }, f.callContext("body-author", "distill-call"))
-    assert.equal(certifications, SYNC_INPUT_CERTIFICATIONS + 1)
+    assert.equal(certifications, SYNC_INPUT_CERTIFICATIONS)
     assert.equal(f.state.stagedOps.length, calls.length)
     f.state.stagedOps = []
     f.config.tools.settings.protectedTools = ["read"]

@@ -10,7 +10,7 @@ import type {
 import type { SupersededTarget } from "../state/staged-queue"
 import { blockGrantKey, isBlockRef, parseBlockRef } from "../messages/utils"
 import type { ManageToolContext } from "./types"
-import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
+import { policyReadSnapshot } from "../state/current-compression"
 import { PruneReason, sendPruneNotification } from "../ui/notification"
 import { getLastUserMessage } from "../shared-utils"
 import { calculateToolTokenReductions, getCurrentParams } from "../token-utils"
@@ -142,7 +142,7 @@ export async function executePruneOperation(
     const policyView = await ctx.readPolicyView(sessionId)
     const messages: WithParts[] = policyView.rawMessages
 
-    const compression = deriveCurrentCompressionSnapshot(state, messages)
+    const compression = policyReadSnapshot(state, messages, policyView.snapshot)
     const compressionOmittedMessageIds = compression.view.omittedMessageIds
     // Cache valuation already covers the raw tool population. Share that same table with
     // body resolution instead of replaying/materializing the requested subset again.

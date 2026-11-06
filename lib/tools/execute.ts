@@ -45,7 +45,7 @@ import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
 import { sendExecuteNotification } from "../ui/notification"
 import { formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { loadPrompt } from "../prompts"
-import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
+import { policyReadSnapshot } from "../state/current-compression"
 import { hasStaleOrdinaryEpochOperation } from "../state/ordinary-counter-epoch"
 import {
     hasKnownOwningRequestMismatch,
@@ -244,10 +244,8 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         // the SAME invocation's evidence before allocating/preparing any candidate.
                         requireOwningCurrency()
                         const now = Date.now()
-                        const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(
-                            state,
-                            messages,
-                        ).view.omittedMessageIds
+                        const currentSnapshot = policyReadSnapshot(state, messages, policyView.snapshot)
+                        const compressionOmittedMessageIds = currentSnapshot.view.omittedMessageIds
                         // CP-037 B-1F — the apply-time valuation of any message withheld by
                         // current-turn exclusion, so this path's accounting is restated from
                         // what actually applies rather than inherited from what was staged.
@@ -256,6 +254,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             messages,
                             logger,
                             measureMessageTokensFor(state, compressionOmittedMessageIds),
+                            currentSnapshot,
                         )
                         // RULING 2 — every bind-stage throw settles §4.7 obligation 3 before
                         // it propagates. The sources are `resolveAuthoredKey`,
