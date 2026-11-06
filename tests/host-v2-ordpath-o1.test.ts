@@ -14,9 +14,8 @@ import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
 import { decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
 import { handleInitManagement } from "../lib/commands/init-management"
-import { assertIcmReady, awaitIcmApplication, holdIcmReceiptDecision, icmApplicationRunning, icmReceiptDecisionHeld,
+import { assertIcmReady, awaitIcmApplication, beginIcmApplication, holdIcmReceiptDecision, icmApplicationRunning,
     settleIcmReceiptDecision } from "../lib/host/v2/state-commit"
-import { reconcileIcmV2Phases } from "../lib/host/v2/phases"
 
 type Fixture = Awaited<ReturnType<typeof createA3Fixture>>
 const REQUESTS = 8
@@ -501,45 +500,184 @@ test("O1 F1-R1 negative: the same in-flight schedule sunsets as seq does when th
     assert.deepEqual(presence.settled, seq.settled)
 })
 
-test("O1 F1-R1 backstop: while a receipt decision is held, the phase applier makes no ordinary decision; released, it decides", { timeout: 30_000 }, async () => {
-    // Real state at five steps with a staged queue: the next ordinary decision is the sunset.
-    const outcome = async (held: boolean) => {
-        const h = await clockFixture()
-        try {
-            const state = h.state(), lines: string[] = []
-            const logger = { info: (message: string) => lines.push(message), warn: () => {}, error: () => {}, debug: () => {} } as any
-            const release = held ? holdIcmReceiptDecision(h.entry(), state) : () => {}
-            assert.equal(icmReceiptDecisionHeld(state), held)
-            reconcileIcmV2Phases(state, h.config, logger, { isNewTurn: false, freezeOrdinaryDecisions: false, resetsAccumulation: false })
-            const decided = { steps: state.stepsSinceManagement, cooldownPending: state.cooldownPending, lastExitTier: state.lastExitTier }
-            release()
-            return { decided, logged: lines.some((line) => line.includes("deferred one row")) }
-        } finally { await h.close() }
+/** Review F2 (recheck at 08c978a0; the reviewer's reproducer, attributed, its backstop assertions now equality):
+ * a transparent setter on the actual policyFigure assignment of nextRequestEstimate queues one microtask that
+ * releases Core's already-committed lifecycle delivery, so the owner takes its hold in the return hops between
+ * the figure and driver-services' phase applier. The surviving opener's revert, optionally followed by a genuine
+ * new user turn (a one-shot observation). `late` false: the decision starts before reconcile instead. */
+async function lateDecisionScene(variant: "seq" | "presence", newTurn: boolean, late = true, survives = true) {
+    const h = await clockFixture()
+    const gate = () => {
+        let enter!: () => void, release!: () => void
+        const entered = new Promise<void>((done) => { enter = done }), wait = new Promise<void>((done) => { release = done })
+        return { enter, release, entered, wait }
     }
-    const free = await outcome(false), held = await outcome(true)
-    assert.equal(free.decided.steps, 6)
-    assert.equal(free.decided.cooldownPending, true, "unheld: the sixth step sunsets")
-    assert.deepEqual(held.decided, { steps: 5, cooldownPending: false, lastExitTier: null }, "held: no ordinary decision")
-    assert.equal(held.logged, true)
-    assert.equal(free.logged, false)
+    const delivery = gate(), decision = gate()
+    const bodies = h.core.domain.bodies, revert = h.runtime.driver.revert
+    const hooks = h.runtime.owner.registration.hooks, lifecycle = hooks.lifecycle, reconcile = h.services.reconcile
+    const policy = h.state(), descriptor = Object.getOwnPropertyDescriptor(policy, "nextRequestEstimate")!
+    let estimate = policy.nextRequestEstimate, armed = true, site = ""
+    let work: Promise<void> | undefined, preparing: Promise<unknown> | undefined, timer: ReturnType<typeof setTimeout> | undefined
+    const stateOf = () => ({ active: h.state().contextAwareness.managementPhaseActive, queued: h.state().stagedOps.length,
+        steps: h.state().stepsSinceManagement, lastUser: h.state().lastUserMessageId })
+    try {
+        const key = policy.noticeDelivery.management!.key!, id = h.inbox.get(key)!.id
+        assert.ok(h.runtime.driver.receipts(h.sid).some((r) => r.id === id && r.rowSeen && r.seq === undefined))
+        const noticeSeq = h.core.drive.snapshot().rows.find((row) => row.message.id === id)!.seq
+        const boundary = survives ? h.core.drive.snapshot().rows.at(-1)!.seq : noticeSeq
+        assert.equal(boundary > noticeSeq, survives)
+        assert.ok(h.core.drive.snapshot().rows.find((row) => row.message.id === "msg_stage")!.seq < boundary)
+        if (variant === "seq") {
+            h.runtime.driver.observeReceiptRows(h.sid, (await h.core.domain.view(h.sid, { presented: false })).rows)
+            h.runtime.driver.revert = (event, waitMs) => {
+                assert.equal(revert(event, waitMs), undefined); decision.enter(); return decision.wait
+            }
+        }
+        Object.assign(hooks, { lifecycle: async (event: Parameters<typeof lifecycle>[0]) => {
+            delivery.enter(); await delivery.wait; return lifecycle(event)
+        } })
+        let paused = false
+        Object.assign(h.core.domain, { bodies: async (...args: Parameters<typeof bodies>) => {
+            const rows = await bodies(...args)
+            if (variant === "presence" && !paused && args[1]?.includes(id as never)) {
+                paused = true; decision.enter(); await decision.wait
+            }
+            return rows
+        } })
+        work = h.core.drive.revert(boundary)
+        await delivery.entered
+        assert.equal(h.core.drive.snapshot().rows.some((row) => row.message.id === id), survives)
+        if (newTurn) h.append({ id: "msg_new_turn", type: "user", text: "Continue with the retained staged synthesis." })
+        Object.defineProperty(policy, "nextRequestEstimate", { configurable: true, enumerable: descriptor.enumerable,
+            get: () => estimate, set(value) {
+                estimate = value
+                const caller = (new Error().stack ?? "").split("\n")[2] ?? ""
+                if (armed && caller.includes("policyFigure")) {
+                    armed = false; site = caller
+                    if (late) queueMicrotask(() => {
+                        delivery.release()
+                        void decision.entered.then(() => { timer = setTimeout(decision.release, 30) })
+                    })
+                }
+            } })
+        if (!late) h.services.reconcile = async (...args) => {
+            h.services.reconcile = reconcile
+            delivery.release(); await decision.entered
+            timer = setTimeout(decision.release, 30)
+            return reconcile(...args)
+        }
+        preparing = h.prepare("msg_late_first")
+        await preparing; await work
+        assert.equal(armed, false, "instrument passed through the actual policyFigure assignment")
+        assert.match(site, /accounting\.ts:\d+:/)
+        const first = stateOf()
+        await h.complete("msg_late_first", 16000, [{ type: "text", text: "ordinary continuation" }])
+        await h.prepare("msg_late_next")
+        const second = stateOf()
+        assert.equal(h.core.drive.status().status, "active")
+        assert.equal(h.core.drive.warnings().some((row) => row.hook === "lifecycle"), false)
+        assert.equal(h.logs.some((row) => row.message.includes("receipt rows unavailable at revert")), false)
+        return { first, second }
+    } finally {
+        delivery.release(); decision.release(); if (timer !== undefined) clearTimeout(timer)
+        await Promise.allSettled([work, preparing])
+        Object.defineProperty(policy, "nextRequestEstimate", { ...descriptor, value: estimate })
+        Object.assign(h.core.domain, { bodies }); Object.assign(hooks, { lifecycle }); h.runtime.driver.revert = revert
+        h.services.reconcile = reconcile; await h.close()
+    }
+}
+
+test("O1 F2: a decision begun after the figure, before the phase applier, keeps a new turn's reset and the queue, as seq does", { timeout: 30_000 }, async (t) => {
+    const seq = await lateDecisionScene("seq", true), presence = await lateDecisionScene("presence", true)
+    t.diagnostic(JSON.stringify({ seq, presence }))
+    assert.deepEqual(seq.second, { active: true, queued: 1, steps: 2, lastUser: "msg_new_turn" })
+    assert.deepEqual(presence.first, seq.first)
+    assert.deepEqual(presence.second, seq.second)
+})
+
+test("O1 F2 control: the same new turn when the decision starts before reconcile", { timeout: 30_000 }, async (t) => {
+    const seq = await lateDecisionScene("seq", true, false), presence = await lateDecisionScene("presence", true, false)
+    t.diagnostic(JSON.stringify({ seq, presence }))
+    assert.deepEqual(presence.first, seq.first)
+    assert.deepEqual(presence.second, seq.second)
+    assert.equal(presence.second.queued, 1)
+})
+
+test("O1 F2 control: with no new turn, the same window sunsets on the same row as seq", { timeout: 30_000 }, async (t) => {
+    const seq = await lateDecisionScene("seq", false), presence = await lateDecisionScene("presence", false)
+    t.diagnostic(JSON.stringify({ seq, presence }))
+    assert.equal(seq.first.active, false, "the surviving opener's sixth step sunsets")
+    assert.deepEqual(presence.first, seq.first)
+    assert.deepEqual(presence.second, seq.second)
+})
+
+test("O1 F2: a deleted opener's decision begun after the figure re-arms before the phase applier, as seq does", { timeout: 30_000 }, async (t) => {
+    const seq = await lateDecisionScene("seq", false, true, false), presence = await lateDecisionScene("presence", false, true, false)
+    t.diagnostic(JSON.stringify({ seq, presence }))
+    assert.equal(seq.first.active, true, "reference: re-armed cadence, no sunset")
+    assert.equal(seq.first.queued, 1)
+    assert.deepEqual(presence.first, seq.first)
+    assert.deepEqual(presence.second, seq.second)
 })
 
 test("O1 F1-R1: settleIcmReceiptDecision is synchronous when nothing is held and waits through a successor decision", async () => {
-    const entry = {}, policy = {}
+    const entry = {}
     assert.equal(settleIcmReceiptDecision(entry), undefined, "no hold: no await, ordinary ordering")
     assert.equal(settleIcmReceiptDecision(undefined), undefined)
-    const first = holdIcmReceiptDecision(entry, policy)
-    assert.equal(icmReceiptDecisionHeld(policy), true)
+    const first = holdIcmReceiptDecision(entry)
     let done = false
     const settling = settleIcmReceiptDecision(entry)!.then(() => { done = true })
     first()
-    const second = holdIcmReceiptDecision(entry, policy) // a later revert's decision before the waiter resumes
+    const second = holdIcmReceiptDecision(entry) // a later revert's decision before the waiter resumes
     await new Promise((resolve) => setTimeout(resolve, 5))
     assert.equal(done, false, "still waiting on the successor")
     second()
     await settling
     assert.equal(done, true)
-    assert.equal(icmReceiptDecisionHeld(policy), false)
+    assert.equal(settleIcmReceiptDecision(entry), undefined)
+})
+
+test("O1 ordinary path: with no receipt decision the settle points do not yield, and none is held on ordinary requests", async () => {
+    // Order: the caller's `if (settling) await settling` continues in the same synchronous run, ahead of
+    // an already-queued microtask, when nothing is held, including behind a real application.
+    const entry = {}, context = {}, order: string[] = []
+    const site = async () => {
+        queueMicrotask(() => order.push("queued microtask"))
+        const settling = settleIcmReceiptDecision(entry)
+        if (settling) await settling
+        order.push("settle point passed")
+    }
+    await site()
+    assert.deepEqual(order, ["settle point passed", "queued microtask"])
+    const application = beginIcmApplication(context, "ses_order", entry)
+    assert.equal(settleIcmReceiptDecision(entry), undefined, "a running application is not a receipt decision")
+    application.finish()
+    // Count: over ordinary requests every owner hook and every Core body read (observation's included)
+    // see no hold, so every settle point returns undefined there.
+    const { h } = await run()
+    try {
+        const hooks = h.runtime.owner.registration.hooks as unknown as Record<string, (...args: any[]) => any>
+        let calls = 0, held = 0
+        for (const name of ["preRender", "project", "prepared", "lifecycle"]) {
+            const original = hooks[name]!
+            hooks[name] = (...args: any[]) => {
+                calls++
+                if (settleIcmReceiptDecision(h.entry()) !== undefined) held++
+                return original(...args)
+            }
+        }
+        const bodies = h.core.domain.bodies
+        Object.assign(h.core.domain, { bodies: (async (...args: Parameters<typeof bodies>) => {
+            if (settleIcmReceiptDecision(h.entry()) !== undefined) held++
+            return bodies(...args)
+        }) as typeof bodies })
+        for (let i = 0; i < 3; i++) {
+            await h.prepare(`msg_ordinary_count_${i}`)
+            await h.complete(`msg_ordinary_count_${i}`, 60000 + i * 4000, [{ type: "text", text: "ordinary" }], { finish: "stop" })
+        }
+        assert.ok(calls >= 9, `owner hooks were observed (${calls})`)
+        assert.equal(held, 0)
+    } finally { await h.close() }
 })
 
 /** Type canary: a new lifecycle kind from Core fails typecheck here, so O1's premise is reviewed for it. */

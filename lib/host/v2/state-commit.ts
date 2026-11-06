@@ -36,30 +36,27 @@ export function assertIcmReady(context: object, sessionID: string, entry?: objec
  * exactly as for a running application, so no preparation spends notice cadence the decision may re-arm.
  * Waiting only: it declines no commit (assertIcmReady does not see it). */
 const receiptDecisions = new WeakMap<object, Pick<IcmV2Application, "running" | "stopped">>()
-export function holdIcmReceiptDecision(entry: object, policy?: object): () => void {
+export function holdIcmReceiptDecision(entry: object): () => void {
     let running = true, done!: () => void
     const hold = { get running() { return running }, stopped: new Promise<void>((resolve) => { done = resolve }) }
     receiptDecisions.set(entry, hold)
-    if (policy) receiptDecisions.set(policy, hold)
     return () => {
         running = false
         if (receiptDecisions.get(entry) === hold) receiptDecisions.delete(entry)
-        if (policy && receiptDecisions.get(policy) === hold) receiptDecisions.delete(policy)
         done()
     }
 }
-/** Review F1-R1: a continuation that awaited across the start of a receipt decision settles it before
+/** Review F1-R1/F2: a row capture that awaited across the start of a receipt decision settles it before
  * spending the policy that decision may re-arm, as the synchronous seq decision is already applied by
- * then. Undefined, with no await, when none is held: ordinary ordering is unchanged. Unbounded, since the
- * decision releases after its own bounded read (request-driver revert). */
+ * then: after each capture await that precedes such a mutation (observation, driver-services reconcile
+ * before the phase applier, request-driver before injection). Undefined, with no await, when none is
+ * held: ordinary ordering is unchanged. Unbounded, since the decision releases after its own bounded read. */
 export function settleIcmReceiptDecision(entry: object | undefined): Promise<void> | undefined {
     if (!entry || !receiptDecisions.get(entry)?.running) return undefined
     return (async () => {
         for (let held = receiptDecisions.get(entry); held?.running; held = receiptDecisions.get(entry)) await held.stopped
     })()
 }
-/** Synchronous: whether this policy's receipt decision is still reading (the phase applier's backstop). */
-export const icmReceiptDecisionHeld = (policy: object) => receiptDecisions.get(policy)?.running === true
 const pendingWaits = (context: object | undefined, sessionID: string, entry: object | undefined) => {
     const decision = entry && receiptDecisions.get(entry)
     const pending: Pick<IcmV2Application, "running" | "stopped">[] = pendingApplications(context, sessionID, entry)

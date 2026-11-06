@@ -869,7 +869,7 @@ export function createIcmV2RequestDriver(options: {
                 return settle()
             }
             const read = options.storedRows
-            const release = holdIcmReceiptDecision(entry, policy) // before the first await
+            const release = holdIcmReceiptDecision(entry) // before the first await
             return (async () => {
                 try {
                     let present: Set<string> | null
