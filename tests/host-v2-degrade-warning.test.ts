@@ -12,8 +12,18 @@ import { COMMIT_DEGRADED_USER_WARNING } from "../lib/state/bind"
  * counter, `:3356-3363` emits through `sendIgnoredMessage`), run from the pinned checkout over v1's
  * own F-6 fixture (V `tests/commit-degrade-observability.test.ts:405-477`). v1's channel is a
  * `noReply`, `ignored` session prompt: operator-visible, never model context. 3.x uses the operator
- * warning the overflow warnings already use; the text, count and reset are compared with v1's.
+ * warning the overflow warnings already use; the count and reset are compared with v1's, and the text is
+ * v1's with exactly the two claims 3.x does not share removed (`lib/state/bind.ts` F-6; the undo claim's
+ * falsification is `tests/host-v2-floor.test.ts` "FLAG C undo").
  */
+const v2Text = (v1: string) => {
+    const text = v1.replace("without exact journal records", "without exact records")
+        .replace(" for the rest of this session and are not exact-undoable.", " for the rest of this session.")
+        .replace("carried by its journal record", "carried by its exact record")
+    assert.notEqual(text, v1)
+    assert.equal(text.split("journal").length, 1, "no v1 journal term survives")
+    return text
+}
 async function pinnedDrain(pending: number) {
     const v1 = await pinnedV1(["lib/hooks.ts"])
     const config = v1.deepCloneConfig(v1.defaultConfig)
@@ -65,7 +75,7 @@ async function nativeDrain(pending: number, preparations = 1) {
     } finally { await h.close() }
 }
 
-test("FLAG C: N pending degrades become ONE operator warning with pinned v1's text, and the counter resets", async () => {
+test("FLAG C: N pending degrades become ONE operator warning, as pinned v1 drains them, and the counter resets", async () => {
     const v1 = await pinnedDrain(2)
     assert.equal(v1.degrade.length, 1, "pinned v1 drains two events to one warning")
     assert.equal(v1.state.pendingDegradeWarnings, 0, "and resets its counter")
@@ -74,10 +84,11 @@ test("FLAG C: N pending degrades become ONE operator warning with pinned v1's te
     assert.equal(payload.body.parts.length, 1)
     assert.equal(payload.body.parts[0].ignored, true, "v1 keeps it out of the model context: operator-facing")
     assert.equal(payload.body.parts[0].text, v1.constant)
-    assert.equal(COMMIT_DEGRADED_USER_WARNING, v1.constant, "the 3.x constant is pinned v1's text")
+    assert.match(v1.constant, /not exact-undoable/, "pinned v1 makes the undo claim 3.x drops")
+    assert.equal(COMMIT_DEGRADED_USER_WARNING, v2Text(v1.constant), "the 3.x text is v1's minus exactly the claims v2 does not share")
 
     const native = await nativeDrain(2, 2)
-    assert.deepEqual(native.shown, [v1.degrade[0].body.parts[0].text], "one warning, v1's exact text, over two preparations")
+    assert.deepEqual(native.shown, [v2Text(v1.degrade[0].body.parts[0].text)], "one warning over two preparations, v1's text as adjusted")
     assert.equal(native.remaining, v1.state.pendingDegradeWarnings)
     assert.ok(native.logs.includes("Degraded commit reported to the operator"), "the debug record v1 writes at its drain")
 })

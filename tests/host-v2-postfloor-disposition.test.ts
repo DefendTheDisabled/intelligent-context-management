@@ -13,7 +13,7 @@ import { pinnedV1 } from "./instruments/icm3-pinned-v1"
 async function pinnedFloor(initialTotal: number, carrier: "allow" | "refuse", options: {
     fresh?: boolean; noFloor?: boolean; safetyMargin?: number; stagingTotal?: number; recoverySpare?: boolean
     outcome?: boolean; growthRepeats?: number; growthTool?: string; excluded?: string[]
-    critical?: number
+    critical?: number; growthAttachments?: unknown[]
 } = {}) {
     const root = process.env.ICM_V1_PHASE_ORACLE
     assert.equal(root?.replaceAll("\\", "/").replace(/\/$/, ""),
@@ -77,6 +77,8 @@ async function pinnedFloor(initialTotal: number, carrier: "allow" | "refuse", op
         history.push(encode({ id: "msg_z_overflow_growth", type: "assistant", content: [
             tool("call_entry_growth", "new recoverable evidence ".repeat(options.growthRepeats ?? (options.noFloor ? 5000 : 10000)), options.growthTool)],
             time: { created: 450, completed: 451 }, finish: "tool-calls" }))
+        // v1's own tool-result media field; the shared input encoder carries text only.
+        if (options.growthAttachments) history.at(-1)!.parts.find((part: any) => part.type === "tool").state.attachments = options.growthAttachments
         const first = await prepare("msg_z_overflow_floor")
         if (options.outcome) return { pin: A3_V1_PIN, state, logs, writes, notifications, output: first, entered: undefined, closeText: undefined }
         const text = (output: any) => carrier === "refuse" ? writes.at(-1)?.text ?? "" : output.messages
@@ -529,6 +531,85 @@ for (const scenario of [
             await h.prepare("msg_z_overflow_floor", 1, { promote: false })
             assert.deepEqual(warnings, expected, "a same-event retry reuses the warning disposition")
         }
+    } finally { await h.close() }
+})
+
+// N-3. v1's floor fires strictly ABOVE its trigger (V `lib/hooks.ts:430`; `overflow-protection.ts`
+// `projectedBefore <= triggerThreshold` is not triggered). Each side's own projection N is read first and
+// the trigger is then placed exactly AT N and one token below it: the equality row must decide like v1's.
+for (const below of [false, true]) test(`N-3 trigger ${below ? "one token below N (CONTROL)" : "exactly at N"}: the overflow-pending decision matches pinned v1's`, async () => {
+    const repeats = 6000, v1 = async (margin: number) => pinnedFloor(70000, "allow",
+        { fresh: true, outcome: true, safetyMargin: margin, growthRepeats: repeats })
+    const measured = (await v1(4000)).logs.findLast((line) => line.message === "Overflow projection")!.data
+    const oracle = await v1(measured.effectiveBoundary - measured.projected + (below ? 1 : 0))
+    const projection = oracle.logs.findLast((line) => line.message === "Overflow projection")!.data
+    assert.equal(projection.projected, measured.projected, "the trigger does not move the projection")
+    assert.equal(projection.triggerThreshold, projection.projected - (below ? 1 : 0))
+    assert.equal(oracle.state.phaseReason, below ? "overflow" : "capacity-threshold", "pinned v1 at its own boundary")
+    const run = async (margin: number) => {
+        const h = await createA3Fixture({ carrier: "allow", initialTotal: 70000,
+            model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+            change(config) { config.contextAwareness.thresholds.managementPhase = 90
+                config.contextAwareness.overflowProtection.safetyMargin = margin
+                config.contextAwareness.overflowProtection.operationalRoom = 1000 } })
+        h.window(100000)
+        await h.complete("msg_z_overflow_growth", undefined, [tool("call_entry_growth", "new recoverable evidence ".repeat(repeats))])
+        // The final request's mutation hook runs after the ordinary draft: its estimate is this row's own N.
+        let n: number | undefined
+        const before = await h.prepare("msg_z_overflow_floor", 0, { finish: false, mutate() { n = h.state().nextRequestEstimate?.count } })
+        return { h, n: n!, before }
+    }
+    const first = await run(4000), n = first.n
+    await first.h.close()
+    assert.ok(n > 90000 && n < 100000, "N is above the phase threshold and below the boundary")
+    const { h } = await run(100000 - n + (below ? 1 : 0))
+    try {
+        const state = h.state()
+        assert.equal(state.contextAwareness.managementPhaseActive, !below,
+            below ? "above the trigger the late entry waits for the floor" : "AT the trigger there is no floor round to wait for")
+        if (!below) assert.equal(state.phaseReason, oracle.state.phaseReason)
+    } finally { await h.close() }
+})
+
+// N-4. v1 does not treat a projection as overflow when nothing is selected, no queue applied, and the
+// image heuristic alone crosses the trigger (V `lib/messages/overflow-protection.ts:1234-1262`). Both
+// rows are prevention-failed by their figure; only the image-free remainder discriminates them, and the
+// expected warnings are pinned v1's own over the same tool output with its image attachment.
+for (const scenario of [
+    { name: "image alone crosses the trigger", total: 90000, warnings: 0 },
+    { name: "CONTROL: the remainder crosses it too", total: 97000, warnings: 1 },
+]) test(`N-4 ${scenario.name}: the no-candidate floor warns exactly as pinned v1`, async () => {
+    const image = { type: "file", mime: "image/png", filename: "shot.png", url: "data:image/png;base64,AAAA" }
+    const oracle = await pinnedFloor(scenario.total, "refuse", { fresh: true, outcome: true, safetyMargin: 4000,
+        growthRepeats: 1, excluded: ["read"], growthAttachments: [image] })
+    const warning = (text: unknown): text is string => typeof text === "string" && text.startsWith("[ICM] Overflow protection still projects")
+    const expected = oracle.notifications.filter(warning)
+    const projection = oracle.logs.findLast((line) => line.message === "Overflow projection")!.data
+    assert.equal(projection.imageMediaTokens, 16000, "the pinned projection priced the attachment as an image")
+    assert.ok(projection.projected > projection.effectiveBoundary, "both rows are prevention-failed by their figure")
+    assert.equal(projection.projected - projection.imageMediaTokens <= projection.triggerThreshold, scenario.warnings === 0)
+    assert.equal(expected.length, scenario.warnings)
+    assert.equal(oracle.logs.some((line) => line.message.startsWith("Overflow trigger suppressed")), scenario.warnings === 0)
+    const warnings: string[] = []
+    const h = await createA3Fixture({ carrier: "refuse", initialTotal: scenario.total,
+        model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+        toast: async (body) => { if (warning(body.message)) warnings.push(body.message) },
+        change(config) { config.contextAwareness.thresholds.managementPhase = 90
+            Object.assign(config.contextAwareness.overflowProtection, { safetyMargin: 4000, operationalRoom: 1000, excludedTools: ["read"] }) } })
+    try {
+        h.window(100000)
+        await h.complete("msg_z_overflow_growth", undefined, [{ type: "tool", id: "call_entry_growth", name: "read",
+            state: { status: "completed", input: { path: "evidence.ts" }, content: [{ type: "text", text: "new recoverable evidence " },
+                { type: "file", mime: image.mime, name: image.filename, uri: image.url }] }, time: { created: 200, completed: 201 } }])
+        const before = await h.prepare("msg_z_overflow_floor", 0, { finish: false }), state = h.state()
+        assert.equal(state.nextRequestEstimate!.imageMediaTokens, 16000, "the native projection priced the same image")
+        assert.ok(before.projection.figure > state.lastOverflowProjection!.effectiveBoundary)
+        assert.equal(before.projection.overTrigger, true, "the floor genuinely runs")
+        const floor = await h.floor(before)
+        await h.core.drive.prepared({ ...before.preparedInput, floor: floor.floor })
+        assert.equal(h.services.floorFacts(h.sid)?.acceptedReceipts.length ?? 0, 0, "nothing was selected or applied")
+        assert.deepEqual(warnings, expected)
+        assert.equal(h.logs.some((line) => line.message.startsWith("Overflow trigger suppressed")), scenario.warnings === 0)
     } finally { await h.close() }
 })
 

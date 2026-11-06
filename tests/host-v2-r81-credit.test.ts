@@ -26,6 +26,17 @@ test("R81 credit: mixed T0+WH debits management only, keeps prior lifetime credi
     assert.equal(state().stats.totalManageTokens, 11000, "the source is not mutated")
 })
 
+// N-5. The corrected revision's credit already sits in the total; v1's install leaves the counter 0
+// (V `lib/state/staged-queue.ts:2686-2687`). A warm RAISE is the discriminating case: corrected into the
+// counter as well, it would reach the total a second time at the next fold.
+test("R81 credit N-5: a warm raise corrects the total only, leaving v1's folded counter at 0", () => {
+    const fixed = correctedManagementState(state(), original, actual(2000, "E", 1500), 9, false, [])
+    assert.deepEqual(fixed.stats, { manageTokenCounter: 0, totalManageTokens: 11500 })
+    const owed = { ...state(), stats: { manageTokenCounter: 17, totalManageTokens: 11000 } }
+    assert.equal(correctedManagementState(owed, original, actual(470), 9, true, []).stats.manageTokenCounter, 17,
+        "a cold lowering leaves an unrelated pending counter untouched")
+})
+
 test("R81 credit: cold never raises, P cannot buy E credit, absent prices do not earn credit", () => {
     assert.equal(correctedManagementState(state(), original, actual(3000), 9, true, []).stats.totalManageTokens, 11000)
     assert.equal(correctedManagementState(state(), original, actual(470, "P"), 9, true, []).stats.totalManageTokens, 10000)

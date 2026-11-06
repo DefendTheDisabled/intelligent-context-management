@@ -557,6 +557,7 @@ export function createIcmV2RequestDriver(options: {
         },
         async floor(input) {
             const entry = entryFor(input.sessionID), policy = entry?.policy
+            const queued = policy?.stagedOps.length ?? 0
             const result = await options.accounting.floor(input)
             const returned = { mode: input.mode, proposed: !!(result.commit || result.fallback) }
             floorReturns.set(input.sessionID, [...(floorReturns.get(input.sessionID) ?? []), returned].slice(-2))
@@ -564,7 +565,20 @@ export function createIcmV2RequestDriver(options: {
             logger(input.sessionID).debug("ICM floor returned", { floorReturn: JSON.stringify({ mode: input.mode,
                 revision: input.revision, commit: floorProposal(result.commit), fallback: floorProposal(result.fallback) }) })
             if (!result.commit && !result.fallback && entry && policy && current(input.sessionID, entry, policy) &&
-                policy.lastOverflowProjection?.projectedTokens === input.projected) warnOverflow(policy)
+                policy.lastOverflowProjection?.projectedTokens === input.projected) {
+                // N-4, v1's image rule (V `lib/messages/overflow-protection.ts:1234-1262`): with nothing
+                // selected and no queue applied, a projection that crosses the trigger only by the image
+                // heuristic is not an overflow, so it warns no one. A late round follows an actual
+                // provider rejection, so the heuristic cannot excuse it.
+                const images = policy.nextRequestEstimate?.count === input.projected ? policy.nextRequestEstimate.imageMediaTokens : 0
+                const trigger = policy.lastOverflowProjection.triggerThreshold
+                if (input.mode === "prepare" && policy.stagedOps.length === queued && images > 0 && trigger !== undefined && input.projected - images <= trigger)
+                    logger(input.sessionID).debug("Overflow trigger suppressed — image heuristic was the sole threshold-crossing component", {
+                        projected: input.projected, projectedWithoutImageMedia: input.projected - images,
+                        imageMediaTokens: images, triggerThreshold: trigger,
+                        effectiveBoundary: policy.lastOverflowProjection.effectiveBoundary })
+                else warnOverflow(policy)
+            }
             return result
         },
         async prepared(input) {

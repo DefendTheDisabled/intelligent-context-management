@@ -5,7 +5,8 @@ import { compileQueue } from "../lib/state/staged-queue.js"
 import { withBoundEffects } from "../lib/tools/execute.js"
 import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
 
-/** Real Core rejection/acceptance, not v1's unbound-apply/operator-drain route.
+/** Real Core rejection/acceptance, not v1's unbound-apply route. An accepted degraded batch's operator
+ * warning is drained in the request driver's `prepared` hook (`host-v2-degrade-warning.test.ts`).
  * Legacy imported/degraded-unit disclosure remains an M3 obligation. */
 async function nativeRejectedFloor(mode: "commit" | "both") {
     const h = await createA3Fixture({ carrier: "allow", floorFault: mode,
@@ -49,7 +50,8 @@ async function nativeRejectedFloor(mode: "commit" | "both") {
  * CP-038 degrade observability - audit findings F-5, F-6, F-7.
  *
  * A "degrade" is one specific outcome: the queue APPLIES but no journal records prove it, so
- * those compressions are legacy-grade and permanently not exact-undoable.
+ * those compressions are legacy-grade and, in v1, permanently not exact-undoable. On 3.x Core's
+ * author-row lifetime undoes them like exact records (`host-v2-floor.test.ts` "FLAG C undo").
  *
  * ICM 3.x: the F-5/F-6/F-7 cases here drove the shared binder through v1's overflow tier zero
  * (`applyQueueOnOverflowPreflight`), which was removed from this line, together with its CB-4
@@ -65,7 +67,8 @@ async function nativeRejectedFloor(mode: "commit" | "both") {
  *   - F-6 channels: `bind-support-exports.test.ts` "noteCommitDegraded";
  *   - stale-preserve refusal atomicity: `cp054-production-proof.test.ts` A-T11/12 execute arm.
  * The v2 floor's own null-bind degraded application and CB-4 retention are
- * `host-v2-floor.test.ts` "M2fix S1 genuine null bind" and "M2fix S1 genuine CB4".
+ * `host-v2-floor.test.ts` "M2fix S1 genuine null bind" and "M2fix S1 genuine CB4"; v1's stale-epoch
+ * decline returned to the v2 floor as "FLAG A" there.
  */
 
 const AUTHORED_KEY = {

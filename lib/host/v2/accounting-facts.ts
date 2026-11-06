@@ -241,10 +241,10 @@ export function correctedManagementState(state: IcmV2State, original: Accounting
     const change = (cold ? Math.min(previous, supported) : supported) - previous
     const stats = structuredClone(state.stats), epoch = own.epoch
     const pair = epoch === (stats.counterEpoch ?? null) ? stats : epoch === null ? undefined : stats.epochTotals?.[epoch]
-    if (pair) {
-        pair.totalManageTokens = Math.max(0, pair.totalManageTokens + change)
-        pair.manageTokenCounter = Math.max(0, pair.manageTokenCounter + change)
-    }
+    // N-5: the revision's credit was folded into the total at install, with the counter left 0 (v1's
+    // install, V `lib/state/staged-queue.ts:2686-2687`), so its correction belongs to the total alone.
+    // A positive warm change added to the counter would reach the total twice at the next fold.
+    if (pair) pair.totalManageTokens = Math.max(0, pair.totalManageTokens + change)
     return { ...state, stats, normalizationsAdoptedThrough: revision }
 }
 export function accountingDelta(value: unknown, counter?: string): AccountingDelta | null {

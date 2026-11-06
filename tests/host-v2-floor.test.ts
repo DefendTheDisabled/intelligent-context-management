@@ -503,6 +503,32 @@ for (const accepted of [true, false]) test(`FLAG C floor: a degraded tier-zero b
     }
 })
 
+// FLAG C wording, the undo claim. v1's warning says a degraded queue's products are "not exact-undoable":
+// v1's journal replay keeps a legacy-unanchored record through a revert (V `lib/state/compress-journal.ts`
+// `alwaysSurvives`). On v2 Core owns that lifetime and is grade-blind: a non-recoverable record lives
+// and dies with its author row. The degraded (unauthored, legacy-grade) product and the exact (authored)
+// control must therefore be undone alike by reverting the floor commit's author.
+for (const degraded of [true, false]) test(`FLAG C undo: a ${degraded ? "degraded, legacy-grade" : "CONTROL exact"} tier-zero product is undone by reverting its author row`, async () => {
+    const t = await setup(), product = degraded ? "small genuine degraded product" : "small exact product"
+    const op = await t.stage(product, "call_body", degraded)
+    assert.equal(op.authoredKey === undefined, degraded)
+    assert.equal((await t.core.drive.floor(await t.inputFor())).floor.accepted, "commit", JSON.stringify(t.logs))
+    await t.project()
+    const view = await t.core.domain.view(SESSION, { presented: false })
+    const record = view.records.find((entry) => !entry.retired && (entry.meta as any)?.kind === "tool" && (entry.meta as any)?.source === "extract-distill")!
+    assert.ok(record, "the product is a Core record")
+    assert.equal(!!(record.meta as any)?.authored, !degraded, degraded ? "recorded at legacy grade, with no authored key" : "the exact record carries its authored key")
+    const shown = async () => JSON.stringify(await t.core.domain.bodies(SESSION, undefined, { presented: true, boundary: t.f().model }))
+    assert.ok((await shown()).includes(product))
+    const commit = view.commits.find((entry) => entry.revision === record.createdSeq)!
+    const author = t.core.drive.snapshot().rows.find((row) => row.message.id === commit.authorMessageID)!
+    assert.ok(author, "the floor commit names an existing author row")
+    await t.core.drive.revert(author.seq)
+    const after = await t.core.domain.view(SESSION, { presented: false })
+    assert.equal(after.records.some((entry) => entry.id === record.id), false, "Core removed the record with its author")
+    assert.equal((await shown()).includes(product), false, "and the original output is presented again")
+})
+
 // FLAG A. v1's tier zero declines a queue staged under another ordinary counter epoch before it
 // values or binds anything (V `lib/hooks.ts:420-427`): retained whole, overflow withholds, and no
 // degrade is noted, because nothing applies. The expected outcome is pinned v1's own tier zero over the

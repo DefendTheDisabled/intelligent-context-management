@@ -1174,7 +1174,18 @@ test("T-FLOOR E!=P emits complete per-counter observations; withholding composes
         assert.ok(after.view.addresses.has(id("body") + "#1"))
     }
     assert.equal(valued.effects.credit, Math.max(0, primary.raw!.total))
-    assert.equal(valued.state.stats.manageTokenCounter, initialStats + valued.effects.credit)
+    // N-5. The kernel's statistics are v1's install arithmetic with the kernel's credit k in place of the
+    // caller's estimate e. v1's install credits e to the counter and folds it into the total, leaving the
+    // counter 0 (V `lib/state/staged-queue.ts:1617,2686-2687`), so a caller's projected state carries e in
+    // its total. Here e is deliberately short of k, so a counter correction cannot hide in max(0, k - e).
+    const k = valued.effects.credit, estimate = Math.max(0, k - 37), source = input.finished.state.stats
+    assert.ok(k > estimate)
+    const folded = await t.accounting.valueFloorApplication({ ...input, effects: { ...input.effects, credit: estimate },
+        finished: { ...input.finished, state: { ...input.finished.state, stats: { ...source, manageTokenCounter: 0,
+            totalManageTokens: source.totalManageTokens + source.manageTokenCounter + estimate } } } })
+    assert.equal(folded.effects.credit, k, "the same application earns the same kernel credit")
+    assert.deepEqual({ counter: folded.state.stats.manageTokenCounter, total: folded.state.stats.totalManageTokens },
+        { counter: 0, total: source.totalManageTokens + initialStats + k }, "v1's folded form, with the kernel's credit")
     // A later P failure cannot publish the already-computed primary E observation.
     let emitted = 0
     ;(frame as any).counter = { ...p, countBatch: () => { throw new Error("P unavailable") } }
