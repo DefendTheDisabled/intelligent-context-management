@@ -9,15 +9,6 @@
         "expect": "killed"
     },
     {
-        "id": "I7-compress-prepared-chronology",
-        "file": "lib/tools/compress.ts",
-        "from": "policyView?.chronology ?? stepChronology(",
-        "to": "stepChronology(",
-        "tests": ["tests/host-v2-semantics.test.ts"],
-        "pattern": "^extra-witness I7 compress:",
-        "expect": "killed"
-    },
-    {
         "id": "I5-distill-journal-compress-advice",
         "file": "lib/tools/distill.ts",
         "from": "configuredTool(config.tools.compress.protectedTools, metadata.tool)",

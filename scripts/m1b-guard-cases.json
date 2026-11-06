@@ -269,7 +269,7 @@
     {
         "id": "G5-first-compress-basis",
         "file": "lib/tools/compress.ts",
-        "from": "policyView?.retainQueueBasis?.()",
+        "from": "policyView.retainQueueBasis()",
         "to": "void policyView",
         "tests": ["tests/host-v2-tool-bridge.test.ts"],
         "pattern": "^C-7 keep-only kickoff anchors",
@@ -278,7 +278,7 @@
     {
         "id": "G5-last-distill-basis",
         "file": "lib/tools/distill.ts",
-        "from": "policyView?.retainQueueBasis?.()",
+        "from": "policyView.retainQueueBasis()",
         "to": "void policyView",
         "tests": ["tests/host-v2-semantics.test.ts"],
         "pattern": "^G5 first extract-distill",
@@ -287,7 +287,7 @@
     {
         "id": "G5-first-prune-basis",
         "file": "lib/tools/prune-shared.ts",
-        "from": "policyView?.retainQueueBasis?.()",
+        "from": "policyView.retainQueueBasis()",
         "to": "void policyView",
         "count": 2,
         "occurrence": 1,
@@ -370,8 +370,8 @@
     {
         "id": "I9-full-settlement",
         "file": "lib/tools/execute.ts",
-        "from": " || error instanceof CorePreInstallRefusal",
-        "to": "",
+        "from": "if (error instanceof CorePreInstallRefusal) {",
+        "to": "if (false) {",
         "tests": ["tests/host-v2-compiler-boundaries.test.ts"],
         "pattern": "^T-COMP-7 real execute settlement, STUBBED Core rejection: stale-base$",
         "expect": "killed"
