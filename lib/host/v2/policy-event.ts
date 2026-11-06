@@ -80,6 +80,9 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
         if (!changedFlags.length && !changedCounters.length && !anchorEvent && !bindingEvent) return current()
         // Consume the load-normalized marker and reset evidence/latch; an ordinary
         // writer does not re-interpret a fork/compaction or claim it applied a reset.
+        // R-70, as the load (loaded-state.ts): the stamp below must not promote a foreign
+        // template fact into our revision space, so its label slots go unknown until this
+        // session's own template commit writes exact ones. Accounting reads them raw.
         const compose = (stored: IcmV2State): IcmV2State =>
             stored.writerSessionID === sessionID
                 ? stored
@@ -88,6 +91,8 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
                       compactionProcessedSeq: before.compactionProcessedSeq,
                       capacityManagementOccurred: before.capacityManagementOccurred,
                       resetNoticeShown: before.resetNoticeShown,
+                      labelTemplateBase: null,
+                      labelTemplateHash: null,
                       writerSessionID: sessionID,
                   }
         const apply = (state: IcmV2State) => {

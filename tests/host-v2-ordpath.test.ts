@@ -15,6 +15,8 @@ import { createPolicyEventWriter } from "../lib/host/v2/policy-event"
 import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
 import { beginIcmApplication, IcmV2ReadinessDeclined } from "../lib/host/v2/state-commit"
 import { ICM_NOT_MANAGING } from "../lib/host/v2/handover"
+import { commitLabelTemplate, labelTemplateHash, labelTemplateIncluded } from "../lib/host/v2/labels"
+import { observeAccountingTemplate, type AccountingFacts } from "../lib/host/v2/accounting-facts"
 
 async function fixture() {
     const core = createFake(fixtureRows().filter((row) => row.seq <= 7), { sessionID: SESSION })
@@ -201,4 +203,47 @@ test("O2: an accepted optimistic write whose reply outlives the entry publishes 
         assert.equal(h.entry.ownerState, before, "the revoked entry installs no receipt")
         assert.equal(h.entry.latestViewRevision, revision)
     } finally { release(); await h.close() }
+})
+
+/** R-70 at the policy-event writer: the label slots accounting reads raw (accounting-facts.ts
+ * observeAccountingTemplate, consumed by labelTemplateIncluded at accounting.ts) as the head's view gives them. */
+const labelCredit = async (h: Fixture, readingRevision?: number) => {
+    const view = await h.head()
+    const facts = {} as AccountingFacts
+    observeAccountingTemplate(facts, view.template, view.revision, view.state)
+    const reading = readingRevision ?? view.revision
+    return { view, slots: facts.labelState!, credit: labelTemplateIncluded(SESSION, facts.labelState!, view.template, reading, facts.template),
+        slotCredit: labelTemplateIncluded(SESSION, facts.labelState!, view.template, reading) }
+}
+
+test("R-70: a foreign writer's template slots credit no labels after this session's write; its own template commit restores credit", async () => {
+    const h = await fixture()
+    const writer = createPolicyEventWriter(h.context, h.logger, h.authority)
+    const labels = h.owner.registration.labels!
+    try {
+        assert.equal(labelTemplateHash((await h.head()).template), labelTemplateHash(labels), "Core holds this owner's template")
+        // The crediting direction: the foreign slots name THIS template, at a revision below every later reading.
+        await foreignCommit(h, { writerSessionID: "ses_other", labelTemplateBase: 3, labelTemplateHash: labelTemplateHash(labels) })
+        h.entry.policy!.checkpointEpoch = 1
+        h.entry.policy!.persistPending = true
+        assert.equal(await writer(SESSION, h.entry), true)
+        const after = await labelCredit(h)
+        assert.deepEqual(after.slots, { writerSessionID: SESSION, labelTemplateBase: null, labelTemplateHash: null },
+            "the stamp carries the foreign template fact forward as unknown, as the load does")
+        assert.deepEqual({ credit: after.credit, slotCredit: after.slotCredit }, { credit: false, slotCredit: false },
+            "no label is counted as already included at the head's own reading")
+        // This session's own template commit (the enrollment commit, owner.ts) writes exact slots.
+        h.entry.labelEnrollmentPending = true
+        const own = await commitLabelTemplate(h.context, SESSION, after.view, labels, h.entry)
+        assert.equal(own?.ok, true)
+        const committed = await labelCredit(h)
+        assert.deepEqual(committed.slots, { writerSessionID: SESSION, labelTemplateBase: after.view.revision, labelTemplateHash: labelTemplateHash(labels) })
+        assert.deepEqual({ credit: committed.credit, slotCredit: committed.slotCredit }, { credit: true, slotCredit: true },
+            "a reading after its own CAS base is credited by the exact slots")
+        // A later event (same writer now) keeps the exact slots.
+        h.entry.policy!.checkpointEpoch = 2
+        h.entry.policy!.persistPending = true
+        assert.equal(await writer(SESSION, h.entry), true)
+        assert.deepEqual((await labelCredit(h)).slots, committed.slots)
+    } finally { await h.close() }
 })
