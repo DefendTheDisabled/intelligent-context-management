@@ -66,6 +66,23 @@ export function forkRegionCensus(view: CoreView, known: ReadonlyMap<string, Fork
         if (rawDependent && (launch === null || typeof launch === "number" && !assistants.has(launch))) launch = undefined
         if (launch === undefined && row.type !== "synthetic") launch = false
         if (launch === undefined && mapped) launch = sourceLaunch(target)
+        // v1 drops a region product whose callback no longer classifies: it renders raw and management
+        // continues (V async-task-return.ts corroborateRegionRecord). A fork child can lose a pairing its
+        // parent had: fork re-mints row IDs, so correlation falls back to the child ID, and a settled
+        // child relaunched before its callback was admitted leaves two candidates. A launch coordinate
+        // alone therefore does not prove the product still reads. Confirm it against this session's raw
+        // correlation once (a confirmed launch is the caller's cache); an unconfirmed product joins the
+        // R-83 retirement batch instead of refusing the whole read.
+        if (meta.kind === "region" && row.type === "synthetic") {
+            const expected = meta.region?.launchSeq, cached = known.get(entry.id)
+            if (typeof cached === "number" && assistants.has(cached) && (expected === undefined || cached === expected))
+                launch = cached
+            else if (!mapped) { unknown = true; continue }
+            else {
+                const source = sourceLaunch(target)
+                launch = typeof source === "number" && (expected === undefined || source === expected) ? source : null
+            }
+        }
         if (launch === undefined) { unknown = true; continue }
         launches.set(entry.id, launch)
         if (launch === null || (typeof launch === "number" && !assistants.has(launch))) {
@@ -91,8 +108,9 @@ export async function retireForkRegions(core: ContextDomain, facts: PreRenderFac
         let census = forkRegionCensus(scoped, known)
         let mapped: MappedRows | undefined
         if (census.unknown) {
-            // Compatibility for compiler products written before launchSeq existed. This
-            // exceptional read is not a cross-request raw/history cache.
+            // A record whose launch the stored rows cannot establish (pre-launchSeq products, raw-
+            // dependent withholding) or a region product not yet confirmed against raw correlation.
+            // This exceptional read is not a cross-request raw/history cache.
             const raw = await core.bodies(facts.sessionID, undefined, { presented: false })
             current()
             mapped = mapRows(facts.sessionID, scopeHandoverBodies(view, raw, handover) as unknown as StoredRow[], scoped.rows)
