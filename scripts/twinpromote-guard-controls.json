@@ -1,0 +1,29 @@
+[
+  {
+    "id": "TP_MAP_FIRST_RESTORED",
+    "file": "lib/commands/promote.ts",
+    "from": "const callID = resolved ? resolved.occurrence.callID : (state.manageableIdMap.get(ref) ?? occurrence?.callID)",
+    "to": "const callID = state.manageableIdMap.get(ref) ?? occurrence?.callID",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: whole-message promotion grants every twin",
+    "expect": "killed"
+  },
+  {
+    "id": "TP_MAP_FIRST_ON_MESSAGE_PATH",
+    "file": "lib/commands/promote.ts",
+    "from": "const callID = resolved ? resolved.occurrence.callID : (state.manageableIdMap.get(ref) ?? occurrence?.callID)",
+    "to": "const callID = resolved ? (state.manageableIdMap.get(ref) ?? resolved.occurrence.callID) : (state.manageableIdMap.get(ref) ?? occurrence?.callID)",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: whole-message promotion grants every twin",
+    "expect": "killed"
+  },
+  {
+    "id": "TP_EQUIVALENT_SUPPLIED_OCCURRENCE",
+    "file": "lib/commands/promote.ts",
+    "from": "const callID = resolved ? resolved.occurrence.callID : (state.manageableIdMap.get(ref) ?? occurrence?.callID)",
+    "to": "const callID = resolved ? occurrence!.callID : (state.manageableIdMap.get(ref) ?? occurrence?.callID)",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: whole-message promotion",
+    "expect": "survived"
+  }
+]

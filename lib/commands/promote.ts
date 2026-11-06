@@ -531,8 +531,12 @@ function promoteCompoundRef(
     }
     // Resolve to callID: frozen map (authoritative this phase) then message scan. Retain the
     // occurrence proof so a real-but-uncached part earns a truthful cause.
+    //
+    // A message-scale expansion hands over the occurrence it is processing, and that occurrence
+    // decides. Identical stripped twins mint one ref, and the map holds one binding for it, so
+    // map-first would answer every twin with the same output: one grant, then "already promoted".
     const occurrence = resolved?.occurrence ?? resolveRefToOccurrence(ref, views.refs())
-    const callID = state.manageableIdMap.get(ref) ?? occurrence?.callID
+    const callID = resolved ? resolved.occurrence.callID : (state.manageableIdMap.get(ref) ?? occurrence?.callID)
     // The ref an agent can use for this output where promotion mints no grant below. It is the first
     // key the output holds that resolves back to it by identity. When none does, the submitted ref is
     // admitted if it named this output uniquely. An exact-raw capture (`resolveCallIdFragmentDetailed`)
