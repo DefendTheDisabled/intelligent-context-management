@@ -650,11 +650,12 @@ describe("CP-040 §3.2.1 — message-ref width widens on crossing", () => {
  * fixture CallIDs reach. Two degenerate cases are known NOT to round-trip and are deliberately not
  * claimed here (reported, not fixed: fixing them means changing the mint): an empty stripped ID
  * (`toolu_` mints ``), and an exact-raw capture where one sibling's raw ID spells another's minted
- * prefix (`call_call_abcdef111` mints `call_abcdef`, which exact-raw resolution hands to a sibling
- * `call_abcdef`). The identical-stripped-forms case (`toolu_X` beside `call_X`) is ambiguous by
- * construction and is refused as ambiguous, below and in `host-v2-ref-round-trip.test.ts`.
+ * prefix: in a message holding `call_call_abcdef111`, `call_abcdef` and `call_call_abcdeg222`, the
+ * third forces the first to mint `call_abcdef`, which exact-raw resolution hands to the second. The
+ * identical-stripped-forms case (`toolu_X` beside `call_X`) is ambiguous by construction and is
+ * refused as ambiguous, below and in `host-v2-ref-round-trip.test.ts`.
  */
-describe("A6 §0.0 — the mint's whole codomain resolves to the output that minted it", () => {
+describe("A6 §0.0 — each listed codomain class resolves to the output that minted it", () => {
     /** [CallID, its message's CallIDs, the fragment the mint must publish, that fragment's grammar class]. */
     const codomain: ReadonlyArray<readonly [string, readonly string[], string, "call-id" | "region" | null]> = [
         ["call_a6_31141d76_5", ["call_a6_31141d76_5"], "a6_311", "region"],
