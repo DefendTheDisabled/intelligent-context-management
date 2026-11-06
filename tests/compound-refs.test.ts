@@ -668,6 +668,10 @@ describe("A6 §0.0 — each listed codomain class resolves to the output that mi
         ["call_0_d2f3c5a1-77", ["call_0_d2f3c5a1-77"], "0_d2f3", null],
         ["call_ab", ["call_ab"], "ab", null],
         ["toolu_01NFqKabcdefghij", ["toolu_01NFqKabcdefghij"], "01NFqK", "call-id"],
+        // Real route shapes: v2 Gemini fallback; DeepSeek (logged live 2026-10-13); Vertex Claude.
+        ["tool_3f2a9c1e0b7d4e5f8a6b2c9d0e1f2a3b", ["tool_3f2a9c1e0b7d4e5f8a6b2c9d0e1f2a3b"], "tool_3", "region"],
+        ["call_00_jcu5s6pqy3w80awvbi3s52ur", ["call_00_jcu5s6pqy3w80awvbi3s52ur", "call_01_yzm3evhp8tptdg5naqfjaned"], "00_jcu", null],
+        ["toolu_vrtx_01J2abcDEFghiJKLmnoPQRst", ["toolu_vrtx_01J2abcDEFghiJKLmnoPQRst"], "vrtx_0", "region"],
     ]
 
     it("each minted fragment is the stated one, in the stated class, and resolves back to its CallID", () => {

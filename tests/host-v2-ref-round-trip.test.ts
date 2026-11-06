@@ -161,6 +161,11 @@ const OUTPUTS = [
     ["msg_rt_short", "call_ab", "ab", null],
     ["msg_rt_digit", "call_0_d2f3c5a1-77", "0_d2f3", null],
     ["msg_rt_plain", "toolu_01NFqKabcdefghij", "01NFqK", "call-id"],
+    // Real route shapes: v2 Core's Gemini fallback (`gemini.ts:789`, `tool_` + 32 hex, so every
+    // such output is region-shaped); a DeepSeek ID logged live here on 2026-10-13; single Vertex Claude.
+    ["msg_rt_gemini", "tool_3f2a9c1e0b7d4e5f8a6b2c9d0e1f2a3b", "tool_3", "region"],
+    ["msg_rt_deepseek", "call_00_jcu5s6pqy3w80awvbi3s52ur", "00_jcu", null],
+    ["msg_rt_vertex1", "toolu_vrtx_01J2abcDEFghiJKLmnoPQRst", "vrtx_0", "region"],
 ] as const
 const MESSAGES = [...new Set(OUTPUTS.map(([message]) => message))]
 
