@@ -5,7 +5,7 @@ import type {
     ToolRevisionStreamJournal,
     WithParts,
 } from "../state/types"
-import { mintCallIdFragment } from "../ref-grammar"
+import { mintCallIdFragment, resolveCallIdFragment } from "../ref-grammar"
 import { createToolOutputRefResolver } from "./tool-output-ref-resolution"
 import { materializeCandidateActiveTable } from "../state/output-authority-candidate-render"
 import { certifiedCurrentCompressionSnapshot, type CurrentCompressionSnapshot } from "../state/current-compression"
@@ -239,9 +239,12 @@ const EMPTY_CALL_IDS: ReadonlySet<string> = new Set<string>()
  * subset — which is the disagreement D-11's shared rule exists to retire.
  *
  * `null` ON EVERY GAP, and the caller falls back to the queue-level sentence rather than naming
- * something the resolver would reject. The gaps match `occurrenceRef`'s exactly: a parent this
- * snapshot cannot locate, a message whose ref this session never minted, or a parent the index
- * decodes no addressable output for. In practice the refs exist wherever this fires from an
+ * something the resolver would reject. The gaps are `occurrenceRef`'s three, plus one more:
+ * - a parent this snapshot cannot locate;
+ * - a message whose ref this session never minted;
+ * - a parent the index decodes no addressable output for;
+ * - a minted fragment the resolver refuses as an exact-raw capture.
+ * In practice the refs exist wherever this fires from an
  * agent-staged compress, because `compress.ts` assigns them as it stages — but the fallback is
  * what keeps that an observation rather than a dependency.
  */
@@ -257,7 +260,11 @@ function certifiedSiblingRef(
     if (!messageRef) return null
     const siblings = siblingCallIds(parentMessageId)
     if (siblings.length === 0) return null
-    return `${messageRef}-${mintCallIdFragment(callId, siblings)}`
+    const fragment = mintCallIdFragment(callId, siblings)
+    // A minted fragment that is also a sibling's whole raw CallID resolves to neither output (the
+    // exact-raw capture rule), so `preserve` would refuse it: a gap like the others above.
+    if (resolveCallIdFragment(fragment, siblings) !== callId) return null
+    return `${messageRef}-${fragment}`
 }
 
 interface SharedPresentationContext {
