@@ -81,7 +81,7 @@ export const TOOL_RESULT_OVERHEAD = 65
  *
  * `estimatePostReadingGrowthForOverflow` adds `messageCount * PER_MESSAGE_OVERHEAD` outside its
  * degradation branch, and CP §6 row 3 names the same quantity "genuine removed-part overhead". The
- * design-C queue valuation (`projection-queue-valuation.ts`) needs exactly this number so that a
+ * projection-currency pricer (`priceDetailedProjectionView`, `projection-queue-valuation.ts`) needs exactly this number so that a
  * message removed WHOLE credits its framing in P, and a second definition of a framing constant is
  * the drift class this CP has closed at four separate addresses. One home, two readers.
  */

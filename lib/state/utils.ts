@@ -174,7 +174,7 @@ export type AnchorPartSide = "pre" | "post"
  * CP-ctx-058 L9-R1 — THE ONE ANCHOR DECISION, AT PART GRANULARITY.
  *
  * ONE RULE, FOUR READERS: the E partition (`isPreAnchorOperation`), the P partition
- * (`priceViewInProjectionCurrency`), the growth walk's `i === anchorIdx` branch, and that walk's
+ * (`priceDetailedProjectionView`), the growth walk's `i === anchorIdx` branch, and that walk's
  * covered-part recount. Before this function they answered the same question two ways, in opposite
  * directions — both partitions called the WHOLE anchor message pre-anchor, while the walk charged
  * EVERY tool part on it "regardless of the anchor rule" — so one prune of a tool output there moved

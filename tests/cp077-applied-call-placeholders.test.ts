@@ -26,7 +26,6 @@ import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounti
 import { resolveOverflowTokenCounter } from "../lib/token-utils"
 import { appliedCallCountingFor } from "../lib/messages/overflow-currency"
 import { resolveQueueCurrencyIdentity, resolveStepOverflowCounter } from "../lib/messages/overflow-protection"
-import { projectionBindInputsFor, renderProjectionValuationViews } from "../lib/tools/projection-queue-valuation"
 import { callbackEnvelopePrefix, callbackEnvelopeSuffix, classifyAsyncCallbacks } from "../lib/messages/async-task-return"
 import { message, text } from "./cp054-production-fixture"
 import { renderSystemPrompt, processConditionals } from "../lib/prompts"
@@ -682,22 +681,12 @@ describe("CP077 E1 — application and presentation", () => {
         assert.deepEqual(lines[0].fields, { calls: 1, fields: 1, charsReplaced: SUMMARY.length })
     })
 
-    it("T-16 debug line: real non-speculative valuation clones remain silent", async () => {
-        const f = fixture(); await compress(f); await execute(f); render(f, f.raw)
-        f.raw.splice(5, 0, message("later-source", 5, [toolPart("laterRR")]))
-        await f.body("prune", "laterRR")
-        const { updateContextUsage } = await import("../lib/hooks")
-        updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
-        const before = f.events.filter((event) => event.message === "Applied-call placeholders").length
-        const views = renderProjectionValuationViews({ state: f.state, config: f.config, logger: f.logger,
-            messages: f.raw, compressionOmittedMessageIds: new Set(),
-            bind: projectionBindInputsFor(f.state, f.config, f.raw) })
-        assert.equal(input(views.beforeMessages).content.summary, cp)
-        assert.equal(input(views.afterMessages).content.summary, cp)
-        assert.notEqual(views.beforeState, f.state)
-        assert.equal(f.events.filter((event) => event.message === "Applied-call placeholders").length, before,
-            "valuation objects are not authoritative transforms")
-    })
+    // T-16 (valuation clones render the placeholder but stay silent) retired with its subject, v1's
+    // design-C valuation render (`renderProjectionValuationViews`, removed from the 3.x line). Every
+    // v2 valuation render passes `appliedCallPlaceholders: false` (host/v2 application-accounting,
+    // cold-selection, withholding, policy-view), so none can emit the line. The authoritative
+    // emission cadence stays asserted by 'config validation/default and debug index-change cadence'
+    // above, and native placeholders by host-v2-applied-calls.
 
     it("T-23 real async-region staging and execute produce an attributed placeholder", async () => {
         const f = fixture()
