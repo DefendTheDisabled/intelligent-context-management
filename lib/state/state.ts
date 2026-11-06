@@ -17,7 +17,6 @@ import type {
 import type { CandidateV7Envelope } from "./output-authority-transaction-candidate"
 import { PersistedStateError, REGION_STATE_VERSION, V4_CONVERSION_VERSION } from "./migration"
 import {
-    isSubAgentSession,
     findLastCompactionTimestamp,
     resetOnCompaction,
 } from "./utils"

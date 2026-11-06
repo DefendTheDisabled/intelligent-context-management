@@ -5,15 +5,6 @@ import { isMessageOutsideModelView } from "../shared-utils"
 import { clearInitControlRecord } from "./init-control"
 export { findLastCompactionTimestamp } from "./compaction-timestamp"
 
-export async function isSubAgentSession(client: any, sessionID: string): Promise<boolean> {
-    try {
-        const result = await client.session.get({ path: { id: sessionID } })
-        return !!result.data?.parentID
-    } catch (error: any) {
-        return false
-    }
-}
-
 /**
  * CP-040 §4.4 — ONE non-compacted `step-start` chronology, and everything that ages reads it.
  *

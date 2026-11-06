@@ -5,15 +5,12 @@
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync } from "node:fs"
 import { checkSession, createSessionState, restoreFromPersistence } from "../lib/state/state.js"
-import { getSessionFilePath, saveSessionState } from "../lib/state/persistence.js"
+import { saveSessionState } from "../lib/state/persistence.js"
 import { handleSweepCommand } from "../lib/commands/sweep.js"
-import { createChatMessageEnrollmentHandler } from "../lib/enrollment.js"
 import { createCommandExecuteHandler } from "../lib/hooks.js"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { establishExactAcceptedReading } from "./ordinary-epoch-fixture.js"
-import { hostSessionClient } from "./host-session-fixture.js"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts } from "../.c0/packages/core/test/acf/context/suite"
 import { harness, id, row, model, request, usage, type ServicesFixture } from "./host-v2-services-fixture"
@@ -253,20 +250,11 @@ describe("CP-ctx-068 R3 — installing callers process before install (T14b)", (
         assert.equal(await saveSessionState(state, logger, raw), true)
         return { sid, raw, logger }
     }
-    it("T14b control: enrollment processes the same sidecar before install and saves the reset", async () => {
-        const { sid, raw, logger } = await unprocessedSidecar("t14be")
-        const sessions = new Map<string, SessionState>()
-        await createChatMessageEnrollmentHandler(hostSessionClient(raw), sessions, logger, fullConfig().contextAwareness, [])(
-            { sessionID: sid, agent: "test-agent", model: { modelID: A.modelId } } as any,
-            { message: { agent: "test-agent", model: { modelID: A.modelId } } } as any)
-        const installed = sessions.get(sid)!
-        assert.equal(installed.lastCompaction, T)
-        assert.deepEqual(installed.outputAuthority.legacyCompressedMessageIds, [])
-        const reread = createSessionState()
-        reread.sessionId = sid
-        assert.ok(await restoreFromPersistence(reread, sid, logger, raw))
-        assert.deepEqual(reread.outputAuthority.legacyCompressedMessageIds, [], "the reset was saved")
-    })
+    // The two v1 enrollment-installation controls (sidecar processed before install and saved;
+    // no sidecar, no write) retired with v1's chat.message enrollment handler. v2 restores on
+    // its owner's cold path: host-v2-compaction "R-46: cold restart repairs an unprocessed return
+    // boundary before publishing state; failed first load retries" and "R-46: same-session equal
+    // marker writes nothing, and an older/vanished boundary never regresses it".
 
     it("T14b control: /icm temporary state processes the same sidecar before the command", async () => {
         const { sid, raw, logger } = await unprocessedSidecar("t14bc")
@@ -276,18 +264,6 @@ describe("CP-ctx-068 R3 — installing callers process before install (T14b)", (
         reread.sessionId = sid
         assert.ok(await restoreFromPersistence(reread, sid, logger, raw))
         assert.deepEqual(reread.outputAuthority.legacyCompressedMessageIds, [], "the reset was saved before the command")
-    })
-
-    it("T14b control: a restore that finds no sidecar writes none", async () => {
-        const sid = newSessionId("t14bn")
-        const t = compactedTranscript(sid)
-        const logger = makeLogger()
-        const sessions = new Map<string, SessionState>()
-        await createChatMessageEnrollmentHandler(hostSessionClient(t.storage), sessions, logger, fullConfig().contextAwareness, [])(
-            { sessionID: sid, agent: "test-agent", model: { modelID: A.modelId } } as any,
-            { message: { agent: "test-agent", model: { modelID: A.modelId } } } as any)
-        assert.ok(sessions.get(sid), "premise: enrolled")
-        assert.equal(existsSync(getSessionFilePath(sid)), false)
     })
 })
 

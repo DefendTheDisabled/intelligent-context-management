@@ -4,7 +4,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { hostSessionClient } from "./host-session-fixture.js"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts } from "../.c0/packages/core/test/acf/context/suite"
 import type { A3Fixture } from "./host-v2-a3-phaseb-fixture"
@@ -690,167 +689,15 @@ describe("CP-039 sparse layer merge and final tuple validation", () => {
 })
 
 describe("CP-039 policy resolution and lifecycle", () => {
-    it("runs chat enrollment as restore -> current identity -> policy -> Map insertion", async () => {
-        const sessionID = `ses_cp039_chat_${Date.now()}`
-        const config = freshConfig()
-        config.contextAwareness.agentOverrides = {
-            "current-agent": { mode: "optimize", thresholds: { critical: 88 } },
-            "later-agent": { mode: "cyclic" },
-        }
-        const seed = makeManagedState("stale-agent")
-        seed.sessionId = sessionID
-        seed.isSubAgent = true
-        assert.equal(await persistenceApi.saveSessionState(seed, noopLogger, []), true)
-
-        let insertionObserved = false
-        class InspectingMap extends Map<string, any> {
-            override set(key: string, value: any): this {
-                if (key === sessionID) {
-                    assert.equal(value.agentName, "current-agent")
-                    assert.equal(value.modelId, "current-model")
-                    assert.equal(value.isSubAgent, false)
-                    assert.equal(value.variant, "current-variant")
-                    assert.equal(value.enrolledContextAwareness?.configuredMode, "optimize")
-                    insertionObserved = true
-                }
-                return super.set(key, value)
-            }
-        }
-        const sessions = new InspectingMap()
-        const handler = enrollmentApi.createChatMessageEnrollmentHandler(
-            hostSessionClient([]),
-            sessions,
-            noopLogger,
-            config.contextAwareness,
-            [],
-        )
-        await handler(
-            {
-                sessionID,
-                agent: "input-agent",
-                model: { modelID: "input-model" },
-                variant: "current-variant",
-            },
-            { message: { agent: "current-agent", model: { modelID: "current-model" } } },
-        )
-
-        assert.equal(insertionObserved, true)
-        const state = sessions.get(sessionID)
-        assert.ok(state)
-        const enrolled = state.enrolledContextAwareness
-        assert.equal(state.sessionId, sessionID)
-        assert.equal(state.isSubAgent, false)
-        assert.equal(state.agentName, "current-agent")
-        assert.equal(state.modelId, "current-model")
-        assert.equal(state.variant, "current-variant")
-        assert.equal(enrolled.configuredMode, "optimize")
-        assert.equal(enrolled.thresholds.critical, 88)
-
-        await handler(
-            {
-                sessionID,
-                agent: "later-agent",
-                model: { modelID: "later-model" },
-                variant: "later-variant",
-            },
-            { message: { agent: "later-agent", model: { modelID: "later-model" } } },
-        )
-        assert.equal(state.agentName, "current-agent")
-        assert.equal(state.modelId, "current-model")
-        assert.equal(state.variant, "later-variant")
-        assert.strictEqual(state.enrolledContextAwareness, enrolled)
-    })
-
-    it("keeps a same-name primary managed while the matching child is hard-off", async () => {
-        const config = freshConfig()
-        config.contextAwareness.agentOverrides = { same: { mode: "optimize" } }
-        const sessions = new Map<string, any>()
-        const handler = enrollmentApi.createChatMessageEnrollmentHandler(
-            hostSessionClient([], (id) => id === "same-child" ? "parent" : undefined),
-            sessions,
-            noopLogger,
-            config.contextAwareness,
-            ["same"],
-        )
-
-        await handler(
-            { sessionID: "same-primary", agent: "same", model: { modelID: "model" } },
-            { message: { agent: "same", model: { modelID: "model" } } },
-        )
-        await handler(
-            { sessionID: "same-child", agent: "same", model: { modelID: "model" } },
-            { message: { agent: "same", model: { modelID: "model" } } },
-        )
-
-        assert.equal(sessions.get("same-primary")?.agentName, "same")
-        assert.equal(
-            sessions.get("same-primary")?.enrolledContextAwareness.configuredMode,
-            "optimize",
-        )
-        assert.equal(sessions.has("same-child"), false)
-    })
-
-    it("leaves an unidentified child unenrolled, preserves hard-off, then permits authoritative enrollment", async () => {
-        const config = freshConfig()
-        config.contextAwareness.modelModes = { "model-only": "optimize" }
-        config.contextAwareness.agentOverrides = {
-            blocked: { mode: "cyclic" },
-            permitted: { mode: "optimize" },
-        }
-        const warnings: string[] = []
-        const logger = {
-            ...noopLogger,
-            forSession() {
-                return this
-            },
-            warn(message: string) {
-                warnings.push(message)
-            },
-        }
-        const sessions = new Map<string, any>()
-        const handler = enrollmentApi.createChatMessageEnrollmentHandler(
-            hostSessionClient([], () => "parent"),
-            sessions,
-            logger as any,
-            config.contextAwareness,
-            ["blocked"],
-        )
-
-        await handler(
-            { sessionID: "late-identity-child", model: { modelID: "model-only" } },
-            { message: { model: { modelID: "model-only" } } },
-        )
-        assert.equal(sessions.has("late-identity-child"), false)
-        assert.equal(warnings.length, 1)
-        assert.match(warnings[0], /outside managed enrollment/)
-
-        await handler(
-            {
-                sessionID: "late-identity-child",
-                agent: "blocked",
-                model: { modelID: "blocked-model" },
-            },
-            { message: { agent: "blocked", model: { modelID: "blocked-model" } } },
-        )
-        assert.equal(sessions.has("late-identity-child"), false)
-        assert.equal(warnings.length, 1)
-
-        await handler(
-            {
-                sessionID: "late-identity-child",
-                agent: "permitted",
-                model: { modelID: "permitted-model" },
-            },
-            { message: { agent: "permitted", model: { modelID: "permitted-model" } } },
-        )
-        const state = sessions.get("late-identity-child")
-        assert.ok(state)
-        assert.equal(state.isSubAgent, true)
-        assert.equal(state.agentName, "permitted")
-        assert.equal(state.modelId, "permitted-model")
-        assert.equal(state.enrolledContextAwareness.configuredMode, "optimize")
-        assert.equal(warnings.length, 1)
-    })
+    // RETIRED with v1's chat.message enrollment handler (removed from the 3.x line). v2 enrolls
+    // through its owner: ownership by `owns` (host-v2-m1c "C-5: each ownership gate discriminates
+    // independently" - a configured name declines a subagent, not a primary of that name;
+    // host-v2-part2 "P2 W6: successful primary and subagent parentage is memoized per session"), and
+    // a missing agent is OWNED under ICM 3.x's ownership rule (SAMS context-management:2482), not left unenrolled (host-v2-part2 "P2 W3:
+    // a missing agent is owned without a parent lookup"). The policy is applied once per entry at
+    // its first preparation (host-v2-activation "activation: real enrollment, lifecycle-owned
+    // policy, ..."; "lets a fork target derive its own authoritative policy on current native
+    // enrollment" below).
 
     it("uses new > legacy-agent > enrollment-model > global mode precedence", () => {
         const config = freshConfig()
@@ -1272,7 +1119,7 @@ describe("CP-039 true consumers and diagnostics", () => {
         )
     })
 
-    it("handles untrusted disabledAgents and latches only after a real false-state emission", async () => {
+    it("handles untrusted disabledAgents: config validation warns and the owner's name list is filtered", async () => {
         const validation = configApi.validateConfigTypes({
             contextAwareness: { disabledAgents: "not-an-array" },
         })
@@ -1290,70 +1137,14 @@ describe("CP-039 true consumers and diagnostics", () => {
         assert.equal(configToasts.length, 1, "malformed config must retain its warning")
         assert.match(configToasts[0].body.message, /contextAwareness\.disabledAgents/)
 
-        const nonArrayErrors: any[] = []
-        const nonArray = enrollmentApi.createDisabledAgentCompactionDiagnostic(
-            { tui: { showToast: () => Promise.resolve() } },
-            { error: (...args: any[]) => nonArrayErrors.push(args) } as any,
-            malformedConfig.contextAwareness.disabledAgents,
+        // v2's owner reads the configured names through this normalizer (host/v2/owner.ts); the
+        // malformed value and untrusted entries reduce to a sorted, de-duplicated string list.
+        // v1's disabled-subagent compaction diagnostic retired with the v1 host: under v2 a declined
+        // session runs native compaction, so the hazard it warned of does not arise.
+        assert.deepEqual(enrollmentApi.normalizeDisabledAgentNames(malformedConfig.contextAwareness.disabledAgents), [])
+        assert.deepEqual(
+            enrollmentApi.normalizeDisabledAgentNames(["zeta", 42, null, "alpha", { unsafe: true }, "zeta"]),
+            ["alpha", "zeta"],
         )
-        await nonArray(false)
-        assert.equal(nonArrayErrors.length, 0)
-
-        const errors: any[] = []
-        const toasts: any[] = []
-        const diagnose = enrollmentApi.createDisabledAgentCompactionDiagnostic(
-            {
-                tui: {
-                    showToast(args: any) {
-                        toasts.push(args)
-                        return Promise.resolve()
-                    },
-                },
-            },
-            { error: (...args: any[]) => errors.push(args) } as any,
-            ["zeta", 42, null, "alpha", { unsafe: true }, "zeta"],
-        )
-        await diagnose(undefined)
-        assert.equal(errors.length, 0, "undefined must not emit or latch")
-        assert.equal(toasts.length, 0)
-        await diagnose(true)
-        assert.equal(errors.length, 0, "true must not emit or latch")
-        assert.equal(toasts.length, 0)
-        await diagnose(false)
-        assert.equal(errors.length, 1)
-        assert.equal(toasts.length, 1)
-        await diagnose(false)
-        assert.equal(errors.length, 1, "a real emission latches the closure")
-        assert.equal(toasts.length, 1)
-
-        const expected =
-            "ICM is disabled for the configured subagents [alpha, zeta], while OpenCode automatic compaction is explicitly disabled. Those sessions have neither ICM context management nor native automatic continuation and may fail at the model input limit. This diagnostic does not provide protection."
-        assert.equal(errors[0][0], expected)
-        assert.deepEqual(errors[0][1].disabledAgents, ["alpha", "zeta"])
-        assert.equal(toasts[0].body.message, expected)
-        assert.equal(toasts[0].body.variant, "error")
-
-        for (const compactionAuto of [true, undefined] as const) {
-            const freshErrors: any[] = []
-            const fresh = enrollmentApi.createDisabledAgentCompactionDiagnostic(
-                { tui: { showToast: () => Promise.resolve() } },
-                { error: (...args: any[]) => freshErrors.push(args) } as any,
-                ["worker"],
-            )
-            await fresh(compactionAuto)
-            assert.equal(freshErrors.length, 0)
-        }
-    })
-
-    it("contains a rejected diagnostic toast without changing the one-shot log", async () => {
-        const errors: any[] = []
-        const diagnose = enrollmentApi.createDisabledAgentCompactionDiagnostic(
-            { tui: { showToast: () => Promise.reject(new Error("TUI unavailable")) } },
-            { error: (...args: any[]) => errors.push(args) } as any,
-            ["worker"],
-        )
-        await assert.doesNotReject(diagnose(false))
-        await diagnose(false)
-        assert.equal(errors.length, 1)
     })
 })
