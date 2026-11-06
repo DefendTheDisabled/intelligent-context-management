@@ -78,6 +78,8 @@ export async function runNativeSweep(input: {
                 }
                 const selection = selectSweepTargets(state, config, logger, messages, args, inFlight)
                 if (selection.kind === "report") return { kind: "report", message: selection.message }
+                // v1 declines when no accepted reading establishes an ordinary epoch to credit in.
+                if (state.ordinaryCounterEpoch === null) return { kind: "report", message: NO_READING }
                 const { tokensSaved, toolMetadata } = creditSweepCandidate(state, messages, selection, logger)
                 return { kind: "sweep", state, messages, basis: view.basis, selection, tokensSaved, toolMetadata }
             },
@@ -113,7 +115,7 @@ export async function runNativeSweep(input: {
                     live.accumulationAnchor = effects.acceptedProducts.accumulationAnchor
                 }
                 // v1's credit sequence (`creditSweepCandidate`), with the kernel's accepted credit.
-                prepareStatsForPositiveCredit(live, credit)
+                prepareStatsForPositiveCredit(live, credit, effects?.acceptedStatsEpoch)
                 live.stats.manageTokenCounter += credit
                 live.stats.totalManageTokens += live.stats.manageTokenCounter
                 live.stats.manageTokenCounter = 0
@@ -137,10 +139,11 @@ export async function runNativeSweep(input: {
         })
     } catch (error) {
         if (!(error instanceof CorePreInstallRefusal)) throw error
-        const message = /no usable reading\/prepared scope/.test(error.message)
+        // The refusal's message is execute's queue wording; its detail names the cause.
+        const message = /no usable reading\/prepared scope/.test(error.detail)
             ? NO_READING
-            : `Nothing swept: ${error.message}`
-        logger.info("Sweep command declined before any Core write", { reason: error.message })
+            : `Nothing swept: ${error.detail}`
+        logger.info("Sweep command declined before any Core write", { reason: error.detail })
         return message
     }
     if (result.kind === "report") return result.message

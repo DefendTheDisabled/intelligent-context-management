@@ -19,6 +19,8 @@ import { currentLogRoot } from "../lib/log-root"
 import { flushLogs } from "../lib/logger"
 import { createIcmIpcServer } from "../lib/ipc-server"
 import { __resetLogSweepForTests } from "../lib/commands/log-sweep"
+import { execFileSync } from "node:child_process"
+import { pathToFileURL } from "node:url"
 
 /** Native-shaped domains and the actual C0 owner/reader/kernel/handlers. Bun.serve is
  * captured in-process: this test launches no host, socket, provider or shell process. */
@@ -74,7 +76,8 @@ async function harness(
     const trace: string[] = [],
         reports: string[] = [],
         assertions: any[] = [],
-        definitions = new Map<string, any>()
+        definitions = new Map<string, any>(),
+        commands = new Map<string, any>()
     const hooks = new Map<string, (...args: any[]) => any>()
     const defaults = new Set<Array<{ action: string; resource: string; effect: string }>>()
     const log: any = { forSession: () => log, info() {}, debug() {}, warn() {}, error() {} }
@@ -165,7 +168,28 @@ async function harness(
                 }
             },
         },
+        command: {
+            transform: async (cb: any) => {
+                trace.push("commands")
+                cb({ add: (definition: any) => commands.set(definition.name, definition) })
+                return {
+                    dispose: async () => {
+                        trace.push("dispose-commands")
+                        commands.clear()
+                    },
+                }
+            },
+        },
         tool: {
+            hook: async (name: string, callback: any) => {
+                trace.push(`tool-${name}`)
+                hooks.set(`tool-${name}`, callback)
+                return {
+                    dispose: async () => {
+                        trace.push(`dispose-tool-${name}`)
+                    },
+                }
+            },
             transform: async (cb: any) => {
                 trace.push("tools")
                 if (options.toolFailure) throw new Error("tool install failure")
@@ -238,6 +262,7 @@ async function harness(
         reports,
         assertions,
         definitions,
+        commands,
         defaults,
         hooks,
         logger: log,
@@ -358,6 +383,9 @@ test("activation: real enrollment, lifecycle-owned policy, native tools/permissi
             "dispose-tools",
             "dispose-defaults",
             "dispose-shell",
+            "dispose-tool-execute.after",
+            "dispose-session-text.completed",
+            "dispose-commands",
             "stop-ipc",
             "dispose-owner",
             "dispose-rpc",
@@ -368,6 +396,7 @@ test("activation: real enrollment, lifecycle-owned policy, native tools/permissi
         assert.equal(hostToolBinding(), prior)
         assert.equal(h.defaults.size, 0)
         assert.equal(h.definitions.size, 0)
+        assert.equal(h.commands.size, 0)
     } finally {
         await h.dispose()
     }
@@ -388,6 +417,9 @@ test("activation: missing/incompatible Core report once and leave no owner, tool
             assert.equal(h.trace.includes("model"), false)
             assert.equal(h.trace.includes("ipc"), false)
             assert.equal(h.trace.includes("shell"), false)
+            assert.equal(h.trace.includes("commands"), false)
+            assert.equal(h.trace.includes("tool-execute.after"), false)
+            assert.equal(h.trace.includes("session-text.completed"), false)
             assert.equal(hostToolBinding(), prior)
             assert.equal(h.activation.closed, true)
         } finally {
@@ -779,5 +811,216 @@ test("native IPC explicit reporter seam: real log-sweep delivery and failed-deli
         ipc.stop()
         await h.dispose()
         __resetLogSweepForTests()
+    }
+})
+
+// --- C-33 wiring: `/icm`, S7 storage stripping. Expected v1 behaviour comes from the pinned v1
+// checkout's own code (ICM_V1_PHASE_ORACLE), never from strings written here.
+const V1_PIN = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
+async function v1Oracle() {
+    const root = process.env.ICM_V1_PHASE_ORACLE
+    assert.ok(root, "REQUIRED: ICM_V1_PHASE_ORACLE must name pinned canonical v1; no skip or local fallback")
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim()
+    assert.equal(git("diff", V1_PIN, "--", "lib", "index.ts"), "", "the oracle's tracked source must match pinned v1")
+    const load = (path: string) => import(pathToFileURL(`${root}/${path}`).href)
+    const [hooks, state, requestContext] = await Promise.all([
+        load("lib/hooks.ts"), load("lib/state/state.ts"), load("lib/request-context.ts")])
+    /** v1's slash dispatcher over a state v1 holds in its session map; returns what it sent. */
+    const slash = async (args: string, held: unknown, messages: unknown[], config: unknown) => {
+        const sent: string[] = []
+        const client = { session: {
+            messages: async () => ({ data: messages }),
+            prompt: async ({ body }: any) => { sent.push(body.parts.map((part: any) => part.text).join("\n")) },
+        } }
+        const handler = hooks.createCommandExecuteHandler(client, new Map([[SESSION, held]]),
+            { forSession() { return this }, info() {}, debug() {}, warn() {}, error() {} }, config, process.cwd())
+        await handler({ command: "icm", sessionID: SESSION, arguments: args }, { parts: [] })
+            .catch((error: Error) => { if (!/^__ICM_[A-Z_]+_HANDLED__$/.test(error.message)) throw error })
+        return sent
+    }
+    return { git, hooks, state, requestContext, slash }
+}
+
+async function commandHarness() {
+    const h = await harness()
+    const emitted: Array<{ kind: string; sessionID: string; text: string }> = []
+    h.ctx.rpc.register = async () => ({
+        events: { emit: async (name: string, data: any) => { if (name === "report") emitted.push(data) } },
+        dispose: async () => {},
+    })
+    const run = async (text: string) => {
+        const before = emitted.length
+        await h.commands.get("icm").execute({ sessionID: SESSION, prompt: { text }, delivery: "immediate" })
+        return emitted.slice(before)
+    }
+    return { h, emitted, run }
+}
+
+test("C-33 /icm: one native command with v1's description; help, CLI-only and context match pinned v1 on the command channel", async () => {
+    const v1 = await v1Oracle()
+    const { h, run } = await commandHarness()
+    try {
+        const result = await h.start()
+        const declared = /command\["icm"\] = \{\s*template: "",\s*description: "([^"]+)"/.exec(v1.git("show", `${V1_PIN}:index.ts`))
+        assert.ok(declared, "v1's registration is found in v1's own entry point")
+        assert.deepEqual([...h.commands.keys()], ["icm"])
+        assert.equal(h.commands.get("icm").description, declared[1])
+        assert.ok(h.trace.indexOf("commands") > h.trace.indexOf("session-context"))
+        // Unmanaged: help and CLI-only refusals need no state, as in v1; state readers decline.
+        const fresh = v1.state.createSessionState()
+        for (const args of ["help", "", "reset", "log-sweep"]) {
+            const [report, ...rest] = await run(args)
+            assert.equal(rest.length, 0, args)
+            assert.equal(report.kind, "command", "an operator report, never a session prompt")
+            assert.deepEqual([report.text], await v1.slash(args, fresh, [], h.config), args)
+        }
+        for (const args of ["context", "stats", "sweep"]) {
+            const [report] = await run(args)
+            assert.equal(report.text, "ICM is not managing this session now; no runtime state is available.")
+        }
+        assert.equal(await h.core.drive.enroll(facts()), true)
+        await h.core.drive.preRender(facts())
+        const state = result.services!.getState(SESSION)!
+        assert.ok(state)
+        const messages = (await result.client!.session.messages({ path: { id: SESSION } })) as any[]
+        const [context] = await run("context")
+        assert.equal(context.kind, "command")
+        assert.deepEqual([context.text], await v1.slash("context", state, messages, h.config),
+            "v1's /icm context over the same live state and stored history")
+        const [stats] = await run("stats")
+        const [v1Stats] = await v1.slash("stats", state, messages, h.config)
+        const sessionBlock = v1Stats.split("\n")
+        const last = sessionBlock.findIndex((line: string) => line.trimStart().startsWith("Last managed:"))
+        assert.ok(last > 0)
+        // Disclosed v2 difference: v1's all-time block sums v1 sidecars, which v2 never writes.
+        assert.equal(stats.text, sessionBlock.slice(0, last + 1).join("\n"))
+        assert.ok(sessionBlock.length > last + 1, "v1 has the omitted all-time block")
+        assert.equal(h.core.drive.snapshot().rows.length, 2, "no command writes a session row or prompt")
+        await result.dispose()
+        assert.equal(h.commands.size, 0, "disposal removes the registration")
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("C-33 /icm: commands.enabled false registers nothing; a closed activation answers nothing", async () => {
+    const off = await commandHarness()
+    off.h.config.commands.enabled = false
+    try {
+        await off.h.start()
+        assert.equal(off.h.trace.includes("commands"), false)
+        assert.equal(off.h.commands.size, 0)
+    } finally {
+        await off.h.dispose()
+    }
+    const { h, emitted } = await commandHarness()
+    try {
+        const result = await h.start()
+        const command = h.commands.get("icm")
+        await result.dispose()
+        await command.execute({ sessionID: SESSION, prompt: { text: "help" }, delivery: "immediate" })
+        assert.equal(emitted.length, 0)
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("C-33 S7: text.completed strips v1's tags from owned stored text only; a refused registration keeps activation", async () => {
+    const v1 = await v1Oracle()
+    const h = await harness()
+    try {
+        const result = await h.start()
+        const strip = h.hooks.get("text.completed")!
+        assert.ok(strip, "registered on Core's text.completed")
+        const samples = [
+            "<icm-id>msg0001</icm-id>Answer",
+            "before <icm-id>msg10000</icm-id> after",
+            "<icm-id>msg0002</icm-id><icm-id>msg0003</icm-id>\nlist <icm-id> msg0004 </icm-id>",
+            "no tag here",
+        ]
+        const v1Text = async (text: string) => {
+            const output = { text }
+            await v1.hooks.createTextCompleteHandler()({ sessionID: SESSION, messageID: "m", partID: "p" }, output)
+            return output.text
+        }
+        const event = (text: string, sessionID = SESSION) =>
+            ({ sessionID, agent: "build", model: facts().model, assistantMessageID: "msg_a", ordinal: 0, text })
+        for (const text of samples) {
+            const unowned = event(text)
+            strip(unowned)
+            assert.equal(unowned.text, text, "not ICM's session before enrollment")
+        }
+        assert.equal(await h.core.drive.enroll(facts()), true)
+        await h.core.drive.preRender(facts())
+        for (const text of samples) {
+            const owned = event(text)
+            strip(owned)
+            assert.equal(owned.text, await v1Text(text), text)
+            const other = event(text, "ses_other" as any)
+            strip(other)
+            assert.equal(other.text, text, "another session's text is not ICM's")
+        }
+        assert.notEqual(await v1Text(samples[1]), samples[1], "the oracle actually strips")
+        await result.dispose()
+        const closed = event(samples[0])
+        strip(closed)
+        assert.equal(closed.text, samples[0], "a closed activation owns nothing")
+    } finally {
+        await h.dispose()
+    }
+    const refused = await harness()
+    const warnings: string[] = []
+    refused.logger.warn = (text: string) => { warnings.push(text) }
+    const hook = refused.ctx.session.hook
+    refused.ctx.session.hook = async (name: string, callback: any) => {
+        if (name === "text.completed") throw new Error("unknown hook")
+        return hook(name, callback)
+    }
+    try {
+        const result = await refused.start()
+        assert.ok(result.ipc, "activation continues without storage stripping")
+        assert.ok(warnings.includes("ICM storage stripping unavailable: text.completed not registered"))
+    } finally {
+        await refused.dispose()
+    }
+})
+
+test("C-33 reset carrier: the registered execute.after hook appends v1's method to the live policy's invoking call once", async () => {
+    const root = process.env.ICM_V1_PHASE_ORACLE
+    assert.ok(root, "REQUIRED: ICM_V1_PHASE_ORACLE")
+    const v1 = await import(pathToFileURL(`${root}/lib/messages/reset-carrier.ts`).href)
+    await v1Oracle() // pin check
+    const h = await harness()
+    try {
+        const result = await h.start()
+        const after = h.hooks.get("tool-execute.after")!
+        assert.ok(after, "registered on Core's tool execute.after")
+        assert.equal(await h.core.drive.enroll(facts()), true)
+        await h.core.drive.preRender(facts())
+        const policy = result.services!.getState(SESSION)!
+        // The carrier the IPC fence would record for this row and call (fixture state, not a reset run).
+        policy.resetActive = true
+        policy.resetCarrier = { invoker: { kind: "tool-call", messageId: "msg_invoker", partId: "prt_call_invoker",
+            callId: "call_invoker" }, appended: false, presentationPending: true, retargetedPhase: null } as any
+        const shell = (sessionID: string = SESSION): any => ({ tool: "shell", status: "completed", sessionID,
+            messageID: "msg_invoker", id: "call_invoker", input: { command: "icm-cmd reset" },
+            result: { content: [{ type: "text", text: "Reset started." }], metadata: { truncated: false } } })
+        const other = shell("ses_other")
+        await after(other)
+        assert.deepEqual(other.result.content, [{ type: "text", text: "Reset started." }], "another session's call")
+        const event = shell()
+        await after(event)
+        assert.deepEqual(event.result.content,
+            [{ type: "text", text: "Reset started." }, { type: "text", text: v1.renderResetMethodBlock() }])
+        const again = shell()
+        await after(again)
+        assert.equal(again.result.content.length, 1, "once")
+        await result.dispose()
+        policy.resetCarrier!.appended = false
+        const closed = shell()
+        await after(closed)
+        assert.equal(closed.result.content.length, 1, "a closed activation appends nothing")
+    } finally {
+        await h.dispose()
     }
 })
