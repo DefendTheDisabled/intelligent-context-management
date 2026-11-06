@@ -1892,92 +1892,15 @@ describe("hooks: overflow warning emission and input-boundary display retarget",
         } finally { await h.close() }
     })
 
-    it("establishes overflow-only queue currency without running ordinary phase logic", async () => {
-        const state = createSessionState()
-        state.sessionId = "ses_test"
-        state.modelContextLimit = 50_000
-        state.modelInputLimit = 50_000
-        state.resolvedMode = "optimize"
-        state.lastUserMessageId = "u1"
-        const config = quietConfig()
-        config.contextAwareness.enabled = false
-        const assistant = makeAssistantWithTokens("a1", 10_000)
-        assistant.info.providerID = "test"
-        assistant.info.modelID = "test-model"
-        const beforeAccumulation = {
-            counter: state.accumulationCounter,
-            anchor: state.accumulationAnchor,
-            checkpointEpoch: state.checkpointEpoch,
-        }
-
-        await runTransform(state, config, [makeUserMessage("u1"), assistant])
-
-        assert.notEqual(state.ordinaryCounterEpoch, null)
-        assert.deepEqual(state.ordinaryReadingIdentity, {
-            providerId: "test",
-            modelId: "test-model",
-            apiModelId: null,
-        })
-        assert.deepEqual(
-            {
-                counter: state.accumulationCounter,
-                anchor: state.accumulationAnchor,
-                checkpointEpoch: state.checkpointEpoch,
-            },
-            beforeAccumulation,
-        )
-        assert.equal(state.contextAwareness.managementPhaseActive, false)
-    })
-
-    it("retires old-currency local state on an overflow-only accepted-reading transition", async () => {
-        const state = createSessionState()
-        state.sessionId = "ses_test"
-        state.modelContextLimit = 50_000
-        state.modelInputLimit = 50_000
-        state.resolvedMode = "optimize"
-        state.lastUserMessageId = "u1"
-        state.currentStep = 1
-        const modelA = { providerId: "test", modelId: "model-a", apiModelId: null }
-        const modelB = { providerId: "test", modelId: "model-b", apiModelId: null }
-        state.ordinaryCounterEpoch = buildOrdinaryCounterEpoch(modelA)
-        state.ordinaryReadingIdentity = modelA
-        state.modelLimitsFor = modelB
-        state.stats.counterEpoch = state.ordinaryCounterEpoch!
-        state.contextAwareness.postManagementBaseline = {
-            active: true,
-            baselineCount: 11_000,
-            baselineUsagePct: 22,
-            anchorMessageId: "a-old",
-            anchorCreatedAt: 1,
-            overflowReasoningCarry: 321,
-        }
-        state.contextAwareness.overflowReasoningCarry = 321
-        state.accumulationCounter = 900
-        state.accumulationAnchor = 10_100
-        state.accumulationNeedsDerive = true
-        state.accumulationAnchorNeedsReset = false
-        const config = quietConfig()
-        config.contextAwareness.enabled = false
-        const user = makeUserMessage("u1")
-        user.info.model = { providerID: "test", modelID: "model-b" }
-        const assistant = makeAssistantWithTokens("b1", 12_000)
-        assistant.info.providerID = "test"
-        assistant.info.modelID = "model-b"
-        assistant.info.tokens.reasoning = 222
-
-        await runTransform(state, config, [user, assistant])
-
-        assert.equal(state.ordinaryCounterEpoch, buildOrdinaryCounterEpoch(modelB))
-        assert.deepEqual(state.ordinaryReadingIdentity, modelB)
-        assert.equal(state.contextAwareness.postManagementBaseline, null)
-        assert.equal(state.contextAwareness.overflowReasoningCarry, 222)
-        assert.equal(state.accumulationCounter, 0)
-        assert.equal(state.accumulationAnchor, undefined)
-        assert.equal(state.accumulationNeedsDerive, false)
-        assert.equal(state.accumulationAnchorNeedsReset, true)
-        assert.equal(state.contextAwareness.managementPhaseActive, false)
-    })
-
+    // RETIRED (v1-only): "establishes overflow-only queue currency without running ordinary phase
+    // logic" and "retires old-currency local state on an overflow-only accepted-reading transition".
+    // Both called `updateContextUsage` (through the kernel-step fixture) with
+    // `contextAwareness.enabled: false`, i.e. v1's metadata-only branch (`applyCurrencyMetadataOnly`),
+    // which fu1 F2 removed: 3.x's only callers (`host/v2/accounting.ts`) force awareness on, so that
+    // branch could not run. Natively, an awareness-off session establishes its queue currency through
+    // the enrolled binder (the case above) and skips phase reconciliation in `driver-services.ts`;
+    // host-v2-fu1o-awareness-off compares it with pinned v1 through the floor. Canonical v1 keeps
+    // both cases.
     it("status remaining counts to modelInputLimit in compaction-off mode, not usableCapacity", () => {
         const state = createSessionState()
         state.contextAwareness.activated = true

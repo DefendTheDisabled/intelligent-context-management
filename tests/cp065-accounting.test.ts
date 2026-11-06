@@ -791,20 +791,18 @@ describe("CP065 audit repairs — qualified basis, tail and continued correction
             "HOLD adds that tail back exactly once",
         )
     })
-    it("the accepted D is the base even if the last displayed count is a much larger P-origin projection", async () => {
+    it("the accepted D is the base even if the last displayed count is a much larger derived figure", async () => {
+        // fu1 F5 PORT: the large displayed figure was a hand-built overflow-projection (O) basis,
+        // v1's floor writeback. 3.x writes no O value and `setContextCount` no longer admits a full
+        // basis, so the same 900,000 derived count is written as an ordinary derived establish. The
+        // subject is unchanged: the guard and execute take the accepted D, not the displayed count.
         const f = await postGrowthFixture()
         const expected = preparedGuard(f)
         setContextCount(f.state, {
             count: 900_000,
             usagePct: 90,
             provenance: "derived",
-            basis: {
-                origin: "overflow-projection",
-                basisId: "bytelen",
-                countedScope: f.state.ordinaryCounterEpoch,
-                degradation: null,
-                consumedReasoning: 100_000,
-            },
+            basis: { kind: "establish" },
         })
         const value = preparedGuard(f)
         assert.deepEqual(value, expected)

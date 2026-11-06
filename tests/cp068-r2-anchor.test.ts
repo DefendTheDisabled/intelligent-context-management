@@ -431,8 +431,8 @@ describe("CP-ctx-068 R2 - late capacity entry over a pending rebuild (T9f)", () 
 // v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
 // N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
 // `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
-// the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
-// (flagged in the removal ledger). Canonical v1 keeps these cases.
+// the enrolled binder, whose cases stay. Awareness-off through the native floor is
+// compared with pinned v1 in host-v2-fu1o-awareness-off (fu1 F2). Canonical v1 keeps these cases.
 
 // RETIRE_H (T19 legacy + modern): live v1 fork custody's bound HOLD/carry copy is
 // not a native duty. CP074 §2.8/R76 unbinds every copied reading; §2.14 stores no
