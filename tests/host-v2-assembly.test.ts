@@ -74,7 +74,7 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
         event: { subscribe: (input: any) => { trace.push("events"); subscription = input; return (async function* () { await new Promise<void>((done) => input.signal.addEventListener("abort", () => { trace.push("abort-events"); done() }, { once: true })) })() } },
     }
     const services = () => ({
-        reader: { restore: async () => { await options.restore?.() }, operationSurvives: async () => true },
+        reader: { restore: async () => { await options.restore?.() }, operationsSurvive: async (_id: string, ops: readonly unknown[]) => ops.map(() => true) },
         accounting: { project: async (input: any) => { revisions.push(input.revision); return { figure: 1000, overTrigger: false } }, floor: async () => ({}), prepared: async (input: any) => { revisions.push(input.revision) } },
         select: recordTestPolicy.select, restored: () => {}, queueDropped: () => {},
         reconcile: async (_event: IcmV2ContextEvent, _facts: any, entry: IcmV2OwnerSession, observed: { isNewTurn: boolean }) => {

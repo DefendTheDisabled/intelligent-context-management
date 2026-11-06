@@ -47,7 +47,7 @@ function fixture(
                 restore: async () => {
                     restored++
                 },
-                operationSurvives: async () => true,
+                operationsSurvive: async (_id, ops) => ops.map(() => true),
             },
             hooks: {
                 preRender: async () => {},

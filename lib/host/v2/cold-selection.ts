@@ -15,7 +15,7 @@ import { mapRows, type StoredRow } from "./evidence"
 import { loadContextRuntime } from "./capability"
 import { enrollmentReading, loadIcmV2State } from "./loaded-state"
 import { applyPolicyHistory, resetCompactedPolicy, restorePolicyHistory } from "./lifecycle"
-import { readPolicyRecordGraph, readRecordHistory, policyRecords } from "./records/read"
+import { readPolicyRecordGraph, policyRecords } from "./records/read"
 import { CorePreInstallRefusal } from "./records/errors"
 import type { AppliedCallSelection, SelectAppliedCalls } from "./applied-call-policy"
 import type { ContextDomain, PreRenderFacts, View } from "./owner-contract"
@@ -40,7 +40,9 @@ type Options = {
     logger: Logger
     ordinaryCounters: OrdinaryCounterRegistry
     getSlot: (id: Session.ID) => IcmV2OwnerSession | undefined
-    prepareRecords?: (facts: PreRenderFacts, view: View, current: () => void, operation: IcmV2Application) => Promise<View>
+    /** settled: a fork child's R-83 census found nothing left to retire or establish. */
+    prepareRecords?: (facts: PreRenderFacts, view: View, current: () => void, operation: IcmV2Application) =>
+        Promise<{ view: View; settled: boolean }>
 }
 const tuple = (facts: PreRenderFacts) => JSON.stringify([facts.agent, facts.model.providerID, facts.model.id, facts.apiModelID])
 const noJournal = () => ({ changes: [], postReadingOutputGrowth: 0, postReadingRegionGrowth: 0,
@@ -130,8 +132,8 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
             loaded.state.importedCompanions.filter((seq) => handover === null || seq >= handover))
         const foreign = forkRegionCensus(view, warm?.forkRegionLaunches, mapped).orphaned
         const readable = foreign.size ? { ...view, records: view.records.filter((entry) => !foreign.has(entry.id)) } : view
-        // Historical decoding and the population projection remain M1b's; no new codec.
-        readRecordHistory(readable, mapped, loaded.state.blockLabelHighWater)
+        // The population projection remains M1b's; no new codec. (A second, discarded whole-history
+        // decode here served only its throw; the warm policy read keeps that refusal: necessity R4.)
         const graph = readPolicyRecordGraph(readable, mapped, loaded.state.blockLabelHighWater,
             policyRecords(view, await loadContextRuntime()).filter((entry) => !foreign.has(entry.id)))
         current()
@@ -155,11 +157,14 @@ export function createIcmV2RestoreSelection(options: Options) {
     interface Prepared { facts: PreRenderFacts; value?: AppliedCallSelection; job?: Promise<void>; operation?: IcmV2Application }
     const pending = new Map<Session.ID, Prepared>()
     let warm = new WeakMap<IcmV2OwnerSession, { tuple: string; presentation?: number }>()
+    // R8: a fork child's R-83 retirement is needed on its first load and after invalidation,
+    // not on every step. Lifecycle invalidation (and an application) clears the latch.
+    let forkSettled = new WeakSet<IcmV2OwnerSession>()
     let closed = false
     const invalidate = (id: Session.ID) => {
         pending.delete(id)
         const slot = options.getSlot(id)
-        if (slot) warm.delete(slot)
+        if (slot) { warm.delete(slot); forkSettled.delete(slot) }
     }
     const quiet = async (facts: PreRenderFacts, slot: IcmV2OwnerSession | undefined) => {
         if (!slot?.policy || slot.reconcilePending) return
@@ -186,7 +191,8 @@ export function createIcmV2RestoreSelection(options: Options) {
         prepare(facts: PreRenderFacts): Promise<void> {
             const enabled = options.config.tools.settings.appliedCallPlaceholders !== false
             const slot = options.getSlot(facts.sessionID)
-            const needsRecordCheck = !!options.prepareRecords && (!slot?.accounting || !!slot.accounting.fork)
+            const needsRecordCheck = !!options.prepareRecords &&
+                (!slot?.accounting || (!!slot.accounting.fork && !forkSettled.has(slot)))
             if (!enabled && !needsRecordCheck) return Promise.resolve()
             if (closed) return Promise.reject(new IcmV2RestoreSelectionRefusal("ICM restore selection activation is closed"))
             const old = pending.get(facts.sessionID)
@@ -212,8 +218,10 @@ export function createIcmV2RestoreSelection(options: Options) {
                 if (needsRecordCheck) {
                     prepared = await options.context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
                     current()
-                    prepared = await options.prepareRecords!(facts, prepared, current, next.operation!)
+                    const records = await options.prepareRecords!(facts, prepared, current, next.operation!)
                     current()
+                    prepared = records.view
+                    if (records.settled && slot?.accounting?.fork) forkSettled.add(slot)
                 }
                 next.operation?.finish()
                 if (!enabled) return
@@ -239,6 +247,6 @@ export function createIcmV2RestoreSelection(options: Options) {
         },
         invalidate,
         forget: invalidate,
-        dispose() { closed = true; for (const item of pending.values()) item.operation?.finish(); pending.clear(); warm = new WeakMap() },
+        dispose() { closed = true; for (const item of pending.values()) item.operation?.finish(); pending.clear(); warm = new WeakMap(); forkSettled = new WeakSet() },
     }
 }

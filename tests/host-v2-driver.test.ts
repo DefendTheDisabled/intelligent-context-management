@@ -49,7 +49,7 @@ function ownerHarness(
                     restores++
                     await overrides.restore?.(entry)
                 },
-                operationSurvives: async () => true,
+                operationsSurvive: async (_id, ops) => ops.map(() => true),
             },
             hooks: {
                 preRender: async () => {},

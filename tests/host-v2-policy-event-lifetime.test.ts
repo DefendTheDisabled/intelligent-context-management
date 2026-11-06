@@ -36,7 +36,7 @@ async function fixture() {
     const owner = createIcmV2Owner({ context }, {
         config: deepCloneConfig(defaultConfig), enrollmentReady: () => !activation.closed,
         isSubagent: async () => false,
-        reader: { restore: async () => {}, operationSurvives: async () => true },
+        reader: { restore: async () => {}, operationsSurvive: async (_id, ops) => ops.map(() => true) },
         hooks: { preRender: async () => {}, project: async () => ({ figure: 0, overTrigger: false }),
             floor: async () => ({}), prepared: async () => {} },
         invalidatePlaceholders: () => {}, queueDropped: () => {}, log: () => {},

@@ -22,7 +22,8 @@ export interface IcmV2LifecycleReader<Entry> {
     restore(sessionID: Session.ID, entry: Entry, view: View): Promise<void>
     /** One invocation-local serving population; K-8/reset reads keep their neutral view. */
     queuePopulation?(sessionID: Session.ID, entry: Entry, view: View): Promise<NonNullable<View["population"]>>
-    operationSurvives(sessionID: Session.ID, op: StagedOperation, view: View, population?: View["population"]): Promise<boolean>
+    /** One survival verdict per staged operation, in order, from one read of the reaction's history. */
+    operationsSurvive(sessionID: Session.ID, ops: readonly StagedOperation[], view: View, population?: View["population"]): Promise<boolean[]>
 }
 export interface LifecycleLog {
     (message: string, detail?: unknown): void
@@ -248,10 +249,8 @@ export function createIcmV2Lifecycle<
         if (!policy || !policy.stagedOps.length) return
         const operations = [...policy.stagedOps], boundary = canonical(entry.boundary)
         const population = reader.queuePopulation ? await reader.queuePopulation(sessionID, entry, view) : undefined
-        const dead = new Set<StagedOperation>()
-        for (const op of operations) {
-            if (!(await reader.operationSurvives(sessionID, op, view, population))) dead.add(op)
-        }
+        const survives = await reader.operationsSurvive(sessionID, operations, view, population)
+        const dead = new Set(operations.filter((_, index) => !survives[index]))
         return { operations: dead, current: () => entry.policy === policy && canonical(entry.boundary) === boundary }
     }
     const dropDeadQueue = (sessionID: Session.ID, entry: Entry, dead: Set<StagedOperation> | undefined) => {

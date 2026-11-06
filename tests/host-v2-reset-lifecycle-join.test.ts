@@ -48,7 +48,7 @@ async function setup(initControl = true, rebase = false) {
     const observations: Array<{ view: View; hadInit: boolean }> = []
     let check: ((event: LifecycleEvent, entry: IcmV2SessionState, view: View) => Promise<void>) | undefined
     const controller = createIcmV2Lifecycle({ context, sessions: slots,
-        reader: { restore: async () => {}, operationSurvives: async () => true },
+        reader: { restore: async () => {}, operationsSurvive: async (_id, ops) => ops.map(() => true) },
         reconcileResetInvoker: async (event, entry, view) => {
             assert.ok(entry, "a cold reaction must not invoke warm reset reconciliation")
             observations.push({ view, hadInit: entry.ownerState.initControlRecord !== null })

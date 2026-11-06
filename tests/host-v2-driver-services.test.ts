@@ -374,10 +374,9 @@ test("Phase B real services: raw history below a pre-enrollment checkpoint is no
             callIDs: [callID], origins: new Map(), plannedDelta: 0, counterEpoch: policy.ordinaryCounterEpoch! })
         const view = await h.context.view(SESSION, { presented: false, boundary: model })
         assert.equal(view.population!.boundary, cut.seq)
-        assert.equal(await h.services.reader.operationSurvives(SESSION, operation(1, "call_after"), view), true,
-            "positive control: a target inside the actual Core population survives")
-        assert.equal(await h.services.reader.operationSurvives(SESSION, operation(2, "call_read"), view), false,
-            "raw history below the actual Core population is not a surviving policy target")
+        const [after, below] = await h.services.reader.operationsSurvive(SESSION, [operation(1, "call_after"), operation(2, "call_read")], view)
+        assert.equal(after, true, "positive control: a target inside the actual Core population survives")
+        assert.equal(below, false, "raw history below the actual Core population is not a surviving policy target")
     } finally { await h.close() }
 })
 

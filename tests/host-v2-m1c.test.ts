@@ -208,10 +208,14 @@ function harness(
                 restore: async (sessionID, _entry, _view) => {
                     restored.push(sessionID)
                 },
-                operationSurvives: async (_sessionID, operation, view) =>
-                    overrides.operationSurvives
-                        ? overrides.operationSurvives(operation, view)
-                        : !dead.has(operation.seq),
+                // The reader answers one reaction's whole queue; this fixture probes each op in order.
+                operationsSurvive: async (_sessionID, operations, view) => {
+                    const verdicts: boolean[] = []
+                    for (const operation of operations) verdicts.push(overrides.operationSurvives
+                        ? await overrides.operationSurvives(operation, view)
+                        : !dead.has(operation.seq))
+                    return verdicts
+                },
             },
             hooks: {
                 preRender: async () => {},

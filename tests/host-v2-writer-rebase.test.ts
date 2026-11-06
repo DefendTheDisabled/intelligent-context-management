@@ -523,8 +523,11 @@ function fixture(
             isSubagent: async () => false,
             reader: {
                 restore: async (_session, _entry, view) => void restored.push(view.revision),
-                operationSurvives: async (_session, op) =>
-                    hooks.operationSurvives ? hooks.operationSurvives(op) : true,
+                operationsSurvive: async (_session, ops) => {
+                    const verdicts: boolean[] = []
+                    for (const op of ops) verdicts.push(hooks.operationSurvives ? await hooks.operationSurvives(op) : true)
+                    return verdicts
+                },
             },
             observe: async (_session, entry, view) => {
                 await hooks.observe?.(entry, view)

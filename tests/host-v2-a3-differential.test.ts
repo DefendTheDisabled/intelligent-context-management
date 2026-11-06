@@ -146,7 +146,7 @@ async function assembled(c: Case) {
     const runtime = (await assembleIcmV2Driver(ctx, new Activation(), { config, logger,
         isSubagent: async () => false, toast: async () => {},
         services: () => ({
-            reader: { restore: async () => {}, operationSurvives: async () => true },
+            reader: { restore: async () => {}, operationsSurvive: async (_id, ops) => ops.map(() => true) },
             select: recordTestPolicy.select, restored: () => {}, queueDropped: () => {},
             accounting: { project: async () => ({ figure: 1000, overTrigger: false }),
                 floor: async () => { throw new Error("M2a floor must not be invoked in this slice") }, prepared: async () => {} },

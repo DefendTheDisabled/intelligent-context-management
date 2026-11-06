@@ -111,6 +111,14 @@ export async function readAccountingReading(context: Pick<ContextDomain, "bodies
 
 /** One activation, one selector and one kernel. No owner registration or binding
  * switch. The caller orders this preRender after load/repair and before CP-077. */
+/** The messages whose label suffixes the kernel's template growth walk must visit. When no
+ * non-anchor label can be owed (the template is already in D, or it does not emit), only the
+ * reading's own text labels are priced, so only that message is visited (necessity R7). */
+export function labelGrowthScope(view: Pick<CountingView, "messages" | "anchorIndex">, readingID: string, anchorOnly: boolean): readonly WithParts[] {
+    const loaded = view.messages.slice(0, view.anchorIndex + 1)
+    return anchorOnly ? loaded.filter((message) => message.info.id === readingID) : loaded
+}
+
 export function createIcmV2Accounting(options: {
     context: ContextDomain
     getSlot: (sessionID: string) => RecordsSession
@@ -384,7 +392,7 @@ export function createIcmV2Accounting(options: {
         const included = labelTemplateIncluded(prep.facts.sessionID, facts.labelState ?? slot.ownerState,
             template ?? null, reading.revision, facts.template)
         if (view.anchorIndex >= 0) {
-            for (const message of view.messages.slice(0, view.anchorIndex + 1)) for (const part of message.parts) {
+            for (const message of labelGrowthScope(view, reading.assistantMessageID, included || !template?.emit)) for (const part of message.parts) {
                 const atReading = message.info.id === reading.assistantMessageID
                 // The final step's tools (and their labels) are already growth. R's
                 // trailing TEXT label, in contrast, was appended after generation.
@@ -464,11 +472,19 @@ export function createIcmV2Accounting(options: {
         check(current); data.view = view
         const result = await kernel(slot, prep, view, current, data.counter)
         check(current)
-        const state = policy(slot), snapshot = deriveCurrentCompressionSnapshot(state, view.messages)
-        const correlation = structuredClone(view.messages)
-        for (const message of correlation) for (const part of message.parts) if (part.type === "text") {
-            const suffix = (part as any).metadata?.icmFloorSuffix
-            if (suffix && part.text.endsWith(suffix)) part.text = part.text.slice(0, -suffix.length)
+        const state = policy(slot)
+        // R5: only the floor reads these (classify/resolveActive), so derive them at its first use
+        // for this attempt instead of on every projection. The frame is dropped on the next attempt.
+        let snapshot: ReturnType<typeof deriveCurrentCompressionSnapshot> | undefined
+        let correlation: WithParts[] | undefined
+        const correlated = () => {
+            if (correlation) return correlation
+            correlation = structuredClone(view.messages)
+            for (const message of correlation) for (const part of message.parts) if (part.type === "text") {
+                const suffix = (part as any).metadata?.icmFloorSuffix
+                if (suffix && part.text.endsWith(suffix)) part.text = part.text.slice(0, -suffix.length)
+            }
+            return correlation
         }
         prep.frame = { ...data, ...result,
             view,
@@ -492,7 +508,7 @@ export function createIcmV2Accounting(options: {
                 const outcomes = new Map(classifyAsyncCallbacks([...evidence.values()]))
                 const { stripIcmMessageIdTags } = await import("../../messages/utils")
                 const clean = slot.accounting?.template?.template ? stripIcmMessageIdTags : (text: string) => text
-                const shown = new Map(correlation.map((message) => [message.info.id, message]))
+                const shown = new Map(outcomes.size ? correlated().map((message) => [message.info.id, message]) : [])
                 for (const [id, outcome] of outcomes) {
                     if (outcome.kind !== "classified") continue
                     const rawParts = evidence.get(id)?.parts.filter((part) => part.id === outcome.witness.partId) ?? []
@@ -512,7 +528,8 @@ export function createIcmV2Accounting(options: {
                 }
                 return outcomes
             },
-            resolveActive: () => buildManagementActiveView(state, view.messages, snapshot.raw.orderedToolCallIds),
+            resolveActive: () => buildManagementActiveView(state, view.messages,
+                (snapshot ??= deriveCurrentCompressionSnapshot(state, view.messages)).raw.orderedToolCallIds),
             canWithhold: data.canWithhold }
         const transaction = state.overflowBoundEffects.transaction
         state.nextRequestEstimate = result.projection ? { count: result.figure, currency: transaction?.currency.identity ?? result.counter.kind,

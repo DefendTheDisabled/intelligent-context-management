@@ -89,7 +89,7 @@ async function fixture(blockReader = false, retiredAtStart = false) {
         })() },
     } as any, activation, { config, logger, isSubagent: async () => false, toast: async () => {},
         services: () => ({
-            reader: { restore: async () => { readerCalls++; readerEntered.resolve(); if (blockReader) await readerRelease.promise }, operationSurvives: async () => true },
+            reader: { restore: async () => { readerCalls++; readerEntered.resolve(); if (blockReader) await readerRelease.promise }, operationsSurvive: async (_id, ops) => ops.map(() => true) },
             select: () => ({ counter, suppressed: new Set<number>() }), restored() {}, queueDropped() {},
             reconcile: async () => ({ messages: [], accumulationAnchor: null }),
             accounting: { project: async () => ({ figure: 1000, overTrigger: false }), floor: async () => ({}), prepared: async () => {} },

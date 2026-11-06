@@ -98,7 +98,9 @@ export async function retireForkRegions(core: ContextDomain, facts: PreRenderFac
             mapped = mapRows(facts.sessionID, scopeHandoverBodies(view, raw, handover) as unknown as StoredRow[], scoped.rows)
             census = forkRegionCensus(scoped, known, mapped)
         }
-        if (!census.orphaned.size) return { view, launches: census.launches, committed: false }
+        // Settled: nothing to retire and every launch established. A fork child cannot gain an
+        // orphan without a lifecycle event, so its preparation can stop re-checking (R8).
+        if (!census.orphaned.size) return { view, launches: census.launches, committed: false, settled: !census.unknown }
         if (census.rawOrphaned.size) {
             if (!publication || !mapped) throw new Error("ICM raw-dependent fork retirement lacks its publication fence")
             const ids = [...census.rawOrphaned]
@@ -113,7 +115,7 @@ export async function retireForkRegions(core: ContextDomain, facts: PreRenderFac
         if (result.ok) {
             const fresh = await core.view(facts.sessionID, { presented: false, bodies: true, boundary: facts.model })
             current()
-            return { view: fresh, launches: census.launches, committed: true }
+            return { view: fresh, launches: census.launches, committed: true, settled: false }
         }
         if (attempt === 0 && result.rejected.length && result.rejected.every((item) => item.code === "stale-base")) {
             view = await core.view(facts.sessionID, { presented: false, bodies: true, boundary: facts.model })
@@ -128,7 +130,7 @@ export async function retireForkRegions(core: ContextDomain, facts: PreRenderFac
         // than passing an obsolete base into the cold selector's revision gate.
         const fresh = await core.view(facts.sessionID, { presented: false, bodies: true, boundary: facts.model })
         current()
-        return { view: fresh, launches: census.launches, committed: false }
+        return { view: fresh, launches: census.launches, committed: false, settled: false }
     }
     throw new Error("ICM fork region retirement exhausted its single rebase")
 }
