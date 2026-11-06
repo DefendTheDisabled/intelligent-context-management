@@ -17,12 +17,11 @@ export type AppliedCallSelectionContext =
           readonly projected: SessionState
           readonly basis: PolicyBasis
       }
-/** Every block a non-speculative render of this state has suppressed in this process: the
- * operator-warned set, which the F-17 drain leaves alone (it empties only the pending report).
- * v1 passes the current render's `suppressedBlockIds`; once that render's read has run, this
- * set contains it, so a call whose block was ever suppressed keeps its full input. */
+/** The blocks the latest authoritative render of this state suppressed, as v1 passes the current
+ * render's `suppressedBlockIds`: a call keeps its full input while its block is suppressed and is
+ * placeholdered again once the block renders (the reconciler raises on a changed set). */
 export const suppressedBlocks = (state: SessionState): ReadonlySet<number> =>
-    new Set(state.unrenderableBlocksWarned)
+    new Set(state.renderSuppressedBlockIds)
 export type SelectAppliedCalls = (
     sessionID: Session.ID,
     context: AppliedCallSelectionContext,

@@ -145,6 +145,7 @@ export const applyManagement = (
     const raw = compressionSnapshot.raw
     const compressionView = compressionSnapshot.view
     const suppressed = compressionSnapshot.suppressedBlockIds
+    if (!speculative) state.renderSuppressedBlockIds = new Set(suppressed)
     const authority = state.outputAuthority
     const appliedCalls = config.tools?.settings?.appliedCallPlaceholders !== false
         ? options.appliedCallIndex ?? deriveAppliedCallIndex(authority, state.manage.regionRevisions, replaySnapshot.commitSurvives)

@@ -66,6 +66,9 @@ export interface ReconciliationInput {
     deferPhasePolicy?: boolean
     /** V2's normalized K-8 has a token anchor but no restored live epoch. */
     resumeUnestablished?: boolean
+    /** False when the user's context awareness is off: v2 binds accounting with awareness forced
+     *  on for the figure, but counts no accumulation work and captures no anchor, as v1 does. */
+    accumulate?: boolean
     /** Canonical v2 row ordering is authoritative, including inverted timestamps. */
     positionGrowth?: boolean
     selectedReading?: ProviderReadingSelection | null
@@ -417,7 +420,19 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     let nextAnchor = state.accumulationAnchor
     let nextNeedsDerive = state.accumulationNeedsDerive
     let nextAnchorNeedsReset = state.accumulationAnchorNeedsReset
-    if (resetsAccumulation) {
+    // v1 with awareness off (V lib/hooks.ts updateContextUsage -> applyCurrencyMetadataOnly) counts no
+    // work and captures no anchor; a currency transition or an unestablished reading retires them. An
+    // unestablished resume with a saved anchor keeps it, as the accumulating path does above (v1 restores
+    // the accepted binding, so its resume is not unestablished; R-92 brings that evidence to 3.x).
+    const accumulating = input.accumulate !== false
+    if (!accumulating) {
+        if (resetsAccumulation) {
+            nextCounter = 0
+            nextAnchor = undefined
+            nextNeedsDerive = false
+            nextAnchorNeedsReset = true
+        }
+    } else if (resetsAccumulation) {
         nextCounter = 0
         nextNeedsDerive = false
         // A true transition bypasses the old baseline and therefore has a clean raw reading to
@@ -451,7 +466,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // Only positive deltas count. Skipped on a resume-derive step: the derive above
     // already reconstructed the FULL `count - anchor`, so adding the delta would
     // double-count a resume-mid-hold RELEASE whose genuine reading exceeds the estimate.
-    if (previousTokenCount !== null && !derivedThisStep && !resetsAccumulation) {
+    if (accumulating && previousTokenCount !== null && !derivedThisStep && !resetsAccumulation) {
         const delta = count - previousTokenCount
         if (delta > 0 && !(baseline?.removalGuard && diagBaseline?.released)) nextCounter += delta
     }
@@ -463,7 +478,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // and restores everything else. A frozen step still publishes its count; leaving the rebuild
     // pending would let its eventual net change charge every frozen step's growth, which the
     // running process deliberately excludes (closure C3-M1).
-    if (ordinaryCurrency.requestMismatch && !resetsAccumulation) {
+    if (accumulating && ordinaryCurrency.requestMismatch && !resetsAccumulation) {
         if (!derivedThisStep) {
             nextCounter = state.accumulationCounter
             nextNeedsDerive = state.accumulationNeedsDerive
@@ -486,7 +501,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         resetsAccumulation,
         accumulation: { counter: nextCounter, anchor: nextAnchor, needsDerive: nextNeedsDerive },
     })
-    ;({ nextCounter, nextAnchor, nextNeedsDerive } = phase)
+    if (accumulating) ({ nextCounter, nextAnchor, nextNeedsDerive } = phase)
     const {
         effectiveMode,
         accumulationInterval,
