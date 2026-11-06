@@ -25,7 +25,6 @@ import { rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { __setPhysicalWriteForTests, saveSessionState } from "../lib/state/persistence.js"
@@ -1108,9 +1107,10 @@ describe("CP-ctx-065 §7.4 — a failed Notices count withholds the dependent to
 // 6 — §12.1 "First reading": do ICM's gates admit an application before the first positive
 //     input-side reading? Ordinary entry only (the compact-manual-entry variant is added at
 //     integration). RESULT RECORDED HERE: an output-only first response establishes the epoch and
-//     an accepted reading, so BOTH explicit execution and overflow's queue application are admitted
-//     before any positive input-side reading; an all-zero first response establishes no epoch, so
-//     staging refuses.
+//     an accepted reading, so explicit execution is admitted before any positive input-side
+//     reading; an all-zero first response establishes no epoch, so staging refuses. (v1's overflow
+//     queue application was recorded admitted too; that applier, `applyQueueOnOverflowPreflight`,
+//     was removed from the 3.x line, and the v2 floor's admission gates are host-v2-floor's.)
 // ===============================================================================================
 
 describe("CP-ctx-065 §12.1 — first-reading matched controls through the real transform", () => {
@@ -1182,29 +1182,7 @@ describe("CP-ctx-065 §12.1 — first-reading matched controls through the real 
         } as any)
         return tool.execute({}, { sessionID: SES, messageID: "a2", ask: async () => {} })
     }
-    function overflowApply(state: any, history: any[]): any {
-        const config = transformConfig()
-        config.contextAwareness.overflowProtection = {
-            ...config.contextAwareness.overflowProtection,
-            safetyMargin: 60_000,
-            operationalRoom: 12_000,
-        }
-        // The shipping overflow geometry (`user-message-management.test.ts`): trigger 190,000, count 200,000.
-        state.overflowBoundEffects = null
-        state.modelContextLimit = 250_000
-        state.modelInputLimit = 0
-        state.contextAwareness.usableCapacity = 218_000
-        state.contextAwareness.lastTokenCount = 200_000
-        return applyQueueOnOverflowPreflight(
-            state,
-            config,
-            logger,
-            structuredClone(history),
-            new Set(),
-        )
-    }
-
-    it("POSITIVE INPUT SIDE (the ordinary case): epoch, reading, and both applications admitted; `fixed` available", async () => {
+    it("POSITIVE INPUT SIDE (the ordinary case): epoch, reading, and explicit application admitted; `fixed` available", async () => {
         const explicit = await afterFirstResponse(shapes.positiveInput)
         assert.ok(explicit.state.ordinaryCounterEpoch, JSON.stringify({
             request: explicit.state.modelLimitsFor, identity: explicit.state.ordinaryReadingIdentity,
@@ -1214,10 +1192,6 @@ describe("CP-ctx-065 §12.1 — first-reading matched controls through the real 
         assert.equal(explicit.state.acceptedReadingBinding?.reading.messageId, "a1")
         stageNoticeCompress(explicit.state, explicit.history)
         assert.match(await execute(explicit.state, explicit.history), /^Executed: 1 op/)
-
-        const overflow = await afterFirstResponse(shapes.positiveInput)
-        stageNoticeCompress(overflow.state, overflow.history)
-        assert.equal(overflowApply(overflow.state, overflow.history)?.opCount, 1)
     })
 
     it("ALL-ZERO USAGE: no epoch, so staging (and hence either application) refuses", async () => {
@@ -1241,14 +1215,6 @@ describe("CP-ctx-065 §12.1 — first-reading matched controls through the real 
             await execute(explicit.state, explicit.history),
             /^Executed: 1 op/,
             "explicit execution admitted",
-        )
-
-        const overflow = await afterFirstResponse(shapes.outputOnly)
-        stageNoticeCompress(overflow.state, overflow.history)
-        assert.equal(
-            overflowApply(overflow.state, overflow.history)?.opCount,
-            1,
-            "overflow's queue application admitted",
         )
     })
 

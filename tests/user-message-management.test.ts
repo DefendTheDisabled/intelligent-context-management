@@ -31,8 +31,8 @@
  *     could see nothing, which is how the original four-test witness passed while both real
  *     paths were still broken.
  *
- *   - `B-1F — the exported production CALLERS...` enters at `createExecuteTool` and
- *     `applyQueueOnOverflowPreflight` themselves. "Shared core used by production" is NOT
+ *   - `B-1F — the exported production CALLERS...` enters at `createExecuteTool` (and, until it
+ *     was removed from the 3.x line, v1's `applyQueueOnOverflowPreflight`) themselves. "Shared core used by production" is NOT
  *     "production caller exercised", and the caller-to-core edge is unguarded by the section
  *     above; each block states what it is measured to catch.
  */
@@ -78,7 +78,6 @@ import {
     valueQueueApplication,
 } from "../lib/state/staged-queue.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
-import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { getLastUserMessage } from "../lib/shared-utils.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { rm } from "node:fs/promises"
@@ -2006,7 +2005,8 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
     it("OVERFLOW: bind, install and same-transform applyManagement keep the now-current message", async () => {
         const { state, config, live } = await stageThenTransition()
 
-        // Mirrors `applyQueueOnOverflowPreflight`: prepare → bind → install, then
+        // Mirrors overflow's tier zero (now the v2 floor, `host/v2/floor.ts` `projectQueue`; v1's
+        // `applyQueueOnOverflowPreflight` was removed from the 3.x line): prepare → bind → install, then
         // `applyManagement` LATER IN THE SAME TRANSFORM. This is the path where the defect bit
         // hardest, because the removal happened immediately rather than on a later replay.
         const prepared = prepareStagedQueue(
@@ -2252,8 +2252,9 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
      * "shared core used by production" is still not "production caller exercised", and
      * collapsing those two is the error this wave has now made twice.
      *
-     * B-1F hid in exactly this seam — the caller-to-core wiring. So these three drive the
-     * exported `createExecuteTool` and `applyQueueOnOverflowPreflight` themselves.
+     * B-1F hid in exactly this seam — the caller-to-core wiring. So these drive the exported
+     * `createExecuteTool` itself (v1's `applyQueueOnOverflowPreflight` guard retired with that
+     * caller; see the note at its former position below).
      *
      * WHAT THEY ARE MEASURED TO CATCH, stated as narrowly as the evidence supports — because an
      * evidence claim wider than what is exercised is the defect that produced this section.
@@ -2495,55 +2496,14 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
         )
     })
 
-    it("CALLER applyQueueOnOverflowPreflight: the bound record and the same-transform render both spare it", async () => {
-        const msgs = callerMessages()
-        const config = callerConfig()
-        const state = callerState(msgs, config)
-        stageCompress(state, msgs, ["u_A", "a1"], ["c1"])
-
-        const applied = applyQueueOnOverflowPreflight(
-            state,
-            config,
-            noopLogger,
-            msgs,
-            new Set<string>(),
-        )
-
-        assert.ok(applied, "PRECONDITION: the projection was over trigger, so the queue auto-applied")
-        assert.equal(applied.opCount, 1, "one operation applied")
-        const records = exactRecords(state.outputAuthority.records)
-        assert.equal(records.length, 1, "FIXTURE GUARD: overflow must have bound an exact record")
-        assert.equal(
-            records[0].omittedMessageIds.includes("u_A"),
-            false,
-            "overflow's record must not omit the instruction being executed",
-        )
-
-        // Overflow removes LATER IN THE SAME TRANSFORM, so the rendered consequence is immediate.
-        const rendered = msgs.map((m: any) => ({ ...m, parts: [...m.parts] }))
-        applyManagement(state, noopLogger, config, rendered)
-        assert.ok(
-            rendered.some((m: any) => m.info.id === "u_A"),
-            "and the rendered request still carries it",
-        )
-        assert.equal(
-            rendered.some((m: any) => m.info.id === "a1"),
-            false,
-            "POSITIVE CONTROL: the rest of the range really was compressed",
-        )
-
-        // The same two-sided measurer pin as the explicit guard, on the path where a bad
-        // valuation does the most damage: overflow reports its post-apply count from these
-        // deltas, so crediting a message that is still present under-reports the request.
-        assert.ok(
-            applied.totalDelta > 0,
-            "a reduction WAS claimed, so this caller supplied the measurer rather than taking the DD-5 rung",
-        )
-        assert.ok(
-            applied.totalDelta < 3_880,
-            "and it is SMALLER than the staged delta, so the valuation was restated rather than inherited",
-        )
-    })
+    // "CALLER applyQueueOnOverflowPreflight: the bound record and the same-transform render both
+    // spare it" RETIRED with that caller, v1's tier zero, removed from the 3.x line. Its guard was
+    // the caller-to-core edge of a caller that no longer exists. The v2 floor's own edge
+    // (`host/v2/floor.ts` `projectQueue` passing `measureMessageTokensFor` to
+    // `prepareStagedQueue`) is not yet pinned by a native test: see the removal ledger. The shared
+    // core it runs keeps its guard above ("OVERFLOW: bind, install and same-transform
+    // applyManagement keep the now-current message"), and the all-excluded native case is
+    // host-v2-floor "M2fix S1 all excluded ...".
 
     it("CALLER createExecuteTool, ALL targets excluded: reports zero and arms no baseline, live or persisted", async () => {
         const msgs = callerMessages()

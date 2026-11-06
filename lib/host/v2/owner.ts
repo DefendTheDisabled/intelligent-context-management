@@ -16,13 +16,11 @@ import type {
     View,
     LifecycleEvent,
 } from "./owner-contract"
-import { ICM_HOOK_BUDGETS } from "./owner-contract"
 import type { IcmV2SessionState } from "./session-state"
 import type { PolicyBasis } from "./policy-view"
 import type { ShellResultSpan } from "./shell-rows"
 import { createIcmV2Lifecycle, type IcmV2LifecycleReader, type LifecycleLog } from "./lifecycle"
 import { accountingRefreshNeeded, ensureAccountingFacts } from "./accounting-facts"
-export { logNonCreditingReadings } from "./lifecycle"
 
 export type IcmV2OwnerSession = IcmV2SessionState<PolicyBasis, ShellResultSpan>
 export type IcmV2RequestHooks = Omit<OwnerHooks, "lifecycle">
@@ -56,10 +54,7 @@ export function createIcmV2Owner(
         invalidatePlaceholders: (sessionID: Session.ID) => void
         queueDropped: (sessionID: Session.ID, count: number) => void
         log: LifecycleLog
-        /** Operator-visible warning, distinct from debug logging; never model text. */
-        warn: LifecycleLog
         loadRuntime?: typeof loadContextRuntime
-        now?: () => number
     },
 ) {
     const { context } = activation
@@ -80,7 +75,6 @@ export function createIcmV2Owner(
     let runtimeReady = false
     let closing = false
     const controller = createIcmV2Lifecycle({ context, sessions, ...options, active: () => !closing })
-    const now = options.now ?? (() => performance.now())
     const activeHooks = new Set<Promise<unknown>>()
     const currentFacts = new Map<Session.ID, PreRenderFacts>()
     // One-use pairing receipts, not an ownership cache. Core calls preRender for
@@ -96,20 +90,10 @@ export function createIcmV2Owner(
     const ready = () => {
         if (!runtimeReady || closing) throw new Error("ICM owner request hooks unavailable")
     }
-    const timed = <T>(hook: keyof OwnerHooks, callback: () => Promise<T>): Promise<T> => {
-        const call = (async () => {
-            const start = now()
-            try {
-                return await callback()
-            } finally {
-                const milliseconds = now() - start
-                if (milliseconds > ICM_HOOK_BUDGETS[hook]) {
-                    const detail = { hook, milliseconds, budget: ICM_HOOK_BUDGETS[hook] }
-                    options.log("ICM hook budget exceeded", detail)
-                    options.warn("ICM hook budget exceeded", detail)
-                }
-            }
-        })()
+    // Drain tracking only: Core logs every over-budget hook (CP-ocp-097 S-1), so ICM keeps no
+    // second timer or operator toast (necessity R12), which would storm when the host is loaded.
+    const timed = <T>(_hook: keyof OwnerHooks, callback: () => Promise<T>): Promise<T> => {
+        const call = callback()
         activeHooks.add(call)
         void call.finally(() => activeHooks.delete(call)).catch(() => {})
         return call
@@ -275,6 +259,26 @@ export function createIcmV2Owner(
             return !closing && !!facts && contextPreparations.delete(facts) &&
                 facts.agent === event.agent && facts.model.providerID === event.model.providerID &&
                 facts.model.id === event.model.id
+        },
+        /** An operator command before this process's first preparation of a session Core shows
+         * ICM-enrolled (a restart): the same cold lane and loader as preRender (CP-ctx-074 2.6, the
+         * command reads the view population). Enrollment policy and accounting facts stay for the
+         * next preparation, which still treats the entry as cold. Anything else is not restored. */
+        async restoreForCommand(sessionID: Session.ID): Promise<IcmV2OwnerSession | undefined> {
+            if (!runtimeReady || closing) return undefined
+            return controller.runSession(sessionID, async () => {
+                const existing = sessions.get(sessionID)
+                if (existing) return existing
+                const view = await context.view(sessionID, { presented: false, boundary: "latest" })
+                if (closing || view.owner !== "icm" || view.enrolledSeq === undefined) return undefined
+                return (await controller.restore(sessionID, view)) ?? undefined
+            })
+        },
+        /** Whether a preparation in this process has initialized the session's entry (so the
+         * accounting kernel holds a prepared reading); a command-loaded entry has not. */
+        preparedHere(sessionID: Session.ID): boolean {
+            const entry = sessions.get(sessionID)
+            return !closing && !!entry && initializedPolicies.has(entry)
         },
         /** Core's budget may stop waiting for a cold preRender. The context hook
          * must still await its initialization; warm requests do not join this lane. */

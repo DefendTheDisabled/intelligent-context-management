@@ -2,12 +2,12 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
-import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind.js"
-import { prepareStagedQueue } from "../lib/state/staged-queue.js"
+import { prepareDegradedCommitCandidate, prepareStagedQueue, valueQueueApplication } from "../lib/state/staged-queue.js"
 import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection.js"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
 import { measureMessageTokensFor } from "../lib/tools/compress.js"
+import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
 import type { StagedCompressOperation } from "../lib/state/types.js"
 import { productionFixture } from "./cp054-production-fixture.js"
 
@@ -265,21 +265,24 @@ describe("CP-ctx-058 L5b — preflight consumes the bound-real transport effect"
         // arm, so the two must agree on what they applied rather than each carrying its own
         // answer. Perturbed, so the two representations are genuinely apart and an arm that still
         // consumed the placeholder would report a different number here.
+        //
+        // ICM 3.x: the autonomous caller is the v2 floor. v1's `applyQueueOnOverflowPreflight`,
+        // which this case drove, was removed from this line. The floor values its tier zero by
+        // prepare -> bind ("overflow-preflight") -> prepareDegradedCommitCandidate ->
+        // valueQueueApplication (`host/v2/floor.ts` `projectQueue`) and logs no "Queue executed";
+        // that exact chain is run below, so the comparison is between the effects the floor
+        // installs and what explicit execute logged.
         const registry = await counters()
 
-        const viaPreflight = seeded(registry)
-        await viaPreflight.compress()
-        shiftPlaceholders(viaPreflight, PLACEHOLDER_SHIFT)
-        assert.ok(
-            applyQueueOnOverflowPreflight(
-                viaPreflight.state,
-                viaPreflight.config,
-                viaPreflight.logger,
-                viaPreflight.raw,
-                new Set(),
-            ),
-        )
-        const preflightEvent = viaPreflight.events.findLast((e) => e.message === "Queue executed")
+        const viaFloor = seeded(registry)
+        await viaFloor.compress()
+        shiftPlaceholders(viaFloor, PLACEHOLDER_SHIFT)
+        const { prepared, bound } = prepareAndBind(viaFloor)
+        const ready = prepareDegradedCommitCandidate(viaFloor.state, prepared, bound)
+        const floorEffects = valueQueueApplication(ready, bound, {
+            countSummaryTokens: (summary: string) => countBody(activeOrdinaryCounter(viaFloor.state), summary),
+            valueCertifiedSiblings: createCertifiedSiblingValuer(viaFloor.state, viaFloor.raw),
+        }, viaFloor.logger)
 
         const viaExecute = seeded(registry)
         await viaExecute.compress()
@@ -287,16 +290,19 @@ describe("CP-ctx-058 L5b — preflight consumes the bound-real transport effect"
         await viaExecute.execute()
         const executeEvent = viaExecute.events.findLast((e) => e.message === "Queue executed")
 
-        assert.ok(preflightEvent && executeEvent, "both paths logged an application")
-        // CP-ctx-058 L6b — `legacyPath` is KEPT, name unchanged (R-E2). It is not the twin: it is
+        assert.ok(executeEvent, "explicit execute logged an application")
+        // CP-ctx-058 L6b - `legacyPath` is KEPT, name unchanged (R-E2). It is not the twin: it is
         // the REPRESENTATION discriminator (V2-staged-placeholder vs V3-bound-real), a statement
         // about which arithmetic was applied rather than about the Claude-2 counter, and the
-        // field-test corpus analysis keys on it. Only `legacyPlannedTokens` — a genuine twin
-        // diagnostic — retires from this pair of assertions.
-        assert.equal(preflightEvent.fields.legacyPath, "V3-bound-real")
+        // field-test corpus analysis keys on it. Only `legacyPlannedTokens` - a genuine twin
+        // diagnostic - retires from this pair of assertions.
+        assert.equal(floorEffects.representation, "bound-real")
         assert.equal(executeEvent.fields.legacyPath, "V3-bound-real")
         // The same staged work through two callers must cost the same committed amount. This is
         // the assertion that fails while one path applies `r - p` and the other `r - s`.
-        assert.equal(preflightEvent.fields.plannedTokens, executeEvent.fields.plannedTokens)
+        assert.equal(floorEffects.totalDelta, executeEvent.fields.plannedTokens)
+        // PERTURBATION GUARD: the staged-placeholder candidate is genuinely apart, so the equality
+        // above could not hold for a caller that applied it.
+        assert.notEqual(prepared.candidate.totalDelta, floorEffects.totalDelta)
     })
 })

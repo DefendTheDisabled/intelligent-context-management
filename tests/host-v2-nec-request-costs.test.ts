@@ -1,0 +1,156 @@
+/**
+ * Necessity follow-up (review outer 4bb7cd8, director ruling 6): per-request costs that do no
+ * parity work. Each test counts the call or read the fix removes, through the real producer,
+ * and checks the value the removed work used to supply is unchanged where it is still needed.
+ */
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { SESSION, facts } from "../.c0/packages/core/test/acf/context/suite"
+import type { Logger } from "../lib/logger"
+import { createIcmV2DriverServices } from "../lib/host/v2/driver-services"
+import { createIcmV2Owner } from "../lib/host/v2/owner"
+import { labelGrowthScope } from "../lib/host/v2/accounting"
+import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compression"
+import { buildManagementActiveView } from "../lib/messages/target-classification"
+import type { ContextDomain } from "../lib/host/v2/owner-contract"
+import type { StagedOperation } from "../lib/state/types"
+import { setup, canonical } from "./instruments/icm3-accounting-fixture"
+import { harness } from "./host-v2-services-fixture"
+
+test("R5: projection leaves the floor-only snapshot and correlation copy to the floor's first use", async () => {
+    const t = await setup()
+    const before = canonical("user", "co-tenant-before", [{ type: "text", text: "before".repeat(20) }])
+    const policy = t.slot.policy!
+    // Count reads of the compression journal, the snapshot's first operand.
+    const authority = policy.outputAuthority as any
+    let records = authority.records, reads = 0
+    Object.defineProperty(authority, "records", { configurable: true, enumerable: true,
+        get() { reads++; return records }, set(value) { records = value } })
+    const clone = globalThis.structuredClone, cloned: unknown[] = []
+    globalThis.structuredClone = ((value: any, options?: any) => { cloned.push(value); return clone(value, options) }) as typeof structuredClone
+    try {
+        await t.project([before, t.a, t.b, t.r])
+        const frame = t.accounting.getFrame(SESSION)!
+        // The correlation copy is a deep clone of exactly this view's messages.
+        assert.equal(cloned.filter((value) => value === frame.view.messages).length, 0,
+            "an ordinary attempt makes no correlation copy")
+        // Calibrate the instrument: one snapshot reads the journal at least once.
+        const probe = reads
+        const expected = deriveCurrentCompressionSnapshot(policy, frame.view.messages)
+        const perSnapshot = reads - probe
+        assert.ok(perSnapshot > 0, "the read counter sees a snapshot")
+        // First floor use derives the snapshot once; a second use reuses it.
+        const first = reads
+        const active = frame.resolveActive()
+        const second = reads
+        frame.resolveActive()
+        const third = reads
+        assert.equal((second - first) - (third - second), perSnapshot,
+            "the snapshot is derived at the first resolveActive, once")
+        assert.deepEqual(active, buildManagementActiveView(policy, frame.view.messages, expected.raw.orderedToolCallIds),
+            "the lazily derived active view equals the eager one")
+        // A floor without a callback classifies nothing and still copies nothing.
+        const outcomes = await frame.classify()
+        assert.equal(outcomes.size, 0)
+        assert.equal(cloned.filter((value) => value === frame.view.messages).length, 0)
+    } finally {
+        globalThis.structuredClone = clone
+        Object.defineProperty(authority, "records", { configurable: true, enumerable: true, writable: true, value: records })
+    }
+})
+
+test("R7: with no non-anchor label owed, the label walk visits only the reading's message", () => {
+    const message = (id: string) => ({ info: { id }, parts: [{ id: `${id}#0`, type: "text", text: id }] }) as any
+    const view = { messages: [message("m1"), message("m2"), message("reading"), message("m4"), message("after")], anchorIndex: 3 }
+    assert.deepEqual(labelGrowthScope(view, "reading", false).map((m) => m.info.id), ["m1", "m2", "reading", "m4"],
+        "a non-included emitting template still walks every loaded message")
+    assert.deepEqual(labelGrowthScope(view, "reading", true).map((m) => m.info.id), ["reading"],
+        "included or non-emitting: anchor message only")
+    assert.deepEqual(labelGrowthScope({ ...view, anchorIndex: 1 }, "reading", true), [],
+        "a reading beyond the anchor slice is not visited, as before")
+    // Cost, not only the answer: the anchor-only path reads the anchored slot and nothing else.
+    const reads: string[] = []
+    const counted = new Proxy(view.messages, { get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads.push(key)
+        return Reflect.get(target, key, receiver)
+    } })
+    const anchored = { messages: counted, anchorIndex: 2 }
+    assert.deepEqual(labelGrowthScope(anchored, "reading", true).map((m) => m.info.id), ["reading"])
+    assert.deepEqual(reads, ["2"], "one slot read, no prefix scan or copy")
+    reads.length = 0
+    assert.deepEqual(labelGrowthScope(anchored, "reading", false).map((m) => m.info.id), ["m1", "m2", "reading"])
+    assert.deepEqual(reads, ["0", "1", "2"], "the owed-label case still walks the loaded prefix")
+})
+
+test("R8: a fork child's R-83 check runs on its first warm load and after invalidation, not every step", async () => {
+    const h = await harness()
+    let registration: Awaited<ReturnType<ReturnType<typeof createIcmV2Owner>["register"]>> | undefined
+    let services: ReturnType<typeof createIcmV2DriverServices> | undefined
+    try {
+        await h.prepare()
+        const childID = "ses_nec_fork_child" as typeof SESSION
+        const fork = h.core.drive.fork({ sessionID: childID, eventID: "evt_nec_fork", through: 3 })
+        const child = createFake([], { sessionID: childID, snapshot: fork.snapshot })
+        const logger = { debug() {}, info() {}, warn() {}, error() {}, forSession() { return this } } as unknown as Logger
+        let latestBodies = 0
+        const context: ContextDomain = { ...child.domain, view: async (...args) => {
+            if (args[1]?.bodies && args[1]?.boundary === "latest") latestBodies++
+            return child.domain.view(...args)
+        } }
+        let owner!: ReturnType<typeof createIcmV2Owner>
+        services = createIcmV2DriverServices({ context, config: h.config, logger,
+            ordinaryCounters: h.ordinaryCounters, getSlot: (sid) => owner?.sessions.get(sid),
+            applied: () => {}, queueDropped: () => {} })
+        owner = createIcmV2Owner({ context }, { config: h.config, reader: services.reader,
+            isSubagent: async () => false, hooks: services.accounting,
+            restoreAppliedCalls: (f) => services!.prepareRestoreSelection(f),
+            invalidatePlaceholders: services.invalidateSelection, queueDropped: services.queueDropped,
+            log: () => {}, enrollmentReady: () => true })
+        registration = await owner.register()
+        const view = await child.domain.view(childID, { presented: false, boundary: "latest" })
+        const reading = (await child.domain.readings(childID, {})).at(-1)!
+        const step = () => ({ ...facts(view.revision), sessionID: childID, reading,
+            notices: { requestOnly: "allow" as const, source: "user" as const },
+            capacity: { context: 1_000_000, input: 1_000_000, output: 32000, auto: false, ceiling: 968000 } })
+        await owner.registration.hooks.preRender(step()) // cold load publishes the child
+        const entry = owner.sessions.get(childID)!
+        assert.ok(entry.accounting?.fork, "the published child carries its permanent fork fact")
+        const counts: number[] = []
+        for (let index = 0; index < 3; index++) {
+            const before = latestBodies
+            await services.prepareRestoreSelection(step())
+            counts.push(latestBodies - before)
+        }
+        assert.deepEqual(counts, [1, 0, 0], "first warm load checks once; later steps do not re-read")
+        services.invalidateSelection(childID) // what every lifecycle observation does
+        const again: number[] = []
+        for (let index = 0; index < 2; index++) {
+            const before = latestBodies
+            await services.prepareRestoreSelection(step())
+            again.push(latestBodies - before)
+        }
+        assert.deepEqual(again, [1, 0], "invalidation re-arms the check exactly once")
+    } finally { await registration?.dispose(); services?.dispose(); await h.close() }
+})
+
+test("R9: one lifecycle reaction reads history once, however many operations are staged", async () => {
+    const h = await harness()
+    try {
+        await h.prepare()
+        const policy = h.services.getState(SESSION)
+        const operation = (seq: number): StagedOperation => ({ tool: "prune", seq, callIDs: ["call_read"],
+            origins: new Map(), plannedDelta: 0, counterEpoch: policy.ordinaryCounterEpoch! })
+        const reaction = async (count: number) => {
+            policy.stagedOps = Array.from({ length: count }, (_, index) => operation(index + 1))
+            h.clearCalls()
+            await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+            return { allBodies: h.calls.allBodies, view: h.calls.view, kept: h.services.getState(SESSION).stagedOps.length }
+        }
+        const one = await reaction(1), three = await reaction(3)
+        assert.equal(one.kept, 1, "the staged target survives: the predicate ran")
+        assert.equal(three.kept, 3)
+        assert.deepEqual({ allBodies: three.allBodies, view: three.view }, { allBodies: one.allBodies, view: one.view },
+            "two more staged operations add no history read")
+    } finally { await h.close() }
+})

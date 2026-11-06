@@ -32,7 +32,7 @@ import { regionGrantKey } from "../lib/messages/utils.js"
  *     `observeTestReadingRequest(state, messageId, TEST_ORDINARY_READING)` alone did not satisfy
  *     it, so at least one further binding between the invoking request and the accepted reading
  *     remains to be identified.
- *   - overflow: `applyQueueOnOverflowPreflight` returns a result with `opCount: 0` rather than
+ *   - overflow (v1's tier zero, since removed from the 3.x line): `applyQueueOnOverflowPreflight` returned a result with `opCount: 0` rather than
  *     reaching bind, so the staged region operation is compiling to nothing under this fixture.
  *
  * Both are fixture problems rather than product defects on current evidence, but neither was

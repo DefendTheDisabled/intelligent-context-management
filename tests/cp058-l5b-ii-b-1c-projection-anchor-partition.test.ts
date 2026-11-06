@@ -35,41 +35,17 @@
 
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { applyQueueOnOverflowPreflight, updateContextUsage } from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
 import {
     findLastTokenizedAssistantIndex,
     projectOverflow,
     resolveOverflowAnchorIndex,
 } from "../lib/messages/overflow-protection.js"
 import { inheritedReadingCutoffFor } from "../lib/token-utils.js"
-import { observe, productionFixture } from "./cp054-production-fixture.js"
-
-/**
- * The projection as production reads it: over the RENDERED view, not over raw.
- *
- * Measured while building these cases. Projecting over `f.raw` after an install reports NO
- * movement at all, because an applied operation lives in `state.outputAuthority` and only the
- * render expresses it in the message array. A case that projected raw would have compared two
- * identical views and read 0 both before and after the repair - a perfectly green measurement of
- * nothing. Production's own order is install -> `applyManagement` -> project, which is what
- * `observe` reproduces; both sides of every comparison below are rendered the same way, so the
- * render itself cannot be the difference.
- */
-function projectRendered(f: any) {
-    const projection = projectOverflow(f.state, f.config, observe(f, f.raw).model, new Set())
-    assert.ok(projection, "premise: the projection resolves over the rendered view")
-    return projection
-}
+import { productionFixture } from "./cp054-production-fixture.js"
 
 /** P (bytes) != E (unscaled legacy) - the population activation exists to serve. */
 const MISMATCHED = { providerId: "test", modelId: "test", apiModelId: "test-api" }
-/** P == E: no valuation runs and the E-denominated `applied.preAnchorDelta` reaches the base. */
-const MATCHED = {
-    providerId: "anthropic",
-    modelId: "claude-legacy-unqualified",
-    apiModelId: "claude-legacy-unqualified",
-}
-
 /**
  * Which way this fixture makes the projection full-project.
  *
@@ -77,19 +53,6 @@ const MATCHED = {
  * covered one would look identical here to a repair that covered both.
  */
 type Arm = "anchored" | "bound-flag" | "inherited-cutoff"
-
-const VALUED = "Overflow queue valued in projection currency"
-/**
- * ASCII PREFIX ONLY, and that is not fussiness. The production strings carry an em-dash; this
- * project has now been bitten four times by a non-UTF-8 read turning one into mojibake and a
- * `String.includes` then matching nothing while reporting a clean negative. A prefix that stops
- * before the first non-ASCII byte cannot be a void matcher.
- */
-const SKIPPED = "Overflow queue auto-apply skipped"
-
-function events(f: any, level: string, prefix: string) {
-    return f.events.filter((e: any) => e.level === level && String(e.message).startsWith(prefix))
-}
 
 /**
  * A fixture that binds a transaction, triggers overflow and holds exactly one staged operation.
@@ -181,111 +144,16 @@ async function anchorFixture(
     return { f, lastTokenized, anchorIdx, before: projection }
 }
 
-/** The P figure as production reports it - the valuation's own success log, not a re-derivation. */
-function pFigure(f: any) {
-    const logged = events(f, "info", VALUED)
-    assert.equal(logged.length, 1, "premise: the valuation ran exactly once")
-    const fields = logged[0].fields
-    return {
-        pre: fields.projectionPreAnchorDelta as number,
-        post: fields.projectionPostAnchorDelta as number,
-        total: fields.projectionTotalDelta as number,
-    }
-}
-
-describe("CP-ctx-058 L5b-ii - the base adjustment and the growth walk share ONE anchor", () => {
-    async function run(arm: Arm, identity: any, stage: "prune" | "compress" = "prune") {
-        const { f, anchorIdx } = await anchorFixture(arm, identity, stage)
-        const baseBefore = (f.state.overflowBoundEffects as any).transaction.base as number
-        const before = projectRendered(f)
-        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
-        assert.ok(applied && applied.opCount > 0, "premise: the queue actually installed")
-        const after = projectRendered(f)
-        const baseAfter = (f.state.overflowBoundEffects as any).transaction.base as number
-        return { f, anchorIdx, applied, baseBefore, baseAfter, before, after }
-    }
-
-    it("P != E, FULL PROJECTION via the bound record: the saving is the growth term's, not the base's", async () => {
-        const r = await run("bound-flag", MISMATCHED)
-        const p = pFigure(r.f)
-        assert.ok(p.total > 0, "premise: a non-zero saving, so two agreeing zeros cannot pass")
-        assert.equal(p.pre, 0, "the walk covers the whole view, so NOTHING is the base's business")
-        assert.equal(p.post, p.total, "the whole saving is carried post-anchor")
-        assert.equal(r.baseAfter, r.baseBefore, "the base is not adjusted on a full-projecting step")
-        assert.equal(
-            r.before.projected - r.after.projected,
-            p.total,
-            "THE INVARIANT: a queue that removed S moves the projection by exactly S, never 2S",
-        )
-    })
-
-    it("P != E, FULL PROJECTION via the inherited-reading cutoff: the same answer, the other branch", async () => {
-        const r = await run("inherited-cutoff", MISMATCHED)
-        const p = pFigure(r.f)
-        assert.ok(p.total > 0, "premise: a non-zero saving")
-        assert.equal(p.pre, 0, "the config-blind predicate reaches the same partition")
-        assert.equal(p.post, p.total, "the whole saving is carried post-anchor")
-        assert.equal(r.baseAfter, r.baseBefore, "the base is not adjusted on a full-projecting step")
-        assert.equal(
-            r.before.projected - r.after.projected,
-            p.total,
-            "THE INVARIANT: the projection moves by exactly S",
-        )
-    })
-
-    it("CONTROL: P != E, ANCHORED - the base carries the saving and the invariant is unchanged", async () => {
-        const r = await run("anchored", MISMATCHED)
-        const p = pFigure(r.f)
-        assert.ok(p.total > 0, "premise: a non-zero saving")
-        assert.equal(p.pre, p.total, "with a real anchor the saving IS the base's business")
-        assert.equal(p.post, 0, "nothing is left to the growth term")
-        assert.equal(
-            r.baseAfter,
-            r.baseBefore - p.pre,
-            "the base moves by the pre-anchor half, exactly as before this repair",
-        )
-        assert.equal(
-            r.before.projected - r.after.projected,
-            p.total,
-            "THE INVARIANT: the same sentence as the full-projection arms",
-        )
-    })
-
-    it("P = E, FULL PROJECTION: the E figure is refused too - the gate is about the anchor, not the currency", async () => {
-        const r = await run("bound-flag", MATCHED)
-        assert.equal(
-            events(r.f, "info", VALUED).length,
-            0,
-            "premise: P = E, so no valuation runs and only the E figure exists",
-        )
-        assert.ok(r.applied!.preAnchorDelta > 0, "premise: E's own pre-anchor half is non-zero")
-        assert.equal(r.baseAfter, r.baseBefore, "the base is not adjusted on a full-projecting step")
-    })
-
-    it("CONTROL: P = E, ANCHORED - the E figure still adjusts the base", async () => {
-        const r = await run("anchored", MATCHED)
-        assert.equal(events(r.f, "info", VALUED).length, 0, "premise: no valuation runs when P = E")
-        assert.ok(r.applied!.preAnchorDelta > 0, "premise: E's own pre-anchor half is non-zero")
-        assert.equal(
-            r.baseAfter,
-            r.baseBefore - r.applied!.preAnchorDelta,
-            "the base moves by E's pre-anchor half, exactly as before this repair",
-        )
-    })
-
-    it("COMPRESS under full projection: the partition follows the same rule for a kind that removes messages", async () => {
-        const r = await run("bound-flag", MISMATCHED, "compress")
-        const p = pFigure(r.f)
-        assert.ok(p.total > 0, "premise: a non-zero saving")
-        assert.equal(p.pre, 0, "a removed range's mass is the growth term's business too")
-        assert.equal(p.post, p.total, "the whole saving is carried post-anchor")
-        assert.equal(r.baseAfter, r.baseBefore, "the base is not adjusted on a full-projecting step")
-        // NO equality assertion here, and the omission is deliberate: a compress changes message
-        // membership, so the projection's per-message id-tag budget and per-tool envelope move with
-        // it. Those terms cancel for a prune and do not cancel here, so an equality would be
-        // asserting the fixture's arithmetic rather than the rule.
-    })
-})
+/*
+ * ICM 3.x: the two describes that drove v1's overflow tier zero (`applyQueueOnOverflowPreflight`)
+ * - "the base adjustment and the growth walk share ONE anchor" and "the stale-epoch gate sits
+ * ABOVE the valuation" - were retired with it. They pinned that orchestrator's own transaction
+ * base write-back and gate order, which no 3.x path performs. The v2 floor composes its after-
+ * figure from accepted Core records instead; the never-2S / growth guards there are
+ * `host-v2-floor.test.ts` "A2 growth-heavy actual tier zero increases residual withholding need
+ * ...", "F3 composed after-figure ..." and "floor stale-member valuation retains the WHOLE queue
+ * ...". The anchor-agreement describe below needs no orchestrator and stays.
+ */
 
 describe("CP-ctx-058 L5b-ii - a bound reading IS the last tokenized assistant", () => {
     /**
@@ -347,29 +215,5 @@ describe("CP-ctx-058 L5b-ii - a bound reading IS the last tokenized assistant", 
             boundReading.messageId,
             "and it is the LAST tokenized assistant that was bound, not the earlier one",
         )
-    })
-})
-
-describe("CP-ctx-058 L5b-ii - the stale-epoch gate sits ABOVE the valuation", () => {
-    it("a stale ordinary epoch declines before any valuation work is done", async () => {
-        const { f } = await anchorFixture("anchored", MISMATCHED)
-        // Staleness AFTER the bind, which is the production shape: `requiresPValuation` was decided
-        // when the transaction was bound, so the gate order is the only thing that decides whether
-        // the valuation runs.
-        ;(f.state as any).ordinaryCounterEpoch = "an-epoch-no-staged-operation-carries"
-        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
-        assert.equal(applied, null, "premise: the stale epoch still declines and withholds")
-        const skipped = events(f, "warn", SKIPPED)
-        assert.equal(skipped.length, 1, "exactly one decline is disclosed")
-        assert.ok(
-            String(skipped[0].message).includes("stale ordinary counter epoch"),
-            "and it is the stale-epoch decline, not the valuation-failure one",
-        )
-        // THE POINT OF THE MOVE: neither valuation outcome exists. A clone, a clone-prepare, a
-        // clone-bind and two full-view renders + tokenizations are not spent on a figure nothing
-        // can consume. Asserting BOTH outcomes are absent is what makes this discriminate: with the
-        // gate below the valuation exactly one of them is always present.
-        assert.equal(events(f, "info", VALUED).length, 0, "no valuation succeeded")
-        assert.equal(f.state.stagedOps.length, 1, "the queue is retained whole")
     })
 })

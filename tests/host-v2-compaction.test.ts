@@ -47,7 +47,7 @@ function fixture(
                 restore: async () => {
                     restored++
                 },
-                operationSurvives: async () => true,
+                operationsSurvive: async (_id, ops) => ops.map(() => true),
             },
             hooks: {
                 preRender: async () => {},
@@ -58,7 +58,6 @@ function fixture(
             invalidatePlaceholders: () => {},
             queueDropped: () => {},
             log: () => {},
-            warn: () => {},
         },
     )
     return { core, context, owner, sessionID, restored: () => restored }

@@ -9,9 +9,8 @@ import { handleReset } from "./commands/reset"
 import { handleContextStatus } from "./commands/context-status"
 import { handleEnumerate } from "./commands/enumerate"
 import { handleLogSweep } from "./commands/log-sweep"
-import { createMaintenanceReporter, type MaintenanceReporter } from "./log-maintenance/reporting"
+import type { MaintenanceReporter } from "./log-maintenance/reporting"
 import { ICM_CLI_COMMANDS, type CommandResult } from "./commands/types"
-import { resolveInvokerBoundary } from "./state/invoker-boundary"
 import { runLocalMutation } from "./state/mutation-lane"
 
 const MAX_PAYLOAD_BYTES = 8 * 1024
@@ -40,14 +39,11 @@ export interface IcmIpcServer {
 
 export interface IcmIpcServerOptions {
     activation?: import("./host/v2/activation").Activation
-    /** Optional v1 diagnostic override; native source fencing belongs to `native`. */
-    missingInvokerMessage?: string
     runSession?: <T>(sessionID: string, work: () => Promise<T>) => Promise<T>
     client: any
-    sessions?: Map<string, SessionState>
-    /** Native activation supplies its lifecycle slot, raw reader and Core author proof.
-     * Omission retains the v1 fence, save queue and dispatch semantics unchanged. */
-    native?: {
+    /** The v2 activation's lifecycle slot, raw reader and Core author proof (CP-ctx-074 C-15).
+     * ICM 3.x serves v2 only, so there is no v1 Map, transcript fetch or fence here. */
+    native: {
         getState(sessionID: string): SessionState | undefined
         capture(sessionID: string, state: SessionState): IcmNativeCommandInvocation
         readMessages(sessionID: string, check?: () => void): Promise<WithParts[]>
@@ -154,12 +150,10 @@ function getIpcUrl(server: BunServer): string {
 }
 
 export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
-    const { client, sessions, config, logger } = options
+    const { client, config, logger } = options
     // Native Context exposes no public host-log sink. Leave the channel absent so
     // log-sweep's existing guard refuses; never manufacture a dead v1 app.log client.
-    const reporter =
-        options.maintenanceReporter ??
-        (options.native ? undefined : createMaintenanceReporter(client))
+    const reporter = options.maintenanceReporter
     const token = randomUUID()
     const validCommands = ICM_CLI_COMMANDS as readonly string[]
     const bun = (globalThis as { Bun?: BunRuntime }).Bun
@@ -217,9 +211,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                 }
 
                 const sessionCommand = async (): Promise<Response> => {
-                    const state = options.native
-                        ? options.native.getState(payload.sessionId)
-                        : sessions?.get(payload.sessionId)
+                    const state = options.native.getState(payload.sessionId)
                     if (!state) {
                         return reject("ICM has no runtime state for this session.")
                     }
@@ -232,18 +224,14 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     const isAuthorityCommand = AUTHORITY_COMMANDS.has(payload.command)
                     // Capture A synchronously, before either raw-history or invoker-proof I/O.
                     // The local mutation lane does not serialize owner/lifecycle replacement.
+                    // Only an authority command reads raw history; a pure read takes none.
                     const nativeInvocation = isAuthorityCommand
-                        ? options.native?.capture(payload.sessionId, state)
+                        ? options.native.capture(payload.sessionId, state)
                         : undefined
-                    const messagesResponse = options.native
-                        ? isAuthorityCommand
-                            ? await options.native.readMessages(payload.sessionId, nativeInvocation!.check)
-                            : []
-                        : await client.session.messages({
-                              path: { id: payload.sessionId },
-                          })
+                    const messages: WithParts[] = nativeInvocation
+                        ? await options.native.readMessages(payload.sessionId, nativeInvocation.check)
+                        : []
                     nativeInvocation?.check()
-                    const messages = (messagesResponse.data || messagesResponse) as WithParts[]
 
                     // === CP-038 §2.6 QF-2 / §3.7 — the invoker-boundary fence ===
                     //
@@ -270,44 +258,10 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     // time inside the handler would risk the two answers disagreeing.
                     let invokerBoundary: ToolCallBoundary | null = null
                     let nativeAuthority: IcmNativeCommandAuthority | undefined
-                    if (isAuthorityCommand && options.native) {
+                    if (nativeInvocation) {
                         nativeAuthority = await options.native.authorize(payload, nativeInvocation)
-                        nativeInvocation!.check()
+                        nativeInvocation.check()
                         invokerBoundary = nativeAuthority.invoker ?? null
-                    } else if (isAuthorityCommand) {
-                        if (!payload.invokerCallId) {
-                            slog.warn("ICM CLI authority command refused — no invoker call ID", {
-                                command: payload.command,
-                            })
-                            return reject(
-                                options.missingInvokerMessage ??
-                                    "ICM could not authorize this command: no invoking shell tool-call ID was received.",
-                            )
-                        }
-                        const boundary = resolveInvokerBoundary(messages, payload.invokerCallId)
-                        if (!boundary) {
-                            slog.warn(
-                                "ICM CLI authority command refused — invoker boundary unresolved",
-                                {
-                                    command: payload.command,
-                                    invokerCallId: payload.invokerCallId,
-                                },
-                            )
-                            return reject(
-                                "ICM could not authorize this command: the invoking shell tool call could not be resolved in this session.",
-                            )
-                        }
-                        // F-5's observability lesson applied to this fence: a resolution that
-                        // NEVER succeeds in production is indistinguishable from one that always
-                        // does unless the success is observable. Every fixture supplies a
-                        // resolvable boundary, so only a field reading separates the two worlds.
-                        invokerBoundary = boundary
-                        slog.debug("Invoker boundary resolved", {
-                            command: payload.command,
-                            messageId: boundary.messageId,
-                            partId: boundary.partId,
-                            callId: boundary.callId,
-                        })
                     }
 
                     const dispatch = async (): Promise<CommandResult> => {

@@ -123,14 +123,16 @@ function overflowProjection(state: SessionState, config: PluginConfig, facts: Pr
 
 /** Cold/lifecycle target survival uses M1b's actual population projection and v1 replay.
  * It tests membership, not permission or bind-time validity; application still revalidates.
- * All raw material is invocation-local. A newer read cannot certify an older lifecycle view. */
-async function operationSurvives(
+ * All raw material is invocation-local. A newer read cannot certify an older lifecycle view.
+ * One history rebuild serves every staged operation of the reaction (necessity R9). */
+async function operationsSurvive(
     context: ContextDomain,
     sessionID: Session.ID,
-    operation: StagedOperation,
+    operations: readonly StagedOperation[],
     original: View,
     selectedPopulation?: View["population"],
-): Promise<boolean> {
+): Promise<boolean[]> {
+    if (!operations.length) return []
     const unscoped = original.records.some((record) => !record.retired && !record.record)
         ? await context.view(sessionID, { presented: false, bodies: true, boundary: "latest" })
         : original
@@ -152,9 +154,6 @@ async function operationSurvives(
         mapped, loaded.state.blockLabelHighWater,
         policyRecords(policyView, await loadContextRuntime()).filter((entry) => !foreign.has(entry.id)))
     const snapshot = deriveCurrentCompressionSnapshot({ outputAuthority: graph.graph }, mapped.messages)
-    const author = operation.authoredKey
-    if (author && !mapped.messages.some((message) => message.info.id === author.messageId &&
-        message.parts.some((part) => part.id === author.partId && part.type === "tool" && part.callID === author.callId))) return false
     const skipped = new Set(population.skipped)
     const rowsByID = new Map(view.rows.map((row) => [String(row.id), row]))
     // shared-utils::isNativelyCompacted's Core population rule, over the same raw IDs.
@@ -174,13 +173,19 @@ async function operationSurvives(
         return present(target.parentMessageId) && found?.kind === "classified" &&
             found.witness.partId === target.partId && found.value.regionTag === target.region
     }
-    if (operation.tool === "compress") return operation.manageableMessageIds.some(present) ||
-        operation.manageableToolIds.some(call) || operation.consumedBlockIds.some((id) => snapshot.view.activeBlocks.has(id))
-    if ("blocks" in operation) return operation.blocks.some((block) => snapshot.view.activeBlocks.has(block.blockId))
-    if ("regions" in operation) return operation.regions.some(region)
-    if ("region" in operation) return region(operation.region)
-    if ("callIDs" in operation) return operation.callIDs.some(call)
-    return call(operation.callID)
+    const survives = (operation: StagedOperation): boolean => {
+        const author = operation.authoredKey
+        if (author && !mapped.messages.some((message) => message.info.id === author.messageId &&
+            message.parts.some((part) => part.id === author.partId && part.type === "tool" && part.callID === author.callId))) return false
+        if (operation.tool === "compress") return operation.manageableMessageIds.some(present) ||
+            operation.manageableToolIds.some(call) || operation.consumedBlockIds.some((id) => snapshot.view.activeBlocks.has(id))
+        if ("blocks" in operation) return operation.blocks.some((block) => snapshot.view.activeBlocks.has(block.blockId))
+        if ("regions" in operation) return operation.regions.some(region)
+        if ("region" in operation) return region(operation.region)
+        if ("callIDs" in operation) return operation.callIDs.some(call)
+        return call(operation.callID)
+    }
+    return operations.map(survives)
 }
 
 /** Real-service composition only. No owner registration, request cache, second accounting
@@ -267,7 +272,7 @@ export function createIcmV2DriverServices(options: {
             if (!view.fork) {
                 const prepared = (await withholding.run(facts, view, operation, current)) ?? view
                 recoveryPrepared.add(facts)
-                return prepared
+                return { view: prepared, settled: true }
             }
             const slot = options.getSlot(facts.sessionID)
             const result = await retireForkRegions(context, facts, view, slot?.forkRegionLaunches ?? new Map(), logger, current, operation,
@@ -286,7 +291,7 @@ export function createIcmV2DriverServices(options: {
             }
             const prepared = (await withholding.run(facts, result.view, operation, current)) ?? result.view
             recoveryPrepared.add(facts)
-            return prepared
+            return { view: prepared, settled: result.settled }
         },
     })
     const select: SelectAppliedCalls = (id, input) => input.kind === "preparation"
@@ -512,7 +517,7 @@ export function createIcmV2DriverServices(options: {
                 if (!selected.population) throw new Error("ICM lifecycle survival requires Core's named population")
                 return selected.population
             },
-            operationSurvives: (id, operation, view, population) => operationSurvives(context, id, operation, view, population),
+            operationsSurvive: (id, operations, view, population) => operationsSurvive(context, id, operations, view, population),
         },
         restored(id, fact) {
             // A restoration can commit BEFORE cold publication. Its raw operands already live

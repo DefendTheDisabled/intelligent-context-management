@@ -4,22 +4,18 @@
  * The old process accepted a1 then a2 (counter 50K over anchor 100K) and saved; b1 completed
  * after that save, so the old process never accepted it. Every restore goes into a FRESH state
  * with empty in-process stores: no forward observations and no reading identity. Where a test
- * sets `modelLimitsFor`, it stands for the current request's model observation that catalog
- * hydration or the system hook writes before ordinary accounting runs.
+ * sets `modelLimitsFor`, it stands for the current request's model observation that the host's
+ * model facts supply before ordinary accounting runs.
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
-import { saveSessionState } from "../lib/state/persistence.js"
-import { createSystemPromptHandler } from "../lib/hooks.js"
 import { LEGACY_BODY_PROFILE_ID } from "../lib/state/ordinary-counter-epoch.js"
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
-import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
-import { hostSessionClient } from "./host-session-fixture.js"
 import {
     A, B, accept, asEnrolled, assistantMessage, config, liveState, makeLogger, newSessionId, observe,
     promptClient, relationOf, revisionCount, runSweep, saveAndRestore, toolPart, userMessage,
@@ -149,29 +145,16 @@ describe("CP-ctx-068 R1 - inferred arm (T1, T2-T6)", () => {
     })
 })
 
-describe("CP-ctx-068 R1 - observed arm on system-hook recovery (T1b-T1d)", () => {
-    function hookConfig(): any {
-        const c: any = deepCloneConfig(defaultConfig)
-        c.manageNotification = "off"
-        c.compactionAuto = false
-        c.contextAwareness.disabledAgents = []
-        return c
-    }
-    /** No map entry: the transform returned; the system hook restores and installs; chat.params
-     *  records the new request c1; c1 completes; the transform then accounts c1 first. */
-    async function viaSystemHook(kind: Kind, record: typeof A | "conflict") {
+describe("CP-ctx-068 R1 - observed arm after a restore (T1b-T1d)", () => {
+    /** Restore into a fresh state (the removed v1 system hook's recovery was one route to this
+     *  state; v2 restores through native lifecycle); chat.params records the new request c1;
+     *  c1 completes; accounting then reads c1 first. */
+    async function viaRestore(kind: Kind, record: typeof A | "conflict") {
         const old = await oldProcess(kind)
-        assert.equal(await saveSessionState(old.state, old.logger, old.saved), true)
-        const sessions = new Map<string, SessionState>()
         const u4 = userMessage(old.sid, "u4", 350)
         const c1 = assistantMessage(old.sid, "c1", 400, { tokens: 180_000 })
         const raw: WithParts[] = [...old.resumed, u4]
-        await createSystemPromptHandler(sessions, old.logger, hookConfig(), hostSessionClient(raw), old.registry)(
-            { sessionID: old.sid, model: { id: A.modelId, providerID: A.providerId, api: { id: A.apiModelId },
-                limit: { context: 1_000_000, output: 32_000 } } } as any, { system: [] })
-        const installed = sessions.get(old.sid)
-        assert.ok(installed, "premise: system-hook recovery installed the restored state")
-        assert.equal(installed.ordinaryReadingIdentity, null)
+        const installed = await resume(old, { ...A }, raw)
         if (record === "conflict") {
             await observe(installed, "c1")
             await observe(installed, "c1", { ...A, apiModelId: B.apiModelId })
@@ -182,7 +165,7 @@ describe("CP-ctx-068 R1 - observed arm on system-hook recovery (T1b-T1d)", () =>
 
     for (const kind of ["modern", "legacy"] as const) {
         it(`T1b (${kind}): a record naming the saved API model continues the count`, async () => {
-            const { old, installed, raw } = await viaSystemHook(kind, A)
+            const { old, installed, raw } = await viaRestore(kind, A)
             assert.equal(relationOf(installed, raw)?.relation, "same")
             accept(installed, old.logger, raw)
             assert.equal(installed.ordinaryCounterEpoch, old.epoch)
@@ -193,14 +176,14 @@ describe("CP-ctx-068 R1 - observed arm on system-hook recovery (T1b-T1d)", () =>
     }
 
     it("T1c control: the record names another API model - a genuine transition", async () => {
-        const { old, installed, raw } = await viaSystemHook("modern", { ...A, apiModelId: B.apiModelId })
+        const { old, installed, raw } = await viaRestore("modern", { ...A, apiModelId: B.apiModelId })
         assert.equal(relationOf(installed, raw)?.relation, "transition")
         accept(installed, old.logger, raw)
         assert.equal(installed.accumulationCounter, 0)
     })
 
     it("T1d control: the record is a recorded conflict", async () => {
-        const { installed, raw } = await viaSystemHook("modern", "conflict")
+        const { installed, raw } = await viaRestore("modern", "conflict")
         assert.equal(relationOf(installed, raw)?.relation, "unestablished")
     })
 })

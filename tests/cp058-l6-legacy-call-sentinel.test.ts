@@ -2,7 +2,15 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
-import { applyQueueOnOverflowPreflight, updateContextUsage } from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
+import { cloneStateForValuation } from "../lib/tools/projection-queue-valuation.js"
+import { prepareDegradedCommitCandidate, prepareStagedQueue, valueQueueApplication } from "../lib/state/staged-queue.js"
+import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind.js"
+import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
+import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection.js"
+import { capturePreApplyEvidence } from "../lib/state/reset-eligibility.js"
+import { measureMessageTokensFor } from "../lib/tools/compress.js"
+import { projectPostInstallState } from "../lib/tools/execute.js"
 import {
     activeOrdinaryCounter,
     bodyCounterId,
@@ -380,20 +388,35 @@ describe("CP-ctx-058 L6 — legacy-call sentinel: the twin is never invoked, per
         assert.ok(degraded, "PREMISE: the degraded execute produced a result")
     })
 
-    it("AUTONOMOUS PREFLIGHT: the overflow queue-application path NEVER invokes the legacy counter", async () => {
-        // Producer: `applyQueueOnOverflowPreflight` → `applyStagedQueue`. This is the path the
-        // agent does not invoke, so it is the one a producer census by inspection is most likely to
-        // miss — and it is the transport floor's own recovery tier.
+    it("AUTONOMOUS TIER ZERO: the overflow queue-application chain NEVER invokes the legacy counter", async () => {
+        // Producer: the v2 floor's tier zero (`host/v2/floor.ts` `projectQueue`). This is the path
+        // the agent does not invoke, so it is the one a producer census by inspection is most likely
+        // to miss - and it is the transport floor's own recovery tier. ICM 3.x: v1's
+        // `applyQueueOnOverflowPreflight`, which this case drove, was removed from this line; the
+        // floor's exact primitive chain is run below, on a valuation clone as the floor does.
         //
-        // SUPERSEDED BY L6: §5.5 rows 3 and 6 — the legacy aggregates it applies
+        // SUPERSEDED BY L6: 5.5 rows 3 and 6 - the legacy aggregates it applies
         // (`legacyPreAnchorDelta`) and the diagnostics that report them both go.
         const f = await modernFixture()
         assertModernSelection(f)
         await f.compress()
 
         forbidLegacyCalls(f.state)
-        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
-        assert.ok(applied, "PREMISE: the preflight actually applied the staged queue")
+        const local = cloneStateForValuation(f.state)
+        const prepared = prepareStagedQueue(local, f.raw, f.logger, measureMessageTokensFor(local, new Set()))
+        const commitBoundary = resolveRequestTailBoundary(f.raw)
+        assert.ok(commitBoundary, "PREMISE: the fixture resolves a request-tail boundary")
+        const valuation = { countSummaryTokens: (summary: string) => countBody(activeOrdinaryCounter(local), summary),
+            valueCertifiedSiblings: createCertifiedSiblingValuer(local, f.raw) }
+        const bound = bindPreparedQueue({ state: local, messages: f.raw, prepared,
+            currency: resolveQueueCurrencyIdentity(local, f.config, f.raw), commitBoundary, ...valuation,
+            path: "overflow-preflight", logger: f.logger })
+        const ready = prepareDegradedCommitCandidate(local, prepared, bound)
+        const effects = valueQueueApplication(ready, bound, valuation, f.logger)
+        const evidence = capturePreApplyEvidence(local, f.config.contextAwareness.thresholds.managementPhase, "overflow")
+        const projected = projectPostInstallState(local, ready, bound, Date.now(), evidence, f.config, f.raw, effects, () => {})
+        assert.ok(bound, "PREMISE: the tier-zero chain bound an exact commit")
+        assert.equal(projected.stagedOps.length, 0, "PREMISE: the projected install consumed the staged queue")
     })
 
     it("HOLD GROWTH: the ordinary binder's post-management growth walk NEVER invokes the legacy counter", async () => {

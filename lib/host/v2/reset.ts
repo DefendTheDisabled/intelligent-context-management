@@ -9,18 +9,28 @@ type After = Extract<
     { status: "completed" | "error" }
 >
 
-/** Native shell only: its metadata.truncated bypasses the later generic truncator. */
+/** Native shell only: its metadata.truncated bypasses the later generic truncator.
+ * v1 parity (`messages/reset-carrier.ts`, v1 `appendResetMethod`): the same block, once, after
+ * the invoking call's own output, only while the reset episode is active. */
 export function appendNativeShellReset(
     event: After,
-    sessions: Map<string, SessionState>,
+    policyOf: (sessionID: string) => SessionState | undefined,
     logger: Logger,
 ): boolean {
     // CP-ctx-074 §2.7: the native shell by its result, not by name alone.
     if (event.status !== "completed" || !isNativeShellResult(event)) return false
-    const state = sessions.get(event.sessionID)
+    const state = policyOf(event.sessionID)
     const carrier = state?.resetCarrier
-    if (!state?.resetActive || !carrier || carrier.appended || carrier.invoker.callId !== event.id)
+    // The command fence authorized one row and call; a reused call ID elsewhere is not it.
+    if (!state || !carrier || carrier.appended || carrier.invoker.callId !== event.id ||
+        carrier.invoker.messageId !== event.messageID)
         return false
+    if (!state.resetActive) {
+        logger.forSession(event.sessionID).info("Reset protocol not appended - its episode ended before the call returned", {
+            callId: event.id,
+        })
+        return false
+    }
     const content = event.result.content
     const block = renderResetMethodBlock()
     if (typeof content === "string") {
@@ -29,7 +39,8 @@ export function appendNativeShellReset(
             content: content + (content ? (content.endsWith("\n") ? "\n" : "\n\n") : "") + block,
         }
     } else if (Array.isArray(content)) {
-        // Keep every text/media item and its order. A new text item carries the method.
+        // Keep every text/media item and its order. A new text item carries the method, as the
+        // native shell carries its own notice.
         event.result = { ...event.result, content: [...content, { type: "text", text: block }] }
     } else return false
     // Never mark delivery before mutating the real, model-facing result.

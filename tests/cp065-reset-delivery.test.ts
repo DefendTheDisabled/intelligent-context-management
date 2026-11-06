@@ -6,7 +6,8 @@ import { handleInitManagement } from "../lib/commands/init-management"
 import { deepCloneConfig, defaultConfig } from "../lib/config"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { findLatestCompletedCompaction } from "../lib/state/compaction-timestamp"
-import { checkResetFirstPresentation, createResetCarrierHandler, reconcileResetInvoker } from "../lib/messages/reset-carrier"
+import { checkResetFirstPresentation, reconcileResetInvoker } from "../lib/messages/reset-carrier"
+import { appendNativeShellReset } from "../lib/host/v2/reset"
 import {
     evaluateResetEligibility,
     resolveManagementCapabilities,
@@ -165,16 +166,15 @@ async function start(state: any, config: any): Promise<string> {
         invoker: { kind: "tool-call", messageId: "a_reset", partId: "p_reset", callId: CALL },
     })
     assert.equal(result.success, true, result.message)
-    const output = { title: "reset", output: result.message, metadata: {} }
-    await createResetCarrierHandler(new Map([[SES, state]]), logger)(
-        { tool: "bash", sessionID: SES, callID: CALL },
-        output,
-    )
+    // The native shell's completed result for the fenced call (CP-ctx-074 C-33).
+    const output: any = { tool: "shell", status: "completed", sessionID: SES, messageID: "a_reset", id: CALL,
+        input: { command: "icm-cmd reset" }, result: { content: result.message, metadata: { truncated: false } } }
+    assert.equal(appendNativeShellReset(output, (id) => (id === SES ? state : undefined), logger), true)
     assert.ok(
-        output.output.includes("ICM · Reset protocol."),
+        output.result.content.includes("ICM · Reset protocol."),
         "real after-hook attached the method",
     )
-    return output.output
+    return output.result.content
 }
 
 describe("CP065 merged reset disclosures through the stored composer", () => {

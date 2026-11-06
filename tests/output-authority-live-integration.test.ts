@@ -8,7 +8,6 @@ import {
     establishExactOwningCurrency,
 } from "./ordinary-epoch-fixture.js"
 import { snapshotPersistedSessionState, saveCandidateSessionState, loadAllSessionStats } from "../lib/state/persistence"
-import { projectGraphAndCold } from "./cp054-projected-fork-fixture.js"
 import { assignMessageRefs } from "./message-refs-fixture.js"
 import { overflowSelectionFixture } from "./overflow-selection-fixture.js"
 import { handleSweepCommand } from "../lib/commands/sweep"
@@ -124,15 +123,8 @@ for (const priorDistill of [false, true]) for (const exact of [true, false]) for
     applyManagement(state, logger, config, managed)
     assert.equal(JSON.stringify(managed).includes("RAW BODY"), false)
     assert.equal(buildManagementActiveView(state, raw, ["call-read"]).get("call-read")?.kind, retainedParent ? "journal-prune" : "external-bodyless")
-    // R47: all assertions below concern graph/body replay, not host custody/backup publication.
-    const { state: child, raw: childRaw } = await projectGraphAndCold({ state, config, logger }, raw)
-    const childModel = structuredClone(childRaw)
-    applyManagement(child, logger, config, childModel)
-    assert.equal(JSON.stringify(childModel).includes("RAW BODY"), false)
-    const childDead = childRaw.filter((message) => message.info.id !== "child-execute-author")
-    const childRestored = structuredClone(childDead)
-    applyManagement(child, logger, config, childRestored)
-    assert.equal(JSON.stringify(childRestored).includes(priorDistill ? "PRIOR DISTILLATION" : "RAW BODY"), exact)
+    // CP-ctx-074 R2: the v1 graph-fork child arm is retired with its projector; the source
+    // session's death/restoration below keeps the replay assertions.
     const dead = raw.filter((message) => message.info.id !== "execute-author")
     const restored = structuredClone(dead)
     applyManagement(state, logger, config, restored)

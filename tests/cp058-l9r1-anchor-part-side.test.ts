@@ -51,14 +51,14 @@
 
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { applyQueueOnOverflowPreflight, updateContextUsage } from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
 import {
     findLastTokenizedAssistantIndex,
     projectOverflow,
     resolveOverflowAnchorIndex,
 } from "../lib/messages/overflow-protection.js"
-import { presentedPartContribution } from "../lib/messages/overflow-protection.js"
-import { presentedFormIdentity } from "../lib/messages/informational-basis.js"
+import { prepareStagedQueue } from "../lib/state/staged-queue.js"
+import { measureMessageTokensFor } from "../lib/tools/compress.js"
 import { anchorPartSide } from "../lib/state/utils.js"
 import { message, observe, productionFixture, toolPart } from "./cp054-production-fixture.js"
 
@@ -71,12 +71,6 @@ const MATCHED = {
     providerId: "anthropic",
     modelId: "claude-legacy-unqualified",
     apiModelId: "claude-legacy-unqualified",
-}
-
-const VALUED = "Overflow queue valued in projection currency"
-
-function events(f: any, level: string, prefix: string) {
-    return f.events.filter((e: any) => e.level === level && String(e.message).startsWith(prefix))
 }
 
 /**
@@ -210,71 +204,6 @@ function projectRendered(f: any) {
     return projection
 }
 
-/** The P figure as production reports it — the valuation's own success log, not a re-derivation. */
-function pFigure(f: any) {
-    const logged = events(f, "info", VALUED)
-    assert.equal(logged.length, 1, "premise: the valuation ran exactly once")
-    const fields = logged[0].fields
-    return {
-        pre: fields.projectionPreAnchorDelta as number,
-        post: fields.projectionPostAnchorDelta as number,
-        total: fields.projectionTotalDelta as number,
-    }
-}
-
-/**
- * THE SIX TERMS THAT MUST NOT MOVE for a prune, asserted term by term.
- *
- * `ProjectionComponents` is a seven-term sum (`overflow-protection.ts:1407-1413`). Pinning six of
- * them makes "the whole movement is the growth term's" an IDENTITY rather than an assertion, which
- * is what lets the seventh be read off the projection difference without deriving it through the
- * code that produced it. A prune leaves message membership and tool count alone, so every one of
- * the six is structurally unchanged; a kind that removed a message would not qualify and this
- * helper would be the wrong instrument for it.
- */
-function assertOnlyGrowthMoved(before: any, after: any, note: string) {
-    for (const term of [
-        "baseTokens",
-        "reasoningCarry",
-        "imageMediaTokens",
-        "providerToolOverhead",
-        "futureIcmInjection",
-        "messageIdTags",
-    ] as const) {
-        assert.equal(
-            after.components[term],
-            before.components[term],
-            `${note}: ${term} must not move for a prune`,
-        )
-    }
-    assert.equal(
-        before.projected - after.projected,
-        before.components.postReadingGrowth - after.components.postReadingGrowth,
-        `${note}: with the other six pinned, the movement IS the growth term's`,
-    )
-}
-
-async function stageAndApply(f: any, callIDs: string[]) {
-    for (const callID of callIDs) {
-        const staged: any = await f.body("prune", callID)
-        assert.ok(!staged?.isError, `fixture: prune of ${callID} staged (${staged?.output ?? ""})`)
-    }
-    assert.equal(f.state.stagedOps.length, callIDs.length, "fixture: one operation per target")
-    const anchorIdx = arm(f)
-    const probe = projectOverflow(f.state, f.config, f.raw, new Set())
-    assert.ok(
-        probe && Number.isFinite(probe.triggerThreshold) && probe.projected > probe.triggerThreshold,
-        "fixture premise: overflow genuinely triggers, so a null return can only be a gate's decision",
-    )
-    const baseBefore = (f.state.overflowBoundEffects as any).transaction.base as number
-    const before = projectRendered(f)
-    const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
-    assert.ok(applied && applied.opCount > 0, "premise: the queue actually installed")
-    const after = projectRendered(f)
-    const baseAfter = (f.state.overflowBoundEffects as any).transaction.base as number
-    return { f, anchorIdx, applied, baseBefore, baseAfter, before, after }
-}
-
 describe("CP-ctx-058 L9-R1 — the anchor message's tool parts, priced by the step that delivered them", () => {
     it("PLACEMENT INVARIANCE: a tool output the reading already holds costs the projection NOTHING, wherever it sits", async () => {
         const onAnchor = build({ anchorEarly: ["earlyAA"], anchorFinal: ["lateBBB"] })
@@ -336,139 +265,35 @@ describe("CP-ctx-058 L9-R1 — the anchor message's tool parts, priced by the st
         )
     })
 
-    it("FINAL-STEP TARGET (stepProtection 0), P != E: the base is NOT the saving's home", async () => {
-        const r = await stageAndApply(build({ anchorEarly: ["earlyAA"], anchorFinal: ["lateBBB"] }), [
-            "lateBBB",
-        ])
-        const p = pFigure(r.f)
-        assert.ok(p.total > 0, "premise: a non-zero saving, so two agreeing zeros cannot pass")
-        assert.equal(p.pre, 0, "the reading never held a FINAL-step part, so nothing is the base's business")
-        assert.equal(p.post, p.total, "the whole saving is the growth term's")
-        assert.equal(
-            r.baseAfter,
-            r.baseBefore,
-            "THE REPAIR: subtracting here would remove a saving the base never held",
-        )
-        assert.equal(
-            r.before.projected - r.after.projected,
-            p.total,
-            "THE INVARIANT: a queue that removed S moves the projection by exactly S, never 2S",
-        )
-        assertOnlyGrowthMoved(r.before, r.after, "final-step prune")
-    })
-
-    it("FINAL-STEP TARGET via the RESET route: the same answer through the other admitting door", async () => {
-        const f = build({
-            anchorEarly: ["earlyAA"],
-            anchorFinal: ["lateBBB"],
-            stepProtection: 4,
-            resetActive: true,
-        })
+    /*
+     * ICM 3.x: the queue cases that followed drove v1's overflow tier zero
+     * (`applyQueueOnOverflowPreflight`) and pinned its P valuation and its transaction-base
+     * write-back, neither of which any 3.x path performs; they were retired with it, as was the
+     * declared-forcing coverage describe. The rule they priced, `anchorPartSide`, stays live in
+     * the shared queue partition (`staged-queue.ts`, reached by `prepareStagedQueue`, which both
+     * explicit execute and the v2 floor call first) and in the v2 accounting adapter's growth
+     * walk, application pricing and restoration pricing. The E-partition pair below is ported
+     * onto `prepareStagedQueue` itself; the rule's own cases follow in the next describe.
+     */
+    it("E's ORDINARY partition puts a FINAL-step target post-anchor (ported from the P = E queue case)", async () => {
+        const f = build({ identity: MATCHED, anchorEarly: ["earlyAA"], anchorFinal: ["lateBBB"] })
         const staged: any = await f.body("prune", "lateBBB")
-        assert.ok(!staged?.isError, `fixture: the reset bypass admitted the final-step output (${staged?.output ?? ""})`)
-        // The reset ends; admission LATCHES, because `syncToolCache` short-circuits on an existing
-        // entry. Production re-syncs on every transform, which `arm` drives.
-        f.state.resetActive = false
-
-        const anchorIdx = arm(f)
-        assert.ok(anchorIdx >= 0, "premise: still anchored after the reset stood down")
-        const baseBefore = (f.state.overflowBoundEffects as any).transaction.base as number
-        const before = projectRendered(f)
-        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
-        assert.ok(applied && applied.opCount > 0, "premise: the queue actually installed")
-        assert.equal(
-            f.state.overflowQueueAppliedThisStep?.guardedRemoval,
-            false,
-            "covered content still has a gross priced debit basis even when net growth is zero",
-        )
-        const after = projectRendered(f)
-        const baseAfter = (f.state.overflowBoundEffects as any).transaction.base as number
-
-        const p = pFigure(f)
-        assert.ok(p.total > 0, "premise: a non-zero saving")
-        assert.equal(p.pre, 0, "the admitting route does not change which step delivered the part")
-        assert.equal(baseAfter, baseBefore, "so the base is untouched here too")
-        assert.equal(before.projected - after.projected, p.total, "THE INVARIANT, on the reset route")
+        assert.ok(!staged?.isError, `fixture: prune of lateBBB staged (${staged?.output ?? ""})`)
+        assert.ok(arm(f) >= 0, "premise: the arm is genuinely anchored")
+        const prepared = prepareStagedQueue(f.state, f.raw, f.logger, measureMessageTokensFor(f.state, new Set()))
+        assert.ok(prepared.candidate.totalDelta > 0, "premise: the queue really removes something")
+        assert.equal(prepared.candidate.preAnchorDelta, 0,
+            "E's ORDINARY partition must reach the same side - `computeQueueApplication` takes no state")
     })
 
-    it("EARLIER-STEP TARGET, P != E: the base carries it and the WALK MUST NOT", async () => {
-        const r = await stageAndApply(build({ anchorEarly: ["earlyAA"], anchorFinal: ["lateBBB"] }), [
-            "earlyAA",
-        ])
-        const p = pFigure(r.f)
-        assert.ok(p.total > 0, "premise: a non-zero saving")
-        assert.equal(p.pre, p.total, "a part the reading held IS the base's business")
-        assert.equal(p.post, 0, "nothing is left to the growth term")
-        assert.equal(r.baseAfter, r.baseBefore - p.pre, "the base moves by the pre-anchor half")
-        assert.equal(
-            r.before.components.postReadingGrowth,
-            r.after.components.postReadingGrowth,
-            "THE REPAIR: the walk never charged it, so pruning it cannot move the growth term",
-        )
-        assert.equal(
-            r.before.projected - r.after.projected,
-            p.total,
-            "THE INVARIANT: exactly S, where the standing over-charge previously made it 2S",
-        )
-    })
-
-    it("P = E, FINAL-STEP TARGET: E's own partition reaches the same answer", async () => {
-        const r = await stageAndApply(
-            build({ identity: MATCHED, anchorEarly: ["earlyAA"], anchorFinal: ["lateBBB"] }),
-            ["lateBBB"],
-        )
-        assert.equal(
-            events(r.f, "info", VALUED).length,
-            0,
-            "premise: P = E, so no valuation runs and only the E figure exists",
-        )
-        assert.equal(
-            r.applied!.preAnchorDelta,
-            0,
-            "E's ORDINARY partition must reach the same side — `computeQueueApplication` takes no state",
-        )
-        assert.ok(r.applied!.totalDelta > 0, "premise: the queue really removed something")
-        assert.equal(r.baseAfter, r.baseBefore, "so the E figure adjusts nothing")
-    })
-
-    it("P = E, EARLIER-STEP TARGET: the control — E still adjusts the base", async () => {
-        const r = await stageAndApply(
-            build({ identity: MATCHED, anchorEarly: ["earlyAA"], anchorFinal: ["lateBBB"] }),
-            ["earlyAA"],
-        )
-        assert.equal(events(r.f, "info", VALUED).length, 0, "premise: no valuation runs when P = E")
-        assert.ok(r.applied!.preAnchorDelta > 0, "premise: E's own pre-anchor half is non-zero")
-        assert.equal(
-            r.baseAfter,
-            r.baseBefore - r.applied!.preAnchorDelta,
-            "the base moves by E's pre-anchor half, exactly as before this repair",
-        )
-    })
-
-    it("ONE QUEUE, BOTH POPULATIONS: each side is exact", async () => {
-        const single = async (callID: string) => {
-            const r = await stageAndApply(
-                build({ anchorEarly: ["earlyAA"], anchorFinal: ["lateBBB"] }),
-                [callID],
-            )
-            return pFigure(r.f)
-        }
-        const early = await single("earlyAA")
-        const late = await single("lateBBB")
-        assert.ok(early.pre > 0 && late.post > 0, "premise: both singles carry a real, non-zero saving")
-
-        const both = await stageAndApply(
-            build({ anchorEarly: ["earlyAA"], anchorFinal: ["lateBBB"] }),
-            ["earlyAA", "lateBBB"],
-        )
-        const p = pFigure(both.f)
-        assert.equal(p.pre, early.pre, "the earlier-step target's saving lands pre-anchor, undiluted")
-        assert.equal(p.post, late.post, "the final-step target's lands post-anchor, undiluted")
-        assert.equal(
-            both.baseAfter,
-            both.baseBefore - early.pre,
-            "and the base moves by the earlier-step half ALONE",
-        )
+    it("CONTROL: the same partition puts an EARLIER-step target pre-anchor", async () => {
+        const f = build({ identity: MATCHED, anchorEarly: ["earlyAA"], anchorFinal: ["lateBBB"] })
+        const staged: any = await f.body("prune", "earlyAA")
+        assert.ok(!staged?.isError, `fixture: prune of earlyAA staged (${staged?.output ?? ""})`)
+        assert.ok(arm(f) >= 0, "premise: the arm is genuinely anchored")
+        const prepared = prepareStagedQueue(f.state, f.raw, f.logger, measureMessageTokensFor(f.state, new Set()))
+        assert.ok(prepared.candidate.preAnchorDelta > 0, "a part the reading held IS pre-anchor")
+        assert.equal(prepared.candidate.preAnchorDelta, prepared.candidate.totalDelta, "and nothing is post-anchor")
     })
 })
 
@@ -524,88 +349,5 @@ describe("CP-ctx-058 L9-R1 — the rule itself", () => {
         const foreign = (f.raw[2]!.parts as any[])[0]
         assert.ok(foreign, "premise: the foreign part exists, so `null` is not simply 'undefined in'")
         assert.equal(anchorPartSide(anchor, foreign), null, "a part it does not hold is not its to place")
-    })
-})
-
-/**
- * COVERAGE INTERPLAY — PINNED UNDER DECLARED FORCING, BECAUSE PRODUCTION CANNOT REACH IT.
- *
- * ⚠ THE COMBINATION MEASURED HERE IS STRUCTURALLY UNREACHABLE, and saying so is the point rather
- * than a hedge. `transaction.coveredParts` is written by `applyRetainedOverflowContinuation` alone
- * (`overflow-currency.ts:514`), which `hooks.ts:1722` calls only when `!outcome.readingUsable`.
- * BOTH producers of `readingUsable: false` set `fullProjectionRequired: true` in the same object —
- * PA-3's conservative-unknown branch (`sync.ts:221`) and the §5.4 request-boundary decline
- * (`sync.ts:318-319`) — and the RETURN TYPE binds them together (`sync.ts:132-133`), so the pairing
- * cannot drift apart by accident. `fullProjectionRequired` makes `resolveOverflowAnchorIndex`
- * answer -1, at which point `includeAllParts` is true for every message and the `i === anchorIdx`
- * branch this file is about never runs at all. The overflow-only binder's own continuation
- * (`hooks.ts:2185`) is reached by falling out of the tokenized-assistant scan, which is the same
- * immunity by a different route.
- *
- * So these two cases FORCE coverage onto an anchored transaction. They pin the consistency the
- * repair owes — an earlier-step part at the anchor is the base's business on EVERY surface, the
- * recount included — without claiming the state is production-reachable. The forcing is declared in
- * the fixture rather than hidden, the §7.67 R2 precedent for a case reached by declared forcing.
- */
-describe("CP-ctx-058 L9-R1 — coverage at the anchor (DECLARED FORCING; see the note above)", () => {
-    /** Cover every part now in the view, at its CURRENT form and a deliberately distinctive price. */
-    function forceCoverage(f: any) {
-        const covered: any[] = []
-        for (const msg of f.raw) {
-            for (const part of msg.parts ?? []) {
-                const p = part as any
-                if (typeof p.id !== "string" || p.id.length === 0) continue
-                const contribution = presentedPartContribution(p)
-                if (!contribution) continue
-                covered.push({
-                    id: p.id,
-                    formId: presentedFormIdentity(contribution.kind, contribution.texts),
-                    tokens: 1,
-                    mediaTokens: 0,
-                })
-            }
-        }
-        assert.ok(covered.length > 0, "premise: the forced coverage actually covers parts")
-        ;(f.state.overflowBoundEffects as any).transaction.coveredParts = covered
-        return covered
-    }
-
-    async function run(target: string) {
-        const f = build({ anchorEarly: ["earlyAA"], anchorFinal: ["lateBBB"] })
-        const staged: any = await f.body("prune", target)
-        assert.ok(!staged?.isError, `fixture: prune of ${target} staged`)
-        arm(f)
-        forceCoverage(f)
-        const baseBefore = (f.state.overflowBoundEffects as any).transaction.base as number
-        const before = projectRendered(f)
-        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
-        assert.ok(applied && applied.opCount > 0, "premise: the queue actually installed")
-        const after = projectRendered(f)
-        const baseAfter = (f.state.overflowBoundEffects as any).transaction.base as number
-        return { f, baseBefore, baseAfter, before, after }
-    }
-
-    it("a covered EARLIER-step part is the base's business — exactly once, never recounted", async () => {
-        const r = await run("earlyAA")
-        const p = pFigure(r.f)
-        assert.ok(p.pre > 0, "premise: a non-zero pre-anchor saving")
-        assert.equal(r.baseAfter, r.baseBefore - p.pre, "the base carries it")
-        assert.equal(
-            r.after.components.postReadingGrowth,
-            r.before.components.postReadingGrowth,
-            "and the covered-part RECOUNT never sees it: skipped before that branch, like any pre-anchor part",
-        )
-    })
-
-    it("CONTRAST: a covered FINAL-step part is recounted, and the base is untouched", async () => {
-        const r = await run("lateBBB")
-        const p = pFigure(r.f)
-        assert.equal(p.pre, 0, "premise: a final-step part is not the base's business")
-        assert.equal(r.baseAfter, r.baseBefore, "so the base does not move")
-        assert.notEqual(
-            r.after.components.postReadingGrowth,
-            r.before.components.postReadingGrowth,
-            "THE DISCRIMINATOR: its form changed, so the recount DOES fire — the skip is side-scoped, not blanket",
-        )
     })
 })

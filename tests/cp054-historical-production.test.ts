@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { spawnSync } from "node:child_process"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
-import { productionFixture, message, text, toolPart, observe, projectedForkAndCold as forkAndCold, RENDER_NOW } from "./cp054-production-fixture.js"
+import { productionFixture, message, text, toolPart, observe, RENDER_NOW } from "./cp054-production-fixture.js"
 import { getSessionFilePath, saveSessionState } from "../lib/state/persistence.js"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { createCompressTool } from "../lib/tools/compress.js"
@@ -61,15 +61,8 @@ for (const shape of ["removed", "held", "message", "compound-degraded", "compoun
         cold.sessionId = f.state.sessionId
         assert.ok(await restoreFromPersistence(cold, cold.sessionId!, f.logger, f.raw))
         assert.deepEqual(cold.outputAuthority, graph, "v7 restart is not a second migration or floor shift")
-        const child = await forkAndCold({ ...f, state: cold }, f.raw)
-        assert.equal(child.state.outputAuthority.records.length, graph.records.length)
-        assert.equal(observe(child, child.raw).replay.activeBlocks.size, 1)
-        const oldRecord = graph.records[0]
-        const childRecord = child.state.outputAuthority.records[0]
-        if (oldRecord.kind === "recorded-v6-exact-compress" && childRecord.kind === "recorded-v6-exact-compress") {
-            assert.equal(childRecord.record.forkLineage[0].sourceRecordIntegrityFingerprint, oldRecord.record.recordIntegrityFingerprint)
-            assert.deepEqual(childRecord.record.originProof, oldRecord.record.originProof)
-        }
+        // CP-ctx-074 R2: v1's graph fork projector is removed; v2 forks through Core's remap
+        // (host-v2-lineage-differential, host-v2-compaction).
     })
 }
 
@@ -131,9 +124,10 @@ async function mixedChain(middle: "exact" | "CB3" = "exact", last: "carry" | "re
     return f
 }
 
+// CP-ctx-074 R2: the v1 graph-fork child subject is retired with its projector; the source
+// subject keeps every assertion. Native fork lives in host-v2-lineage-differential.
 async function subjects(f: Awaited<ReturnType<typeof mixedChain>>) {
-    const child = await forkAndCold(f, f.raw)
-    return [{ ...f, prefix: "" }, { ...child, prefix: "child-" }]
+    return [{ ...f, prefix: "" }]
 }
 
 async function coherent(subject: Awaited<ReturnType<typeof subjects>>[number], raw: typeof subject.raw, expected: number[]) {
@@ -151,7 +145,7 @@ async function coherent(subject: Awaited<ReturnType<typeof subjects>>[number], r
     assert.deepEqual(observe({ ...subject, state: cold }, raw).model, result.model)
 }
 
-test("U-H: actual mixed historical/exact chain follows suffix undo through save/restart and pure fork projection", async () => {
+test("U-H: actual mixed historical/exact chain follows suffix undo through save/restart", async () => {
     const f = await mixedChain()
     for (const subject of await subjects(f)) {
         await coherent(subject, subject.raw, [3])
@@ -165,7 +159,7 @@ test("U-H: actual mixed historical/exact chain follows suffix undo through save/
     }
 })
 
-test("U-H: coherent arbitrary boundary-only deaths old/child/both-new/all survive cold load and fork", async () => {
+test("U-H: coherent arbitrary boundary-only deaths old/child/both-new/all survive cold load", async () => {
     const f = await mixedChain()
     for (const subject of await subjects(f)) for (const death of ["none", "old", "child", "both-new", "all"] as const) {
         // These are arbitrary host mutations (HTTP/part deletion), NOT suffix-undo claims.

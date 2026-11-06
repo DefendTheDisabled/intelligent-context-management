@@ -226,7 +226,9 @@ export type BoundCommit = Omit<BoundCommitCandidate, "candidateState"> & {
  *   · compile-invalid (`bindPreparedQueue`) — `applied-without-records`. A DEGRADE, on
  *     whichever path called it (F-7: this entrance formerly carried its own hand-written
  *     string, so an audit keyed to the constant missed it entirely).
- *   · CB-4 unresolved (`hooks.ts`)          — `retained-and-withheld`. NOT a degrade.
+ *   · CB-4 unresolved (v1 `hooks.ts`)       — `retained-and-withheld`. NOT a degrade. That
+ *     site was v1's overflow tier zero, removed from the 3.x line; the v2 floor
+ *     (`host/v2/floor.ts`) defers on a missing CB-4 tail without this signature.
  *
  * Where it surfaces: WARN in the ICM debug log (`logger.ts` `warn` → `write`, gated by the
  * logger's `enabled` flag, i.e. `debug: true` in `icm.jsonc`). The two DEGRADE sites

@@ -17,18 +17,13 @@ import {
     parseCompactThreshold,
     resolveCapacityThreshold,
 } from "../lib/compact-threshold"
-import { effectiveDelivery, readTransformInput } from "../lib/request-context"
-import {
-    recommendCompactDelivery,
-    refreshTransformRequestMode,
-    resolveRequestMode,
-} from "../lib/request-mode"
+import { effectiveDelivery } from "../lib/request-context"
+import { resolveRequestMode } from "../lib/request-mode"
 import { getCurrentParams } from "../lib/token-utils"
 import { getLastUserMessage } from "../lib/shared-utils"
 import {
-    createSystemPromptHandler,
     enterCapacityPhaseOnFigure,
-    hydrateCurrentModelLimits,
+    renderIcmSystemPrompt,
     updateContextUsage,
 } from "../lib/hooks"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
@@ -130,41 +125,12 @@ const exitDefaults: ExitEvaluationInput = {
 after(() => __setPhysicalWriteForTests(null))
 
 describe("CP065 §4.1/4.8 — effective policy and serving-model authority", () => {
-    it("config-hook defaults exact compact routes only, preserves explicit allow/refuse and model settings", () => {
-        const cfg = config()
-        cfg.contextAwareness.modelModes = {
-            "anthropic/compact-a": "compact",
-            "anthropic/compact-b": "compact",
-            "anthropic/ordinary": "optimize",
-            short: "compact",
-        }
-        const host: any = {
-            provider: {
-                anthropic: {
-                    models: {
-                        "compact-a": {
-                            limit: { context: 1_000_000 },
-                            notices: { requestOnly: "allow" },
-                        },
-                        "compact-b": { notices: { requestOnly: "refuse" } },
-                        ordinary: {},
-                        short: { name: "retain" },
-                    },
-                },
-            },
-        }
-        recommendCompactDelivery(host, cfg)
-        assert.equal(host.provider.anthropic.models["compact-a"].notices.requestOnly, "allow")
-        assert.equal(host.provider.anthropic.models["compact-b"].notices.requestOnly, "refuse")
-        assert.deepEqual(host.provider.anthropic.models["compact-a"].limit, { context: 1_000_000 })
-        assert.equal(host.provider.anthropic.models.short.notices.requestOnly, "refuse")
-        assert.equal(host.provider.anthropic.models.short.name, "retain")
-        assert.equal(host.provider.anthropic.models.ordinary.notices, undefined)
-        const absent: any = {}
-        recommendCompactDelivery(absent, cfg)
-        assert.equal(absent.provider.anthropic.models["compact-a"].notices.requestOnly, "refuse")
-        assert.equal(absent.provider.anthropic.models.ordinary, undefined)
-    })
+    // RETIRED with v1's config-hook default (`recommendCompactDelivery`, removed from the 3.x
+    // line; it mutated the host config object, hence its own-key/prototype cases). v2 sets the
+    // compact default on the host model catalog: host-v2-driver "M2b defaults: exact
+    // provider/model precedence matches v1; explicit policy and existing default are untouched"
+    // (compared with PINNED v1's function) and "M2b defaults: update-time explicit values survive
+    // a stale list snapshot".
     it("a serving-model rule beats agent preference; fallback changes mode without touching queue/protection/accumulation", () => {
         const cfg = config()
         cfg.contextAwareness.agentOverrides = { "test-agent": { mode: "cyclic" } }
@@ -177,36 +143,21 @@ describe("CP065 §4.1/4.8 — effective policy and serving-model authority", () 
         state.accumulationCounter = 123_456
         state.promotedCallIds.add("retain")
         const queue = state.stagedOps
-        state.requestContext = readTransformInput({
-            model: { providerID: "anthropic", modelID: "selected" },
-            notices: { requestOnly: "refuse" },
-        })
+        state.requestContext = {
+            servingModel: { providerID: "anthropic", modelID: "selected" },
+            requestOnly: "refuse",
+        }
         assert.equal(resolveRequestMode(state, cfg, undefined, log.warn), "compact")
-        state.requestContext = readTransformInput({
-            model: { providerID: "anthropic", modelID: "fallback" },
-            notices: { requestOnly: "refuse" },
-        })
+        state.requestContext = {
+            servingModel: { providerID: "anthropic", modelID: "fallback" },
+            requestOnly: "refuse",
+        }
         assert.equal(resolveRequestMode(state, cfg, undefined, log.warn), "optimize")
         state.requestContext.servingModel.modelID = "unmapped"
         assert.equal(resolveRequestMode(state, cfg, undefined, log.warn), "cyclic")
         assert.equal(state.stagedOps, queue)
         assert.equal(state.accumulationCounter, 123_456)
         assert.ok(state.promotedCallIds.has("retain"))
-    })
-    it("config defaults are own-safe and treat undefined as unspecified, not an explicit user choice", () => {
-        const cfg = config()
-        cfg.contextAwareness.modelModes = JSON.parse(
-            '{"__proto__/safe":"compact","constructor/safe":"compact","p/m":"compact"}',
-        )
-        const host: any = {
-            provider: { p: { models: { m: { notices: { requestOnly: undefined } } } } },
-        }
-        recommendCompactDelivery(host, cfg)
-        assert.equal(Object.hasOwn(host.provider, "__proto__"), true)
-        assert.equal(host.provider["__proto__"].models.safe.notices.requestOnly, "refuse")
-        assert.equal(host.provider.constructor.models.safe.notices.requestOnly, "refuse")
-        assert.equal(host.provider.p.models.m.notices.requestOnly, "refuse")
-        assert.equal(Object.hasOwn(Object.prototype, "models"), false)
     })
     it("without H4 the old enrollment priority and policy object identity stay unchanged", () => {
         const cfg = config()
@@ -241,13 +192,13 @@ describe("CP065 §4.1/4.8 — effective policy and serving-model authority", () 
         state.requestContext = { requestOnly: "refuse" }
         assert.equal(resolveRequestMode(state, cfg, undefined, warn), "compact")
     })
-    it("H4 model wins selected history for params, limit hydration and incumbent overflow identity", async () => {
+    it("H4 model wins selected history for params and incumbent overflow identity", () => {
         const state = compactState()
         state.modelLimitsFor = null
-        state.requestContext = readTransformInput({
-            model: { providerID: "openai", modelID: "gpt-5.5" },
-            notices: { requestOnly: "refuse" },
-        })
+        state.requestContext = {
+            servingModel: { providerID: "openai", modelID: "gpt-5.5" },
+            requestOnly: "refuse",
+        }
         const history: any[] = [
             {
                 info: {
@@ -268,38 +219,9 @@ describe("CP065 §4.1/4.8 — effective policy and serving-model authority", () 
         )
         assert.equal(getCurrentParams(state, history, log).providerId, "openai")
         assert.equal(getCurrentParams(state, [], log).modelId, "gpt-5.5")
-        const client: any = {
-            config: {
-                providers: async () => ({
-                    data: {
-                        default: {},
-                        providers: [
-                            {
-                                id: "openai",
-                                models: {
-                                    "gpt-5.5": {
-                                        id: "gpt-5.5",
-                                        providerID: "openai",
-                                        limit: {
-                                            context: 400_000,
-                                            input: 258_400,
-                                            output: 128_000,
-                                        },
-                                    },
-                                },
-                            },
-                        ],
-                    },
-                }),
-            },
-        }
-        assert.equal(
-            await hydrateCurrentModelLimits(client, state, config(), log, history),
-            "hydrated",
-        )
-        assert.equal(state.modelLimitsFor.providerId, "openai")
-        assert.equal(state.modelContextLimit, 400_000)
-        assert.equal(state.contextAwareness.usableCapacity, 238_400)
+        // Its catalog limit-hydration leg retired with v1's provider-catalog resolver (hooks.ts
+        // catalog block, necessity R1); v2 takes the serving model's limits from Core's current
+        // facts (host-v2-accounting "T-ACC capacity", host-v2-driver "M2b early facts").
         assert.equal(
             resolveOverflowCounterIdentity(config(), history, state.requestContext.servingModel)
                 .modelId,
@@ -314,226 +236,38 @@ describe("CP065 §4.1/4.8 — effective policy and serving-model authority", () 
             "{} keeps selected-model fallback",
         )
     })
-    it("legacy transforms do not resolve ordinary mode prematurely, but never admit compact without stored policy", () => {
+    // RETIRED with v1's legacy-transform mode deferral (`refreshTransformRequestMode`, removed
+    // from the 3.x line): v2's request driver resolves the mode on every preparation with the
+    // serving model supplied. Its second property - compact is never admitted without stored
+    // delivery - is asserted on the live resolver by "compact + allow and no supplied policy
+    // resolve to optimize, warning only once per process" above.
+    it("system-prompt text follows the request's delivery and the history's stored notices", () => {
+        // Ported from the removed v1 system hook onto the live renderer it called, which v2's
+        // context hook and cold fallback call directly. The hook's own observed-model tuple gate
+        // (a supplied tuple is not overwritten) retired with the hook: v2 has no observing hook.
         const cfg = config()
-        cfg.contextAwareness.mode = "optimize"
-        const state = compactState()
-        state.requestContext = {}
-        state.resolvedMode = undefined
-        const policy = resolveEnrolledContextAwarenessPolicy(cfg.contextAwareness, "test-agent")
-        state.enrolledContextAwareness = policy
-        assert.equal(refreshTransformRequestMode(state, cfg), undefined)
-        assert.equal(state.enrolledContextAwareness, policy)
-        state.requestContext = { requestOnly: "refuse" }
-        assert.equal(refreshTransformRequestMode(state, cfg), "optimize")
-        cfg.contextAwareness.mode = "compact"
-        state.requestContext = {}
-        state.resolvedMode = undefined
-        state.enrolledContextAwareness = resolveEnrolledContextAwarenessPolicy(
-            cfg.contextAwareness,
-            "test-agent",
-        )
-        assert.equal(refreshTransformRequestMode(state, cfg), "optimize")
-    })
-    it("system transform uses the same request delivery/mode and cannot overwrite a supplied tuple", async () => {
-        const cfg = config()
-        cfg.contextAwareness.modelModes = {
-            "anthropic/serving": "compact",
-            "anthropic/selected": "optimize",
-        }
+        cfg.contextAwareness.modelModes = { "anthropic/serving": "compact" }
         const state = compactState()
         state.requestContext = {
             servingModel: { providerID: "anthropic", modelID: "serving" },
             requestOnly: "refuse",
         }
-        state.modelLimitsFor = { providerId: "anthropic", modelId: "serving", apiModelId: null }
-        const handler = createSystemPromptHandler(
-            new Map([[state.sessionId, state]]),
-            log,
-            cfg,
-            {} as any,
-        )
-        const out: any = { system: [] }
-        await handler(
-            {
-                sessionID: state.sessionId,
-                model: {
-                    id: "selected",
-                    providerID: "anthropic",
-                    limit: { context: 100_000, output: 10_000 },
-                },
-            } as any,
-            out,
-        )
-        assert.equal(state.modelContextLimit, 1_000_000)
-        assert.equal(state.modelLimitsFor.modelId, "serving")
-        assert.ok(out.system.join("\n").includes("## Structured Context Renewal"))
-        assert.ok(
-            out.system
-                .join("\n")
-                .includes("These notices are recorded events, replayed where they first appeared."),
-        )
+        assert.equal(resolveRequestMode(state, cfg), "compact")
+        const refuse = renderIcmSystemPrompt(state, cfg)!
+        assert.ok(refuse.includes("## Structured Context Renewal"))
+        assert.ok(refuse.includes("These notices are recorded events, replayed where they first appeared."))
         state.requestContext.requestOnly = "allow"
         state.historyHoldsNotice = true
-        const allow: any = { system: [] }
-        await handler(
-            {
-                sessionID: state.sessionId,
-                model: {
-                    id: "serving",
-                    providerID: "anthropic",
-                    limit: { context: 1_000_000, output: 128_000 },
-                },
-            } as any,
-            allow,
-        )
-        assert.equal(state.resolvedMode, "optimize")
-        assert.ok(
-            allow.system.join("\n").includes("stored notice text counted separately in `notices`"),
-        )
-        assert.ok(!allow.system.join("\n").includes("These notices are recorded events"))
+        assert.equal(resolveRequestMode(state, cfg), "optimize")
+        const allow = renderIcmSystemPrompt(state, cfg)!
+        assert.ok(allow.includes("stored notice text counted separately in `notices`"))
+        assert.ok(!allow.includes("These notices are recorded events"))
     })
-    it("failed H4 hydration exposes the prior limits precisely; the matching same-request system hook repairs them", async () => {
-        const cfg = config()
-        cfg.contextAwareness.modelModes = { "anthropic/old": "compact", "openai/new": "optimize" }
-        const failures: Array<[string, any]> = [
-            ["method-absent", {}],
-            [
-                "request-error",
-                {
-                    config: {
-                        providers: async () => {
-                            throw new Error("catalog fault")
-                        },
-                    },
-                },
-            ],
-            ["timeout", { config: { providers: () => new Promise(() => {}) } }],
-            ["no-data", { config: { providers: async () => ({}) } }],
-            [
-                "tuple-or-limit-invalid",
-                {
-                    config: {
-                        providers: async () => ({
-                            data: {
-                                default: {},
-                                providers: [
-                                    {
-                                        id: "openai",
-                                        models: {
-                                            new: {
-                                                id: "new",
-                                                providerID: "openai",
-                                                limit: { context: 0, output: 128_000 },
-                                            },
-                                        },
-                                    },
-                                ],
-                            },
-                        }),
-                    },
-                },
-            ],
-        ]
-        for (const [reason, client] of failures) {
-            const state = compactState()
-            state.modelLimitsFor = { providerId: "anthropic", modelId: "old", apiModelId: null }
-            state.requestContext = {
-                servingModel: { providerID: "openai", modelID: "new" },
-                requestOnly: "refuse",
-            }
-            const warnings: Array<{ message: string; details: any }> = []
-            const logger = {
-                ...log,
-                warn(message: string, details: any) {
-                    warnings.push({ message, details })
-                },
-            }
-            assert.equal(
-                resolveRequestMode(state, cfg),
-                "optimize",
-                "mode already follows the serving model",
-            )
-            assert.equal(
-                await hydrateCurrentModelLimits(client, state, cfg, logger, [], 1),
-                "fallback",
-            )
-            assert.equal(
-                state.modelContextLimit,
-                1_000_000,
-                "this is the unresolved old-denominator exposure, not a remedy",
-            )
-            assert.equal(state.contextAwareness.usableCapacity, 968_000)
-            const diagnostic = warnings.filter((w) =>
-                w.message.startsWith("Serving-model limits unavailable"),
-            )
-            assert.equal(diagnostic.length, 1)
-            assert.equal(diagnostic[0].details.reason, reason)
-            assert.deepEqual(diagnostic[0].details.servingModel, {
-                providerID: "openai",
-                modelID: "new",
-            })
-            assert.equal(diagnostic[0].details.limitsFor.modelId, "old")
-            const system = createSystemPromptHandler(
-                new Map([[state.sessionId, state]]),
-                logger,
-                cfg,
-                client,
-            )
-            await system(
-                {
-                    sessionID: state.sessionId,
-                    model: {
-                        id: "new",
-                        providerID: "openai",
-                        limit: { context: 400_000, input: 258_400, output: 128_000 },
-                    },
-                } as any,
-                { system: [] },
-            )
-            assert.equal(state.modelContextLimit, 400_000)
-            assert.equal(state.contextAwareness.usableCapacity, 238_400)
-            assert.equal(state.modelLimitsFor.modelId, "new")
-        }
-        const legacy = compactState()
-        legacy.requestContext = {}
-        legacy.modelLimitsFor = null
-        const user: any[] = [
-            {
-                info: {
-                    id: "u",
-                    role: "user",
-                    sessionID: legacy.sessionId,
-                    time: { created: 1000 },
-                    agent: "test-agent",
-                    model: { providerID: "anthropic", modelID: "old" },
-                },
-                parts: [{ id: "t", type: "text", text: "legacy selection" }],
-            },
-        ]
-        assert.equal(getLastUserMessage(user), user[0])
-        const warnings: string[] = []
-        assert.equal(
-            await hydrateCurrentModelLimits(
-                {} as any,
-                legacy,
-                cfg,
-                {
-                    ...log,
-                    warn(text: string) {
-                        warnings.push(text)
-                    },
-                },
-                user,
-            ),
-            "fallback",
-        )
-        assert.deepEqual(
-            warnings,
-            [],
-            "no-policy legacy hosts keep their existing fallback behavior",
-        )
-    })
+    // RETIRED with v1's provider-catalog resolver (necessity R1): "failed H4 hydration exposes
+    // the prior limits precisely" asserted the resolver's own failure fallbacks (method-absent,
+    // request-error, timeout, no-data, invalid tuple). v2 has no catalog fetch; a failed current
+    // limit lookup is Core's (host-v2-accounting "T-ACC capacity: finite-positive rule, unknown
+    // ceiling never opens capacity").
     it("request context is not part of serialized session state", () => {
         const state = compactState()
         state.historyHoldsNotice = true

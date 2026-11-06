@@ -5,15 +5,13 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { createSessionState, resetSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { bindingMatchesMessage, createReadingProvenanceHandler, MAX_ORDINARY_REQUEST_OBSERVATIONS, observeReadingCurrency, owningRequestMatchesReading, validateAcceptedReadingBinding } from "../lib/state/reading-provenance.js"
-import { createSystemPromptHandler, updateContextUsage } from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { computeReconciliation, selectProviderReading } from "../lib/messages/sync.js"
 import { selectReplayedRequestModel } from "../lib/messages/replayed-reasoning.js"
 import { ensureEnrolledContextAwarenessPolicy } from "../lib/config.js"
-import { loadSessionState, saveSessionState, snapshotPersistedSessionState, savePersistedSessionState } from "../lib/state/persistence.js"
+import { loadSessionState, saveSessionState, snapshotPersistedSessionState, saveCandidateSessionState } from "../lib/state/persistence.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
-import { createSessionDeletedHandler } from "../lib/session-delete.js"
-import { projectGraphAndCold } from "./cp054-projected-fork-fixture"
 import { buildOrdinaryCounterEpoch, GUARDED_STRUCTURE_REVISION, LEGACY_STRUCTURE_REVISION, parseOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import { LEGACY_BODY_COUNTER, LEGACY_BODY_PROFILE_ID } from "../lib/accounting/legacy-body-counter.js"
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
@@ -23,7 +21,6 @@ import { handleSweepCommand } from "../lib/commands/sweep.js"
 import { runExclusive } from "../lib/state/mutation-lane.js"
 import { armPostManagementBaseline, estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
-import { hostSessionClient } from "./host-session-fixture.js"
 
 // v7 access paths (CP-ctx-054), narrowed in ONE place so every assertion below keeps its
 // original meaning with only its access path changed:
@@ -118,7 +115,7 @@ async function owningApplyProbe(exactReading: boolean, owned: typeof A, withID: 
         assert.ok(raw.outputRepresentationAuthority === "journal")
         delete meta(raw).acceptedReadingBinding
         delete meta(raw).ordinaryCounterEpoch
-        await savePersistedSessionState(sid, raw, logger, { raw: [old] })
+        await saveCandidateSessionState(sid, raw, logger, [old])
         Object.assign(e.state, createSessionState())
         e.state.sessionId = sid
         await restoreFromPersistence(e.state, sid, logger, [old])
@@ -128,15 +125,19 @@ async function owningApplyProbe(exactReading: boolean, owned: typeof A, withID: 
         e.accept([old])
         assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, null)
     }
-    const system = createSystemPromptHandler(e.sessions, logger, config, hostSessionClient([old]))
-    const observeSystem = (model: typeof A) => system({ sessionID: e.state.sessionId!, model: {
-        providerID: model.providerId, id: model.modelId, api: { id: model.apiModelId },
-        limit: { context: 1_000_000, output: 32_000 },
-    } }, { system: ["Return a concise project name."] })
-    await observeSystem(owned)
+    // Declared request metadata (the R47 pattern used by `restartBaselineProbe`). The removed v1
+    // system hook was only this probe's way of writing these fields - the global tuple and a
+    // non-input-limited model's limits (context minus the 32K output reserve) - so the
+    // interleaving below still overwrites the global tuple with auxiliary metadata.
+    const observeSystem = (model: typeof A) => {
+        e.state.modelLimitsFor = { ...model }
+        e.state.modelContextLimit = 1_000_000
+        e.state.contextAwareness.usableCapacity = 968_000
+    }
+    observeSystem(owned)
     await e.request(withID ? "owner" : undefined, owned)
     if (auxiliary) {
-        await observeSystem(auxiliary)
+        observeSystem(auxiliary)
         await e.request(undefined, auxiliary)
         assert.equal(e.state.modelLimitsFor?.apiModelId, auxiliary.apiModelId, "auxiliary metadata actually interleaved")
     }
@@ -564,7 +565,7 @@ async function restartBaselineProbe(options: {
     assert.equal(meta(persisted).contextAwareness?.postManagementBaseline?.anchorMessageId, "b1")
     if (options.changeSnapshot) {
         options.changeSnapshot(persisted)
-        assert.equal(await savePersistedSessionState(e.state.sessionId!, persisted, log, { raw: transcript }), true)
+        assert.equal(await saveCandidateSessionState(e.state.sessionId!, persisted, log, transcript), true)
     }
     if (options.resume !== false) {
         const sid = e.state.sessionId!
@@ -628,11 +629,9 @@ describe("CP053 legacy baseline admission across actual restart", () => {
     it("a different current request freezes decisions without relabelling B or undoing held-baseline sanitation", async () => {
         const e = await restartBaselineProbe()
         e.finish()
-        await createSystemPromptHandler(e.sessions, e.log, e.cfg, hostSessionClient(e.transcript))({
-            sessionID: e.state.sessionId!,
-            model: { providerID: B.providerId, id: B.modelId, api: { id: B.apiModelId },
-                limit: { context: 2_000_000, output: 32_000 } },
-        }, { system: ["You are a test agent."] })
+        // Declared observed metadata for the different current request B; `run()` then derives
+        // the request tuple from it exactly as for A (the removed v1 system hook supplied it).
+        e.state.modelLimitsFor = { ...B }
         e.transcript.push({ info: { id: "u-next", sessionID: e.state.sessionId, role: "user",
             time: { created: 250 }, agent: "test-agent", model: { providerID: B.providerId, modelID: B.modelId } },
             parts: [{ id: "u-next-part", type: "text", text: "continue" }] })
@@ -1009,7 +1008,7 @@ describe("CP053 accepted binding persistence and corroboration", () => {
             if (variant === "bad-binding") meta(raw).acceptedReadingBinding.reading.timeCreated = -1
             if (variant === "wrong-epoch") meta(raw).ordinaryCounterEpoch = buildOrdinaryCounterEpoch(B, LEGACY_BODY_COUNTER, LEGACY_STRUCTURE_REVISION)
             if (variant === "old-modern") meta(raw).ordinaryCounterEpoch = meta(raw).ordinaryCounterEpoch.replace("legacy-claude2", "modern-profile")
-            assert.equal(await savePersistedSessionState(e.state.sessionId!, raw, logger, { raw: [e.reading] }), true)
+            assert.equal(await saveCandidateSessionState(e.state.sessionId!, raw, logger, [e.reading]), true)
             const restored = createSessionState()
             restored.sessionId = e.state.sessionId
             await restoreFromPersistence(restored, restored.sessionId!, logger, [e.reading])
@@ -1030,7 +1029,7 @@ describe("CP053 accepted binding persistence and corroboration", () => {
         const raw = snapshotPersistedSessionState(e.state)
         assert.ok(raw.outputRepresentationAuthority === "journal")
         meta(raw).ordinaryCounterEpoch = meta(raw).ordinaryCounterEpoch!.replace("legacy-claude2", "old-modern-profile")
-        await savePersistedSessionState(e.state.sessionId!, raw, logger, { raw: [e.reading] })
+        await saveCandidateSessionState(e.state.sessionId!, raw, logger, [e.reading])
         const restored = createSessionState()
         restored.sessionId = e.state.sessionId
         await restoreFromPersistence(restored, restored.sessionId!, logger, [e.reading])
@@ -1048,25 +1047,7 @@ describe("CP053 graph projection and lifecycle; R47 copied-reading replacement",
     // host-v2-r47-fork-units "Core whole-unit positive" / "partial-unit negative"
     // and accounting-kernel's two R76 high-clock/actual-credit witnesses exercise
     // the actual Core/lifecycle/read replacement. M3 legacy conversion is separate.
-    for (const withBinding of [true, false]) for (const completeMap of [true, false]) {
-        it(`KERNEL ${withBinding ? "bound" : "unbound"} source / ${completeMap ? "present" : "missing"} reading part preserves the retained graph`, async () => {
-            const e = await bound()
-            seedCurrentOutputRepresentation(e.state, { callId: "retained" })
-            e.state.accumulationAnchor = 12_000
-            e.state.contextAwareness.postManagementBaseline = { active: true, baselineCount: 40_000,
-                baselineUsagePct: 4, anchorMessageId: "tool-owner", anchorCreatedAt: 200, overflowReasoningCarry: 17 }
-            if (!withBinding) e.state.acceptedReadingBinding = null
-            const sourceReading = structuredClone(e.reading)
-            if (!completeMap) sourceReading.parts = []
-            const sourceOwner = message(e.state, A, "tool-owner", 200, null)
-            delete sourceOwner.info.tokens
-            sourceOwner.parts.push({ id: "retained-part", type: "tool", callID: "retained", tool: "read",
-                state: { status: "completed", input: {}, output: "retained body", time: { start: 201, end: 202 } } })
-            const child = await projectGraphAndCold({ state: e.state, config, logger }, [sourceReading, sourceOwner])
-            assert.equal("retained" in child.state.outputAuthority.outputs.revisions, true)
-            assert.equal("retained" in e.state.outputAuthority.outputs.revisions, true)
-        })
-    }
+    // CP-ctx-074 R2 retired the four KERNEL graph-projection cases with the v1 projector.
     it("compaction clears observations but retains accepted count identity; whole reset clears both", async () => {
         const e = await bound()
         const accepted = e.state.acceptedReadingBinding
@@ -1077,13 +1058,14 @@ describe("CP053 graph projection and lifecycle; R47 copied-reading replacement",
         assert.equal(e.state.acceptedReadingBinding, null)
         assert.equal(e.state.ordinaryCounterEpoch, null)
     })
-    it("session disposal releases the map and late params cannot recreate it", async () => {
+    // v1's `session.deleted` handler (`session-delete.ts`) was removed from the 3.x line; native
+    // disposal is lifecycle-owned. What stays is the reading handler's own duty: late params for a
+    // session no longer in the map cannot recreate its entry.
+    it("late params for a released session cannot recreate its map entry", async () => {
         const e = await bound()
-        await createSessionDeletedHandler(e.sessions, logger)({ event: { type: "session.deleted", properties: { info: { id: e.state.sessionId! } } } })
+        e.sessions.delete(e.state.sessionId!)
         assert.equal(e.sessions.size, 0)
-        assert.equal(e.state.ordinaryRequestObservations.size, 0)
         await e.request("late")
         assert.equal(e.sessions.size, 0)
-        assert.equal(e.state.ordinaryRequestObservations.size, 0)
     })
 })

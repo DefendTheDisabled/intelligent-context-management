@@ -7,7 +7,7 @@ import type { Logger } from "../../../logger"
 import { readPolicyView, type RecordsSession } from "../policy-view"
 import { commitFinishedGraph } from "./compile"
 import { CorePreInstallRefusal } from "./errors"
-import type { CoreView, RecordCore } from "./types"
+import type { CoreAuthor, CoreView, RecordCore } from "./types"
 import type { IcmV2State } from "../state"
 import {
     planApplicationAppliedCalls,
@@ -137,11 +137,9 @@ export function recordsToolBridge(
                 throw new CorePreInstallRefusal(
                     "ICM execute has no fresh invocation-local policy basis",
                 )
-            const author = {
-                kind: "tool-call" as const,
-                messageID: input.authorMessageID as SessionMessage.ID,
-                callID: input.callID,
-            }
+            const author: CoreAuthor = input.operator
+                ? { kind: "operator" }
+                : { kind: "tool-call", messageID: input.authorMessageID as SessionMessage.ID, callID: input.callID }
             let finished: FinishedGraph = {
                 graph: input.projected.outputAuthority,
                 regions: input.projected.manage.regionRevisions,

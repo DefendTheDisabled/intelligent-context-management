@@ -287,7 +287,8 @@ test("entry: a rejected deferred config toast leaves no unhandled rejection", as
         session: { get: async () => ({}), synthetic: async () => ({ id: "msg_notice" }),
             changes: createS14Fixture(() => core.drive.snapshot().rows), hook: async () => handle() },
         model: { transform: async () => handle() },
-        tool: { transform: async (update: any) => { update({ add() {} }); return handle() } },
+        tool: { transform: async (update: any) => { update({ add() {} }); return handle() }, hook: async () => handle() },
+        command: { transform: async (update: any) => { update({ add() {} }); return handle() } },
         permission: { defaults: async () => handle(), assert: async () => {} },
         shell: { hook: async () => handle() },
         event: { subscribe: ({ signal }: { signal: AbortSignal }) => (async function* () {
@@ -341,7 +342,8 @@ test("entry: unsupported host leaves no policy registrations, hooks, tools or IP
                 }
             },
         },
-        tool: { transform: () => assert.fail("no tools") },
+        tool: { transform: () => assert.fail("no tools"), hook: () => assert.fail("no tool hooks") },
+        command: { transform: () => assert.fail("no commands") },
         session: { hook: () => assert.fail("no hooks") },
         shell: { hook: () => assert.fail("no shell environment") },
     }

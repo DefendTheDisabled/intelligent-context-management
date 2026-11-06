@@ -74,7 +74,7 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
         event: { subscribe: (input: any) => { trace.push("events"); subscription = input; return (async function* () { await new Promise<void>((done) => input.signal.addEventListener("abort", () => { trace.push("abort-events"); done() }, { once: true })) })() } },
     }
     const services = () => ({
-        reader: { restore: async () => { await options.restore?.() }, operationSurvives: async () => true },
+        reader: { restore: async () => { await options.restore?.() }, operationsSurvive: async (_id: string, ops: readonly unknown[]) => ops.map(() => true) },
         accounting: { project: async (input: any) => { revisions.push(input.revision); return { figure: 1000, overTrigger: false } }, floor: async () => ({}), prepared: async (input: any) => { revisions.push(input.revision) } },
         select: recordTestPolicy.select, restored: () => {}, queueDropped: () => {},
         reconcile: async (_event: IcmV2ContextEvent, _facts: any, entry: IcmV2OwnerSession, observed: { isNewTurn: boolean }) => {
@@ -268,9 +268,9 @@ test("M2b assembly: complete callback frame precedes one handshake; native hooks
     const h = await harness()
     let runtime!: NonNullable<Awaited<ReturnType<typeof h.setup>>>
     await assert.doesNotReject(async () => { runtime = (await h.setup())! })
-    assert.deepEqual(h.trace, ["register", "runtime", "context", "model", "events"])
-    assert.deepEqual(h.subscription().types, ["session.moved"])
-    assert.ok(h.subscription().signal instanceof AbortSignal)
+    // R12: no bus subscription; the session.moved one only logged and v1 has no handler.
+    assert.deepEqual(h.trace, ["register", "runtime", "context", "model"])
+    assert.equal(h.subscription(), undefined)
     await h.core.drive.enroll(facts())
     await runtime.owner.registration.hooks.preRender(facts())
     const entry = runtime.owner.sessions.get(SESSION)!
@@ -293,7 +293,8 @@ test("M2b assembly: complete callback frame precedes one handshake; native hooks
     assert.ok(runtime.dispose() === disposal)
     await disposal
     assert.equal(runtime.owner.sessions.size, 0)
-    assert.ok(h.trace.includes("abort-events"))
+    // R12: the log-only session.moved subscription is gone, so disposal has no event stream to abort.
+    assert.ok(!h.trace.includes("events") && !h.trace.includes("abort-events"))
     await h.context(h.makeEvent("msg_closed"))
     assert.equal(h.captures(), 2)
     await runtime.dispose()
@@ -489,7 +490,7 @@ test("M2b overrun: a late preRender commit is absent from load one and present i
     await Promise.all([preparation, context])
     const elapsed = performance.now() - start
     assert.ok(elapsed > 50)
-    assert.ok(h.logs.includes("ICM hook budget exceeded"))
+    assert.ok(!h.logs.some((line) => /budget/i.test(line)), "Core, not ICM, reports an overrun")
     const entry = runtime.owner.sessions.get(SESSION)!
     assert.ok(entry.latestViewRevision! > loaded.revision)
     assert.equal(entry.policy!.contextAwareness.lastTokenCount, 1000)

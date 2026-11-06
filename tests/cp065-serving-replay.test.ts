@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { updateContextUsage } from "../lib/hooks.js"
-import { readTransformInput } from "../lib/request-context.js"
+import { fixtureRequestContext } from "./kernel-step-fixture"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation.js"
 import { buildTopologyView } from "../lib/messages/topology-adapter.js"
@@ -9,11 +9,8 @@ import { projectOverflow } from "../lib/messages/overflow-protection.js"
 import { selectReplayedRequestModel } from "../lib/messages/replayed-reasoning.js"
 import { estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
 import { computeLiveRemoved, sumRemovedMessages } from "../lib/tools/compress.js"
-import {
-    priceViewInProjectionCurrency,
-    projectionBindInputsFor,
-    valueStagedQueueInProjectionCurrency,
-} from "../lib/tools/projection-queue-valuation.js"
+import { priceDetailedProjectionView } from "../lib/tools/projection-queue-valuation.js"
+import { PER_MESSAGE_OVERHEAD } from "../lib/messages/overflow-protection.js"
 import { message, productionFixture } from "./cp054-production-fixture.js"
 
 const generated = { providerID: "openai", modelID: "gpt-5.5" }
@@ -102,7 +99,7 @@ function fixture(selected: typeof generated, serving: typeof generated | undefin
                         : {})
             // Explicit catalog facts for this fixture, not retired host hydration.
             // Both model aliases above declare their API id equal to the alias.
-            const tuple = selectReplayedRequestModel(f.raw, readTransformInput(request).servingModel)!
+            const tuple = selectReplayedRequestModel(f.raw, fixtureRequestContext(request).servingModel)!
             f.state.modelLimitsFor = { providerId: tuple.providerID, modelId: tuple.modelID, apiModelId: tuple.modelID }
             await handler(request, output)
             return output.messages
@@ -246,13 +243,13 @@ describe("CP-ctx-065 audit M1 — one serving-model replay boundary", () => {
                 anchorMessageId: "execute-author",
             }
             const counter: any = { kind: "explicit-P", count: () => 0, countBatch: () => 0 }
-            const value = priceViewInProjectionCurrency(
+            const value = priceDetailedProjectionView(
                 f.state,
                 f.raw,
                 counter,
                 partition,
                 "before",
-            )
+            ).totals
             ;(f.post.parts.at(-1) as any).tokens.reasoning = 0
             assert.equal(
                 projection.projected -
@@ -283,7 +280,7 @@ describe("CP-ctx-065 audit M1 — one serving-model replay boundary", () => {
             )
             assert.equal(
                 value.pre -
-                    priceViewInProjectionCurrency(f.state, f.raw, counter, partition, "before").pre,
+                    priceDetailedProjectionView(f.state, f.raw, counter, partition, "before").totals.pre,
                 present ? CREDIT : 0,
             )
             assert.equal(
@@ -322,10 +319,14 @@ describe("CP-ctx-065 audit M1 — one serving-model replay boundary", () => {
             )
         })
 
-        it(`whole-queue P valuation freezes ${serving.modelID} across latest-user removal`, async () => {
-            const run = async (tokens: number) => {
+        // Ported from v1's whole-queue P valuation (design C, removed from the 3.x line with v1's
+        // tier zero), which froze ONE request model for both views. v2's application pricing
+        // (`applicationPrice` -> `priceDetailedProjectionView` with no explicit model) selects per
+        // view, and the supplied serving tuple is what keeps the two views on one model: v2 always
+        // supplies it from Core's model facts (`host/v2/accounting.ts`, `cold-selection.ts`).
+        it(`supplied ${serving.modelID} prices both views alike across latest-user removal`, () => {
+            const run = (tokens: number, supplied = true) => {
                 const f = fixture(generated, generated)
-                f.config.protectedUserMessages = false
                 assert.ok(f.raw[0].info.role === "user")
                 f.raw[0].info.model = other
                 f.raw
@@ -334,42 +335,32 @@ describe("CP-ctx-065 audit M1 — one serving-model replay boundary", () => {
                 f.raw
                     .find((m) => m.info.id === "R2")!
                     .parts.push(...encryptedParts(3001, "r2-private"))
-                await f.compress([f.outputRef("keepAA"), f.ref("R2")], "R1", "instruction")
-                const op = f.state.stagedOps[0]
-                assert.ok(op.tool === "compress")
-                assert.ok(op.manageableMessageIds.includes("instruction"))
-                assert.ok(!op.manageableMessageIds.includes("R2"))
-                updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
-                f.state.requestContext = { servingModel: serving }
-                const epoch = f.state.ordinaryCounterEpoch
-                const currency = f.state.overflowBoundEffects.transaction?.currency
-                assert.ok(currency)
-                const rawBefore = structuredClone(f.raw)
-                const queueBefore = [...f.state.stagedOps]
-                const value = valueStagedQueueInProjectionCurrency({
-                    state: f.state,
-                    config: f.config,
-                    logger: f.logger,
-                    messages: f.raw,
-                    compressionOmittedMessageIds: new Set(),
-                    bind: projectionBindInputsFor(f.state, f.config, f.raw),
-                })
-                assert.deepEqual(f.raw, rawBefore, "P valuation remains clone-only")
-                assert.deepEqual(f.state.stagedOps, queueBefore)
-                assert.equal(f.state.ordinaryCounterEpoch, epoch, "E is not relabelled")
-                assert.equal(
-                    f.state.overflowBoundEffects.transaction?.currency,
-                    currency,
-                    "P is not relabelled",
-                )
-                return value
+                ;(f.state as any).requestContext = supplied ? { servingModel: serving } : undefined
+                // The after-view of a queue that removes R1 through the current instruction.
+                const removedIds = new Set(["R1", "instruction"])
+                const after = f.raw.filter((m) => !removedIds.has(m.info.id))
+                assert.deepEqual(selectReplayedRequestModel(f.raw), generated, "PREMISE: before-view's latest user")
+                assert.deepEqual(selectReplayedRequestModel(after), other, "PREMISE: after-view's latest user differs")
+                const partition = {
+                    preAnchorMessageIds: new Set(f.raw.map((m) => m.info.id)),
+                    preAnchorSummaryCarrierIds: new Set<string>(),
+                    anchorMessageId: null,
+                }
+                const counter: any = { kind: "explicit-P", count: () => 0, countBatch: () => 0 }
+                const before = priceDetailedProjectionView(f.state, f.raw, counter, partition, "before").totals
+                const priced = priceDetailedProjectionView(f.state, after, counter, partition, "after").totals
+                return { pre: before.pre - priced.pre, post: before.post - priced.post }
             }
-            const zero = await run(0)
-            const withReasoning = await run(1000)
+            const zero = run(0)
+            const withReasoning = run(1000)
             const credit = serving.modelID === generated.modelID ? 800 : 0
-            assert.equal(withReasoning.totalDelta - zero.totalDelta, credit)
-            assert.equal(withReasoning.preAnchorDelta - zero.preAnchorDelta, credit)
-            assert.equal(withReasoning.postAnchorDelta - zero.postAnchorDelta, 0)
+            assert.equal(withReasoning.pre - zero.pre, credit)
+            assert.equal(withReasoning.post - zero.post, 0)
+            assert.equal(zero.pre, 2 * PER_MESSAGE_OVERHEAD,
+                "retained R2 and post-reading reasoning price identically in both views")
+            // CONTROL: without the supplied tuple each view falls back to its own latest user, and
+            // retained reasoning no longer cancels.
+            assert.notEqual(run(0, false).pre, 2 * PER_MESSAGE_OVERHEAD)
         })
     }
 })

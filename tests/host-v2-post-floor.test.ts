@@ -22,7 +22,7 @@ import { authoredAt } from "../lib/host/v2/records/read"
 import type { IcmV2OwnerSession } from "../lib/host/v2/owner"
 import type { ContextDomain, OwnerHooks, PreRenderFacts } from "../lib/host/v2/owner-contract"
 import { setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
-import { preparationNoticeKey, readTransformInput } from "../lib/request-context"
+import { preparationNoticeKey } from "../lib/request-context"
 import { buildOverflowDirectiveText, buildOverflowReplacementNotice } from "../lib/messages/overflow-protection"
 import { createS14Fixture } from "./instruments/icm3-s14-fixture"
 
@@ -322,7 +322,11 @@ test("post-floor internal key: unchanged v1 grammar, no host-input override or f
     assert.equal(preparationNoticeKey({ responseID: "actual" }), "prep:actual")
     assert.equal(preparationNoticeKey({ responseID: "actual", noticeKey: "prep:actual:floor" }), "prep:actual:floor")
     assert.equal(preparationNoticeKey({ noticeKey: "prep:invented:floor" }), null)
-    assert.equal(preparationNoticeKey(readTransformInput({ responseID: "actual", noticeKey: "untrusted" })), "prep:actual")
+    // No host-input override: v1's transform-input parser (removed from the 3.x line) never read
+    // `noticeKey`. v2 has no parser: its request driver writes the request context field by field
+    // from the event and sets `noticeKey: undefined` (host/v2/request-driver.ts), assigning the
+    // key only around its own post-floor suffix; host-v2-a3-phaseb-floor checks the ordinary
+    // `prep:<id>` key after a `:floor` suffix.
 })
 function fullCarrier(value: string) {
     assert.match(value, /ICM · MANAGEMENT PHASE/)
@@ -604,7 +608,9 @@ test("post-floor late NEW row ordinary key, then prepare suffix despite XR5's la
         await h.driver.hooks.prepared({ ...suffixRow.prepared, floor: late.floor })
         assert.equal(h.state.stagedOps.length, 0, "late-only report cannot strand an accepted prepare queue")
         const log = h.logs.findLast((line) => line.message === "Prepared observed")!
-        assert.deepEqual(JSON.parse(log.data.ownFloorReturns).map((trace: any) => trace.mode), ["late", "prepare"])
+        assert.equal(log.data.ownFloorReturns, undefined, "R12: prepared no longer re-serializes floor proposals")
+        assert.deepEqual(h.logs.filter((line) => line.message === "ICM floor returned").slice(-2)
+            .map((line) => JSON.parse(line.data.floorReturn).mode), ["late", "prepare"])
         assert.equal(h.counts().ordinary, 2)
         assert.equal(h.counts().postFloor, 1)
         await h.drain()

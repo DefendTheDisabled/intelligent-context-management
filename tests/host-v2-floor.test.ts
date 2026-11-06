@@ -18,7 +18,8 @@ import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
 import { decodeAccountingDelta, creditAfterReading, readingCount, accountingPriceIndex, refreshAccountingFacts, type AccountingSlot, type AccountingDelta } from "../lib/host/v2/accounting-facts"
 import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
 import { setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
-import { buildOverflowReplacementNotice, presentedPartContribution, projectOverflow } from "../lib/messages/overflow-protection"
+import { buildOverflowDirectiveText, buildOverflowReplacementNotice, presentedPartContribution, projectOverflow } from "../lib/messages/overflow-protection"
+import { REMOVAL_GUARD_QUALIFIER } from "../lib/accounting/removal-guard"
 import { overflowCounterForKind, type OverflowTokenCounter } from "../lib/token-utils"
 import { prepareStagedQueue, prepareDegradedCommitCandidate, valueQueueApplication, installStagedQueue } from "../lib/state/staged-queue"
 import { bindPreparedQueue, toolCallBoundaryFromKey } from "../lib/state/bind"
@@ -187,6 +188,7 @@ test("late arithmetic: native margin precedes ratio; provider/effective limit ou
 
 test("real v1 T0 + withholding: proved adoption clears its queue snapshot before second projection", async () => {
     const t = await setup(), op = await t.stage(), before = t.accounting.getFrame(SESSION)!
+    const generation = t.slot.policy!.queueApplicationGeneration
     const outcome = await t.core.drive.floor(await t.inputFor())
     assert.equal(outcome.floor.accepted, "commit", JSON.stringify(t.logs))
     assert.equal(t.slot.policy!.stagedOps[0], op)
@@ -194,6 +196,10 @@ test("real v1 T0 + withholding: proved adoption clears its queue snapshot before
     const facts = t.floor.facts(SESSION)!
     assert.ok(facts.recordIDs.length >= 2)
     assert.equal(t.slot.policy!.stagedOps.length, 0, "own-ID proof adopts the accepted objects before context composition")
+    // CP-ctx-047 4.3 (ported from cp047-restart-signal's v1 overflow case): an autonomous
+    // tier-zero application restarts a retained enumerate scope, so adoption advances the
+    // application signal exactly once. Its conjugate is "T0 refusal falls back ..." below.
+    assert.equal(t.slot.policy!.queueApplicationGeneration, generation + 1)
     const view = await t.core.domain.view(SESSION, { presented: false, bodies: true })
     const delta = decodeAccountingDelta(view.commits.at(-1)!.delta, t.accounting.getFrame(SESSION)!.counter.kind)!
     assert.ok(delta.raw!.total > 1000)
@@ -207,6 +213,24 @@ test("real v1 T0 + withholding: proved adoption clears its queue snapshot before
     assert.equal(t.floor.facts(SESSION)!.figure, sent.result.figure)
     assert.equal(before.request.messages.some((m) => JSON.stringify(m).includes("icm_floor_")), false)
     assert.ok(t.logs.some((entry) => entry.message === "Overflow queue-execution applied"))
+})
+
+// Ported from cp065-accounting's v1 overflow case "overflow applies the guard ... and discloses it
+// only for this event": an actual tier-zero removal larger than its reading basis withholds its
+// credit, and the overflow directive discloses that for this event only. The coherent twin is the
+// confusable control: same queue shape, a body the reading can contain, no qualifier.
+for (const impossible of [true, false]) test(`removal guard: ${impossible ? "an impossible" : "CONTROL: a coherent"} tier-zero removal ${impossible ? "withholds credit and the directive discloses it once" : "carries no qualifier"}`, async () => {
+    const t = await setup(impossible ? { body: "source material ".repeat(8000) } : {}), live = t.slot.policy!
+    await t.stage()
+    const outcome = await t.core.drive.floor(await t.inputFor())
+    assert.equal(outcome.floor.accepted, "commit", JSON.stringify(t.logs))
+    await t.project() // own-ID proof publishes the accepted offer into live policy
+    assert.equal(live.stagedOps.length, 0)
+    assert.equal(live.overflowQueueAppliedThisStep?.opCount, 1)
+    assert.equal(live.overflowQueueAppliedThisStep!.guardedRemoval, impossible)
+    assert.equal(buildOverflowDirectiveText(live, t.c).includes(REMOVAL_GUARD_QUALIFIER), impossible)
+    live.overflowQueueAppliedThisStep = undefined
+    assert.equal(buildOverflowDirectiveText(live, t.c).includes(REMOVAL_GUARD_QUALIFIER), false)
 })
 
 for (const withWithholding of [false, true]) test(`R47 autonomous accepted queue is not successful agent use (${withWithholding ? "with WH" : "queue only"})`, async () => {
@@ -318,6 +342,7 @@ for (const budget of [false, true]) test(`R67 actual planner ${budget ? "over" :
 
 test("T0 refusal falls back to independently priced withholding and keeps staged object", async () => {
     const t = await setup(), op = await t.stage()
+    const generation = t.slot.policy!.queueApplicationGeneration
     const result = await t.floor.floor(await t.inputFor())
     assert.ok(result.commit && result.fallback)
     assert.notDeepEqual(result.commit.delta, result.fallback.delta)
@@ -332,6 +357,9 @@ test("T0 refusal falls back to independently priced withholding and keeps staged
     assert.equal(t.slot.policy!.stagedOps[0], op)
     assert.equal(t.slot.queueBasis, null, "the accepted withholding changed records even though tier zero was refused")
     assert.equal(t.slot.policy!.stats.totalManageTokens, 0)
+    // CP-ctx-047 4.3 NEGATIVE CONTROL (ported with the adoption case above): a refused tier
+    // zero is not an application, even when its withholding fallback is accepted.
+    assert.equal(t.slot.policy!.queueApplicationGeneration, generation)
     const view = await t.core.domain.view(SESSION, { presented: false })
     assert.deepEqual(t.floor.facts(SESSION)!.recordIDs, view.records.map((r) => r.id))
 })
@@ -485,6 +513,50 @@ async function excludedQueue(withholding = false, manage = 13, total = 17) {
     t.slot.ownerState = seeded; t.slot.latestViewRevision = receipt.revision
     return { t, live, clock, goal, summary, input: { ...await t.inputFor(), tailSeq: clock + 2 } }
 }
+
+// The floor's own caller edge (`projectQueue` handing `measureMessageTokensFor` to
+// `prepareStagedQueue`), which the retired v1 tier-zero caller test pinned for v1's caller.
+// A compress staged over removable evidence AND an instruction that has since become current:
+// the floor keeps the instruction and must RESTATE the operation's value by its measured
+// weight. Without a measurer the core takes the DD-5 rung (claim nothing), which this pins out.
+test("necessity F4: the floor supplies the measurer; a now-current instruction is kept and its weight restated as pinned v1 does", async (context) => {
+    const t = await setup(), live = t.slot.policy!, clock = t.core.drive.snapshot().clock
+    Object.assign(t.f().capacity, { input: 20000, ceiling: 10000 })
+    const goal = id("f4_instruction"), text = "The authored instruction is current again. ".repeat(40)
+    t.core.drive.append({ seq: clock + 1, message: decodeRow({ id: goal, type: "user", text, time: { created: (clock + 1) * 100 } }) })
+    t.core.drive.append(raw(clock + 2, "f4_stage", [tool("call_f4_stage", "staged", "compress")]))
+    await t.project()
+    const counter = activeOrdinaryCounter(live), summary = "Source material consolidated."
+    const bodyText = "source material ".repeat(500)
+    stageOperation(live, { tool: "compress", anchorMessageId: id("body"), expandedSummary: summary,
+        consumedBlockIds: [], manageableToolIds: ["call_body"], manageableMessageIds: [id("body"), goal], preserveCallIds: [],
+        outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] }, guardCurrentTurn: true,
+        newSummaryTokens: counter.count(summary), liveRemoved: counter.count(bodyText) + counter.count(text),
+        plannedDelta: counter.count(bodyText) + counter.count(text) - counter.count(summary), origins: new Map() })
+    t.slot.queueBasis = (await readPolicyView(t.core.domain, SESSION, t.slot, t.c, { debug() {}, info() {}, warn() {} } as any)).basis
+    live.contextAwareness.managementPhaseActive = true; live.contextAwareness.activated = true
+    live.phaseReason = "capacity-threshold"
+    const oracle = await pinnedQueueAttempt(t)
+    const [expected] = oracle.prepared.effectiveOps
+    assert.equal(oracle.prepared.effectiveOps.length, 1, "pinned v1 keeps the operation")
+    assert.deepEqual(expected.manageableMessageIds, [id("body")], "pinned v1 withholds the now-current instruction")
+    assert.ok(expected.liveRemoved !== null && expected.liveRemoved < (live.stagedOps[0] as typeof expected).liveRemoved!, "v1 restated it by a measured weight")
+    const result = await t.core.drive.floor({ ...await t.inputFor(), tailSeq: clock + 2 })
+    const withheld = t.logs.filter((entry) => entry.message === "Current-turn message withheld from queue application")
+    context.diagnostic(JSON.stringify({ accepted: result.floor.accepted, withheld: withheld.map((entry) => entry.data),
+        expected: { liveRemoved: expected.liveRemoved, plannedDelta: expected.plannedDelta } }))
+    assert.ok(withheld.length > 0, "the floor's own preparation withheld the instruction")
+    for (const entry of withheld) {
+        assert.equal(entry.data.valued, true, "the floor supplied a measurer, not the DD-5 rung")
+        assert.equal(entry.data.plannedDelta, expected.plannedDelta, "and the same restated value pinned v1 computes")
+    }
+    assert.equal(result.floor.accepted, "commit", JSON.stringify(result))
+    await t.project()
+    const receipt = t.floor.facts(SESSION)!.acceptedReceipts.at(-1)!
+    assert.equal(receipt.queueApplied?.opCount, 1, "the restated operation really applied")
+    assert.ok((await t.core.domain.bodies(SESSION, undefined, { presented: true, boundary: t.f().model }))
+        .some((row) => "text" in row && row.text === text), "the now-current instruction stays in the request")
+})
 
 for (const withholding of [true, false])
 test(`M2fix S1 all excluded ${withholding ? "with" : "without"} withholding: pinned zero-operation consumption earns no application credit`, async () => {

@@ -16,7 +16,8 @@ import {
     getSessionFilePath,
     loadSessionState,
     saveSessionState,
-    savePersistedSessionState,
+    saveCandidateSessionState,
+    snapshotPersistedSessionState,
     PERSISTED_VERSION,
 } from "../lib/state/persistence.js"
 import {
@@ -49,7 +50,6 @@ import { replayCompressionJournal } from "../lib/state/compress-journal.js"
 import { candidateCommitSurvival } from "../lib/state/output-authority-candidate-render.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import { buildManagementActiveView } from "../lib/messages/target-classification.js"
-import { projectForkedOutputAuthorityCandidateGraph } from "../lib/state/output-authority-graph-fork.js"
 import { makePreCutoverOutputSidecar } from "./output-authority-fixtures.js"
 import {
     computeHistoricalV6RecordIntegrity,
@@ -395,8 +395,7 @@ describe("CP054 H1 historical v6 grammar and immutable digest", () => {
             if (
                 path.endsWith("output-authority-candidate-graph.ts") ||
                 path.endsWith("/compression-projection.ts") || path.endsWith("\\compression-projection.ts") ||
-                path.endsWith("output-authority-historical-migration-candidate.ts") ||
-                path.endsWith("output-authority-graph-fork.ts")
+                path.endsWith("output-authority-historical-migration-candidate.ts")
             )
                 continue
             assert.doesNotMatch(readFileSync(path, "utf8"), importer)
@@ -588,14 +587,14 @@ describe("CP054 P4 candidate sidecar transaction", () => {
         const io = memoryStorage(bytes)
         const a = new CandidateSidecarTransaction(bytes, [])
         const b = new CandidateSidecarTransaction(bytes, [])
+        // The fourth racer was v1's `savePersistedSessionState` (removed from the 3.x line); it is
+        // now the live explicit-candidate writer, queued in the same lane with a VALID candidate,
+        // so its refusal is the publication fence's doing, not a malformed payload.
         const results = await Promise.all([
             a.publish(state.sessionId, io.storage),
             b.publish(state.sessionId, io.storage),
             saveSessionState(state, logger, []),
-            savePersistedSessionState(state.sessionId, old as any, logger, {
-                backupExisting: true,
-                raw: [],
-            }),
+            saveCandidateSessionState(state.sessionId, snapshotPersistedSessionState(state), logger, []),
         ])
         assert.equal(results[0].status, "published")
         assert.deepEqual(results[1], {
@@ -1057,36 +1056,6 @@ describe("CP054 H2 actual v6 migration and mixed graph", () => {
             () => new CandidateSidecarTransaction(originalBytes, raw, malformedNew),
             /Non-JSON/,
         )
-        const fullFork = forkFixture(raw)
-        const forked = projectForkedOutputAuthorityCandidateGraph(
-            graph,
-            raw,
-            fullFork.input,
-            fullFork.target,
-        )
-        assert.deepEqual([...forked.replay.activeBlocks.keys()], [2])
-        const childConsumer = forked.graph.records[1] as ExactCompressCommitRecordCandidate
-        assert.equal(childConsumer.consumedBlocks[0].producerKind, "exact-compress")
-        assert.equal(childConsumer.consumedBlocks[0].anchorMessageId, "child-m0")
-        assert.deepEqual(
-            [
-                ...projectHistorical(
-                    forked.graph,
-                    fullFork.target.filter((m) => m.info.id !== "child-new-author"),
-                ).replay.activeBlocks.keys(),
-            ],
-            [1],
-        )
-        const prefixFork = forkFixture(raw.filter((m) => m.info.id !== "new-author"))
-        assert.deepEqual(
-            projectForkedOutputAuthorityCandidateGraph(
-                graph,
-                raw,
-                prefixFork.input,
-                prefixFork.target,
-            ).graph.records.map((r) => r.kind),
-            ["recorded-v6-exact-compress"],
-        )
         assert.deepEqual([...projectHistorical(graph, raw).replay.activeBlocks.keys()], [2])
         assert.deepEqual(
             [
@@ -1204,27 +1173,6 @@ describe("CP054 H2 actual v6 migration and mixed graph", () => {
             assert.deepEqual(serialized, before)
         })
     }
-    it("H3 empty copied prefix yields an empty inert graph; source is unchanged", async () => {
-        const { serialized, messages } = await produced("removed")
-        const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
-        const before = structuredClone(graph)
-        const result = projectForkedOutputAuthorityCandidateGraph(
-            graph,
-            messages,
-            {
-                sourceSessionID: "source",
-                targetSessionID: "child",
-                messageIDMap: {},
-                partIDMap: {},
-                copiedCallIDs: [],
-            },
-            [],
-        )
-        assert.equal(result.installable, false)
-        assert.deepEqual(result.graph.records, [])
-        assert.deepEqual(result.graph.outputs.revisions, {})
-        assert.deepEqual(graph, before)
-    })
     it("shared graph dispatch revalidates wrapped old grammar/digest, never trusts a historical tag", async () => {
         const { serialized, messages } = await produced("removed")
         const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
@@ -1276,240 +1224,5 @@ describe("CP054 H2 actual v6 migration and mixed graph", () => {
             (error: Error) =>
                 /quarantine/.test(error.message) && !error.message.includes("absent-call"),
         )
-    })
-})
-
-function forkFixture(messages: readonly WithParts[]) {
-    const target = structuredClone(messages) as WithParts[]
-    const input = {
-        sourceSessionID: "source",
-        targetSessionID: "child",
-        messageIDMap: {} as Record<string, string>,
-        partIDMap: {} as Record<string, string>,
-        copiedCallIDs: [] as string[],
-    }
-    for (const message of target) {
-        input.messageIDMap[message.info.id] = `child-${message.info.id}`
-        message.info.id = `child-${message.info.id}`
-        for (const part of message.parts) {
-            input.partIDMap[part.id] = `child-${part.id}`
-            part.id = `child-${part.id}`
-            if (part.type === "tool") input.copiedCallIDs.push(part.callID)
-        }
-    }
-    return { input, target }
-}
-
-describe("CP054 H3 historical fork closure", () => {
-    it("request-tail bind-contract reseals child prefix; post-floor death restores carried barrier", async () => {
-        const { serialized, messages } = await produced("compound", true, true)
-        const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
-        const later = {
-            info: { id: "later", role: "assistant", time: { created: 500 } },
-            parts: [{ id: "later-text", type: "text", text: "later" }],
-        } as unknown as WithParts
-        const raw = [...messages, later]
-        graph.outputs.revisions.ordinary.revisions.push({
-            source: "extract-distill",
-            representation: { kind: "extract-distill", text: "new body" },
-            commit: { kind: "legacy-message", messageId: "later" },
-        })
-        const { input, target } = forkFixture(raw)
-        const child = projectForkedOutputAuthorityCandidateGraph(graph, raw, input, target)
-        const record = (child.graph.records[0] as RecordedV6ExactCompress).record
-        assert.equal(record.commit.kind, "request-tail")
-        assert.equal(
-            record.commit.kind === "request-tail" && record.commit.orderedPartIdsFingerprint,
-            computeOrderedPartIdsFingerprint(["child-p-compress-call", "child-p-execute-call"]),
-        )
-        const restored = projectHistorical(
-            child.graph,
-            target.filter((m) => m.info.id !== "child-later"),
-        )
-        const baseline = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
-        assert.deepEqual(
-            restored.projection.messages,
-            forkFixture(
-                projectHistorical(baseline.graph, messages).projection.messages as WithParts[],
-            ).target,
-        )
-        const next = forkFixture(target)
-        next.input.sourceSessionID = "child"
-        next.input.targetSessionID = "grandchild"
-        projectForkedOutputAuthorityCandidateGraph(child.graph, target, next.input, next.target)
-    })
-    it("reduced-fork dormant orphans preserve source grade without gaining a record owner", async () => {
-        const { serialized, messages } = await produced("compound")
-        serialized.compressJournal = []
-        const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
-        const { input, target } = forkFixture(messages)
-        const child = projectForkedOutputAuthorityCandidateGraph(graph, messages, input, target)
-        assert.deepEqual(child.graph.records, [])
-        assert.equal(child.graph.historicalOutputPrefix, "recorded-v6")
-        assert.equal(child.graph.outputs.revisions.ordinary.renderFrom, 1)
-        delete child.graph.historicalOutputPrefix
-        assert.throws(
-            () => validateOutputAuthorityCandidateGraph(child.graph, buildRawMessageIndex(target)),
-            /orphan/,
-        )
-    })
-    for (const shape of ["removed", "held", "message-preserved", "compound"] as const) {
-        it(`frozen ${shape} v6 bind-contract: migration/full fork/reload/render and multihop`, async () => {
-            const { serialized, messages } = await produced(shape)
-            const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
-            const before = structuredClone(graph),
-                { input, target } = forkFixture(messages)
-            const child = projectForkedOutputAuthorityCandidateGraph(graph, messages, input, target)
-            const source = graph.records[0] as RecordedV6ExactCompress
-            const current = child.graph.records[0] as RecordedV6ExactCompress
-            assert.equal(current.kind, "recorded-v6-exact-compress")
-            assert.equal(
-                current.record.recordIntegrityFingerprint,
-                computeHistoricalV6RecordIntegrity(current.record),
-            )
-            assert.notEqual(
-                current.record.recordIntegrityFingerprint,
-                source.record.recordIntegrityFingerprint,
-            )
-            assert.deepEqual(current.record.originProof, source.record.originProof)
-            assert.equal(
-                current.record.forkLineage[0].sourceRecordIntegrityFingerprint,
-                source.record.recordIntegrityFingerprint,
-            )
-            const reloaded = JSON.parse(JSON.stringify(child.graph))
-            assert.deepEqual(
-                validateOutputAuthorityCandidateGraph(reloaded, buildRawMessageIndex(target)),
-                child.replay,
-            )
-            const expected = forkFixture(
-                projectHistorical(graph, messages).projection.messages as WithParts[],
-            ).target
-            assert.deepEqual(projectHistorical(reloaded, target).projection.messages, expected)
-            assert.deepEqual(graph, before)
-            const next = forkFixture(target)
-            next.input.sourceSessionID = "child"
-            next.input.targetSessionID = "grandchild"
-            const grandchild = projectForkedOutputAuthorityCandidateGraph(
-                child.graph,
-                target,
-                next.input,
-                next.target,
-            )
-            const twice = grandchild.graph.records[0] as RecordedV6ExactCompress
-            assert.equal(
-                twice.record.forkLineage[1].sourceRecordIntegrityFingerprint,
-                current.record.recordIntegrityFingerprint,
-            )
-            assert.deepEqual(twice.record.originProof, source.record.originProof)
-            twice.record.storedSummary = "mutated return"
-            assert.notEqual(current.record.storedSummary, "mutated return")
-            assert.deepEqual(graph, before)
-        })
-    }
-    it("prefix before commit drops record and exact row but retains the migration barrier", async () => {
-        const { serialized, messages } = await produced("compound")
-        const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
-        const { input, target } = forkFixture(messages.slice(0, 2))
-        const child = projectForkedOutputAuthorityCandidateGraph(graph, messages, input, target)
-        assert.deepEqual(child.graph.records, [])
-        assert.equal(child.graph.outputs.revisions.ordinary.renderFrom, 0)
-        assert.equal(
-            child.graph.outputs.revisions.ordinary.revisions[0].source,
-            "migration-barrier",
-        )
-    })
-    it("dead source boundary is not revived by a copied CallID under another part", async () => {
-        const { serialized, messages } = await produced("compound")
-        const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
-        messages[2].parts[1].id = "replacement-execute"
-        const { input, target } = forkFixture(messages)
-        const child = projectForkedOutputAuthorityCandidateGraph(graph, messages, input, target)
-        assert.deepEqual(child.graph.records, [])
-        assert.equal(child.graph.outputs.revisions.ordinary.renderFrom, 0)
-    })
-    it("uncopied induced membership and stream drop together; contradictory copied mapping refuses", async () => {
-        const { serialized, messages } = await produced("compound")
-        const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
-        const { input, target } = forkFixture(messages)
-        input.copiedCallIDs = input.copiedCallIDs.filter((id) => id !== "ordinary")
-        const child = projectForkedOutputAuthorityCandidateGraph(graph, messages, input, target)
-        assert.deepEqual(
-            (child.graph.records[0] as RecordedV6ExactCompress).record.inducedOutputIds,
-            [],
-        )
-        assert.equal(child.graph.outputs.revisions.ordinary, undefined)
-        const bad = forkFixture(messages)
-        const moved = bad.target[0].parts.shift()!
-        bad.target[1].parts.push(moved)
-        assert.throws(
-            () =>
-                projectForkedOutputAuthorityCandidateGraph(graph, messages, bad.input, bad.target),
-            /mapping|parent/,
-        )
-    })
-    it("copied quarantine remaps only existing pair identities, never activates; uncopied evidence drops", async () => {
-        const { serialized, messages } = await produced("compound")
-        const absent = messages.map((m) => ({
-            ...m,
-            parts: m.parts.filter((p) => p.type !== "tool" || p.callID !== "ordinary"),
-        }))
-        const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, absent)
-        const unresolved = forkFixture(absent)
-        unresolved.input.copiedCallIDs.push("ordinary")
-        assert.throws(
-            () =>
-                projectForkedOutputAuthorityCandidateGraph(
-                    graph,
-                    absent,
-                    unresolved.input,
-                    unresolved.target,
-                ),
-            /missing parent/,
-        )
-        // Raw reappearance permits mapping, not rendering/activation of quarantine.
-        const { input, target } = forkFixture(messages)
-        const child = projectForkedOutputAuthorityCandidateGraph(graph, messages, input, target)
-        assert.equal(child.graph.outputs.revisions.ordinary, undefined)
-        assert.equal(
-            projectHistorical(child.graph, target).projection.table.get("ordinary")?.kind,
-            "raw-terminal",
-        )
-        assert.deepEqual(
-            child.graph.outputs.unresolvedLegacyOutputBaselines[0].revisions[0].commit,
-            (child.graph.records[0] as RecordedV6ExactCompress).record.commit,
-        )
-        input.copiedCallIDs = input.copiedCallIDs.filter((id) => id !== "ordinary")
-        const dropped = projectForkedOutputAuthorityCandidateGraph(graph, messages, input, target)
-        assert.deepEqual(dropped.graph.outputs.unresolvedLegacyOutputBaselines, [])
-        assert.deepEqual(
-            (dropped.graph.records[0] as RecordedV6ExactCompress).record.inducedOutputIds,
-            [],
-        )
-    })
-    it("dropping a barrier cannot drop an owned row while retaining its historical owner", async () => {
-        const { serialized, messages } = await produced("compound")
-        const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
-        const barrier = graph.outputs.revisions.ordinary.revisions[1]
-        barrier.commit = { kind: "legacy-message", messageId: "barrier-origin" }
-        const source = [
-            ...messages,
-            {
-                info: { id: "barrier-origin", role: "assistant", time: { created: 400 } },
-                parts: [{ id: "barrier-text", type: "text", text: "origin" }],
-            } as unknown as WithParts,
-        ]
-        const { input, target } = forkFixture(messages)
-        assert.throws(
-            () => projectForkedOutputAuthorityCandidateGraph(graph, source, input, target),
-            /bijection/,
-        )
-        const all = forkFixture(source)
-        const carried = projectForkedOutputAuthorityCandidateGraph(
-            graph,
-            source,
-            all.input,
-            all.target,
-        )
-        assert.equal(carried.graph.outputs.revisions.ordinary.renderFrom, 1)
     })
 })

@@ -544,9 +544,9 @@ function validateRegionGraphShape(rawEvidence: unknown, rawJournal: unknown): vo
             if (!isPlainRecord(revision.authoredKey)) {
                 throw new Error(`region revision in ${key} lacks an authored key`)
             }
-            // The two persisted author identities `remapAuthoredKey` actually resolves. They
-            // identify the AUTHORING TOOL — not the callback and not the source Task — and a
-            // fork that cannot resolve them drops the revision silently (`fork.ts:1674-1675`).
+            // The two persisted author identities v1's fork remap (`remapAuthoredKey`) resolved.
+            // They identify the AUTHORING TOOL - not the callback and not the source Task - and a
+            // v1 fork that could not resolve them dropped the revision silently.
             for (const field of ["messageId", "callId"] as const) {
                 if (!isNonEmptyString(revision.authoredKey[field])) {
                     throw new Error(

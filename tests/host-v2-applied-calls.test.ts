@@ -1874,9 +1874,15 @@ test("T-077 bounded fallback slice: all-failed keeps every item; recovery restor
             })
         ).ok,
     )
-    let failing = true
+    let failing = true,
+        sliced = false,
+        time = 0
+    // Each count costs 20 ms once slicing is under test, so the first item exhausts the slice
+    // and the second is genuinely untried (a clock keyed to call order would also tick for
+    // unrelated observation reads).
     f.setCounter(
         counter("sliced", () => {
+            if (sliced) time += 20
             if (failing) throw new Error("count unavailable")
             return 1
         }),
@@ -1884,8 +1890,8 @@ test("T-077 bounded fallback slice: all-failed keeps every item; recovery restor
     await f.quiesce()
     assert.equal(f.driver.status(SESSION).fallback, 2)
     const revision = (await f.view()).revision
-    let tick = 0
-    f.setClock(() => (tick++ ? 20 : 0))
+    sliced = true
+    f.setClock(() => time)
     await f.pre()
     assert.equal((await f.view()).revision, revision)
     assert.equal(
@@ -1894,8 +1900,9 @@ test("T-077 bounded fallback slice: all-failed keeps every item; recovery restor
         "a time slice is not evidence of count recovery",
     )
     failing = false
-    tick = 0
+    const counted = time
     await f.pre()
+    assert.equal(time - counted, 40, "only the first item is counted in the recovering load")
     assert.equal(
         (await f.live()).length,
         0,

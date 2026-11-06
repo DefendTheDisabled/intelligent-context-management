@@ -115,7 +115,6 @@ import type {
 const BOUND_V7 = "icm-cp058-bound-v7"
 const RECORD_V1 = "icm-cp038-record-v1"
 const MIGRATION_ORIGIN_V1 = "icm-cp038-migration-origin-v1"
-const FORK_MAP_V1 = "icm-cp038-fork-map-v1"
 const SUMMARY_V1 = "icm-cp038-summary-v1"
 const ORDERED_PARTS_V1 = "icm-cp038-ordered-parts-v1"
 
@@ -415,36 +414,6 @@ export function computeOriginMigrationFingerprint(input: {
 }
 
 /**
- * Authenticates one fork hop's identity mapping. Map entries are sorted by SOURCE id so
- * the hash is independent of map iteration order.
- */
-export function computeForkMappingFingerprint(input: {
-    sourceSessionId: string
-    targetSessionId: string
-    sourceForkBoundary: { lastCopiedMessageId: string; lastCopiedPartId?: string }
-    messageIDMap: ReadonlyMap<string, string> | Record<string, string>
-    partIDMap: ReadonlyMap<string, string> | Record<string, string>
-    copiedCallIDs: readonly string[] | ReadonlySet<string>
-}): string {
-    const boundary: Record<string, unknown> = {
-        lastCopiedMessageId: input.sourceForkBoundary.lastCopiedMessageId,
-    }
-    // Presence must be distinguishable from absence, and `undefined` is rejected by the
-    // serializer, so an absent optional is omitted rather than encoded.
-    if (input.sourceForkBoundary.lastCopiedPartId !== undefined) {
-        boundary.lastCopiedPartId = input.sourceForkBoundary.lastCopiedPartId
-    }
-    return tagged(FORK_MAP_V1, {
-        sourceSessionId: input.sourceSessionId,
-        targetSessionId: input.targetSessionId,
-        sourceForkBoundary: boundary,
-        messageIDMap: sortedPairs(input.messageIDMap),
-        partIDMap: sortedPairs(input.partIDMap),
-        copiedCallIDs: [...input.copiedCallIDs].sort(),
-    })
-}
-
-/**
  * Fingerprint of a block's exact stored summary bytes, carried in
  * `ConsumedBlockEvidence.storedSummaryFingerprint` so CJ-4.4 can fail closed on a
  * summary-fingerprint mismatch between a consumed edge and its producer record.
@@ -462,12 +431,4 @@ export function computeStoredSummaryFingerprint(storedSummary: string): string {
  */
 export function computeOrderedPartIdsFingerprint(partIds: readonly string[]): string {
     return tagged(ORDERED_PARTS_V1, partIds)
-}
-
-function sortedPairs(
-    map: ReadonlyMap<string, string> | Record<string, string>,
-): Array<[string, string]> {
-    const entries =
-        map instanceof Map ? [...map.entries()] : Object.entries(map as Record<string, string>)
-    return entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
 }

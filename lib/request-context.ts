@@ -1,19 +1,15 @@
 /**
- * CP-ctx-065 §4.4 (H4) - the messages-transform input OpenCode hands each plugin.
+ * CP-ctx-065 4.4 (H4) - the per-request context ICM's producers consume.
  *
- * Today's host passes `{}`. A host carrying CP-ocp-048 passes, per plugin:
+ * v2's request driver writes it field by field from its preparation event
+ * (`host/v2/request-driver.ts`): session, response, serving model, the host-resolved
+ * `requestOnly` policy and purpose. v1's transform-input parser, which read the same fields
+ * from the CP-ocp-048 messages-transform input, left the 3.x line with the v1 transform.
+ * An absent policy is request-only delivery (4.1: "A producer that receives no value - an
+ * older host - behaves as under `"allow"`").
  *
- *     { sessionID, responseID, model: { providerID, modelID },
- *       notices: { requestOnly, store? }, presentation: { declare }, purpose }
- *
- * The field names are a cross-project contract (CP-ocp-048 §3.4, "names are a contract"). Every
- * field is optional in the published plugin types, so this reader is defensive: a missing or
- * malformed field reads as absent, and a host that supplies nothing yields an empty context, which
- * every consumer treats as today's request-only delivery (§4.1: "A producer that receives no
- * value - an older host - behaves as under `"allow"`").
- *
- * This module only reads. Caching the context for the same request's system transform, and what
- * each consumer does with it, belong to their own modules.
+ * This module defines the context and the pure readers over it; what each consumer does with
+ * it belongs to their own modules.
  */
 
 import type { NoticeKind } from "./messages/notice"
@@ -72,45 +68,6 @@ export function managementToolsView(ctx: RequestContext | undefined): Management
     return hostToolBinding().host === "v2" ? { kind: "unobserved" } : { kind: "config" }
 }
 
-const nonEmptyString = (value: unknown): value is string =>
-    typeof value === "string" && value.length > 0
-
-const asRecord = (value: unknown): Record<string, unknown> | undefined =>
-    value !== null && typeof value === "object" ? (value as Record<string, unknown>) : undefined
-
-export function readTransformInput(input: unknown): RequestContext {
-    const raw = asRecord(input)
-    if (!raw) return {}
-    const ctx: RequestContext = {}
-
-    if (nonEmptyString(raw.sessionID)) ctx.sessionID = raw.sessionID
-    if (nonEmptyString(raw.responseID)) ctx.responseID = raw.responseID
-
-    const model = asRecord(raw.model)
-    if (model && nonEmptyString(model.providerID) && nonEmptyString(model.modelID)) {
-        ctx.servingModel = { providerID: model.providerID, modelID: model.modelID }
-    }
-
-    const notices = asRecord(raw.notices)
-    if (notices) {
-        if (notices.requestOnly === "allow" || notices.requestOnly === "refuse") {
-            ctx.requestOnly = notices.requestOnly
-        }
-        if (typeof notices.store === "function") {
-            ctx.store = notices.store as NoticeStore
-        }
-    }
-
-    const presentation = asRecord(raw.presentation)
-    if (presentation && typeof presentation.declare === "function") {
-        ctx.declare = presentation.declare as PresentationDeclare
-    }
-
-    if (raw.purpose === "prompt" || raw.purpose === "compaction") ctx.purpose = raw.purpose
-
-    return ctx
-}
-
 /**
  * The delivery a producer applies to this request. `"refuse"` only when the host said so; an
  * absent policy is today's request-only delivery. Explicit user values and ICM's `config()`
@@ -122,6 +79,3 @@ export const effectiveDelivery = (ctx: RequestContext): RequestOnlyPolicy =>
 /** Both the composer and its deferred shown callbacks must capture the SAME key. */
 export const preparationNoticeKey = (ctx: RequestContext): string | null =>
     ctx.responseID ? ctx.noticeKey ?? `prep:${ctx.responseID}` : null
-
-/** Whether this request's host supplied a delivery policy at all (a host carrying H4). */
-export const hostSuppliesPolicy = (ctx: RequestContext): boolean => ctx.requestOnly !== undefined

@@ -291,16 +291,11 @@ export function validateCompressionGraph(
  * would make unrelated records look like siblings and CQ-4 would reject valid history.
  *
  * CP-ctx-054 Addendum 1 Rev3, Lane 4B integration-review fix (2026-09-04) — EXPORTED,
- * behavior unchanged. The candidate-domain fork projection
- * (`./output-authority-fork-candidate.ts#projectForkedExactCandidateRecord`) must prove that a
- * `surviving-revision` effect owns EXACTLY ONE source-stream row whose `source` is
- * `"compress-induced"` AND whose commit shares this record's own commit identity — the SAME
- * "which application does this commit belong to" question CJ-3 sibling grouping already
- * answers. Reusing this one formula (rather than a second, candidate-only copy of its five
- * cases) is the single-homing precedent this codebase repeatedly applies elsewhere
- * (`recomputeRecordIntegrity`, `classifyLegacyRepresentation`, and Lane 4B's own prior exports
- * of `remapRevision`/`remapCommitBoundary` from `fork.ts`). No call site, signature, or
- * behavior changes; only visibility does. The caller must independently treat a `null` result
+ * behavior unchanged. It was exported for v1's candidate-domain fork projection, which ICM 3.x
+ * removed with the rest of v1 fork custody (CP-ctx-074 necessity R2); the candidate graph
+ * validator (`output-authority-candidate-graph.ts`) now imports it to answer the same "which
+ * application does this commit belong to" question CJ-3 sibling grouping answers, reusing this
+ * one formula rather than a second copy of its five cases. The caller must independently treat a `null` result
  * (a `legacy-unanchored` commit) as "cannot be used for identity matching" — exactly as this
  * function's own callers here already do — never as a permissive wildcard match.
  */

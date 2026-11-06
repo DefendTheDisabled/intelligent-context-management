@@ -21,9 +21,14 @@ import { FOUNDATION_OWNER, INACTIVE_REPORT, inactiveRegistrationReport, type loa
 import { assembleIcmV2Driver } from "./assembly"
 import { createIcmV2DriverServices, type IcmV2ComposedDriverServices } from "./driver-services"
 import { createIcmV2CommandServices } from "./command-services"
-import { createOperatorOutput } from "./operator"
+import { createOperatorOutput, runNativeCommand } from "./operator"
 import { registerManagementTools } from "./tools"
 import { createShellEnvironment, shellMayReceiveIpc } from "./shell"
+import { appendNativeShellReset } from "./reset"
+import { ICM_NOT_MANAGING } from "./handover"
+import { registerTextCompletion, type TextCompletionHost } from "./text"
+import { runNativeSweep, SWEEP_BEFORE_PREPARATION } from "./sweep"
+import { createCommandExecuteHandler } from "../../hooks"
 
 // Multiple Location activations share this semantic table. Restore only after the last
 // operational activation drains; importing the module changes no binding.
@@ -78,6 +83,8 @@ export async function activateIcmV2Services(
     let ipc: ReturnType<typeof createIcmIpcServer> | undefined
     let tools: Awaited<ReturnType<typeof registerManagementTools>> | undefined
     let shell: { dispose(): Promise<void> } | undefined
+    // C-33: the reset-method append, S7 storage stripping and `/icm` registrations.
+    const hooks: Array<{ dispose(): Promise<void> }> = []
     let decliningOwner: { dispose(): Promise<void> } | undefined
     let releaseBinding: (() => void) | undefined
     let closing: Promise<void> | undefined
@@ -85,7 +92,7 @@ export async function activateIcmV2Services(
         (closing ??= (async () => {
             activation.close()
             const errors: unknown[] = []
-            for (const resource of [tools, shell]) {
+            for (const resource of [tools, shell, ...hooks]) {
                 try {
                     await resource?.dispose()
                 } catch (error) {
@@ -221,6 +228,68 @@ export async function activateIcmV2Services(
             () => !activation.closed,
             (_id, work) => activation.track(work()),
         )
+        // The live policy for one session, or nothing once this activation closes.
+        const policyOf = (id: string) =>
+            activation.closed ? undefined : assembly!.owner.sessions.get(id as Session.ID)?.policy ?? undefined
+        hooks.push(await ctx.tool.hook("execute.after", (event) => {
+            appendNativeShellReset(event, policyOf, logger)
+        }))
+        // S7 (CP-ctx-074 2.7): only this fork's Core produces `text.completed`; a host that
+        // refuses the registration keeps Core's presentation stripping alone.
+        try {
+            hooks.push(await registerTextCompletion(ctx.session as unknown as TextCompletionHost,
+                (id) => policyOf(id) !== undefined))
+        } catch (error) {
+            logger.warn("ICM storage stripping unavailable: text.completed not registered", { error: String(error) })
+        }
+        if (config.commands.enabled) {
+            // A command report, not a session prompt: the TUI shows it as a dialog.
+            const commandClient = {
+                session: {
+                    prompt: async ({ path, body }: { path: { id: string }; body: { parts: Array<{ type: string; text?: string; ignored?: boolean }> } }) =>
+                        output!.commands.report(path.id, body.parts.map((part) => part.text ?? "").join("\n")),
+                },
+            }
+            const handler = createCommandExecuteHandler(
+                {
+                    client: commandClient,
+                    getState: policyOf,
+                restore: async (id) => {
+                    if (activation.closed) return undefined
+                    try {
+                        return (await assembly!.owner.restoreForCommand(id as Session.ID))?.policy ?? undefined
+                    } catch (error) {
+                        // Core keeps a handed-over session's enrollment; its policy read refuses it.
+                        if (error instanceof Error && error.message === ICM_NOT_MANAGING) return undefined
+                        throw error
+                    }
+                },
+                    readMessages: (id) => native.readMessages(id),
+                    sweep: async (id, live, args) => !assembly!.owner.preparedHere(id as Session.ID)
+                        ? SWEEP_BEFORE_PREPARATION : runNativeSweep({
+                            sessionID: id,
+                            live,
+                            args,
+                            config,
+                            logger: logger.forSession(id),
+                            workingDirectory: ctx.location.directory,
+                            bridge: services!.toolBridge as Parameters<typeof runNativeSweep>[0]["bridge"],
+                        }),
+                },
+                logger,
+                config,
+            )
+            hooks.push(await ctx.command.transform((editor) =>
+                editor.add({
+                    name: "icm",
+                    description: "Show available ICM commands",
+                    execute: (invocation) =>
+                        activation.closed
+                            ? Promise.resolve()
+                            : activation.track(runNativeCommand(handler, invocation.sessionID, invocation.prompt.text,
+                                output!.commands.report)),
+                })))
+        }
         ipc = createIcmIpcServer({
             client,
             config,

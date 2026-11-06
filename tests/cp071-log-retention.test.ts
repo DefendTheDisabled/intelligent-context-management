@@ -6,6 +6,7 @@ import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
 import { join, relative, resolve, sep } from "node:path"
 import { gunzipSync, gzipSync } from "node:zlib"
+import { ipcNativeStub } from "./ipc-native-stub.js"
 
 /**
  * CP-ctx-071 - debug-log retention (Part A) and `icm-cmd log-sweep` (Part B).
@@ -675,8 +676,8 @@ describe("CP-ctx-071 B - icm-cmd log-sweep", () => {
                 forSession: () => noop,
             }
             const server = createIcmIpcServer({
-                client: { session: { messages: async () => ({ data: [] }) } },
-                sessions: new Map([["ses_cp071", state]]),
+                client: {},
+                native: ipcNativeStub(new Map([["ses_cp071", state]])).native,
                 config: config(),
                 logger: noop,
             })
@@ -860,17 +861,10 @@ describe("CP-ctx-071 review fold-ins (Associate-GPT F1, F3, F5, F8)", () => {
                 error() {},
                 forSession: () => noop,
             }
-            let fetched = 0
+            const stub = ipcNativeStub(new Map())
             const server = createIcmIpcServer({
-                client: {
-                    session: {
-                        messages: async () => {
-                            fetched += 1
-                            throw new Error("transcript unavailable")
-                        },
-                    },
-                },
-                sessions: new Map(),
+                client: {},
+                native: stub.native,
                 config: configApi.deepCloneConfig(configApi.defaultConfig),
                 logger: noop,
             })
@@ -887,7 +881,8 @@ describe("CP-ctx-071 review fold-ins (Associate-GPT F1, F3, F5, F8)", () => {
                 )
             const status = (await (await send("log-sweep", ["--status"])).json()) as any
             assert.equal(status.success, true, status.message)
-            assert.equal(fetched, 0, "no transcript fetch for maintenance")
+            assert.equal(stub.calls.readMessages, 0, "no transcript fetch for maintenance")
+            assert.equal(stub.calls.getState, 0, "no session lookup for maintenance")
             const invalid = await send("log-sweep", ["--retain-days", "1"])
             assert.equal(invalid.status, 400)
             // Paired control: a context command still requires the session's runtime state.

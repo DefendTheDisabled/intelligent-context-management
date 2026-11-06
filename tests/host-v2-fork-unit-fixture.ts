@@ -40,7 +40,7 @@ export async function witnessNativeForkUnit(reopened: boolean, verifyOwnBinding 
             hooks: { preRender: services.preRender, project: services.accounting.project,
                 floor: services.floor.floor, prepared: services.accounting.prepared },
             invalidatePlaceholders: services.invalidateSelection, queueDropped: services.queueDropped,
-            log() {}, warn() {} })
+            log() {} })
         const registration = await owner.register()
         dispose = async () => { await registration.dispose(); services.dispose() }
         await owner.registration.hooks.lifecycle(fork.event)

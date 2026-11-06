@@ -7,7 +7,7 @@ import ts from "typescript"
 import { resolve, dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { applyDeclarations } from "./cp065-barrier-replica"
-import { cold, projectedForkAndCold as forkAndCold, toolPart } from "./cp054-production-fixture"
+import { cold, toolPart } from "./cp054-production-fixture"
 import { fixture, render, compress, distill, execute, findTool, SUMMARY, DISTILLATION, appendText, appendExecute } from "./cp077-fixture"
 import { appliedCallKey, deriveAppliedCallIndex, withAppliedCallPlaceholders, applyAppliedCallPlaceholders,
     appliedSummaryPlaceholder, APPLIED_DISTILLATION_PLACEHOLDER, buildRawMessageIndex,
@@ -18,11 +18,14 @@ import { applyManagement } from "../lib/messages/apply-management"
 import { saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence"
 import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation"
 import { resolveRemovedMassRepresentation, computeLiveRemoved } from "../lib/tools/compress"
-import { applyQueueOnOverflowPreflight, renderIcmSystemPrompt } from "../lib/hooks"
+import { renderIcmSystemPrompt } from "../lib/hooks"
+import { installStagedQueue, prepareDegradedCommitCandidate, prepareStagedQueue, valueQueueApplication } from "../lib/state/staged-queue"
+import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind"
+import { measureMessageTokensFor } from "../lib/tools/compress"
+import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting"
 import { resolveOverflowTokenCounter } from "../lib/token-utils"
 import { appliedCallCountingFor } from "../lib/messages/overflow-currency"
-import { resolveStepOverflowCounter } from "../lib/messages/overflow-protection"
-import { projectionBindInputsFor, renderProjectionValuationViews } from "../lib/tools/projection-queue-valuation"
+import { resolveQueueCurrencyIdentity, resolveStepOverflowCounter } from "../lib/messages/overflow-protection"
 import { callbackEnvelopePrefix, callbackEnvelopeSuffix, classifyAsyncCallbacks } from "../lib/messages/async-task-return"
 import { message, text } from "./cp054-production-fixture"
 import { renderSystemPrompt, processConditionals } from "../lib/prompts"
@@ -158,12 +161,25 @@ describe("CP077 E1 — application and presentation", () => {
         assert.deepEqual(input(render(f, f.raw), "distill-call"), input(f.raw, "distill-call"))
     })
 
-    it("T-5 overflow auto-apply binds a request-tail commit and gives the identical placeholder", async () => {
+    // ICM 3.x: v1's `applyQueueOnOverflowPreflight`, which T-5 drove, was removed from the line.
+    // The case runs the v2 floor's tier-zero bind (`host/v2/floor.ts` `projectQueue`: request-tail
+    // boundary, path "overflow-preflight") and installs through the shared `installStagedQueue`.
+    it("T-5 tier-zero application binds a request-tail commit and gives the identical placeholder", async () => {
         const f = fixture()
         await compress(f)
         f.state.contextAwareness.lastTokenCount = 19_999
-        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
-        assert.ok(applied, "real overflow preflight applied the queued operation")
+        const prepared = prepareStagedQueue(f.state, f.raw, f.logger, measureMessageTokensFor(f.state, new Set()))
+        const commitBoundary = resolveRequestTailBoundary(f.raw)
+        assert.ok(commitBoundary, "PREMISE: the fixture resolves a request-tail boundary")
+        const valuation = { countSummaryTokens: (summary: string) => countBody(activeOrdinaryCounter(f.state), summary),
+            valueCertifiedSiblings: createCertifiedSiblingValuer(f.state, f.raw) }
+        const bound = bindPreparedQueue({ state: f.state, messages: f.raw, prepared,
+            currency: resolveQueueCurrencyIdentity(f.state, f.config, f.raw), commitBoundary, ...valuation,
+            path: "overflow-preflight", logger: f.logger })
+        assert.ok(bound, "PREMISE: the tier-zero bind produced an exact commit")
+        const ready = prepareDegradedCommitCandidate(f.state, prepared, bound)
+        const applied = installStagedQueue(f.state, ready, bound, valueQueueApplication(ready, bound, valuation, f.logger), f.logger)
+        assert.equal(applied.opCount, 1, "the queued operation was applied")
         assert.equal((f.state.outputAuthority.records[0] as any).commit.kind, "request-tail")
         assert.equal(input(render(f, f.raw)).content.summary, cp)
     })
@@ -286,18 +302,9 @@ describe("CP077 E1 — application and presentation", () => {
         assert.ok(after.some((m) => m.info.id === "R1"))
     })
 
-    it("T-11 graph projection remaps author IDs; Core reduced-carry replacement is separately mapped", async () => {
-        // R47: normal arm is pure graph/cold. The deleted sidecar reduced-carry ARM
-        // is replaced by "R47 Core partial-unit negative" in host-v2-r47-fork-units:
-        // actual Core fork/lifecycle/read drops whole units without a phantom graph.
-        // R76 accounting tests cover copied-binding normalization/own credit. No
-        // claim that this projector is Core custody or that M3 degraded loss is waived.
-        const f = fixture()
-        await compress(f); await execute(f)
-        const forked = await forkAndCold(f, f.raw)
-        assert.equal(input(render(forked, forked.raw)).content.summary, cp)
-        assert.equal((forked.state.outputAuthority.records[0] as any).authoredKey.partId, "child-p-compress-call")
-    })
+    // T-11 (v1 graph-fork author-ID remap) retired with the projector, CP-ctx-074 R2. ICM 3.x
+    // forks through Core's remap; the reduced-carry replacement is "R47 Core partial-unit
+    // negative" in host-v2-r47-fork-units, and R76 accounting tests cover copied bindings.
 
     it("T-12 keyless legacy and degraded evidence cannot identify an author", async () => {
         const f = fixture()
@@ -674,22 +681,12 @@ describe("CP077 E1 — application and presentation", () => {
         assert.deepEqual(lines[0].fields, { calls: 1, fields: 1, charsReplaced: SUMMARY.length })
     })
 
-    it("T-16 debug line: real non-speculative valuation clones remain silent", async () => {
-        const f = fixture(); await compress(f); await execute(f); render(f, f.raw)
-        f.raw.splice(5, 0, message("later-source", 5, [toolPart("laterRR")]))
-        await f.body("prune", "laterRR")
-        const { updateContextUsage } = await import("../lib/hooks")
-        updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
-        const before = f.events.filter((event) => event.message === "Applied-call placeholders").length
-        const views = renderProjectionValuationViews({ state: f.state, config: f.config, logger: f.logger,
-            messages: f.raw, compressionOmittedMessageIds: new Set(),
-            bind: projectionBindInputsFor(f.state, f.config, f.raw) })
-        assert.equal(input(views.beforeMessages).content.summary, cp)
-        assert.equal(input(views.afterMessages).content.summary, cp)
-        assert.notEqual(views.beforeState, f.state)
-        assert.equal(f.events.filter((event) => event.message === "Applied-call placeholders").length, before,
-            "valuation objects are not authoritative transforms")
-    })
+    // T-16 (valuation clones render the placeholder but stay silent) retired with its subject, v1's
+    // design-C valuation render (`renderProjectionValuationViews`, removed from the 3.x line). Every
+    // v2 valuation render passes `appliedCallPlaceholders: false` (host/v2 application-accounting,
+    // cold-selection, withholding, policy-view), so none can emit the line. The authoritative
+    // emission cadence stays asserted by 'config validation/default and debug index-change cadence'
+    // above, and native placeholders by host-v2-applied-calls.
 
     it("T-23 real async-region staging and execute produce an attributed placeholder", async () => {
         const f = fixture()

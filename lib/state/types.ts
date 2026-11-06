@@ -948,8 +948,8 @@ export interface SessionState {
      *
      * CLEARED WITH THE STORE IT STANDS IN FOR, at all three sites that empty it - the
      * whole-session reset and the resume in `state.ts`, and compaction in `state/utils.ts`.
-     * (`session-delete.ts` clears the store and then drops the whole state object on the next
-     * line, so it needs no clear of its own.) The message-id key makes a stale slot inert rather
+     * (v1's `session-delete.ts`, removed from the 3.x line, cleared the store and then dropped the
+     * whole state object, so it needed no clear of its own.) The message-id key makes a stale slot inert rather
      * than wrong, but inertness is a SECOND line, and it rests on a claim about host behaviour
      * ICM does not control: a slot whose store was deliberately emptied has no evidence left to
      * stand in for, so it goes with it and the inference is never needed.
@@ -1056,8 +1056,8 @@ export interface SessionState {
     /** Immutable per-session context policy selected once at enrollment. Process-local only. */
     enrolledContextAwareness: EnrolledContextAwarenessPolicy | undefined
     /** Runtime-resolved mode: "auto" resolved to "cyclic" or "optimize" based on model context limit.
-     *  May be resolved by the messages-transform limit prerequisite before the system hook; otherwise
-     *  undefined until an accepted system prompt handler runs. Used by updateContextUsage. */
+     *  Written by `resolveRequestMode` (`request-mode.ts`), which v2's request driver and the
+     *  cold-failure fallback call; undefined until it first runs. Used by updateContextUsage. */
     resolvedMode: ManagementMode | undefined
     /** Exit tier that triggered management phase exit (0=execute, 2=turn-end, 3=sunset).
      *  null when not exiting. Typed `ExitTier` rather than `number` so an out-of-domain
@@ -1247,11 +1247,13 @@ export interface SessionState {
      * original set-site string after a failure). Neither can answer "is a write failure
      * outstanding?", which is the only question the overflow health gate needs.
      *
-     * Read SYNCHRONOUSLY by `applyQueueOnOverflowPreflight` (§9 rule 7): a synchronous
-     * transform cannot persist-before-apply, so it declines to auto-apply while persistence
-     * is unhealthy and lets overflow withhold instead — its native, always transport-safe
-     * fallback. Transient by design: nothing is outstanding after a restart, so it is not
-     * persisted.
+     * Its one reader was v1's overflow tier zero, `applyQueueOnOverflowPreflight` (§9 rule 7),
+     * which declined to auto-apply while persistence was unhealthy; that orchestrator was
+     * removed from the 3.x line, and so was its runtime writer, v1's coalesced flush
+     * (`flushPendingPersistence`). What remains is initialization, reset and the restore-failure
+     * mark in `state.ts`; nothing reads it (the v2 floor commits through Core instead), so it is a
+     * removal candidate once its test fixtures move. Transient by design: nothing is outstanding
+     * after a restart, so it is not persisted.
      */
     persistFailedOutstanding: boolean
     /** True for the first post-resume step: updateContextUsage reconstructs
@@ -2595,8 +2597,10 @@ export type PersistedPostManagementBaseline =
  *
  *   REMOVED — `capacityManagementOccurred`: not an accounting-mutated field. Since CP-036 it
  *     is reset-eligibility EVIDENCE recorded at the apply boundary — the persisted candidate
- *     in `tools/execute.ts`, and live in `hooks.ts`'s `applyQueueOnOverflowPreflight`. (It was
- *     exit-lifecycle state in `inject.ts` until CP-036 removed that assignment; R-3/R-4/R-15.)
+ *     in `tools/execute.ts`, and live at the v2 floor's tier-zero adoption (`host/v2/floor.ts`;
+ *     it was `hooks.ts`'s `applyQueueOnOverflowPreflight` until that v1 tier zero was removed
+ *     from the 3.x line). (It was exit-lifecycle state in `inject.ts` until CP-036 removed that
+ *     assignment; R-3/R-4/R-15.)
  *     The exclusion rests on applier-ownership ALONE: an applier owning it would clobber the
  *     evidence gating reset eligibility. Note the original premise — "zero occurrences in
  *     `hooks.ts`" — is no longer true and must not be used to re-derive this row.
@@ -2604,9 +2608,10 @@ export type PersistedPostManagementBaseline =
  *     armed at restore and consumed/cleared by the first-use validation in
  *     `post-management-baseline.ts:91`, as PA-3 specifies. Since CP-036 §6.3 a second writer
  *     exists — the first reset apply releases the held pre-reset baseline's validation flag
- *     on both apply paths, one of which (`applyQueueOnOverflowPreflight`) lives in
- *     `hooks.ts` — so the original premise, "never assigned in `hooks.ts`", is no longer true
- *     and must not be used to re-derive this row. Like the row above, the exclusion rests on
+ *     (v1's `applyQueueOnOverflowPreflight` in `hooks.ts` did so on its path until it was
+ *     removed from the 3.x line, and `hooks.ts`'s `applyCurrencyMetadataOnly` still clears the
+ *     flag) — so the original premise, "never assigned in `hooks.ts`", is still untrue and
+ *     must not be used to re-derive this row. Like the row above, the exclusion rests on
  *     applier-ownership ALONE.
  *   ADDED — `lastTokenCountProvenance`: written by `setContextCount` on both the baseline
  *     and clean paths, but absent from PA-2's `Pick`. PA-2 directs implementation to

@@ -694,93 +694,6 @@ export function snapshotPersistedSessionState(
     return current
 }
 
-export async function savePersistedSessionState(
-    sessionId: string,
-    state: CandidateV7Envelope,
-    logger: Logger,
-    // Fork's independently constructed full replacement may preserve an unreadable old
-    // target as opaque backup bytes. Absence/false retains derived-source admission.
-    options: { backupExisting?: boolean; raw: readonly WithParts[] },
-): Promise<boolean> {
-    try {
-        assertV6WriteAllowed(sessionId)
-        const bytes = serializeCandidateV7(state, options.raw)
-        const content = Buffer.from(bytes).toString("utf8")
-        const owned = decodeCandidateV7(bytes, options.raw)
-        await ensureStorageDir()
-        const filePath = getSessionFilePath(sessionId)
-        let original: Buffer | undefined
-        try { original = await fs.readFile(filePath) }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error }
-        if (original) {
-            // Reuse the validated backup/publication transaction. Never rename the old
-            // canonical file away before knowing the replacement can publish.
-            const transaction = new CandidateSidecarTransaction(original, options.raw, owned,
-                options.backupExisting === true ? "fork-full-replacement" : "derived")
-            const result = await transaction.publish(sessionId, sidecarStorage(filePath))
-            if (result.status !== "published" && result.status !== "published-after-error") {
-                logger.error("Fork authority publication refused", { sessionId, status: result.status, backup: result.backup })
-                return false
-            }
-            candidatePublishedSessions.delete(sessionId)
-            return true
-        }
-        await withSessionPersistenceQueue(sessionId, () =>
-            writeStateFile(sessionId, content, logger, Buffer.byteLength(content, "utf8"), 0))
-        return true
-    } catch (error) {
-        logger.error("Failed to save persisted session state", { sessionId, error: error instanceof Error ? error.message : String(error) })
-        return false
-    }
-}
-
-/**
- * CP-008 §14 (session-deletion cleanup): remove a session's persisted sidecar(s) when
- * OpenCode deletes the session (plugin `event` hook, event type "session.deleted"). Best-effort —
- * `force: true` makes an already-absent file a clean no-op, and no path throws to the caller.
- *
- * Removes BOTH the current `icm/{id}.json` and the legacy `dcp/{id}.json` sidecar (independently,
- * so one failing does not skip the other) to clean pre-rename orphans in the same pass.
- *
- * Robustness for a destructive op:
- *   - Path confinement: refuses any sessionId whose sidecar would resolve outside its storage dir
- *     (real OpenCode `ses_...` ids never do; this blocks path separators / `..` before any unlink).
- *   - Joins the same persistence lane as writes/publication. Publication fences retire only
- *     after BOTH sidecars were deleted successfully. An ordinary in-memory reset does not
- *     retire a fence: it has not removed the higher-version disk authority. The existing
- *     inactive-session/exclusive-writer precondition remains; a later submitted save is not
- *     cancelled by deletion.
- */
-export async function deleteSessionState(sessionId: string, logger: Logger): Promise<boolean> {
-    const primaryPath = getSessionFilePath(sessionId)
-    const legacyPath = getLegacySessionFilePath(sessionId)
-    if (dirname(primaryPath) !== storageDir() || dirname(legacyPath) !== legacyStorageDir()) {
-        logger.warn("Refusing to delete ICM state for a non-path-safe session ID", { sessionId })
-        return false
-    }
-
-    return withSessionPersistenceQueue(sessionId, async () => {
-        const existed = existsSync(primaryPath) || existsSync(legacyPath)
-        const results = await Promise.allSettled([
-            fs.rm(primaryPath, { force: true }),
-            fs.rm(legacyPath, { force: true }),
-        ])
-        const failures = results.filter((r): r is PromiseRejectedResult => r.status === "rejected")
-        if (failures.length > 0) {
-            logger.error("Failed to delete persisted session state", {
-                sessionId,
-                errors: failures.map((f) => f.reason?.message ?? String(f.reason)),
-            })
-            return false
-        }
-        candidatePublishedSessions.delete(sessionId)
-        if (existed) {
-            logger.info("Deleted ICM session state after session deletion", { sessionId })
-        }
-        return true
-    })
-}
-
 export async function saveSessionState(
     sessionState: SessionState,
     logger: Logger,
@@ -820,7 +733,7 @@ export async function saveSessionState(
  *
  * Extracted so a caller with an explicit CANDIDATE literal — §4.12's persist-before-live-swap
  * for `init-management` — writes through the SAME per-session queue as the ordinary snapshot
- * path. All saved-state writes, including `savePersistedSessionState`, now share that lane.
+ * path. All saved-state writes share that lane.
  * Candidate v7 publication also fences subsequent incumbent v6 snapshots: serialization
  * alone cannot prevent a pre-install snapshot queued later from overwriting new authority.
  *
@@ -883,44 +796,15 @@ export async function saveCandidateSessionState(
 }
 
 /**
- * Mark session state dirty so the coalesced end-of-step flush (CP A1) persists it.
- * `reason` documents the triggering set-site for auditability/grep — every
- * persisted-field mutation routes through here so a future set-site cannot silently
- * miss the flag.
+ * Mark session state dirty so its persisted fields reach durable state. `reason` documents the
+ * triggering set-site for auditability/grep — every persisted-field mutation routes through here
+ * so a future set-site cannot silently miss the flag. On v2 the mark is cleared when Core accepts
+ * the policy event that carries it (`host/v2/policy-event.ts`); v1's coalesced end-of-step sidecar
+ * flush (`flushPendingPersistence`) was removed from the 3.x line.
  */
 export function markPersistPending(state: SessionState, reason: string): void {
     state.persistPending = true
     state.persistPendingReason = reason // surfaced in the flush debug log (audit F8)
-}
-
-/**
- * Coalesced end-of-step persistence flush (CP A1). Called fire-and-forget at the end of the
- * message-transform handler when persistPending is set.
- *
- * Optimistic clear (audit F1): clear persistPending SYNCHRONOUSLY before the await, then re-arm
- * only on write failure. saveSessionState captures its snapshot synchronously (before its first
- * await), so clearing the transient flag first cannot drop persisted content. This eliminates the
- * race where a set-site firing during an in-flight flush re-marks the flag and the older flush's
- * success then clears that just-set mark — which could otherwise silently drop a lifecycle save
- * (e.g. activated=true) and reproduce ISSUE-6 on a restart.
- */
-export async function flushPendingPersistence(state: SessionState, logger: Logger, raw: readonly WithParts[]): Promise<void> {
-    if (!state.persistPending || !state.sessionId) {
-        return
-    }
-    // Observability (audit F8): record which set-site armed this flush in the per-session log.
-    logger.debug("Flushing pending persistence", { reason: state.persistPendingReason })
-    state.persistPending = false
-    const ok = await saveSessionState(state, logger, raw)
-    if (!ok) {
-        state.persistPending = true
-    }
-    // Persistence HEALTH, which the re-arm above cannot express on its own: `persistPending`
-    // is equally true for ordinary dirtiness, and `persistPendingReason` still carries the
-    // original set-site string because the re-arm never rewrites it. The overflow preflight
-    // reads this synchronously to decide whether auto-applying a queue it cannot persist-first
-    // is safe (§9 rule 7). Cleared on the first success, so health recovers by itself.
-    state.persistFailedOutstanding = !ok
 }
 
 /**

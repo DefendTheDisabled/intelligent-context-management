@@ -42,8 +42,8 @@ const config = () => { const value = deepCloneConfig(defaultConfig); value.snaps
 const owner = (core: ReturnType<typeof createFake>, cfg = config(), isSubagent = async (_id: typeof SESSION) => false) =>
     createIcmV2Owner({ context: core.domain }, {
         config: cfg, enrollmentReady: () => true, isSubagent,
-        reader: { restore: async () => {}, operationSurvives: async () => true },
-        hooks: FOUNDATION_OWNER.hooks, invalidatePlaceholders() {}, queueDropped() {}, log() {}, warn() {},
+        reader: { restore: async () => {}, operationsSurvive: async (_id, ops) => ops.map(() => true) },
+        hooks: FOUNDATION_OWNER.hooks, invalidatePlaceholders() {}, queueDropped() {}, log() {},
     })
 
 test("P2 W1: return uses cold restore, never the retained warm phase, queue or anchor", async () => {

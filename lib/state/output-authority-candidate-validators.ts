@@ -73,7 +73,7 @@ export function candidateCommitRefusalAgentText(): string {
  * WHY OPT-IN RATHER THAN CLASS-WIDE. The repair-home assessment's blast-radius table proposed
  * the split at the constructor for every throw. Census refused that: this class is raised from
  * 106 sites across six modules, including `output-authority-migration-candidate.ts` (load and
- * restore) and `output-authority-fork-candidate.ts` (fork projection). Those are not commit-stage
+ * restore) and the v1 fork projection ICM 3.x has since removed. Those are not commit-stage
  * failures — there is no batch, no staged queue, and no compress to clear — so giving them
  * "clear the compress operations" would offer a move the product would reject, which is exactly
  * the failure L10f's item 3 removed. The capability lives on the class so a later commit-stage

@@ -156,11 +156,9 @@ export function createIcmV2RequestDriver(options: {
     const logger = (id: Session.ID) => options.logger.forSession(id)
     const floorProposal = (batch: Awaited<ReturnType<OwnerHooks["floor"]>>["commit"]) =>
         batch && { base: batch.base, records: batch.records.map((record) => record.id), retired: [...(batch.retire ?? [])] }
-    type FloorTrace = { mode: "prepare" | "late"; revision: number;
-        commit: ReturnType<typeof floorProposal>; fallback: ReturnType<typeof floorProposal> }
-    // XR-5: proposals, never acceptance evidence. Keep the last two returns since
-    // prepared (late + prepare); no bodies, state blobs or request objects.
-    const floorReturns = new Map<Session.ID, FloorTrace[]>()
+    // XR-5: proposals, never acceptance evidence. Only whether each of the last two returns
+    // since prepared (late + prepare) proposed a batch, for v1's prevention-failed warning.
+    const floorReturns = new Map<Session.ID, { mode: "prepare" | "late"; proposed: boolean }[]>()
     const entryFor = (id: Session.ID) => {
         if (!options.active()) return undefined
         const entry = options.getSlot(id)
@@ -559,10 +557,11 @@ export function createIcmV2RequestDriver(options: {
         async floor(input) {
             const entry = entryFor(input.sessionID), policy = entry?.policy
             const result = await options.accounting.floor(input)
-            const trace = { mode: input.mode, revision: input.revision,
-                commit: floorProposal(result.commit), fallback: floorProposal(result.fallback) }
-            floorReturns.set(input.sessionID, [...(floorReturns.get(input.sessionID) ?? []), trace].slice(-2))
-            logger(input.sessionID).debug("ICM floor returned", { floorReturn: JSON.stringify(trace) })
+            const returned = { mode: input.mode, proposed: !!(result.commit || result.fallback) }
+            floorReturns.set(input.sessionID, [...(floorReturns.get(input.sessionID) ?? []), returned].slice(-2))
+            // The one debug line at the floor's return; the floor runs only above its trigger.
+            logger(input.sessionID).debug("ICM floor returned", { floorReturn: JSON.stringify({ mode: input.mode,
+                revision: input.revision, commit: floorProposal(result.commit), fallback: floorProposal(result.fallback) }) })
             if (!result.commit && !result.fallback && entry && policy && current(input.sessionID, entry, policy) &&
                 policy.lastOverflowProjection?.projectedTokens === input.projected) warnOverflow(policy)
             return result
@@ -576,7 +575,6 @@ export function createIcmV2RequestDriver(options: {
             logger(input.sessionID).debug("Prepared observed", {
                 assistantMessageID: input.assistantMessageID, attempt: input.attempt,
                 revision: input.revision, floor: input.floor && JSON.stringify(input.floor),
-                ownFloorReturns: JSON.stringify(ownFloorReturns),
             })
             const entry = entryFor(input.sessionID)
             const frame = entry && drafts.get(entry)
@@ -598,7 +596,7 @@ export function createIcmV2RequestDriver(options: {
             }
             const state = entry.policy!
             if (input.floor?.accepted === "none" && ownFloorReturns.some((returned) => returned.mode === input.floor!.mode &&
-                (returned.commit || returned.fallback))) warnOverflow(state)
+                returned.proposed)) warnOverflow(state)
             const probe = probes.get(input.request)
             probes.delete(input.request)
             if (probe?.row === input.assistantMessageID && probe.attempt === input.attempt)

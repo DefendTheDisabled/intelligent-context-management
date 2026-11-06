@@ -11,21 +11,19 @@
  *
  * THE LOAD-BEARING TEST IS THE OVERFLOW ONE. `postManagementBaseline` was ruled out precisely
  * because it misses the overflow path, so a replacement that repeated that omission would fail
- * IDENTICALLY while looking correct. The whole point of homing the counter on
- * `installStagedQueue` is that both paths funnel through it — `execute.ts:371` and overflow's
- * `hooks.ts:460` — and the test below drives the REAL overflow entry point rather than asserting
- * the claim from the call graph.
+ * IDENTICALLY while looking correct. In v1 both paths funnelled through `installStagedQueue`.
+ * In ICM 3.x the overflow path is the v2 floor, which advances the counter on adoption
+ * (`host/v2/floor.ts` `consumeQueue`); its apply/decline pair now lives in
+ * `host-v2-floor.test.ts` (see section A below), driven through the REAL floor entry point.
  *
  * The mutation that must kill it: gate the increment so only the explicit path advances it. That
- * is the `postManagementBaseline` failure mode reintroduced, and if the overflow assertion here
- * survives it, this file is not testing what it claims to.
+ * is the `postManagementBaseline` failure mode reintroduced.
  */
 
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createTestSessionState as createSessionState, establishTestAcceptedReading, TEST_ORDINARY_READING } from "./ordinary-epoch-fixture.js"
+import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
-import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import {
     captureScopeIdentity,
     membersStillResolve,
@@ -34,117 +32,18 @@ import {
 } from "../lib/commands/enumerate.js"
 import type { SessionState } from "../lib/state/types.js"
 
-const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
-
-function makeConfig(): any {
-    return {
-        compactionAuto: false,
-        contextAwareness: {
-            enabled: true,
-            overflowProtection: { enabled: true },
-            stepProtection: 0,
-        },
-    }
-}
-
-function messages(): any[] {
-    return [
-        { info: { id: "u1", role: "user", time: { created: 100 } }, parts: [{ type: "text", text: "go" }] },
-        {
-            info: {
-                id: "a1",
-                role: "assistant",
-                providerID: TEST_ORDINARY_READING.providerId,
-                modelID: TEST_ORDINARY_READING.modelId,
-                time: { created: 200 },
-                tokens: { input: 49_900, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
-            },
-            parts: [
-                { type: "step-finish", id: "sf1" },
-                {
-                    type: "tool",
-                    id: "p-c1",
-                    callID: "c1",
-                    tool: "read",
-                    state: { status: "completed", input: {}, output: "raw" },
-                },
-            ],
-        },
-    ]
-}
-
-/** The overflow fixture, matching `overflow-health-gate.test.ts`'s own seeded shape. */
-function seededWithQueue(): SessionState {
-    const state = createSessionState()
-    state.sessionId = "ses_cp047_restart"
-    state.modelContextLimit = 200_000
-    state.contextAwareness.lastTokenCount = 50_000
-    establishTestAcceptedReading(state, messages()[1])
-    stageOperation(state, {
-        tool: "prune",
-        callIDs: ["c1"],
-        plannedDelta: 400,
-        origins: new Map(),
-    } as any)
-    return state
-}
-
 // ============================================================================
-// A. The signal advances on the AUTONOMOUS OVERFLOW path — the load-bearing case.
+// A. The signal advances on application, not on staging.
+//
+// ICM 3.x: the load-bearing OVERFLOW pair (advance on autonomous application; no advance on a
+// declined one) drove v1's `applyQueueOnOverflowPreflight`, removed from this line. Both halves
+// are now asserted on the v2 floor, whose adoption advances the signal (`host/v2/floor.ts`
+// `consumeQueue`): `host-v2-floor.test.ts` "real v1 T0 + withholding: proved adoption ..."
+// (+1) and "T0 refusal falls back to independently priced withholding ..." (unchanged). The
+// explicit path advances it through the shared `installStagedQueue`.
 // ============================================================================
 
-describe("CP-ctx-047 §4.3 — the application signal covers the OVERFLOW path", () => {
-    it("advances when overflow auto-applies the queue", () => {
-        const state = seededWithQueue()
-        const before = state.queueApplicationGeneration
-
-        const applied = applyQueueOnOverflowPreflight(
-            state,
-            makeConfig(),
-            noopLogger,
-            messages(),
-            new Set<string>(),
-        )
-
-        assert.notEqual(
-            applied,
-            null,
-            "FIXTURE GUARD: overflow really DID auto-apply. If it declined, the counter would " +
-                "correctly not advance and this test would pass for the wrong reason — which is " +
-                "exactly how a signal that misses overflow looks when it is never exercised",
-        )
-        assert.equal(
-            state.queueApplicationGeneration,
-            before + 1,
-            "THE LOAD-BEARING ASSERTION. `postManagementBaseline` was rejected for missing this " +
-                "path; a replacement homed at the explicit caller instead of the shared " +
-                "`installStagedQueue` would fail here and nowhere else",
-        )
-    })
-
-    it("does NOT advance when overflow DECLINES to apply — the conjugate", () => {
-        const state = seededWithQueue()
-        state.persistFailedOutstanding = true // §9 rule 7: decline, withhold instead
-        const before = state.queueApplicationGeneration
-
-        const applied = applyQueueOnOverflowPreflight(
-            state,
-            makeConfig(),
-            noopLogger,
-            messages(),
-            new Set<string>(),
-        )
-
-        assert.equal(applied, null, "FIXTURE GUARD: the health gate really did decline")
-        assert.equal(
-            state.queueApplicationGeneration,
-            before,
-            "NEGATIVE CONTROL: a declined application is not an application. Without this the " +
-                "positive above could be satisfied by a counter that advanced on every preflight " +
-                "attempt rather than on application",
-        )
-    })
-
+describe("CP-ctx-047 4.3 - the application signal is not a staging signal", () => {
     it("STAGING alone does not advance it — §10.3 control 3's `staged is not unusable`", () => {
         const state = createSessionState()
         state.sessionId = "ses_cp047_restart"

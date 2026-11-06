@@ -17,6 +17,7 @@ import { currentLogRoot } from "../lib/log-root.js"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { __resetLogSweepForTests, handleLogSweep } from "../lib/commands/log-sweep.js"
 import { createIcmIpcServer } from "../lib/ipc-server.js"
+import { ipcNativeStub } from "./ipc-native-stub.js"
 
 // The runner's preload owns all TEMP/XDG homes; no live OpenCode instance is used.
 delete process.env.OPENCODE_CONFIG_DIR
@@ -244,24 +245,21 @@ describe("CP-ctx-079 C1 — host-safe reporting", () => {
             },
         }
         try {
+            // v2 has no automatic v1 `app.log` reporter: the activation supplies the channel.
+            const stub = ipcNativeStub(new Map())
             const server = createIcmIpcServer({
-                sessions: new Map(),
+                native: stub.native,
                 config: config(),
                 logger: quiet,
-                client: {
+                client: {},
+                maintenanceReporter: createMaintenanceReporter({
                     app: {
                         log: async (input: any) => {
                             messages.push(input.body.message)
                             return { data: true }
                         },
                     },
-                    session: {
-                        async messages() {
-                            fetched += 1
-                            throw new Error("not allowed")
-                        },
-                    },
-                },
+                } as any),
             })
             const reply = await fetch(
                 new Request("http://127.0.0.1:9999/command", {
@@ -279,7 +277,7 @@ describe("CP-ctx-079 C1 — host-safe reporting", () => {
             await tick()
             assert.equal(terminal.mock.callCount(), 0)
             assert.ok(messages.some((line) => /failure\(s\) this sweep/.test(line)))
-            assert.equal(fetched, 0)
+            assert.equal(stub.calls.readMessages + stub.calls.getState, 0)
             assert.doesNotMatch(result.message, /stderr/)
         } finally {
             ;(globalThis as any).Bun = priorBun

@@ -688,7 +688,8 @@ export function withBoundEffects(
         // subtraction in a separate arithmetic home, and re-audit 4 measured exactly what such
         // homes leave behind: it corrected `totalDelta` only, so the candidate's
         // pre/post-anchor partitions and its credit still carried the covered operation —
-        // `applyQueueOnOverflowPreflight` consumed those unreduced V2 deltas (99,371 against a
+        // v1's `applyQueueOnOverflowPreflight` (since removed from the 3.x line) consumed those
+        // unreduced V2 deltas (99,371 against a
         // correct 99,483) and the degraded install persisted 629 credit where 517 was owed.
         //
         // `computeQueueApplication` now derives every candidate quantity from

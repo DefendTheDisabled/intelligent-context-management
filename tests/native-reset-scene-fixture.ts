@@ -41,9 +41,9 @@ export async function nativeResetScene(mode: "optimize" | "cyclic" | "compact", 
             invoker: authority.invoker, check: authority.beforeInstall,
             persistCandidate: (candidate) => authority.persistCandidate("reset", candidate) })
         assert.equal(result.success, true, result.message)
-        const after: any = { tool: "shell", status: "completed", sessionID: h.sid, id: callID,
+        const after: any = { tool: "shell", status: "completed", sessionID: h.sid, messageID, id: callID,
             result: { content: result.message, metadata: { truncated: false } } }
-        assert.equal(appendNativeShellReset(after, new Map([[h.sid, state]]), h.toolContext.logger), true)
+        assert.equal(appendNativeShellReset(after, (id) => (id === h.sid ? state : undefined), h.toolContext.logger), true)
         const stored: string = after.result.content
         await h.complete(messageID, undefined, [tool(callID, stored, "shell", { command: "icm-cmd reset" })])
         return { h, state, messageID, callID, stored }

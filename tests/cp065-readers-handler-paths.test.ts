@@ -20,9 +20,9 @@ import { rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createCommandExecuteHandler, computeUsableCapacity, applyQueueOnOverflowPreflight } from "../lib/hooks.js"
-import { deriveCurrentCompressionSnapshot } from "../lib/messages/apply-management"
-import { readTransformInput } from "../lib/request-context"
+import { createCommandExecuteHandler } from "../lib/hooks.js"
+import { pinnedV1 } from "./instruments/icm3-pinned-v1"
+import { fixtureRequestContext } from "./kernel-step-fixture"
 import { selectReplayedRequestModel } from "../lib/messages/replayed-reasoning"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { createSessionState } from "../lib/state/state.js"
@@ -294,14 +294,15 @@ async function prepare(
     // The caller declares the current catalog facts; the kernel fixture does not
     // recreate v1 catalog hydration. Historical identity is still accepted only
     // by the real provider-reading/provenance path below.
-    const current = selectReplayedRequestModel(messages, readTransformInput(input).servingModel)
+    const current = selectReplayedRequestModel(messages, fixtureRequestContext(input).servingModel)
     if (current) {
         state.modelLimitsFor = { providerId: current.providerID, modelId: current.modelID,
             apiModelId: current.modelID === MODEL_B ? "api-b" : "api-a" }
         state.modelContextLimit = h.limit.context
         state.modelOutputLimit = h.limit.output
         state.modelInputLimit = h.limit.context - h.limit.output
-        state.contextAwareness.usableCapacity = computeUsableCapacity({ limit: h.limit }, config.compactionReserved)
+        // Pinned v1's derivation (v1 catalog block retired, necessity R1; v2 takes Core's ceiling).
+        state.contextAwareness.usableCapacity = (await pinnedV1(["lib/hooks.ts"])).computeUsableCapacity({ limit: h.limit }, config.compactionReserved)
     }
     const output = { messages: structuredClone(messages) }
     await createChatMessageTransformHandler(
@@ -497,8 +498,7 @@ describe("CP-ctx-065 P19 — Core labels and raw targets inside an open native p
 const IDENTITY_B = { providerId: PROVIDER, modelId: MODEL_B, apiModelId: "api-b" }
 const START_STATE = "SESSION START STATE ".repeat(50)
 const OPENING = "OPENING INSTRUCTION ".repeat(20)
-const BIG_READ = "FILE LINE ".repeat(6_000)
-/** Small enough that a2's later read crosses overflow's trigger; the opening steps stay below it. */
+/** A small model window (sized for the retired overflow arm); the opening steps stay below capacity. */
 const F_LIMIT = { context: 12_000, output: 2_000 }
 const FIRST_TOKENS = {
     positive: { input: 900, output: 500, reasoning: 0, cache: { read: 0, write: 0 } },
@@ -514,7 +514,6 @@ const initPart = tool("a2", "call-init", "bash", "Management phase initiated.", 
 })
 const compressPart = tool("a2", "c-cmp", "compress", "")
 const executePart = tool("a2", "c-exec", "execute-management", "")
-const readPart = tool("a2", "c-read", "read", BIG_READ, { filePath: "/w/big.txt" })
 const allText = (message: any): string =>
     (message.parts ?? [])
         .filter((p: any) => p?.type === "text" && typeof p.text === "string")
@@ -576,15 +575,10 @@ async function compactEntryAndStage(shape: FirstShape, summary: string, explicit
     return { config, state, log, writes, h, staging }
 }
 
-/** R47 kernel fixed-tier witness: invoke the real retained queue applier directly,
- * not a resurrected host writer. The actual Core floor/receipt/disclosure chain is
- * separately covered by R47 reset-floor and stored-overflow component tests. */
-async function overflowStep(f: Awaited<ReturnType<typeof compactEntryAndStage>>): Promise<any[]> {
-    f.h.stored[3] = assistant("a2", 3, [initPart, compressPart, readPart])
-    applyQueueOnOverflowPreflight(f.state, f.config, f.log.logger, f.h.stored,
-        deriveCurrentCompressionSnapshot(f.state, f.h.stored).view.omittedMessageIds)
-    return prepare(f.state, f.config, f.h, f.log, f.h.stored, h4("a3", "refuse", f.writes))
-}
+// The overflow arm's applier was v1's tier zero (`applyQueueOnOverflowPreflight`), removed from
+// the 3.x line. The fixed-tier reader asserted below does not depend on which path installed the
+// application, so its cases run through explicit execute (the live v2 `execute-management` tool);
+// the v2 floor's own application/receipt/disclosure chain is host-v2-floor's and R47's.
 async function explicitStep(f: Awaited<ReturnType<typeof compactEntryAndStage>>) {
     const executed = await createExecuteTool(toolEnv(f.state, f.config, f.h, f.log)).execute(
         {},
@@ -606,10 +600,10 @@ const counted = (state: any, body: string): number => {
     return n as number
 }
 
-describe("CP-ctx-065 §7.4 — the first reading after a compact manual entry, on both application paths", () => {
-    for (const path of ["explicit", "overflow"] as const) {
+describe("CP-ctx-065 §7.4 — the first reading after a compact manual entry, through an applied queue", () => {
+    for (const path of ["explicit"] as const) {
         it(`POSITIVE INPUT SIDE (${path}): the application runs, and \`fixed\` is the first reading minus the opening text and the start state, before and after it`, async () => {
-            const f = await compactEntryAndStage("positive", "SHORT SUMMARY", path === "explicit")
+            const f = await compactEntryAndStage("positive", "SHORT SUMMARY", true)
             assert.match(await f.staging, /^Queued compress/)
             const expected =
                 FIRST_TOKENS.positive.input -
@@ -623,24 +617,11 @@ describe("CP-ctx-065 §7.4 — the first reading after a compact manual entry, o
                 "the start state is subtracted once, with the opening",
             )
 
-            let request: any[]
-            if (path === "explicit") {
-                // The step of response a2 between staging and execution: the open phase renders its map.
-                await prepare(
-                    f.state,
-                    f.config,
-                    f.h,
-                    f.log,
-                    f.h.stored,
-                    h4("a2", "refuse", f.writes),
-                )
-                const run = await explicitStep(f)
-                assert.match(run.executed, /^Executed: 1 op/)
-                request = run.request
-            } else {
-                request = await overflowStep(f)
-                assert.equal(f.log.saw("Overflow queue-execution applied")[0]?.opCount, 1)
-            }
+            // The step of response a2 between staging and execution: the open phase renders its map.
+            await prepare(f.state, f.config, f.h, f.log, f.h.stored, h4("a2", "refuse", f.writes))
+            const run = await explicitStep(f)
+            assert.match(run.executed, /^Executed: 1 op/)
+            const request: any[] = run.request
             assert.equal(
                 request.some((m) => allText(m).includes(START_STATE.trim())),
                 false,
@@ -660,7 +641,7 @@ describe("CP-ctx-065 §7.4 — the first reading after a compact manual entry, o
         })
     }
 
-    it("ALL-ZERO USAGE: after a real compact entry, staging refuses and neither path applies anything or credits anything", async () => {
+    it("ALL-ZERO USAGE: after a real compact entry, staging refuses and execution applies nothing and credits nothing", async () => {
         const f = await compactEntryAndStage("allZero", "SHORT SUMMARY", true)
         assert.equal(f.state.ordinaryCounterEpoch, null)
         // No accepted reading, so overflow has no projection base either: nothing could cross its trigger.
@@ -670,17 +651,11 @@ describe("CP-ctx-065 §7.4 — the first reading after a compact manual entry, o
 
         const { executed, request } = await explicitStep(f)
         assert.match(executed, /^Queue is empty/)
-        const overflowRequest = await overflowStep(f)
-        assert.equal(f.log.saw("Overflow queue-execution applied").length, 0)
-        assert.equal(f.state.overflowQueueAppliedThisStep, undefined)
-        for (const rendered of [request, overflowRequest])
-            assert.equal(
-                rendered.some(
-                    (m) => m.info.id === "n_ctx" && allText(m).includes(START_STATE.trim()),
-                ),
-                true,
-                "the start state is still in the request, unchanged",
-            )
+        assert.equal(
+            request.some((m) => m.info.id === "n_ctx" && allText(m).includes(START_STATE.trim())),
+            true,
+            "the start state is still in the request, unchanged",
+        )
         assert.equal(f.state.capacityManagementOccurred, false, "no credit")
         assert.equal(f.state.stats.totalManageTokens, 0, "no managed-token credit")
     })
@@ -697,12 +672,12 @@ describe("CP-ctx-065 §7.4 — the first reading after a compact manual entry, o
         ["smaller", "S".repeat(40), -1],
         ["larger", "L".repeat(2_000), 1],
     ] as const) {
-        it(`OUTPUT ONLY, NO INPUT SIDE (overflow): applied before the first positive reading, a ${label} summary than the start state leaves \`fixed\` ${sign < 0 ? "low" : "high"} by exactly what replaced it minus the start state`, async () => {
+        it(`OUTPUT ONLY, NO INPUT SIDE (applied): applied before the first positive reading, a ${label} summary than the start state leaves \`fixed\` ${sign < 0 ? "low" : "high"} by exactly what replaced it minus the start state`, async () => {
             const SYSTEM = 600
-            const f = await compactEntryAndStage("outputOnly", summary, false)
+            const f = await compactEntryAndStage("outputOnly", summary, true)
             assert.match(await f.staging, /^Queued compress/)
-            const request = await overflowStep(f)
-            assert.equal(f.log.saw("Overflow queue-execution applied")[0]?.opCount, 1, "admitted")
+            const { executed, request } = await explicitStep(f)
+            assert.match(executed, /^Executed: 1 op/, "admitted")
 
             // What the application left in the start state's place: one summary, before u1.
             assert.equal(
@@ -788,11 +763,19 @@ describe("CP-ctx-065 §7.4 — the notices column follows stored history across 
         )
 
         const handler = createCommandExecuteHandler(
-            h.client,
-            new Map([[SES, state]]),
+            {
+                client: h.client,
+                getState: (id) => (id === SES ? state : undefined),
+                readMessages: async (id) => {
+                    const response = await h.client.session.messages({ path: { id } })
+                    return response.data ?? response
+                },
+                sweep: async () => {
+                    throw new Error("sweep is not under test")
+                },
+            },
             log.logger,
             config,
-            "",
         )
         await handler(
             { command: "icm", sessionID: SES, arguments: "context" },

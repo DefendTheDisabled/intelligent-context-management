@@ -2,11 +2,16 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { productionFixture, observe, message, cold } from "./cp054-production-fixture.js"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
-import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
-import { sumRemovedMessages } from "../lib/tools/compress.js"
+import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
+import { measureMessageTokensFor, sumRemovedMessages } from "../lib/tools/compress.js"
 import { createPruneTool } from "../lib/tools/prune.js"
-import { projectOverflow } from "../lib/messages/overflow-protection.js"
-import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
+import { projectOverflow, resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection.js"
+import { cloneStateForValuation } from "../lib/tools/projection-queue-valuation.js"
+import { prepareDegradedCommitCandidate, prepareStagedQueue, valueQueueApplication } from "../lib/state/staged-queue.js"
+import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind.js"
+import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
+import { capturePreApplyEvidence } from "../lib/state/reset-eligibility.js"
+import { projectPostInstallState } from "../lib/tools/execute.js"
 
 /**
  * Gate C re-audit 4 — SYNCHRONOUS subsumption, per target, through ONE derivation.
@@ -15,7 +20,7 @@ import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
  *
  * C4-B1 — the correction reached the compiled bound effects and a late degraded wrapper, but not
  * the CANDIDATE aggregates. Those are not a private estimate: `applyQueueOnOverflowPreflight`
- * consumes the returned V2 arm directly, `installQueueApplication` credits from them when unbound,
+ * (v1's tier zero, since removed from the 3.x line) consumed the returned V2 arm directly, `installQueueApplication` credits from them when unbound,
  * and the detached persistence projection records the result. So a covered prune was counted twice
  * by overflow (99,371 against a correct 99,483) and persisted twice as lifetime credit (629 against
  * 517), surviving a cold restore.
@@ -131,25 +136,29 @@ describe("Gate C5 — per-target synchronous subsumption, one derivation, every 
             "lifetime credit is identical across routes — 629-vs-517 was the defect",
         )
 
-        // The overflow auto-apply path, through the REAL preflight producer.
+        // The overflow tier-zero path. ICM 3.x: v1's `applyQueueOnOverflowPreflight` was removed
+        // from this line; this runs the v2 floor's exact tier-zero chain (`host/v2/floor.ts`
+        // `projectQueue`) on a valuation clone, as the floor does, through its projected install.
         const f = await fixture()
         const real = preBatch(f)
         const { compress } = await stageSubsumedPair(f)
-        // Force the projection across the trigger so the queue is genuinely consumed.
-        f.state.modelContextLimit = f.state.modelInputLimit = 1_000
-        f.state.contextAwareness.usableCapacity = 1_000
-        const applied: any = applyQueueOnOverflowPreflight(
-            f.state,
-            f.config,
-            f.logger,
-            f.raw,
-            new Set<string>(),
-        )
-        assert.ok(applied, "fixture: the real overflow trigger was open and consumed the queue")
-        assert.equal(f.state.stagedOps.length, 0, "fixture: the queue really applied")
-        // The V2 arm overflow subtracts. Pre-fix these were 629; the compress alone earns 517.
+        const local = cloneStateForValuation(f.state)
+        const prepared = prepareStagedQueue(local, f.raw, f.logger, measureMessageTokensFor(local, new Set()))
+        const commitBoundary = resolveRequestTailBoundary(f.raw)
+        assert.ok(commitBoundary, "fixture: the request tail resolves")
+        const valuation = { countSummaryTokens: (summary: string) => countBody(activeOrdinaryCounter(local), summary),
+            valueCertifiedSiblings: createCertifiedSiblingValuer(local, f.raw) }
+        const bound = bindPreparedQueue({ state: local, messages: f.raw, prepared,
+            currency: resolveQueueCurrencyIdentity(local, f.config, f.raw), commitBoundary, ...valuation,
+            path: "overflow-preflight", logger: f.logger })
+        const ready = prepareDegradedCommitCandidate(local, prepared, bound)
+        const applied = valueQueueApplication(ready, bound, valuation, f.logger)
+        const evidence = capturePreApplyEvidence(local, f.config.contextAwareness.thresholds.managementPhase, "overflow")
+        const projected = projectPostInstallState(local, ready, bound, Date.now(), evidence, f.config, f.raw, applied, () => {})
+        assert.equal(projected.stagedOps.length, 0, "fixture: the queue really applied")
+        // The arm overflow subtracts. Pre-fix these were 629; the compress alone earns 517.
         const compressOnly = compress.liveRemoved - compress.newSummaryTokens
-        assert.equal(applied.preAnchorDelta, compressOnly, "overflow's V2 excludes the covered prune")
+        assert.equal(applied.preAnchorDelta, compressOnly, "overflow's arm excludes the covered prune")
         // CP-ctx-058 L6b RETIRED the legacy twin of the line above — `applied.legacyPreAnchorDelta
         // === compress.legacyTokens.removed - compress.legacyTokens.summary`. §5.5 row 3 removes
         // the operation's per-target legacy valuation and `StagedApplicationEffects` loses its
