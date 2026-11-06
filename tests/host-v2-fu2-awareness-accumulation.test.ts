@@ -13,6 +13,7 @@ import { pinnedV1 } from "./instruments/icm3-pinned-v1"
  * Witness found by the fu1 review (Associate-GPT ses_e4f7a9753ffenJxhQVb4vZF938), made a test here.
  */
 const MODEL = { providerID: "openai", id: "gpt-6.1-sol", api: { id: "gpt-6.1-sol" } }
+const FIXTURE_MODEL = { providerID: MODEL.providerID, id: MODEL.id } as any
 const change = (enabled: boolean) => (config: any) => {
     config.contextAwareness.enabled = enabled
     config.contextAwareness.thresholds.managementPhase = 0
@@ -37,7 +38,7 @@ async function v1Run(enabledAfterRestart: boolean) {
         else Object.assign(message.info, { providerID: MODEL.providerID, modelID: MODEL.id })
         return message
     }
-    const history = initialInputs().map(encode)
+    const history: any[] = initialInputs().map(encode)
     history[3].info.tokens = usage(10000)
     const sid = history[0].info.sessionID
     const fresh = async () => {
@@ -69,7 +70,7 @@ async function v1Run(enabledAfterRestart: boolean) {
 }
 
 async function nativeRun() {
-    const h = await createA3Fixture({ carrier: "refuse", initialTotal: 10000, model: { providerID: MODEL.providerID, id: MODEL.id }, change: change(false) })
+    const h = await createA3Fixture({ carrier: "refuse", initialTotal: 10000, model: FIXTURE_MODEL, change: change(false) })
     let snapshot: ReturnType<typeof h.core.drive.snapshot>, off: ReturnType<typeof fields>, saved: number | null
     try {
         await h.prepare("msg_fu2_off_first")
@@ -79,7 +80,7 @@ async function nativeRun() {
         saved = decodeIcmV2State((await h.core.domain.view(h.sid, { presented: false })).state).accumulationAnchor
         snapshot = structuredClone(h.core.drive.snapshot())
     } finally { await h.close() }
-    const resumed = await createA3Fixture({ snapshot: snapshot!, carrier: "refuse", model: { providerID: MODEL.providerID, id: MODEL.id }, change: change(true) })
+    const resumed = await createA3Fixture({ snapshot: snapshot!, carrier: "refuse", model: FIXTURE_MODEL, change: change(true) })
     try {
         await resumed.prepare("msg_fu2_on_restart")
         return { off: off!, saved: saved!, resumed: fields(resumed.state()) }
