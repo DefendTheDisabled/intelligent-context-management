@@ -2432,20 +2432,14 @@ export function hostAgentPermissions(opencodeConfig: unknown): HostAgentPermissi
     return result
 }
 
+/**
+ * Armed only by v1's config hook (`applyHostToolPermissions`, which left the 3.x line with the
+ * other v1-host orphans, necessity recheck N4). Nothing arms it on 3.x, so the branch below
+ * returns `config.hostPermissions` unchanged; v2 permission defaults are installed by
+ * `host/v2/activation-services.ts`. Kept, with `hostAgentPermissions`, pending the CP-075/078
+ * owners' v2-consumption decision.
+ */
 const pendingHostPermissions = new WeakMap<PluginConfig, { source: unknown; logger: Logger }>()
-
-/** CP-ctx-078: write ICM's rules now; arm first-use capture to include later hooks. */
-export function applyHostToolPermissions(
-    opencodeConfig: any,
-    config: PluginConfig,
-    logger: Logger,
-): void {
-    opencodeConfig.permission = {
-        ...(opencodeConfig.permission ?? {}),
-        ...hostToolPermissions(config.tools),
-    }
-    pendingHostPermissions.set(config, { source: opencodeConfig, logger })
-}
 
 /** Evaluate once per arming, at first use after the host's config-hook loop. */
 export function currentHostPermissions(config: PluginConfig): HostAgentPermissions {

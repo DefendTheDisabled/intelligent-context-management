@@ -16,7 +16,6 @@ import {
 import {
     emptyRemoval,
     guardRemovalApplication,
-    removalTotal,
     REMOVAL_GUARD_QUALIFIER,
     type RemovalComponents,
 } from "../lib/accounting/removal-guard.js"
@@ -538,7 +537,8 @@ describe("CP065 accounting producer → bind → persist → install → fresh r
         const staged = f.state.stagedOps[0]
         assert.equal(staged.tool, "compress")
         assert.ok(staged.removedComponents!.reasoning >= 500_000)
-        assert.equal(removalTotal(staged.removedComponents!), staged.liveRemoved)
+        const removed = staged.removedComponents!
+        assert.equal(removed.ordinary + removed.reasoning + removed.framing, staged.liveRemoved)
         const result = String(await f.execute())
         assert.ok(result.endsWith(REMOVAL_GUARD_QUALIFIER))
         assert.ok(f.state.contextAwareness.lastTokenCount! > 390_000)

@@ -11,15 +11,14 @@ import { storePreparedNotice } from "../lib/messages/stored-notices"
 import {
     beginNoticePreparation,
     containsIcmNotice,
-    observeNoticePresentation,
 } from "../lib/state/notice-delivery"
+import { observeNoticePresentation } from "./notice-presentation-fixture"
 import { computeReconciliation } from "../lib/messages/sync"
 import { applyContextUsageTransition } from "../lib/hooks"
 import { applyManagement } from "../lib/messages/apply-management"
 import { findLatestCompletedCompaction } from "../lib/state/compaction-timestamp"
 import { seedCurrentLegacyBlocks } from "./output-authority-fixtures"
 import { snapshotPersistedSessionState } from "../lib/state/persistence"
-import { reconcileInitControlRecord } from "../lib/state/init-control"
 import {
     evaluateResetEligibility,
     resolveManagementCapabilities,
@@ -383,71 +382,48 @@ describe("CP065 decision update — confirmed notice deletion and bounded depend
         assert.equal(state.noticeDelivery.successfulKeys.footer!.key, replacement.key)
     })
 
-    for (const opening of ["cli", "capacity"] as const) {
-        it(`${opening}: an undone opener restates only the LIVE phase after real init-control reconciliation`, async () => {
-            const { state, config } = await openManagement()
-            if (opening === "cli") {
-                state.initManagementUsedThisEpoch = true
-                state.initControlRecord = {
-                    invoker: {
-                        kind: "tool-call",
-                        messageId: "removed_bash_message",
-                        partId: "removed_bash_part",
-                        callId: "removed_init_call",
-                    },
-                    preCommandInitManagementUsedThisEpoch: false,
-                    checkpointEpoch: state.checkpointEpoch,
-                }
-            } else {
-                state.phaseReason = "capacity-threshold"
-            }
-            state.requestContext.responseID = "r_after_undo"
-            const raw = [user("new_turn"), assistant("older")]
-            beginNoticePreparation(state, raw)
-            assert.equal(
-                state.noticeDelivery.managementRestatement,
-                true,
-                "pre-accounting removal finds the lost opener",
-            )
-            assert.equal(
-                reconcileInitControlRecord(state, raw, logger),
-                opening === "cli" ? "restored-boundary-gone" : "absent",
-            )
-            reconcile(state, config, raw)
-            state.managementPhaseEntryThisStep = false
-            const restored = insertManagementContext(
-                state,
-                config,
-                logger,
-                raw,
-                undefined,
-                false,
-                undefined,
-                "CURRENT_TOPOLOGY",
-            )!
-            if (opening === "cli") {
-                assert.match(restored.text, /ICM · WORK PHASE/)
-                assert.ok(
-                    !restored.text.includes("MANAGEMENT PHASE · cycle"),
-                    "an orphaned CLI phase was actually closed",
-                )
-                assert.ok(!restored.text.includes("Management tools are licensed"))
-                assert.ok(!restored.text.includes("CURRENT_TOPOLOGY"))
-                assert.equal(state.initManagementUsedThisEpoch, false)
-            } else {
-                assert.match(restored.text, /ICM · MANAGEMENT PHASE · cycle 1/)
-                assert.match(restored.text, /Management tools are licensed/)
-                assert.ok(
-                    restored.text.includes("CURRENT_TOPOLOGY"),
-                    "a live opener's topology is restated with it",
-                )
-                assert.ok(
-                    !restored.text.includes("[context:"),
-                    "figure cadence remains ordinary, not forced by restatement",
-                )
-            }
-        })
-    }
+    // RETIRED (v1-only): the "cli" arm of "${opening}: an undone opener restates only the LIVE phase
+    // after real init-control reconciliation". It needs QF-4's init-management row
+    // (`reconcileInitControlRecord`) to close the orphaned CLI phase and restore the latch; that
+    // row left the 3.x line with the v1 repair set (necessity recheck N4). Native cover:
+    // host-v2-m1c "T-LIFE: revert repairs only deleted invoker; records die with author, policy
+    // history stays" and "M-4/S-2: compact used:true orphan closes despite an unchanged latch and
+    // announces all queue loss". The capacity arm stays: its reconciliation was a no-op
+    // ("absent"), so it runs unchanged without the call.
+    it("capacity: an undone opener restates only the LIVE phase", async () => {
+        const { state, config } = await openManagement()
+        state.phaseReason = "capacity-threshold"
+        state.requestContext.responseID = "r_after_undo"
+        const raw = [user("new_turn"), assistant("older")]
+        beginNoticePreparation(state, raw)
+        assert.equal(
+            state.noticeDelivery.managementRestatement,
+            true,
+            "pre-accounting removal finds the lost opener",
+        )
+        reconcile(state, config, raw)
+        state.managementPhaseEntryThisStep = false
+        const restored = insertManagementContext(
+            state,
+            config,
+            logger,
+            raw,
+            undefined,
+            false,
+            undefined,
+            "CURRENT_TOPOLOGY",
+        )!
+        assert.match(restored.text, /ICM · MANAGEMENT PHASE · cycle 1/)
+        assert.match(restored.text, /Management tools are licensed/)
+        assert.ok(
+            restored.text.includes("CURRENT_TOPOLOGY"),
+            "a live opener's topology is restated with it",
+        )
+        assert.ok(
+            !restored.text.includes("[context:"),
+            "figure cadence remains ordinary, not forced by restatement",
+        )
+    })
     it("unchanged raw history and a same-response re-preparation are silent, including an existing key", async () => {
         const { state, config } = setup()
         state.contextAwareness.managementPhaseActive = true

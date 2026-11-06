@@ -17,8 +17,8 @@
  *     `unavailable` — because A4's whole instruction where the reading/request relation is
  *     unresolved is to preserve that distinction rather than invent a modern current amount.
  *
- * The cache and `/icm context` cases drive the REAL producers (`syncToolCache`,
- * `refreshToolCacheValuation`, `analyzeTokens`) over a real `SessionState` whose registry carries
+ * The cache and `/icm context` cases drive the REAL producers (`syncToolCache`, `analyzeTokens`)
+ * over a real `SessionState` whose registry carries
  * the instrumented counter, so selection happens through the real decision rather than a stub.
  */
 
@@ -31,7 +31,7 @@ import {
     type OrdinaryBodyCounterDescriptor,
     type OrdinaryCounterRegistry,
 } from "../lib/accounting/ordinary-body-counter.js"
-import { syncToolCache, refreshToolCacheValuation } from "../lib/state/tool-cache.js"
+import { syncToolCache } from "../lib/state/tool-cache.js"
 import { analyzeTokens } from "../lib/commands/context.js"
 import { buildManagementActiveView } from "../lib/messages/target-classification.js"
 import { COUNTER_CAUSES, type CounterDecision } from "../lib/messages/context-observation.js"
@@ -308,7 +308,7 @@ describe("CP-058 L4 — tool cache, through the real producer", () => {
         )
         const active = buildManagementActiveView(state, messages, callIds)
         syncToolCache(state, cfg, noopLogger(), messages, new Set<string>(), active)
-        return { state, cfg, active }
+        return { state, cfg, active, messages }
     }
 
     it("values each cached output and records BOTH identities beside the amount", () => {
@@ -324,11 +324,14 @@ describe("CP-058 L4 — tool cache, through the real producer", () => {
 
     it("NEGATIVE CONTROL: re-valuing an unchanged table does not re-tokenize", () => {
         const i = instrument("p1")
-        const { state, active } = drive(i, [toolMessage("m1", "c1", "some output here", 1000)])
+        const { state, cfg, active, messages } = drive(i, [toolMessage("m1", "c1", "some output here", 1000)])
         const afterSync = i.calls()
         assert.ok(afterSync >= 1, "premise: the first pass actually counted")
 
-        refreshToolCacheValuation(state, active)
+        // v1 re-valued through its renderer's `refreshToolCacheValuation`, which left the 3.x line
+        // (necessity recheck N4). The policy view's next `syncToolCache` re-values every cached
+        // entry through the same shared rule (`valueOutput`), so it is the re-valuation here.
+        syncToolCache(state, cfg, noopLogger(), messages, new Set<string>(), active)
         assert.equal(
             i.calls(),
             afterSync,

@@ -36,11 +36,11 @@ import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
 import {
     isProvableProjectionBasis,
     projectionCurrency,
-    projectionWritebackBasis,
     recordDegradation,
-    recordProjectionWriteback,
     resolveTransactionCounter,
 } from "../lib/messages/overflow-currency.js"
+// v1 tier zero's O writeback, a test fixture since it left lib (necessity recheck N4).
+import { projectionWritebackBasis, recordProjectionWriteback } from "./overflow-writeback-fixture.js"
 import { markCounterUsed } from "../lib/accounting/basis-notice.js"
 import { buildOrdinaryCounterEpoch, hasStaleOrdinaryEpochOperation } from "../lib/state/ordinary-counter-epoch.js"
 import { setContextCount } from "../lib/state/context-count.js"

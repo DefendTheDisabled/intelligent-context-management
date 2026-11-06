@@ -1,7 +1,9 @@
 import { updateContextUsage, observeTerminalAssistant, preflightOverflowAccounting } from "../lib/hooks"
 import { resolveRequestMode } from "../lib/request-mode"
 import { effectiveDelivery, type RequestContext } from "../lib/request-context"
-import { beginNoticePreparation, observeNoticePresentation, recordRequestOnlyPresentation } from "../lib/state/notice-delivery"
+import { beginNoticePreparation, recordRequestOnlyPresentation } from "../lib/state/notice-delivery"
+// v1's host first-sight sample, a test fixture since it left lib (necessity recheck N4).
+import { observeNoticePresentation } from "./notice-presentation-fixture"
 import { syncToolCache } from "../lib/state/tool-cache"
 import { stepChronology, toolStepsByPartKey } from "../lib/state/utils"
 import { validateRestoredBaseline } from "../lib/state/post-management-baseline"

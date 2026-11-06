@@ -43,25 +43,14 @@ export function hasTokenizedAssistantUsage(
     return (tokens?.output ?? 0) > 0 || (tokens?.reasoning ?? 0) > 0
 }
 
-/** The newest assistant carrying a genuine tokenized reading — the message every accounting
- *  path selects, factored out so the F2 latch tests the SAME selection they do. */
-export function findNewestTokenizedAssistant(messages: WithParts[]): WithParts | null {
-    for (let i = messages.length - 1; i >= 0; i--) {
-        const msg = messages[i]
-        if (msg?.info?.role !== "assistant") continue
-        if (hasTokenizedAssistantUsage((msg.info as any).tokens)) return msg
-    }
-    return null
-}
-
 /**
  * INPUT-SIDE reading helpers (CP-ctx-047 D-8). The pair above answers "does this message carry a
  * completed GENERATION" (output/reasoning). This pair answers "does it carry a PROVIDER READING of
  * the input side" - a different question, with different arithmetic.
  *
- * They are exported together, and must be used together, for the same reason
- * `findNewestTokenizedAssistant` exists: a selector and the arithmetic measured on what it selects
- * have to ask the SAME question. `/icm context` previously asked two. It selected the session's
+ * They are exported together, and must be used together, for the same reason every accounting scan
+ * shares `hasTokenizedAssistantUsage` above: a selector and the arithmetic measured on what it
+ * selects have to ask the SAME question. `/icm context` previously asked two. It selected the session's
  * first reading on `input > 0 || cache.read > 0`, then measured `input + cache.read` - omitting
  * `cache.write` from BOTH. On a first request whose prefix is cache-written that drops most of the
  * fixed tier, which is precisely the case the tier exists to report; and a reading whose input side
@@ -184,52 +173,6 @@ function hasEarnedReadingAfter(messages: Iterable<WithParts>, cutoff: number): b
         if (typeof created === "number" && Number.isFinite(created) && created > cutoff) return true
     }
     return false
-}
-
-/**
- * The cutoff a session should carry given a message prefix it did not earn: the creation time
- * of the newest tokenized assistant in that prefix, or `undefined` when the prefix holds none.
- *
- * `undefined` is a real answer rather than a failure: with no tokenized assistant there is no
- * stale projection base to distrust, so the session will take its first reading against its
- * own view and needs no correction.
- *
- * ONE caller, and that is the point: the reduced-carry fork, the only site that ARMS. It arms
- * because dropping compression makes strictly more content render, so every reading in the
- * prefix — including the newest — measured a view that no longer exists.
- *
- * A fork of an already-armed session does NOT come here. It copies the cutoff verbatim, because
- * the cutoff is permanent provenance naming an instant and a fork preserves `time.created`, so
- * the ancestor's instant is directly comparable to the descendant's own messages. Re-deriving a
- * descendant cutoff from its prefix is what reclassified an honest post-cutoff reading as
- * inherited once the cutoff stopped being deleted on first evidence.
- */
-export function inheritedReadingCutoffFor(messages: WithParts[]): number | undefined {
-    const reading = findNewestTokenizedAssistant(messages)
-    // CP-ctx-056 §4.4 (R-6) — A PRESENT UNUSABLE READING IS NOT "NO READING".
-    //
-    // The two answers mean opposite things. No reading at all is a real `undefined`: there is no
-    // stale projection base to distrust, so the session takes its first reading against its own
-    // view and needs no correction (the paragraph above). A reading that EXISTS but whose
-    // creation time cannot be read is the opposite case — the stale base is there, the correction
-    // IS owed, and returning `undefined` would silently disarm the guard at exactly the moment it
-    // is needed. The former single expression collapsed both into `undefined`.
-    if (!reading) return undefined
-    const created = (reading.info as any)?.time?.created
-    // Non-negative safe integer, matching what destination validation requires of the value this
-    // produces (`migration.ts:703-708`) — so a cutoff that would be refused on arrival is refused
-    // at extraction instead of travelling. The decisive case is a present tokenized assistant with
-    // MISSING time; a negative finite value was already refused downstream, and is folded in here
-    // only so one domain governs both ends rather than two that must agree.
-    if (typeof created !== "number" || !Number.isSafeInteger(created) || created < 0) {
-        // Fixed and value-free: the caller's existing catch (`fork.ts:139-162`) reports that no
-        // inherited ICM state was written, leaves the source untouched and does not publish the
-        // target candidate. No new result union or user operation is needed.
-        throw new Error(
-            "Inherited reading has no usable creation timestamp; refusing reduced ICM state transfer.",
-        )
-    }
-    return created
 }
 
 /**

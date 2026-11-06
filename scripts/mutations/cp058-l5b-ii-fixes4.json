@@ -19,17 +19,6 @@
             ]
         },
         {
-            "id": "cb",
-            "description": "the writeback reconstructs its identity from the CURRENT route instead of recording the transaction's currency",
-            "file": "lib/messages/overflow-currency.ts",
-            "find": "        projectionIdentity: transaction?.currency.identity ?? null,",
-            "replace": "        projectionIdentity: transaction ? projectionCurrency({ from: \"route\", identity: transaction.identity, profile: transaction.currency.profile }).identity : null,",
-            "type": "type-1",
-            "expectKills": [
-                "a SECOND O writeback keeps bytes, so the third transform prices 2,404 and not 605"
-            ]
-        },
-        {
             "id": "cc",
             "description": "reconstruction rejects the NORMALIZED identity this module itself emits, so a factor-1 incumbent is born unprovable",
             "file": "lib/messages/overflow-currency.ts",
@@ -239,18 +228,6 @@
             "type": "type-1",
             "expectKills": [
                 "a DERIVED successor carries its predecessor's basis WHOLE, scope included"
-            ]
-        },
-        {
-            "id": "bg",
-            "description": "RE-RUN: the O writeback records no consumed reasoning",
-            "file": "lib/messages/overflow-currency.ts",
-            "find": "        consumedReasoning,",
-            "replace": "        consumedReasoning: 0,",
-            "type": "type-1",
-            "expectKills": [
-                "an O writeback records overflow origin, P, counted scope and the reasoning it consumed",
-                "a derived successor with NO fresh reading keeps O's basis and does not re-consume reasoning"
             ]
         },
         {

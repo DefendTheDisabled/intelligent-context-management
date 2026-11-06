@@ -41,7 +41,6 @@ import {
     projectOverflow,
     resolveOverflowAnchorIndex,
 } from "../lib/messages/overflow-protection.js"
-import { inheritedReadingCutoffFor } from "../lib/token-utils.js"
 import { productionFixture } from "./cp054-production-fixture.js"
 
 /** P (bytes) != E (unscaled legacy) - the population activation exists to serve. */
@@ -110,7 +109,14 @@ async function anchorFixture(
         // cutoff necessarily also carries a tokenized assistant: the pre-anchor set the superseded
         // rule built was non-empty EXACTLY when the projection was full-projecting. Every forked
         // session was in this state until it earned its own reading.
-        const cutoff = inheritedReadingCutoffFor(f.raw)
+        //
+        // 3.x: that producer left with v1's fork custody island (CP-ctx-074 2.13; its last
+        // definition, `inheritedReadingCutoffFor`, went in necessity recheck N4), and a cutoff now
+        // reaches state only through the kept v1 restore (M3 converter input). Its DEFINED value is
+        // derived here through the live anchor scan, which selects with the identical predicate
+        // (`hasTokenizedAssistantUsage`, newest first), so the reachability argument is unchanged.
+        const cutoffReading = f.raw[findLastTokenizedAssistantIndex(f.raw)]
+        const cutoff: number | undefined = (cutoffReading?.info as any)?.time?.created
         assert.ok(
             cutoff !== undefined,
             "fixture premise: the production producer found an inherited reading to arm the cutoff from",

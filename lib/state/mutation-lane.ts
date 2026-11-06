@@ -72,7 +72,12 @@ const heldSessions = new AsyncLocalStorage<ReadonlySet<string>>()
 /** Per-session tail of the serialized chain. Never rejects; failures are absorbed. */
 const laneTails = new Map<string, Promise<void>>()
 
-/** Sessions whose install threw (F-79). Live state may be inconsistent with the sidecar. */
+/**
+ * Sessions whose install threw (F-79). Live state may be inconsistent with what was persisted.
+ * On the 3.x line nothing reloads or clears a poisoned lane: v1's transform reload and its
+ * `clearLanePoison` left with the v1 host (necessity recheck N4), and `retireLane` has no caller,
+ * so the session refuses further mutations for the rest of the process.
+ */
 const poisonedLanes = new Map<string, unknown>()
 
 /**
@@ -204,29 +209,6 @@ export function runLocalMutation<T>(sessionId: string, fn: () => Promise<T> | T)
 /** True while the given session's lane is held by the current async execution. */
 export function isLaneHeld(sessionId: string): boolean {
     return heldSessions.getStore()?.has(sessionId) === true
-}
-
-export function isLanePoisoned(sessionId: string): boolean {
-    return poisonedLanes.has(sessionId)
-}
-
-/**
- * Clear the tombstone after live state has been reloaded from the authoritative sidecar.
- *
- * OBLIGATION DISCHARGED — F-79 recovery is wired. ML-3 requires that an unexpected
- * installation exception "tombstones the lane and aborts model work until live state reloads
- * from the authoritative sidecar". The tombstone half is implemented above; the RELOAD half
- * landed with the persistence sub-wave, and `hooks.ts` now calls it — `isLanePoisoned` gates
- * a `restoreFromPersistence` + `clearStagedOps` + `clearLanePoison` sequence, sited in the
- * transform because that is the last point before a request is built, so no model request is
- * ever constructed from state known to diverge.
- *
- * The tombstone clears ONLY on a successful reload; a failed reload leaves the lane poisoned
- * and every later mutation keeps failing closed. That remains the safe direction, but it is
- * now the fallback rather than the standing condition.
- */
-export function clearLanePoison(sessionId: string): void {
-    poisonedLanes.delete(sessionId)
 }
 
 /** Drop a retired session's lane bookkeeping. Does not wait for in-flight work. */

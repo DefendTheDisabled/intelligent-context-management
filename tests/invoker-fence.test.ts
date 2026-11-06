@@ -1,7 +1,6 @@
 import { describe, it, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
 import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
-import { resolveInvokerBoundary } from "../lib/state/invoker-boundary.js"
 import { runExclusive, __resetLanesForTests } from "../lib/state/mutation-lane.js"
 import { createIcmIpcServer } from "../lib/ipc-server.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
@@ -134,58 +133,11 @@ function stagedState(): any {
     return state
 }
 
-describe("CP-038 1f — invoker boundary resolution (QF-2)", () => {
-    it("resolves the unique Bash tool-call part naming the invoking callID", () => {
-        const boundary = resolveInvokerBoundary(invokerMessages("call_x"), "call_x")
-        assert.deepEqual(boundary, {
-            kind: "tool-call",
-            messageId: "msg_a",
-            partId: "prt_bash_1",
-            callId: "call_x",
-        })
-    })
-
-    it("fails closed when the boundary is absent — cleanup removed it, or it never existed", () => {
-        assert.equal(resolveInvokerBoundary(invokerMessages("call_x"), "call_gone"), null)
-        assert.equal(resolveInvokerBoundary([], "call_x"), null)
-    })
-
-    it("fails closed on an empty callID rather than matching a part with no callID", () => {
-        const messages = [assistantMessage("msg_a", [{ type: "tool", id: "p", tool: "bash" }])]
-        assert.equal(resolveInvokerBoundary(messages, ""), null)
-    })
-
-    it("fails closed when two parts share the callID — 'the invoking call' would be undefined", () => {
-        const messages = [
-            assistantMessage("msg_a", [
-                toolPart("prt_1", "call_dup"),
-                toolPart("prt_2", "call_dup"),
-            ]),
-        ]
-        assert.equal(resolveInvokerBoundary(messages, "call_dup"), null)
-    })
-
-    it("skips a matching part carrying no part id — with the positive control that adds one", () => {
-        const idless = [
-            assistantMessage("msg_a", [{ type: "tool", callID: "call_x", tool: "bash" }]),
-        ]
-        assert.equal(
-            resolveInvokerBoundary(idless, "call_x"),
-            null,
-            "an unnamed part cannot serve as a boundary QF-4 could later re-find",
-        )
-        // Positive control: identical fixture, part id supplied → resolves. Without this the
-        // null above could have come from the fixture being wrong in some other way.
-        assert.ok(resolveInvokerBoundary(invokerMessages("call_x"), "call_x"))
-    })
-
-    it("ignores non-tool parts that happen to carry the callID field", () => {
-        const messages = [
-            assistantMessage("msg_a", [{ type: "text", id: "p", callID: "call_x", text: "hi" }]),
-        ]
-        assert.equal(resolveInvokerBoundary(messages, "call_x"), null)
-    })
-})
+// RETIRED (v1-only): describe "CP-038 1f — invoker boundary resolution (QF-2)", 6 cases. Its subject,
+// `resolveInvokerBoundary` (lib/state/invoker-boundary.ts, deleted), had no 3.x caller after QF-4's
+// init-management row left (necessity recheck N4): the 3.x IPC fence resolves the invoker through
+// the native authority. Native cover: host-v2-native-commands "native invoker: missing/forged/
+// wrong-source/non-native calls refuse; absent ! row waits only the bounded interval".
 
 describe("CP-038 1f — the fence refuses authority commands before any mutation", () => {
     let harness: Harness | null = null

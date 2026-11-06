@@ -194,26 +194,6 @@ export function beginNoticePreparation(
     return persistedPresentationChanged
 }
 
-/** Sample the FINAL derived view, after management and withholding, before adding ICM tags. */
-export function observeNoticePresentation(
-    state: SessionState,
-    messages: readonly WithParts[],
-): void {
-    const responseID = state.requestContext.responseID
-    if (!responseID) return
-    for (const lifetime of [state.noticeDelivery.checkpoint, state.noticeDelivery.management]) {
-        if (lifetime && !lifetime.requestOnly) {
-            if (
-                !lifetime.firstResponseID &&
-                lifetime.key &&
-                containsIcmNotice(messages, lifetime.key)
-            ) {
-                lifetime.firstResponseID = responseID
-            }
-        }
-    }
-}
-
 /** The unchanged request-only carrier presents a lifetime immediately, without an H2 writer. */
 export function recordRequestOnlyPresentation(state: SessionState): void {
     const notice = state.noticeDelivery

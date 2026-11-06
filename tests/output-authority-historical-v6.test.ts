@@ -35,10 +35,8 @@ import {
     computeOrderedPartIdsFingerprint,
     computeStoredSummaryFingerprint,
 } from "../lib/state/fingerprints.js"
-import {
-    deriveExactCandidateTopology,
-    buildValidatedExactCandidateRecord,
-} from "../lib/state/exact-candidate-topology.js"
+import { deriveExactCandidateTopology } from "../lib/state/exact-candidate-topology.js"
+import { buildValidatedExactCandidateRecord } from "./exact-candidate-record-fixture.js"
 import { buildHistoricalV6AuthorityMigrationCandidate } from "../lib/state/output-authority-historical-migration-candidate.js"
 import {
     validateOutputAuthorityCandidateGraph,

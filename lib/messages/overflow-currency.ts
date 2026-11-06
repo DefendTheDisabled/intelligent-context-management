@@ -47,8 +47,6 @@
 
 import type {
     ContextCountBasis,
-    CoveredProjectionPart,
-    OverflowCountDegradation,
     OverflowCounterIdentity,
     OverflowProjectionOrigin,
     OverflowProjectionProfile,
@@ -719,82 +717,6 @@ export function degradedTokens(
     return byteLength(text)
 }
 
-/**
- * CP-ctx-058 L5a fixes — §5.2 ROW 5: the value now on the state came from OVERFLOW, so say so.
- *
- * After an O writeback the transaction still read `ordinary-epoch`, which describes where the step
- * STARTED rather than what produced the number that is now current. Row 5 requires the projection
- * origin and descriptor to be carried explicitly, precisely because "`derived` plus the ordinary
- * epoch is insufficient" evidence for a successor — the ordinary epoch did not produce this value.
- *
- * P, scope and base are deliberately untouched: the currency did not change when overflow wrote
- * its projection — it IS the currency the projection was denominated in.
- */
-export function recordProjectionWriteback(
-    transaction: OverflowProjectionTransaction | null | undefined,
-): void {
-    if (!transaction) return
-    transaction.origin = "overflow-projection"
-}
-
-/**
- * CP-ctx-058 §5.3 step 6 / EP-D-ii — the RETAINED basis for a value overflow itself wrote.
- *
- * The transient transaction dies with the transform (EP-D-i); this is what the NEXT transform has
- * to reason from, and §5.2 row 5 is explicit about why a bare `derived` + ordinary epoch will not
- * serve: "`derived` plus the ordinary epoch is insufficient, especially overflow-only. Carry the
- * projection origin/descriptor explicitly, not a reconstructed ordinary/legacy pair."
- *
- * `consumedReasoning` is the row's other half — "reasoning already consumed". The projected figure
- * already contains the carry, which is why the writeback zeroes it; recording the amount is what
- * lets a successor prove the reasoning was consumed ONCE rather than infer it from a zero that
- * could equally mean "there was none".
- *
- * Read from the transaction AFTER `recordProjectionWriteback` has set its origin, so the transient
- * record stays the single authority for that word rather than this function spelling it a second
- * time. With no transaction bound — a direct `applyOverflowProtection`, or a tool outside any
- * transform — the origin is still overflow's, and only the DESCRIPTOR is unknown: the honest record
- * is the origin with a null basis, never a carried predecessor that would credit E for a number
- * overflow produced.
- */
-export function projectionWritebackBasis(
-    transaction: OverflowProjectionTransaction | null | undefined,
-    consumedReasoning: number,
-    fallbackScope: string | null,
-    /**
-     * R7 — every part this projection's growth term priced, including any withholding notice the
-     * same pass created. A successor charges what lies outside this set, exactly once.
-     */
-    coveredParts: CoveredProjectionPart[] | null,
-): ContextCountBasis {
-    return {
-        origin: transaction?.origin ?? "overflow-projection",
-        basisId:
-            transaction?.projectionBasisId ?? transaction?.currency.profile?.profileId ?? null,
-        countedScope: transaction?.countedScope ?? fallbackScope,
-        consumedReasoning,
-        degradation: transaction?.degradation ?? null,
-        // R2′ — recorded at the writeback, where P is still known. `projectionIdentity` is the
-        // authority for the currency comparison; `projectionProfile` is the descriptor it names,
-        // null for a declared incumbent whose identity is its kind rather than a profile.
-        //
-        // ⚠ R11 — THE TRANSACTION'S CURRENCY, NOT A RECONSTRUCTION FROM THE CURRENT ROUTE.
-        //
-        // This used to recompute the identity from `(profile, identity)`, and for a CONTINUED
-        // INCUMBENT that reads the route — which is not what priced the number. Measured: a
-        // `bytelen` O continued correctly under a qualified GPT route and EXECUTED in bytes, but
-        // its second writeback recorded `o200k`; the validator accepted it, and the next transform
-        // then priced new growth at 605 where the stored arithmetic gives 2,404. A producer defect:
-        // the writeback recorded the route it was standing on rather than the currency it spent.
-        //
-        // The qualified arm was never route-derived — a present profile short-circuited the old
-        // helper — so this changes exactly the incumbent arm, which is what the control pins.
-        projectionIdentity: transaction?.currency.identity ?? null,
-        projectionProfile: transaction?.currency.profile ?? null,
-        coveredParts,
-    }
-}
-
 export function recordDegradation(
     transaction: OverflowProjectionTransaction | null | undefined,
     term: string,
@@ -838,18 +760,5 @@ export function recordDroppedCandidate(
     }
     if (!transaction.degradation.droppedCandidates.includes(identifier)) {
         transaction.degradation.droppedCandidates.push(identifier)
-    }
-}
-
-/** The §5.4 identity-and-limits log payload: the label, the original P, and the affected terms. */
-export function degradationLogFields(
-    degradation: OverflowCountDegradation | null | undefined,
-): Record<string, unknown> | null {
-    if (!degradation) return null
-    return {
-        degradedStatus: degradation.status,
-        degradedFromProfileId: degradation.profileId,
-        degradedTerms: degradation.terms,
-        droppedCandidates: degradation.droppedCandidates,
     }
 }

@@ -30,18 +30,6 @@
             ]
         },
         {
-            "id": "bg",
-            "description": "the O writeback records no consumed reasoning, so a successor cannot prove reasoning was consumed exactly once",
-            "file": "lib/messages/overflow-currency.ts",
-            "find": "        consumedReasoning,",
-            "replace": "        consumedReasoning: 0,",
-            "type": "type-1",
-            "expectKills": [
-                "an O writeback records overflow origin, P, counted scope and the reasoning it consumed",
-                "a derived successor with NO fresh reading keeps O's basis and does not re-consume reasoning"
-            ]
-        },
-        {
             "id": "bh",
             "description": "a derived successor carries the basis but DROPS its degradation - a degraded number becomes trustworthy by being re-derived from",
             "file": "lib/state/context-count.ts",

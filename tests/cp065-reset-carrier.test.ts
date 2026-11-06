@@ -33,14 +33,12 @@ import { restoreFromPersistence } from "../lib/state/state.js"
 import { RESET_INVOKER_GONE_TEXT, RESET_NOT_PRESENTED_TEXT } from "../lib/messages/inject.js"
 import {
     checkResetFirstPresentation,
-    corroboratePendingResetInvoker,
     findResetPresentation,
     renderResetMethodBlock,
     resetInvokerEvidence,
     reconcileResetInvoker,
     type ResetHistoryEvidence,
 } from "../lib/messages/reset-carrier.js"
-import { reconcileInitControlRecord } from "../lib/state/init-control.js"
 import { appendNativeShellReset } from "../lib/host/v2/reset.js"
 import { ipcNativeStub } from "./ipc-native-stub"
 
@@ -274,12 +272,11 @@ async function prepare(
 ): Promise<string> {
     // Retained policy/component composition only. Native floor and lifecycle joins below
     // use their actual Core producers; this supplies no v1 bootstrap, numbering or writer.
-    // Measure this selective component read separately from the kernel's region-evidence read.
-    const stored = await corroboratePendingResetInvoker(state, messages, input.purpose,
-        async () => client.session?.messages ? (await client.session.messages({ path: { id: SES } })).data ?? [] : [])
-    reconcileResetInvoker(state, logger, messages, history, input.purpose, stored)
-    reconcileInitControlRecord(state, messages, logger)
-    checkResetFirstPresentation(state, config, logger, messages, input.purpose, history, stored)
+    // 3.x passes no storage verdict (`host/v2/reset-delivery.ts`): v1's storage corroboration and
+    // QF-4's init-management row left with the v1 repair set (necessity recheck N4); the native
+    // lifecycle repairs the init invoker. The reset row and first-presentation check remain.
+    reconcileResetInvoker(state, logger, messages, history, input.purpose)
+    checkResetFirstPresentation(state, config, logger, messages, input.purpose, history)
     // The stored producer does not append its notice to this request. This harness returns the
     // captured write beside the legacy carrier text so both transport paths prove the same
     // exact payload. It does not pretend the captured write was already in the model's view.
@@ -1253,7 +1250,10 @@ describe("CP-ctx-065 §6 — a partial view defers the first-presentation check"
         assert.equal(state.resetActive, true)
     })
 
-    for (const stillStored of [true, false]) {
+    // The `false` arm ("... no longer holds is not - the call is gone, so the QF-4 row ends it") is
+    // RETIRED (v1-only): its verdict came from v1's storage corroboration, which left the 3.x line
+    // (necessity recheck N4); see the audit S1 note below for the native cover. The partial arm stays.
+    for (const stillStored of [true]) {
         it(`OLD HOST (no purpose): a head view whose missing messages storage ${stillStored ? "still holds is partial - deferred" : "no longer holds is not - the call is gone, so the QF-4 row ends it"}`, async () => {
             const config = transformConfig()
             const logger = captureLogger()
@@ -1335,49 +1335,17 @@ describe("audit S1 - a legacy head view that drops no numbered message", () => {
     }
     const fullHistory = (stored: string): any[] => [...turn0(), ...turnB([resetPart(stored)])]
 
-    it("STORED INTACT: the call lies outside this view - the check waits, nothing ends, and the next full view settles it", async () => {
-        const { config, logger, state, stored, counting, text } = await headOnly(fullHistory)
-
-        assert.equal(counting.reads(), 1, "one read, for the one pending call")
-        assert.equal(logged(logger, "Message numbering rebuilt from stored history").length, 0)
-        assert.equal(state.resetActive, true)
-        assert.equal(state.allPromoted, true)
-        assert.equal(state.resetCarrier.presentationPending, true)
-        assert.equal(state.resetEndThisPreparation, null)
-        assert.equal(logged(logger, DEFERRED_OUTSIDE).length, 1)
-        // The two predicates agree on this view: the QF-4 row read the same verdict and declined.
-        assert.equal(logged(logger, NOT_EVIDENCE).at(-1)?.data?.stored, "intact")
-        assert.ok(!text.includes("Reset inactive"))
-
-        await prepare(state, config, fullHistory(stored), logger, {}, counting.client)
-        assert.equal(logged(logger, "Reset protocol presented").length, 1)
-        assert.equal(counting.reads(), 1, "the call in view needs no read")
-        assert.equal(state.resetActive, true)
-    })
-
-    it("STORED GONE: storage no longer holds the call - the elevation ends", async () => {
-        const { logger, state, counting, text } = await headOnly(() => [...turn0()])
-
-        assert.equal(counting.reads(), 1)
-        assert.equal(state.resetActive, false)
-        assert.equal(state.allPromoted, false)
-        assert.equal(state.resetCarrier, null)
-        assert.equal(logged(logger, GONE_LOG).length, 1)
-        assert.equal(logged(logger, DEFERRED_OUTSIDE).length, 0)
-        assert.equal(occurrences(text, INVOKER_GONE_DIRECTIVE), 1)
-        assert.equal(occurrences(text, NOT_PRESENTED_DIRECTIVE), 0)
-        assert.ok(!text.includes(AVAILABLE))
-    })
-
-    it("CONTROL: a failed storage read is no evidence - the check waits rather than ending a healthy reset", async () => {
-        const { logger, state, counting, text } = await headOnly(null)
-
-        assert.equal(counting.reads(), 1)
-        assert.equal(state.resetActive, true)
-        assert.equal(state.resetCarrier.presentationPending, true)
-        assert.equal(logged(logger, DEFERRED_OUTSIDE).at(-1)?.data?.stored, "unavailable")
-        assert.ok(!text.includes("Reset inactive"))
-    })
+    // RETIRED (v1-only), 3 cases: "STORED INTACT: the call lies outside this view - the check
+    // waits, nothing ends, and the next full view settles it", "STORED GONE: storage no longer
+    // holds the call - the elevation ends" and "CONTROL: a failed storage read is no evidence -
+    // the check waits rather than ending a healthy reset". They test v1's storage corroboration
+    // (`corroboratePendingResetInvoker`) for an old host that names no purpose; it left the 3.x
+    // line (necessity recheck N4), and `host/v2/reset-delivery.ts` passes no storage verdict.
+    // Native cover for storage-derived invoker evidence: host-v2-reset-delivery "reset missed
+    // revert: actual C0 deletion with callback omitted is repaired by genuine raw reconcile",
+    // "reset raw reconcile: a Core-omitted stored invoker survives with exactly one targeted
+    // proof" and "reset raw reconcile: present metadata plus missing body defers; awaited
+    // old-carrier proof cannot change a new episode". The two named-purpose cases below stay.
 
     it("NAMED COMPACTION: the same head with the purpose named waits as before, without a read", async () => {
         const { logger, state, counting } = await headOnly(fullHistory, { purpose: "compaction" })

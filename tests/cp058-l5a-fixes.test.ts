@@ -34,7 +34,6 @@ import {
 import {
     buildOverflowProjectionTransaction,
     degradedStatusFor,
-    degradationLogFields,
     resolveTransactionCounter,
 } from "../lib/messages/overflow-currency.js"
 import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
@@ -522,10 +521,12 @@ describe("CP-058 L5a fixes — should-fix set", () => {
         updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
         const selected = overflowSelectionFixture(state, testConfig(), messages)
         assert.ok(selected.selected.some((candidate) => candidate.kind === "tool-output" && candidate.callID === "m2-call"))
-        const fields = degradationLogFields(state.overflowBoundEffects.transaction?.degradation)
-        assert.ok(fields)
-        assert.ok((fields.droppedCandidates as string[]).includes("m1-call"))
-        assert.equal(fields.degradedFromProfileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
+        // v1 read these through its log payload builder (`degradationLogFields`), which left the
+        // 3.x line with its only emitter (necessity recheck N4); the payload's fields are these.
+        const degradation = state.overflowBoundEffects.transaction?.degradation
+        assert.ok(degradation)
+        assert.ok(degradation.droppedCandidates.includes("m1-call"))
+        assert.equal(degradation.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
         // RETIRE_H: exactly-one log emission was owned by the retired v1 actor.
     })
 

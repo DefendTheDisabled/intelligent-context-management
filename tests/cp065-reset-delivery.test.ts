@@ -16,7 +16,6 @@ import { __resetLanesForTests } from "../lib/state/mutation-lane"
 import type { NoticeStoreInput } from "../lib/request-context"
 import { createTestSessionState } from "./ordinary-epoch-fixture"
 import { withLegacyProtection } from "./legacy-protection-fixture"
-import { reconcileInitControlRecord } from "../lib/state/init-control"
 
 const SES = "ses_cp065_reset_delivery"
 const CALL = "call_reset_delivery"
@@ -122,8 +121,9 @@ function setup() {
     const prepare = async (responseID: string, messages: any[]) => {
         // Explicit retained peer-policy/composer case. No native lifecycle, floor or first-sight
         // ordering is inferred from this sequence; those use the native joined fixtures.
+        // The init-management row (QF-4) left the 3.x line (necessity recheck N4); the native
+        // lifecycle repairs that invoker. The reset row and first-presentation check remain.
         reconcileResetInvoker(state, logger, messages, undefined, "prompt")
-        reconcileInitControlRecord(state, messages, logger)
         checkResetFirstPresentation(state, config, logger, messages, "prompt")
         const before = writes.length
         await handler(
