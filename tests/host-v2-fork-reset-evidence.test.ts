@@ -198,10 +198,18 @@ test("fork reset policy: first factory context clears inherited evidence; restar
     assert.equal(warmFirst.availabilityNotice, false)
     assert.ok(warm.writes.some((write) => write.sessionID === SESSION && write.state),
         "the write observer sees the parent's real initial policy/anchor write")
-    assert.equal(warm.writes.filter((write) => write.sessionID === childID && write.state).length, 0,
-        "a quiet fork clamp alone adds no K8 event write")
-    assert.deepEqual((await child.domain.view(childID, { presented: false, boundary: "latest" })).state, forkSnapshot.state,
-        "raw K8 stays copied until a real writer; current policy authority is normalized, not the copied flags")
+    // R-92: the child's first reading binds in the child, and v1 saves a session's own binding with its
+    // first write. That is the one real writer here; the clamp alone still adds none, so the write carries
+    // the load-normalized clamp and writer stamp and changes nothing else but the child's own binding.
+    assert.equal(warm.writes.filter((write) => write.sessionID === childID && write.state).length, 1,
+        "the child's own reading binding is its one K8 write")
+    const copied = decodeIcmV2State(forkSnapshot.state)
+    const written = decodeIcmV2State((await child.domain.view(childID, { presented: false, boundary: "latest" })).state)
+    assert.equal(copied.readingBinding?.binding.sessionId, SESSION, "fixture: the fork copied the parent's binding")
+    assert.equal(written.readingBinding?.binding.sessionId, childID, "the child saves its own binding, never the copy")
+    assert.deepEqual({ ...written, readingBinding: copied.readingBinding },
+        { ...copied, capacityManagementOccurred: false, resetNoticeShown: false, writerSessionID: childID },
+        "beyond its own binding, the write is the load-normalized copy: current policy authority, not the copied flags")
 
     // Fresh owner/driver/accounting stores: one same-SID restart (NO fork), and
     // a cold child from the original public fork snapshot, without a delivered event.
@@ -221,14 +229,19 @@ test("fork reset policy: first factory context clears inherited evidence; restar
     assert.deepEqual(coldFirst.eligibility, { eligible: false, code: "capacity-management-required" })
     assert.equal(coldFirst.count, parentFirst.count)
     assert.equal(coldFirst.availabilityNotice, false)
-    assert.equal(cold.writes.filter((write) => write.sessionID === childID && write.state).length, 0)
-    assert.deepEqual((await coldChild.domain.view(childID, { presented: false, boundary: "latest" })).state, forkSnapshot.state)
+    // R-92, as for the warm child above: its own binding is its one write, carrying only load normalization.
+    assert.equal(cold.writes.filter((write) => write.sessionID === childID && write.state).length, 1)
+    const coldWritten = decodeIcmV2State((await coldChild.domain.view(childID, { presented: false, boundary: "latest" })).state)
+    assert.equal(coldWritten.readingBinding?.binding.sessionId, childID)
+    assert.deepEqual({ ...coldWritten, readingBinding: copied.readingBinding },
+        { ...copied, capacityManagementOccurred: false, resetNoticeShown: false, writerSessionID: childID })
 
     // The first REAL ordinary write must carry the normalized flags forward.
     // An actually bound own C0 response reading drives the existing ordinary
     // anchor event; no phase clock, interval or token anchor is manually changed.
     const growthBase = await coldChild.domain.view(childID, { presented: false, boundary: "latest" })
-    const growthSeq = Math.max(...growthBase.rows.map((item) => item.seq)) + 1
+    // Commit revisions share the durable sequence (the binding write above took one), so the clock, not max(row seq).
+    const growthSeq = coldChild.drive.snapshot().clock + 1
     coldChild.drive.append(row(growthSeq,
         "child_actual_growth", "user", { text: "additional actual work ".repeat(200) }))
     const ownUsage = { ...usage(), input: 10099 }

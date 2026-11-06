@@ -14,6 +14,8 @@ import { createIcmV2Accounting } from "../lib/host/v2/accounting"
 import { handleQueueClear } from "../lib/commands/queue-clear"
 import { pinnedV1 } from "./instruments/icm3-pinned-v1"
 import { setup as accountingSetup, id, request, logger } from "./instruments/icm3-accounting-fixture"
+import { decodeIcmV2State, encodeIcmV2State, type IcmV2State } from "../lib/host/v2/state"
+import type { Snapshot } from "../.c0/packages/core/test/acf/context/fake"
 
 const STALE = "Queued management was staged under a different ordinary counter epoch; queue retained."
 
@@ -176,4 +178,167 @@ test("epoch: a genuinely stale queue is refused with v1's text and retained; que
         const result = await h.execute("_new")
         assert.equal(h.state().stagedOps.length, 0, `the re-staged queue was applied: ${result}`)
     } finally { await h.close() }
+})
+
+// R-92 restart continuity. v1 saves the accepted reading binding with its epoch (V state/persistence.ts) and
+// restores both (V state.ts restore): a binding validated against its epoch and this session, the epoch kept
+// only when this build's arithmetic reproduces it. Its CP-ctx-068 T7 (tests/cp068-r1-continuity.test.ts):
+// a queue staged in the first step after a resume applies after the second reading.
+const SUMMARY = "The primary evidence establishes the needed facts."
+type SavedBinding = IcmV2State["readingBinding"]
+
+/** The process before a crash restart: one ordinary row, then its response. `accepted`: the crash precedes that
+ * response's usage, so the first reading after the restart is the saved one. `unaccepted`: its reading lands after
+ * the process's last preparation, so the first reading after the restart is one the old process never accepted. */
+async function processBeforeRestart(final: "accepted" | "unaccepted") {
+    const first = await createA3Fixture()
+    try {
+        first.window(12000)
+        await first.prepare("msg_before_restart")
+        await first.complete("msg_before_restart", final === "accepted" ? undefined : 10100)
+        const snapshot = first.core.drive.snapshot()
+        return { snapshot, saved: decodeIcmV2State(snapshot.state).readingBinding, before: first.state().ordinaryCounterEpoch }
+    } finally { await first.close() }
+}
+
+/** The restarted process: fresh in-process stores; stage in the first step, execute after the next reading. */
+async function stagedAfterRestart(snapshot: Snapshot) {
+    const h = await createA3Fixture({ snapshot })
+    h.window(12000)
+    const staged = await h.stage(SUMMARY, "msg0001", "_restart")
+    const atStage = h.state().ordinaryCounterEpoch, boundAtStage = h.state().acceptedReadingBinding?.reading.messageId
+    h.core.drive.reading({ assistantMessageID: "msg_stage_restart" as any, tokens: usage(10200) })
+    let error: unknown, result: unknown
+    try { result = await h.execute("_restart") } catch (caught) { error = caught }
+    return { h, staged, atStage, boundAtStage, error, result }
+}
+
+/** Pinned v1 over the same saved evidence: its restore rules, then its derivation of the first reading after the
+ * restart (this request's model observed, as chat.params records it) and of the next, observed reading. */
+async function v1AfterRestart(sessionID: string, registry: unknown, saved: SavedBinding, first: { id: string; created: number; partId: string }) {
+    const v1 = await pinnedV1(["lib/state/reading-provenance.ts", "lib/messages/sync.ts", "lib/state/ordinary-counter-epoch.ts"])
+    const state = v1.createSessionState(registry)
+    state.sessionId = sessionID
+    // V lib/state/state.ts:548-581 @7e205dda.
+    const binding = v1.validateAcceptedReadingBinding(saved?.binding, saved?.epoch, sessionID)
+    const counter = binding ? v1.resolveEpochBodyCounter(state, saved!.epoch) : null
+    state.acceptedReadingBinding = binding
+    state.ordinaryCounterEpoch = binding && counter && v1.buildOrdinaryCounterEpoch(binding.identity, counter,
+        v1.parseOrdinaryCounterEpoch(saved!.epoch)?.structureRevision) === saved!.epoch ? saved!.epoch : null
+    state.modelLimitsFor = { providerId: model.providerID, modelId: model.id, apiModelId: model.id }
+    const message = (id: string, created: number, partId: string): any => ({ info: { id, sessionID, role: "assistant",
+        providerID: model.providerID, modelID: model.id, time: { created },
+        tokens: { input: 9_999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } }, parts: [{ type: "step-finish", id: partId }] })
+    const derive = (selected: any) => {
+        const observed = v1.observeReadingCurrency(state, [selected], v1.selectProviderReading([selected])!)
+        assert.ok(observed, `v1 derives a currency for ${selected.info.id}`)
+        // V hooks.ts applyContextUsageTransition: the accepted epoch, identity and binding.
+        state.ordinaryCounterEpoch = observed.epoch; state.ordinaryReadingIdentity = observed.identity
+        state.acceptedReadingBinding = observed.binding
+        return observed.epoch as string
+    }
+    const stage = derive(message(first.id, first.created, first.partId))
+    await v1.createReadingProvenanceHandler(new Map([[sessionID, state]]))({ sessionID, assistantMessageID: "msg_stage_restart",
+        model: { providerID: model.providerID, id: model.id, api: { id: model.id } } })
+    const execute = derive(message("msg_stage_restart", first.created + 1, "msg_stage_restart#usage"))
+    return { stage, execute }
+}
+
+const RESTART = {
+    "the saved reading is the first reading": "accepted",
+    "the old process's final reading was never accepted": "unaccepted",
+} as const
+for (const [name, final] of Object.entries(RESTART))
+test(`epoch R-92: after a crash restart (${name}), the queue staged in the first step executes, as v1 T7`, async () => {
+    const before = await processBeforeRestart(final)
+    assert.ok(before.saved, "the process before the restart saved its accepted binding")
+    assert.equal(before.saved.epoch, before.before, "with the epoch it was bound under")
+    const after = await stagedAfterRestart(before.snapshot)
+    try {
+        const reading = final === "accepted" ? before.saved.binding.reading
+            : { messageId: "msg_before_restart", timeCreated: before.saved.binding.reading.timeCreated + 1, stepFinishPartId: "msg_before_restart#usage" }
+        const v1 = await v1AfterRestart(after.h.sid, after.h.state().ordinaryCounters, before.saved,
+            { id: reading.messageId, created: reading.timeCreated, partId: reading.stepFinishPartId! })
+        assert.equal(after.boundAtStage, reading.messageId, "fixture: the first step after the restart accounts this arm's reading")
+        assert.equal(v1.stage, before.before, "v1: the restart continues the saved epoch")
+        assert.equal(v1.execute, v1.stage, "v1: the next reading keeps it, so the queue is current (T7)")
+        assert.equal(after.atStage, v1.stage, "the first step after the restart carries v1's epoch")
+        assert.equal(after.staged.operation.counterEpoch, v1.stage)
+        assert.equal(after.error, undefined, `execute applies: ${after.error}`)
+        assert.equal(after.h.state().stagedOps.length, 0, `the queue was applied: ${after.result}`)
+        assert.equal(after.h.state().ordinaryCounterEpoch, v1.execute)
+    } finally { await after.h.close() }
+})
+
+// Controls: the same restart without trustworthy saved evidence, which is v1's outcome with none. A saved
+// binding stripped (a write lost before the crash), and a binding bound in another session (R-50: a foreign
+// writer, as a fork's copied K-8 carries).
+const UNTRUSTED = {
+    "no saved binding (CONTROL)": (state: IcmV2State): IcmV2State => ({ ...state, readingBinding: null }),
+    "a binding written by another session (R-50)": (state: IcmV2State): IcmV2State => ({ ...state, writerSessionID: "ses_foreign",
+        readingBinding: state.readingBinding && { ...state.readingBinding,
+            binding: { ...state.readingBinding.binding, sessionId: "ses_foreign" } } }),
+} as const
+for (const [name, edit] of Object.entries(UNTRUSTED))
+test(`epoch R-92: a restart with ${name} continues nothing, as v1; execute refuses and retains`, async () => {
+    const before = await processBeforeRestart("accepted")
+    const state = edit(decodeIcmV2State(before.snapshot.state))
+    const after = await stagedAfterRestart({ ...before.snapshot, state: encodeIcmV2State(state) } as Snapshot)
+    try {
+        const reading = before.saved!.binding.reading
+        const v1 = await v1AfterRestart(after.h.sid, after.h.state().ordinaryCounters, state.readingBinding,
+            { id: reading.messageId, created: reading.timeCreated, partId: reading.stepFinishPartId! })
+        assert.notEqual(v1.stage, v1.execute, "v1: without trusted evidence the first reading takes the alias, and the next moves it")
+        assert.equal(after.h.entry().policy!.acceptedReadingBinding?.sessionId ?? after.h.sid, after.h.sid,
+            "a binding from another session is never adopted")
+        assert.equal(after.atStage, v1.stage, "the first step carries v1's epoch")
+        assert.equal((after.error as Error | undefined)?.message, STALE, "execute refuses as v1's does")
+        assert.equal(after.h.state().stagedOps.length, 1, "and retains the queue")
+        assert.equal(after.h.state().ordinaryCounterEpoch, v1.execute)
+    } finally { await after.h.close() }
+})
+// A fork child copies its parent's K-8, binding included. v1 refuses a binding bound in another session, so the
+// child's first reading continues nothing (its first-step queue is refused, as v1's would be). The child then
+// saves its own binding, and its own later restart continues its epoch.
+test("epoch R-92: a fork child never trusts its parent's copied binding, as v1; its own binding survives its restart", async () => {
+    const CHILD = "ses_epoch_fork_child" as any
+    const parent = await processBeforeRestart("unaccepted")
+    const source = await createA3Fixture({ snapshot: parent.snapshot })
+    let forked: { snapshot: Snapshot }
+    try { forked = source.core.drive.fork({ sessionID: CHILD, eventID: "evt_epoch_fork", through: source.core.drive.snapshot().clock }) as any }
+    finally { await source.close() }
+    assert.equal(decodeIcmV2State(forked.snapshot.state).readingBinding?.binding.sessionId, parent.saved!.binding.sessionId,
+        "fixture: the fork copied the parent's binding")
+    const child = await createA3Fixture({ sessionID: CHILD, snapshot: forked.snapshot })
+    let childSnapshot: Snapshot
+    try {
+        child.window(12000)
+        const staged = await child.stage(SUMMARY, "msg0001", "_fork")
+        const atStage = child.state().ordinaryCounterEpoch, bound = child.state().acceptedReadingBinding!.reading
+        child.core.drive.reading({ assistantMessageID: "msg_stage_fork" as any, tokens: usage(10200) })
+        const v1 = await v1AfterRestart(CHILD, child.state().ordinaryCounters, parent.saved,
+            { id: bound.messageId, created: bound.timeCreated, partId: bound.stepFinishPartId ?? `${bound.messageId}#usage` })
+        assert.notEqual(v1.stage, v1.execute, "v1: the copied binding continues nothing in the child")
+        assert.equal(atStage, v1.stage)
+        assert.equal(staged.operation.counterEpoch, v1.stage)
+        await assert.rejects(child.execute("_fork"), { message: STALE }, "the child's execute refuses as v1's does")
+        assert.equal(child.state().stagedOps.length, 1)
+        const own = decodeIcmV2State(child.core.drive.snapshot().state).readingBinding
+        assert.equal(own?.binding.sessionId, CHILD, "the child saved its own binding, never the copy")
+        assert.equal(own?.epoch, child.state().ordinaryCounterEpoch)
+        childSnapshot = child.core.drive.snapshot()
+    } finally { await child.close() }
+    const restarted = await createA3Fixture({ sessionID: CHILD, snapshot: childSnapshot })
+    try {
+        restarted.window(12000)
+        await restarted.prepare("msg_fork_restart_first")
+        // The refused queue does not survive a restart (staged queues are transient, context-management:1971).
+        assert.equal(restarted.state().stagedOps.length, 0)
+        const staged = await restarted.stage(SUMMARY, "msg0001", "_fork_restart")
+        assert.equal(staged.operation.counterEpoch, decodeIcmV2State(childSnapshot.state).readingBinding!.epoch,
+            "the child's restart continues the child's own epoch")
+        restarted.core.drive.reading({ assistantMessageID: "msg_stage_fork_restart" as any, tokens: usage(10300) })
+        const result = await restarted.execute("_fork_restart")
+        assert.equal(restarted.state().stagedOps.length, 0, `the child's queue staged after its restart was applied: ${result}`)
+    } finally { await restarted.close() }
 })
