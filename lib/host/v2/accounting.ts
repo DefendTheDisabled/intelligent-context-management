@@ -682,8 +682,11 @@ export function createIcmV2Accounting(options: {
             effects = { ...effects, removalGuard: installed.adjustment,
                 ...(input.finished.purpose === "withholding-recovery" ? { acceptedInstallation: installed } : {}) }
         }
+        // N-5: every caller's projected state already ran v1's install, which credits the estimate and
+        // folds it (V `lib/state/staged-queue.ts:1617,2686-2687`; `lib/commands/sweep.ts:536-538`): the
+        // estimate sits in the total and the counter is 0. Only the total trades the estimate for this
+        // kernel's credit; correcting the counter too left max(0, credit - estimate) for the next fold.
         const state = { ...input.finished.state, accumulationAnchor: accumulationAnchorFor(policy(slot), savedCount), stats: { ...input.finished.state.stats,
-            manageTokenCounter: Math.max(0, original.state.stats.manageTokenCounter - original.effects.credit + credit),
             totalManageTokens: Math.max(0, original.state.stats.totalManageTokens - original.effects.credit + credit) } }
         const beforeIDs = new Map(input.beforeInputs.flatMap((record) => record.kind === "replace" && record.field === "tool.input" ? [[`${record.target.messageID}\0${record.target.callID}`, record]] : []))
         const afterIDs = new Map(input.afterInputs.flatMap((record) => record.kind === "replace" && record.field === "tool.input" ? [[`${record.target.messageID}\0${record.target.callID}`, record]] : []))

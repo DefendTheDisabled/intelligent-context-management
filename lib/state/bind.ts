@@ -273,9 +273,17 @@ export const COMMIT_BOUNDARY_UNRESOLVED = "Commit boundary unresolved"
  * (`prevention-failed` overflow) raised a user-facing warning while a *permanent* capability
  * loss did not.
  *
- * Routed through `pendingUserWarnings` → `sendIgnoredMessage`, which is user-visible in the
- * TUI and excluded from the model context — so this is operator-facing with no agent-facing
- * change, which is what F-6 recommends and all it recommends.
+ * v1 routed it through `pendingUserWarnings` → `sendIgnoredMessage`, user-visible in the TUI
+ * and excluded from the model context. ICM 3.x drains it in the request driver's `prepared`
+ * hook into the operator warning the overflow warnings use (`host/v2/request-driver.ts`) — still
+ * operator-facing with no agent-facing change, which is what F-6 recommends and all it recommends.
+ *
+ * Two claims of v1's text do not hold on 3.x and are dropped from it; the rest is v1's wording.
+ * (1) "not exact-undoable": v1's journal replay keeps a legacy-unanchored record through a revert;
+ * on 3.x Core owns record lifetime and is grade-blind, so a degraded product dies with its author
+ * row exactly as an exact one does (`tests/host-v2-floor.test.ts` "FLAG C undo"), and "stop relying
+ * on undo" is no longer an operator action. (2) "journal records": 3.x keeps no journal; the missing
+ * proof is the exact record. Re-pruning a block and reporting the defect remain the actions.
  */
 /*
  * CP-033 B-1 — "The queue applied in full" was true until blocks became manageable, and is now
@@ -297,11 +305,11 @@ export const COMMIT_BOUNDARY_UNRESOLVED = "Commit boundary unresolved"
  * per-event `path`/`reason` detail remains in the debug log where it always was.
  */
 export const COMMIT_DEGRADED_USER_WARNING =
-    "[ICM] A management queue was applied without exact journal records because its commit " +
+    "[ICM] A management queue was applied without exact records because its commit " +
     "boundary could not be resolved. Tool-output management applied in full but at legacy " +
-    "grade: the compressions it created are legacy-grade for the rest of this session and are " +
-    "not exact-undoable. A compressed-block prune, if the queue contained one, did NOT apply — " +
-    "a block's removal is carried by its journal record, so with no record the block remains " +
+    "grade: the compressions it created are legacy-grade for the rest of this session. " +
+    "A compressed-block prune, if the queue contained one, did NOT apply — " +
+    "a block's removal is carried by its exact record, so with no record the block remains " +
     "present and can be pruned again. See the ICM debug log (`Commit boundary unresolved`) for " +
     "the path and reason."
 
@@ -313,7 +321,7 @@ export const COMMIT_DEGRADED_USER_WARNING =
  * rule. The CB-4 decline deliberately does NOT call this: it applies nothing, so there is no
  * capability loss to report and raising the operator warning there would be a false positive.
  *
- * The counter is drained once per transform step (`hooks.ts`) into one warning rather than
+ * The counter is drained once per prepared request (v1: per transform step) into one warning rather than
  * one per event. The consequence is a session-level property, identical for every
  * occurrence, so N identical notices in a step would add noise and no information; the debug
  * log keeps the per-event `path`/`reason` detail.

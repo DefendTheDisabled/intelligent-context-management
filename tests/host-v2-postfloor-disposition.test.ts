@@ -13,7 +13,13 @@ import { pinnedV1 } from "./instruments/icm3-pinned-v1"
 async function pinnedFloor(initialTotal: number, carrier: "allow" | "refuse", options: {
     fresh?: boolean; noFloor?: boolean; safetyMargin?: number; stagingTotal?: number; recoverySpare?: boolean
     outcome?: boolean; growthRepeats?: number; growthTool?: string; excluded?: string[]
-    critical?: number
+    critical?: number; growthAttachments?: unknown[]
+    /** N-2: no staged queue; the terminal response's usage; mode; capacity thresholds; a fixture
+     * input applied to the actual state just before the floor row. */
+    stage?: boolean; terminal?: { total: number; reasoning: number }; mode?: "optimize" | "compact"
+    managementPhase?: number; compactThreshold?: unknown; beforeFloor?: (state: any) => void
+    /** The native fixture's usable-capacity fact (h.window), which compact's exact PATH A reads. */
+    usable?: number
 } = {}) {
     const root = process.env.ICM_V1_PHASE_ORACLE
     assert.equal(root?.replaceAll("\\", "/").replace(/\/$/, ""),
@@ -31,9 +37,10 @@ async function pinnedFloor(initialTotal: number, carrier: "allow" | "refuse", op
     const history = inputs.map(encode), sid = history[0].info.sessionID
     const config = oracle.configuration.deepCloneConfig(oracle.configuration.defaultConfig)
     Object.assign(config, { snapshots: "off", compactionAuto: false, manageNotification: "off" })
-    Object.assign(config.contextAwareness, { mode: "optimize", modelModes: {}, stepProtection: 0,
+    Object.assign(config.contextAwareness, { mode: options.mode ?? "optimize", modelModes: {}, stepProtection: 0,
         accumulationInterval: { optimize: 3000, cyclic: 0, compact: 3000 }, assessmentStepLimit: 3,
-        thresholds: { advisory: 0, managementPhase: 90, critical: options.critical ?? 0 } })
+        thresholds: { advisory: 0, managementPhase: options.managementPhase ?? 90, critical: options.critical ?? 0 } })
+    if (options.compactThreshold !== undefined) config.contextAwareness.compactThreshold = options.compactThreshold
     Object.assign(config.contextAwareness.overflowProtection, { safetyMargin: options.safetyMargin ?? 2000, operationalRoom: 1000,
         excludedTools: ["read"] })
     config.stepProtection.enabled = false
@@ -50,6 +57,7 @@ async function pinnedFloor(initialTotal: number, carrier: "allow" | "refuse", op
     // The small oracle has no model catalogue client. Supply the SAME host
     // capacity fact as the actual C0 fixture, not an output/phase override.
     if (options.fresh) state.contextAwareness.usableCapacity = 100000
+    else if (options.usable !== undefined) state.contextAwareness.usableCapacity = options.usable
     const client: any = { session: { messages: async () => ({ data: structuredClone(history) }), prompt: async (input: any) => {
         assert.equal(input.body.noReply, true)
         for (const part of input.body.parts) { assert.equal(part.ignored, true); notifications.push(part.text) }
@@ -77,6 +85,8 @@ async function pinnedFloor(initialTotal: number, carrier: "allow" | "refuse", op
         history.push(encode({ id: "msg_z_overflow_growth", type: "assistant", content: [
             tool("call_entry_growth", "new recoverable evidence ".repeat(options.growthRepeats ?? (options.noFloor ? 5000 : 10000)), options.growthTool)],
             time: { created: 450, completed: 451 }, finish: "tool-calls" }))
+        // v1's own tool-result media field; the shared input encoder carries text only.
+        if (options.growthAttachments) history.at(-1)!.parts.find((part: any) => part.type === "tool").state.attachments = options.growthAttachments
         const first = await prepare("msg_z_overflow_floor")
         if (options.outcome) return { pin: A3_V1_PIN, state, logs, writes, notifications, output: first, entered: undefined, closeText: undefined }
         const text = (output: any) => carrier === "refuse" ? writes.at(-1)?.text ?? "" : output.messages
@@ -100,6 +110,7 @@ async function pinnedFloor(initialTotal: number, carrier: "allow" | "refuse", op
     }
     await prepare("msg_voluntary_warm")
     assert.equal(state.contextAwareness.managementPhaseActive, true, "real capacity entry, not a phase override")
+    if (options.stage !== false) {
     const author = { id: "msg_voluntary_prune", type: "assistant", content: [{ type: "tool", id: "call_voluntary_prune",
         name: "prune", state: { status: "completed", input: {}, content: [{ type: "text", text: "staged prune" }] } }],
         // A real below-trigger reading keeps the plan queued until the terminal response.
@@ -114,15 +125,19 @@ async function pinnedFloor(initialTotal: number, carrier: "allow" | "refuse", op
             metadata() {}, agent: "build", directory: "", worktree: "" })
     assert.equal(state.stagedOps.length, 1, "actual pinned tool stages an actual-priced queue")
     assert.equal(state.phaseHadManagementTool, false)
+    }
     if (options.recoverySpare) history.push(encode({ id: "msg_voluntary_spare", type: "assistant",
         content: [tool("call_recovery_spare", "late recoverable spare ".repeat(500), "bash")],
         time: { created: 505, completed: 506 }, finish: "tool-calls" }))
     await prepare("msg_voluntary_terminal")
     history.push(encode({ id: "msg_voluntary_terminal", type: "assistant", content: [{ type: "text", text: "management complete" }],
-        time: { created: 510, completed: 511 }, finish: "stop", tokens: usage(initialTotal === 18200 ? 16000 : 19800, 3000) }))
+        time: { created: 510, completed: 511 }, finish: "stop", tokens: usage(options.terminal?.total ?? (initialTotal === 18200 ? 16000 : 19800), options.terminal?.reasoning ?? 3000) }))
+    options.beforeFloor?.(state)
     const output = await prepare("msg_voluntary_floor")
     assert.ok(logs.some(({ message, data }) => message === "Terminal assistant observed" && data.grade === "V"),
         "real finish/time/step-finish observation")
+    if (options.stage === false || options.terminal)
+        return { pin: A3_V1_PIN, state, logs, writes, notifications, output, entered: undefined, closeText: undefined }
     const observed = logs.findLastIndex(({ message, data }) => message === "Terminal assistant observed" && data.grade != null)
     assert.equal(logs[observed].data.queuePresent, true, "terminal observation saw the still-staged plan")
     const applied = logs.findLastIndex(({ message }) => message === "Overflow queue-execution applied")
@@ -532,6 +547,85 @@ for (const scenario of [
     } finally { await h.close() }
 })
 
+// N-3. v1's floor fires strictly ABOVE its trigger (V `lib/hooks.ts:430`; `overflow-protection.ts`
+// `projectedBefore <= triggerThreshold` is not triggered). Each side's own projection N is read first and
+// the trigger is then placed exactly AT N and one token below it: the equality row must decide like v1's.
+for (const below of [false, true]) test(`N-3 trigger ${below ? "one token below N (CONTROL)" : "exactly at N"}: the overflow-pending decision matches pinned v1's`, async () => {
+    const repeats = 6000, v1 = async (margin: number) => pinnedFloor(70000, "allow",
+        { fresh: true, outcome: true, safetyMargin: margin, growthRepeats: repeats })
+    const measured = (await v1(4000)).logs.findLast((line) => line.message === "Overflow projection")!.data
+    const oracle = await v1(measured.effectiveBoundary - measured.projected + (below ? 1 : 0))
+    const projection = oracle.logs.findLast((line) => line.message === "Overflow projection")!.data
+    assert.equal(projection.projected, measured.projected, "the trigger does not move the projection")
+    assert.equal(projection.triggerThreshold, projection.projected - (below ? 1 : 0))
+    assert.equal(oracle.state.phaseReason, below ? "overflow" : "capacity-threshold", "pinned v1 at its own boundary")
+    const run = async (margin: number) => {
+        const h = await createA3Fixture({ carrier: "allow", initialTotal: 70000,
+            model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+            change(config) { config.contextAwareness.thresholds.managementPhase = 90
+                config.contextAwareness.overflowProtection.safetyMargin = margin
+                config.contextAwareness.overflowProtection.operationalRoom = 1000 } })
+        h.window(100000)
+        await h.complete("msg_z_overflow_growth", undefined, [tool("call_entry_growth", "new recoverable evidence ".repeat(repeats))])
+        // The final request's mutation hook runs after the ordinary draft: its estimate is this row's own N.
+        let n: number | undefined
+        const before = await h.prepare("msg_z_overflow_floor", 0, { finish: false, mutate() { n = h.state().nextRequestEstimate?.count } })
+        return { h, n: n!, before }
+    }
+    const first = await run(4000), n = first.n
+    await first.h.close()
+    assert.ok(n > 90000 && n < 100000, "N is above the phase threshold and below the boundary")
+    const { h } = await run(100000 - n + (below ? 1 : 0))
+    try {
+        const state = h.state()
+        assert.equal(state.contextAwareness.managementPhaseActive, !below,
+            below ? "above the trigger the late entry waits for the floor" : "AT the trigger there is no floor round to wait for")
+        if (!below) assert.equal(state.phaseReason, oracle.state.phaseReason)
+    } finally { await h.close() }
+})
+
+// N-4. v1 does not treat a projection as overflow when nothing is selected, no queue applied, and the
+// image heuristic alone crosses the trigger (V `lib/messages/overflow-protection.ts:1234-1262`). Both
+// rows are prevention-failed by their figure; only the image-free remainder discriminates them, and the
+// expected warnings are pinned v1's own over the same tool output with its image attachment.
+for (const scenario of [
+    { name: "image alone crosses the trigger", total: 90000, warnings: 0 },
+    { name: "CONTROL: the remainder crosses it too", total: 97000, warnings: 1 },
+]) test(`N-4 ${scenario.name}: the no-candidate floor warns exactly as pinned v1`, async () => {
+    const image = { type: "file", mime: "image/png", filename: "shot.png", url: "data:image/png;base64,AAAA" }
+    const oracle = await pinnedFloor(scenario.total, "refuse", { fresh: true, outcome: true, safetyMargin: 4000,
+        growthRepeats: 1, excluded: ["read"], growthAttachments: [image] })
+    const warning = (text: unknown): text is string => typeof text === "string" && text.startsWith("[ICM] Overflow protection still projects")
+    const expected = oracle.notifications.filter(warning)
+    const projection = oracle.logs.findLast((line) => line.message === "Overflow projection")!.data
+    assert.equal(projection.imageMediaTokens, 16000, "the pinned projection priced the attachment as an image")
+    assert.ok(projection.projected > projection.effectiveBoundary, "both rows are prevention-failed by their figure")
+    assert.equal(projection.projected - projection.imageMediaTokens <= projection.triggerThreshold, scenario.warnings === 0)
+    assert.equal(expected.length, scenario.warnings)
+    assert.equal(oracle.logs.some((line) => line.message.startsWith("Overflow trigger suppressed")), scenario.warnings === 0)
+    const warnings: string[] = []
+    const h = await createA3Fixture({ carrier: "refuse", initialTotal: scenario.total,
+        model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+        toast: async (body) => { if (warning(body.message)) warnings.push(body.message) },
+        change(config) { config.contextAwareness.thresholds.managementPhase = 90
+            Object.assign(config.contextAwareness.overflowProtection, { safetyMargin: 4000, operationalRoom: 1000, excludedTools: ["read"] }) } })
+    try {
+        h.window(100000)
+        await h.complete("msg_z_overflow_growth", undefined, [{ type: "tool", id: "call_entry_growth", name: "read",
+            state: { status: "completed", input: { path: "evidence.ts" }, content: [{ type: "text", text: "new recoverable evidence " },
+                { type: "file", mime: image.mime, name: image.filename, uri: image.url }] }, time: { created: 200, completed: 201 } }])
+        const before = await h.prepare("msg_z_overflow_floor", 0, { finish: false }), state = h.state()
+        assert.equal(state.nextRequestEstimate!.imageMediaTokens, 16000, "the native projection priced the same image")
+        assert.ok(before.projection.figure > state.lastOverflowProjection!.effectiveBoundary)
+        assert.equal(before.projection.overTrigger, true, "the floor genuinely runs")
+        const floor = await h.floor(before)
+        await h.core.drive.prepared({ ...before.preparedInput, floor: floor.floor })
+        assert.equal(h.services.floorFacts(h.sid)?.acceptedReceipts.length ?? 0, 0, "nothing was selected or applied")
+        assert.deepEqual(warnings, expected)
+        assert.equal(h.logs.some((line) => line.message.startsWith("Overflow trigger suppressed")), scenario.warnings === 0)
+    } finally { await h.close() }
+})
+
 for (const above of [false, true]) test(`M2fix F2 accepted floor: actual final request ${above ? "above" : "below"} boundary settles one operator warning`, async () => {
     // The full pinned transform supplies the warning text and the safe limited-candidate contrast.
     // The later co-tenant input has no v1 transform position analogue: price it with pinned v1's
@@ -696,39 +790,181 @@ for (const above of [false, true]) test(`M2fix F2b terminal floor: final ${above
     } finally { await h.close() }
 })
 
-test("post-floor native late twin: new row gets an ordinary clock/carrier, never the old candidate", async () => {
-    const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200, carrier: "refuse",
-        terminal: { total: 15000, reasoning: 3500 } })
+// N-2 (correctness recheck 2026-11-06T00-06 §1.2). A turn-end exit unwound for its row's floor, where
+// no accepted prepare batch resumes it, is decided as v1 decides it after an overflow round
+// (V `lib/messages/inject.ts` resolvePostOverflowDisposition): PATH A holding at the row's final
+// projection keeps the phase open on that request; otherwise the next row closes it (SD under 2458).
+const staleQueue = (state: any) => { for (const op of state.stagedOps) op.counterEpoch = `${state.ordinaryCounterEpoch}#staged-under-another-epoch` }
+const PATH_A = "Post-overflow disposition kept management phase open — PATH A"
+const closeLines = (text: string) => text.split("\n").map((line) => line.replace(/^ICM · WORK PHASE\. /, ""))
+    .filter((line) => /Management phase closed|Management complete|discarded unexecuted/.test(line))
+async function n2Native(scene: Parameters<typeof nativeTerminalFloorScene>[0], floor: "prepare" | "none" | "late") {
+    const { h, state, before } = await nativeTerminalFloorScene({ carrier: "refuse", ...scene })
     try {
-        const clock = h.calls.reconcile
-        assert.equal((await h.floor(before, "late")).floor.accepted, "commit")
-        await h.prepare("msg_late_new")
-        assert.equal(h.calls.reconcile, clock + 1)
-        assert.equal(state.contextAwareness.managementPhaseActive, true, "old admitted evidence cannot close a new row")
-        assert.equal(state.contextAwareness.managementCycleCount, 0)
+        assert.equal(state.contextAwareness.managementPhaseActive, true, "the turn-end exit awaits this row's floor")
+        assert.equal(state.cooldownPending, false)
+        const offered = floor === "prepare" ? await h.floor(before) : undefined
+        if (offered) assert.equal(offered.floor.accepted, "none")
+        const settledBefore = h.logs.filter((line) => line.message === PATH_A).length
+        await h.core.drive.prepared({ ...before.preparedInput, ...(offered ? { floor: offered.floor } : {}) })
+        const atRow = { active: state.contextAwareness.managementPhaseActive, cycles: state.contextAwareness.managementCycleCount,
+            retry: state.turnHasUnresolvedManagementRetry, settled: h.logs.filter((line) => line.message === PATH_A).length - settledBefore }
+        let next = "msg_n2_next"
+        if (floor === "late") {
+            assert.equal((await h.floor(before, "late")).floor.accepted, "commit")
+            next = "msg_late_new"
+        } else await h.complete("msg_voluntary_floor", before.projection.figure, [{ type: "text", text: "continuing" }], { finish: "tool-calls" })
+        await h.prepare(next)
+        return { h, state, before, atRow, next, notice: h.writes.filter((w) => w.key === `prep:${next}`).map((w) => w.text).join("\n") }
+    } catch (error) { await h.close(); throw error }
+}
+
+for (const [label, v1Options, scene] of [
+    ["optimize, nothing offered", { stage: false }, { stage: "none" }],
+    ["compact, nothing offered", { stage: false, mode: "compact" }, { stage: "none", mode: "compact" }],
+    ["optimize, Core refuses the queue batch", { beforeFloor: staleQueue, terminal: { total: 16000, reasoning: 3000 } }, { floorFault: "both" }],
+] as const)
+test(`N-2 PATH A holds at the final projection (${label}): settled on that request, as pinned v1`, async () => {
+    const oracle = await pinnedFloor(18200, "refuse", { ...v1Options, usable: 20000 } as any)
+    assert.equal(oracle.logs.filter((line) => line.message === PATH_A).length, 1)
+    const { h, state, atRow, notice } = await n2Native({ initialTotal: 18200, terminal: { total: 16000, reasoning: 3000 }, ...scene } as any, "prepare")
+    try {
+        assert.equal(atRow.settled, 1, "decided at this row's prepared, not carried to the next row")
+        assert.equal(atRow.active, oracle.state.contextAwareness.managementPhaseActive)
+        assert.equal(atRow.retry, oracle.state.turnHasUnresolvedManagementRetry)
+        assert.equal(state.contextAwareness.managementPhaseActive, true, "no later row re-decides the settled exit")
+        assert.equal(state.contextAwareness.managementCycleCount, oracle.state.contextAwareness.managementCycleCount)
+        assert.equal(state.stagedOps.length, oracle.state.stagedOps.length, "the agent's staged decision is retained, as v1 retains it")
+        assert.equal(state.lastManagementSucceeded, oracle.state.lastManagementSucceeded)
+        assert.deepEqual(closeLines(notice), [])
+    } finally { await h.close() }
+})
+
+for (const mode of ["optimize", "compact"] as const)
+for (const queue of ["none", "stale", "refused"] as const)
+test(`N-2 PATH A fails at the final projection (${mode}, queue ${queue}): the close is not lost; the next row makes v1's close`, async () => {
+    const shared = { managementPhase: 95, mode, terminal: { total: 15200, reasoning: 3000 } }
+    // v1 has no Core refusal: its counterpart of a refused tier-zero batch is a queue left unapplied.
+    const oracle = await pinnedFloor(19200, "refuse", { ...shared, usable: 20000,
+        ...(queue === "none" ? { stage: false } : { beforeFloor: staleQueue }) })
+    const projected = oracle.logs.findLast((line) => line.message === "Overflow projection")!.data
+    assert.ok(projected.projected > projected.triggerThreshold, "v1 decides after an overflow round")
+    assert.equal(oracle.state.contextAwareness.managementPhaseActive, false)
+    const expected = closeLines(oracle.writes.at(-1)!.text)
+    assert.ok(expected.some((line) => /Management phase closed/.test(line)))
+    if (queue !== "none") assert.ok(expected.some((line) => /1 queued operation\(s\) were discarded unexecuted/.test(line)))
+    const { h, state, before, atRow, notice } = await n2Native({ initialTotal: 19200, ...shared,
+        ...(queue === "none" ? { stage: "none" } : queue === "stale" ? { beforeFloor: staleQueue } : { floorFault: "both" }) } as any, "prepare")
+    try {
+        assert.equal(before.projection.overTrigger, true)
+        assert.equal(atRow.settled, 0)
+        assert.equal(atRow.active, true, "one request later, P-18-class (2458)")
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.equal(state.contextAwareness.managementCycleCount, oracle.state.contextAwareness.managementCycleCount)
+        assert.equal(state.stagedOps.length, oracle.state.stagedOps.length)
+        assert.equal(state.lastManagementSucceeded, oracle.state.lastManagementSucceeded)
+        assert.deepEqual(closeLines(notice), expected)
+    } finally { await h.close() }
+})
+
+test("N-2 final request needs no floor: Core runs none, and prepared decides at the final projection as v1 does", async () => {
+    // Component interleaving: Core decides from its own final projection whether a floor runs. This
+    // fixture's figure is reading-based, so a co-tenant edit of reading-covered history cannot take
+    // that projection under the trigger; the test instead omits the floor call and exercises the
+    // decision point a no-floor row reaches (prepared with no floor), at a final projection where
+    // PATH A fails. v1 decides the same exit at that figure (a v1 row needs no floor below its trigger).
+    const shared = { managementPhase: 95, terminal: { total: 15200, reasoning: 3000 } }
+    const oracle = await pinnedFloor(19200, "refuse", { ...shared, stage: false, usable: 20000 })
+    assert.equal(oracle.state.contextAwareness.managementPhaseActive, false)
+    const expected = closeLines(oracle.writes.at(-1)!.text)
+    const { h, state, atRow, notice } = await n2Native({ initialTotal: 19200, stage: "none", ...shared }, "none")
+    try {
+        assert.equal(h.services.floorFacts(h.sid)?.acceptedReceipts.length ?? 0, 0)
+        assert.equal(atRow.settled, 0)
+        assert.equal(atRow.active, true)
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.equal(state.contextAwareness.managementCycleCount, oracle.state.contextAwareness.managementCycleCount)
+        assert.deepEqual(closeLines(notice), expected)
+    } finally { await h.close() }
+})
+test("N-2 late-floor acceptance: an exit PATH A settled stays open; the new row gets an ordinary clock/carrier", async () => {
+    const oracle = await pinnedFloor(18200, "refuse", { beforeFloor: staleQueue, terminal: { total: 15000, reasoning: 3500 }, usable: 20000 })
+    assert.equal(oracle.state.contextAwareness.managementPhaseActive, true)
+    const { h, state, atRow } = await n2Native({ initialTotal: 18200, terminal: { total: 15000, reasoning: 3500 } }, "late")
+    try {
+        assert.equal(atRow.settled, 1)
+        assert.equal(state.contextAwareness.managementPhaseActive, oracle.state.contextAwareness.managementPhaseActive,
+            "a settled exit cannot close a new row")
+        assert.equal(state.contextAwareness.managementCycleCount, oracle.state.contextAwareness.managementCycleCount)
         assert.equal(state.lastManagementSucceeded, false)
-        assert.ok(h.writes.some((w) => w.key === "prep:msg_late_new" && /OVERFLOW-THRESHOLD/.test(w.text)),
-            JSON.stringify(h.writes))
+        assert.ok(h.writes.some((w) => w.key === "prep:msg_late_new" && /OVERFLOW-THRESHOLD/.test(w.text)), JSON.stringify(h.writes))
         assert.equal(h.writes.some((w) => w.key.endsWith(":floor")), false)
     } finally { await h.close() }
 })
 
-test("post-floor native no acceptance: an unwound V never gains disposition authority from a proposal", async () => {
-    const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200,
-        terminal: { total: 16000, reasoning: 3000 }, floorFault: "both" })
+test("N-2 late-floor acceptance: a carried exit closes on the new row after its receipt, as pinned v1 closes after tier zero", async () => {
+    const shared = { managementPhase: 95, terminal: { total: 15200, reasoning: 3000 } }
+    const oracle = await pinnedFloor(19200, "refuse", { ...shared, usable: 20000 })
+    assert.ok(oracle.logs.some((line) => line.message === "Overflow queue-execution applied"))
+    assert.equal(oracle.state.contextAwareness.managementPhaseActive, false)
+    const expected = closeLines(oracle.writes.at(-1)!.text)
+    const { h, state, atRow, notice } = await n2Native({ initialTotal: 19200, ...shared }, "late")
     try {
-        const clock = h.calls.reconcile, ops = [...state.stagedOps]
-        assert.equal((await h.floor(before)).floor.accepted, "none")
-        await h.prepare("msg_voluntary_floor", 0, { promote: false })
-        assert.deepEqual(state.stagedOps, ops)
-        assert.equal(state.contextAwareness.managementPhaseActive, true)
-        assert.equal(state.contextAwareness.managementCycleCount, 0)
-        assert.equal(h.calls.afterFloor, 0)
-        assert.equal(h.calls.reconcile, clock)
-        assert.equal(h.services.floorFacts(h.sid)?.acceptedReceipts.length ?? 0, 0)
+        assert.equal(atRow.settled, 0)
+        assert.equal(state.stagedOps.length, 0, "the late receipt applied the queue")
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.equal(state.contextAwareness.managementCycleCount, oracle.state.contextAwareness.managementCycleCount)
+        assert.deepEqual(closeLines(notice), expected)
     } finally { await h.close() }
 })
-
+for (const mode of ["optimize", "compact"] as const)
+test(`N-2 failed tier zero with no accepted batch (${mode}): v1's failure settlement consumes the exit; the queue stays staged`, async () => {
+    // Review G-1 (2026-11-06T01-55). Expected values come from pinned v1's own settlement and resolver:
+    // settleFailedManagementAttempt keeps the phase open (stayOpenManagementPhase) and sets retry, so
+    // the post-overflow disposition finds no cooldown left to close.
+    const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 19200,
+        mode, carrier: "refuse", managementPhase: 95, terminal: { total: 15200, reasoning: 3000 } })
+    try {
+        const oracle = await loadA3V1(process.env.ICM_V1_PHASE_ORACLE!)
+        const expected = oracle.factory.createSessionState()
+        const error = new Error("tier-zero valuation fault; no withholding candidates")
+        const ops = [...state.stagedOps]
+        Object.assign(expected, { sessionId: h.sid, agentName: "build", modelId: "gpt-6.1-sol",
+            stagedOps: [...ops], cooldownPending: true, lastExitTier: 2,
+            turnBoundaryExit: true, turnBoundaryVoluntary: true, resolvedMode: mode,
+            phaseReason: "capacity-threshold" })
+        Object.assign(expected.contextAwareness, { managementPhaseActive: true, activated: true,
+            usableCapacity: 20000, lastTokenCount: 18000, lastUsagePct: 90 })
+        const log: any = { debug() {}, error() {}, warn() {} }
+        oracle.settleOverflowFailure(expected, log, error)
+        const policy = oracle.configuration.ensureEnrolledContextAwarenessPolicy(expected, h.config.contextAwareness, () => {})
+        assert.ok(policy)
+        oracle.resolveDisposition(expected, policy, log)
+        assert.equal(expected.contextAwareness.managementPhaseActive, true)
+        assert.equal(expected.turnHasUnresolvedManagementRetry, true)
+        assert.equal(expected.stagedOps.length, 1)
+        // The actual floor, with only its application valuation made to throw after valuing.
+        const faulty = createIcmV2Floor({ ...h.services.accounting, context: h.context, getSlot: () => h.entry(),
+            config: h.config, logger: h.toolContext.logger, publicationFence: h.services.publicationFence,
+            async valueFloorApplication(input: any, observe: any, current: any) {
+                await h.services.accounting.valueFloorApplication(input, observe, current)
+                throw error
+            } } as any)
+        Object.assign(h.services.accounting, { floor: faulty.floor })
+        const result = await h.floor(before)
+        assert.equal(result.floor.accepted, "none")
+        await h.core.drive.prepared({ ...before.preparedInput, floor: result.floor })
+        assert.ok(h.logs.some((line) => /^Queue execution failed . nothing applied, queue retained whole$/.test(line.message)))
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+        await h.complete("msg_voluntary_floor", before.projection.figure,
+            [{ type: "text", text: "continue the interrupted work" }], { finish: "tool-calls" })
+        await h.prepare("msg_after_failed_floor")
+        assert.equal(state.contextAwareness.managementPhaseActive, expected.contextAwareness.managementPhaseActive)
+        assert.equal(state.turnHasUnresolvedManagementRetry, expected.turnHasUnresolvedManagementRetry)
+        assert.deepEqual(state.stagedOps, ops, "the agent's staged decision is not discarded")
+    } finally { await h.close() }
+})
 test("post-floor native stale phase: actual exit cleanup before receipt adoption cannot be overwritten", async () => {
     const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200,
         terminal: { total: 16000, reasoning: 3000 } })
@@ -747,3 +983,4 @@ test("post-floor native stale phase: actual exit cleanup before receipt adoption
         assert.equal(h.calls.reconcile, clock)
     } finally { await h.close() }
 })
+

@@ -38,6 +38,7 @@ export interface IcmV2DriverServices {
         observation: { isNewTurn: boolean }) => Promise<IcmV2PolicyRender>
     queueDropped: (sessionID: Session.ID, count: number) => void
     floorFacts?: (sessionID: string) => FloorFacts | undefined
+    floorFailedRow?: (sessionID: string) => string | undefined
     renderAfterFloor?: (event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession) => Promise<IcmV2PolicyRender>
     /** Derive the current preparation's counter/suppression operands before entry publication.
      * The reconciler's measurement/lifetime is captured before this awaited work. */
@@ -111,6 +112,7 @@ export async function assembleIcmV2Driver(
         synthetic: (input) => ctx.session.synthetic(input),
         accounting: services.accounting,
         floorFacts: services.floorFacts,
+        floorFailedRow: services.floorFailedRow,
         reconcileAfterFloor: services.renderAfterFloor,
         appliedCalls: {
             preRender(facts, entry) {
