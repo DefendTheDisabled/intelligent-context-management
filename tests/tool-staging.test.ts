@@ -1301,7 +1301,10 @@ describe("execute-management tool", () => {
         assert.equal(state.contextAwareness.postManagementBaseline, null)
     })
 
-    it("Lane 6 persists canonical records without transient candidate fields", async () => {
+    it("Lane 6 installs canonical records without transient candidate fields", async () => {
+        // The installed graph, not a persisted copy: this harness's commit double writes nothing
+        // (tests/kernel-tool-context.ts). Persistence through Core belongs to the records-bridge
+        // suites (host-v2-tool-bridge).
         const { state, messages, config } = stagedExecuteFixture()
 
         await runExecute(state, messages, config)
@@ -1313,7 +1316,7 @@ describe("execute-management tool", () => {
             assert.ok(!("inducedOutputIds" in record), "current records cannot regain retired flat topology")
             assert.ok(
                 !("outputAuthorityCandidate" in record),
-                "the inert candidate field never reaches any persisted record",
+                "the inert candidate field never reaches any installed record",
             )
         }
         // This fixture's own commit boundary happens to degrade to CB-3 (`legacy-compress`)
@@ -1328,7 +1331,7 @@ describe("execute-management tool", () => {
         assert.doesNotMatch(
             JSON.stringify(journal),
             /outputAuthorityCandidate/,
-            "the inert candidate field name appears nowhere in the persisted compress journal",
+            "the inert candidate field name appears nowhere in the installed compress journal",
         )
     })
 })
