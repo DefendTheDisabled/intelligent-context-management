@@ -223,22 +223,6 @@ export function degradedStatusFor(profileId: string | null): string {
 const byteLength = (text: string): number => (text ? Buffer.byteLength(text, "utf8") : 0)
 
 /**
- * The byte-length counter §5.4 degrades TO, carrying its own label.
- *
- * Byte length is a true upper bound on any BPE token count (every token consumes at least one
- * UTF-8 byte), so degrading can only over-project — early, recoverable withholding. That is the
- * safe direction, and it is the same reasoning `countO200k`'s removed catch relied on. What was
- * wrong there was not the arithmetic but the LABEL: it reported bytes as `o200k`.
- */
-function degradedCounter(profileId: string | null): OverflowTokenCounter {
-    return {
-        count: byteLength,
-        countBatch: (texts) => (texts.length === 0 ? 0 : byteLength(texts.join(" "))),
-        kind: degradedStatusFor(profileId),
-    }
-}
-
-/**
  * Build the transaction. Callers supply the pieces they already hold; nothing is re-derived here.
  *
  * `heldLegacy` is the caller's answer to §5.2 row 4 — it is NOT inferable from the descriptor, see

@@ -174,11 +174,10 @@ for (const carrier of ["allow", "refuse"] as const) {
         assert.notEqual(v1.close.active, v1On.close.active, "PREMISE: awareness actually changes the close")
     })
 
-    test(`fu1 F2 awareness off (${carrier}): the overflow entry directive is not repeated on later requests`, {
-        todo: "DIVERGENCE (fu1-o ledger): native keeps managementPhaseEntryThisStep true after the floor row because only " +
-            "reconcileIcmV2Phases (host/v2/phases.ts) recomputes it and driver-services.ts reconcile calls that only with " +
-            "awareness on; pinned v1 recomputes it every transform (V lib/hooks.ts:2982-2983). Fix belongs to driver-services.ts.",
-    }, async () => {
+    // Was a DIVERGENCE (fu1-o ledger): reconcileIcmV2Phases alone recomputed the entry flag and runs only with
+    // awareness on; driver-services.ts reconcile now recomputes it with awareness off, as pinned v1 does every
+    // transform (V lib/hooks.ts:2981-2982).
+    test(`fu1 F2 awareness off (${carrier}): the overflow entry directive is not repeated on later requests`, async () => {
         const v1 = await v1Run(carrier, false), v2 = await nativeRun(carrier, false)
         assert.equal(v1.seen.entry, false, "PREMISE: pinned v1 retires the entry flag on the next transform")
         assert.equal(v2.seen.entry, v1.seen.entry)

@@ -560,6 +560,10 @@ export function createIcmV2DriverServices(options: {
                     // its explicit process serial; forwarding it again would double the event.
                     resetsAccumulation: false,
                 })
+            // v1 detects phase entry on every transform, awareness on or off (V `lib/hooks.ts:2981-2982`);
+            // without it an awareness-off overflow entry stays "this step" and its directive repeats.
+            else policy.managementPhaseEntryThisStep =
+                policy.contextAwareness.managementPhaseActive && !policy.managementPhaseActiveLastStep
             return { ...await render(event, facts, entry, !wasCheckpoint && policy.assessmentCheckpointActive, false, figure), overflowPending }
         },
         renderAfterFloor: (event, facts, entry) => render(event, facts, entry, false, true),
