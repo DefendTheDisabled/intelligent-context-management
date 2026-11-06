@@ -9,7 +9,9 @@
  * uppercase-and-underscore prefix, a digit-led prefix, a short ID that mints as itself) and an
  * ordinary CallID fragment. The expected fragments and grammar classes are literals stated here,
  * not computed by the code under test. Expected verdicts follow the v1 resolver's own contract:
- * concrete lookup first; ambiguity and genuine misses keep their existing texts. */
+ * concrete lookup first, and genuine misses keep their existing texts. An ambiguous ref is refused on
+ * every surface; promotion refuses it in compress `preserve`'s `ambiguous, N candidates` form, even
+ * when the admission map holds it. */
 import assert from "node:assert/strict"
 import { it } from "node:test"
 import { handleEnumerate } from "../lib/commands/enumerate"
@@ -288,7 +290,9 @@ it("round trip: an ambiguous region-shaped fragment stays an output question on 
         await assert.rejects(() => createCompressTool(h.toolContext).execute({ topic: "ambiguous", content: { startId, endId: startId,
             summary: "s" }, preserve: [ambiguous] }, h.invocation("msg_rt_render", "call_rt_amb_c")),
             (error: any) => { assert.equal(error?.message, `preserve ref ${ambiguous}: ambiguous, 2 candidates`); return true })
-        assert.ok((await promote(h, [ambiguous])).includes(`${ambiguous}: no matching tool part in the conversation.`))
+        // No sibling minted `a6_311`, so the refusal names no ref.
+        const promoted = await promote(h, [ambiguous])
+        assert.ok(promoted.includes(`${ambiguous}: ambiguous, 2 candidates.`), promoted)
     } finally { await h.close() }
 })
 
@@ -336,6 +340,12 @@ it("round trip: identical stripped forms publish one ref for two outputs, and ev
         await assert.rejects(() => createCompressTool(h.toolContext).execute({ topic: "twins", content: { startId, endId: startId,
             summary: "s" }, preserve: [ref] }, h.invocation("msg_rt_render", "call_rt_twin_c")),
             (error: any) => { assert.equal(error?.message, `preserve ref ${ref}: ambiguous, 2 candidates`); return true })
+        // Promotion refuses it too although the admission map holds it: no "already eligible" for an
+        // arbitrary twin, and no ref named, because two outputs minted the fragment.
+        const promoted = await promote(h, [ref])
+        assert.ok(promoted.includes(`${ref}: ambiguous, 2 candidates.`), promoted)
+        assert.doesNotMatch(promoted, /already eligible|names the output/, promoted)
+        assert.equal(state.promotedCallIds.size, 0)
     } finally { await h.close() }
 })
 
@@ -392,7 +402,7 @@ it("round trip under S=[read]: promote refuses the captured ref without granting
     try {
         assert.equal(state.manageableIdMap.has(captured), false, "PREMISE: S keeps the outputs out of admission, so promote reads identity")
         const refused = await promote(h, [captured])
-        assert.ok(refused.includes(`${captured}: no matching tool part in the conversation.`), refused)
+        assert.ok(refused.includes(`${captured}: ambiguous, 2 candidates; ${at("call_abcdef1")} names the output listed under that ref.`), refused)
         assert.equal(state.manageableIdMap.has(captured), false, "no binding was made")
         assert.equal(state.promotedCallIds.has(COLLIDE[1]), false, "the sibling whose raw CallID the ref spells was NOT granted")
         assert.equal(state.promotedCallIds.has(COLLIDE[0]), false)
@@ -416,6 +426,10 @@ it("round trip under S=[]: promoting the longer ref makes it the body tools' rou
     try {
         assert.equal(state.manageableIdMap.get(captured), COLLIDE[0], "PREMISE: admitted, under the captured key only")
         const longer = at("call_abcdef1")
+        // The mapped captured key is refused, and the refusal names the ref the agent then uses.
+        const pointed = await promote(h, [captured])
+        assert.ok(pointed.includes(`${captured}: ambiguous, 2 candidates; ${longer} names the output listed under that ref.`), pointed)
+        assert.equal(state.manageableIdMap.has(longer), false, "a refusal admits nothing")
         const declined = await promote(h, [longer])
         assert.ok(declined.includes(`${longer}: already eligible`), `the decline names the ref that works:\n${declined}`)
         assert.equal(state.manageableIdMap.get(longer), COLLIDE[0])
@@ -464,14 +478,18 @@ it("round trip: an ordinary output promoted by a longer typed ref still declines
     } finally { await h.close() }
 })
 
-it("round trip: promotion of the captured key itself answers from the admission map, naming its mint owner, never the sibling", async () => {
+it("round trip: promotion refuses the captured key though the admission map holds it, and its named ref is granted", async () => {
     // Compress protection alone: the outputs are admitted, and promoting one mints a grant.
-    const { h, state, captured } = await collisionFixture((config) => { config.tools.compress.protectedTools = ["read"] })
+    const { h, state, at, captured } = await collisionFixture((config) => { config.tools.compress.protectedTools = ["read"] })
     try {
         assert.equal(state.manageableIdMap.get(captured), COLLIDE[0], "PREMISE: admitted under the captured key")
-        const message = await promote(h, [captured])
-        assert.ok(message.includes(`${captured}  read`), message)
-        assert.equal(state.promotedCallIds.has(COLLIDE[0]), true, "the map's binding is the output that minted the key")
+        const longer = at("call_abcdef1")
+        const refused = await promote(h, [captured])
+        assert.ok(refused.includes(`${captured}: ambiguous, 2 candidates; ${longer} names the output listed under that ref.`), refused)
+        assert.equal(state.promotedCallIds.size, 0, "the map's binding grants nothing for an ambiguous ref")
+        const granted = await promote(h, [longer])
+        assert.ok(granted.includes(`${longer}  read`), granted)
+        assert.equal(state.promotedCallIds.has(COLLIDE[0]), true, "the named ref reaches the output listed under the captured key")
         assert.equal(state.promotedCallIds.has(COLLIDE[1]), false, "the sibling whose raw CallID the key spells is never granted")
     } finally { await h.close() }
 })

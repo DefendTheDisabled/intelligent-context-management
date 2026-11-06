@@ -51,7 +51,7 @@ import {
 // CP-ctx-060 DD-3 — the size helper `enumerate` and the `<context-topology>` grid already
 // share, so one occurrence renders `~1.1K` identically on every surface that names it.
 import { formatTopologyTokens } from "../messages/topology-surface"
-import { mintCallIdFragment } from "../ref-grammar"
+import { mintCallIdFragment, unambiguousFragment } from "../ref-grammar"
 import {
     createToolOutputRefResolver,
     type ToolOutputRefResolver,
@@ -356,6 +356,29 @@ function formatToolDescription(entry: ToolParameterEntry): string {
 const ABSENT_REJECT = (ref: string): string =>
     `${ref}: no matching tool part in the conversation.`
 
+/**
+ * The refusal of an identity-ambiguous compound ref, or null when the ref is not ambiguous.
+ *
+ * It uses compress `preserve`'s form, `ambiguous, N candidates`. When exactly one sibling minted
+ * the fragment, it also names the ref that resolves to that output alone (`unambiguousFragment`):
+ * that sibling is the output `enumerate` listed under the ref, and an exact-raw capture has made
+ * its minted ref unusable. Identical stripped twins have two minters, and a typed ambiguous
+ * fragment has none, so neither names one.
+ */
+function ambiguousRefReject(ref: string, resolver: ToolOutputRefResolver): string | null {
+    const parent = resolver.resolveParent(ref)
+    if (parent.kind !== "parent") return null
+    const output = resolver.resolveOutput(parent.target)
+    if (output.kind !== "output-ambiguous") return null
+    const head = `${ref}: ambiguous, ${output.candidateCount} candidates`
+    const siblings = resolver.siblingCallIds(parent.target.parentMessageId)
+    const minters = siblings.filter((id) => mintCallIdFragment(id, siblings) === parent.target.fragment)
+    const fragment = minters.length === 1 ? unambiguousFragment(minters[0], siblings) : null
+    return fragment
+        ? `${head}; ${parent.target.messageRef}-${fragment} names the output listed under that ref.`
+        : `${head}.`
+}
+
 const UNCACHED_REJECT = (ref: string): string =>
     `${ref}: present in the conversation but not addressable by ref now; compress may still reach its containing message.`
 
@@ -498,6 +521,14 @@ function promoteCompoundRef(
         deliveryStep: () => number | undefined
     },
 ): { success: boolean; line?: string; error?: string } {
+    // An identity-ambiguous compound ref is refused before the admission map is read, so promotion
+    // answers it the way `preserve` and the body tools do. The map's binding cannot decide it: for
+    // identical stripped forms that binding is arbitrary. A message-scale expansion supplies its
+    // occurrence (`resolved`) and is not a submitted ref.
+    if (!resolved) {
+        const ambiguity = ambiguousRefReject(ref, views.refs())
+        if (ambiguity) return { success: false, error: ambiguity }
+    }
     // Resolve to callID: frozen map (authoritative this phase) then message scan. Retain the
     // occurrence proof so a real-but-uncached part earns a truthful cause.
     const occurrence = resolved?.occurrence ?? resolveRefToOccurrence(ref, views.refs())

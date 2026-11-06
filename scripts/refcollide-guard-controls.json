@@ -90,6 +90,51 @@
     "expect": "killed"
   },
   {
+    "id": "RC_PROMOTE_MAPPED_AMBIGUITY_ADMITTED",
+    "file": "lib/commands/promote.ts",
+    "from": "        const ambiguity = ambiguousRefReject(ref, views.refs())\n        if (ambiguity) return { success: false, error: ambiguity }\n",
+    "to": "",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: identical stripped forms publish one ref for two outputs",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_PROMOTE_MAPPED_CAPTURE_ADMITTED",
+    "file": "lib/commands/promote.ts",
+    "from": "        const ambiguity = ambiguousRefReject(ref, views.refs())\n        if (ambiguity) return { success: false, error: ambiguity }\n",
+    "to": "",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: promotion refuses the captured key though the admission map holds it",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_POINTER_REMOVED",
+    "file": "lib/commands/promote.ts",
+    "from": "const fragment = minters.length === 1 ? unambiguousFragment(minters[0], siblings) : null",
+    "to": "const fragment = null",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: promotion refuses the captured key though the admission map holds it",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_POINTER_FOR_EVERY_MINTER",
+    "file": "lib/commands/promote.ts",
+    "from": "const fragment = minters.length === 1 ? unambiguousFragment(minters[0], siblings) : null",
+    "to": "const fragment = minters.length >= 1 ? unambiguousFragment(minters[0], siblings) : null",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: identical stripped forms publish one ref for two outputs",
+    "expect": "killed"
+  },
+  {
+    "id": "RC_POINTER_UNVERIFIED",
+    "file": "lib/ref-grammar.ts",
+    "from": "        if (resolveCallIdFragment(candidate, siblingCallIDs) === callID) return candidate",
+    "to": "        return candidate",
+    "tests": ["tests/host-v2-ref-round-trip.test.ts"],
+    "pattern": "^round trip: promotion refuses the captured key though the admission map holds it",
+    "expect": "killed"
+  },
+  {
     "id": "RC_EQUIVALENT_SELF_EXCLUSION",
     "file": "lib/ref-grammar.ts",
     "from": "const competing = siblingCallIDs.filter((id) => id !== hit.callID && prefix(stripCallIdPrefix(id)))",

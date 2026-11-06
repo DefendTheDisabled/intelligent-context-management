@@ -16,6 +16,7 @@ import {
     resolveCallIdFragment,
     resolveCallIdFragmentDetailed,
     stripCallIdPrefix,
+    unambiguousFragment,
     CALL_ID_FRAGMENT_MIN_LENGTH,
 } from "../lib/ref-grammar.js"
 import { EXPOSED_ASYNC_REGION_TAGS } from "../lib/messages/async-task-return.js"
@@ -764,6 +765,23 @@ describe("A6 §0.0 — each listed codomain class resolves to the output that mi
         assert.equal(mintCallIdFragment(pair[0], pair), "call_a", "PREMISE: without C, A mints a short fragment")
         assert.deepEqual(resolveCallIdFragmentDetailed("call_abcdef", pair), { kind: "ambiguous", candidateCount: 2 })
         assert.equal(resolveCallIdFragment("abcdef", pair), "call_abcdef", "B's own minted ref still names it")
+    })
+
+    it("POINTER: unambiguousFragment is the shortest fragment past the mint that names its output alone", () => {
+        const collide = ["call_call_abcdef111", "call_abcdef", "call_call_abcdeg222"]
+        assert.equal(unambiguousFragment(collide[0], collide), "call_abcdef1", "one character past the captured mint")
+        assert.equal(unambiguousFragment(collide[1], collide), "abcdef", "an uncaptured mint is its own answer")
+        assert.equal(unambiguousFragment(collide[2], collide), "call_abcdeg")
+        // Identical stripped twins: no stripped prefix separates them; each whole raw CallID does.
+        const twins = ["toolu_task_result", "call_task_result"]
+        assert.equal(unambiguousFragment(twins[0], twins), "toolu_task_result")
+        assert.equal(unambiguousFragment(twins[1], twins), "call_task_result")
+        // Ordinary and short IDs: the mint.
+        assert.equal(unambiguousFragment("toolu_01NFqKabcdefghij", ["toolu_01NFqKabcdefghij"]), "01NFqK")
+        assert.equal(unambiguousFragment("call_ab", ["call_ab", "call_abcdef"]), "ab")
+        for (const [callID, siblings] of [[collide[0], collide], [twins[1], twins]] as const) {
+            assert.equal(resolveCallIdFragment(unambiguousFragment(callID, siblings)!, siblings), callID, `round trip for ${callID}`)
+        }
     })
 
     it("CAPTURE NEGATIVES: a typed raw CallID still resolves when no stripped prefix names another output", () => {

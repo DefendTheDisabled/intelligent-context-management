@@ -341,8 +341,8 @@ const FRAGMENT_NOT_FOUND: CallIdFragmentResolution = { kind: "not-found" }
  *   would have found it first.
  * - It refuses any fragment in that position, not only a published mint. A typed raw `call_abcdef`
  *   beside `call_call_abcdef111` is two-readable too.
- * - A surface that answers from the admission map before identity (promotion of a mapped ref)
- *   keeps the map's binding, which names the output that minted the key.
+ * - Promotion refuses it before reading the admission map, even for a ref the map holds, and
+ *   names the longer ref that reaches the output listed under it (`unambiguousFragment`).
  */
 export function resolveCallIdFragmentDetailed(
     fragment: string,
@@ -389,6 +389,21 @@ export function resolveCallIdFragment(
 ): string | null {
     const resolution = resolveCallIdFragmentDetailed(fragment, siblingCallIDs)
     return resolution.kind === "resolved" ? resolution.callID : null
+}
+
+/**
+ * The shortest fragment, at or past `callID`'s mint, that the resolver hands to `callID` alone; the
+ * whole raw CallID when no stripped prefix does; null when neither does. A minted fragment fails
+ * the test only by an exact-raw capture, and this is the longer ref a refusal of it can name. It is
+ * a search with the one resolver as its oracle, not a second matching rule.
+ */
+export function unambiguousFragment(callID: string, siblingCallIDs: readonly string[]): string | null {
+    const stripped = stripCallIdPrefix(callID)
+    for (let length = mintCallIdFragment(callID, siblingCallIDs).length; length <= stripped.length; length++) {
+        const candidate = stripped.slice(0, length)
+        if (resolveCallIdFragment(candidate, siblingCallIDs) === callID) return candidate
+    }
+    return resolveCallIdFragment(callID, siblingCallIDs) === callID ? callID : null
 }
 
 /**
