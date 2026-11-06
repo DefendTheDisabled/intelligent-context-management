@@ -223,11 +223,14 @@ export function createIcmV2DriverServices(options: {
             const slot = getSlot(id), state = slot.policy!, held = slot.ownerState
             const products = value.effects.acceptedProducts
             if (!products) throw new Error("ICM withholding recovery has no accepted products")
-            products.outputAuthority.nextCompressBlockId = Math.max(products.outputAuthority.nextCompressBlockId, state.outputAuthority.nextCompressBlockId)
+            // Cost fix D4: graphs are shared with valuations, so raise the high-water by replacement.
+            const nextBlock = Math.max(products.outputAuthority.nextCompressBlockId, state.outputAuthority.nextCompressBlockId)
+            const outputAuthority = nextBlock === products.outputAuthority.nextCompressBlockId
+                ? products.outputAuthority : { ...products.outputAuthority, nextCompressBlockId: nextBlock }
             slot.ownerState = decodeIcmV2State(view.state)
             slot.latestViewRevision = view.revision; slot.accounting = accounting; slot.queueBasis = null
             applyPolicyHistory(state, slot.ownerState, held)
-            state.outputAuthority = products.outputAuthority; state.manage = products.manage
+            state.outputAuthority = outputAuthority; state.manage = products.manage
             if (products.withholding) {
                 state.overflowWithheldCallIds = products.withholding.calls; state.overflowWithheldOutputs = products.withholding.outputs
                 state.overflowWithheldRegionKeys = products.withholding.keys; state.overflowWithheldRegions = products.withholding.regions

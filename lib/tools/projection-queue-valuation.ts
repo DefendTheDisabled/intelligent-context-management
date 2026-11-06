@@ -6,6 +6,7 @@ import { presentedPartContribution, PER_MESSAGE_OVERHEAD } from "../messages/ove
 import { isMessageOutsideModelView } from "../shared-utils"
 import { anchorPartSide } from "../state/utils"
 import type { RemovalComponents } from "../accounting/removal-guard"
+import { deepFreezeForTests } from "../state/test-freeze"
 
 /**
  * Projection-currency pricing primitives and the valuation state clone.
@@ -177,7 +178,12 @@ export function cloneStateForValuation(state: SessionState): SessionState {
             regionRevisions: { ...state.manage.regionRevisions },
             regionEvidence: { ...state.manage.regionEvidence },
         },
-        outputAuthority: structuredClone(state.outputAuthority),
+        // Cost fix D4: BY REFERENCE, not structuredClone (54% of ordinary ICM time at 20K rows in
+        // A4). The valuation reads the graph; every graph writer clones and replaces it (bind.ts,
+        // staged-queue.ts, applied-calls.ts, compress.ts) or installs a new one, so this clone's
+        // `outputAuthority` can only be reassigned, never written through. Tests freeze the shared
+        // graph, so an in-place writer anywhere in a valuation throws instead of leaking to live.
+        outputAuthority: deepFreezeForTests(state.outputAuthority),
         stats: { ...state.stats },
         contextAwareness: { ...state.contextAwareness },
         stagedOps: [...state.stagedOps],
