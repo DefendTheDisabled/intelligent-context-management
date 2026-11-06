@@ -17,7 +17,6 @@ import {
 import { ensureEnrolledContextAwarenessPolicy } from "./config"
 import { resolveOverflowCounterIdentity, resolveQueueCurrencyIdentity } from "./messages/overflow-protection"
 import {
-    applyRetainedOverflowContinuation,
     buildOverflowProjectionTransaction,
     resolveTransactionCounter,
 } from "./messages/overflow-currency"
@@ -601,39 +600,12 @@ export function updateContextUsage(
         ? (outcome.transition.providerReading?.identity ?? null)
         : null
 
-    // CP-ctx-058 R2 — §5.2 ROW 5: NO USABLE READING, SO CONTINUE THE VALUE'S OWN LINEAGE.
-    //
-    // Applied at this seam and not at the builder because the builder runs above, before the
-    // observer's decision exists — this is the same place the bound `reading` is settled for the
-    // same reason. `!readingUsable` is the whole condition: the applier is reached only below the
-    // early return underneath this block, so no HOLD recomputation can have run on this path.
-    //
-    // Without it the successor rebinds P from the ordinary epoch and projects a base it did not
-    // produce: the audit measured an o200k O value of 56,732 continuing under Opus.
-    const continuation = !outcome.readingUsable
-        ? applyRetainedOverflowContinuation(projectionTransaction, state.contextCountBasis)
-        : "not-applicable"
-    if (continuation === "refused") {
-        // R10 — AN UNPROVABLE O IS DECLINED, AND DECLINING MEANS NO TRANSACTION.
-        //
-        // Leaving the freshly built transaction in place is what made the previous refusal
-        // ineffective: the binder simply continued on a guessed currency. With no transaction the
-        // consumers take §5.2's null-base row, which is the honest answer for a value whose lineage
-        // cannot be proved — a projection is not owed, and a wrong one is worse than none.
-        state.overflowBoundEffects.transaction = undefined
-        // R10 — and the FLAG, which is the load-bearing half. Clearing the transaction alone leaves
-        // the state indistinguishable from a caller that never bound one, and that path reads the
-        // shared scalar (R4's deliberately preserved unbound behaviour) — handing the unproved
-        // number straight back. Refusal is a DECISION, and this is what records it as one.
-        state.overflowBoundEffects.projectionRefused = true
-    }
-    if (continuation === "continued") {
-        // P moved, so the executable counter is re-resolved: this call also refreshes
-        // `projectionBasisId`, which the first-use notice gate and §5.4's degraded labels read.
-        // Leaving the pre-continuation basis id there would disclose an arithmetic that did not
-        // denominate this projection.
-        resolveTransactionCounter(state, projectionTransaction)
-    }
+    // fu1 F5 — v1's §5.2 row 5 continuation stood here: with no usable reading, a retained O value
+    // (one the overflow floor had written) continued in its own currency, or an unprovable one was
+    // refused. It applied only when `state.contextCountBasis.origin` was `overflow-projection`, and
+    // no 3.x code writes that origin (`setContextCount`'s disposition no longer admits a full basis),
+    // so on this line the step keeps the fresh transaction bound above, exactly as v1 did whenever
+    // the retained basis was not an O. v1 keeps the continuation.
 
     // §9.4 F2-FIRST-PROJECTION is NOT retired here, deliberately.
     //

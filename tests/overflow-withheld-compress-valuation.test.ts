@@ -199,7 +199,8 @@ describe("D2b overflow-withheld compress valuation", () => {
             //     preflight consumes the bound-real arm. Pinning `"staged-placeholder"` for the
             //     preflight path would re-assert the latent proxy defect §6 row 8 closed.
             //     `contextCountBasis.origin` is not a substitute either — its vocabulary is
-            //     provider-measured | ordinary-epoch | legacy-hold | overflow-projection.
+            //     provider-measured | ordinary-epoch | legacy-hold (v1's overflow-projection is not
+            //     on 3.x, fu1 F5).
             assert.equal(subject.contextAwareness.lastTokenCount, BASE - expectedMDelta)
             assert.equal(
                 subject.contextAwareness.postManagementBaseline?.baselineCount,

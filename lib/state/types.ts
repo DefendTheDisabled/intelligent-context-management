@@ -2258,19 +2258,19 @@ export type OverflowProjectionOrigin =
     /** §5.2 rows 2-3 — an ordinary-derived estimate. P is **E**, the accepted reading's profile. */
     | "ordinary-epoch"
     | "legacy-hold"
-    | "overflow-projection"
+// fu1 F5 — v1's fourth member, `"overflow-projection"` (§5.2 row 5: a value the overflow floor wrote,
+// continued by a later step with no usable reading), is not on 3.x: nothing here writes an O value
+// (its writer left with v1's tier zero, necessity N4), so no origin, basis or transaction can name it.
 
 /**
  * CP-ctx-058 R11 — how a transaction's currency was OBTAINED.
  *
- * Not decoration, and not the same question as `OverflowProjectionOrigin`. Origin says where the
- * VALUE came from (an ordinary epoch, a provider measurement, a prior projection); this says where
- * the ARITHMETIC came from. The distinction is load-bearing at exactly one place — the executable
- * counter — because a fresh binding's incumbent is whatever the current route declares, while a
- * continuation's is whatever produced the number it is continuing, and those diverge the moment the
- * session changes model.
+ * On 3.x every currency is built from the route by `projectionCurrency`, so this has one member. v1's
+ * second, `"continued-from-stored"`, marked a continued O value's currency (fu1 F5 removed the
+ * continuation). The field is kept as the constructor's signature: `cp058-projection-currency-census`
+ * finds any currency literal assembled outside the constructor by it.
  */
-export type ProjectionCurrencyProvenance = "fresh-from-route" | "continued-from-stored"
+export type ProjectionCurrencyProvenance = "fresh-from-route"
 
 /**
  * CP-ctx-058 R11 — THE TRANSACTION'S CURRENCY, AS ONE VALUE.
@@ -2342,95 +2342,20 @@ export interface ContextCountBasis {
      * be identified at all.
      */
     basisId: string | null
-    /** The counted scope — the ordinary epoch this value belongs to (§5.2 row 5). */
+    /** The counted scope — the ordinary epoch this value belongs to. */
     countedScope: string | null
-    /**
-     * §5.2 row 5 — "reasoning already consumed". Present on an OVERFLOW writeback, whose projected
-     * figure already contains the reasoning carry, so a successor cannot add it a second time. Its
-     * ABSENCE is meaningful: a value that never went through a writeback has consumed nothing.
-     */
-    consumedReasoning?: number
     /**
      * §5.4's degradation, CARRIED by derived successors "until an independently valid reading or
      * baseline replaces the value". A degraded number does not become trustworthy because a later
-     * step re-derived from it, and that is the precise failure this field exists to prevent.
+     * step re-derived from it, and that is the precise failure this field exists to prevent. On 3.x
+     * its only producer is the removal guard's degraded HOLD (`context-count.ts`'s establish arm).
      */
     degradation: OverflowCountDegradation | null
-    /**
-     * R2′ — P'S OWN ARITHMETIC IDENTITY, and the reason it cannot be read off `countedScope`.
-     *
-     * `countedScope` says WHAT was counted — it is the ordinary epoch, and its descriptor is **E's**.
-     * This says in WHICH CURRENCY. The two diverge exactly when the projection was denominated in
-     * something other than the epoch's profile, which is the normal case for a measured base
-     * (P = Q) and for a declared incumbent.
-     *
-     * Reconstructing P from the scope silently rebuilt E: the audit measured a real **o200k** O
-     * value continuing under **Opus**, with or without the epoch cleared, and — because both sides
-     * of the comparison then came from the same descriptor — the continued transaction reported
-     * `requiresPValuation: false`, so a queue valued in E was admitted against a projection that
-     * was not in E.
-     *
-     * Stored rather than recomputed: for a declared incumbent the identity depends on the outgoing
-     * route's kind and factor, so recomputing it later against a changed route answers a different
-     * question than "what was this number counted in?".
-     */
-    projectionIdentity?: string | null
-    /**
-     * P itself, carried so the continuation can BIND it. The identity above is the authority for
-     * comparison; this is the executable descriptor triple that identity names, and it is `null`
-     * for a declared incumbent (whose identity is its kind, not a profile).
-     */
-    projectionProfile?: OverflowProjectionProfile | null
-    /**
-     * R7 — WHAT O'S COUNTED SCOPE ACTUALLY COVERED, by part.
-     *
-     * An O value is a TOTAL for the view at its moment: its `postReadingGrowth` term already priced
-     * those parts, including any withholding notices the same pass created. A successor must charge
-     * everything OUTSIDE this set exactly once, and nothing inside it twice.
-     *
-     * ⚠ COVERAGE IS PER-PART BECAUSE A MESSAGE INDEX CANNOT EXPRESS IT. Message identity cannot
-     * prove a message's parts unchanged: the audit appended a genuinely new tool part to the
-     * boundary message and an index-based rule dropped 452 tokens, while making the first new
-     * message the walker's own anchor dropped another 455 — the walk excludes `text`/`reasoning`
-     * at its anchor index by design, which is correct for a READING anchor (whose own parts are
-     * step-start/step-finish) and wrong for a coverage boundary.
-     *
-     * A message with NO covered part is new and carries the per-message overhead; a message with
-     * some covered parts is already accounted and carries only its new parts' content.
-     *
-     * ⚠ ii-b-2 — IDENTITY ALONE WAS NOT ENOUGH, AND THE GAP WAS MEASURED. A part can stay in the
-     * view under a stable id while its PRESENTED FORM changes — management rewrites a body, a
-     * compress-induced revision replaces one. Identity-only coverage skipped such a part entirely,
-     * so its new mass never entered any projection: a distill growing 2 → 30,011 left base and
-     * projection unchanged, omitting 30,009, and a real automatic CI-1 omitted 8. Each covered
-     * part therefore carries the form it was priced AT and the price it was given, so a successor
-     * can charge `current − priced` for exactly what changed and nothing for what did not.
-     */
-    coveredParts?: CoveredProjectionPart[] | null
-}
-
-/**
- * One part inside a written O value: what it was, and what it cost.
- *
- * `tokens` and `mediaTokens` are denominated in the TRANSACTION'S currency (P) at the writeback —
- * including for parts that sit inside the opaque provider base, which were never individually
- * priced by the provider. That is deliberate and is §5.2 row 1's rule rather than a shortcut: the
- * successor uses these only to form a CHANGE term (`current − priced`) for material that actually
- * changed, so the provider's total is never retokenized or multiplied. A P-denominated reference
- * on both sides of that subtraction is precisely what makes the difference meaningful.
- *
- * `null` amounts mean the writeback's own count FAILED for this part (§5.4). They are not zero: a
- * successor that cannot subtract a real price must charge the complete presented AFTER body
- * instead, which §5.4's growth row already requires of a failed before/after calculation.
- */
-export interface CoveredProjectionPart {
-    readonly id: string
-    /** `presentedFormIdentity(kind, texts)` — the same identity the informational basis uses. */
-    readonly formId: string
-    /** Counted tokens in P; `null` when the writeback's count failed. */
-    readonly tokens: number | null
-    /** The heuristic image-media allowance in P; `null` when the writeback's count failed. */
-    readonly mediaTokens: number | null
+    // fu1 F5 — v1's O-only members are not on 3.x: `consumedReasoning` (reasoning an overflow writeback
+    // had already folded in), `projectionIdentity`/`projectionProfile` (the writeback's P, so a
+    // continuation could bind it) and `coveredParts` (the per-part coverage, with v1's
+    // `CoveredProjectionPart`, that let a continuation charge only new or changed parts). Their one
+    // producer was v1's overflow writeback; no 3.x code writes an O value. v1 keeps them.
 }
 
 /**
@@ -2538,16 +2463,8 @@ export interface OverflowProjectionTransaction {
      * misdenomination C-4 and §5.3 step 3 exist to prevent.
      */
     stale?: boolean
-    /**
-     * R7 — this projection CONTINUES a prior overflow value, and these parts are already inside it.
-     *
-     * Set only by `applyRetainedOverflowContinuation`, copied from the retained basis. Its presence
-     * is what distinguishes "this step continues O" from "this step's own writeback has just set
-     * `origin` to overflow-projection", which is why consumers key on this field rather than on
-     * `origin`. The growth walk charges every part outside this set exactly once, and charges a
-     * part INSIDE it only for what its form has changed by since it was priced (ii-b-2).
-     */
-    coveredParts?: CoveredProjectionPart[] | null
+    // fu1 F5 — v1's `coveredParts` (the parts a continued O value already held) is not on 3.x: its only
+    // writer was `applyRetainedOverflowContinuation`, which needed an O basis nothing here produces.
     /**
      * R8 — E FOR THE GATE: the arithmetic identity that VALUED THE QUEUE.
      *

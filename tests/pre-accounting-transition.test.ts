@@ -1184,7 +1184,10 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
             transaction: {
                 profile: { profileId: "stale", algorithmRevision: "stale", assetId: "stale" },
                 identity: { providerId: "stale", modelId: "stale", anthropicTokenFactor: 9 },
-                origin: "overflow-projection",
+                // fu1 F5: the stale seed was v1's `overflow-projection` origin, which 3.x no longer
+                // has. `legacy-hold` is equally wrong for this step, so the displacement it proves
+                // is unchanged.
+                origin: "legacy-hold",
                 outgoing: {
                     providerId: "stale",
                     modelId: "stale",
@@ -1235,8 +1238,8 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
         // CP-ctx-058 L5a fixes 2 B5(b) — SUPERSEDED DUTY: `ordinary-epoch` → `provider-measured`.
         // This step admits a fresh provider reading with no post-management baseline holding over
         // it, so §5.2 row 1 applies. The seeded-stale displacement this line exists to prove is
-        // unchanged — the seed is `overflow-projection`, and both candidate values differ from it.
-        assert.equal(transaction.origin, "provider-measured", "displaces the seeded overflow origin")
+        // unchanged — the seed is `legacy-hold`, and both candidate values differ from it.
+        assert.equal(transaction.origin, "provider-measured", "displaces the seeded stale origin")
         assert.equal(transaction.base, 600_000, "displaces the seeded 999 base")
         assert.notEqual(transaction.countedScope, "stale-scope")
         assert.deepEqual(transaction.reading, { messageId: "a1", stepFinishPartId: "", timeCreated: 0 })
