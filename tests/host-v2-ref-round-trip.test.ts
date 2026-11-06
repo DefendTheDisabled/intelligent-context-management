@@ -66,6 +66,10 @@ function enumerated(h: A3Fixture, view: "tools" | "regions"): string[] {
     return result.message.split("\n").filter((line) => /^msg\d{4,}-/.test(line)).map((line) => line.split("  ")[0])
 }
 
+/** A call expected to stage: its refusal is an assertion failure naming the cause, not a stray throw. */
+const staged = <T>(call: Promise<T>): Promise<T> =>
+    call.catch((error: any) => assert.fail(`expected staging, got refusal: ${String(error?.message ?? error)}`))
+
 async function rawMessages(h: A3Fixture) {
     return (await h.services.toolBridge.readPolicyView(h.sid)).rawMessages
 }
@@ -118,14 +122,14 @@ it("Native A6 ref dispatch: extract-distill, compress and prune of published `a6
         const distillArgs = { targets: [{ id: refs[0], extractions: [{ startString: "KEEP-call_a6_31141d76_5-BEGIN", endString: "KEEP-call_a6_31141d76_5-END" }],
             distillation: "A6 FIVE DISTILLED PRODUCT" }] }
         assert.match(await authored("extract-distill", distillArgs, (id, call) =>
-            createDistillTool(h.toolContext).execute(distillArgs, h.invocation(id, call))), /^Queued extract-distill for 1 target/)
+            staged(createDistillTool(h.toolContext).execute(distillArgs, h.invocation(id, call)))), /^Queued extract-distill for 1 target/)
         const sixRef = state.messageRefs.byRawId.get("msg_a6_six")!
         const compressArgs = { topic: "A6 six", content: { startId: sixRef, endId: sixRef, summary: "A6 SIX COMPRESSED SUMMARY" } }
         assert.match(await authored("compress", compressArgs, (id, call) =>
-            createCompressTool(h.toolContext).execute(compressArgs, h.invocation(id, call))), /Queued/)
+            staged(createCompressTool(h.toolContext).execute(compressArgs, h.invocation(id, call)))), /Queued/)
         const pruneArgs = { ids: [refs[2]] }
         assert.match(await authored("prune", pruneArgs, (id, call) =>
-            createPruneTool(h.toolContext).execute(pruneArgs, h.invocation(id, call))), /^Queued prune for 1 target/)
+            staged(createPruneTool(h.toolContext).execute(pruneArgs, h.invocation(id, call)))), /^Queued prune for 1 target/)
         assert.deepEqual(state.stagedOps.map((op: any) => op.tool), ["extract-distill", "compress", "prune"], "all three decisions staged")
         assert.deepEqual(stagedToolCalls(state, "prune"), ["call_a6_31141d76_7"])
 
@@ -194,8 +198,8 @@ it("round trip: enumerate publishes exactly the minted refs, each in its stated 
 it("round trip: prune stages every published output ref, and a real region ref in the same call", async () => {
     const { h, state, published, region } = await roundTripFixture()
     try {
-        const result = String(await createPruneTool(h.toolContext).execute({ ids: [...published.map(({ ref }) => ref), region] },
-            h.invocation("msg_rt_render", "call_rt_prune")))
+        const result = String(await staged(createPruneTool(h.toolContext).execute({ ids: [...published.map(({ ref }) => ref), region] },
+            h.invocation("msg_rt_render", "call_rt_prune"))))
         assert.doesNotMatch(result, /Failed|Skipped|not a recognized/, result)
         assert.deepEqual(stagedToolCalls(state, "prune").sort(), published.map(({ call }) => call).sort())
         assert.deepEqual(stagedRegionRefs(state, "prune"), [region], "the region still takes the region lane")
@@ -206,7 +210,7 @@ it("round trip: extract-distill stages every published output ref, and a real re
     const { h, state, published, region } = await roundTripFixture()
     try {
         const targets = [...published.map(({ ref }) => ref), region].map((id) => ({ id, distillation: `distilled ${id}` }))
-        const result = String(await createDistillTool(h.toolContext).execute({ targets }, h.invocation("msg_rt_render", "call_rt_distill")))
+        const result = String(await staged(createDistillTool(h.toolContext).execute({ targets }, h.invocation("msg_rt_render", "call_rt_distill"))))
         assert.doesNotMatch(result, /Failed|not a recognized/, result)
         assert.deepEqual(stagedToolCalls(state, "extract-distill").sort(), published.map(({ call }) => call).sort())
         assert.deepEqual(stagedRegionRefs(state, "extract-distill"), [region])
@@ -217,8 +221,8 @@ it("round trip: compress `preserve` resolves every published output ref to its o
     const { h, state, published } = await roundTripFixture()
     try {
         const startId = state.messageRefs.byRawId.get(MESSAGES[0])!, endId = state.messageRefs.byRawId.get("msg_rt_filler")!
-        await createCompressTool(h.toolContext).execute({ topic: "round trip", content: { startId, endId, summary: "ROUND TRIP SUMMARY" },
-            preserve: published.map(({ ref }) => ref) }, h.invocation("msg_rt_render", "call_rt_compress"))
+        await staged(createCompressTool(h.toolContext).execute({ topic: "round trip", content: { startId, endId, summary: "ROUND TRIP SUMMARY" },
+            preserve: published.map(({ ref }) => ref) }, h.invocation("msg_rt_render", "call_rt_compress")))
         const [operation] = state.stagedOps.filter((op: any) => op.tool === "compress") as any[]
         assert.ok(operation, "compress staged")
         assert.deepEqual([...operation.preserveCallIds].sort(), published.map(({ call }) => call).sort())
@@ -258,7 +262,7 @@ it("round trip under S=[read]: body tools refuse before promotion, promote grant
             assert.ok(state.promotedCallIds.has(call), `grant keyed on ${call}`)
             assert.equal(state.manageableIdMap.get(ref), call)
         }
-        await createPruneTool(h.toolContext).execute({ ids: published.map(({ ref }) => ref) }, h.invocation("msg_rt_render", "call_rt_granted"))
+        await staged(createPruneTool(h.toolContext).execute({ ids: published.map(({ ref }) => ref) }, h.invocation("msg_rt_render", "call_rt_granted")))
         assert.deepEqual(stagedToolCalls(state, "prune").sort(), published.map(({ call }) => call).sort())
     } finally { await h.close() }
 })
