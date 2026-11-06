@@ -5,6 +5,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { RESET } from "../lib/prompts/_codegen/reset.generated.js"
 import { CP073_PROVENANCE } from "./cp073-prompt-fences.js"
+import { pinnedV1 } from "./instruments/icm3-pinned-v1"
 import { establishTestOrdinaryEpoch, establishTestAcceptedReading, TEST_ORDINARY_READING } from "./ordinary-epoch-fixture.js"
 
 // ================================================================
@@ -49,7 +50,10 @@ before(async () => {
         "../lib/messages/inject.js"
     ))
     ;({ createExecuteTool } = await import("../lib/tools/execute.js"))
-    ;({ computeUsableCapacity } = await import("../lib/hooks.js"))
+    // v1's derivation from the pinned oracle: the shipping copy retired with the v1 catalog block
+    // (necessity R1); v2 takes Core's capacity ceiling as current facts. These kernel fixtures keep
+    // the v1 geometry they were written against.
+    ;({ computeUsableCapacity } = await pinnedV1(["lib/hooks.ts"]))
     ;({ addCompressedBlockHeader } = await import("../lib/tools/compress-utils.js"))
     ;({ countBody, activeOrdinaryCounter } = await import("../lib/state/ordinary-accounting.js"))
     ;({ renderResetMethodBlock } = await import("../lib/messages/reset-carrier.js"))
@@ -181,11 +185,11 @@ function collectInjectedText(msgs: any[]): string {
 }
 
 // ================================================================
-// D-01 — REACHABLE capacity geometry, derived from the shipping helper
+// D-01 — REACHABLE capacity geometry, derived from v1's helper (pinned oracle)
 // ================================================================
 //
 // The superseded fixtures set `modelContextLimit = 250,000` with `usableCapacity = 400,000`.
-// That tuple is not producible by the runtime: `computeUsableCapacity` (`hooks.ts:985`) is the
+// That tuple is not producible by the runtime: v1's `computeUsableCapacity` (pinned oracle; retired from this line) was the
 // single derivation point, returning `context - output` for a non-input model and
 // `input - reserve` for an input-limited one — so usable capacity is always BELOW the
 // applicable ceiling, never 150,000 above it. The tests invoked the real callers and would have
@@ -205,7 +209,7 @@ const BOUNDARY = MODEL_LIMIT.limit.context // 250,000 — no input limit set
 const TRIGGER = BOUNDARY - SAFETY_MARGIN // 190,000 (`overflow-protection.ts:700`)
 
 /**
- * DERIVED FROM THE SHIPPING HELPER — deliberately NOT a local re-implementation of
+ * DERIVED FROM v1's HELPER (pinned oracle) — deliberately NOT a local re-implementation of
  * `context - output`. Re-implementing the formula here would reproduce exactly the defect that
  * let U-4's false arithmetic survive review: a fixture that computes what it means to verify
  * cannot detect the runtime computing something else. `computeUsableCapacity` is imported in
@@ -244,7 +248,7 @@ describe("CP-036 D-01 — fixture validity: constructed capacity states must be 
     // `usableCapacity = 400,000`, which the runtime cannot produce. Catching these by inspection
     // does not scale; this makes the invariant mechanical.
 
-    it("usable capacity is DERIVED from the shipping helper, not hand-written", () => {
+    it("usable capacity is DERIVED from v1's pinned helper, not hand-written", () => {
         // If a future change alters `computeUsableCapacity`, this fixture follows it rather than
         // silently disagreeing. Also pins the concrete value so the geometry comments stay true.
         assert.equal(usableCapacity(), computeUsableCapacity(MODEL_LIMIT))

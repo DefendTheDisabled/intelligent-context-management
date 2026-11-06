@@ -1,7 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { getDisplayCeiling } from "../lib/shared-utils.js"
-import { updateContextUsage, computeUsableCapacity } from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { formatTopologyTokens } from "../lib/messages/topology-surface.js"
 
@@ -183,72 +183,8 @@ describe("DD-1 flip-prevention: all % sites share one ceiling", () => {
     })
 })
 
-// ================================================================
-// DD-2: usableCapacity subtracts OpenCode's overflow reserve on the INPUT branch only,
-//       so ICM curates before auto-compaction (compaction ON) / leaves margin (compaction OFF).
-//       Mirrors isOverflow (compaction.ts:42-46). No configuredReserve arg here → the default
-//       fallback min(20000, maxOutputTokens) (config hook not yet run / reserve unset).
-//       Non-input branch unchanged. (Config-aware capture cases below.)
-// ================================================================
-describe("DD-2 computeUsableCapacity (default fallback reserve)", () => {
-    it("(e) input-limited, no capture: input 258400, output 128000 → 238400 (input − min(20000, maxOutputTokens))", () => {
-        // maxOutputTokens = min(128000, 32000) || 32000 = 32000; reserved = min(20000, 32000) = 20000.
-        assert.equal(
-            computeUsableCapacity({ limit: { context: 400_000, input: 258_400, output: 128_000 } }),
-            238_400,
-        )
-    })
-
-    it("input-limited with a small output cap: reserved = min(20000, output)", () => {
-        // output = min(8000, 32000) || 32000 = 8000; reserved = min(20000, 8000) = 8000.
-        assert.equal(
-            computeUsableCapacity({ limit: { context: 300_000, input: 272_000, output: 8_000 } }),
-            272_000 - 8_000,
-        )
-    })
-
-    it("no-input model (Claude/Gemini): non-input branch unchanged → context − maxOutputTokens", () => {
-        // output = min(64000, 32000) || 32000 = 32000.
-        assert.equal(
-            computeUsableCapacity({ limit: { context: 1_048_576, output: 64_000 } }),
-            1_048_576 - 32_000,
-        )
-    })
-
-    it("zero input (schema-legal) falls through to the non-input branch (no negative/over-subtract)", () => {
-        assert.equal(
-            computeUsableCapacity({ limit: { context: 200_000, input: 0, output: 8_000 } }),
-            200_000 - 8_000,
-        )
-    })
-})
-
-// ================================================================
-// DD-2 refinement (CP-ICM-displaypct-input-ceiling): computeUsableCapacity uses OpenCode's
-// ACTUAL captured config.compaction.reserved when present (config plugin hook → compactionReserved),
-// with the default fallback when absent. ?? semantics: a captured 0 is a real value, NOT a fallback.
-// ================================================================
-describe("DD-2 refinement: config-aware reserve (configuredReserve)", () => {
-    const gptModel = { limit: { context: 400_000, input: 258_400, output: 128_000 } }
-
-    it("captured reserve 30000 (above the 20K default) → input − 30000 = 228400 (the bug this fixes)", () => {
-        // A user-configured reserve > 20K is exactly the case the bare-default would mis-handle:
-        // OpenCode would compact at input−30000; ICM must use the same denominator.
-        assert.equal(computeUsableCapacity(gptModel, 30_000), 228_400)
-    })
-
-    it("captured reserve 0 → input − 0 = 258400 (?? treats 0 as a real value, not fallback)", () => {
-        assert.equal(computeUsableCapacity(gptModel, 0), 258_400)
-    })
-
-    it("no capture (undefined) → default fallback min(20000, output) = 238400", () => {
-        assert.equal(computeUsableCapacity(gptModel, undefined), 238_400)
-    })
-
-    it("non-input branch ignores configuredReserve → context − maxOutputTokens (Claude/Gemini inert)", () => {
-        assert.equal(
-            computeUsableCapacity({ limit: { context: 1_048_576, output: 64_000 } }, 30_000),
-            1_048_576 - 32_000,
-        )
-    })
-})
+// DD-2 (both describes) retired with v1's computeUsableCapacity (hooks.ts catalog block,
+// necessity R1): v1 derived usable capacity from the catalog's model limits, OpenCode's output cap
+// and its compaction reserve. v2 takes Core's capacity ceiling as current facts
+// (host/v2/accounting-facts.ts; host-v2-accounting "T-ACC capacity: Core ceiling wins over both
+// token and percent buffers").

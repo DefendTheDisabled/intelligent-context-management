@@ -2,14 +2,11 @@ import { semanticToolInList } from "./host/tool-binding"
 import type {
     ContextUsageTransition,
     EnrolledContextAwarenessPolicy,
-    ModelLimitIdentity,
     OrdinaryReadingIdentity,
     OverflowProjectionProfile,
     SessionState,
     WithParts,
 } from "./state"
-import type { PluginInput } from "@opencode-ai/plugin"
-import type { ConfigProvidersResponses, Model, Provider } from "@opencode-ai/sdk/v2"
 import type { Logger } from "./logger"
 import type { PluginConfig } from "./config"
 import {
@@ -33,7 +30,7 @@ import {
     selectProviderReading,
     type ReconciliationDiagnostics,
 } from "./messages/sync"
-import { checkSession, setContextCount, getCapacityFigure, getCapacityThresholdPct } from "./state"
+import { setContextCount, getCapacityFigure, getCapacityThresholdPct } from "./state"
 import {
     buildOrdinaryCounterEpoch,
     logOrdinaryEpochObservation,
@@ -44,14 +41,12 @@ import { observeReadingCurrency, sameAcceptedReadingBinding } from "./state/read
 import { recomposeStagedPlan } from "./state/bind"
 import { renderSystemPrompt } from "./prompts"
 import { effectiveDelivery } from "./request-context"
-import { resolveRequestMode } from "./request-mode"
 import { capacityThresholdHolds, resolveCapacityThreshold } from "./compact-threshold"
 import { handleStatsCommand } from "./commands/stats"
 import { handleContextCommand } from "./commands/context"
 import { handleHelpCommand } from "./commands/help"
-import { handleSweepCommand } from "./commands/sweep"
 import { ICM_CLI_COMMANDS, cliOnlyCommandMessage } from "./commands/types"
-import { createSessionState, restoreFromPersistence } from "./state/state"
+import { createSessionState } from "./state/state"
 import { resolveManagementCapabilities } from "./state/reset-eligibility"
 import { markPersistPending } from "./state/persistence"
 import { clearTurnBoundary } from "./state/phase-lifecycle"
@@ -69,7 +64,6 @@ import {
 import { getDisplayCeiling } from "./shared-utils"
 import { sendIgnoredMessage } from "./ui/notification"
 import {
-    getCurrentParams,
     hasTokenizedAssistantUsage,
     observeAppliedCallFirstTransform,
 } from "./token-utils"
@@ -1193,318 +1187,6 @@ export function preflightOverflowAccounting(
         // number straight back. Refusal is a DECISION, and this is what records it as one.
         state.overflowBoundEffects.projectionRefused = true
     }
-}
-
-const INTERNAL_AGENT_SIGNATURES = [
-    "You are a title generator",
-    "You are a helpful AI assistant tasked with summarizing conversations",
-    "Summarize what was done in this conversation",
-]
-
-// Match OpenCode core's SessionPrompt.OUTPUT_TOKEN_MAX (session/prompt.ts, session/llm.ts)
-// This is the cap on output token reservation used by isOverflow() to compute usable input capacity.
-const OUTPUT_TOKEN_MAX = 32_000
-
-// Match OpenCode core's SessionCompaction.COMPACTION_BUFFER (session/compaction.ts:30) — the
-// default token reserve isOverflow() subtracts below the input ceiling before auto-compaction.
-const COMPACTION_BUFFER = 20_000
-
-/**
- * Compute usableCapacity matching OpenCode core's isOverflow() logic.
- *
- * From opencode/src/session/compaction.ts (isOverflow):
- *   const output   = Math.min(model.limit.output, OUTPUT_TOKEN_MAX) || OUTPUT_TOKEN_MAX
- *   const reserved = config.compaction?.reserved ?? Math.min(COMPACTION_BUFFER, maxOutputTokens)
- *   const usable   = model.limit.input ? model.limit.input - reserved : context - output
- * (maxOutputTokens === this function's `output`.)
- *
- * This ensures ICM's threshold percentages are computed against the same denominator
- * OpenCode uses to auto-compact, so ICM curates BEFORE compaction (compaction ON) and
- * leaves adequate margin before the hard context_length error (compaction OFF).
- *
- * Reserve (CP-ICM-displaypct-input-ceiling DD-2 + refinement): the input branch subtracts
- * OpenCode's ACTUAL configured reserve when captured. `configuredReserve` is the value the
- * `config` plugin hook captured from OpenCode's resolved `config.compaction.reserved`
- * (index.ts → PluginConfig.compactionReserved). It is passed here via `??` exactly like isOverflow:
- * a captured 0 means zero reserve (kept); undefined (unset, or hook not yet run) falls back to
- * `min(COMPACTION_BUFFER, output)` — today's exact-for-default value, which also neutralizes any
- * hook-ordering risk (never worse than the default). The non-input branch (Anthropic/Google) is
- * unchanged — already an exact match for isOverflow, so `configuredReserve` is ignored there.
- */
-export function computeUsableCapacity(
-    model: {
-        limit: { context: number; output: number; input?: number }
-    },
-    configuredReserve?: number,
-): number {
-    const context = model.limit.context
-    const output = Math.min(model.limit.output, OUTPUT_TOKEN_MAX) || OUTPUT_TOKEN_MAX
-    if (model.limit.input) {
-        // Input-limited (codex/GPT-5.x): mirror isOverflow's input branch (input - reserved).
-        // ?? (not ||): a configured 0 is a real value (zero reserve), matching isOverflow.
-        const reserved = configuredReserve ?? Math.min(COMPACTION_BUFFER, output)
-        return model.limit.input - reserved
-    }
-    // Non-input branch unchanged: context - maxOutputTokens.
-    return context - output
-}
-
-export const MODEL_LIMIT_CATALOG_TIMEOUT_MS = 2_000
-
-type CatalogBody = ConfigProvidersResponses[200]
-type CatalogModelLimit = Model["limit"]
-type CatalogLimitIdentity = {
-    providerId: Provider["id"]
-    modelId: Model["id"]
-}
-type CatalogClient = Partial<Pick<PluginInput["client"], "config">>
-
-interface CatalogLimitObservation {
-    identity: CatalogLimitIdentity
-    apiModelId: string | null
-    limit: CatalogModelLimit
-}
-
-type SystemObservedModel = Pick<Model, "id" | "providerID" | "limit"> & {
-    /** Legacy host compatibility: some OpenCode hook payloads expose modelID beside id. */
-    modelID?: string
-    api?: { id?: string }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
-function hasOwn(record: Record<string, unknown>, key: string): boolean {
-    return Object.prototype.hasOwnProperty.call(record, key)
-}
-
-function isCatalogDefault(value: unknown): value is CatalogBody["default"] {
-    return isRecord(value) && Object.values(value).every((entry) => typeof entry === "string")
-}
-
-/**
- * Narrow the legacy client's runtime body against the installed SDK v2 catalog contract, then
- * copy only the exact selected model identity and three numeric limits. The broader provider
- * record can contain credentials/options and never escapes this boundary.
- */
-function narrowCatalogLimit(
-    value: unknown,
-    identity: ModelLimitIdentity,
-): CatalogLimitObservation | null {
-    if (!isRecord(value) || !Array.isArray(value.providers) || !isCatalogDefault(value.default)) {
-        return null
-    }
-
-    const provider = value.providers.find(
-        (candidate): candidate is Record<string, unknown> =>
-            isRecord(candidate) && candidate.id === identity.providerId,
-    )
-    if (!provider || !isRecord(provider.models) || !hasOwn(provider.models, identity.modelId)) {
-        return null
-    }
-
-    const selected = provider.models[identity.modelId]
-    if (
-        !isRecord(selected) ||
-        selected.id !== identity.modelId ||
-        selected.providerID !== identity.providerId ||
-        !isRecord(selected.limit)
-    ) {
-        return null
-    }
-
-    const context = selected.limit.context
-    const output = selected.limit.output
-    const input = selected.limit.input
-    if (
-        typeof context !== "number" ||
-        !Number.isFinite(context) ||
-        context <= 0 ||
-        typeof output !== "number" ||
-        !Number.isFinite(output) ||
-        output < 0 ||
-        (input !== undefined && (typeof input !== "number" || !Number.isFinite(input) || input < 0))
-    ) {
-        return null
-    }
-
-    const limit: CatalogModelLimit = {
-        context,
-        output,
-        ...(input === undefined ? {} : { input }),
-    }
-    return {
-        identity: { ...identity },
-        apiModelId:
-            isRecord(selected.api) &&
-            typeof selected.api.id === "string" &&
-            selected.api.id.length > 0
-                ? selected.api.id
-                : null,
-        limit,
-    }
-}
-
-function hasCurrentModelLimits(state: SessionState, identity: ModelLimitIdentity): boolean {
-    return (
-        state.modelLimitsFor?.providerId === identity.providerId &&
-        state.modelLimitsFor.modelId === identity.modelId &&
-        typeof state.modelContextLimit === "number" &&
-        Number.isFinite(state.modelContextLimit) &&
-        state.modelContextLimit > 0 &&
-        typeof state.contextAwareness.usableCapacity === "number" &&
-        Number.isFinite(state.contextAwareness.usableCapacity) &&
-        state.contextAwareness.usableCapacity > 0
-    )
-}
-
-type CatalogFetchResult =
-    { kind: "response"; response: unknown } | { kind: "error" } | { kind: "timeout" }
-
-/**
- * Supply the missing current-request model limits before the existing accounting gate. This is a
- * prerequisite resolver only: it neither scans messages for usage nor duplicates accounting.
- */
-export async function hydrateCurrentModelLimits(
-    client: CatalogClient,
-    state: SessionState,
-    config: PluginConfig,
-    logger: Logger,
-    messages: WithParts[],
-    timeoutMs = MODEL_LIMIT_CATALOG_TIMEOUT_MS,
-): Promise<"current" | "hydrated" | "fallback"> {
-    const params = getCurrentParams(state, messages, logger)
-    if (!params.providerId || !params.modelId) return "fallback"
-    const identity: ModelLimitIdentity = {
-        providerId: params.providerId,
-        modelId: params.modelId,
-    }
-    if (hasCurrentModelLimits(state, identity)) {
-        // A null API identity keeps valid limits live without recurring pre-request catalog cost.
-        // Exact settlement arrives from a later system-hook observation, tuple change, or cold
-        // hydration; model-tuple changes bypass this branch and fetch immediately.
-        return "current"
-    }
-
-    const fallback = (reason: string): "fallback" => {
-        if (state.requestContext.servingModel) {
-            logger.warn(
-                "Serving-model limits unavailable; message transform retains the prior limit cache",
-                {
-                    reason,
-                    servingModel: state.requestContext.servingModel,
-                    limitsFor: state.modelLimitsFor ?? null,
-                    contextLimit: state.modelContextLimit,
-                    inputLimit: state.modelInputLimit,
-                    usableCapacity: state.contextAwareness.usableCapacity,
-                },
-            )
-        }
-        return "fallback"
-    }
-
-    if (!client.config || typeof client.config.providers !== "function") {
-        logger.debug("Model-limit catalog hydration unavailable", {
-            providerId: identity.providerId,
-            modelId: identity.modelId,
-            reason: "method-absent",
-        })
-        return fallback("method-absent")
-    }
-
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const request = Promise.resolve()
-        .then(() => client.config!.providers())
-        .then(
-            (response): CatalogFetchResult => ({ kind: "response", response }),
-            (): CatalogFetchResult => ({ kind: "error" }),
-        )
-    const timeout = new Promise<CatalogFetchResult>((resolve) => {
-        timer = setTimeout(() => resolve({ kind: "timeout" }), Math.max(0, timeoutMs))
-    })
-    const result = await Promise.race([request, timeout])
-    if (timer !== undefined) clearTimeout(timer)
-
-    if (result.kind === "timeout") {
-        logger.warn("Model-limit catalog hydration timed out", {
-            providerId: identity.providerId,
-            modelId: identity.modelId,
-            timeoutMs,
-        })
-        return fallback("timeout")
-    }
-    if (result.kind === "error") {
-        logger.warn("Model-limit catalog hydration failed", {
-            providerId: identity.providerId,
-            modelId: identity.modelId,
-            reason: "request-error",
-        })
-        return fallback("request-error")
-    }
-    if (!isRecord(result.response) || !("data" in result.response)) {
-        logger.debug("Model-limit catalog hydration returned no data", {
-            providerId: identity.providerId,
-            modelId: identity.modelId,
-        })
-        return fallback("no-data")
-    }
-
-    const observation = narrowCatalogLimit(result.response.data, identity)
-    if (!observation) {
-        logger.debug("Model-limit catalog hydration rejected response", {
-            providerId: identity.providerId,
-            modelId: identity.modelId,
-            reason: "tuple-or-limit-invalid",
-        })
-        return fallback("tuple-or-limit-invalid")
-    }
-    const usableCapacity = computeUsableCapacity(
-        { limit: observation.limit },
-        config.compactionReserved,
-    )
-    if (!Number.isFinite(usableCapacity) || usableCapacity <= 0) {
-        logger.debug("Model-limit catalog hydration rejected capacity", {
-            providerId: identity.providerId,
-            modelId: identity.modelId,
-            reason: "capacity-non-positive",
-        })
-        return fallback("capacity-non-positive")
-    }
-
-    const enrolledPolicy = ensureEnrolledContextAwarenessPolicy(
-        state,
-        config.contextAwareness,
-        (message, details) => logger.warn(message, details),
-    )
-    if (!enrolledPolicy) return fallback("not-enrolled")
-    // No await occurs between validation and this synchronous commit. Explicit undefined clears a
-    // stale input ceiling when switching to a model without a dedicated input limit.
-    state.modelContextLimit = observation.limit.context
-    state.modelInputLimit = observation.limit.input
-    state.contextAwareness.usableCapacity = usableCapacity
-    state.modelLimitsFor = {
-        ...observation.identity,
-        apiModelId: observation.apiModelId,
-    }
-    const resolvedMode = resolveRequestMode(
-        state,
-        config,
-        { providerID: identity.providerId, modelID: identity.modelId },
-        (message, details) => logger.warn(message, details),
-    )
-    logger.debug("Hydrated current-request model limits", {
-        providerId: identity.providerId,
-        modelId: identity.modelId,
-        apiModelId: observation.apiModelId,
-        source: "provider-catalog",
-        contextLimit: observation.limit.context,
-        inputLimit: observation.limit.input,
-        outputLimit: observation.limit.output,
-        usableCapacity,
-        resolvedMode,
-    })
-    return "hydrated"
 }
 
 function observeOrdinaryCurrency(

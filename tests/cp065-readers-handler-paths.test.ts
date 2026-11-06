@@ -20,7 +20,8 @@ import { rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createCommandExecuteHandler, computeUsableCapacity } from "../lib/hooks.js"
+import { createCommandExecuteHandler } from "../lib/hooks.js"
+import { pinnedV1 } from "./instruments/icm3-pinned-v1"
 import { fixtureRequestContext } from "./kernel-step-fixture"
 import { selectReplayedRequestModel } from "../lib/messages/replayed-reasoning"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
@@ -300,7 +301,8 @@ async function prepare(
         state.modelContextLimit = h.limit.context
         state.modelOutputLimit = h.limit.output
         state.modelInputLimit = h.limit.context - h.limit.output
-        state.contextAwareness.usableCapacity = computeUsableCapacity({ limit: h.limit }, config.compactionReserved)
+        // Pinned v1's derivation (v1 catalog block retired, necessity R1; v2 takes Core's ceiling).
+        state.contextAwareness.usableCapacity = (await pinnedV1(["lib/hooks.ts"])).computeUsableCapacity({ limit: h.limit }, config.compactionReserved)
     }
     const output = { messages: structuredClone(messages) }
     await createChatMessageTransformHandler(

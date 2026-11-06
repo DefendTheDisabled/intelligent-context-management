@@ -1,22 +1,13 @@
 import { describe, it, after } from "node:test"
 import assert from "node:assert/strict"
 import type { WithParts } from "../lib/state/types.js"
-import { readFileSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { tmpdir } from "os"
-import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
-import {
-    hydrateCurrentModelLimits,
-    MODEL_LIMIT_CATALOG_TIMEOUT_MS,
-} from "../lib/hooks.js"
+import { join } from "node:path"
+import { pinnedV1 } from "./instruments/icm3-pinned-v1"
 import { createKernelStepFixture, fixtureRequestContext } from "./kernel-step-fixture"
 import { checkSession, createSessionState } from "../lib/state/state.js"
-import {
-    buildOrdinaryCounterEpoch,
-    parseOrdinaryCounterEpoch,
-} from "../lib/state/ordinary-counter-epoch.js"
-import { establishTestOrdinaryEpoch, observeTestReadingRequest } from "./ordinary-epoch-fixture.js"
+import { observeTestReadingRequest } from "./ordinary-epoch-fixture.js"
 import { loadSessionState, saveSessionState } from "../lib/state/persistence.js"
 import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
 
@@ -33,19 +24,29 @@ after(async () => {
     await rm(TEST_XDG, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })
 
-const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
-
-/** Catalog resolver COMPONENT fixture only: this suite directly asserts the
- * retained resolver's validation/cache/timeout behavior. It is not Native host
- * hydration, enrollment, storage installation or a replacement v1 transform. */
-function createChatMessageTransformHandler(client: any, sessions: Map<string, any>, logger: any, cfg: any,
-    timeoutMs = MODEL_LIMIT_CATALOG_TIMEOUT_MS) {
-    const kernel = createKernelStepFixture(client, sessions, logger, cfg)
+/** Kernel-step fixture with the serving model's limits installed as current facts before each
+ * step. v2 supplies them from Core (host/v2/accounting-facts.ts; host-v2-accounting "T-ACC
+ * capacity", host-v2-floor "Core supplied ... facts are consumed"). v1's provider-catalog
+ * resolver that used to install them here was v1-host only and is retired with the hooks.ts
+ * catalog block (necessity R1). The usable capacity is pinned v1's own computeUsableCapacity,
+ * so these kernel cases keep the figures they were written against. A null limit leaves limits
+ * the case preset, as v1's resolver did for a tuple whose limits were already current. */
+async function kernelStep(limit: { context: number; input?: number; output: number } | null,
+    sessions: Map<string, any>, logger: any, cfg: any) {
+    const kernel = createKernelStepFixture({}, sessions, logger, cfg)
+    const v1 = limit ? await pinnedV1(["lib/hooks.ts"]) : undefined
     return async (input: unknown, output: { messages: WithParts[] }) => {
         const state = sessions.get(output.messages[0]?.info.sessionID) ?? sessions.values().next().value
-        assert.ok(state, "catalog component has its explicit session input")
+        assert.ok(state, "kernel step has its explicit session input")
         state.requestContext = fixtureRequestContext(input)
-        await hydrateCurrentModelLimits(client, state, cfg, logger, output.messages, timeoutMs)
+        if (limit) {
+            const user: any = [...output.messages].reverse().find((message) => message.info.role === "user")
+            const { providerID, modelID } = user.info.model
+            state.modelContextLimit = limit.context
+            state.modelInputLimit = limit.input
+            state.contextAwareness.usableCapacity = v1!.computeUsableCapacity({ limit }, cfg.compactionReserved)
+            state.modelLimitsFor = { providerId: providerID, modelId: modelID, apiModelId: modelID }
+        }
         return kernel(input, output)
     }
 }
@@ -187,81 +188,6 @@ function assistantMessage(id: string, created: number, tokens?: number, parts: a
     }
 }
 
-function readToolPart(callID: string, output: string): any {
-    return {
-        type: "tool",
-        callID,
-        tool: "read",
-        state: {
-            status: "completed",
-            input: { filePath: "large.txt" },
-            output,
-            time: { start: 1, end: 2 },
-        },
-    }
-}
-
-function catalogState(value: any): any {
-    return structuredClone({
-        modelContextLimit: value.modelContextLimit,
-        modelInputLimit: value.modelInputLimit,
-        usableCapacity: value.contextAwareness.usableCapacity,
-        modelLimitsFor: value.modelLimitsFor,
-        resolvedMode: value.resolvedMode,
-        modelId: value.modelId,
-        enrolledContextAwareness: value.enrolledContextAwareness,
-    })
-}
-
-function body(
-    limit: { context: number; input?: number; output: number },
-    options: {
-        providerID?: string
-        modelID?: string
-        embeddedProviderID?: string
-        embeddedModelID?: string
-        apiModelID?: unknown
-    } = {},
-): any {
-    const providerID = options.providerID ?? "provider-a"
-    const modelID = options.modelID ?? "model-a"
-    return {
-        providers: [
-            {
-                id: providerID,
-                key: "must-not-escape",
-                options: { apiKey: "must-not-escape" },
-                models: {
-                    [modelID]: {
-                        id: options.embeddedModelID ?? modelID,
-                        providerID: options.embeddedProviderID ?? providerID,
-                        api: {
-                            id:
-                                options.apiModelID === undefined
-                                    ? modelID
-                                    : options.apiModelID,
-                        },
-                        limit,
-                        options: { secret: "must-not-escape" },
-                    },
-                },
-            },
-        ],
-        default: { [providerID]: modelID },
-    }
-}
-
-function clientWith(data: any, counter?: { calls: number }): any {
-    return {
-        config: {
-            providers: async () => {
-                if (counter) counter.calls++
-                return { data, request: {}, response: {} }
-            },
-        },
-    }
-}
-
 function captureLogger(): any {
     const entries: any[] = []
     const logger: any = {
@@ -276,13 +202,31 @@ function captureLogger(): any {
     return logger
 }
 
-describe("CP-046 catalog model-limit prerequisite", () => {
+// Retired with v1's provider-catalog resolver (hooks.ts catalog block, necessity R1): the
+// resolver's own cases (14):
+//   - hydrates the exact tuple from the fields envelope and resolves auto before accounting
+//   - resolves all current aliases exactly and keeps API-equal aliases in one epoch
+//   - keeps valid limits live when API metadata is absent or malformed
+//   - does not add recurring catalog cost for unresolved same-tuple API metadata
+//   - treats an absent input limit as valid and performs no same-tuple steady-state fetch
+//   - does not fetch a matching input-limited tuple twice
+//   - uses both provider and model dimensions and ignores catalog defaults
+//   - rejects absent, failed, bodyless, mismatched, and malformed catalog responses without writes
+//   - accepts schema-valid zero input/output boundaries when derived capacity stays positive
+//   - times out a pending request and a late settlement cannot commit
+//   - continues the real transform tail after a bounded catalog timeout
+//   - clears a stale input ceiling on an exact successful model switch
+//   - runs existing accounting on the first ordinary resumed transform after hydration
+//   - preserves the stale coherent tuple when a switched-model lookup fails
+// v2 takes limits from Core's current facts, not a catalog fetch: host-v2-accounting "T-ACC
+// capacity" cases, host-v2-driver "M2b early facts", host-v2-floor "Core supplied ... facts".
+describe("CP-046 kernel accounting over current-facts limits", () => {
     it("retains accepted identity through an actual compaction/no-reading transform and then moves A1 to A2", async () => {
         const current = state("optimize")
         const cfg = config("optimize")
         const logger = captureLogger()
-        const handler = createChatMessageTransformHandler(
-            clientWith(body({ context: 1_000_000, output: 32_000 })),
+        const handler = await kernelStep(
+            { context: 1_000_000, output: 32_000 },
             new Map([[current.sessionId, current]]),
             logger,
             cfg,
@@ -330,111 +274,6 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         assert.equal(current.contextAwareness.lastTokenCount, 90_000)
     })
 
-    it("hydrates the exact tuple from the fields envelope and resolves auto before accounting", async () => {
-        const current = state("auto")
-        const logger = captureLogger()
-        const result = await hydrateCurrentModelLimits(
-            clientWith(body({ context: 400_000, input: 258_400, output: 128_000 })),
-            current,
-            config("auto"),
-            logger,
-            messages(),
-        )
-
-        assert.equal(result, "hydrated")
-        assert.equal(current.modelContextLimit, 400_000)
-        assert.equal(current.modelInputLimit, 258_400)
-        assert.equal(current.contextAwareness.usableCapacity, 238_400)
-        assert.deepEqual(current.modelLimitsFor, {
-            providerId: "provider-a",
-            modelId: "model-a",
-            apiModelId: "model-a",
-        })
-        assert.equal(current.resolvedMode, "optimize")
-        assert.equal(current.modelId, "enrollment-model", "enrollment identity is immutable")
-        assert.equal("modelOutputLimit" in current, false)
-        assert.doesNotMatch(JSON.stringify(logger.entries), /must-not-escape/)
-    })
-
-    it("resolves all current aliases exactly and keeps API-equal aliases in one epoch", async () => {
-        for (const [alias, apiModelId] of [
-            ["opus-5-thinking", "claude-opus-5"],
-            ["sonnet-5-thinking", "claude-sonnet-5"],
-            ["fable-5-1-thinking", "claude-fable-5-1"],
-        ] as const) {
-            const current = state("optimize")
-            await hydrateCurrentModelLimits(
-                clientWith(
-                    body(
-                        { context: 400_000, output: 32_000 },
-                        { providerID: "anthropic", modelID: alias, apiModelID: apiModelId },
-                    ),
-                ),
-                current,
-                config("optimize"),
-                captureLogger(),
-                messages("anthropic", alias),
-            )
-            assert.deepEqual(current.modelLimitsFor, {
-                providerId: "anthropic",
-                modelId: alias,
-                apiModelId,
-            })
-        }
-
-        const first = state("optimize")
-        const second = state("optimize")
-        for (const [current, alias, context] of [
-            [first, "opus-alias", 200_000],
-            [second, "opus-alias-max", 1_000_000],
-        ] as const) {
-            await hydrateCurrentModelLimits(
-                clientWith(
-                    body(
-                        { context, output: 32_000 },
-                        {
-                            providerID: "anthropic",
-                            modelID: alias,
-                            apiModelID: "claude-opus-5",
-                        },
-                    ),
-                ),
-                current,
-                config("optimize"),
-                captureLogger(),
-                messages("anthropic", alias),
-            )
-        }
-        assert.notEqual(first.modelContextLimit, second.modelContextLimit)
-        assert.equal(
-            buildOrdinaryCounterEpoch(first.modelLimitsFor!),
-            buildOrdinaryCounterEpoch(second.modelLimitsFor!),
-        )
-    })
-
-    it("keeps valid limits live when API metadata is absent or malformed", async () => {
-        for (const apiModelID of [null, "", { not: "an id" }]) {
-            const current = state("optimize")
-            const logger = captureLogger()
-            const handler = createChatMessageTransformHandler(
-                clientWith(body({ context: 400_000, output: 32_000 }, { apiModelID })),
-                new Map([["ses_bootstrap", current]]),
-                logger,
-                config("optimize"),
-            )
-
-            await handler({}, { messages: messages("provider-a", "model-a", 50_000) })
-
-            assert.equal(current.modelContextLimit, 400_000)
-            assert.equal(current.modelLimitsFor?.apiModelId, null)
-            assert.equal(
-                parseOrdinaryCounterEpoch(current.ordinaryCounterEpoch)?.modelIdentity,
-                "alias:model-a",
-            )
-            assert.doesNotMatch(JSON.stringify(logger.entries), /must-not-escape/)
-        }
-    })
-
     it("overflow-only mode accepts and persists forward-bound readings without ordinary phase decisions", { timeout: 5_000 }, async () => {
         const current = state("optimize")
         const cfg = config("optimize")
@@ -446,8 +285,8 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         // So this case clears the mark between steps as that acceptance would, and the second
         // step must mark the state dirty AGAIN; the persisted shape is read through the real
         // writer the flusher wrapped (`saveSessionState`).
-        const handler = createChatMessageTransformHandler(
-            clientWith(body({ context: 1_000_000, output: 32_000 })),
+        const handler = await kernelStep(
+            { context: 1_000_000, output: 32_000 },
             new Map([[current.sessionId, current]]),
             logger,
             cfg,
@@ -499,8 +338,8 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         }
         current.accumulationCounter = 149_999
         current.accumulationAnchor = 1
-        const handler = createChatMessageTransformHandler(
-            clientWith(body({ context: 1_000_000, output: 32_000 })),
+        const handler = await kernelStep(
+            { context: 1_000_000, output: 32_000 },
             new Map([[current.sessionId, current]]),
             captureLogger(),
             cfg,
@@ -527,8 +366,8 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         const transcript = messages(overBoundProvider, "model-a", 50_000)
         transcript[1].info.providerID = overBoundProvider
         transcript[1].info.modelID = "model-a"
-        const handler = createChatMessageTransformHandler(
-            clientWith(body({ context: 400_000, output: 32_000 })),
+        const handler = await kernelStep(
+            null,
             new Map([["ses_bootstrap", current]]),
             captureLogger(),
             config("optimize"),
@@ -543,284 +382,6 @@ describe("CP-046 catalog model-limit prerequisite", () => {
             modelId: "model-a",
             anthropicTokenFactor: undefined,
         })
-    })
-
-    it("does not add recurring catalog cost for unresolved same-tuple API metadata", async () => {
-        const current = state("optimize")
-        current.currentStep = 1
-        const initialCalls = { calls: 0 }
-        await hydrateCurrentModelLimits(
-            clientWith(body({ context: 400_000, output: 32_000 }, { apiModelID: null }), initialCalls),
-            current,
-            config("optimize"),
-            captureLogger(),
-            messages(),
-        )
-        assert.equal(initialCalls.calls, 1)
-        assert.equal(current.modelLimitsFor?.apiModelId, null)
-
-        const repeatedCalls = { calls: 0 }
-        const laterExactCatalog = clientWith(
-            body({ context: 400_000, output: 32_000 }, { apiModelID: "exact-model-a" }),
-            repeatedCalls,
-        )
-        current.currentStep = 2
-        assert.equal(
-            await hydrateCurrentModelLimits(
-                laterExactCatalog,
-                current,
-                config("optimize"),
-                captureLogger(),
-                messages(),
-            ),
-            "current",
-        )
-        assert.equal(repeatedCalls.calls, 0, "ordinary same-tuple steps avoid another full fetch")
-
-        current.currentStep = 8
-        assert.equal(
-            await hydrateCurrentModelLimits(
-                laterExactCatalog,
-                current,
-                config("optimize"),
-                captureLogger(),
-                messages(),
-            ),
-            "current",
-        )
-        assert.equal(repeatedCalls.calls, 0, "step count does not create a hidden repair cadence")
-        assert.equal(current.modelLimitsFor?.apiModelId, null)
-    })
-
-    it("treats an absent input limit as valid and performs no same-tuple steady-state fetch", async () => {
-        const current = state("optimize")
-        const counter = { calls: 0 }
-        const client = clientWith(body({ context: 1_048_576, output: 64_000 }), counter)
-        assert.equal(
-            await hydrateCurrentModelLimits(client, current, config("optimize"), captureLogger(), messages()),
-            "hydrated",
-        )
-        assert.equal(current.modelInputLimit, undefined)
-        assert.equal(
-            await hydrateCurrentModelLimits(client, current, config("optimize"), captureLogger(), messages()),
-            "current",
-        )
-        assert.equal(counter.calls, 1)
-    })
-
-    it("does not fetch a matching input-limited tuple twice", async () => {
-        const current = state()
-        const counter = { calls: 0 }
-        const client = clientWith(body({ context: 400_000, input: 258_400, output: 128_000 }), counter)
-        await hydrateCurrentModelLimits(client, current, config(), captureLogger(), messages())
-        await hydrateCurrentModelLimits(client, current, config(), captureLogger(), messages())
-        assert.equal(counter.calls, 1)
-    })
-
-    it("uses both provider and model dimensions and ignores catalog defaults", async () => {
-        const current = state()
-        const data = {
-            providers: [
-                body({ context: 111_000, output: 10_000 }, { providerID: "provider-b" }).providers[0],
-                body({ context: 444_000, output: 20_000 }).providers[0],
-            ],
-            default: { "provider-a": "wrong-model" },
-        }
-        assert.equal(
-            await hydrateCurrentModelLimits(clientWith(data), current, config(), captureLogger(), messages()),
-            "hydrated",
-        )
-        assert.equal(current.modelContextLimit, 444_000)
-    })
-
-    it("rejects absent, failed, bodyless, mismatched, and malformed catalog responses without writes", async () => {
-        const cases: any[] = [
-            {},
-            { config: { providers: async () => { throw new Error("offline") } } },
-            { config: { providers: async () => ({ error: "nope" }) } },
-            clientWith({ providers: [], default: {} }),
-            clientWith(body({ context: 400_000, output: 10_000 }, { embeddedModelID: "other" })),
-            clientWith(body({ context: 400_000, output: 10_000 }, { embeddedProviderID: "other" })),
-            clientWith(body({ context: Number.NaN, output: 10_000 })),
-            clientWith(body({ context: Number.POSITIVE_INFINITY, output: 10_000 })),
-            clientWith(body({ context: 0, output: 10_000 })),
-            clientWith(body({ context: -1, output: 10_000 })),
-            clientWith(body({ context: 1, output: 0 })),
-            clientWith(body({ context: 400_000, output: Number.NaN })),
-            clientWith(body({ context: 400_000, output: -1 })),
-            clientWith(body({ context: 400_000, input: -1, output: 10_000 })),
-            clientWith(body({ context: 400_000, input: Number.NaN, output: 10_000 })),
-            clientWith(body({ context: 400_000, input: Number.POSITIVE_INFINITY, output: 10_000 })),
-            clientWith(body({ context: 10_000, output: 0 })),
-            clientWith(body({ context: 32_000, output: 0 })),
-        ]
-        for (const candidate of cases) {
-            const current = state()
-            const before = structuredClone({
-                context: current.modelContextLimit,
-                input: current.modelInputLimit,
-                usable: current.contextAwareness.usableCapacity,
-                tuple: current.modelLimitsFor,
-                mode: current.resolvedMode,
-            })
-            assert.equal(
-                await hydrateCurrentModelLimits(candidate, current, config(), captureLogger(), messages(), 20),
-                "fallback",
-            )
-            assert.deepEqual(
-                {
-                    context: current.modelContextLimit,
-                    input: current.modelInputLimit,
-                    usable: current.contextAwareness.usableCapacity,
-                    tuple: current.modelLimitsFor,
-                    mode: current.resolvedMode,
-                },
-                before,
-            )
-        }
-    })
-
-    it("accepts schema-valid zero input/output boundaries when derived capacity stays positive", async () => {
-        const zeroInput = state()
-        assert.equal(
-            await hydrateCurrentModelLimits(
-                clientWith(body({ context: 400_000, input: 0, output: 10_000 })),
-                zeroInput,
-                config(),
-                captureLogger(),
-                messages(),
-            ),
-            "hydrated",
-        )
-        assert.equal(zeroInput.modelInputLimit, 0)
-        assert.equal(zeroInput.contextAwareness.usableCapacity, 390_000)
-
-        const zeroOutput = state()
-        assert.equal(
-            await hydrateCurrentModelLimits(
-                clientWith(body({ context: 500_000, input: 500_000, output: 0 })),
-                zeroOutput,
-                config(),
-                captureLogger(),
-                messages(),
-            ),
-            "hydrated",
-        )
-        assert.equal(zeroOutput.contextAwareness.usableCapacity, 480_000)
-    })
-
-    it("times out a pending request and a late settlement cannot commit", async () => {
-        const current = state()
-        assert.equal(MODEL_LIMIT_CATALOG_TIMEOUT_MS, 2_000)
-        let settle!: (value: any) => void
-        const pending = new Promise((resolve) => { settle = resolve })
-        const client: any = { config: { providers: () => pending } }
-        const before = structuredClone(current)
-
-        const started = Date.now()
-        assert.equal(
-            await hydrateCurrentModelLimits(client, current, config(), captureLogger(), messages(), 10),
-            "fallback",
-        )
-        assert.ok(Date.now() - started < 250, "test timeout remains bounded")
-        assert.deepEqual(current, before, "timeout makes no state write")
-        settle({ data: body({ context: 400_000, output: 10_000 }) })
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        assert.deepEqual(current, before, "late settlement cannot commit any state")
-    })
-
-    it("continues the real transform tail after a bounded catalog timeout", async () => {
-        const current = state("optimize")
-        current.contextAwareness.activated = true
-        current.managementStatusDueThisStep = true
-        const sessions = new Map([["ses_bootstrap", current]])
-        let settle!: (value: any) => void
-        const pending = new Promise((resolve) => { settle = resolve })
-        const client: any = { config: { providers: () => pending } }
-        const transcript = [userMessage("provider-a", "model-a", "u1", 1)]
-        const handler = createChatMessageTransformHandler(
-            client,
-            sessions,
-            captureLogger(),
-            config("optimize"),
-            10,
-        )
-        const beforeCatalog = catalogState(current)
-
-        const started = Date.now()
-        await handler({}, { messages: transcript })
-        assert.ok(Date.now() - started < 250)
-        // R47: no fixture-side reset of a retired host-tail flag. Require actual
-        // producer output; Native per-row/first-sight ordering is independently
-        // covered by driver-services-guards' semantic-step and stored-lifetime cases.
-        assert.ok(transcript.some((message) => message.parts.some((part: any) =>
-            part.type === "text" && part.text.includes("ICM · WORK PHASE"))), "real notice producer completed")
-        assert.equal(current.lastUserMessageId, "u1")
-        // The kernel resolves the request mode each step, as v2's request driver does (v1's
-        // legacy-transform deferral left the 3.x line); the timed-out catalog writes nothing.
-        assert.deepEqual(catalogState(current), { ...beforeCatalog, resolvedMode: "optimize" })
-
-        const afterTimeout = catalogState(current)
-        settle({ data: body({ context: 400_000, output: 10_000 }) })
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        assert.deepEqual(catalogState(current), afterTimeout, "late catalog result remains inert")
-    })
-
-    it("clears a stale input ceiling on an exact successful model switch", async () => {
-        const current = state("optimize")
-        current.modelContextLimit = 400_000
-        current.modelInputLimit = 258_400
-        current.contextAwareness.usableCapacity = 238_400
-        current.modelLimitsFor = {
-            providerId: "provider-a",
-            modelId: "old-model",
-            apiModelId: null,
-        }
-
-        assert.equal(
-            await hydrateCurrentModelLimits(
-                clientWith(body({ context: 1_048_576, output: 64_000 }, { modelID: "new-model" })),
-                current,
-                config("optimize"),
-                captureLogger(),
-                messages("provider-a", "new-model"),
-            ),
-            "hydrated",
-        )
-        assert.equal(current.modelInputLimit, undefined)
-        assert.deepEqual(current.modelLimitsFor, {
-            providerId: "provider-a",
-            modelId: "new-model",
-            apiModelId: "new-model",
-        })
-    })
-
-    it("runs existing accounting on the first ordinary resumed transform after hydration", async () => {
-        const current = state("optimize")
-        await observeTestReadingRequest(current, "a1", {
-            providerId: "provider-a", modelId: "model-a", apiModelId: "model-a",
-        })
-        establishTestOrdinaryEpoch(current, {
-            providerId: "provider-a",
-            modelId: "model-a",
-            apiModelId: "model-a",
-        })
-        current.contextAwareness.activated = true
-        current.accumulationAnchor = 10_000
-        current.accumulationNeedsDerive = true
-        const sessions = new Map([["ses_bootstrap", current]])
-        const handler = createChatMessageTransformHandler(
-            clientWith(body({ context: 400_000, output: 32_000 })),
-            sessions,
-            captureLogger(),
-            config("optimize"),
-        )
-
-        await handler({}, { messages: messages("provider-a", "model-a", 50_000) })
-        assert.equal(current.modelContextLimit, 400_000)
-        assert.equal(current.contextAwareness.lastTokenCount, 50_000)
-        assert.equal(current.accumulationCounter, 40_000)
-        assert.equal(current.accumulationNeedsDerive, false)
     })
 
     it("Native cold boundary is available before actual projection/withholding and raw evidence stays unchanged", async () => {
@@ -871,13 +432,8 @@ describe("CP-046 catalog model-limit prerequisite", () => {
             assistantMessage("a-old-tokenizer", 2, 80_000),
             userMessage("provider-a", "new-model", "u-new", 4),
         ]
-        const handler = createChatMessageTransformHandler(
-            clientWith(
-                body(
-                    { context: 1_000_000, input: 1_000_000, output: 64_000 },
-                    { modelID: "new-model" },
-                ),
-            ),
+        const handler = await kernelStep(
+            { context: 1_000_000, input: 1_000_000, output: 64_000 },
             new Map([["ses_bootstrap", current]]),
             captureLogger(),
             config("optimize"),
@@ -896,41 +452,6 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         assert.equal(current.modelId, "enrollment-model")
         assert.equal(current.enrolledContextAwareness, enrolled)
         assert.equal(current.resolvedMode, "optimize", "explicit enrolled mode remains pinned")
-    })
-
-    it("preserves the stale coherent tuple when a switched-model lookup fails", async () => {
-        const current = state("optimize")
-        current.contextAwareness.activated = true
-        current.modelContextLimit = 100_000
-        current.modelInputLimit = 100_000
-        current.contextAwareness.usableCapacity = 80_000
-        current.modelLimitsFor = {
-            providerId: "provider-a",
-            modelId: "old-model",
-            apiModelId: null,
-        }
-        current.resolvedMode = "optimize"
-        current.lastUserMessageId = "u-old"
-        const enrolled = current.enrolledContextAwareness
-        const before = catalogState(current)
-        const transcript = [
-            userMessage("provider-a", "old-model", "u-old", 1),
-            assistantMessage("a-old-tokenizer", 2, 80_000),
-            userMessage("provider-a", "new-model", "u-new", 4),
-        ]
-        const handler = createChatMessageTransformHandler(
-            { config: { providers: async () => { throw new Error("catalog unavailable") } } },
-            new Map([["ses_bootstrap", current]]),
-            captureLogger(),
-            config("optimize"),
-        )
-
-        await handler({}, { messages: transcript })
-
-        assert.deepEqual(catalogState(current), before, "failed refresh makes no catalog-derived write")
-        assert.equal(current.contextAwareness.lastTokenCount, 80_000)
-        assert.equal(current.contextAwareness.lastUsagePct, 80, "old numerator and old denominator remain coherent")
-        assert.equal(current.enrolledContextAwareness, enrolled)
     })
 
     // R47 retires ONE H source-order/old-frontdoor test, not the resolver/kernel

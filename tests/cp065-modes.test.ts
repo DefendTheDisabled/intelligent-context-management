@@ -24,7 +24,6 @@ import { getLastUserMessage } from "../lib/shared-utils"
 import {
     enterCapacityPhaseOnFigure,
     renderIcmSystemPrompt,
-    hydrateCurrentModelLimits,
     updateContextUsage,
 } from "../lib/hooks"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
@@ -193,7 +192,7 @@ describe("CP065 §4.1/4.8 — effective policy and serving-model authority", () 
         state.requestContext = { requestOnly: "refuse" }
         assert.equal(resolveRequestMode(state, cfg, undefined, warn), "compact")
     })
-    it("H4 model wins selected history for params, limit hydration and incumbent overflow identity", async () => {
+    it("H4 model wins selected history for params and incumbent overflow identity", () => {
         const state = compactState()
         state.modelLimitsFor = null
         state.requestContext = {
@@ -220,38 +219,9 @@ describe("CP065 §4.1/4.8 — effective policy and serving-model authority", () 
         )
         assert.equal(getCurrentParams(state, history, log).providerId, "openai")
         assert.equal(getCurrentParams(state, [], log).modelId, "gpt-5.5")
-        const client: any = {
-            config: {
-                providers: async () => ({
-                    data: {
-                        default: {},
-                        providers: [
-                            {
-                                id: "openai",
-                                models: {
-                                    "gpt-5.5": {
-                                        id: "gpt-5.5",
-                                        providerID: "openai",
-                                        limit: {
-                                            context: 400_000,
-                                            input: 258_400,
-                                            output: 128_000,
-                                        },
-                                    },
-                                },
-                            },
-                        ],
-                    },
-                }),
-            },
-        }
-        assert.equal(
-            await hydrateCurrentModelLimits(client, state, config(), log, history),
-            "hydrated",
-        )
-        assert.equal(state.modelLimitsFor.providerId, "openai")
-        assert.equal(state.modelContextLimit, 400_000)
-        assert.equal(state.contextAwareness.usableCapacity, 238_400)
+        // Its catalog limit-hydration leg retired with v1's provider-catalog resolver (hooks.ts
+        // catalog block, necessity R1); v2 takes the serving model's limits from Core's current
+        // facts (host-v2-accounting "T-ACC capacity", host-v2-driver "M2b early facts").
         assert.equal(
             resolveOverflowCounterIdentity(config(), history, state.requestContext.servingModel)
                 .modelId,
@@ -293,129 +263,11 @@ describe("CP065 §4.1/4.8 — effective policy and serving-model authority", () 
         assert.ok(allow.includes("stored notice text counted separately in `notices`"))
         assert.ok(!allow.includes("These notices are recorded events"))
     })
-    it("failed H4 hydration exposes the prior limits precisely", async () => {
-        const cfg = config()
-        cfg.contextAwareness.modelModes = { "anthropic/old": "compact", "openai/new": "optimize" }
-        const failures: Array<[string, any]> = [
-            ["method-absent", {}],
-            [
-                "request-error",
-                {
-                    config: {
-                        providers: async () => {
-                            throw new Error("catalog fault")
-                        },
-                    },
-                },
-            ],
-            ["timeout", { config: { providers: () => new Promise(() => {}) } }],
-            ["no-data", { config: { providers: async () => ({}) } }],
-            [
-                "tuple-or-limit-invalid",
-                {
-                    config: {
-                        providers: async () => ({
-                            data: {
-                                default: {},
-                                providers: [
-                                    {
-                                        id: "openai",
-                                        models: {
-                                            new: {
-                                                id: "new",
-                                                providerID: "openai",
-                                                limit: { context: 0, output: 128_000 },
-                                            },
-                                        },
-                                    },
-                                ],
-                            },
-                        }),
-                    },
-                },
-            ],
-        ]
-        for (const [reason, client] of failures) {
-            const state = compactState()
-            state.modelLimitsFor = { providerId: "anthropic", modelId: "old", apiModelId: null }
-            state.requestContext = {
-                servingModel: { providerID: "openai", modelID: "new" },
-                requestOnly: "refuse",
-            }
-            const warnings: Array<{ message: string; details: any }> = []
-            const logger = {
-                ...log,
-                warn(message: string, details: any) {
-                    warnings.push({ message, details })
-                },
-            }
-            assert.equal(
-                resolveRequestMode(state, cfg),
-                "optimize",
-                "mode already follows the serving model",
-            )
-            assert.equal(
-                await hydrateCurrentModelLimits(client, state, cfg, logger, [], 1),
-                "fallback",
-            )
-            assert.equal(
-                state.modelContextLimit,
-                1_000_000,
-                "this is the unresolved old-denominator exposure, not a remedy",
-            )
-            assert.equal(state.contextAwareness.usableCapacity, 968_000)
-            const diagnostic = warnings.filter((w) =>
-                w.message.startsWith("Serving-model limits unavailable"),
-            )
-            assert.equal(diagnostic.length, 1)
-            assert.equal(diagnostic[0].details.reason, reason)
-            assert.deepEqual(diagnostic[0].details.servingModel, {
-                providerID: "openai",
-                modelID: "new",
-            })
-            assert.equal(diagnostic[0].details.limitsFor.modelId, "old")
-            // The v1 system hook's same-request repair leg was removed with the hook; v2
-            // installs serving-model limits from Core facts (`host-v2-accounting`).
-        }
-        const legacy = compactState()
-        legacy.requestContext = {}
-        legacy.modelLimitsFor = null
-        const user: any[] = [
-            {
-                info: {
-                    id: "u",
-                    role: "user",
-                    sessionID: legacy.sessionId,
-                    time: { created: 1000 },
-                    agent: "test-agent",
-                    model: { providerID: "anthropic", modelID: "old" },
-                },
-                parts: [{ id: "t", type: "text", text: "legacy selection" }],
-            },
-        ]
-        assert.equal(getLastUserMessage(user), user[0])
-        const warnings: string[] = []
-        assert.equal(
-            await hydrateCurrentModelLimits(
-                {} as any,
-                legacy,
-                cfg,
-                {
-                    ...log,
-                    warn(text: string) {
-                        warnings.push(text)
-                    },
-                },
-                user,
-            ),
-            "fallback",
-        )
-        assert.deepEqual(
-            warnings,
-            [],
-            "no-policy legacy hosts keep their existing fallback behavior",
-        )
-    })
+    // RETIRED with v1's provider-catalog resolver (necessity R1): "failed H4 hydration exposes
+    // the prior limits precisely" asserted the resolver's own failure fallbacks (method-absent,
+    // request-error, timeout, no-data, invalid tuple). v2 has no catalog fetch; a failed current
+    // limit lookup is Core's (host-v2-accounting "T-ACC capacity: finite-positive rule, unknown
+    // ceiling never opens capacity").
     it("request context is not part of serialized session state", () => {
         const state = compactState()
         state.historyHoldsNotice = true
