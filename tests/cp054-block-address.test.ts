@@ -6,10 +6,11 @@ import { handlePromote } from "../lib/commands/promote.js"
 import { createPruneTool, createCompressTool, createExecuteTool, SYNC_INPUT_CERTIFICATIONS } from "./kernel-tool-context.js"
 import { computeLiveRemoved } from "../lib/tools/compress.js"
 import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compression.js"
-import { getSessionFilePath, saveSessionState } from "../lib/state/persistence.js"
+import { getSessionFilePath } from "../lib/state/persistence.js"
 import { blockGrantKey } from "../lib/messages/utils.js"
 import { countTokens } from "../lib/token-utils.js"
 import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 async function created() {
     const f = productionFixture()

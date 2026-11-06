@@ -38,13 +38,6 @@ function createdOf(message: WithParts): number {
     return typeof created === "number" && Number.isFinite(created) ? created : 0
 }
 
-/** An assistant summary OpenCode has stored but neither finished nor failed (still running). */
-export function isUnfinishedCompactionSummary(message: WithParts | null | undefined): boolean {
-    if (!message || message.info.role !== "assistant") return false
-    const info = message.info as WithParts["info"] & { summary?: boolean; finish?: unknown; error?: unknown }
-    return info.summary === true && !info.finish && !info.error
-}
-
 /**
  * The latest compaction OpenCode completed, by the summary's creation time rather than array
  * position: restore callers pass storage order or the transform's `filterCompacted` view, and

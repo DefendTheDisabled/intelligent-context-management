@@ -4,7 +4,6 @@ import { createSessionState } from "../lib/state/state.js"
 import { handleInitManagement } from "./kernel-tool-context.js"
 import { clearInitControlRecord } from "../lib/state/init-control.js"
 import {
-    __setPhysicalWriteForTests,
     PERSISTED_VERSION,
     snapshotPersistedSessionState,
 } from "../lib/state/persistence.js"
@@ -90,7 +89,6 @@ function ctxFor(state: any, invoker: any = INVOKER): any {
 // ============================================================================
 
 describe("CP-038 §4.12 — init-management persists its candidate before the live swap", () => {
-    after(() => __setPhysicalWriteForTests(null))
 
     it("the record and the latch are ON DISK while live state is still unswapped", async () => {
         const state = activatedState()
@@ -146,7 +144,6 @@ describe("CP-038 §4.12 — init-management persists its candidate before the li
     it("records the PRE-command latch value, not the post-command one", async () => {
         const state = activatedState()
         state.checkpointEpoch = 4
-        __setPhysicalWriteForTests(async () => {})
 
         await handleInitManagement(ctxFor(state))
 

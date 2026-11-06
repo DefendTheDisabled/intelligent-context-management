@@ -517,7 +517,6 @@ describe("CP-ctx-072 T-D4 - an unavailable root does not stop config and log con
 })
 
 describe("CP-ctx-072 T-F1 - ICM's own folders are created owner-only (POSIX)", () => {
-    const quietLog: any = { debug() {}, info() {}, warn() {}, error() {} }
     const mode = (path: string): number => statSync(path).mode & 0o777
 
     function posixOnly(t: TestContext): boolean {
@@ -526,20 +525,11 @@ describe("CP-ctx-072 T-F1 - ICM's own folders are created owner-only (POSIX)", (
         return false
     }
 
-    /**
-     * The state folder follows XDG_DATA_HOME at call time. Deliberately not restored
-     * afterwards: see the warning on `storageBase()` in lib/state/persistence.ts.
-     */
-    async function saveStateUnder(data: string, sessionId: string): Promise<void> {
-        process.env.XDG_DATA_HOME = data
-        const { createSessionState } = await import("../lib/state/state.js")
-        const { saveSessionState } = await import("../lib/state/persistence.js")
-        const state = createSessionState()
-        state.sessionId = sessionId
-        assert.equal(await saveSessionState(state, quietLog, []), true)
-    }
+    // The state-folder legs (v1's sidecar save created ICM's `icm` state folder owner-only) are
+    // RETIRED (v1-only, necessity N1/N3): 3.x saves no sidecar, so it creates no state folder.
+    // Canonical v1 keeps them; the log-folder legs below are 3.x behaviour and stay.
 
-    it("fresh log and state folders are 0700 under umask 022; their parents are not", async (t) => {
+    it("fresh log folders are 0700 under umask 022; their parents are not", async (t) => {
         if (!posixOnly(t)) return
         const prior = process.umask(0o022)
         try {
@@ -552,22 +542,12 @@ describe("CP-ctx-072 T-F1 - ICM's own folders are created owner-only (POSIX)", (
             assert.equal(mode(root.available ? root.path : ""), 0o700, "fresh log root")
             assert.equal(mode(join(home, "opencode", "logs")), 0o755, "a parent ICM creates")
             assert.equal(mode(join(home, "opencode")), 0o750, "a pre-existing parent")
-
-            const data = fresh("f1-data")
-            mkdirSync(join(data, "opencode"))
-            chmodSync(join(data, "opencode"), 0o750)
-            await saveStateUnder(data, "ses_f1_fresh")
-            const plugin = join(data, "opencode", "storage", "plugin")
-            assert.equal(mode(join(plugin, "icm")), 0o700, "fresh state folder")
-            assert.equal(mode(plugin), 0o755, "OpenCode's folders keep the default mode")
-            assert.equal(mode(join(data, "opencode", "storage")), 0o755)
-            assert.equal(mode(join(data, "opencode")), 0o750, "a pre-existing parent")
         } finally {
             process.umask(prior)
         }
     })
 
-    it("existing 0755 folders and their files are left as they are", async (t) => {
+    it("an existing 0755 log folder is left as it is", async (t) => {
         if (!posixOnly(t)) return
         const prior = process.umask(0o022)
         try {
@@ -579,16 +559,6 @@ describe("CP-ctx-072 T-F1 - ICM's own folders are created owner-only (POSIX)", (
             const root = logRoot.currentLogRoot()
             assert.equal(root.available, true, root.available ? "" : root.reason)
             assert.equal(mode(icm), 0o755, "an existing log root is not tightened")
-
-            const data = fresh("f1-existing-data")
-            const leaf = join(data, "opencode", "storage", "plugin", "icm")
-            mkdirSync(leaf, { recursive: true })
-            chmodSync(leaf, 0o755)
-            writeFileSync(join(leaf, "ses_f1_prior.json"), "{}")
-            chmodSync(join(leaf, "ses_f1_prior.json"), 0o644)
-            await saveStateUnder(data, "ses_f1_existing")
-            assert.equal(mode(leaf), 0o755, "an existing state folder is not tightened")
-            assert.equal(mode(join(leaf, "ses_f1_prior.json")), 0o644, "its files are untouched")
         } finally {
             process.umask(prior)
         }

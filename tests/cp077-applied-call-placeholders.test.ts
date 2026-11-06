@@ -15,7 +15,7 @@ import { appliedCallKey, deriveAppliedCallIndex, withAppliedCallPlaceholders, ap
 import { candidateCommitSurvival } from "../lib/state/output-authority-candidate-render"
 import { computeOrderedPartIdsFingerprint } from "../lib/state/fingerprints"
 import { applyManagement } from "../lib/messages/apply-management"
-import { saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence"
+import { snapshotPersistedSessionState } from "../lib/state/persistence"
 import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation"
 import { resolveRemovedMassRepresentation, computeLiveRemoved } from "../lib/tools/compress"
 import { renderIcmSystemPrompt } from "../lib/hooks"
@@ -39,6 +39,7 @@ import { analyzeTokens } from "../lib/commands/context"
 import { createCertifiedSiblingPresenter, createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation"
 import { defaultConfig, deepCloneConfig, validateConfigTypes, hostAgentPermissions, getConfig } from "../lib/config"
 import { beforeCp077, CP077_INSERTION } from "./cp077-prompt-fences"
+import { saveSessionState } from "./v1-sidecar-save"
 
 const cp = appliedSummaryPlaceholder(1)
 const dp = APPLIED_DISTILLATION_PLACEHOLDER

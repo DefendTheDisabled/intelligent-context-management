@@ -6,7 +6,10 @@
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { checkSession, createSessionState, restoreFromPersistence } from "../lib/state/state.js"
+import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
+// v1's installing-caller check, a test fixture since necessity N3: these cases pin the kept restore
+// chain's compaction seed (for the M3 converter) against the caller it was designed for.
+import { checkSession } from "./v1-sidecar-save.js"
 import { findLastCompactionTimestamp } from "../lib/state/utils.js"
 import { establishExactAcceptedReading } from "./ordinary-epoch-fixture.js"
 import {

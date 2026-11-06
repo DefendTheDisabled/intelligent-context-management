@@ -28,7 +28,6 @@ import { createIcmIpcServer } from "../lib/ipc-server.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { __resetLanesForTests } from "../lib/state/mutation-lane.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
-import { saveSessionState } from "../lib/state/persistence.js"
 import { restoreFromPersistence } from "../lib/state/state.js"
 import { RESET_INVOKER_GONE_TEXT, RESET_NOT_PRESENTED_TEXT } from "../lib/messages/inject.js"
 import {
@@ -41,6 +40,7 @@ import {
 } from "../lib/messages/reset-carrier.js"
 import { appendNativeShellReset } from "../lib/host/v2/reset.js"
 import { ipcNativeStub } from "./ipc-native-stub"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8").replace(/\r\n/g, "\n")

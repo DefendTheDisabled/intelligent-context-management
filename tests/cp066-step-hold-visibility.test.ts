@@ -25,7 +25,6 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { cancelUnappliedReset } from "../lib/state/phase-lifecycle.js"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { handleEnumerate } from "../lib/commands/enumerate.js"
 import { createPruneTool, createDistillTool, createCompressTool } from "./kernel-tool-context.js"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
@@ -35,8 +34,6 @@ process.env.XDG_DATA_HOME = TEST_XDG
 after(async () => {
     await rm(TEST_XDG, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })
-__setPhysicalWriteForTests(async () => {})
-after(() => __setPhysicalWriteForTests(null))
 
 const SES = "ses_cp066_step_hold"
 const PROVIDER = "provider-a"

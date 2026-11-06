@@ -10,7 +10,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
-import { saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence.js"
+import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
 import { handleInitManagement } from "./kernel-tool-context.js"
 import { writeV7Sidecar } from "./v7-sidecar-writer.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
@@ -21,6 +21,7 @@ import {
     userMessage,
 } from "./cp068-fixture.js"
 import type { SessionState, WithParts } from "../lib/state/types.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 const REPAIRED = "Init latch restored - the phase it opened did not survive the restart"
 const USED = /the management opportunity for this interval has been used/

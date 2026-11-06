@@ -28,7 +28,6 @@ import { rm } from "node:fs/promises"
 import { createA3Fixture, tool, texts } from "./host-v2-a3-phaseb-fixture"
 import { readPolicyView } from "../lib/host/v2/policy-view"
 import { createSessionState } from "../lib/state/state.js"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FIXTURE = JSON.parse(
@@ -41,9 +40,7 @@ const MODEL = "test-model"
 
 const TEST_XDG = join(HERE, ".tmp-region-wire")
 process.env.XDG_DATA_HOME = TEST_XDG
-__setPhysicalWriteForTests(async () => {})
 after(async () => {
-    __setPhysicalWriteForTests(null)
     await rm(TEST_XDG, { recursive: true, force: true })
 })
 

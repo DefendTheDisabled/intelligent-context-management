@@ -31,7 +31,6 @@ import { insertManagementContext } from "../lib/messages/inject.js"
 import { buildTopologyBlock } from "../lib/messages/topology-adapter.js"
 import { buildManagementActiveView } from "../lib/messages/target-classification.js"
 import { assignMessageRefs } from "./message-refs-fixture.js"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { rm } from "node:fs/promises"
 import { tmpdir } from "os"
@@ -43,8 +42,6 @@ process.env.XDG_DATA_HOME = TEST_XDG
 after(async () => {
     await rm(TEST_XDG, { recursive: true, force: true })
 })
-before(() => __setPhysicalWriteForTests(async () => {}))
-after(() => __setPhysicalWriteForTests(null))
 
 const SES = "ses_cp047_adapter"
 

@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import * as fs from "node:fs/promises"
 import { dirname } from "node:path"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
-import { saveSessionState, snapshotPersistedSessionState, getSessionFilePath } from "../lib/state/persistence.js"
+import { snapshotPersistedSessionState, getSessionFilePath } from "../lib/state/persistence.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { seedCurrentLegacyBlocks, seedCurrentOutputRepresentation, historicalV6Snapshot, makePreCutoverOutputSidecar } from "./output-authority-fixtures.js"
@@ -14,6 +14,7 @@ import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { witnessNativeForkUnit } from "./host-v2-fork-unit-fixture.js"
 import { CandidateSidecarTransaction } from "../lib/state/output-authority-transaction-candidate.js"
 import { serializeCandidateV7 } from "../lib/state/output-authority-transaction-candidate.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 const logEvents: unknown[] = []
 const logger: any = { debug() {}, info() {}, warn(...args: unknown[]) { logEvents.push(args) }, error(...args: unknown[]) { logEvents.push(args) } }

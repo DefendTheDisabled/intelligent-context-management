@@ -8,13 +8,14 @@ import { getCanonicalBody, buildRawMessageIndex, REMOVED_TOOL_OUTPUT_REPLACEMENT
 import { classifyAsyncCallbacks, getActiveRegionPartText } from "../lib/messages/async-task-return.js"
 import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compression.js"
 import { validateOutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph.js"
-import { saveSessionState, loadAllSessionStats } from "../lib/state/persistence.js"
+import { loadAllSessionStats } from "../lib/state/persistence.js"
 import { createPruneTool, createExecuteTool, createDistillTool, SYNC_INPUT_CERTIFICATIONS } from "./kernel-tool-context.js"
 import { analyzeTokens } from "../lib/commands/context.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { deriveAsyncRegionListEntries } from "../lib/messages/inject.js"
 import { assignMessageRefs } from "./message-refs-fixture.js"
 import { calculateTokensSaved } from "../lib/token-utils.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 type Fixture = ReturnType<typeof productionFixture>
 type Condition = "intact" | "missing-anchor" | "dead-executor"

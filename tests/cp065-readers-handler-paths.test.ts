@@ -26,7 +26,6 @@ import { fixtureRequestContext } from "./kernel-step-fixture"
 import { selectReplayedRequestModel } from "../lib/messages/replayed-reasoning"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { createSessionState } from "../lib/state/state.js"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { __resetLanesForTests } from "../lib/state/mutation-lane.js"
 import { resolveEnrolledContextAwarenessPolicy } from "../lib/config.js"
 import { handleInitManagement, createCompressTool, createPruneTool, createExecuteTool } from "./kernel-tool-context.js"
@@ -51,8 +50,6 @@ const TEST_XDG = join(tmpdir(), `icm-cp065-handler-paths-${process.pid}-${Date.n
 // Not restored: a queued save may still await its physical write (see `persistence.ts`).
 process.env.XDG_DATA_HOME = TEST_XDG
 after(async () => rm(TEST_XDG, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
-before(() => __setPhysicalWriteForTests(async () => {}))
-after(() => __setPhysicalWriteForTests(null))
 beforeEach(() => __resetLanesForTests())
 
 const SES = "ses_cp065_handler_paths"

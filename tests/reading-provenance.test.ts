@@ -10,7 +10,7 @@ import { createKernelStepFixture as createChatMessageTransformHandler } from "./
 import { computeReconciliation, selectProviderReading } from "../lib/messages/sync.js"
 import { selectReplayedRequestModel } from "../lib/messages/replayed-reasoning.js"
 import { ensureEnrolledContextAwarenessPolicy } from "../lib/config.js"
-import { loadSessionState, saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence.js"
+import { loadSessionState, snapshotPersistedSessionState } from "../lib/state/persistence.js"
 import { writeV7Sidecar } from "./v7-sidecar-writer.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
 import { buildOrdinaryCounterEpoch, GUARDED_STRUCTURE_REVISION, LEGACY_STRUCTURE_REVISION, parseOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
@@ -21,6 +21,7 @@ import { stageOperation } from "../lib/state/staged-queue.js"
 import { runExclusive } from "../lib/state/mutation-lane.js"
 import { armPostManagementBaseline, estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 // v7 access paths (CP-ctx-054), narrowed in ONE place so every assertion below keeps its
 // original meaning with only its access path changed:

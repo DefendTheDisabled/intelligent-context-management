@@ -5,7 +5,6 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { createSessionState } from "../lib/state/state.js"
 import {
-    saveSessionState,
     loadAllSessionStats,
     loadAllSessionStatsFromCounters,
 } from "../lib/state/persistence.js"
@@ -14,6 +13,7 @@ import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.j
 import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
 import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 /**
  * Direct coverage for `loadAllSessionStatsFromCounters` — the durable-counter all-time aggregate.

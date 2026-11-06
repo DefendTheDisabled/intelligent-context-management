@@ -54,7 +54,6 @@ import {
     deriveCurrentCompressionSnapshot,
 } from "../lib/messages/apply-management.js"
 import {
-    __setPhysicalWriteForTests,
     snapshotPersistedSessionState,
 } from "../lib/state/persistence.js"
 import {
@@ -85,10 +84,8 @@ import { tmpdir } from "os"
 import { join } from "node:path"
 import { withLegacyProtection } from "./legacy-protection-fixture.js"
 
-// STORAGE ISOLATION — DEFENCE IN DEPTH here, not a repair. This file was already isolated by a
-// stronger mechanism: `__setPhysicalWriteForTests` stubs the writer itself (below), so nothing
-// reaches the filesystem at all. The env is set anyway so that a path which bypasses the injected
-// writer — a direct `deleteSessionState`, a directory creation, a read — cannot reach the
+// STORAGE ISOLATION. On 3.x nothing in this file saves a v1 sidecar (necessity N1/N3; v1 also
+// stubbed its writer). The env is set so that a path which reaches storage anyway — a direct `deleteSessionState`, a directory creation, a read — cannot reach the
 // operator's live deployed corpus either. Rationale and the per-call resolution that makes a
 // top-level assignment sufficient: `persistence.ts`, `storageBase()`.
 const TEST_XDG = join(tmpdir(), `icm-usermsg-${process.pid}-${Date.now()}`)
@@ -111,9 +108,6 @@ const noopLogger: any = {
         return noopLogger
     },
 }
-
-before(() => __setPhysicalWriteForTests(async () => {}))
-after(() => __setPhysicalWriteForTests(null))
 
 /**
  * DERIVED from `defaultConfig`, not mirrored by hand (see `cli-gating.test.ts` for the full

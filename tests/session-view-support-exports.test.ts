@@ -2,8 +2,7 @@ import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection.js"
 import { activeOutputFor, buildManagementActiveView } from "../lib/messages/target-classification.js"
-import { checkSession, createSessionState } from "../lib/state/state.js"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
+import { createSessionState } from "../lib/state/state.js"
 import type { ActiveRepresentationTable, WithParts } from "../lib/state/types.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 
@@ -235,65 +234,9 @@ describe("buildManagementActiveView / activeOutputFor", () => {
     })
 })
 
-describe("checkSession", () => {
-    before(() => __setPhysicalWriteForTests(async () => {}))
-    after(() => __setPhysicalWriteForTests(undefined as any))
-
-    function seededState() {
-        const state = createSessionState()
-        state.sessionId = "ses_test"
-        seedCurrentOutputRepresentation(state, { callId: "c-old" })
-        state.lastCompaction = 100
-        return state
-    }
-
-    it("resets on a compaction newer than the one already recorded", async () => {
-        const state = seededState()
-        await checkSession(state, noopLogger, [
-            assistantMessage("a1", 150),
-            ...compactionMessage("sum1", 500),
-        ])
-
-        assert.equal(state.lastCompaction, 500, "advances to the observed compaction")
-        assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 0, "stale management state was reset")
-    })
-
-    it("does not reset when the newest compaction is not newer than the recorded one", async () => {
-        // The negative control, and the one that matters: re-observing the SAME compaction on
-        // every subsequent step must not re-reset the session. A `>=` here would wipe live
-        // management state on every step for the rest of the session.
-        const state = seededState()
-        await checkSession(state, noopLogger, compactionMessage("sum1", 100))
-
-        assert.equal(state.lastCompaction, 100)
-        assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 1, "live state survives a re-observation")
-    })
-
-    it("leaves the step count untouched on both branches (CP-ctx-051 §4.4)", async () => {
-        // CP-ctx-051 §4.4: `checkSession` no longer computes `currentStep` — a view-dependent
-        // chronology cannot be derived here because compaction detection runs BEFORE required
-        // raw-dependent migration and boundary-1 compression certification. The count moved to
-        // the transform's pre-accounting snapshot stage (`state.currentStep = countSteps(...)`,
-        // pinned to run after `deriveCurrentCompressionSnapshot` by
-        // context-accounting-bootstrap.test.ts's "pins the full material transform order"
-        // test). `checkSession` keeps ONLY compaction detection and reset; neither that logic
-        // nor `resetOnCompaction` (lib/state/utils.ts) touches `currentStep`, on either branch.
-        const withStep = (id: string, created: number): WithParts =>
-            assistantMessage(id, created, [{ type: "step-start" }])
-
-        const noCompaction = seededState()
-        await checkSession(noCompaction, noopLogger, [withStep("a1", 150), withStep("a2", 160)])
-        assert.equal(noCompaction.currentStep, 0, "untouched without a compaction")
-
-        const withCompaction = seededState()
-        await checkSession(withCompaction, noopLogger, [
-            ...compactionMessage("sum1", 500),
-            withStep("a2", 600),
-        ])
-        assert.equal(withCompaction.lastCompaction, 500)
-        assert.equal(withCompaction.currentStep, 0, "untouched after a compaction reset too")
-    })
-})
+// RETIRED (v1-only, necessity N3): describe "checkSession" tested v1's compaction check and its
+// sidecar save. 3.x resets through lifecycle.ts resetCompactedPolicy (host-v2-compaction,
+// cp058-l10e-producer-memo); canonical v1 keeps these cases.
 
 // CP-ctx-074 S-31 (necessity recheck N1): v1's tool-time `ensureSessionInitialized` is removed from the 3.x
 // line with the sidecar branches it served; its three cases stay in canonical v1. A v2 tool reads its

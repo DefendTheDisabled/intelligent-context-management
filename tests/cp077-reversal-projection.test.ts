@@ -2,7 +2,6 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { fixture, render, compress, distill, execute, appendExecute, findTool, SUMMARY, DISTILLATION, IDENTITY } from "./cp077-fixture"
 import { cold, message, text, toolPart } from "./cp054-production-fixture"
-import { saveSessionState } from "../lib/state/persistence"
 import { projectOverflow, resolveOverflowCounter, resolveStepOverflowCounter, computeAppliedCallFeatureOffCharge } from "../lib/messages/overflow-protection"
 import { updateContextUsage } from "../lib/hooks"
 import { collectMessageContents, requiresFullCurrentViewProjection, observeAppliedCallFirstTransform,
@@ -20,6 +19,7 @@ import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind
 import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation"
 import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting"
+import { saveSessionState } from "./v1-sidecar-save"
 
 /**
  * The overflow arms' applier was v1's tier zero (`applyQueueOnOverflowPreflight`), removed from

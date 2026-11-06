@@ -2,7 +2,6 @@ import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { handleInitManagement, handleReset } from "./kernel-tool-context.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { handleQueueClear } from "../lib/commands/queue-clear.js"
@@ -43,8 +42,6 @@ const createSessionState = (): any => {
 // Paired with the sessionId above: exercise the real persist ORDERING without touching the
 // developer's actual state directory. Installed for the whole file because any handler here
 // may now write.
-before(() => __setPhysicalWriteForTests(async () => {}))
-after(() => __setPhysicalWriteForTests(null))
 
 /**
  * DERIVED from `defaultConfig`, not mirrored by hand. Returns a fresh object each call —

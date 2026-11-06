@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import { productionFixture, message, text, toolPart, observe, RENDER_NOW } from "./cp054-production-fixture.js"
-import { getSessionFilePath, saveSessionState } from "../lib/state/persistence.js"
+import { getSessionFilePath } from "../lib/state/persistence.js"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { createCompressTool, createExecuteTool } from "./kernel-tool-context.js"
 import { assignMessageRefs } from "./message-refs-fixture.js"
@@ -14,6 +14,7 @@ import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { validateOutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph.js"
 import { CompressionGraphError } from "../lib/state/compress-journal.js"
 import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compression.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 const oldRuns = new Map<string, unknown>()
 function oldProducer(shape: string) {

@@ -13,7 +13,7 @@ import { capturePreApplyEvidence } from "../lib/state/reset-eligibility.js"
 import { measureMessageTokensFor } from "../lib/tools/compress.js"
 import { projectPostInstallState } from "../lib/tools/execute.js"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
-import { loadSessionState, saveSessionState } from "../lib/state/persistence.js"
+import { loadSessionState } from "../lib/state/persistence.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { LEGACY_BODY_PROFILE_ID } from "../lib/state/ordinary-counter-epoch.js"
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
@@ -25,6 +25,7 @@ import {
     injectedModernRegistry,
     INJECTED_OPUS_ALIAS_IDENTITY,
 } from "./cp058-injected-modern-registry.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 const encrypted = (tokens: number | null, parts = 1): any[] => [
     { type: "step-start", id: "r-start" },

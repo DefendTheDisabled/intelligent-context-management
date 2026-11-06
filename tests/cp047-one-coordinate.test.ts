@@ -33,7 +33,6 @@ import { readFileSync } from "node:fs"
 import { createSessionState, resetSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
-import { saveSessionState } from "../lib/state/persistence.js"
 import {
     capturePresentationCoordinate,
     currentPresentationCoordinate,
@@ -43,6 +42,7 @@ import { insertManagementContext } from "../lib/messages/inject.js"
 import { positionPct } from "../lib/commands/enumerate.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 const SES = "ses_test"

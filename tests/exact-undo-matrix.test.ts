@@ -27,7 +27,8 @@ import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { isMessageOutsideModelView } from "../lib/shared-utils.js"
 import { collectMessageContents, resolveOverflowTokenCounter } from "../lib/token-utils.js"
 import { rm } from "node:fs/promises"
-import { getSessionFilePath, saveSessionState } from "../lib/state/persistence.js"
+import { getSessionFilePath } from "../lib/state/persistence.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 /**
  * CP-ctx-051 §5.1 / §11.1 — exact undo through the certifying kernel.

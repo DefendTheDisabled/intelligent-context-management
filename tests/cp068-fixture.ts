@@ -16,11 +16,11 @@ import { createSessionState, restoreFromPersistence } from "../lib/state/state.j
 import { createReadingProvenanceHandler } from "../lib/state/reading-provenance.js"
 import { updateContextUsage } from "../lib/hooks.js"
 import { ensureEnrolledContextAwarenessPolicy } from "../lib/config.js"
-import { saveSessionState } from "../lib/state/persistence.js"
 import { observeReadingCurrency } from "../lib/state/reading-provenance.js"
 import { selectProviderReading } from "../lib/messages/sync.js"
 import type { OrdinaryCounterRegistry } from "../lib/accounting/ordinary-body-counter.js"
 import type { SessionState, WithParts } from "../lib/state/types.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 export const A = { providerId: "anthropic", modelId: "alias-a", apiModelId: "claude-opus-5" }
 export const B = { ...A, modelId: "alias-b", apiModelId: "claude-sonnet-5" }

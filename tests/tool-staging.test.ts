@@ -10,7 +10,6 @@ import { executePruneOperation, createPruneTool, createDistillTool, createCompre
 import { continuityTokenCount } from "../lib/tools/execute.js"
 import { formatTokenCount } from "../lib/ui/utils.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors.js"
 import { applyManagement } from "../lib/messages/apply-management.js"

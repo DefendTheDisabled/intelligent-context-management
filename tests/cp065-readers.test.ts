@@ -27,7 +27,6 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
-import { __setPhysicalWriteForTests, saveSessionState } from "../lib/state/persistence.js"
 import { assignMessageRefs } from "./message-refs-fixture.js"
 import { nativeLabelLifecycle, nativeCallRemoval } from "./native-label-lifecycle-fixture"
 import { witnessNativeLabelTargets } from "./native-label-target-fixture"
@@ -74,6 +73,7 @@ import {
     goldenState,
     storedNotice,
 } from "./cp065-golden-fixture.js"
+import { __setPhysicalWriteForTests, saveSessionState } from "./v1-sidecar-save.js"
 
 const TEST_XDG = join(tmpdir(), `icm-cp065-readers-${process.pid}-${Date.now()}`)
 // Not restored: a queued save may still await its physical write (see `persistence.ts`).

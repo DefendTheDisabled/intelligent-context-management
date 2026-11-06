@@ -7,7 +7,6 @@ import {
     loadSessionState,
     completeLoadedStatePublication,
     markPersistPending,
-    saveSessionState,
 } from "./persistence"
 import type {
     DecodedPersistedSessionState,
@@ -16,10 +15,6 @@ import type {
 } from "./persistence"
 import type { CandidateV7Envelope } from "./output-authority-transaction-candidate"
 import { PersistedStateError, REGION_STATE_VERSION, V4_CONVERSION_VERSION } from "./migration"
-import {
-    findLastCompactionTimestamp,
-    resetOnCompaction,
-} from "./utils"
 import { decideRestoredCompaction } from "./compaction-witness"
 import { getLastUserMessage } from "../shared-utils"
 import { createNoticeDeliveryState } from "./notice-delivery"
@@ -35,37 +30,6 @@ import { validateAcceptedReadingBinding } from "./reading-provenance"
 import type { OrdinaryCounterRegistry } from "../accounting/ordinary-body-counter"
 import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
 import { epochBodyDescriptor, resolveEpochBodyCounter } from "./ordinary-accounting"
-
-/**
- * Check session state for compaction events and update turn count.
- * Under the Map model, session-change detection is unnecessary — each
- * Map entry is session-specific. This function handles:
- * Compaction detection and state reset only. CP-ctx-051 §4.4 moves view-dependent step
- * chronology after raw-dependent migration and boundary-1 compression certification.
- */
-export const checkSession = async (
-    state: SessionState,
-    logger: Logger,
-    messages: WithParts[],
-): Promise<void> => {
-    const lastCompactionTimestamp = findLastCompactionTimestamp(messages)
-    if (lastCompactionTimestamp > state.lastCompaction) {
-        state.lastCompaction = lastCompactionTimestamp
-        resetOnCompaction(state, logger)
-        logger.info("Detected compaction - reset stale state", {
-            timestamp: lastCompactionTimestamp,
-        })
-        // Persist the reset state to prevent stale pre-compaction state from loading on restart.
-        // Awaited + checked (CP-038 §2.14 / DD-61 `required` half): `saveSessionState` never
-        // rejects, so the former `.catch()` was dead code and a failed write was lost. This
-        // runs inside the transform step, so the re-arm is retried by that step's own
-        // coalesced flush (hooks.ts) rather than diverging from disk permanently.
-        if (!(await saveSessionState(state, logger, messages))) {
-            logger.error("Failed to persist reset state", { sessionId: state.sessionId })
-            markPersistPending(state, "compaction-reset-save-failed")
-        }
-    }
-}
 
 export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = LEGACY_ONLY_REGISTRY): SessionState {
     // CP-ctx-058 R5 — THE CAST IS GONE, so the compiler requires every field structurally.

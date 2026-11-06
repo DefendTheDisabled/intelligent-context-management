@@ -15,7 +15,6 @@ import type { ToolRevisionJournal, ToolRevision } from "../lib/state/types.js"
 import {
     getSessionFilePath,
     loadSessionState,
-    saveSessionState,
     snapshotPersistedSessionState,
     PERSISTED_VERSION,
 } from "../lib/state/persistence.js"
@@ -576,7 +575,7 @@ describe("CP054 P4 candidate sidecar transaction", () => {
             assert.equal(decodeCandidateV7(io.disk(), []).persistedVersion, 7)
         })
     }
-    it("serial candidate races reject stale source; same-lane queued/current v6 writers cannot overwrite", async () => {
+    it("serial candidate races reject stale source", async () => {
         const state = createSessionState()
         state.sessionId = `ses_p4_${++transactionId}`
         const old = historicalV6Snapshot()
@@ -584,13 +583,12 @@ describe("CP054 P4 candidate sidecar transaction", () => {
         const io = memoryStorage(bytes)
         const a = new CandidateSidecarTransaction(bytes, [])
         const b = new CandidateSidecarTransaction(bytes, [])
-        // A fourth racer was v1's explicit-candidate writer (`savePersistedSessionState`, then
-        // `saveCandidateSessionState`); both left the 3.x line with the sidecar save side
-        // (CP-ctx-074 S-31). The remaining same-lane writer still meets the publication fence.
+        // v1's same-lane sidecar writers (`saveCandidateSessionState`, then `saveSessionState`) also
+        // raced here and met the publication fence; both left the 3.x line with the sidecar save side
+        // (CP-ctx-074 S-31; necessity N1/N3), so only the two publications race.
         const results = await Promise.all([
             a.publish(state.sessionId, io.storage),
             b.publish(state.sessionId, io.storage),
-            saveSessionState(state, logger, []),
         ])
         assert.equal(results[0].status, "published")
         assert.deepEqual(results[1], {
@@ -599,8 +597,6 @@ describe("CP054 P4 candidate sidecar transaction", () => {
             backup: "backup-2",
             installable: false,
         })
-        assert.deepEqual(results.slice(2), [false])
-        assert.equal(await saveSessionState(state, logger, []), false)
         assert.equal(b.snapshot().memory, undefined)
         assert.equal(decodeCandidateV7(io.disk(), []).persistedVersion, 7)
     })

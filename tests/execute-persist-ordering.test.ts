@@ -25,10 +25,11 @@ import { createExecuteTool, createDistillTool } from "./kernel-tool-context.js"
 import { projectPostInstallState } from "../lib/tools/execute.js"
 import { runDurableMutation, runLocalMutation } from "../lib/state/mutation-lane.js"
 import { completeAppliedReset } from "../lib/state/phase-lifecycle.js"
-import { saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence.js"
+import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors.js"
 import type { SessionState } from "../lib/state/types.js"
 import type { PreApplyEvidenceCapture } from "../lib/state/reset-eligibility.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 // STORAGE ISOLATION — this suite drives the execute/persist path, so a write must never reach
 // the operator's live deployed corpus. Rationale and the per-call resolution that makes a
@@ -712,20 +713,8 @@ describe("prepare leaves live persisted state clean, so a persist failure applie
     })
 })
 
-describe("saveSessionState's boolean carries two meanings", () => {
-    it("returns false for a state with no sessionId WITHOUT attempting a write", async () => {
-        // persistence.ts:353 — the bare early return. This is the premise the persist guard
-        // rests on: `false` here means "no sidecar exists", not "the write failed", and
-        // treating it as failure would refuse management in any session without an id.
-        const noSession = seeded(null)
-        assert.equal(await saveSessionState(noSession, noopLogger, messages()), false)
-    })
-
-    it("POSITIVE CONTROL: the same predicate distinguishes a state that DOES carry an id", () => {
-        assert.equal(seeded(null).sessionId, null)
-        assert.equal(seeded("ses_real").sessionId, "ses_real")
-    })
-})
+// RETIRED (v1-only, necessity N1/N3): "saveSessionState's boolean carries two meanings" (2 cases)
+// tested v1's sidecar save. 3.x persists through Core's commit; canonical v1 keeps them.
 
 // ================================================================
 // CP-036 C-06 — the reset capture through `projectPostInstallState`

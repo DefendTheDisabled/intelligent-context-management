@@ -27,11 +27,8 @@ import {
     allocateBlockId,
     upsertCompressedSummary,
 } from "../lib/tools/compress-utils.js"
-import {
-    __setPhysicalWriteForTests,
-    saveSessionState,
-} from "../lib/state/persistence.js"
 import { evaluateExitCondition } from "../lib/state/phase-transitions.js"
+import { __setPhysicalWriteForTests, saveSessionState } from "./v1-sidecar-save.js"
 
 // STORAGE ISOLATION — this suite imports `persistence.js` and drives queue application, so a
 // write must never reach the operator's live deployed corpus. Rationale and the per-call

@@ -94,7 +94,6 @@ import { rm } from "node:fs/promises"
 
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { createSessionState } from "../lib/state/state.js"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { buildTopologyView } from "../lib/messages/topology-adapter.js"
 import { buildManagementActiveView } from "../lib/messages/target-classification.js"
@@ -117,9 +116,7 @@ const FOREIGN_READING: ModelName = { providerId: "other-provider", modelId: "oth
 
 const TEST_XDG = join(HERE, ".tmp-observation-availability")
 process.env.XDG_DATA_HOME = TEST_XDG
-__setPhysicalWriteForTests(async () => {})
 after(async () => {
-    __setPhysicalWriteForTests(null)
     await rm(TEST_XDG, { recursive: true, force: true })
 })
 

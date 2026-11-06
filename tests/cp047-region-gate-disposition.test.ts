@@ -33,7 +33,6 @@
 
 import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
@@ -73,8 +72,6 @@ const noopLogger: any = {
 
 // The lookup-before-kind positive below drives a SUCCESSFUL compress, which persists; the
 // physical writer is stubbed so it never touches disk.
-before(() => __setPhysicalWriteForTests(async () => {}))
-after(() => __setPhysicalWriteForTests(null))
 
 let seq = 0
 const partId = () => `prt_regiongate${String(++seq).padStart(17, "0")}`

@@ -39,7 +39,7 @@ import { handleInitManagement, createExecuteTool, createCompressTool } from "./k
 import { handleContextStatus } from "../lib/commands/context-status"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import { evaluateExitCondition, type ExitEvaluationInput } from "../lib/state/phase-transitions"
-import { __setPhysicalWriteForTests, snapshotPersistedSessionState } from "../lib/state/persistence"
+import { snapshotPersistedSessionState } from "../lib/state/persistence"
 import {
     capturePreApplyEvidence,
     qualifiesForCapacityEvidence,
@@ -120,7 +120,6 @@ const exitDefaults: ExitEvaluationInput = {
     executeCompleted: false,
     stagedOpsEmpty: true,
 }
-after(() => __setPhysicalWriteForTests(null))
 
 describe("CP065 §4.1/4.8 — effective policy and serving-model authority", () => {
     // RETIRED with v1's config-hook default (`recommendCompactDelivery`, removed from the 3.x
@@ -948,234 +947,224 @@ describe("CP065 §5.4/5.5 — manual entry and compact close", () => {
         }
     })
     it("empty close immediately routes prior apply bookkeeping, including applied versus unapplied resets", async () => {
-        __setPhysicalWriteForTests(async () => {})
-        try {
-            for (const reset of [false, true])
-                for (const priorApply of [false, true]) {
-                    const state = compactState(800_000)
-                    const cfg = config()
-                    cfg.contextAwareness.compactThreshold = { reserveTokens: 100_000 }
-                    state.enrolledContextAwareness = resolveEnrolledContextAwarenessPolicy(
-                        cfg.contextAwareness,
-                        "test-agent",
-                    )
-                    assert.equal(
-                        (
-                            await handleInitManagement({
-                                state,
-                                config: cfg,
-                                logger: log,
-                                sessionId: state.sessionId,
-                                messages: invocation,
-                                invoker,
-                            } as any)
-                        ).success,
-                        true,
-                    )
-                    const record = state.initControlRecord
-                    assert.ok(
-                        record,
-                        "use the command's actual durable record as the settlement witness",
-                    )
-                    state.contextAwareness.managementCycleCount = 2
-                    state.capacityManagementOccurred = reset
-                    state.accumulationCounter = 1000
-                    state.resetCount = 1
-                    state.resetActive = reset
-                    state.allPromoted = reset
-                    state.phaseHadManagementTool = priorApply // Only nonempty install writes this flag.
-                    state.lastManagementSucceeded = true // Successful staging alone is the confusable negative.
-                    const execute = createExecuteTool({
-                        config: cfg,
-                        logger: log,
-                        client: {},
-                        getState: () => state,
-                    } as any)
-                    assert.equal(
-                        await execute.execute({}, { sessionID: state.sessionId } as any),
-                        "Queue is empty — management phase closed.",
-                    )
-                    assert.equal(
-                        buildPhaseIndicator(state, cfg),
-                        "ICM · WORK PHASE",
-                        "live phase closes now, not at a later preparation",
-                    )
-                    assert.equal(
-                        state.contextAwareness.lastTokenCount,
-                        800_000,
-                        "empty execution did not apply or credit a removal",
-                    )
-                    assert.equal(
-                        state.contextAwareness.managementCycleCount,
-                        reset && priorApply ? 0 : priorApply ? 3 : 2,
-                    )
-                    assert.equal(state.resetCount, reset && priorApply ? 2 : 1)
-                    assert.equal(state.capacityManagementOccurred, reset && !priorApply)
-                    assert.equal(state.accumulationCounter, reset && priorApply ? 0 : 1000)
-                    assert.equal(state.initControlRecord, reset && priorApply ? null : record)
-                    assert.equal(state.initManagementUsedThisEpoch, !(reset && priorApply))
-                    assert.equal(state.resetActive, false)
-                    assert.equal(state.allPromoted, false)
-                    const cycles = state.contextAwareness.managementCycleCount
-                    insertManagementContext(state, cfg, log, [])
-                    assert.equal(
-                        state.contextAwareness.managementCycleCount,
-                        cycles,
-                        "next preparation cannot double-count the close",
-                    )
-                    await assert.rejects(
-                        execute.execute({}, { sessionID: state.sessionId } as any),
-                        /respect phase boundaries/,
-                    )
-                }
-        } finally {
-            __setPhysicalWriteForTests(null)
-        }
-    })
-    it("an in-flight stage cannot commit after empty close; a committed stage reaches the nonempty execute path", async () => {
-        __setPhysicalWriteForTests(async () => {})
-        try {
-            for (const closeBeforeCommit of [false, true]) {
+        for (const reset of [false, true])
+            for (const priorApply of [false, true]) {
+                const state = compactState(800_000)
                 const cfg = config()
-                cfg.protectedUserMessages = false
-                cfg.stepProtection.enabled = false
-                cfg.tools.settings.protectedTools = []
-                cfg.tools.compress.protectedTools = []
-                const state = compactState()
-                state.currentStep = 100
-                state.contextAwareness.managementPhaseActive = true
-                let release!: () => void
-                let entered!: () => void
-                const fetchReleased = new Promise<void>((resolve) => {
-                    release = resolve
-                })
-                const awaitingFetch = new Promise<void>((resolve) => {
-                    entered = resolve
-                })
-                const model = {
-                    providerID: TEST_ORDINARY_READING.providerId,
-                    modelID: TEST_ORDINARY_READING.modelId,
-                }
-                const history: any[] = [
-                    {
-                        info: {
-                            id: "u1",
-                            sessionID: state.sessionId,
-                            role: "user",
-                            agent: state.agentName,
-                            model,
-                            time: { created: 100 },
-                        },
-                        parts: [{ type: "text", text: "manage this" }],
-                    },
-                    {
-                        info: {
-                            id: "a1",
-                            sessionID: state.sessionId,
-                            role: "assistant",
-                            ...model,
-                            time: { created: 200 },
-                        },
-                        parts: [{ type: "text", text: "earlier evidence ".repeat(100) }],
-                    },
-                ]
-                assert.equal(
-                    getLastUserMessage(history),
-                    history[0],
-                    "qualified operational control",
+                cfg.contextAwareness.compactThreshold = { reserveTokens: 100_000 }
+                state.enrolledContextAwareness = resolveEnrolledContextAwarenessPolicy(
+                    cfg.contextAwareness,
+                    "test-agent",
                 )
-                const client = {
-                    session: {
-                        messages: async () => {
-                            entered()
-                            await fetchReleased
-                            return { data: history }
-                        },
-                        prompt: async () => ({}),
-                    },
-                    tui: { showToast: async () => {} },
-                }
-                const context = {
+                assert.equal(
+                    (
+                        await handleInitManagement({
+                            state,
+                            config: cfg,
+                            logger: log,
+                            sessionId: state.sessionId,
+                            messages: invocation,
+                            invoker,
+                        } as any)
+                    ).success,
+                    true,
+                )
+                const record = state.initControlRecord
+                assert.ok(
+                    record,
+                    "use the command's actual durable record as the settlement witness",
+                )
+                state.contextAwareness.managementCycleCount = 2
+                state.capacityManagementOccurred = reset
+                state.accumulationCounter = 1000
+                state.resetCount = 1
+                state.resetActive = reset
+                state.allPromoted = reset
+                state.phaseHadManagementTool = priorApply // Only nonempty install writes this flag.
+                state.lastManagementSucceeded = true // Successful staging alone is the confusable negative.
+                const execute = createExecuteTool({
                     config: cfg,
                     logger: log,
-                    client,
-                    workingDirectory: "",
+                    client: {},
                     getState: () => state,
-                }
-                assignMessageRefs(state, history)
-                const stage = createCompressTool(context as any).execute(
-                    {
-                        topic: "race control",
-                        content: {
-                            startId: "msg0001",
-                            endId: "msg0001",
-                            summary: "retained evidence",
-                        },
-                    },
-                    {
-                        sessionID: state.sessionId,
-                        messageID: "a1",
-                    } as any,
+                } as any)
+                assert.equal(
+                    await execute.execute({}, { sessionID: state.sessionId } as any),
+                    "Queue is empty — management phase closed.",
                 )
-                await awaitingFetch
+                assert.equal(
+                    buildPhaseIndicator(state, cfg),
+                    "ICM · WORK PHASE",
+                    "live phase closes now, not at a later preparation",
+                )
+                assert.equal(
+                    state.contextAwareness.lastTokenCount,
+                    800_000,
+                    "empty execution did not apply or credit a removal",
+                )
+                assert.equal(
+                    state.contextAwareness.managementCycleCount,
+                    reset && priorApply ? 0 : priorApply ? 3 : 2,
+                )
+                assert.equal(state.resetCount, reset && priorApply ? 2 : 1)
+                assert.equal(state.capacityManagementOccurred, reset && !priorApply)
+                assert.equal(state.accumulationCounter, reset && priorApply ? 0 : 1000)
+                assert.equal(state.initControlRecord, reset && priorApply ? null : record)
+                assert.equal(state.initManagementUsedThisEpoch, !(reset && priorApply))
+                assert.equal(state.resetActive, false)
+                assert.equal(state.allPromoted, false)
+                const cycles = state.contextAwareness.managementCycleCount
+                insertManagementContext(state, cfg, log, [])
+                assert.equal(
+                    state.contextAwareness.managementCycleCount,
+                    cycles,
+                    "next preparation cannot double-count the close",
+                )
+                await assert.rejects(
+                    execute.execute({}, { sessionID: state.sessionId } as any),
+                    /respect phase boundaries/,
+                )
+            }
+    })
+    it("an in-flight stage cannot commit after empty close; a committed stage reaches the nonempty execute path", async () => {
+        for (const closeBeforeCommit of [false, true]) {
+            const cfg = config()
+            cfg.protectedUserMessages = false
+            cfg.stepProtection.enabled = false
+            cfg.tools.settings.protectedTools = []
+            cfg.tools.compress.protectedTools = []
+            const state = compactState()
+            state.currentStep = 100
+            state.contextAwareness.managementPhaseActive = true
+            let release!: () => void
+            let entered!: () => void
+            const fetchReleased = new Promise<void>((resolve) => {
+                release = resolve
+            })
+            const awaitingFetch = new Promise<void>((resolve) => {
+                entered = resolve
+            })
+            const model = {
+                providerID: TEST_ORDINARY_READING.providerId,
+                modelID: TEST_ORDINARY_READING.modelId,
+            }
+            const history: any[] = [
+                {
+                    info: {
+                        id: "u1",
+                        sessionID: state.sessionId,
+                        role: "user",
+                        agent: state.agentName,
+                        model,
+                        time: { created: 100 },
+                    },
+                    parts: [{ type: "text", text: "manage this" }],
+                },
+                {
+                    info: {
+                        id: "a1",
+                        sessionID: state.sessionId,
+                        role: "assistant",
+                        ...model,
+                        time: { created: 200 },
+                    },
+                    parts: [{ type: "text", text: "earlier evidence ".repeat(100) }],
+                },
+            ]
+            assert.equal(
+                getLastUserMessage(history),
+                history[0],
+                "qualified operational control",
+            )
+            const client = {
+                session: {
+                    messages: async () => {
+                        entered()
+                        await fetchReleased
+                        return { data: history }
+                    },
+                    prompt: async () => ({}),
+                },
+                tui: { showToast: async () => {} },
+            }
+            const context = {
+                config: cfg,
+                logger: log,
+                client,
+                workingDirectory: "",
+                getState: () => state,
+            }
+            assignMessageRefs(state, history)
+            const stage = createCompressTool(context as any).execute(
+                {
+                    topic: "race control",
+                    content: {
+                        startId: "msg0001",
+                        endId: "msg0001",
+                        summary: "retained evidence",
+                    },
+                },
+                {
+                    sessionID: state.sessionId,
+                    messageID: "a1",
+                } as any,
+            )
+            await awaitingFetch
+            assert.equal(
+                state.stagedOps.length,
+                0,
+                "the stage has passed entry, but not committed",
+            )
+            if (closeBeforeCommit) {
+                assert.equal(
+                    await createExecuteTool(context as any).execute({}, {
+                        sessionID: state.sessionId,
+                    } as any),
+                    "Queue is empty — management phase closed.",
+                )
+                assert.equal(state.contextAwareness.managementPhaseActive, false)
+                const rejected = assert.rejects(
+                    stage,
+                    /Invalid ICM tool use; respect phase boundaries\./,
+                )
+                release()
+                await rejected
                 assert.equal(
                     state.stagedOps.length,
                     0,
-                    "the stage has passed entry, but not committed",
+                    "no operation can survive outside the phase",
                 )
-                if (closeBeforeCommit) {
-                    assert.equal(
-                        await createExecuteTool(context as any).execute({}, {
-                            sessionID: state.sessionId,
-                        } as any),
-                        "Queue is empty — management phase closed.",
-                    )
-                    assert.equal(state.contextAwareness.managementPhaseActive, false)
-                    const rejected = assert.rejects(
-                        stage,
-                        /Invalid ICM tool use; respect phase boundaries\./,
-                    )
-                    release()
-                    await rejected
-                    assert.equal(
-                        state.stagedOps.length,
-                        0,
-                        "no operation can survive outside the phase",
-                    )
-                    assert.equal(state.phaseHadManagementTool, false)
-                } else {
-                    release()
-                    assert.match(await stage, /^Queued compress/)
-                    assert.equal(
-                        state.stagedOps.length,
-                        1,
-                        "positive control really reached queue commit",
-                    )
-                    let reachedOrdinaryPath = false
-                    const execute = createExecuteTool({
-                        ...context,
-                        client: {
-                            session: {
-                                messages: async () => {
-                                    reachedOrdinaryPath = true
-                                    throw new Error("nonempty execution control reached")
-                                },
+                assert.equal(state.phaseHadManagementTool, false)
+            } else {
+                release()
+                assert.match(await stage, /^Queued compress/)
+                assert.equal(
+                    state.stagedOps.length,
+                    1,
+                    "positive control really reached queue commit",
+                )
+                let reachedOrdinaryPath = false
+                const execute = createExecuteTool({
+                    ...context,
+                    client: {
+                        session: {
+                            messages: async () => {
+                                reachedOrdinaryPath = true
+                                throw new Error("nonempty execution control reached")
                             },
                         },
-                    } as any)
-                    // 3.x reads the view inside the lane and reports a failed read as a
-                    // pre-install refusal carrying the cause (v1's pre-lane fetch threw it raw).
-                    await assert.rejects(
-                        execute.execute({}, { sessionID: state.sessionId, messageID: "a1" } as any),
-                        (error: any) => error instanceof CorePreInstallRefusal && /nonempty execution control reached/.test(error.detail),
-                    )
-                    assert.equal(reachedOrdinaryPath, true)
-                    assert.equal(state.contextAwareness.managementPhaseActive, true)
-                    assert.equal(state.stagedOps.length, 1)
-                }
+                    },
+                } as any)
+                // 3.x reads the view inside the lane and reports a failed read as a
+                // pre-install refusal carrying the cause (v1's pre-lane fetch threw it raw).
+                await assert.rejects(
+                    execute.execute({}, { sessionID: state.sessionId, messageID: "a1" } as any),
+                    (error: any) => error instanceof CorePreInstallRefusal && /nonempty execution control reached/.test(error.detail),
+                )
+                assert.equal(reachedOrdinaryPath, true)
+                assert.equal(state.contextAwareness.managementPhaseActive, true)
+                assert.equal(state.stagedOps.length, 1)
             }
-        } finally {
-            __setPhysicalWriteForTests(null)
         }
     })
     it("phase/readout includes reset before overflow, reads even before usage, and performs no state writes", () => {

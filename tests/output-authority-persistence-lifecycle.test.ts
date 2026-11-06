@@ -5,14 +5,12 @@ import { dirname } from "node:path"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import {
     PERSISTED_VERSION,
-    fenceV6WritesAfterCandidatePublication,
     getSessionFilePath,
     loadSessionState,
-    saveSessionState,
     snapshotPersistedSessionState,
 } from "../lib/state/persistence.js"
 import { PersistedStateError } from "../lib/state/migration.js"
-import { resetOnCompaction } from "../lib/state/utils.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 const events: string[] = []
 const logger: any = {
@@ -37,7 +35,7 @@ describe("CP-ctx-054 Lane 6 persistence lifecycle prerequisites (no authority ac
         ["invalid-envelope", "{}"],
         ["higher-version", JSON.stringify({ persistedVersion: PERSISTED_VERSION + 1 })],
     ]) {
-        it(`${name}: refused restore cannot become an empty overwrite`, async () => {
+        it(`${name}: a refused restore keeps its bytes and refuses a snapshot`, async () => {
             const id = `ses_cp054_refusal_${name}`
             await put(id, bytes)
             await assert.rejects(loadSessionState(id, logger, []), PersistedStateError)
@@ -46,7 +44,7 @@ describe("CP-ctx-054 Lane 6 persistence lifecycle prerequisites (no authority ac
             await restoreFromPersistence(state, id, logger, [])
             assert.ok(state.persistedStateUnreadable)
             assert.throws(() => snapshotPersistedSessionState(state), PersistedStateError)
-            assert.equal(await saveSessionState(state, logger, []), false)
+            // v1 also refused to save it; 3.x has no sidecar save (necessity N1/N3).
             assert.equal(await fs.readFile(getSessionFilePath(id), "utf8"), bytes)
         })
     }
@@ -61,26 +59,9 @@ describe("CP-ctx-054 Lane 6 persistence lifecycle prerequisites (no authority ac
     })
 
     // v1's coalesced flush (`flushPendingPersistence`) and session deletion (`deleteSessionState`,
-    // `session-delete.ts`) were removed from the 3.x line. The fence and read-failure duties below
-    // are asserted through the live writer; deletion's own cases retired with it.
-    it("fenced save is observable, reset does not release it, and the fence is session-scoped", async () => {
-        const id = "ses_cp054_fence_lifecycle"
-        const bytes = JSON.stringify({ persistedVersion: 7, evidence: "synthetic-new-authority" })
-        await put(id, bytes)
-        fenceV6WritesAfterCandidatePublication(id)
-        const state = createSessionState()
-        state.sessionId = id
-        const before = events.length
-        assert.equal(await saveSessionState(state, logger, []), false)
-        assert.ok(events.slice(before).includes("Failed to save session state"))
-        resetOnCompaction(state, logger)
-        assert.equal(await saveSessionState(state, logger, []), false)
-        assert.equal(await fs.readFile(getSessionFilePath(id), "utf8"), bytes)
-
-        const other = createSessionState()
-        other.sessionId = "ses_cp054_fence_other"
-        assert.equal(await saveSessionState(other, logger, []), true, "fence is session-scoped")
-    })
+    // `session-delete.ts`) were removed from the 3.x line; deletion's own cases retired with them.
+    // RETIRED (v1-only, necessity N1/N3): "fenced save is observable..." tested the v6 fence against
+    // v1's sidecar save, which left the 3.x line; canonical v1 keeps it.
 
     it("a read failure is not absence", async () => {
         const id = "ses_cp054_delete_failure"

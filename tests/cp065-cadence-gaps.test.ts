@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { afterEach, beforeEach, describe, it } from "node:test"
+import { describe, it } from "node:test"
 import {
     deepCloneConfig,
     defaultConfig,
@@ -8,7 +8,6 @@ import {
 import { updateContextUsage } from "../lib/hooks"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { createExecuteTool, createPruneTool } from "./kernel-tool-context"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence"
 import {
     createTestSessionState,
     recordAliasProvenance,
@@ -299,8 +298,6 @@ function harness(label: string, interval = 0, delivery: RequestOnlyPolicy = "ref
     }
 }
 
-beforeEach(() => __setPhysicalWriteForTests(async () => {}))
-afterEach(() => __setPhysicalWriteForTests(null))
 
 describe("CP065 §12.1 ICM cadence gaps", () => {
     it("C1: first-sight new-user boundary preserves a stored checkpoint, while request-only presentation closes there", async () => {

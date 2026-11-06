@@ -14,7 +14,6 @@ import { buildTopologyView } from "../lib/messages/topology-adapter.js"
 import { buildObservationSpine } from "../lib/messages/observation-spine.js"
 import { renderMessageRow } from "../lib/commands/enumerate.js"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
-import { saveSessionState } from "../lib/state/persistence.js"
 import { productionFixture, message, text, cold } from "./cp054-production-fixture.js"
 import {
     injectedModernRegistry,
@@ -22,6 +21,7 @@ import {
 } from "./cp058-injected-modern-registry.js"
 import { harness, row, id, initialRows } from "./host-v2-services-fixture"
 import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 const lengthCounter: any = {
     profileId: "test-length",

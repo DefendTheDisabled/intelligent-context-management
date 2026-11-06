@@ -7,10 +7,10 @@ import { analyzeTokens, handleContextCommand } from "../lib/commands/context.js"
 import { handleStatsCommand } from "../lib/commands/stats.js"
 import { handleHelpCommand } from "../lib/commands/help.js"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
-import { saveSessionState } from "../lib/state/persistence.js"
 import { seedCurrentLegacyBlocks, seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import { witnessNativeForkUnit } from "./host-v2-fork-unit-fixture.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
 

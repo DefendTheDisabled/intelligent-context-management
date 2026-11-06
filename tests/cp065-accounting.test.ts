@@ -56,7 +56,7 @@ import {
     decodeCandidateV7,
     serializeCandidateV7,
 } from "../lib/state/output-authority-transaction-candidate.js"
-import { saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence.js"
+import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
 import { prepareStagedQueue, valueQueueApplication } from "../lib/state/staged-queue.js"
 import { computeLiveRemoved, measureMessageTokensFor } from "../lib/tools/compress.js"
 import { productionFixture, message, toolPart } from "./cp054-production-fixture.js"
@@ -65,6 +65,7 @@ import {
     injectedModernRegistry,
     INJECTED_OPUS_ALIAS_IDENTITY,
 } from "./cp058-injected-modern-registry.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 const quiet = { warn() {} }
 const savedBaseline = (value: NonNullable<Awaited<ReturnType<typeof loadSessionState>>>) =>

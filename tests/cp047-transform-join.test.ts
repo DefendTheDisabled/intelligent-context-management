@@ -22,7 +22,6 @@ import { describe, it, after } from "node:test"
 import assert from "node:assert/strict"
 import { createA3Fixture, texts } from "./host-v2-a3-phaseb-fixture"
 import { createSessionState } from "../lib/state/state.js"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { rm } from "node:fs/promises"
 import { tmpdir } from "os"
 import { join } from "node:path"
@@ -32,8 +31,6 @@ process.env.XDG_DATA_HOME = TEST_XDG
 after(async () => {
     await rm(TEST_XDG, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })
-__setPhysicalWriteForTests(async () => {})
-after(() => __setPhysicalWriteForTests(null))
 
 const SES = "ses_cp047_join"
 const PROVIDER = "provider-a"
