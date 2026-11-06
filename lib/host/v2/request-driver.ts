@@ -616,7 +616,8 @@ export function createIcmV2RequestDriver(options: {
             }
         }
     }
-    const hooks: Omit<OwnerHooks, "lifecycle"> = {
+    const preparedSnapshots = new WeakSet<Parameters<OwnerHooks["prepared"]>[0]>()
+    const work: Omit<OwnerHooks, "lifecycle"> = {
         async preRender(facts) {
             const entry = entryFor(facts.sessionID)
             if (!entry || factsBySession.get(facts.sessionID) !== facts) return
@@ -731,9 +732,9 @@ export function createIcmV2RequestDriver(options: {
                 (options.config.snapshots === "management" &&
                     ((entry && shouldSaveContextSnapshot("management", entry.policy!)) ||
                         (input.floor && input.floor.accepted !== "none")))
-            // Cost fix D3: the logger serializes and writes after this hook returns; the hook never
-            // waits for it (Core runs prepared inside its bounded wait before transport).
-            if (save) void logger(input.sessionID).savePreparedRequest(input.sessionID, input.request)
+            // Cost fix D3: handed to the logger by the wrapper below once this hook's own work has
+            // settled; the hook never waits for it (Core runs prepared inside its bounded wait).
+            if (save) preparedSnapshots.add(input)
             if (!entry) return
             const state = entry.policy!
             if (input.floor?.accepted === "none" && ownFloorReturns.some((returned) => returned.mode === input.floor!.mode &&
@@ -800,6 +801,20 @@ export function createIcmV2RequestDriver(options: {
                 state.pendingUnrenderableBlockIds = []
                 logger(input.sessionID).warn("Unrenderable compression blocks reported to the operator", { blockIds })
                 void options.warn(buildUnrenderableBlocksWarning(blockIds))
+            }
+        },
+    }
+    const hooks: Omit<OwnerHooks, "lifecycle"> = {
+        ...work,
+        /** Cost fix D3: the snapshot is handed over only after the hook's own awaited work, in
+         * `finally`, and the logger serializes it a macrotask later (logger.ts). Core's bounded wait
+         * ends when this promise settles, in a microtask, so serialization never runs inside it. */
+        async prepared(input) {
+            try {
+                await work.prepared(input)
+            } finally {
+                if (preparedSnapshots.delete(input))
+                    void logger(input.sessionID).savePreparedRequest(input.sessionID, input.request)
             }
         },
     }

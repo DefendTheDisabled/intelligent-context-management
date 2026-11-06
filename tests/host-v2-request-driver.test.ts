@@ -60,6 +60,8 @@ async function harness(
         failStore?: boolean
         failCapture?: boolean
         failPrepared?: boolean
+        /** Awaited inside accounting.prepared, so the hook does real asynchronous work. */
+        preparedWork?: () => Promise<void>
         readingSeq?: number
         /** The policy figure every row reports; `setFigure` moves it between rows. */
         figure?: number
@@ -229,6 +231,7 @@ async function harness(
             floor: options.floor ?? (async () => ({})),
             prepared: async () => {
                 if (options.failPrepared) throw new Error("prepared accounting failed")
+                await options.preparedWork?.()
             },
         },
         persist: async (...args) => {
@@ -1360,6 +1363,22 @@ test("M2b prepared (cost fix D3): the real prepared hook neither serializes nor 
     ])
     assert.equal(outcome, "returned", "prepared does not await the snapshot")
     assert.equal(calls, 1)
+})
+test("M2b prepared (cost fix D3): serialization never runs inside the hook's own wait, even when the hook awaits", async () => {
+    // The hook's accounting work spans several macrotasks. The publisher mirrors the real logger's
+    // schedule (logger.ts: a setImmediate, then JSON.stringify) and records whether the awaiting
+    // caller, standing in for Core's bounded wait, had already observed the hook settle.
+    const h = await harness({ preparedWork: async () => {
+        for (let n = 0; n < 3; n++) await new Promise<void>((resolve) => setImmediate(resolve))
+    } })
+    const a = await h.run("msg_d3_order", { deferPrepared: true })
+    h.config.snapshots = "all"
+    let settled = false, serializedInsideWait: boolean | undefined
+    ;(h.log as any).savePreparedRequest = (_id: string, _request: unknown) =>
+        new Promise<void>((resolve) => setImmediate(resolve)).then(() => { serializedInsideWait = !settled })
+    await h.driver.hooks.prepared(a.prepared).then(() => { settled = true })
+    await new Promise<void>((resolve) => setTimeout(resolve, 20))
+    assert.equal(serializedInsideWait, false, "the snapshot is serialized only after the hook settled")
 })
 test("M2b prepared (cost fix D3): the hook returns without waiting for a slow snapshot publisher", async () => {
     const log = new Logger(false, "all", false)

@@ -386,13 +386,16 @@ export class Logger {
     /** C-21: the exact final canonical request, observed only at prepared. No v1
      * minimizer or earlier/fallback presentation is a substitute for this value.
      *
-     * Cost fix D3: serialized AFTER the prepared hook returns (next macrotask) and as compact
-     * JSON. Core runs prepared inside its bounded wait before transport, so in-hook serialization
-     * delayed every request (A4: 19.5 ms per request at 20K rows, pretty-printed). Deferral records
-     * the same value because Core's final request is an immutable `LLMRequest.update` value that
-     * transport encodes without writing (Core d053 `session/model-request.ts`; http hooks see the
-     * encoded web request, not this object). The caller must not await the returned promise on
-     * the hook path; it settles when the snapshot is published or its failure reported. */
+     * Cost fix D3: serialized one macrotask after this call, as compact JSON. Core runs prepared
+     * inside its bounded wait before transport, so in-hook serialization delayed every request (A4:
+     * 19.5 ms per request at 20K rows, pretty-printed). The macrotask alone does not keep it out of
+     * that wait while the hook still awaits its own work, so the prepared hook calls this only once
+     * that work has settled (request-driver.ts, the `prepared` wrapper). Deferral records the same
+     * value because Core's final request is a `LLMRequest.update` value that transport encodes
+     * without writing; that is an ownership contract, not a deep freeze (Core d053
+     * `session/model-request.ts`; http hooks see the encoded web request, not this object). The
+     * caller must not await the returned promise on the hook path; it settles when the snapshot is
+     * published or its failure reported. */
     savePreparedRequest(sessionId: string, request: unknown): Promise<void> {
         if (this.snapshotMode === "off" || this.logDir === null) return Promise.resolve()
         return new Promise<void>((resolve) => setImmediate(resolve)).then(() => {
