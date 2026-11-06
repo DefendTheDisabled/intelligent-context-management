@@ -21,6 +21,7 @@ import type { RecordApplicationValued } from "./records/tool-bridge"
 import { refreshAccountingFacts, type AccountingFacts } from "./accounting-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
 import { readHandoverBoundary, scopeToHandover, commitRefusalMessage } from "./handover"
+import type { RowSource } from "./row-index"
 
 /** Existing ACF S14 wire subset. Revisions are opaque; reset replaces the baseline.
  * Encoded rows are inspected only for dependency metadata, never retained. */
@@ -28,6 +29,8 @@ export type SessionChanges = (input: { sessionID: Session.ID; after?: string }) 
     revision: string; reset: boolean;
     entries: readonly { seq: number; message: { id: string; type: string; description?: string; metadata?: unknown; content?: readonly unknown[] } }[];
 }>
+/** S2: a consumer of an indexed basis read an unloaded leaf; re-run on the full read. */
+class RecoveryLateMiss extends Error { constructor() { super("ICM withholding recovery read an unloaded row body") } }
 interface Dependencies { rows: Set<string>; children: Set<string> }
 interface Qualified extends Dependencies { cursor: string; recordRevision: number; model: string; metadata: ReadonlyMap<string, string> }
 const modelKey = (facts: PreRenderFacts) => JSON.stringify([facts.model.providerID, facts.model.id])
@@ -124,6 +127,8 @@ export function withholdingChangesAffect(change: Awaited<ReturnType<SessionChang
  * barrier this coordinator supplies. No-WH returns before either view or delta. */
 export function createWithholdingRecovery(options: {
     context: ContextDomain; config: PluginConfig; logger: Logger; changes?: SessionChanges
+    /** Cost fix S2: the stored-row index; its capture seam replaces the no-cursor full first pull. */
+    rows?: RowSource
     getSlot(id: Session.ID): RecordsSession | undefined
     value: IcmV2Accounting["valueRecovery"]
     /** Called only for a durable outcome, with no captured pre-write graph. */
@@ -173,6 +178,18 @@ export function createWithholdingRecovery(options: {
     return {
         publication, publicationFence,
         async run(facts: PreRenderFacts, supplied?: View, admitted?: IcmV2Application, valid?: () => void): Promise<View | undefined> {
+            // S2: a consumer that read an unloaded leaf of an indexed basis re-runs once on a full read,
+            // before any commit was dispatched; a miss-caused error never leaves this coordinator.
+            try { return await runOnce(facts, supplied, admitted, valid) } catch (error) {
+                if (!(error instanceof RecoveryLateMiss)) throw error
+                options.rows?.disable(facts.sessionID, "withholding recovery consumer")
+                return runOnce(facts, supplied, admitted, valid)
+            }
+        },
+        forget(id: string) { qualified.delete(id) },
+        dispose() { qualified.clear() },
+    }
+    async function runOnce(facts: PreRenderFacts, supplied?: View, admitted?: IcmV2Application, valid?: () => void): Promise<View | undefined> {
             const warm = options.getSlot(facts.sessionID)
             const scoped = supplied && scopeToHandover(supplied, await readHandoverBoundary(context, facts.sessionID, supplied))
             if (scoped ? !hasWithholding(scoped) : !warm?.accounting?.withholdingIDs?.size) {
@@ -190,7 +207,12 @@ export function createWithholdingRecovery(options: {
                 const recordRevision = supplied && supplied.revision !== warm?.accounting?.expectedRevision ? supplied.revision : warm?.accounting?.recordRevision
                 const previous = qualified.get(facts.sessionID)
                 const cursor = previous?.cursor // raw change currency is session-scoped, not a record/model clock
-                let change = await changes({ sessionID: facts.sessionID, after: cursor })
+                // S2 (R-93 first-pull fold): with no cursor, capture S14's revision (no rows read) BEFORE the
+                // policy read, instead of a whole-history baseline. Its stamps then come from that complete
+                // read, and the captured cursor redelivers every insertion or update since the capture.
+                const captured = !cursor && !!options.rows
+                let change: Awaited<ReturnType<SessionChanges>> = captured ? { revision: await options.rows!.capture(facts.sessionID), reset: false, entries: [] }
+                    : await changes({ sessionID: facts.sessionID, after: cursor })
                 current()
                 if (previous && previous.recordRevision === recordRevision &&
                     previous.model === modelKey(facts) && !withholdingChangesAffect(change, previous)) {
@@ -215,9 +237,20 @@ export function createWithholdingRecovery(options: {
                     if (loaded.normalizations.length) throw new Error("ICM withholding recovery must follow normalization")
                     slot.ownerState = loaded.state; slot.policy = restorePolicyHistory(loaded.state, facts.sessionID)
                 }
-                const read = await readPolicyView(context, facts.sessionID, slot, config, logger, facts.model, () => { current(); return true }, operation)
+                const read = await readPolicyView(context, facts.sessionID, slot, config, logger, facts.model, () => { current(); return true }, operation,
+                    false, false, options.rows)
                 current()
                 const basis = read.basis, deps = dependencies(basis, facts.sessionID)
+                if (captured) {
+                    // Stamps for the UNION of the dependencies and every launch row (proof.rows), from the
+                    // complete read after the capture. A row the read lacks is absent there; a row it
+                    // read only as a skeleton is a recorded miss, never an absent stamp.
+                    const byID = new Map(basis.mapped.messages.map((message) => [message.info.id, message]))
+                    for (const message of basis.mapped.messages)
+                        if (message.parts.some((part) => part.type === "tool" && asyncLaunchOf({ type: "tool", id: part.callID,
+                            name: part.tool, state: part.state } as Parameters<typeof asyncLaunchOf>[0]))) observedLinks.add(message.info.id)
+                    for (const row of new Set([...deps.rows, ...observedLinks])) observed.set(row, dependencyMetadata(basis.mapped, row, byID))
+                }
                 // Keep the physical cursor/reset protocol, but qualify only this
                 // basis's raw segment. The response was captured before the raw read.
                 if (basis.handoverBoundary != null) for (const entry of change.entries)
@@ -236,6 +269,7 @@ export function createWithholdingRecovery(options: {
                     { cursor: change.revision, rows: observedLinks, metadata: observed, strict: deps }) : undefined
                 const valued = await options.value(facts, basis, slot.ownerState, plan, operation, warm)
                 current()
+                if (read.lateMiss()) throw new RecoveryLateMiss()
                 // A raw/correlation edit need not move Core's record clock. Qualify
                 // the exact dependencies again before emitting a removal decision.
                 let fence = change
@@ -291,8 +325,5 @@ export function createWithholdingRecovery(options: {
             } finally {
                 if (!admitted && operation.running) operation.finish()
             }
-        },
-        forget(id: string) { qualified.delete(id) },
-        dispose() { qualified.clear() },
     }
 }

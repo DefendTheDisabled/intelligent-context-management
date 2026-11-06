@@ -14,6 +14,8 @@ import type { ContextDomain, PreRenderFacts, Reading } from "../lib/host/v2/owne
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
 import { createS14Fixture } from "./instruments/icm3-s14-fixture"
+import { createS14Log, rowIndexByDefault } from "./instruments/icm3-s14-log"
+import type { SessionChangesRevision } from "../lib/host/v2/row-index"
 
 export const id = (value: string) => `msg_${value}` as Reading["assistantMessageID"]
 export const usage = () => ({ input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } })
@@ -62,6 +64,8 @@ export interface ServicesFixture {
     event: (name: string, growth?: string) => IcmV2ContextEvent
     sources: (event: IcmV2ContextEvent) => Map<Message, { row: ReturnType<typeof id>; item?: number }>
     calls: { view: number; allBodies: number; targetedBodies: number; readings: number; changes: number }
+    /** S2: S14 pulls without a cursor (whole-history baselines) and capture-only revisions. */
+    s14: { firstPulls: number; captures: number }
     clearCalls: () => void
     commits: Array<Parameters<ContextDomain["commit"]>[1]>
     logs: string[]
@@ -96,6 +100,10 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     wrapCounters?: (registry: Awaited<ReturnType<typeof createOrdinaryCounterRegistry>>) => Awaited<ReturnType<typeof createOrdinaryCounterRegistry>>
     wrapChanges?: (changes: ReturnType<typeof createS14Fixture>) => ReturnType<typeof createS14Fixture>
     changes?: false
+    /** Cost fix S2: run the stored-row index over a multi-cursor S14 log (default: ICM_TEST_ROW_INDEX=1). */
+    rowIndex?: boolean
+    rowIndexBudgetBytes?: number
+    wrapChangesRevision?: (capture: SessionChangesRevision) => SessionChangesRevision
     sessionID?: typeof SESSION
 } = {}): Promise<ServicesFixture> {
     const sessionID = inputs.sessionID ?? SESSION
@@ -118,7 +126,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     const initialReading = rows.find((source) => source.message.id === id("reading"))
     const core = inputs.core ?? createFake(ownReading ? rows.filter((row) => row.message.id !== id("reading")) : rows,
         { sessionID, budgets: inputs.budgets, snapshot: inputs.snapshot })
-    const calls = { view: 0, allBodies: 0, targetedBodies: 0, readings: 0, changes: 0 }
+    const calls = { view: 0, allBodies: 0, targetedBodies: 0, readings: 0, changes: 0 }, s14 = { firstPulls: 0, captures: 0 }
     const commits: Array<Parameters<ContextDomain["commit"]>[1]> = []
     const logs: string[] = [], dropped: number[] = []
     const details: { text: string; data: unknown }[] = []
@@ -136,7 +144,14 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     let applied!: ReturnType<typeof createAppliedCallReconciler>
     const ordinaryCounters = (inputs.wrapCounters ?? ((registry) => registry))(await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger }))
     const services = createIcmV2DriverServices({ context, config, logger, ordinaryCounters,
+        ...(inputs.changes !== false && (inputs.rowIndex ?? rowIndexByDefault()) ? (() => {
+            const log = createS14Log(() => core.drive.snapshot().rows, { changes: (after) => { calls.changes++; if (after === undefined) s14.firstPulls++ },
+                capture: () => { s14.captures++ } })
+            return { changes: (inputs.wrapChanges ?? ((changes) => changes))(log.changes), changesRevision: inputs.wrapChangesRevision ? inputs.wrapChangesRevision(log.changesRevision) : log.changesRevision,
+                rowIndexBudgetBytes: inputs.rowIndexBudgetBytes }
+        })() : {
         changes: inputs.changes === false ? undefined : (inputs.wrapChanges ?? ((changes) => changes))(createS14Fixture(() => core.drive.snapshot().rows, () => { calls.changes++ })),
+        }),
         getSlot: (sessionID) => owner?.sessions.get(sessionID),
         applied: (sessionID, plan, revision, restoration) => {
             if (plan && revision !== undefined) applied.applied(sessionID, plan, revision, restoration)
@@ -223,9 +238,9 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     })
     const sources = (e: IcmV2ContextEvent) => new Map(e.messages.slice(0, 4).map((message, index) => [message,
         { row: index === 0 ? id("goal") : index < 3 ? id("body") : id("reading"), ...(index === 1 || index === 2 ? { item: 0 } : {}) }]))
-    const clearCalls = () => { calls.view = calls.allBodies = calls.targetedBodies = calls.readings = calls.changes = 0 }
+    const clearCalls = () => { calls.view = calls.allBodies = calls.targetedBodies = calls.readings = calls.changes = s14.firstPulls = s14.captures = 0 }
     return { config, core, context, services, applied, drainAppliedJobs: async () => { await Promise.allSettled([...jobs]) },
-        owner, driver, ordinaryCounters, reading, prepare, event, sources, calls, clearCalls,
+        owner, driver, ordinaryCounters, reading, prepare, event, sources, calls, s14, clearCalls,
         commits, logs, details, logger, dropped, reconciles: () => reconciles,
         close: async () => { active = false; applied.dispose(); await Promise.allSettled(jobs); await registration.dispose();
             driver.dispose(); services.dispose(); observation.dispose() } }

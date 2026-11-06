@@ -9,7 +9,8 @@ import { overflowCounterForKind, type OverflowTokenCounter } from "../../token-u
 import { updateContextUsage } from "../../hooks"
 import { setContextCount } from "../../state/context-count"
 import { activeOrdinaryCounter, prepareOrdinaryDependencies, epochBodyDescriptor } from "../../state/ordinary-accounting"
-import { createReadingProvenanceHandler } from "../../state/reading-provenance"
+import { createReadingProvenanceHandler, observeReadingCurrency } from "../../state/reading-provenance"
+import { createMissLedger, type RowSource } from "./row-index"
 import { GUARDED_STRUCTURE_REVISION, guardRemovalApplication, type RemovalAdjustment } from "../../accounting/removal-guard"
 import { armPostManagementBaseline, estimatePostAnchorGrowth, isAtOrBeforeAnchor } from "../../state/post-management-baseline"
 import { prepareApplicationBaseline } from "../../tools/guarded-queue-accounting"
@@ -123,11 +124,26 @@ export async function readAccountingReading(context: Pick<ContextDomain, "bodies
  * Unscoped, as v1's transcript is: native compaction and a handover leave earlier readings stored, and any row
  * beyond a narrower domain can only refuse the inference, never establish it. */
 export async function currencyEvidence(context: Pick<ContextDomain, "view" | "bodies">, sessionID: Session.ID,
-    state: Pick<SessionState, "ordinaryReadingIdentity" | "acceptedReadingBinding">, selected: ProviderReadingSelection): Promise<WithParts[]> {
+    state: Pick<SessionState, "ordinaryReadingIdentity" | "acceptedReadingBinding">, selected: ProviderReadingSelection, rows?: RowSource): Promise<WithParts[]> {
     const saved = state.acceptedReadingBinding
     if (state.ordinaryReadingIdentity !== null || !saved || saved.reading.messageId === selected.info.id) return [selected.message]
     const ids = (await context.view(sessionID, { presented: false })).rows
         .flatMap((row) => row.type === "assistant" && row.id !== selected.info.id ? [row.id as SessionMessage.ID] : [])
+    // S2: the same v1 domain, served from the fresh (S14-refreshed) stored-row index. The guard is a
+    // pure function of state and these messages, so one dry call proves which leaves its real call
+    // reads; an unloaded one is a miss, and the domain is read in full as before.
+    const fresh = rows?.available(sessionID) ? await rows.fresh(sessionID) : undefined
+    if (fresh && ids.every((id) => fresh.get(id)?.row)) {
+        const ledger = createMissLedger()
+        const evidence = [...ids.flatMap((id) => {
+            const mapped = mapRow(sessionID, fresh.get(id)!.row!, undefined, ledger)
+            return mapped ? [mapped] : []
+        }), selected.message]
+        let proved = true
+        try { observeReadingCurrency(state as SessionState, evidence, selected) } catch { proved = false }
+        if (proved && !ledger.misses.length) return evidence
+        if (ledger.misses.length) rows!.disable(sessionID, "currency evidence")
+    }
     const stored = ids.length ? (await context.bodies(sessionID, ids, { presented: false })).flatMap((row) => {
         const mapped = mapRow(sessionID, row as StoredRow)
         return mapped ? [mapped] : []
@@ -157,6 +173,8 @@ export function createIcmV2Accounting(options: {
     logger: Logger
     now?: () => number
     ordinaryCounters?: OrdinaryCounterRegistry
+    /** Cost fix S2: serves the restart-continuity guard's v1 domain from the stored-row index. */
+    rows?: RowSource
 }): IcmV2Accounting {
     const { context, getSlot, config, logger } = options, now = options.now ?? (() => performance.now())
     const preparations = new WeakMap<RecordsSession, Preparation>()
@@ -264,7 +282,7 @@ export function createIcmV2Accounting(options: {
         } else if (!state.contextAwareness.postManagementBaseline?.active || !isAtOrBeforeAnchor(selected.info.id,
             selected.info.time?.created ?? 0, state.contextAwareness.postManagementBaseline.anchorMessageId,
             state.contextAwareness.postManagementBaseline.anchorCreatedAt)) {
-            const currencyMessages = await currencyEvidence(context, facts.sessionID, state, selected)
+            const currencyMessages = await currencyEvidence(context, facts.sessionID, state, selected, options.rows)
             check(current)
             const limit = state.modelContextLimit
             // Infinity is a local binding sentinel, not a learned host limit.

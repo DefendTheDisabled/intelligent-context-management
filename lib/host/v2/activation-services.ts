@@ -156,6 +156,8 @@ export async function activateIcmV2Services(
                     logger,
                     ordinaryCounters,
                     changes: (ctx.session as unknown as { changes?: import("./withholding-recovery").SessionChanges }).changes?.bind(ctx.session),
+                    // Cost fix S2: Core's capture-only revision (Q-AO); absent on stock hosts, which keep full reads.
+                    changesRevision: (ctx.session as unknown as { changesRevision?: import("./row-index").SessionChangesRevision }).changesRevision?.bind(ctx.session),
                     applied: (id, plan, revision, restoration) => {
                         // A kernel-only accounting adoption has no CP-077 plan to reconcile.
                         if (!plan || revision === undefined) return

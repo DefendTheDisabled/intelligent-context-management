@@ -1147,3 +1147,88 @@ test("F2 real cold forks remap parent recovery coordinates, retain the subagent 
         } finally { await h.close() }
     }
 })
+
+// ---- Cost fix S2: R-89's capture-first first pull (R-93 fold; recheck 2 item 5) ----
+/** Counts R-89/S2 pulls: whole-history baselines (no cursor) versus cursor deltas. */
+function pullCounter() {
+    const seen = { full: 0, cursor: 0 }
+    return { seen, wrap: (next: (input: { sessionID: any; after?: string }) => Promise<any>) => async (input: { sessionID: any; after?: string }) => {
+        if (input.after === undefined) seen.full++; else seen.cursor++
+        return next(input)
+    } }
+}
+test("S2 R89 first pull: Core's capture seam replaces the whole-history baseline; a stock host keeps the full pull", async () => {
+    for (const rowIndex of [true, false]) {
+        const { t } = await regionWithholding()
+        const pulls = pullCounter()
+        const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex, wrapChanges: pulls.wrap as any })
+        try {
+            await h.prepare(t.reading)
+            if (rowIndex) {
+                assert.equal(pulls.seen.full, 0, "no pull without a cursor: the first baseline reads no history")
+                assert.ok(h.s14.captures >= 1, "the capture-only revision took its place")
+            } else assert.equal(pulls.seen.full, 1, "stock host (no changesRevision): the old full first pull")
+            const full = pulls.seen.full
+            h.clearCalls()
+            await h.prepare(t.reading)
+            assert.equal(h.calls.allBodies, 0, "the captured qualification keeps the next unchanged preparation quiet")
+            assert.equal(pulls.seen.full, full)
+        } finally { await h.close() }
+    }
+})
+
+for (const change of ["dependency update", "affecting insert", "unrelated insert"] as const)
+    test(`S2 R89 first pull: a ${change} between the capture and the dependency read is redelivered by the captured cursor`, async () => {
+        const { t } = await regionWithholding()
+        let captures = 0
+        const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex: true,
+            wrapChangesRevision: (next) => async (input) => {
+                const value = await next(input)
+                // The first capture is the restore's index build; the second is R-89's own.
+                if (++captures === 2) {
+                    if (change === "dependency update") {
+                        const callback = h.core.drive.snapshot().rows.find((row) => row.message.id === id("callback"))!.message as any
+                        callback.description = "native work, revised"
+                    } else h.core.drive.append({ seq: h.core.drive.snapshot().clock + 1, message: decodeRow(change === "affecting insert"
+                        ? { id: id("callback_more"), type: "synthetic", time: { created: 900 }, text: envelope("more"), description: "native work",
+                            metadata: { source: "subagent", childID: "ses_a7_native_child", state: "completed" } }
+                        : { id: id("unrelated"), type: "user", time: { created: 900 }, text: "an unrelated prompt" }) })
+                }
+                return value
+            } })
+        try {
+            // A dependency changed after the capture is in the fence's delta even though the read saw it:
+            // the fence refuses (retry from fresh evidence), as the old full first pull's fence did.
+            const first = await h.prepare(t.reading).then(() => "ok", (error) => String(error))
+            if (change === "dependency update") assert.ok(first === "ok" || /dependencies changed/.test(first), first)
+            else assert.equal(first, "ok")
+            assert.equal(captures, 2, "R-89 captured its own revision")
+            h.clearCalls()
+            await h.prepare(t.reading)
+            if (change === "unrelated insert") assert.equal(h.calls.view, 0, "an unrelated row leaves the qualification quiet")
+            else assert.ok(h.calls.view > 0, "the captured cursor redelivered the change, and R-89 requalified")
+            h.clearCalls()
+            await h.prepare(t.reading)
+            assert.equal(h.calls.view, 0, "requalified once, then quiet")
+        } finally { await h.close() }
+    })
+
+test("S2 R89 first pull: launch rows outside the dependencies are stamped, so the publication fence keeps its cursor", async () => {
+    const binding = setHostToolBinding(V2_HOST_BINDING)
+    const { t } = await regionWithholding()
+    // The region's own launch is invalid at the read, so recovery retires the region (a raw publication).
+    const source = t.fake.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
+    source.content[0].state.metadata.sessionID = "ses_wrong_at_first_read"
+    // An unrelated live launch elsewhere: in the launch set, never in the region's dependencies.
+    const reading = t.fake.drive.snapshot().rows.find((row) => row.message.id === id("reading"))!.message as any
+    const other = tool("call_other_launch", "subagent")
+    ;(other.state as any).metadata = { status: "running", sessionID: "ses_other_child", notificationID: id("other_callback") }
+    reading.content.push(other)
+    const pulls = pullCounter()
+    const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex: true, wrapChanges: pulls.wrap as any })
+    try {
+        await h.prepare(t.reading)
+        assert.ok(h.commits.some((batch) => batch.retire?.includes("region-wh")), "the obsolete region was retired")
+        assert.equal(pulls.seen.full, 0, "the fence pulled from the captured cursor: no reset for the unrelated launch")
+    } finally { await h.close(); binding() }
+})

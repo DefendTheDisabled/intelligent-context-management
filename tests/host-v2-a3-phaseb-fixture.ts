@@ -22,6 +22,7 @@ import { createExecuteTool } from "../lib/tools/execute"
 import type { ManageToolContext } from "../lib/tools/types"
 import { loadA3HostConversion } from "./host-v2-a3-phaseb-host"
 import { createS14Fixture } from "./instruments/icm3-s14-fixture"
+import { createS14Log, rowIndexByDefault } from "./instruments/icm3-s14-log"
 
 export type Mode = "optimize" | "cyclic" | "compact"
 export type Carrier = "allow" | "refuse"
@@ -98,6 +99,8 @@ export async function createA3Fixture(options: {
      * inside that floor budget; production stops at ICM_FLOOR_REPROJECTION_MS of Core's 100 ms). */
     budgets?: Partial<Record<"preRender" | "project" | "prepared" | "floor" | "lifecycle", number>>
     floorReprojectionMs?: number
+    /** Cost fix S2: run the stored-row index (default: ICM_TEST_ROW_INDEX=1). */
+    rowIndex?: boolean
 } = {}) {
     const model = options.model ?? facts().model
     const config = deepCloneConfig(defaultConfig), sid = options.sessionID ?? SESSION
@@ -174,7 +177,10 @@ export async function createA3Fixture(options: {
         services: (getSlot) => {
             services = createIcmV2DriverServices({ context, getSlot, config, logger, ordinaryCounters,
                 floorReprojectionMs: options.floorReprojectionMs ?? 1500,
-                changes: createS14Fixture(() => core.drive.snapshot().rows),
+                // Cost fix S2: the stored-row index over a multi-cursor S14 log (default: ICM_TEST_ROW_INDEX=1).
+                ...((options.rowIndex ?? rowIndexByDefault()) ? (() => { const log = createS14Log(() => core.drive.snapshot().rows)
+                    return { changes: log.changes, changesRevision: log.changesRevision } })()
+                    : { changes: createS14Fixture(() => core.drive.snapshot().rows) }),
                 applied: (session, plan, revision, restoration) => {
                     if (plan && revision !== undefined) runtime.appliedCalls.applied(session, plan, revision, restoration)
                 }, queueDropped: (_session, count) => logger.info("A3 queue dropped", { count }) })
