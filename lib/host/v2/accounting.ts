@@ -954,8 +954,12 @@ export function createIcmV2Accounting(options: {
                     const last = [...accountingPriceIndex(slot.accounting!, counter.kind)]
                         .filter(([revision]) => revision > prep.facts.reading!.revision!).at(-1)
                     adoptInstallation(facts.sessionID, count, last?.[1].value, last?.[0] ?? prep.facts.reading!.revision!, slot)
-                    state.accumulationCounter = Math.max(0, count.adjustment.count - anchor)
-                    state.accumulationNeedsDerive = false
+                    // v1 with awareness off leaves a pending rebuild pending; the first enabled step
+                    // derives it (fu2 Q9). The accounting adoption above is still owed for the figure.
+                    if (config.contextAwareness.enabled) {
+                        state.accumulationCounter = Math.max(0, count.adjustment.count - anchor)
+                        state.accumulationNeedsDerive = false
+                    }
                     restored = true
                 }
             } finally {

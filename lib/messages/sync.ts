@@ -421,10 +421,12 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     let nextNeedsDerive = state.accumulationNeedsDerive
     let nextAnchorNeedsReset = state.accumulationAnchorNeedsReset
     // v1 with awareness off (V lib/hooks.ts updateContextUsage -> applyCurrencyMetadataOnly) counts no
-    // work and captures no anchor; a currency transition or an unestablished reading retires them.
+    // work and captures no anchor; a currency transition or an unestablished reading retires them. An
+    // unestablished resume with a saved anchor keeps it, as the accumulating path does above (v1 restores
+    // the accepted binding, so its resume is not unestablished; R-92 brings that evidence to 3.x).
     const accumulating = input.accumulate !== false
     if (!accumulating) {
-        if (currencyTransition || establishingCurrency) {
+        if (resetsAccumulation) {
             nextCounter = 0
             nextAnchor = undefined
             nextNeedsDerive = false
