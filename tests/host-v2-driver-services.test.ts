@@ -13,7 +13,7 @@ import { createIcmV2Observation } from "../lib/host/v2/observation"
 import { createAppliedCallReconciler } from "../lib/host/v2/applied-calls"
 import { createPolicyEventWriter } from "../lib/host/v2/policy-event"
 import { observeManagementTools } from "../lib/host/v2/management-capabilities"
-import { accumulationAnchorFor, decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
+import { accumulationAnchorFor, decodeIcmV2State, encodeIcmV2State, readingBindingFor } from "../lib/host/v2/state"
 import { getCapacityFigure } from "../lib/state/context-count"
 import type { ContextDomain, PreRenderFacts, Reading } from "../lib/host/v2/owner-contract"
 import type { AppliedEffectsRecord, StagedOperation } from "../lib/state/types"
@@ -616,8 +616,12 @@ test("Phase B real services: empty-memory lifecycle restore rebuilds the saved t
         await h.prepare()
         const entry = h.owner.sessions.get(SESSION)!
         const view = await h.context.view(SESSION, { presented: false })
+        // A production anchor write carries the accepted binding (R-92); v1 derives from a saved anchor only
+        // with it (V state.ts:782-791). This services harness runs no policy-event writer, so save it here.
+        const binding = readingBindingFor(entry.policy!)
+        assert.ok(binding, "PREMISE: the session holds an accepted binding")
         assert.equal((await h.context.commit(SESSION, { base: view.revision, author: { kind: "operator" }, records: [],
-            state: encodeIcmV2State({ ...entry.ownerState, writerSessionID: SESSION, accumulationAnchor: 9000 }) })).ok, true)
+            state: encodeIcmV2State({ ...entry.ownerState, writerSessionID: SESSION, accumulationAnchor: 9000, readingBinding: binding }) })).ok, true)
         h.owner.sessions.clear() // empty in-memory owner/entry, not a saved counter transplanted into policy
         const f = await h.prepare(), cold = h.owner.sessions.get(SESSION)!
         assert.notEqual(cold, entry)
