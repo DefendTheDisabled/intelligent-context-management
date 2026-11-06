@@ -10,6 +10,8 @@ import { accountingDelta, admittedAccountingCorrection } from "./accounting-fact
 export interface IcmV2Application {
     dispatched: boolean
     readonly running: boolean
+    /** Settles when this application stops running: it suspends or finishes. */
+    readonly stopped: Promise<void>
     check(): void
     suspend(): void
     resume(): void
@@ -18,28 +20,74 @@ export interface IcmV2Application {
 const applications = new WeakMap<object, Map<string, IcmV2Application>>()
 const applyingEntries = new WeakMap<object, IcmV2Application>()
 export class IcmV2ReadinessDeclined extends Error {}
-export function assertIcmReady(context: object, sessionID: string, entry?: object): void {
-    if (applications.get(context)?.has(sessionID) || (entry && applyingEntries.has(entry)))
+/** A row capture declined behind ICM's own application BEFORE it spent any of the row's policy: the
+ * driver defers the capture, as past its wait bound, instead of consuming the row (F4). */
+export class IcmV2CaptureDeferred extends IcmV2ReadinessDeclined {}
+const pendingApplications = (context: object | undefined, sessionID: string, entry?: object) =>
+    [entry && applyingEntries.get(entry), context && applications.get(context)?.get(sessionID)]
+        .filter((pending): pending is IcmV2Application => !!pending)
+/** `admitSuspended` lets a reader proceed past a SUSPENDED application (a write awaiting settle), as
+ * v1's staging and transform proceed under a tombstoned lane; a running one still declines it. */
+export function assertIcmReady(context: object, sessionID: string, entry?: object, admitSuspended = false): void {
+    if (pendingApplications(context, sessionID, entry).some((pending) => pending.running || !admitSuspended))
         throw new IcmV2ReadinessDeclined("ICM application settlement is pending; this contribution was declined before publication")
 }
+/** Whether this session's own ICM application is running now: callers wait only then, so an ordinary
+ * request keeps its synchronous ordering. */
+export const icmApplicationRunning = (context: object | undefined, sessionID: string, entry: object | undefined) =>
+    pendingApplications(context, sessionID, entry).some((pending) => pending.running)
+/** A hook waits behind ICM's own running application for at most this share of its Core budget,
+ * leaving the rest for its own work: the wait must never itself cost Core's timeout. */
+export const ICM_HOOK_WAIT_SHARE = 0.5
+/** The context hook holds its request and Core sets it no budget, so a deadlock must not hang it: past
+ * Core's longest ICM budget (lifecycle's 1 s), the row's capture is deferred to a management tool. */
+export const ICM_CAPTURE_WAIT_MS = 1000
+/**
+ * Wait, at most `ms`, for this session's RUNNING ICM application to stop: v1 ran every tool and
+ * transform after the lane's application, and a v2 one can still run after a late hook. True when
+ * none runs (absent, finished or suspended); false when one still runs at the bound.
+ */
+export async function awaitIcmApplication(context: object | undefined, sessionID: string, entry: object | undefined, ms = Infinity): Promise<boolean> {
+    const deadline = performance.now() + ms
+    for (;;) {
+        const running = pendingApplications(context, sessionID, entry).find((pending) => pending.running)
+        if (!running) return true
+        const left = deadline - performance.now()
+        if (!(left > 0)) return false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const expired = new Promise<boolean>((done) => { if (left !== Infinity) timer = setTimeout(done, left, true) })
+        const late = await Promise.race([running.stopped.then(() => false), expired])
+        if (timer !== undefined) clearTimeout(timer)
+        if (late) return !pendingApplications(context, sessionID, entry).some((pending) => pending.running)
+    }
+}
+/** Applications begun or resumed per owner entry. One can begin and stop between two looks at `running`, so a
+ * waiter that retries work an application declined counts these as its progress evidence (review F11). */
+const begun = new WeakMap<object, number>()
+export const icmApplicationsBegun = (entry: object) => begun.get(entry) ?? 0
 export function beginIcmApplication(context: object, sessionID: string, entry: object, recover = false): IcmV2Application {
     const pending = applyingEntries.get(entry) ?? applications.get(context)?.get(sessionID)
-    if (recover && pending && !pending.running) { pending.resume(); return pending }
+    if (recover && pending && !pending.running) { pending.resume(); begun.set(entry, icmApplicationsBegun(entry) + 1); return pending }
     assertIcmReady(context, sessionID, entry)
     const active = applications.get(context) ?? new Map<string, IcmV2Application>()
-    let running = true, revoked: string | undefined
+    let running = true, revoked: string | undefined, stop!: () => void
+    let stopped = new Promise<void>((done) => { stop = done })
+    const halt = () => { running = false; stop() }
     const operation: IcmV2Application = {
         dispatched: false,
         get running() { return running },
+        get stopped() { return stopped },
         check() { if (active.get(sessionID) !== operation || applyingEntries.get(entry) !== operation)
             throw new Error(revoked ?? "ICM application lost its session authority") },
-        suspend() { operation.check(); running = false },
-        resume() { operation.check(); running = true },
+        suspend() { operation.check(); halt() },
+        resume() { operation.check(); running = true; stopped = new Promise<void>((done) => { stop = done }) },
         finish(reason) { revoked ??= reason
             if (active.get(sessionID) === operation) active.delete(sessionID)
-            if (applyingEntries.get(entry) === operation) applyingEntries.delete(entry) },
+            if (applyingEntries.get(entry) === operation) applyingEntries.delete(entry)
+            halt() },
     }
     applications.set(context, active); active.set(sessionID, operation); applyingEntries.set(entry, operation)
+    begun.set(entry, icmApplicationsBegun(entry) + 1)
     return operation
 }
 export const icmApplication = (entry: object) => applyingEntries.get(entry)

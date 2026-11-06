@@ -16,12 +16,13 @@ import type {
     View,
     LifecycleEvent,
 } from "./owner-contract"
+import { ICM_HOOK_BUDGETS } from "./owner-contract"
 import type { IcmV2SessionState } from "./session-state"
 import type { PolicyBasis } from "./policy-view"
 import type { ShellResultSpan } from "./shell-rows"
 import { createIcmV2Lifecycle, type IcmV2LifecycleReader, type LifecycleLog } from "./lifecycle"
 import { accountingRefreshNeeded, ensureAccountingFacts } from "./accounting-facts"
-import { icmApplication, IcmV2ReadinessDeclined } from "./state-commit"
+import { awaitIcmApplication, icmApplication, icmApplicationRunning, IcmV2ReadinessDeclined, ICM_HOOK_WAIT_SHARE } from "./state-commit"
 
 export type IcmV2OwnerSession = IcmV2SessionState<PolicyBasis, ShellResultSpan>
 export type IcmV2RequestHooks = Omit<OwnerHooks, "lifecycle">
@@ -82,6 +83,9 @@ export function createIcmV2Owner(
     // every owned preparation and never for a native one; keep currentFacts intact
     // for the existing late-hook fences after context consumes its receipt.
     const contextPreparations = new WeakSet<PreRenderFacts>()
+    // A preparation skipped behind a running own application keeps its work: once that application stops,
+    // the request's capture runs it before capturing (or a management tool does), as the hook would have.
+    const skippedPreparations = new Map<Session.ID, { facts: PreRenderFacts; run: () => Promise<void> }>()
     const coldPreparations = new Map<Session.ID, Promise<void>>()
     const setAside = (sessionID: Session.ID, reason?: string) => {
         const entry = sessions.get(sessionID)
@@ -99,6 +103,19 @@ export function createIcmV2Owner(
         void call.finally(() => activeHooks.delete(call)).catch(() => {})
         return call
     }
+    // v1 ran each transform after the lane's application. A v2 one can still be running when a hook
+    // arrives, left by a late hook Core stopped waiting for: wait for it within this hook's share of
+    // its Core budget, so the hook can still do its work, and the floor withhold, on this request.
+    const settled = async (hook: keyof typeof ICM_HOOK_BUDGETS, sessionID: Session.ID, started: number) =>
+        !icmApplicationRunning(context, sessionID, sessions.get(sessionID)) ||
+        awaitIcmApplication(context, sessionID, sessions.get(sessionID),
+            ICM_HOOK_BUDGETS[hook] * ICM_HOOK_WAIT_SHARE - (performance.now() - started))
+    // ICM's own unsettled application is transient, not a failed owner. Thrown into Core it marks the
+    // session failing, shows the inactive notice and drops overflow protection, so answer neutrally.
+    const declined = (hook: keyof OwnerHooks, sessionID: Session.ID, error: unknown) => {
+        if (!(error instanceof IcmV2ReadinessDeclined)) throw error
+        options.log("ICM hook deferred behind its own application", { sessionID, hook, reason: error.message })
+    }
     const owns = async (sessionID: Session.ID, agent: Agent.ID, _model: Model.Ref) => {
         // Pure ownership predicate. Core owns handover/foreign-owner gating;
         // restoring here would create a negative-cache hazard and partial entry.
@@ -110,16 +127,11 @@ export function createIcmV2Owner(
     }
     const hooks: OwnerHooks = {
         preRender: (facts) => {
+            const started = performance.now()
             const existing = sessions.get(facts.sessionID)
             let cold = !existing || !initializedPolicies.has(existing) || coldPreparations.has(facts.sessionID)
             const refresh = !!existing?.accounting && accountingRefreshNeeded(existing.accounting, facts)
-            const call = timed("preRender", async () => {
-                ready()
-                currentFacts.set(facts.sessionID, facts)
-                contextPreparations.add(facts)
-                // This preparation can fail at the early revision gate, before
-                // the accounting kernel's own invalidation. Never retain old N.
-                if (existing?.policy) existing.policy.nextRequestEstimate = null
+            const prepare = async () => {
                 if (existing?.accounting && refresh) {
                     const enrolledSeq = existing.accounting.enrolledSeq
                     const view = await ensureAccountingFacts(context, existing, facts, options.log,
@@ -135,7 +147,8 @@ export function createIcmV2Owner(
                 // EXCEPT while an application or normalization is unsettled: the reaction
                 // declines (IcmV2ReadinessDeclined) until the settle step below resumes or
                 // observes it, so failing here refused every later preparation and never
-                // settled (N-1; G-2 for a normalized floor batch). Then retry, uncaught.
+                // settled (N-1; G-2 for a normalized floor batch). Then retry: a typed decline there still
+                // leaves reconcilePending for the next preparation (D4); any other error propagates.
                 const retryReaction = async (beforeSettle: boolean) => {
                     const entry = sessions.get(facts.sessionID)
                     if (!entry?.reconcilePending || icmApplication(entry)) return true
@@ -219,6 +232,33 @@ export function createIcmV2Owner(
                         })
                     else checkedTemplates.add(entry)
                 }
+            }
+            const call = timed("preRender", async () => {
+                ready()
+                currentFacts.set(facts.sessionID, facts)
+                contextPreparations.add(facts)
+                // This preparation can fail at the early revision gate, before
+                // the accounting kernel's own invalidation. Never retain old N.
+                if (existing?.policy) existing.policy.nextRequestEstimate = null
+                // Still running at the bound: skip this preparation, but give this request's context hook
+                // its own facts. Project re-derives its facts from its own input, and the next preparation
+                // settles and observes what this one would have.
+                skippedPreparations.delete(facts.sessionID)
+                if (icmApplicationRunning(context, facts.sessionID, sessions.get(facts.sessionID)) && !await settled("preRender", facts.sessionID, started)) {
+                    if (currentFacts.get(facts.sessionID) !== facts) return
+                    options.observeFacts?.(facts)
+                    skippedPreparations.set(facts.sessionID, { facts, run: prepare })
+                    options.log("ICM preparation skipped behind its own running application", { sessionID: facts.sessionID })
+                    return
+                }
+                ready()
+                if (currentFacts.get(facts.sessionID) !== facts) return
+                try { await prepare() }
+                catch (error) {
+                    // Declined by one that began after the wait: keep the work for this request too.
+                    declined("preRender", facts.sessionID, error)
+                    if (currentFacts.get(facts.sessionID) === facts) skippedPreparations.set(facts.sessionID, { facts, run: prepare })
+                }
             })
             if (cold || refresh) {
                 coldPreparations.set(facts.sessionID, call)
@@ -232,27 +272,51 @@ export function createIcmV2Owner(
             }
             return call
         },
-        project: (input) =>
-            timed("project", async () => {
+        // Each answer below is the hook's neutral one while ICM's own application has not settled:
+        // project has already recorded this request's model and dropped its old frame (no figure is
+        // Core's "unknown"); the floor proposes nothing and the late round remains; prepared has
+        // already done its observations and drains, and its floor observation waits for the next
+        // preparation. The floor waits inside its own 100 ms clock, which its planning shares.
+        project: (input) => {
+            const started = performance.now()
+            return timed("project", async () => {
                 ready()
-                return options.hooks.project(input)
-            }),
+                if (icmApplicationRunning(context, input.sessionID, sessions.get(input.sessionID))) await settled("project", input.sessionID, started)
+                try { return await options.hooks.project(input) }
+                catch (error) { declined("project", input.sessionID, error); return { figure: 0, overTrigger: false } }
+            })
+        },
         floor: (input) =>
             timed("floor", async () => {
                 ready()
-                return options.hooks.floor(input)
+                try { return await options.hooks.floor(input) }
+                catch (error) { declined("floor", input.sessionID, error); return {} }
             }),
-        prepared: (input) =>
-            timed("prepared", async () => {
+        prepared: (input) => {
+            const started = performance.now()
+            return timed("prepared", async () => {
                 ready()
-                await options.hooks.prepared(input)
-            }),
-        lifecycle: (event) =>
-            timed("lifecycle", async () => {
+                if (icmApplicationRunning(context, input.sessionID, sessions.get(input.sessionID))) await settled("prepared", input.sessionID, started)
+                try { await options.hooks.prepared(input) }
+                catch (error) { declined("prepared", input.sessionID, error) }
+            })
+        },
+        lifecycle: (event) => {
+            const started = performance.now()
+            return timed("lifecycle", async () => {
                 ready()
+                if (icmApplicationRunning(context, event.sessionID, sessions.get(event.sessionID))) await settled("lifecycle", event.sessionID, started)
                 const complete = options.observeLifecycle?.(event)
-                await controller.lifecycle(event, typeof complete === "function" ? complete : undefined)
-            }),
+                try { await controller.lifecycle(event, typeof complete === "function" ? complete : undefined) }
+                catch (error) {
+                    // D4: a reaction refused only for readiness keeps reconcilePending, and the next
+                    // preparation retries it after its settle step (N-1). Without that retry owed,
+                    // Core's own missed-callback reconciliation still needs the throw.
+                    if (!(error instanceof IcmV2ReadinessDeclined) || !sessions.get(event.sessionID)?.reconcilePending) throw error
+                    declined("lifecycle", event.sessionID, error)
+                }
+            })
+        },
     }
     const registration: RegisterInput = {
         owner: "icm",
@@ -267,6 +331,21 @@ export function createIcmV2Owner(
         registration,
         context,
         setAside,
+        /** The work a preRender skipped behind a running own application, for this same request only: the
+         * caller runs it once that application has stopped. Undefined, synchronously, when none is owed. */
+        prepareSkipped(sessionID: Session.ID): Promise<void> | undefined {
+            const skipped = skippedPreparations.get(sessionID)
+            if (!skipped) return undefined
+            skippedPreparations.delete(sessionID)
+            if (!runtimeReady || closing || currentFacts.get(sessionID) !== skipped.facts) return undefined
+            return timed("preRender", async () => {
+                try { await skipped.run() }
+                catch (error) {
+                    declined("preRender", sessionID, error)
+                    if (currentFacts.get(sessionID) === skipped.facts) skippedPreparations.set(sessionID, skipped)
+                }
+            })
+        },
         claimContextPreparation(event: Pick<PreRenderFacts, "sessionID" | "agent" | "model">): boolean {
             const facts = currentFacts.get(event.sessionID)
             return !closing && !!facts && contextPreparations.delete(facts) &&

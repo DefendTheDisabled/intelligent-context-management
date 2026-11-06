@@ -20,16 +20,10 @@ import { getLastUserMessage } from "../shared-utils"
 import { createNoticeDeliveryState } from "./notice-delivery"
 import { setContextCount } from "./context-count"
 import { restComposedPlan } from "./composed-plan"
-import {
-    LEGACY_STATS_EPOCH,
-    buildOrdinaryCounterEpoch,
-    parseOrdinaryCounterEpoch,
-    hasLegacyOrdinaryArithmetic,
-} from "./ordinary-counter-epoch"
-import { validateAcceptedReadingBinding } from "./reading-provenance"
+import { LEGACY_STATS_EPOCH, hasLegacyOrdinaryArithmetic } from "./ordinary-counter-epoch"
+import { restoreAcceptedReadingBinding } from "./reading-provenance"
 import type { OrdinaryCounterRegistry } from "../accounting/ordinary-body-counter"
 import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
-import { epochBodyDescriptor, resolveEpochBodyCounter } from "./ordinary-accounting"
 
 export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = LEGACY_ONLY_REGISTRY): SessionState {
     // CP-ctx-058 R5 — THE CAST IS GONE, so the compiler requires every field structurally.
@@ -480,40 +474,22 @@ export async function restoreFromPersistence(
     // only `compressJournal` and `extractDistillReplacements` are genuinely gone as fields.
     // Representation is CP-ctx-054's; accounting identity is CP-ctx-053's; the two restore side
     // by side.
-    const validatedBinding = validateAcceptedReadingBinding(
-        persisted.acceptedReadingBinding,
-        persisted.ordinaryCounterEpoch,
-        sessionId,
-    )
     // CP-ctx-058 L1b-ii — STATE-RESTORE INGRESS. This is the last async point before the epoch
-    // gate below, and the gate is unforgiving: `resolveEpochBodyCounter` returning null CLEARS the
+    // gate, and the gate is unforgiving: `resolveEpochBodyCounter` returning null CLEARS the
     // epoch, and a cleared epoch is indistinguishable from ordinary fresh state. Preparation must
     // therefore complete HERE rather than be discovered by a synchronous consumer afterwards.
     //
     // ONE placement covers every restore caller — system recovery, transform restore and command
     // restore all funnel through this function, so wiring them separately would be three chances
     // to miss one. Failure is absorbed by `prepareDescriptor` and reported as a per-dependency
-    // admission outcome; it must never throw out of a hook.
-    const persistedEpochDescriptor = epochBodyDescriptor(persisted.ordinaryCounterEpoch)
-    if (persistedEpochDescriptor) {
-        await state.ordinaryCounters?.prepareDescriptor(persistedEpochDescriptor)
-    }
-    const restoredCounter = validatedBinding
-        ? resolveEpochBodyCounter(state, persisted.ordinaryCounterEpoch)
-        : null
-    const bindingArithmeticMatches =
-        validatedBinding !== null &&
-        restoredCounter !== null &&
-        buildOrdinaryCounterEpoch(
-            validatedBinding.identity,
-            restoredCounter,
-            parseOrdinaryCounterEpoch(persisted.ordinaryCounterEpoch)?.structureRevision,
-        ) === persisted.ordinaryCounterEpoch
-    // Identity evidence and arithmetic availability are independent. A valid old-profile binding
-    // may identify the same historical reading, but its unavailable BODY descriptor cannot restore
-    // an active epoch or numeric continuity.
-    state.acceptedReadingBinding = validatedBinding
-    state.ordinaryCounterEpoch = bindingArithmeticMatches ? persisted.ordinaryCounterEpoch! : null
+    // admission outcome; it must never throw out of a hook. The rules are single-homed in
+    // `restoreAcceptedReadingBinding`, which the v2 K-8 restore runs too (R-92).
+    const bindingArithmeticMatches = await restoreAcceptedReadingBinding(
+        state,
+        persisted.acceptedReadingBinding,
+        persisted.ordinaryCounterEpoch,
+        sessionId,
+    )
     state.ordinaryReadingIdentity = null
     state.ordinaryRequestObservations.clear()
     // B1/B3 are current-transcript projections, never evidence restored from the sidecar.
