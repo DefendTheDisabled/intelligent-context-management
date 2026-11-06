@@ -1,11 +1,8 @@
 import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
-import { handleInitManagement } from "../lib/commands/init-management.js"
-import {
-    clearInitControlRecord,
-    reconcileInitControlRecord,
-} from "../lib/state/init-control.js"
+import { handleInitManagement } from "./kernel-tool-context.js"
+import { clearInitControlRecord } from "../lib/state/init-control.js"
 import {
     __setPhysicalWriteForTests,
     PERSISTED_VERSION,
@@ -101,17 +98,19 @@ describe("CP-038 §4.12 — init-management persists its candidate before the li
         // control-flow analysis cannot see, so a precise union narrows to `never` at the
         // assertions below.
         let observed: any = null
-        __setPhysicalWriteForTests(async (_tmp, _file, content) => {
-            // Observed from INSIDE the write: this is the ordering assertion. A
-            // mutate-then-save shape would show the live swap already applied here.
+        // The 3.x persist step is the native authority's candidate writer (S-31; v1 wrote a
+        // sidecar here). Observed from INSIDE that write: this is the ordering assertion. A
+        // mutate-then-save shape would show the live swap already applied here.
+        const persistCandidate = async (candidate: any) => {
             observed = {
-                written: JSON.parse(content),
+                written: JSON.parse(JSON.stringify(candidate)),
                 livePhaseActive: state.contextAwareness.managementPhaseActive,
                 liveLatch: state.initManagementUsedThisEpoch,
             }
-        })
+            return true
+        }
 
-        const result = await handleInitManagement(ctxFor(state))
+        const result = await handleInitManagement({ ...ctxFor(state), persistCandidate })
 
         assert.equal(result.success, true)
         assert.ok(observed, "the candidate write must have happened")
@@ -121,7 +120,7 @@ describe("CP-038 §4.12 — init-management persists its candidate before the li
             preCommandInitManagementUsedThisEpoch: false,
             checkpointEpoch: 0,
         })
-        assert.equal(seen.written.session.initManagementUsedThisEpoch, true, "latch projected on disk")
+        assert.equal(seen.written.session.initManagementUsedThisEpoch, true, "latch projected in the candidate")
         assert.equal(seen.livePhaseActive, false, "live phase must NOT be swapped yet")
         assert.equal(seen.liveLatch, false, "live latch must NOT be set yet")
 
@@ -133,11 +132,8 @@ describe("CP-038 §4.12 — init-management persists its candidate before the li
 
     it("a failed persist installs NOTHING and reports the command unsuccessful", async () => {
         const state = activatedState()
-        __setPhysicalWriteForTests(async () => {
-            throw new Error("disk full")
-        })
-
-        const result = await handleInitManagement(ctxFor(state))
+        // The native authority's candidate writer refuses (S-31; v1's sidecar write failed here).
+        const result = await handleInitManagement({ ...ctxFor(state), persistCandidate: async () => false })
 
         assert.equal(result.success, false)
         assert.match(result.message, /could not durably record/)
@@ -177,89 +173,18 @@ describe("CP-038 QF-4/DD-40 — init control reconciliation", () => {
         return state
     }
 
-    it("NEGATIVE CONTROL: a surviving boundary RETAINS the record and changes nothing", () => {
-        const state = stateWithRecord()
-
-        const outcome = reconcileInitControlRecord(state, messagesWithInvoker(), noopLogger)
-
-        assert.equal(outcome, "retained")
-        assert.notEqual(state.initControlRecord, null, "reconciliation is not a clear trigger")
-        assert.equal(state.initManagementUsedThisEpoch, true)
-        assert.equal(state.contextAwareness.managementPhaseActive, true)
-    })
-
-    it("a removed boundary closes the orphan phase, restores the latch, and clears", () => {
-        const state = stateWithRecord()
-
-        const outcome = reconcileInitControlRecord(state, messagesWithoutInvoker(), noopLogger)
-
-        assert.equal(outcome, "restored-boundary-gone")
-        assert.equal(state.initManagementUsedThisEpoch, false, "the epoch opportunity is restored")
-        assert.equal(state.contextAwareness.managementPhaseActive, false, "orphan phase closed")
-        assert.equal(state.phaseReason, null)
-        assert.equal(state.initControlRecord, null, "durably cleared")
-        assert.equal(state.persistPending, true, "the clear is durable, not process-local")
-    })
-
-    it("restores ONCE — a second pass has nothing left to restore", () => {
-        const state = stateWithRecord()
-        reconcileInitControlRecord(state, messagesWithoutInvoker(), noopLogger)
-        state.initManagementUsedThisEpoch = true // as a later checkpoint might set it
-
-        const second = reconcileInitControlRecord(state, messagesWithoutInvoker(), noopLogger)
-
-        assert.equal(second, "absent")
-        assert.equal(state.initManagementUsedThisEpoch, true, "not restored a second time")
-    })
-
-    it("does NOT close a capacity-entered phase (QF-4 routes it to re-evaluation)", () => {
-        const state = stateWithRecord()
-        state.phaseReason = "capacity-threshold"
-
-        reconcileInitControlRecord(state, messagesWithoutInvoker(), noopLogger)
-
-        assert.equal(
-            state.contextAwareness.managementPhaseActive,
-            true,
-            "a phase the count still justifies must survive",
-        )
-        assert.equal(state.initManagementUsedThisEpoch, false, "the latch is still repaired")
-    })
-
-    it("a STALE prior-epoch record is cleared WITHOUT altering the current latch", () => {
-        const state = stateWithRecord()
-        state.checkpointEpoch = 3 // a checkpoint advanced the epoch since the command
-
-        const outcome = reconcileInitControlRecord(state, messagesWithoutInvoker(), noopLogger)
-
-        assert.equal(outcome, "cleared-epoch-advance")
-        assert.equal(state.initControlRecord, null)
-        assert.equal(
-            state.initManagementUsedThisEpoch,
-            true,
-            "DD-40: a stale record must not alter the current latch",
-        )
-        assert.equal(state.contextAwareness.managementPhaseActive, true, "and must close nothing")
-    })
-
-    it("no record is a no-op", () => {
-        const state = activatedState()
-        assert.equal(reconcileInitControlRecord(state, messagesWithoutInvoker(), noopLogger), "absent")
-        assert.equal(state.persistPending, false)
-    })
-
-    it("part-level cleanup of the invoking message counts as removal (CB-3)", () => {
-        const state = stateWithRecord()
-        // The message object survives; the Bash part inside it does not.
-        const truncated: any[] = [
-            { info: { id: "a_bash", role: "assistant", time: { created: 1000 } }, parts: [] },
-        ]
-
-        assert.equal(
-            reconcileInitControlRecord(state, truncated, noopLogger),
-            "restored-boundary-gone",
-        )
-    })
+    // RETIRED (v1-only), 7 cases: "NEGATIVE CONTROL: a surviving boundary RETAINS the record and
+    // changes nothing", "a removed boundary closes the orphan phase, restores the latch, and
+    // clears", "restores ONCE - a second pass has nothing left to restore", "does NOT close a
+    // capacity-entered phase (QF-4 routes it to re-evaluation)", "a STALE prior-epoch record is
+    // cleared WITHOUT altering the current latch", "no record is a no-op" and "part-level cleanup
+    // of the invoking message counts as removal (CB-3)". Their subject, QF-4's transform row
+    // `reconcileInitControlRecord`, left the 3.x line with the v1 repair set (necessity recheck
+    // N4); canonical v1 keeps them. Native cover: host-v2-m1c "T-LIFE: revert repairs only deleted
+    // invoker; records die with author, policy history stays", "T-LIFE: surviving/stale-epoch
+    // invoker, session shell and queue pruning without phase close", "T-LIFE: invoker is exact by
+    // seq, source class and call ID; capacity phase is not orphan-closed" and "M-4/S-2: compact
+    // used:true orphan closes despite an unchanged latch and announces all queue loss".
 
     it("reset and compaction retire the record without restoring the latch", () => {
         const state = stateWithRecord()

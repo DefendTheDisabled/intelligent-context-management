@@ -1,7 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
-import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
 import { projectOverflow, resolveOverflowAnchorIndex } from "../lib/messages/overflow-protection.js"
 import { requiresFullCurrentViewProjection } from "../lib/token-utils.js"
 import { createTestSessionState, establishTestAcceptedReading } from "./ordinary-epoch-fixture.js"
@@ -59,15 +59,17 @@ function fixture(enabled: boolean) {
     const observe = (created: number) => {
         const messages = view(created)
         establishTestAcceptedReading(state, messages[1])
-        if (enabled) updateContextUsage(state, config, logger, messages, new Set(), false)
-        else preflightOverflowAccounting(state, config, logger, messages)
+        updateContextUsage(state, config, logger, messages, new Set(), false)
         return messages
     }
     return { state, config, view, observe }
 }
 
 describe("retained inherited-reading kernel — cutoff permanence, not native fork custody", () => {
-    for (const enabled of [true, false]) {
+    // The overflow-only arm (4 cases) is RETIRED (v1-only): it drove v1's overflow-only binder,
+    // `preflightOverflowAccounting`, which left the 3.x line (necessity recheck N2); 3.x runs the
+    // enrolled binder for awareness-off sessions (`host/v2/accounting.ts`), which is this arm.
+    for (const enabled of [true]) {
         for (const [created, full] of [[150, true], [200, true], [900, false]] as const) {
             it(`${enabled ? "ordinary" : "overflow-only"}: reading ${created} ${full ? "cannot" : "can"} anchor restored source`, () => {
                 const f = fixture(enabled), messages = f.observe(created)

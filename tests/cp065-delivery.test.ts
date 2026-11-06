@@ -16,9 +16,9 @@ import {
 import {
     beginNoticePreparation,
     containsIcmNotice,
-    observeNoticePresentation,
     recordRequestOnlyPresentation,
 } from "../lib/state/notice-delivery"
+import { observeNoticePresentation } from "./notice-presentation-fixture"
 import { computeReconciliation } from "../lib/messages/sync"
 import { evaluateExitCondition } from "../lib/state/phase-transitions"
 import { projectOverflow } from "../lib/messages/overflow-protection"

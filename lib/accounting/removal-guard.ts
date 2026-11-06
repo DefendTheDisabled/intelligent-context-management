@@ -39,8 +39,6 @@ export const REMOVAL_GUARD_QUALIFIER =
 export const GUARDED_STRUCTURE_REVISION = "structure-v3-guarded-reasoning"
 
 export const emptyRemoval = (): RemovalComponents => ({ ordinary: 0, reasoning: 0, framing: 0 })
-export const removalTotal = (value: RemovalComponents): number =>
-    value.ordinary + value.reasoning + value.framing
 
 export function addRemoval(a: RemovalComponents, b: RemovalComponents): RemovalComponents {
     return {

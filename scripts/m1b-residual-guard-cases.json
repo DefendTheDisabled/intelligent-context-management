@@ -18,15 +18,6 @@
         "expect": "killed"
     },
     {
-        "id": "I8-execute-sidecar",
-        "file": "lib/tools/execute.ts",
-        "from": "                            return\n                        }\n                        // `saveSessionState` never rejects",
-        "to": "                            void 0\n                        }\n                        // `saveSessionState` never rejects",
-        "tests": ["tests/host-v2-semantics.test.ts"],
-        "pattern": "^extra-witness I5 extract-distill:",
-        "expect": "killed"
-    },
-    {
         "id": "D7a-unit-omit-companion-fold",
         "file": "lib/host/v2/records/read.ts",
         "from": "ids.add(foldedParents.get(id) ?? id)",
@@ -104,15 +95,6 @@
         "to": "const entry = carriers.get(id)\n            if (!entry) continue\n            found.add(id)",
         "tests": ["tests/host-v2-lineage-differential.test.ts"],
         "pattern": "^permanent lineage differential:",
-        "expect": "killed"
-    },
-    {
-        "id": "FREEZE-I7-compress-prepared-chronology",
-        "file": "lib/tools/compress.ts",
-        "from": "policyView?.chronology ?? stepChronology(",
-        "to": "stepChronology(",
-        "tests": ["tests/host-v2-semantics.test.ts"],
-        "pattern": "^extra-witness I7 compress:",
         "expect": "killed"
     },
     {

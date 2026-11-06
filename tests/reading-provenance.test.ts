@@ -10,12 +10,13 @@ import { createKernelStepFixture as createChatMessageTransformHandler } from "./
 import { computeReconciliation, selectProviderReading } from "../lib/messages/sync.js"
 import { selectReplayedRequestModel } from "../lib/messages/replayed-reasoning.js"
 import { ensureEnrolledContextAwarenessPolicy } from "../lib/config.js"
-import { loadSessionState, saveSessionState, snapshotPersistedSessionState, saveCandidateSessionState } from "../lib/state/persistence.js"
+import { loadSessionState, saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence.js"
+import { writeV7Sidecar } from "./v7-sidecar-writer.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
 import { buildOrdinaryCounterEpoch, GUARDED_STRUCTURE_REVISION, LEGACY_STRUCTURE_REVISION, parseOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import { LEGACY_BODY_COUNTER, LEGACY_BODY_PROFILE_ID } from "../lib/accounting/legacy-body-counter.js"
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
-import { createExecuteTool } from "../lib/tools/execute.js"
+import { createExecuteTool } from "./kernel-tool-context.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { runExclusive } from "../lib/state/mutation-lane.js"
 import { armPostManagementBaseline, estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
@@ -114,7 +115,7 @@ async function owningApplyProbe(exactReading: boolean, owned: typeof A, withID: 
         assert.ok(raw.outputRepresentationAuthority === "journal")
         delete meta(raw).acceptedReadingBinding
         delete meta(raw).ordinaryCounterEpoch
-        await saveCandidateSessionState(sid, raw, logger, [old])
+        await writeV7Sidecar(sid, raw, logger, [old])
         Object.assign(e.state, createSessionState())
         e.state.sessionId = sid
         await restoreFromPersistence(e.state, sid, logger, [old])
@@ -271,15 +272,15 @@ describe("CP053 owner-bound cold-resume application seam", () => {
         const ready = new Promise<void>((resolve) => { entered = resolve })
         const blocker = runExclusive(e.state.sessionId!, async () => { entered(); await held })
         await ready
-        let fetched!: () => void
-        const fetchedPromise = new Promise<void>((resolve) => { fetched = resolve })
-        e.client.session.messages = async () => { fetched(); return { data: e.transcript } }
+        let fetches = 0
+        e.client.session.messages = async () => { fetches++; return { data: e.transcript } }
         const attempt = e.run()
         const refused = assert.rejects(attempt, /different model identities/)
         try {
-            await fetchedPromise
-            // Let execute complete its post-fetch check and join the held lane, then change proof.
-            await new Promise<void>((resolve) => setImmediate(resolve))
+            // 3.x reads its evidence inside the lane (S-31; v1 fetched and checked before joining
+            // it), so execute is now parked on the held lane without having read anything.
+            for (let i = 0; i < 5; i++) await new Promise<void>((resolve) => setImmediate(resolve))
+            assert.equal(fetches, 0, "the evidence read waits for the mutation lane")
             await e.request("owner", B)
         } finally {
             release()
@@ -535,7 +536,7 @@ async function restartBaselineProbe(options: {
     assert.equal(meta(persisted).contextAwareness?.postManagementBaseline?.anchorMessageId, "b1")
     if (options.changeSnapshot) {
         options.changeSnapshot(persisted)
-        assert.equal(await saveCandidateSessionState(e.state.sessionId!, persisted, log, transcript), true)
+        assert.equal(await writeV7Sidecar(e.state.sessionId!, persisted, log, transcript), true)
     }
     if (options.resume !== false) {
         const sid = e.state.sessionId!
@@ -803,39 +804,16 @@ describe("CP053 legacy baseline admission across actual restart", () => {
         assert.equal(e.state.stats.totalManageTokens, 88)
     })
 
-    it("awareness-disabled restart preserves eligible baseline metadata and sanitation, not ordinary HOLD accounting", async () => {
-        // CP-ctx-068 R1 withheld (no catalog API): pins the CP-053 route R1 leaves in force.
-        const e = await restartBaselineProbe({ enabled: false, catalogApiModelId: null })
-        e.finish()
-        await e.run()
-        assert.equal(e.state.acceptedReadingBinding?.reading.messageId, "b1")
-        assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, null)
-        assert.equal(e.state.contextAwareness.postManagementBaseline?.baselineCount, 400_000)
-        assert.equal(e.state.contextAwareness.lastTokenCount, 900_000, "incumbent overflow-only path uses the raw reading")
-        assert.equal(e.state.contextAwareness.lastTokenCountProvenance, "measured")
-        assert.equal(e.state.contextAwareness.overflowReasoningCarry, 23)
-        assert.equal(e.state.accumulationCounter, 0)
-        assert.equal(e.state.accumulationAnchor, undefined)
-        assert.equal(e.state.accumulationAnchorNeedsReset, true)
-        assert.equal(e.state.contextAwareness.managementPhaseActive, false)
-        assert.equal(e.state.assessmentCheckpointActive, false)
-        assert.equal(e.state.stats.totalManageTokens, 88)
-    })
+    // RETIRED (v1-only), 2 cases: "awareness-disabled restart preserves eligible baseline metadata and
+    // sanitation, not ordinary HOLD accounting" and "awareness-disabled restart still retires a known
+    // different API baseline". Both ran the kernel fixture with awareness off, whose accounting was v1's
+    // overflow-only binder ("incumbent overflow-only path uses the raw reading").
+    // v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
+    // N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
+    // `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
+    // the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
+    // (flagged in the removal ledger). Canonical v1 keeps these cases.
 
-    it("awareness-disabled restart still retires a known different API baseline", async () => {
-        const e = await restartBaselineProbe({ enabled: false })
-        e.finish()
-        await e.request("b1", { ...A, apiModelId: B.apiModelId })
-        await e.run()
-        assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, B.apiModelId)
-        assert.equal(e.state.contextAwareness.postManagementBaseline, null)
-        assert.equal(e.state.contextAwareness.lastTokenCount, 900_000)
-        assert.equal(e.state.accumulationCounter, 0)
-        assert.equal(e.state.accumulationAnchor, undefined)
-        assert.equal(e.state.accumulationAnchorNeedsReset, true)
-        assert.equal(e.state.contextAwareness.managementPhaseActive, false)
-        assert.equal(e.state.assessmentCheckpointActive, false)
-    })
 })
 
 describe("CP053 accepted binding persistence and corroboration", () => {
@@ -978,7 +956,7 @@ describe("CP053 accepted binding persistence and corroboration", () => {
             if (variant === "bad-binding") meta(raw).acceptedReadingBinding.reading.timeCreated = -1
             if (variant === "wrong-epoch") meta(raw).ordinaryCounterEpoch = buildOrdinaryCounterEpoch(B, LEGACY_BODY_COUNTER, LEGACY_STRUCTURE_REVISION)
             if (variant === "old-modern") meta(raw).ordinaryCounterEpoch = meta(raw).ordinaryCounterEpoch.replace("legacy-claude2", "modern-profile")
-            assert.equal(await saveCandidateSessionState(e.state.sessionId!, raw, logger, [e.reading]), true)
+            assert.equal(await writeV7Sidecar(e.state.sessionId!, raw, logger, [e.reading]), true)
             const restored = createSessionState()
             restored.sessionId = e.state.sessionId
             await restoreFromPersistence(restored, restored.sessionId!, logger, [e.reading])
@@ -999,7 +977,7 @@ describe("CP053 accepted binding persistence and corroboration", () => {
         const raw = snapshotPersistedSessionState(e.state)
         assert.ok(raw.outputRepresentationAuthority === "journal")
         meta(raw).ordinaryCounterEpoch = meta(raw).ordinaryCounterEpoch!.replace("legacy-claude2", "old-modern-profile")
-        await saveCandidateSessionState(e.state.sessionId!, raw, logger, [e.reading])
+        await writeV7Sidecar(e.state.sessionId!, raw, logger, [e.reading])
         const restored = createSessionState()
         restored.sessionId = e.state.sessionId
         await restoreFromPersistence(restored, restored.sessionId!, logger, [e.reading])

@@ -39,6 +39,7 @@ let applyManagement: any
 let resetOnCompaction: any
 let insertManagementContext: any
 let handleInitManagement: any
+let writeV7Sidecar: any
 let stageOperation: any
 let setPhysicalWriteForTests: any
 let PERSISTED_VERSION: number
@@ -137,7 +138,8 @@ before(async () => {
     ;({ stageOperation } = await import("../lib/state/staged-queue.js"))
     ;({ applyManagement } = await import("../lib/messages/index.js"))
     ;({ insertManagementContext } = await import("../lib/messages/inject.js"))
-    ;({ handleInitManagement } = await import("../lib/commands/init-management.js"))
+    ;({ handleInitManagement } = await import("./kernel-tool-context.js"))
+    ;({ writeV7Sidecar } = await import("./v7-sidecar-writer.js"))
     ;({ PersistedStateError } = await import("../lib/state/migration.js"))
     ;({ COMPRESSION_OMISSION_AUTHORITY } = await import(
         "../lib/state/compress-journal.js"
@@ -1866,25 +1868,21 @@ describe("save-side cadence integration (F5)", () => {
         state.resolvedMode = "optimize"
         state.modelContextLimit = 1_000_000
 
-        // Deterministically await the fire-and-forget A2 save via the seam — WITHOUT adding our
-        // own write (so the test fails if handleInitManagement's save were removed).
-        let writeDone!: () => void
-        const done = new Promise<void>((res) => {
-            writeDone = res
+        // 3.x persists init's candidate through the native authority before installing (S-31;
+        // v1 awaited a fire-and-forget sidecar save through the physical-write seam). This writer stands in for that
+        // authority and writes ONLY the candidate the handler hands it, so the test still fails
+        // if handleInitManagement stopped persisting; the round trip runs through the kept loader.
+        let persisted = 0
+        const result = await handleInitManagement({
+            ...cmdCtx(state, makeConfig()),
+            persistCandidate: async (candidate: any) => {
+                persisted++
+                return writeV7Sidecar("im-integration", candidate, noopLogger, [])
+            },
         })
-        setPhysicalWriteForTests(async (tmp: string, file: string, content: string) => {
-            await fs.writeFile(tmp, content, "utf-8")
-            await fs.rename(tmp, file)
-            writeDone()
-        })
-        try {
-            const result = await handleInitManagement(cmdCtx(state, makeConfig()))
-            assert.equal(result.success, true)
-            assert.equal(state.initManagementUsedThisEpoch, true)
-            await done // the A2 save physically landed
-        } finally {
-            setPhysicalWriteForTests(null)
-        }
+        assert.equal(result.success, true)
+        assert.equal(state.initManagementUsedThisEpoch, true)
+        assert.equal(persisted, 1, "the A2 candidate was persisted")
 
         const r = createSessionState()
         await restoreFromPersistence(r, "im-integration", noopLogger, cmdCtx(state, makeConfig()).messages)

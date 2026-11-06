@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { readFile, writeFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { dirname } from "node:path"
 import { readFileSync } from "node:fs"
 import { productionFixture, observe, cold, toolPart, text } from "./cp054-production-fixture.js"
 import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/active-representation.js"
@@ -112,7 +113,7 @@ for (const path of ["execute", "unresolved-execute"] as const) test(`A-T11/12 U-
     const queue = structuredClone(f.state.stagedOps)
     const authority = structuredClone(f.state.outputAuthority)
     const stats = structuredClone(f.state.stats)
-    const disk = await readFile(getSessionFilePath(f.state.sessionId!))
+    const disk = await diskOf(f)
     f.raw.find((m) => m.info.id === "P")!.parts = f.raw.find((m) => m.info.id === "P")!.parts.filter((p) => p.type !== "tool" || p.callID !== "keepAA")
     const expected = `Cannot apply compress: preserve target ${preservedRef} no longer resolves to its containing message. Nothing applied; the queue is retained. \`icm-cmd queue-clear compress\` clears every queued compress operation; run it, then re-stage the compress work from current refs.`
     await assert.rejects(f.execute(path === "execute"), (error: unknown) => {
@@ -123,12 +124,18 @@ for (const path of ["execute", "unresolved-execute"] as const) test(`A-T11/12 U-
     assert.deepEqual(f.state.outputAuthority, authority)
     assert.deepEqual(f.state.stats, stats)
     assert.deepEqual(f.state.stagedOps, queue)
-    assert.deepEqual(await readFile(getSessionFilePath(f.state.sessionId!)), disk)
+    assert.deepEqual(await diskOf(f), disk)
     assert.equal(f.state.turnHasUnresolvedManagementRetry, true)
     assert.equal(f.state.contextAwareness.managementPhaseActive, true)
     assert.equal(f.state.persistPending, true)
     assert.equal(f.state.pendingDegradeWarnings, 0)
 })
+
+/** The committed sidecar's bytes, or null when nothing has been committed (staging commits nothing on 3.x). */
+async function diskOf(f: { state: { sessionId: string | null } }): Promise<Buffer | null> {
+    try { return await readFile(getSessionFilePath(f.state.sessionId!)) }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error }
+}
 
 type Hold = "configured" | "file" | "step" | "user" | "callback" | "callback-step" | "mixed"
 const taskFixture = JSON.parse(readFileSync(new URL("./fixtures/opencode-task-return-envelopes.json", import.meta.url), "utf8"))
@@ -372,13 +379,13 @@ for (const path of ["execute"] as const) test(`A-T10/11/12 F7/CB3: ${path} topol
         if (fault === "missing-authored-key") delete op.authoredKey
         const queue = structuredClone(f.state.stagedOps)
         const before = structuredClone(f.state.outputAuthority)
-        const disk = await readFile(getSessionFilePath(f.state.sessionId!))
+        const disk = await diskOf(f)
         if (fault === "missing-output") await assert.rejects(f.execute(), /no longer resolves against current context: absent-output/)
         else await f.execute()
         if (fault === "missing-output") {
             assert.deepEqual(f.state.outputAuthority, before)
             assert.deepEqual(f.state.stagedOps, queue)
-            assert.deepEqual(await readFile(getSessionFilePath(f.state.sessionId!)), disk)
+            assert.deepEqual(await diskOf(f), disk)
             assert.equal(f.state.turnHasUnresolvedManagementRetry, true)
             assert.equal(f.state.contextAwareness.managementPhaseActive, true)
             continue
@@ -439,7 +446,7 @@ for (const path of ["execute"] as const) test(`U-T21 A-T8: real ${path} rejects 
         const queue = structuredClone(f.state.stagedOps)
         const authority = structuredClone(f.state.outputAuthority)
         const stats = structuredClone(f.state.stats)
-        const disk = await readFile(getSessionFilePath(f.state.sessionId!))
+        const disk = await diskOf(f)
         if (fault === "none") await f.execute()
         else await assert.rejects(f.execute(), /same.commit|sibling|duplicate|overlap|ownership|surviving/i)
         if (fault === "none") {
@@ -450,7 +457,7 @@ for (const path of ["execute"] as const) test(`U-T21 A-T8: real ${path} rejects 
             assert.deepEqual(f.state.outputAuthority, authority)
             assert.deepEqual(f.state.stats, stats)
             assert.deepEqual(f.state.stagedOps, queue)
-            assert.deepEqual(await readFile(getSessionFilePath(f.state.sessionId!)), disk)
+            assert.deepEqual(await diskOf(f), disk)
             assert.equal(f.state.turnHasUnresolvedManagementRetry, true)
             assert.equal(f.state.persistPending, true)
         }
@@ -473,6 +480,7 @@ test("U-T21 A-T8: real cold loader refuses a whole malformed sibling group, neve
         first.recordIntegrityFingerprint = candidateIntegrity(first)
         // Deliberately corrupt isolated persisted bytes, bypassing only the writer's validator
         // so this negative genuinely exercises the loader's own whole-graph admission.
+        await mkdir(dirname(getSessionFilePath(f.state.sessionId!)), { recursive: true })
         await writeFile(getSessionFilePath(f.state.sessionId!), JSON.stringify(envelope))
         const target = createSessionState()
         assert.equal(await restoreFromPersistence(target, f.state.sessionId!, f.logger, f.raw), null)

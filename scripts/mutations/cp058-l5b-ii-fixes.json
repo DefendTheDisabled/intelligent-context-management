@@ -95,18 +95,6 @@
             ]
         },
         {
-            "id": "bg",
-            "description": "RE-RUN: the O writeback records no consumed reasoning",
-            "file": "lib/messages/overflow-currency.ts",
-            "find": "        consumedReasoning,",
-            "replace": "        consumedReasoning: 0,",
-            "type": "type-1",
-            "expectKills": [
-                "an O writeback records overflow origin, P, counted scope and the reasoning it consumed",
-                "a derived successor with NO fresh reading keeps O's basis and does not re-consume reasoning"
-            ]
-        },
-        {
             "id": "bh",
             "description": "RE-RUN: a carried successor drops its predecessor's degradation",
             "file": "lib/state/context-count.ts",

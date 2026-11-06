@@ -277,16 +277,10 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                                 // §4.12: non-null here by the fence above, which refuses the
                                 // command outright when it cannot be resolved.
                                 invoker: invokerBoundary ?? undefined,
-                                ...(nativeAuthority
-                                    ? {
-                                          check: nativeAuthority.beforeInstall,
-                                          persistCandidate: (candidate) =>
-                                              nativeAuthority!.persistCandidate(
-                                                  "init-management",
-                                                  candidate,
-                                              ),
-                                      }
-                                    : {}),
+                                // An authority command: `nativeAuthority` is set above.
+                                check: nativeAuthority!.beforeInstall,
+                                persistCandidate: (candidate) =>
+                                    nativeAuthority!.persistCandidate("init-management", candidate),
                             })
                         }
                         if (payload.command === "promote") {
@@ -310,13 +304,10 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                                 messages,
                                 // CP-ctx-065 §6: the fenced invoking call carries reset's method.
                                 invoker: invokerBoundary ?? undefined,
-                                ...(nativeAuthority
-                                    ? {
-                                          check: nativeAuthority.beforeInstall,
-                                          persistCandidate: (candidate) =>
-                                              nativeAuthority!.persistCandidate("reset", candidate),
-                                      }
-                                    : {}),
+                                // An authority command: `nativeAuthority` is set above.
+                                check: nativeAuthority!.beforeInstall,
+                                persistCandidate: (candidate) =>
+                                    nativeAuthority!.persistCandidate("reset", candidate),
                             })
                         }
                         if (payload.command === "queue-clear") {
@@ -358,8 +349,8 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     // lane; only their sidecar persistence is omitted."
                     //
                     // `init-management` is here too, and its inclusion is deliberate beyond the
-                    // three the scope note named. It persists (`saveSessionState` after the
-                    // transition), so it is a mutator by any reading, and `bind.ts`'s F-8
+                    // three the scope note named. It persists (the native authority's Core commit,
+                    // before the transition), so it is a mutator by any reading, and `bind.ts`'s F-8
                     // justification rests on "every mutator routes through the lane" — a premise
                     // that would still have been false with init outside. Today it cannot in
                     // fact collide with a bind, because it refuses when `managementPhaseActive`
@@ -368,11 +359,9 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     // class of unstated premise this wave has repeatedly had to go back and fix.
                     // One lane call makes it structural.
                     //
-                    // What init does NOT get here is §4.12's candidate-first durability: its
-                    // `InitControlRecord` persist-before-live-swap, and the record itself, are
-                    // the control-durability increment's (§15 step 7). Its ordering remains
-                    // install-then-persist-with-re-arm, unchanged by 1f. Stated so the lane call
-                    // is not misread as having delivered ML-3 for this path.
+                    // §4.12's candidate-first durability (persist-before-live-swap) is the
+                    // handler's own: `handleInitManagement` commits its candidate through
+                    // `persistCandidate` before installing.
                     //
                     // `context-status` is excluded because it mutates nothing; taking the lane
                     // for a read would let an in-flight mutation block a status the agent is

@@ -9,7 +9,7 @@ import {
 } from "../lib/messages/topology-surface.js"
 import { buildQueuedProjectionLines } from "../lib/tools/queue-result.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
-import { handleInitManagement } from "../lib/commands/init-management.js"
+import { handleInitManagement } from "./kernel-tool-context.js"
 import { createSessionState } from "../lib/state/state.js"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
 

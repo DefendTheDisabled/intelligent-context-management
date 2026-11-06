@@ -13,7 +13,7 @@ import { createSessionState } from "../lib/state/state.js"
 import { LEGACY_BODY_PROFILE_ID } from "../lib/state/ordinary-counter-epoch.js"
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
-import { createExecuteTool } from "../lib/tools/execute.js"
+import { createExecuteTool } from "./kernel-tool-context.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import {

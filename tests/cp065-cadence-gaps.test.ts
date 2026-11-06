@@ -7,8 +7,7 @@ import {
 } from "../lib/config"
 import { updateContextUsage } from "../lib/hooks"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
-import { createExecuteTool } from "../lib/tools/execute"
-import { createPruneTool } from "../lib/tools/prune"
+import { createExecuteTool, createPruneTool } from "./kernel-tool-context"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence"
 import {
     createTestSessionState,

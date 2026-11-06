@@ -142,40 +142,6 @@ export interface ResetHistoryEvidence {
 }
 
 /**
- * Corroborate a PENDING first presentation's call against host storage, when the view this host
- * passed lacks it and the host named no `purpose` (audit S1). That view may be the native
- * compactor's head, which can omit a freshly stored reset result while every numbered message
- * survives, so the numbering reconcile has nothing to corroborate; this reads for the one call.
- *
- * Undefined - no read - in every other case: no pending presentation, a named purpose (whose
- * paths decide as before), or the call in the view. A settled reset is never re-read, so there is
- * no continuous monitoring. Storage is the full stored history (a paged database read, which
- * native compaction never narrows), so where it answers, its verdict decides both the QF-4 row
- * and the first-presentation check before any view-dependent rule. As for the numbering
- * corroboration, a failed or empty read is no evidence: an empty read would "confirm" every
- * deletion at once.
- */
-export async function corroboratePendingResetInvoker(
-    state: SessionState,
-    messages: readonly WithParts[],
-    purpose: "prompt" | "compaction" | undefined,
-    readStored: () => Promise<readonly WithParts[]>,
-): Promise<StoredInvokerVerdict | undefined> {
-    const carrier = state.resetCarrier
-    if (!carrier || !state.resetActive || !carrier.presentationPending) return undefined
-    if (purpose !== undefined) return undefined
-    if (locateRecordedInvoker(messages, carrier.invoker).part) return undefined
-    let stored: readonly WithParts[]
-    try {
-        stored = await readStored()
-    } catch {
-        return "unavailable"
-    }
-    if (stored.length === 0) return "unavailable"
-    return locateRecordedInvoker(stored, carrier.invoker).part ? "intact" : "gone"
-}
-
-/**
  * Retire the record of an episode that has already ended - completed, cancelled, or cleared by
  * a native compaction. Returns true when a record was retired. A still-pending first-presentation
  * check is dropped with it: it belongs to the episode that started it.
@@ -302,8 +268,8 @@ export type ResetPresentationOutcome = "none" | "dropped" | "deferred" | "settle
  * the agent is sent: the native compactor's head can omit a freshly stored reset result while
  * every other message survives, so general deletion evidence finds nothing to corroborate
  * (audit S1). The check then decides by the evidence the QF-4 row reads (`resetInvokerEvidence`
- * with this preparation's `stored` verdict on the recorded call, from
- * `corroboratePendingResetInvoker`): it waits unless that evidence says the call is gone, so the
+ * with this preparation's `stored` verdict on the recorded call, from v1's storage
+ * corroboration; no 3.x caller supplies one): it waits unless that evidence says the call is gone, so the
  * two never disagree on one view - and where the evidence does say gone, the QF-4 row, which runs
  * first, has already ended the episode. A failed storage read is no evidence, so the check waits
  * and reads again at the next preparation. No `stored` verdict on such a view means the call was
@@ -403,7 +369,8 @@ export type ResetInvokerEvidence = "survives" | "gone" | "no-evidence"
  * request a `"prompt"` is authoritative; otherwise explicit host deletion evidence is required.
  *
  * `stored` is host storage's verdict on the recorded call, read only for a pending first
- * presentation on a host that named no purpose (`corroboratePendingResetInvoker`). Storage is the
+ * presentation on a host that named no purpose (v1's storage corroboration, which left the 3.x
+ * line; `host/v2/reset-delivery.ts` passes none, so this argument is v1-only). Storage is the
  * full stored history, never narrowed, so it decides where it answers: a call stored intact is
  * outside this view, not deleted; a call storage no longer holds is gone.
  */
@@ -436,13 +403,15 @@ export type ResetInvokerReconciliation = "absent" | "retired" | "retained" | "no
  * accounting.
  *
  * Ordered before the `init-management` row so that one cleanup removing both calls ends in one
- * coherent state: this row returns a retargeted `init-management` phase to its own reason, the
- * `init-management` row then finds that phase orphaned too, closes it and restores its latch.
+ * coherent state: this row returns a retargeted `init-management` phase to its own reason; on v1
+ * the `init-management` row then found that phase orphaned too, closed it and restored its latch
+ * (on 3.x that repair is the native lifecycle's, `host/v2/lifecycle.ts`).
  * Sited before accounting so the transition computes from the repaired grants and phase. A phase
  * reset opened itself is decided after overflow handling (`decideResetEndPhase`).
  *
- * `stored` is this preparation's storage verdict on a pending first presentation's call
- * (`corroboratePendingResetInvoker`); the first-presentation check reads the same verdict.
+ * `stored` is this preparation's storage verdict on a pending first presentation's call (v1's
+ * storage corroboration; no 3.x caller supplies it); the first-presentation check reads the same
+ * verdict.
  */
 export function reconcileResetInvoker(
     state: SessionState,

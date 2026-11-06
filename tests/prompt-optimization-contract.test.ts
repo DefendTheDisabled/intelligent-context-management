@@ -45,9 +45,7 @@ import { SYSTEM as CURRENT_SYSTEM } from "../lib/prompts/_codegen/system.generat
 import { MODE_CYCLIC } from "../lib/prompts/_codegen/mode-cyclic.generated.js"
 import { MODE_OPTIMIZE as CURRENT_MODE_OPTIMIZE } from "../lib/prompts/_codegen/mode-optimize.generated.js"
 import { beforeCp065 } from "./cp065-prompt-fences.js"
-import { createCompressTool } from "../lib/tools/compress.js"
-import { createDistillTool } from "../lib/tools/distill.js"
-import { createPruneTool } from "../lib/tools/prune.js"
+import { createCompressTool, createDistillTool, createPruneTool, handleInitManagement } from "./kernel-tool-context.js"
 import { admitsGenerator, G01_CURRENT, G01_PROPOSED } from "./generator-pin.mjs"
 import { CP066_FENCES, cp066Fence } from "./cp066-prompt-fences.js"
 import { CP067_FENCES, CP067_B2_LEGEND, cp067Fence } from "./cp067-prompt-fences.js"
@@ -62,7 +60,6 @@ import {
     NO_USAGE_READING_MESSAGE,
     UNKNOWN_CONTEXT_LIMIT_MESSAGE,
 } from "../lib/commands/context-status.js"
-import { handleInitManagement } from "../lib/commands/init-management.js"
 import { insertManagementContext, wrapDirective } from "../lib/messages/inject.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 

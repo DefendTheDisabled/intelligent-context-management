@@ -48,7 +48,8 @@ export async function nativeSweep(input: {
         logger: input.logger,
         workingDirectory: input.workingDirectory ?? "",
         bridge: {
-            readPolicyView: async () => ({ rawMessages: messages, chronology: [] as any, basis }),
+            // Sweep never stages a queue, so its read retains no queue basis.
+            readPolicyView: async () => ({ rawMessages: messages, chronology: [] as any, basis, retainQueueBasis() {} }),
             commitPolicyGraph: async (commit) => {
                 commits.push(commit)
             },

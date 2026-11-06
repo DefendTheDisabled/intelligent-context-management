@@ -46,7 +46,6 @@ import { anchorPartSide } from "../state/utils"
 import { presentedFormIdentity } from "./informational-basis"
 import {
     appliedCallCountingFor,
-    degradationLogFields,
     degradedBatchTokens,
     degradedTokens,
     recordDegradation,
@@ -225,52 +224,6 @@ const getOverflowConfig = (config: PluginConfig) =>
     config.contextAwareness.overflowProtection ?? DEFAULT_OVERFLOW_PROTECTION_CONFIG
 
 /**
- * CP-038 §9.4 — the projection base is the reconciled legacy-path count plus any conservative growth
- * charge the pre-accounting transition bound for this step (`state.overflowBoundEffects`,
- * set from `ContextUsageTransition.overflow`).
- *
- * Folded into the BASE, deliberately NOT added as an eighth summed component: `projected`
- * is pinned to the exact seven-term sum of `ProjectionComponents`
- * (`tests/reasoning-token-overflow.test.ts`), and §9.4 says to add the charge "before the
- * first projection" — a base adjustment, not a new term. Charge is clamped at >= 0 so the
- * rule can only ever overestimate, which is what §9.4 asks for.
- *
- * The charge is nonzero only for a larger-predecessor selection — post-reading output-body
- * growth, or a compression record whose commit no longer survives, since a compression undo
- * GROWS context. It is produced by `computeJournalReconciliation` and denominated in this
- * module's own overflow counter (C-4), so it is summable with the projection it adjusts.
- * A modern-derived `lastTokenCount` is ordinary M: select its validated same-view L counterpart.
- * Provider readings and dedicated-overflow O rebases are common origins; legacy arithmetic keeps
- * its own count. With neither journal carrying a change, both additional charges are zero.
- */
-/**
- * CP-ctx-058 L5a fixes — ONE degradation record per transaction, emitted where the facts exist.
- *
- * The `Overflow projection` log already carries any degradation known AT PROJECTION TIME, but the
- * two most operationally important details are not known then: dropped candidates and the reach
- * fallback both arise during candidacy, which runs AFTER the projection has crossed the trigger.
- * So the projection record could report a clean transaction while capacity was being lost to
- * uncountable candidates — the diagnostic was structurally unable to say so.
- *
- * Emitted at the two exits where overflow ACTED, which are mutually exclusive, so "one record per
- * transaction" holds by construction rather than by a de-duplication flag.
- */
-function logTransactionDegradation(state: SessionState, logger: Logger): void {
-    // Refuses a stale record for the same reason every other consumer does, and the consistency is
-    // load-bearing rather than tidy: if the counter resolver declines a stale transaction then no
-    // degradation is ever recorded ON one, so reading it here could only ever republish a PREVIOUS
-    // step's degradation as this step's.
-    const transaction = boundProjectionTransaction(state)
-    const fields = degradationLogFields(transaction?.degradation)
-    if (!fields) return
-    logger.debug("Overflow transaction degradation", {
-        ...fields,
-        boundProjectionProfile: transaction?.currency.profile?.profileId ?? null,
-        boundProjectionOrigin: transaction?.origin ?? null,
-    })
-}
-
-/**
  * CP-ctx-058 L5b-ii — THE ONE READ OF THE BOUND TRANSACTION, and the one place `stale` is obeyed.
  *
  * `updateContextUsage` MARKS the carried record `stale` on each of its three early-return guards
@@ -365,52 +318,6 @@ export function presentedPartContribution(
         // Ignore non-serializable plugin metadata. Tool outputs dominate overflow cases.
         return null
     }
-}
-
-/**
- * ii-b-2 — the parts inside the O value about to be written, each with the form it was priced AT
- * and the price it was given.
- *
- * ⚠ THIS PRICES EVERY PART IN THE VIEW, INCLUDING THE ONES INSIDE THE OPAQUE PROVIDER BASE, and the
- * cost is stated rather than hidden. It is one full-view tokenization per O writeback. That is
- * within the established envelope of this path rather than new to it: whenever
- * `requiresFullCurrentViewProjection` holds, `estimatePostReadingGrowthForOverflow` already
- * tokenizes the entire view on the same step, and an O writeback only happens when overflow has
- * actually triggered — an event that is about to rewrite the outgoing request.
- *
- * A failed count records `null`, never `0`: §5.4 requires withholding an amount rather than
- * publishing a hole as a number, and the successor has a defined conservative answer for `null`.
- */
-function coveredPartsForView(
-    state: SessionState,
-    messages: WithParts[],
-    compressionOmittedMessageIds: ReadonlySet<string>,
-    counter: OverflowTokenCounter,
-): CoveredProjectionPart[] {
-    const covered: CoveredProjectionPart[] = []
-    const requestModel = selectReplayedRequestModel(
-        messages,
-        state.requestContext?.servingModel ?? state.replayedRequestModel,
-    )
-    for (const msg of messages) {
-        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
-        const reasoning = replayedReasoningComponent(msg, requestModel)
-        if (reasoning) covered.push(reasoning)
-        for (const part of msg.parts ?? []) {
-            const p = part as any
-            if (typeof p.id !== "string" || p.id.length === 0) continue
-            const contribution = presentedPartContribution(p)
-            if (!contribution) continue
-            const counted = tryCountBatch(counter, contribution.texts)
-            covered.push({
-                id: p.id,
-                formId: presentedFormIdentity(contribution.kind, contribution.texts),
-                tokens: counted.ok ? counted.value : null,
-                mediaTokens: counted.ok ? contribution.mediaTokens : null,
-            })
-        }
-    }
-    return covered
 }
 
 /**
@@ -547,14 +454,17 @@ function getProjectionBase(state: SessionState, appliedCallOffCharge = 0): numbe
     // REACHABILITY, MEASURED, because the brief asked whether those three drive a production path
     // or a test-only shape. They call `applyOverflowProtection` directly on a hand-built state —
     // tier 3's own "a tool running outside a transform". But the unbound path is NOT test-only:
-    // `updateContextUsage` returns at its unenrolled guard without binding, `preflightOverflowAccounting`
-    // returns immediately when `contextAwareness.enabled` is true, and `projectOverflow` has no
+    // `updateContextUsage` returns at its unenrolled guard without binding, v1's overflow-only binder
+    // (`preflightOverflowAccounting`, which left the 3.x line, necessity recheck N2) returned
+    // immediately when `contextAwareness.enabled` was true, and `projectOverflow` has no
     // enrollment guard at all — so an enabled-but-unenrolled session projects, withholds, and
     // writes O every step with no transaction ever bound. Refusing outright would blind the floor
     // on that whole configuration.
     //
-    // SO THE DISCRIMINATOR IS WHO WROTE THE O, AND IT IS ALREADY RECORDED. `projectionWritebackBasis`
-    // takes `transaction?.currency.identity ?? null`, and `projectionCurrency` never mints an empty
+    // SO THE DISCRIMINATOR IS WHO WROTE THE O, AND IT IS ALREADY RECORDED. The writeback (v1 tier
+    // zero's `projectionWritebackBasis`; no 3.x producer writes an O, and that writer is now the
+    // test fixture `tests/overflow-writeback-fixture.ts`) took
+    // `transaction?.currency.identity ?? null`, and `projectionCurrency` never mints an empty
     // identity — so `projectionIdentity !== null` holds EXACTLY when a BOUND transform priced that
     // number. Such an O was denominated in a currency this step cannot prove it still resolves;
     // continuing it under tier 3's fresh scan is Astra's measured harm, a 23,129 o200k value read
@@ -599,8 +509,9 @@ function getProjectionBase(state: SessionState, appliedCallOffCharge = 0): numbe
  *
  * So threading IS correctness. Downstream consumers must take the step's bound identity via
  * `resolveStepOverflowCounter` rather than call this again; the remaining direct callers are
- * the two BINDING sites (`updateContextUsage`'s enrolled path and
- * `preflightOverflowAccounting`'s overflow-only path), which resolve before any mutation.
+ * the BINDING site (`updateContextUsage`'s enrolled path, which 3.x runs with awareness forced on,
+ * `host/v2/accounting.ts`), which resolves before any mutation. v1's second, overflow-only binder
+ * (`preflightOverflowAccounting`) left the 3.x line (necessity recheck N2).
  *
  * Exported for §9.4's growth charge (C-4): that charge adjusts `getProjectionBase`, so it must
  * be denominated in THIS counter and not the display estimator.
@@ -1106,19 +1017,6 @@ export function projectOverflow(
         components.futureIcmInjection +
         components.messageIdTags
     return { projected, triggerThreshold, recoveryTarget, effectiveBoundary, components }
-}
-
-function emptyResult(baseTokens: number, boundary: number): OverflowProtectionResult {
-    return {
-        triggered: false,
-        withheldCount: 0,
-        projectedBefore: baseTokens,
-        projectedAfter: baseTokens,
-        triggerThreshold: boundary,
-        recoveryTarget: boundary,
-        effectiveBoundary: boundary,
-        warnings: [],
-    }
 }
 
 export function enterOverflowPhase(state: SessionState, projectedAfter: number | null, logger: Logger): void {

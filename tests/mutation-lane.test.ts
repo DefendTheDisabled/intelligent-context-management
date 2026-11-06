@@ -6,9 +6,7 @@ import {
     LanePoisonedError,
     LaneReentrancyError,
     __resetLanesForTests,
-    clearLanePoison,
     isLaneHeld,
-    isLanePoisoned,
     runDurableMutation,
     runExclusive,
     runLocalMutation,
@@ -224,12 +222,9 @@ describe("persist-before-install is fail-closed", () => {
             }),
             LaneInstallError,
         )
-        assert.equal(isLanePoisoned("s1"), true)
-
         await assert.rejects(runLocalMutation("s1", () => 1), LanePoisonedError)
-
-        clearLanePoison("s1")
-        assert.equal(await runLocalMutation("s1", () => 42), 42)
+        // v1 then cleared the tombstone (`clearLanePoison`) and showed the lane usable again; that
+        // recovery left with v1's transform reload, and 3.x has none (necessity recheck N4).
     })
 
     it("a failed mutation does not poison later callers' wait on the chain", async () => {

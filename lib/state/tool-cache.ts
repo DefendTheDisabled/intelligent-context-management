@@ -20,9 +20,11 @@ const MAX_TOOL_CACHE_SIZE = 1000
  * CP-ctx-058 A4 — value ONE output under the report's basis, reusing the cached amount when
  * neither the counter descriptor nor the presented form has changed.
  *
- * WHY THIS IS SHARED RATHER THAN WRITTEN TWICE. `syncToolCache` and `refreshToolCacheValuation`
- * valued outputs with textually identical expressions before A4, and the two are the SAME
- * question asked at two moments in a transform. Two copies of an invalidation rule is how one
+ * WHY THIS IS SHARED RATHER THAN WRITTEN TWICE. `syncToolCache` and v1's post-render
+ * `refreshToolCacheValuation` valued outputs with textually identical expressions before A4, and
+ * the two were the SAME question asked at two moments in a transform. On the 3.x line the policy
+ * view's `syncToolCache` is the only valuer (the re-valuation left with v1's renderer, necessity
+ * recheck N4); the rule stays single-homed here. Two copies of an invalidation rule is how one
  * copy gains a key the other lacks — and the divergence would surface only as an amount that is
  * stale on one path and correct on the other, which is exactly the class this rule closes.
  *
@@ -135,22 +137,6 @@ export function syncToolCache(
         logger.warn("Failed to sync tool parameters from OpenCode", {
             error: error instanceof Error ? error.message : String(error),
         })
-    }
-}
-
-/**
- * Re-value the whole cache against the post-management table.
- *
- * CP-ctx-058 A4 — one decision for the pass, and every entry reuses its cached amount unless its
- * basis or its presented form moved. Before A4 this recounted EVERY cached output on EVERY
- * transform: free enough under in-process Claude-2 arithmetic, but under a modern profile it is
- * up to `MAX_TOOL_CACHE_SIZE` crossings per step for amounts that overwhelmingly did not change.
- * The invalidation rule is what makes this a cache rather than a per-step recount.
- */
-export function refreshToolCacheValuation(state: SessionState, active: ActiveRepresentationTable): void {
-    const decision = resolveInformationalBasis(state)
-    for (const [callId, entry] of state.toolParameters) {
-        applyValuation(entry, valueOutput(decision, active.get(callId), entry))
     }
 }
 

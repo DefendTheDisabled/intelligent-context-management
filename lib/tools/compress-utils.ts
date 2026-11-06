@@ -197,15 +197,6 @@ export function isAppliedCallPlaceholder(text: string): boolean {
         /^\[Applied to this target; distillation text omitted\]$/.test(text.trim())
 }
 
-export async function fetchSessionMessages(client: any, sessionId: string): Promise<WithParts[]> {
-    const response = await client.session.messages({
-        path: { id: sessionId },
-    })
-
-    const payload = (response?.data || response) as WithParts[]
-    return Array.isArray(payload) ? payload : []
-}
-
 export function buildSearchContext(
     state: SessionState,
     rawMessages: WithParts[],

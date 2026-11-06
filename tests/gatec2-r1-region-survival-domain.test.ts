@@ -6,7 +6,7 @@ import { setContextCount } from "../lib/state/context-count.js"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
 import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compression.js"
 import { sumRemovedMessages } from "../lib/tools/compress.js"
-import { createDistillTool } from "../lib/tools/distill.js"
+import { createDistillTool } from "./kernel-tool-context.js"
 import {
     callbackEnvelopePrefix,
     callbackEnvelopeSuffix,

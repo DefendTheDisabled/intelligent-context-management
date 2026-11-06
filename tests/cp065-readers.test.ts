@@ -49,8 +49,7 @@ import { buildTopologyView } from "../lib/messages/topology-adapter.js"
 import { COUNTER_CAUSES, FIXED_TIER_CAUSES } from "../lib/messages/context-observation.js"
 import { analyzeTokens, handleContextCommand } from "../lib/commands/context.js"
 import { handlePromote } from "../lib/commands/promote.js"
-import { createCompressTool } from "../lib/tools/compress.js"
-import { createExecuteTool } from "../lib/tools/execute.js"
+import { createCompressTool, createExecuteTool } from "./kernel-tool-context.js"
 import { resolveAuthoredKey, stageOperation } from "../lib/state/staged-queue.js"
 import {
     createOrdinaryBodyCounter,

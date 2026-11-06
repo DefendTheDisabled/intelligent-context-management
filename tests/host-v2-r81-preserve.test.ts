@@ -16,6 +16,7 @@ import * as retainedBind from "../lib/state/bind"
 import * as retainedCompression from "../lib/state/current-compression"
 import * as retainedRender from "../lib/messages/apply-management"
 import * as retainedCompress from "../lib/tools/compress"
+import { createCompressTool as kernelCompressTool } from "./kernel-tool-context"
 import * as retainedOrdinary from "../lib/state/ordinary-accounting"
 import * as retainedOverflow from "../lib/messages/overflow-protection"
 import * as retainedSiblings from "../lib/messages/certified-closure-valuation"
@@ -26,6 +27,9 @@ const retained: Engine = Object.assign(
     {}, retainedState, retainedConfig, retainedRefs, retainedQueue, retainedBind,
     retainedCompression, retainedRender, retainedCompress, retainedOrdinary,
     retainedOverflow, retainedSiblings, retainedEpoch,
+    // The retained handler takes its raw messages through the tool context's policy view (S-31);
+    // this harness supplies them from its own transcript, as v1's fetch did.
+    { createCompressTool: kernelCompressTool },
 )
 
 const mid = (name: string) => `msg_r81_${name}` as StoredRow["message"]["id"]

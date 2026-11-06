@@ -2,10 +2,7 @@ import { tool } from "../host/tool"
 import { configuredTool, semanticToolInList } from "../host/tool-binding"
 import type { ManageToolContext } from "./types"
 import type { WithParts, ManageOrigin, SessionState, ToolParameterEntry } from "../state"
-import { ensureSessionInitialized } from "../state"
-import { syncToolCache } from "../state/tool-cache"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
-import { markPersistPending, saveSessionState } from "../state/persistence"
 import { getCurrentParams } from "../token-utils"
 import { formatSignedTopologyTokens } from "../messages/topology-surface"
 import { formatTokenCount as formatTokens } from "../ui/utils"
@@ -420,18 +417,16 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     )
                 }
 
-                // Fetch messages for content access
-                const policyView = await ctx.readPolicyView?.(sessionId)
-                const messagesResponse = policyView?.rawMessages ?? await client.session.messages({ path: { id: sessionId } })
-                const messages: WithParts[] = messagesResponse.data || messagesResponse
+                // Fetch messages for content access: the records bridge's fresh policy view,
+                // which has already synced the tool cache over this population.
+                const policyView = await ctx.readPolicyView(sessionId)
+                const messages: WithParts[] = policyView.rawMessages
 
-                if (!policyView) await ensureSessionInitialized(state, sessionId, logger, messages)
                 const compression = deriveCurrentCompressionSnapshot(state, messages)
                 const compressionOmittedMessageIds = compression.view.omittedMessageIds
                 // The cache already values this population; body tools reuse its canonical
                 // table. Missing refs still fail identity before the operation matrix.
                 const activeView = buildManagementActiveView(state, messages, compression.raw.orderedToolCallIds, undefined, compression)
-                if (!policyView) syncToolCache(state, config, logger, messages, compressionOmittedMessageIds, activeView)
 
                 // CP-ctx-066 P6(b) — does a ref that missed the map, or whose output missed the
                 // tool cache, name an output still inside the step hold? The chronology is walked
@@ -885,7 +880,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 // count=N` counts), but the agent made a single decision, and `planGeneration`
                 // must date plan revisions rather than count staged records.
                 if (anySuccess) {
-                    policyView?.retainQueueBasis?.()
+                    policyView.retainQueueBasis()
                     recomposeStagedPlan(
                         state,
                         messages,
@@ -993,16 +988,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     }
                 }
 
-                // Persist the staging mutation directly; staged records themselves are process-local
-                // and not serialized. Awaited + checked (CP-038 §2.14 / DD-61 `required` half):
-                // `saveSessionState` never rejects, so the former `.catch()` was dead code. Staging
-                // already applied in memory, so a failed write must not fail the tool call — surface
-                // it and re-arm the coalesced flush instead of diverging from disk permanently.
-                if (!policyView && !(await saveSessionState(state, logger, messages))) {
-                    logger.error("Failed to persist state", { sessionId: state.sessionId })
-                    markPersistPending(state, "extract-distill-stage-save-failed")
-                }
-
+                // Staged records are process-local; v2 saves no sidecar (CP-ctx-074 S-31).
                 return result
             } catch (error) {
                 state.lastManagementSucceeded = false

@@ -4,7 +4,7 @@ import { productionFixture, observe, message, cold } from "./cp054-production-fi
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
 import { measureMessageTokensFor, sumRemovedMessages } from "../lib/tools/compress.js"
-import { createPruneTool } from "../lib/tools/prune.js"
+import { createPruneTool } from "./kernel-tool-context.js"
 import { projectOverflow, resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection.js"
 import { cloneStateForValuation } from "../lib/tools/projection-queue-valuation.js"
 import { prepareDegradedCommitCandidate, prepareStagedQueue, valueQueueApplication } from "../lib/state/staged-queue.js"

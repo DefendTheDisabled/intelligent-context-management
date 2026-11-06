@@ -75,7 +75,7 @@ import assert from "node:assert/strict"
 import { productionFixture, message, toolPart, text } from "./cp054-production-fixture.js"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
-import { createCompressTool } from "../lib/tools/compress.js"
+import { createCompressTool } from "./kernel-tool-context.js"
 import { deriveOutputAuthorityCandidate } from "../lib/state/exact-candidate-topology.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import {

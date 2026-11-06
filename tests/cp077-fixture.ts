@@ -1,8 +1,7 @@
 import assert from "node:assert/strict"
 import { productionFixture, message, text, toolPart, RENDER_NOW } from "./cp054-production-fixture"
 import { applyManagement } from "../lib/messages/apply-management"
-import { createDistillTool } from "../lib/tools/distill"
-import { createExecuteTool } from "../lib/tools/execute"
+import { createDistillTool, createExecuteTool } from "./kernel-tool-context"
 import type { WithParts } from "../lib/state/types"
 
 export const SUMMARY = "The investigation established the producer's exact identity and preserved the source and its limits. ".repeat(8)

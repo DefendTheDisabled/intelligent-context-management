@@ -9,9 +9,7 @@ import { classifyAsyncCallbacks, getActiveRegionPartText } from "../lib/messages
 import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compression.js"
 import { validateOutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph.js"
 import { saveSessionState, loadAllSessionStats } from "../lib/state/persistence.js"
-import { createPruneTool } from "../lib/tools/prune.js"
-import { createExecuteTool } from "../lib/tools/execute.js"
-import { createDistillTool } from "../lib/tools/distill.js"
+import { createPruneTool, createExecuteTool, createDistillTool, SYNC_INPUT_CERTIFICATIONS } from "./kernel-tool-context.js"
 import { analyzeTokens } from "../lib/commands/context.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { deriveAsyncRegionListEntries } from "../lib/messages/inject.js"
@@ -216,12 +214,12 @@ test("public multi-target prune, distill and promotion each certify once, not pe
     const sites: string[] = []
     Object.defineProperty(f.state, "unrenderableBlocksWarned", { configurable: true, get() { certifications++; sites.push(new Error().stack ?? ""); return warned } })
     await createPruneTool(f.context).execute({ ids: refs }, f.callContext("body-author", "prune-call"))
-    assert.equal(certifications, 1, sites.join("\n"))
+    assert.equal(certifications, SYNC_INPUT_CERTIFICATIONS + 1, sites.join("\n"))
     assert.equal(f.state.stagedOps[0].tool, "prune")
     f.state.stagedOps = []
     certifications = 0
     await createDistillTool(f.context).execute({ targets: refs.map((id) => ({ id, distillation: "replacement" })) }, f.callContext("body-author", "distill-call"))
-    assert.equal(certifications, 1)
+    assert.equal(certifications, SYNC_INPUT_CERTIFICATIONS + 1)
     assert.equal(f.state.stagedOps.length, calls.length)
     f.state.stagedOps = []
     f.config.tools.settings.protectedTools = ["read"]

@@ -743,43 +743,6 @@
             "lostKills": []
         },
         {
-            "id": "l5b-ii-b-1c/ca",
-            "description": "the refusal flag is not cleared at the overflow-only binding, so a refusal on step N blinds every later step",
-            "file": "lib/hooks.ts",
-            "find": "    // transform's own continuation outcome, which is what the \"still refuses\" control pins.\n    state.overflowBoundEffects.projectionRefused = false",
-            "replace": "    // transform's own continuation outcome, which is what the \"still refuses\" control pins.",
-            "type": "type-1",
-            "expectKills": [
-                "a genuine reading on the NEXT overflow-only transform binds and projects normally",
-                "an armed post-management baseline on the NEXT overflow-only transform likewise recovers"
-            ],
-            "sources": [
-                "cp058-l5b-ii-b-1c.json::ca",
-                "cp058-l5b-ii-b-2.json::ca",
-                "cp058-l5b-ii-fixes4.json::ca",
-                "cp058-transferred-rerun.json::ca"
-            ],
-            "lostKills": []
-        },
-        {
-            "id": "l5b-ii-b-1c/cb",
-            "description": "the writeback reconstructs its identity from the CURRENT route instead of recording the transaction's currency",
-            "file": "lib/messages/overflow-currency.ts",
-            "find": "        projectionIdentity: transaction?.currency.identity ?? null,",
-            "replace": "        projectionIdentity: transaction ? projectionCurrency({ from: \"route\", identity: transaction.identity, profile: transaction.currency.profile }).identity : null,",
-            "type": "type-1",
-            "expectKills": [
-                "a SECOND O writeback keeps bytes, so the third transform prices 2,404 and not 605"
-            ],
-            "sources": [
-                "cp058-l5b-ii-b-1c.json::cb",
-                "cp058-l5b-ii-b-2.json::cb",
-                "cp058-l5b-ii-fixes4.json::cb",
-                "cp058-transferred-rerun.json::cb"
-            ],
-            "lostKills": []
-        },
-        {
             "id": "l5b-ii-b-1c/cc",
             "description": "reconstruction rejects the NORMALIZED identity this module itself emits, so a factor-1 incumbent is born unprovable",
             "file": "lib/messages/overflow-currency.ts",
@@ -1144,29 +1107,6 @@
                 "cp058-l5b-ii-fixes3.json::bf",
                 "cp058-l5b-ii-fixes4.json::bf",
                 "cp058-transferred-rerun.json::bf"
-            ],
-            "lostKills": []
-        },
-        {
-            "id": "l5b-ii-b-1c/bg",
-            "description": "RE-RUN: the O writeback records no consumed reasoning",
-            "file": "lib/messages/overflow-currency.ts",
-            "find": "        consumedReasoning,",
-            "replace": "        consumedReasoning: 0,",
-            "type": "type-1",
-            "expectKills": [
-                "an O writeback records overflow origin, P, counted scope and the reasoning it consumed",
-                "a derived successor with NO fresh reading keeps O's basis and does not re-consume reasoning"
-            ],
-            "sources": [
-                "cp058-l5b-ii-b-1c.json::bg",
-                "cp058-l5b-ii-b-2.json::bg",
-                "cp058-l5b-ii-fixes.json::bg",
-                "cp058-l5b-ii-fixes2.json::bg",
-                "cp058-l5b-ii-fixes3.json::bg",
-                "cp058-l5b-ii-fixes4.json::bg",
-                "cp058-l5b-ii.json::bg",
-                "cp058-transferred-rerun.json::bg"
             ],
             "lostKills": []
         },

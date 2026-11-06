@@ -7,7 +7,8 @@ import {
     establishExactAcceptedReading,
     establishExactOwningCurrency,
 } from "./ordinary-epoch-fixture.js"
-import { snapshotPersistedSessionState, saveCandidateSessionState, loadAllSessionStats } from "../lib/state/persistence"
+import { snapshotPersistedSessionState, loadAllSessionStats } from "../lib/state/persistence"
+import { writeV7Sidecar } from "./v7-sidecar-writer"
 import { assignMessageRefs } from "./message-refs-fixture.js"
 import { overflowSelectionFixture } from "./overflow-selection-fixture.js"
 import { nativeSweep } from "./native-sweep-fixture"
@@ -16,8 +17,7 @@ import { buildManagementActiveView } from "../lib/messages/target-classification
 import { defaultConfig } from "../lib/config"
 import type { Logger } from "../lib/logger"
 import type { WithParts } from "../lib/state/types"
-import { createCompressTool } from "../lib/tools/compress"
-import { createExecuteTool } from "../lib/tools/execute"
+import { createCompressTool, createExecuteTool } from "./kernel-tool-context"
 import type { ManageToolContext } from "../lib/tools/types"
 import { withLegacyProtection } from "./legacy-protection-fixture.js"
 
@@ -33,7 +33,7 @@ test("live v7 snapshot and restore have no flat authority, including an empty gr
     for (const name of ["compressJournal", "compressSummaries", "extractDistillReplacements", "legacyCompressedMessageIds"]) {
         assert.equal(Object.hasOwn(envelope.session, name), false, name)
     }
-    assert.equal(await saveCandidateSessionState(state.sessionId, envelope, logger, []), true)
+    assert.equal(await writeV7Sidecar(state.sessionId, envelope, logger, []), true)
     const restored = createSessionState()
     const loaded = await restoreFromPersistence(restored, state.sessionId, logger, [])
     assert.equal(loaded?.persistedVersion, 7)
@@ -177,7 +177,7 @@ test("aggregate statistics replay current streams and do not count dead revision
     state.sessionId = `lane6-stats-${randomUUID()}`
     const raw = [{ info: { id: "body", role: "assistant", time: { created: 1 } }, parts: [{ id: "part", type: "tool", callID: "call", tool: "read", state: { status: "completed", input: {}, output: "RAW", metadata: {}, title: "read", time: { start: 1, end: 2 } } }] }, { info: { id: "author", role: "assistant", time: { created: 2 } }, parts: [] }] as unknown as WithParts[]
     state.outputAuthority.outputs.revisions.call = { renderFrom: 0, revisions: [{ source: "extract-distill", representation: { kind: "extract-distill", text: "SMALL" }, commit: { kind: "legacy-message", messageId: "author" } }] }
-    assert.equal(await saveCandidateSessionState(state.sessionId, snapshotPersistedSessionState(state), logger, raw), true)
+    assert.equal(await writeV7Sidecar(state.sessionId, snapshotPersistedSessionState(state), logger, raw), true)
     let current = raw
     const readRaw = async (id: string) => { if (id !== state.sessionId) throw new Error("outside this test's raw evidence"); return current }
     const live = await loadAllSessionStats(logger, readRaw)

@@ -5,8 +5,7 @@ import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 
 import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
-import { executePruneOperation } from "../lib/tools/prune-shared.js"
-import { createDistillTool } from "../lib/tools/distill.js"
+import { executePruneOperation, createDistillTool } from "./kernel-tool-context.js"
 import { regionGrantKey } from "../lib/messages/utils.js"
 
 /**

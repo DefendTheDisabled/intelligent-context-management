@@ -14,7 +14,7 @@ import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
 import { settleAppliedReset } from "../lib/state/phase-lifecycle.js"
 import { enterOverflowPhase, projectOverflow } from "../lib/messages/overflow-protection.js"
-import { enterCapacityPhaseOnFigure, preflightOverflowAccounting, updateContextUsage } from "../lib/hooks.js"
+import { enterCapacityPhaseOnFigure, updateContextUsage } from "../lib/hooks.js"
 import { LEGACY_BODY_PROFILE_ID } from "../lib/state/ordinary-counter-epoch.js"
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
@@ -426,29 +426,13 @@ describe("CP-ctx-068 R2 - late capacity entry over a pending rebuild (T9f)", () 
     })
 })
 
-describe("CP-ctx-068 R2 - awareness disabled (T9h)", () => {
-    it("T9h: with awareness disabled the rebuild stays pending and a same-currency save keeps the anchor", async () => {
-        const p = await start("legacy", [100_003, 150_017, 120_011])
-        const fresh = await restart(p)
-        const disabled: any = deepCloneConfig(defaultConfig)
-        disabled.contextAwareness.enabled = false
-        disabled.manageNotification = "off"
-        for (const next of [false, true]) {
-            // The new reading is recorded in the resumed process (a record made after the restore),
-            // so R1's observed arm continues the saved currency; the first pass is the bound reading.
-            const id = next ? push(p, 130_029) : null
-            if (id !== null) await observe(fresh, id)
-            updateContextUsage(fresh, disabled, p.logger, [...p.msgs], new Set(), false)
-            preflightOverflowAccounting(fresh, disabled, p.logger, [...p.msgs])
-            assert.equal(fresh.accumulationNeedsDerive, true, `${id ?? "same reading"}: the rebuild waits`)
-            assert.equal(fresh.accumulationAnchor, 69_997)
-            assert.equal(savedAnchor(fresh), 69_997, `${id ?? "same reading"}: the save keeps the anchor`)
-        }
-        const again = await restart(p, fresh)
-        assert.equal(again.accumulationAnchor, 69_997)
-        assert.equal(again.accumulationNeedsDerive, true)
-    })
-})
+// RETIRED (v1-only): describe "CP-ctx-068 R2 - awareness disabled (T9h)", 1 case, "T9h: with
+// awareness disabled the rebuild stays pending and a same-currency save keeps the anchor".
+// v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
+// N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
+// `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
+// the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
+// (flagged in the removal ledger). Canonical v1 keeps these cases.
 
 // RETIRE_H (T19 legacy + modern): live v1 fork custody's bound HOLD/carry copy is
 // not a native duty. CP074 §2.8/R76 unbinds every copied reading; §2.14 stores no

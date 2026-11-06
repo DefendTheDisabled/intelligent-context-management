@@ -24,7 +24,6 @@ import {
 } from "../lib/state/persistence.js"
 import { decodeCandidateV7 } from "../lib/state/output-authority-transaction-candidate.js"
 import { establishTestOrdinaryEpoch } from "./ordinary-epoch-fixture.js"
-import { inheritedReadingCutoffFor } from "../lib/token-utils.js"
 import type {
     AuthoredMutationKey,
     BoundaryFreeRegionRevisionDraft,
@@ -741,52 +740,12 @@ describe("CP-ctx-056 R-3 — malformed pre-v6 summaries are refused, not filtere
  * R-6 — a present unusable inherited reading is not "no reading"
  * ------------------------------------------------------------------------------------------ */
 
-const assistantWithReading = (created: unknown): any => ({
-    info: {
-        id: "msg_reading0001",
-        role: "assistant",
-        tokens: { output: 100, reasoning: 0 },
-        ...(created === undefined ? { time: {} } : { time: { created } }),
-    },
-    parts: [],
-})
-
-describe("CP-ctx-056 R-6 — absent and invalid-present readings are different answers", () => {
-    it("no tokenized assistant returns undefined — a real answer, not a failure", () => {
-        assert.equal(inheritedReadingCutoffFor([]), undefined)
-        // The confusable positive: an assistant with NO tokenized usage is still "no reading".
-        const untokenized: any = {
-            info: { id: "m", role: "assistant", tokens: { output: 0, reasoning: 0 }, time: { created: 5 } },
-            parts: [],
-        }
-        assert.equal(inheritedReadingCutoffFor([untokenized]), undefined)
-    })
-
-    it("a valid reading returns its creation time", () => {
-        assert.equal(inheritedReadingCutoffFor([assistantWithReading(1_700_000_000_000)]), 1_700_000_000_000)
-        assert.equal(inheritedReadingCutoffFor([assistantWithReading(0)]), 0, "zero is a legal instant")
-    })
-
-    it("a PRESENT reading with an unusable timestamp throws the fixed value-free error", () => {
-        // The decisive negative is a present tokenized assistant with MISSING time — previously
-        // indistinguishable from "no reading", which silently disarmed the guard it exists for.
-        for (const bad of [undefined, "1700000000000", Number.NaN, Infinity, -1, 1.5]) {
-            assert.throws(
-                () => inheritedReadingCutoffFor([assistantWithReading(bad)]),
-                (error: any) => {
-                    assert.equal(
-                        error.message,
-                        "Inherited reading has no usable creation timestamp; refusing reduced ICM state transfer.",
-                    )
-                    // Value-free: the offending value must not be echoed.
-                    assert.ok(!error.message.includes(String(bad)))
-                    return true
-                },
-                `time.created ${String(bad)} must be refused`,
-            )
-        }
-    })
-})
+// RETIRED (v1-only): describe "CP-ctx-056 R-6 - absent and invalid-present readings are different
+// answers" (3 cases). Its subject, `inheritedReadingCutoffFor`, was the reduced-carry fork's
+// producer of `inheritedReadingCutoff`; it left with v1's fork custody island (CP-ctx-074 2.13;
+// necessity recheck N4) and canonical v1 keeps these cases. 3.x forks carry or drop whole units
+// (human-surfaces "native forks carry or drop whole units, without a v1 reduced-carry/view-repair
+// toast"); the destination-side validation stays in the kept loader chain.
 
 /* ------------------------------------------------------------------------------------------ *
  * R-7 — checkpoint identity admission

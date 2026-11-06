@@ -7,9 +7,7 @@ import { computeJournalReconciliation } from "../lib/messages/journal-reconcilia
 import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
 import { projectOverflow } from "../lib/messages/overflow-protection.js"
 import { updateContextUsage } from "../lib/hooks.js"
-import { createDistillTool } from "../lib/tools/distill.js"
-import { createPruneTool } from "../lib/tools/prune.js"
-import { createExecuteTool } from "../lib/tools/execute.js"
+import { createDistillTool, createPruneTool, createExecuteTool } from "./kernel-tool-context.js"
 
 /**
  * Gate C re-audit — R2 and S-B3, the two halves of owner-death OUTPUT restoration accounting.
