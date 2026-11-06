@@ -239,7 +239,7 @@ async function coreLegacyDomain(inspect: (witness: LegacyWitness) => void | Prom
         assert.equal(h.owner.sessions.has(sid), false)
         // Part 2 reworded the unavailable-slot refusal: a missing slot is "not managing", not a lifecycle fault.
         assert.throws(() => h.services.getState(sid), /ICM is not managing this session now/)
-        assert.equal(h.calls.allBodies, 1, "the product graph needs one full raw read, not an extra proof/render read")
+        assert.equal(h.historyReads(), 1, "the product graph needs one whole-history read (a full raw read or the index cold build), not an extra proof/render read")
         assert.equal(JSON.stringify(await h.core.domain.bodies(sid, undefined, { presented: false })), rawBytes)
         const kept = await h.core.domain.view(sid, { presented: false, bodies: true, boundary: model })
         assert.ok(kept.records.some((record) => record.id === "legacy_control_carrier" && !record.retired && !record.masked))

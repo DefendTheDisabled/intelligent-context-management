@@ -75,28 +75,30 @@ test("A3 Q-AC: bound-anchor ABSENT full-view fallbacks differ from UNBOUND and n
 test("A3 actual topology: one fresh policy view per management render; checkpoint is composition-only and publishes no spine", async (t) => {
     const h = await createA3Fixture({ change: (config) => { config.contextAwareness.topologyAtCheckpoint = true } })
     try {
+        // Policy reads in either mode: full raw reads plus indexed hydrations (S2).
+        const reads = () => h.calls.allBodies + (h.services.rowIndex?.stats().hydrations ?? 0)
         await h.prepare("msg_topology_base")
         await h.complete("msg_topology_base", 14000)
-        const before = h.calls.allBodies
+        const before = reads()
         await h.prepare("msg_checkpoint_topology")
         assert.equal(h.state().assessmentCheckpointActive, true)
-        assert.equal(h.calls.allBodies - before, 1)
+        assert.equal(reads() - before, 1)
         assert.equal(h.state().observationSpine, null)
         const checkpoint = h.inbox.get("prep:msg_checkpoint_topology")!.text
         assert.match(checkpoint, /<context-topology>/)
         assert.doesNotMatch(checkpoint, /body-protected|currently eligible|call_body|call_spare/)
-        const quiet = h.calls.allBodies
+        const quiet = reads()
         await h.prepare("msg_checkpoint_following")
-        assert.equal(h.calls.allBodies, quiet, "checkpoint continuation does not reread eligibility")
+        assert.equal(reads(), quiet, "checkpoint continuation does not reread eligibility")
         h.window(12000)
-        const management = h.calls.allBodies
+        const management = reads()
         await h.prepare("msg_management_topology")
         assert.equal(h.state().contextAwareness.managementPhaseActive, true)
-        assert.equal(h.calls.allBodies - management, 1)
+        assert.equal(reads() - management, 1)
         assert.ok(h.state().observationSpine)
-        const again = h.calls.allBodies
+        const again = reads()
         await h.prepare("msg_management_next")
-        assert.equal(h.calls.allBodies - again, 1)
+        assert.equal(reads() - again, 1)
         t.diagnostic(JSON.stringify({ checkpointReads: 1, managementReads: 1, nextManagementReads: 1,
             actualProducer: "createIcmV2DriverServices/readPolicyView/buildTopologyView" }))
     } finally { await h.close() }

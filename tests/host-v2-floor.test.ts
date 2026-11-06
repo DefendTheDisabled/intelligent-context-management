@@ -58,8 +58,10 @@ import { priceAppliedInputs, restorationPricer, transitionKey } from "../lib/hos
 import { pendingRestorations } from "../lib/host/v2/restoration-facts"
 import { pinnedV1 } from "./instruments/icm3-pinned-v1"
 import { classifyAsyncCallbacks } from "../lib/messages/async-task-return"
-import { createWithholdingRecovery } from "../lib/host/v2/withholding-recovery"
+import { createWithholdingRecovery, plantPublicationFenceForTests } from "../lib/host/v2/withholding-recovery"
 import { createS14Fixture } from "./instruments/icm3-s14-fixture"
+import { createS14Log } from "./instruments/icm3-s14-log"
+import { createRowIndex, IcmV2UnloadedBody, plantLateReadForTests } from "../lib/host/v2/row-index"
 
 const id = (name: string) => `msg_floor_${name}` as Reading["assistantMessageID"]
 const usage = (n = 10000) => ({ input: n - 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } })
@@ -1205,13 +1207,9 @@ test(`P2 async handover: copied callback stays a real floor candidate with its e
             assert.equal(resetSeen, true, "the fresh fork publication coordinator really received an S14 reset")
         } else if (race !== undefined) {
             const product = view.records.find((entry) => entry.record === record)!
-            let armed = false, polls = 0, restored = false
+            let restored = false
             const launch = t.core.drive.snapshot().rows.find((row) => (row.message.metadata as any)?.acf?.copyOf === id("copy_launch"))!.message as any
-            h = await servicesHarness(undefined, { core: t.core, reading: t.f().reading,
-                wrapChanges: (next) => async (input) => {
-                    if (armed && ++polls === 2 && race) { launch.content[0].state.metadata.sessionID = child; restored = true }
-                    return next(input)
-                } })
+            h = await servicesHarness(undefined, { core: t.core, reading: t.f().reading })
             await h.prepare(t.f().reading)
             const old = t.core.drive.snapshot().rows.find((row) => row.message.id === id("copy_launch"))!.message as any
             old.content[0].state.metadata.sessionID = "ses_historical_only"
@@ -1231,7 +1229,9 @@ test(`P2 async handover: copied callback stays a real floor candidate with its e
                     }, "physical originals cannot veto a fresh current-segment publication proof")
                 } finally { fresh.dispose() }
             }
-            armed = true
+            // The race lands at the boundary R-89's fence protects: after the invalid-state retirement plan
+            // exists, before it dispatches (in either index mode, not a counted S14 poll).
+            if (race) plantPublicationFenceForTests(() => { launch.content[0].state.metadata.sessionID = child; restored = true })
             if (race) {
                 await assert.rejects(h.prepare(t.f().reading), /dependencies changed/)
                 assert.equal(restored, true)
@@ -1243,7 +1243,7 @@ test(`P2 async handover: copied callback stays a real floor candidate with its e
                 assert.equal(h.commits.filter((batch) => batch.retire?.includes(product.id)).length, 1)
             }
         }
-    } finally { await h?.close(); binding() }
+    } finally { plantPublicationFenceForTests(undefined); await h?.close(); binding() }
 })
 
 test("C9 real stage/commit/install then floor install saves token anchors across growth and restart", async () => {
@@ -4067,3 +4067,36 @@ test(`fu2 Q9: restoreWork with awareness ${enabled ? "on rebuilds the counter (c
         } else assert.deepEqual(after, { counter: 0, anchor: 7000, derive: true })
     } finally { await h.close() }
 })
+
+for (const mode of ["thrown-miss", "ordinary", "none"] as const)
+    test(`S2 F2 floor consumer: a queue basis from an indexed read ${mode === "thrown-miss" ? "that misses is discarded and valued once more on a full read" : mode === "ordinary" ? "with an ordinary error keeps today's failure path" : "is used as is"}`, async () => {
+        const t = await setup(), op = await t.stage()
+        const log = createS14Log(() => t.core.drive.snapshot().rows as never)
+        const index = createRowIndex({ changes: log.changes as never, changesRevision: log.changesRevision,
+            bodies: (sid, ids) => t.core.domain.bodies(sid, ids, { presented: false }),
+            logger: { forSession: () => ({ debug() {}, warn() {}, info() {}, error() {} }) } as never })
+        const indexed = await readPolicyView(t.core.domain, SESSION, t.slot, t.c, { debug() {}, info() {}, warn() {} } as never,
+            undefined, undefined, undefined, false, false, index)
+        assert.equal(indexed.indexed, true, "test premise: the retained basis came from an indexed read")
+        t.slot.queueBasis = indexed.basis
+        let armed = mode !== "none"
+        plantLateReadForTests((consumer) => {
+            if (consumer !== "floor" || !armed) return
+            armed = false
+            if (mode === "ordinary") throw new Error("ordinary floor failure")
+            throw new IcmV2UnloadedBody("msg_planted", "content.0.text") // a strict consumer read of an unloaded leaf
+        })
+        try {
+            const outcome = await t.core.drive.floor(await t.inputFor())
+            if (mode === "ordinary") {
+                assert.ok(t.logs.some((entry: any) => /tier zero retained/.test(JSON.stringify(entry))))
+                assert.equal(index.stats().fallbacks, 0, "no miss: no fallback")
+                assert.equal(t.slot.policy!.stagedOps[0], op, "the failed tier zero applied nothing: the queue is retained")
+                return
+            }
+            assert.equal(outcome.floor.accepted, "commit", JSON.stringify(t.logs))
+            assert.equal(index.stats().fallbacks, mode === "thrown-miss" ? 1 : 0)
+            if (mode === "thrown-miss") assert.ok(t.logs.some((entry: any) => /queue basis missed/.test(JSON.stringify(entry))),
+                "the missed basis was discarded and the queue valued again on a full read")
+        } finally { plantLateReadForTests(undefined) }
+    })

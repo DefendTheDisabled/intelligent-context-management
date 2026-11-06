@@ -27,6 +27,7 @@ import type { CountingView } from "./canonical-counting"
 import type { OwnerHooks, ContextDomain, Reading, View } from "./owner-contract"
 import { ICM_HOOK_BUDGETS } from "./owner-contract"
 import { readPolicyView, type PolicyBasis, type RecordsSession } from "./policy-view"
+import { lateReadPoint, missedError } from "./row-index"
 import { planApplicationAppliedCalls, type AppliedCallPlan } from "./applied-calls"
 import { compileRecordChange, type FinishedGraph } from "./records/compile"
 import type { CoreRecord } from "./records/types"
@@ -109,6 +110,8 @@ const failureScope = (state: SessionState) => [state, state.checkpointEpoch, sta
     state.resetCount, state.contextAwareness.managementCycleCount, state.managementActivityGeneration,
     state.queueApplicationGeneration] as const
 class FloorQueueDeferred extends Error {}
+/** A tier-zero attempt read an unloaded leaf of an indexed queue basis (S2, review F2). */
+class FloorBasisMissed extends Error { constructor() { super("ICM floor queue basis read an unloaded body") } }
 const equal = (a: unknown, b: unknown) => {
     try { return a === b || (a !== undefined && b !== undefined && stableCanonicalJson(JSON.parse(JSON.stringify(a))) === stableCanonicalJson(JSON.parse(JSON.stringify(b)))) }
     catch { return false }
@@ -321,10 +324,15 @@ export function createIcmV2Floor(options: Accounting & {
         let publication: (() => Promise<unknown>) | undefined
         if (staleEpoch) logger.warn("Overflow queue auto-apply skipped — stale ordinary counter epoch; withholding instead", {
             disposition: "retained-and-withheld", opCount: ops.length, ordinaryCounterEpoch: live.ordinaryCounterEpoch })
-        else if (ops.length) try {
-            basis = slot.queueBasis ?? await options.readBasis(slot, remaining(), current)
+        // S2 (review F2): a retained queue basis can come from an indexed render. The tier-zero attempt
+        // built from it publishes nothing (no proposal, no failure) when any of its reads missed; it is
+        // discarded and the queue is valued once more on a fresh full-read basis.
+        else if (ops.length) for (let pass = 0; pass < 2; pass++) try {
+            const reused = pass === 0 ? slot.queueBasis : null
+            basis = reused ?? await options.readBasis(slot, remaining(), current)
             if (!current()) return {}
             if (!basis) throw new FloorQueueDeferred("ICM floor cannot admit a fresh queue basis")
+            if (basis.indexed) lateReadPoint("floor", basis.mapped.messages)
             const messages = basis.mapped.messages.filter((message) => (basis!.mapped.rowByID.get(message.info.id)?.seq ?? Infinity) <= input.tailSeq)
             beforeStats = { ...live.stats }
             attempt = projectQueue(live, ops, messages, slot.ownerState,
@@ -354,10 +362,22 @@ export function createIcmV2Floor(options: Accounting & {
             if (!compiled.records.length && !compiled.retire?.length && !compiled.supersede?.length && appliedCount !== 0)
                 throw new Error("ICM floor queue has no new presentation effects")
             if (compiled.records.some((record) => record.kind === "omit" && record.intervals.some((r) => r.hi > input.tailSeq))) throw new Error("ICM floor omit exceeds genuine tail")
+            if (basis.indexed?.missed()) throw new FloorBasisMissed()
+            break
         } catch (error) {
+            const missed = !!basis?.indexed && (error instanceof FloorBasisMissed || missedError(error) || basis.indexed.missed())
+            valued = undefined; compiled = undefined; finished = undefined; plan = undefined; appliedCount = undefined; afterQuotes = quotes; projected = cloneStateForValuation(live)
+            attempt = undefined; publication = undefined
+            if (missed && pass === 0) {
+                basis!.indexed!.disable("floor queue basis")
+                if (slot.queueBasis === basis) slot.queueBasis = null
+                logger.debug("ICM floor queue basis missed; valuing the queue again on a full read")
+                basis = null
+                continue
+            }
             if (!(error instanceof FloorQueueDeferred)) failure = { error: String(error), scope }
             logger.debug("ICM floor tier zero retained", { error: String(error) })
-            valued = undefined; compiled = undefined; finished = undefined; plan = undefined; appliedCount = undefined; afterQuotes = quotes; projected = cloneStateForValuation(live)
+            break
         }
         const frame = options.getFrame(input.sessionID)
         if (!current()) return {}

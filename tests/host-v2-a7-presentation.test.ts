@@ -35,7 +35,8 @@ import type { ManageToolContext } from "../lib/tools/types"
 import { loadA3HostConversion } from "./host-v2-a3-phaseb-host"
 import { observeTestReadingRequest } from "./ordinary-epoch-fixture"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
-import { createWithholdingRecovery } from "../lib/host/v2/withholding-recovery"
+import { createWithholdingRecovery, plantPublicationFenceForTests } from "../lib/host/v2/withholding-recovery"
+import { IcmV2UnloadedBody, plantLateReadForTests } from "../lib/host/v2/row-index"
 import { createS14Fixture } from "./instruments/icm3-s14-fixture"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-task-return"
 import { buildRawMessageIndex } from "../lib/messages/active-representation"
@@ -285,7 +286,7 @@ test(`F2 real pre-load writer retires every restored WH sibling: ${event}, overf
         const writes = h.commits.length
         h.clearCalls(); await h.prepare(reading)
         assert.equal(h.commits.length, writes, "reading an unchanged surviving sibling never emits cleanup")
-        assert.equal(h.calls.allBodies, 0, "quiet live-WH steps do not scan raw history")
+        assert.equal(h.policyReads(), 0, "quiet live-WH steps do not scan raw history")
         assert.equal(h.calls.changes, 1, "one awaited S14 delta qualifies the quiet path")
     } finally { await h.close() }
 })
@@ -483,7 +484,7 @@ test(`R89 no-WH ordinary region fork: ${immutable ? "immutable coordinate" : "co
         assert.equal(repairs.length, 1)
         assert.deepEqual(new Set(repairs[0].retire), new Set([...older, first, head]), "R83 still retires masked predecessors and the head together")
         assert.equal(h.calls.changes, 0, "the normal same-row S14 feed is available but no live WH warrants a pull")
-        if (!immutable) assert.ok(h.calls.allBodies > 0, "legacy provenance is still reconstructed from the exceptional real raw read")
+        if (!immutable) assert.ok(h.historyReads() > 0, "legacy provenance is still reconstructed from the exceptional real raw read")
         const shown = await h.core.domain.bodies(sessionID, undefined, { presented: true, boundary: "latest" })
         assert.ok(shown.some((row: any) => row.type === "synthetic" && row.text === originalCallback),
             "restoration presents the actual original callback, not either managed predecessor")
@@ -649,7 +650,7 @@ test(`F2 old M2 producer no-digest fork recovery (${unnormalized ? "two forks be
             const writes = h.commits.length
             h.clearCalls(); await h.prepare()
             assert.equal(h.commits.length, writes)
-            assert.equal(h.calls.allBodies, 0)
+            assert.equal(h.policyReads(), 0)
             parent = h.core
         } finally { await h.close() }
     }
@@ -781,7 +782,7 @@ test("F2 valid region survives cold load, unrelated S14 changes, and an unchange
         h.clearCalls()
         h.core.drive.append(later(20))
         await h.prepare(t.reading)
-        assert.equal(h.calls.allBodies, 0); assert.equal(h.calls.changes, 1)
+        assert.equal(h.policyReads(), 0); assert.equal(h.calls.changes, 1)
         const before = await h.core.domain.view(SESSION, { presented: false })
         const launch = h.core.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
         launch.content[0].state.metadata.sessionID = "ses_other_child"
@@ -792,30 +793,42 @@ test("F2 valid region survives cold load, unrelated S14 changes, and an unchange
     } finally { await h.close() }
 })
 
-test("F2 S14 dependency fence rejects an obsolete clear before Core; recovery is not stranded", async () => {
+for (const rowIndex of [false, true])
+for (const at of ["fence", "pre-decision"] as const)
+test(`F2 S14 dependency fence: a correlation restored ${at === "fence" ? "at the pre-retirement fence rejects the obsolete clear before Core" : "before the plan is absorbed, with no retirement"} (index ${rowIndex ? "on" : "off"})`, async () => {
     const { t } = await regionWithholding()
     const source = t.fake.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
     source.content[0].state.metadata.sessionID = "ses_wrong_at_first_read"
-    let polls = 0
-    const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading,
-        wrapChanges: (next) => async (input) => {
-            if (++polls === 2) {
-                const launch = h.core.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
-                launch.content[0].state.metadata.sessionID = "ses_a7_native_child"
-            }
-            return next(input)
-        },
+    let restored = false, armed = at === "pre-decision"
+    const restore = () => {
+        const launch = h.core.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
+        launch.content[0].state.metadata.sessionID = "ses_a7_native_child"
+        restored = true
+    }
+    // Pre-decision: R-89's first observation (its capture, or the stock host's whole-history pull) has
+    // happened; the correlation is restored before its read, so the plan never sees the invalid state.
+    const afterFirstObservation = () => { if (armed) { armed = false; restore() } }
+    const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex,
+        wrapChanges: (next) => async (input) => { const value = await next(input); if (!rowIndex && input.after === undefined) afterFirstObservation(); return value },
+        wrapChangesRevision: (next) => async (input) => { const value = await next(input); afterFirstObservation(); return value },
     })
     try {
-        await assert.rejects(h.prepare(t.reading), /dependencies changed/)
-        assert.equal(h.commits.length, 0)
-        assert.equal(h.owner.sessions.size, 0)
-        await h.prepare(t.reading)
-        assert.equal(h.commits.some((batch) => batch.retire?.includes("region-wh")), false)
+        if (at === "fence") {
+            // The boundary R-89's fence protects: the invalid-state retirement plan exists and is about to dispatch.
+            plantPublicationFenceForTests(restore)
+            await assert.rejects(h.prepare(t.reading), /dependencies changed/)
+            assert.equal(restored, true)
+            assert.equal(h.commits.length, 0, "the obsolete clear never reaches Core")
+            assert.equal(h.owner.sessions.size, 0)
+            await h.prepare(t.reading)
+        } else {
+            await assert.doesNotReject(h.prepare(t.reading), "a change observed before planning is absorbed, never refused")
+            assert.equal(restored, true)
+        }
+        assert.equal(h.commits.some((batch) => batch.retire?.includes("region-wh")), false, "the region stays withheld")
         assert.ok(h.owner.sessions.get(SESSION))
-    } finally { await h.close() }
+    } finally { plantPublicationFenceForTests(undefined); await h.close() }
 })
-
 test("R89 dispatch boundary: final publication fence follows AP evidence with no intervening await", () => {
     const source = readFileSync(new URL("../lib/host/v2/records/compile.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n")
     const valid = (text: string) => {
@@ -1110,12 +1123,12 @@ test("R89 S14 reset rebuilds the live-WH metadata baseline once, then returns to
         h.clearCalls(); reset = true
         await h.prepare(t.reading)
         assert.equal(h.calls.changes, 1, "a reset does not open a second per-preparation delta poll")
-        assert.ok(h.calls.allBodies > 0, "the real S14 fixture's reset replaces, rather than trusts, the prior metadata baseline")
+        assert.ok(h.policyReads() > 0, "the real S14 fixture's reset replaces, rather than trusts, the prior metadata baseline")
         assert.equal(h.commits.length, writes)
         assert.equal((await h.core.domain.view(SESSION, { presented: false })).revision, head)
         h.clearCalls(); await h.prepare(t.reading)
         assert.equal(h.calls.changes, 1)
-        assert.equal(h.calls.allBodies, 0, "the rebuilt cursor/dependencies qualify the next unchanged preparation")
+        assert.equal(h.policyReads(), 0, "the rebuilt cursor/dependencies qualify the next unchanged preparation")
         assert.equal(h.commits.length, writes)
     } finally { await h.close() }
 })
@@ -1143,7 +1156,7 @@ test("F2 real cold forks remap parent recovery coordinates, retain the subagent 
             assert.equal(h.commits.filter((batch) => batch.records.some((record) => (record.meta as any)?.kind === "withholding")).length, 1)
             const writes = h.commits.length
             h.clearCalls(); await h.prepare()
-            assert.equal(h.commits.length, writes); assert.equal(h.calls.allBodies, 0); assert.equal(h.calls.changes, 1)
+            assert.equal(h.commits.length, writes); assert.equal(h.policyReads(), 0); assert.equal(h.calls.changes, 1)
             parent = h.core
         } finally { await h.close() }
     }
@@ -1172,7 +1185,7 @@ test("S2 R89 first pull: Core's capture seam replaces the whole-history baseline
             const full = pulls.seen.full
             h.clearCalls()
             await h.prepare(t.reading)
-            assert.equal(h.calls.allBodies, 0, "the captured qualification keeps the next unchanged preparation quiet")
+            assert.equal(h.policyReads(), 0, "the captured qualification keeps the next unchanged preparation quiet")
             assert.equal(pulls.seen.full, full)
         } finally { await h.close() }
     }
@@ -1261,7 +1274,7 @@ test("S2 R89 first pull: a lagging index (an old omitted row gained a task launc
                 h.clearCalls()
                 await h.prepare(t.reading)
                 outcomes.push({ commits: h.commits.slice(before).map((batch) => ({ records: batch.records.map((record) => record.id), retire: batch.retire ?? [] })),
-                    quietAfter: h.calls.allBodies })
+                    quietAfter: h.policyReads() })
             } finally { await h.close() }
         }
         assert.deepEqual(outcomes[0], outcomes[1], "R-89's decisions with the lagging index equal the full read's")
@@ -1287,3 +1300,30 @@ test("S2 R89 first pull: launch rows outside the dependencies are stamped, so th
         assert.equal(pulls.seen.full, 0, "the fence pulled from the captured cursor: no reset for the unrelated launch")
     } finally { await h.close(); binding() }
 })
+
+for (const mode of ["thrown-miss", "ordinary", "none"] as const)
+    test(`S2 F2 withholding consumer: ${mode === "thrown-miss" ? "a late miss before the no-retirement qualification discards it and re-runs once on a full read" : mode === "ordinary" ? "an ordinary error with no miss propagates" : "no miss, no retry"}`, async () => {
+        const { t } = await regionWithholding()
+        const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex: true })
+        let armed = mode !== "none", reached = false
+        plantLateReadForTests((consumer) => {
+            if (consumer !== "withholding" || !armed) return
+            armed = false; reached = true
+            if (mode === "ordinary") throw new Error("ordinary withholding failure")
+            throw new IcmV2UnloadedBody(id("callback"), "text") // a strict consumer read of an unloaded leaf
+        })
+        try {
+            if (mode === "ordinary") {
+                await assert.rejects(h.prepare(t.reading), /ordinary withholding failure/)
+                assert.equal(h.services.rowIndex!.stats().fallbacks, 0, "no miss: not converted into a fallback")
+                return
+            }
+            await assert.doesNotReject(h.prepare(t.reading))
+            assert.equal(reached, mode === "thrown-miss")
+            assert.equal(h.services.rowIndex!.stats().fallbacks, mode === "thrown-miss" ? 1 : 0)
+            assert.equal(h.commits.some((batch) => batch.retire?.includes("region-wh")), false, "the valid region stays withheld")
+            h.clearCalls()
+            await h.prepare(t.reading)
+            assert.equal(h.calls.view, 0, "the qualification the full-read re-run installed keeps the next preparation quiet")
+        } finally { plantLateReadForTests(undefined); await h.close() }
+    })

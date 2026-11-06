@@ -45,19 +45,26 @@ export class IcmV2UnloadedBody extends Error {
         this.name = "IcmV2UnloadedBody"
     }
 }
-/** One attempt's record of unloaded leaves read through mapped accessors. */
+/** One attempt's record of unloaded leaves read through mapped accessors. Inside the policy read an
+ * unloaded leaf returns a placeholder, so the kernel completes and the miss is judged once, at the
+ * end. Once the read has returned (`strict`), a later consumer's read records the miss AND throws:
+ * a consumer then never computes, let alone publishes, from a placeholder (review F2). */
 export interface MissLedger {
     readonly misses: { readonly rowID: string; readonly field: string }[]
+    strict: boolean
 }
-export const createMissLedger = (): MissLedger => ({ misses: [] })
-/** Whether an attempt's exit was caused by, or saw, an unloaded body. */
-export function attemptMissed(ledger: MissLedger, error?: unknown): boolean {
-    if (ledger.misses.length) return true
+export const createMissLedger = (): MissLedger => ({ misses: [], strict: false })
+/** Whether an error was caused by an unloaded body, whatever any ledger says. */
+export function missedError(error: unknown): boolean {
     for (let cause = error, depth = 0; cause && depth < 8; depth++) {
         if (cause instanceof IcmV2UnloadedBody) return true
         cause = (cause as { cause?: unknown }).cause
     }
     return false
+}
+/** Whether an attempt's exit was caused by, or saw, an unloaded body. */
+export function attemptMissed(ledger: MissLedger, error?: unknown): boolean {
+    return ledger.misses.length > 0 || missedError(error)
 }
 
 /** Non-enumerable list of a skeleton object's (or mapped part's) unloaded leaves. */
@@ -84,6 +91,7 @@ export function lazyLeaf(target: object, key: string, rowID: string, field: stri
         get() {
             if (!ledger) throw new IcmV2UnloadedBody(rowID, field)
             ledger.misses.push({ rowID, field })
+            if (ledger.strict) throw new IcmV2UnloadedBody(rowID, field)
             return placeholder()
         },
     })
@@ -102,6 +110,8 @@ export interface RowIndexEntry {
     readonly type: string
     readonly seq: number
     readonly bytes: number
+    /** Approximate decoded size of the content leaves the skeleton dropped (the cold build's slice feedback). */
+    readonly bodyBytes: number
     /** Assistant skeleton: Core's decoded row with content leaves replaced by throwing accessors. */
     readonly row?: StoredRow
     /** A task-kind (native binding, any status) or ICM management tool: its body is always demanded. */
@@ -128,13 +138,16 @@ const STATE_LEAVES = ["input", "metadata", "content"] as const
 export function rowIndexEntry(raw: unknown, seq: number): RowIndexEntry {
     const row = raw as StoredRow
     if (row.type !== "assistant" || !Array.isArray(row.content))
-        return { id: row.id, type: row.type, seq, bytes: 96 + 2 * (row.id.length + row.type.length), toolDemand: false, unsettled: false }
-    let toolDemand = false, unsettled = row.time?.completed === undefined
+        return { id: row.id, type: row.type, seq, bytes: 96 + 2 * (row.id.length + row.type.length), bodyBytes: 0, toolDemand: false, unsettled: false }
+    let toolDemand = false, unsettled = row.time?.completed === undefined, bodyBytes = 0
+    const size = (value: unknown) => typeof value === "string" ? 2 * value.length
+        : value === undefined ? 0 : 2 * (JSON.stringify(value)?.length ?? 0)
     const plain: unknown[] = [], leavesOf: { leaves: string[]; state: boolean }[] = []
     for (const item of row.content as unknown[]) {
         if (!record(item)) { plain.push(item); leavesOf.push({ leaves: [], state: false }); continue }
         if (item.type === "text" || item.type === "reasoning") {
             const { text: _text, native: _native, ...rest } = item
+            bodyBytes += size(item.text) + size(item.native)
             plain.push(rest)
             leavesOf.push({ leaves: TEXT_LEAVES.filter((leaf) => item[leaf] !== undefined), state: false })
         } else if (item.type === "tool" && record(item.state)) {
@@ -142,6 +155,7 @@ export function rowIndexEntry(raw: unknown, seq: number): RowIndexEntry {
                 toolDemand = true
             if (item.state.status !== "completed" && item.state.status !== "error") unsettled = true
             const { input: _input, metadata: _metadata, content: _content, ...state } = item.state
+            bodyBytes += size(item.state.input) + size(item.state.metadata) + size(item.state.content)
             plain.push({ ...item, state })
             leavesOf.push({ leaves: STATE_LEAVES.filter((leaf) => item.state[leaf] !== undefined), state: true })
         } else { plain.push(item); leavesOf.push({ leaves: [], state: false }) }
@@ -156,7 +170,7 @@ export function rowIndexEntry(raw: unknown, seq: number): RowIndexEntry {
         throwingLeaves(target, leaves, row.id, state ? `content.${n}.state.` : `content.${n}.`)
     })
     Object.defineProperty(skeleton, SKELETON, { value: true, enumerable: false })
-    return { id: row.id, type: row.type, seq, bytes, row: skeleton as unknown as StoredRow, toolDemand, unsettled }
+    return { id: row.id, type: row.type, seq, bytes, bodyBytes, row: skeleton as unknown as StoredRow, toolDemand, unsettled }
 }
 
 /** Test-only: entries are never written. Shallow per object; accessors are not invoked. */
@@ -226,6 +240,9 @@ export interface RowIndexHydrateInput {
     readonly demand: RowIndexDemand
     /** The caller's readiness/lifetime check, run after every await. */
     readonly check: () => void
+    /** Each view the index reads for this action, so a caller whose action declines can reuse it
+     * instead of reading another metadata head (R-87; review F6). */
+    readonly onView?: (view: View, boundary: IcmV2Boundary) => void
 }
 export interface RowIndexHydrated {
     readonly view: View
@@ -256,6 +273,15 @@ export interface RowSource {
 }
 
 const TEST_FREEZE = process.env.ICM_TEST_RAW_FREEZE === "1"
+/** Test-only: a plant run where a consumer of an indexed read begins its own work (render, withholding,
+ * floor, lifecycle restore), so a test can make that consumer read an unloaded leaf late (review F2). */
+let latePlant: ((consumer: string, messages: readonly unknown[]) => void) | undefined
+export function plantLateReadForTests(plant?: (consumer: string, messages: readonly unknown[]) => void): void {
+    if (!TEST_FREEZE) throw new Error("plantLateReadForTests is test-only")
+    latePlant = plant
+}
+/** The consumer seam above; a no-op outside tests. */
+export function lateReadPoint(consumer: string, messages: readonly unknown[]): void { latePlant?.(consumer, messages) }
 /** Test-only: drop rows from an action's demand, planting a prefetch gap (a forced miss). */
 let demandPlant: ((ids: string[]) => string[]) | undefined
 export function plantDemandGapForTests(plant?: (ids: string[]) => string[]): void {
@@ -268,6 +294,7 @@ export const ROW_INDEX_DEFAULTS = {
     /** The design's per-row estimate before a build has measured anything (section 11.6). */
     perRowEstimate: 700,
     batchTargetMs: 8,
+    batchTargetBytes: 4 * 1024 * 1024,
     firstBatch: 64,
     minBatch: 16,
     maxBatch: 1024,
@@ -388,6 +415,7 @@ export function createRowIndex(options: {
         // capture is in it, and every later insertion, update or removal reaches `changes(after)`.
         let boundary = input.select(undefined)
         let census = await input.view(boundary)
+        input.onView?.(census, boundary)
         input.check()
         const estimate = census.rows.length * ROW_INDEX_DEFAULTS.perRowEstimate
         if (estimate > perIndexLimit) { counters.oversized++; entry.heldUntil = Infinity; return decline(sessionID, "oversized", { rows: census.rows.length }) }
@@ -402,10 +430,12 @@ export function createRowIndex(options: {
                 const batch = ids.slice(start, start + size)
                 const t0 = performance.now()
                 const rows = await bodies(sessionID, batch)
+                let read = 0
                 for (const row of rows) {
                     const built = entryFor(row, seqOf.get((row as StoredRow).id) ?? 0)
                     entries.set(built.id, built)
                     bytes += built.bytes
+                    read += built.bytes + built.bodyBytes
                 }
                 const ms = performance.now() - t0
                 counters.buildBatches++
@@ -417,9 +447,11 @@ export function createRowIndex(options: {
                     if (!makeRoom(bytes, sessionID)) return decline(sessionID, "budget", { bytes, used: used() })
                     entry.reserved = bytes
                 }
-                // Targets, not bounds: the next batch aims at about batchTargetMs of read plus decode.
-                size = Math.max(ROW_INDEX_DEFAULTS.minBatch, Math.min(ROW_INDEX_DEFAULTS.maxBatch,
-                    Math.round(batch.length * ROW_INDEX_DEFAULTS.batchTargetMs / Math.max(ms, 0.25))))
+                // Targets, not bounds: the next batch aims at about batchTargetMs of read plus decode and at
+                // about batchTargetBytes of decoded rows, whichever is smaller (section 11.5).
+                const byTime = Math.round(batch.length * ROW_INDEX_DEFAULTS.batchTargetMs / Math.max(ms, 0.25))
+                const byBytes = Math.floor(ROW_INDEX_DEFAULTS.batchTargetBytes / Math.max(1, read / Math.max(1, rows.length)))
+                size = Math.max(ROW_INDEX_DEFAULTS.minBatch, Math.min(ROW_INDEX_DEFAULTS.maxBatch, byTime, byBytes))
                 if (start < ids.length) {
                     await yieldTurn()
                     if (closed || entry.generation !== generation) return decline(sessionID, "superseded")
@@ -448,7 +480,10 @@ export function createRowIndex(options: {
             const selected = input.select(published.newest?.row)
             if (JSON.stringify(selected) !== JSON.stringify(boundary)) {
                 const again = await input.view(selected)
+                input.onView?.(again, selected)
                 input.check()
+                // F4: a drop or disable during this last await supersedes the build.
+                if (closed || entry.generation !== generation) return decline(sessionID, "superseded")
                 if (again.rows.length !== census.rows.length || again.rows.some((row, i) => row.id !== census.rows[i].id))
                     return decline(sessionID, "census-moved")
                 census = again
@@ -497,8 +532,10 @@ export function createRowIndex(options: {
             entry.published = next
             return { published: next, changed: merged.changed }
         }
-        const job = (entry.refreshing ?? Promise.resolve()).catch(() => {}).then(run)
-        entry.refreshing = job
+        const job = (entry.refreshing ?? Promise.resolve()).then(run)
+        // F3: the session keeps only a result-free tail for ordering. A settled job's value (the
+        // published entries) is held by its own waiter, never by the session after an eviction.
+        entry.refreshing = job.then(() => undefined, () => undefined)
         return job
     }
 
@@ -516,7 +553,13 @@ export function createRowIndex(options: {
             if (entry.disabled || held(entry)) return undefined
             entry.inflight++
             try {
-                if (entry.building && !entry.published) await entry.building.catch(() => {})
+                if (entry.building && !entry.published) {
+                    // F4: one producer per session. A waiter consumes the build's outcome; when it produced
+                    // no index, this action takes the full read rather than starting a second builder.
+                    await entry.building.catch(() => {})
+                    if (closed || entry.disabled || held(entry)) return undefined
+                    if (!entry.published) return decline(sessionID, "build-unavailable")
+                }
                 let view: View, boundary: IcmV2Boundary, published: Published, changed: ReadonlySet<string>
                 if (!entry.published) {
                     let finish!: () => void
@@ -529,6 +572,7 @@ export function createRowIndex(options: {
                     const known = entry.published
                     boundary = input.select(known.newest?.row)
                     view = await input.view(boundary)
+                    input.onView?.(view, boundary)
                     input.check()
                     const refreshed = await refresh(sessionID, entry)
                     input.check()

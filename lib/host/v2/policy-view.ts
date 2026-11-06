@@ -35,7 +35,7 @@ import { applyPolicyHistory } from "./lifecycle"
 import { isSummaryCompaction } from "./source"
 import { assertIcmReady, IcmV2ReadinessDeclined, type IcmV2Application } from "./state-commit"
 import { forkRegionCensus } from "./fork-regions"
-import { attemptMissed, createMissLedger, unloadedLeaves, type MissLedger, type RowSource } from "./row-index"
+import { attemptMissed, createMissLedger, missedError, unloadedLeaves, type MissLedger, type RowSource } from "./row-index"
 
 const reportedReadRefusals = new Set<string>()
 
@@ -48,6 +48,9 @@ export interface PolicyBasis {
     readonly mapped: ReturnType<typeof mapRows>
     readonly history: DecodedRecordHistory
     readonly policyGraph: RecordGraph
+    /** S2: present when `mapped` holds index skeletons. A consumer that keeps this basis (the
+     * queue basis, the floor) checks `missed()` before publishing anything built from it. */
+    readonly indexed?: { readonly missed: () => boolean; readonly disable: (reason: string) => void }
 }
 export type RecordsSession = IcmV2SessionState<PolicyBasis, ShellResultSpan>
 
@@ -212,67 +215,112 @@ type Policy = NonNullable<RecordsSession["policy"]>
 type SlotWrites = Partial<Pick<RecordsSession, "ownerState" | "forkRegionLaunches" | "latestViewRevision" | "population" |
     "boundary" | "shellResultSpans" | "queueBasis" | "lastPolicyReadMs">>
 
-/** Cost fix S2 (design section 11.10): the policy containers a read writes. The detached working
- * state copies these, so an indexed attempt writes nothing live until its one synchronous
- * publication. A container missing here is caught in tests by the live fingerprint below. */
-const DETACHED_CONTAINERS: ReadonlySet<PropertyKey> = new Set(["contextAwareness", "manage", "stats", "toolParameters",
-    "manageableIdMap", "overflowBoundEffects", "unrenderableBlocksWarned", "pendingUnrenderableBlockIds", "countedProfileIds",
-    "countedProjectionBasisIds", "requestContext", "ordinaryRequestObservations"])
-function detachPolicy(live: Policy): Policy {
-    // A new working state, created with its own awareness copy (as cloneStateForValuation's literal is):
-    // the count/provenance pair is copied together, and publication merges it back into the live object.
-    const { contextAwareness: awareness, ...descriptors } = Object.getOwnPropertyDescriptors(live)
-    const working = Object.create(Object.getPrototypeOf(live), {
-        ...descriptors, contextAwareness: { ...awareness, value: { ...live.contextAwareness } },
-    }) as Policy
-    working.manage = { ...live.manage }
-    working.stats = structuredClone(live.stats)
-    working.toolParameters = new Map([...live.toolParameters].map(([key, entry]) => [key, { ...entry }]))
-    working.manageableIdMap = new Map(live.manageableIdMap)
-    if (live.overflowBoundEffects)
-        working.overflowBoundEffects = { ...live.overflowBoundEffects, transaction: live.overflowBoundEffects.transaction
-            ? { ...live.overflowBoundEffects.transaction } : live.overflowBoundEffects.transaction }
-    working.unrenderableBlocksWarned = new Set(live.unrenderableBlocksWarned)
-    working.pendingUnrenderableBlockIds = [...live.pendingUnrenderableBlockIds]
-    // The counting registries a valuation records into (cold-selection's read-model copies the same).
-    working.countedProfileIds = new Set(live.countedProfileIds)
-    working.countedProjectionBasisIds = new Set(live.countedProjectionBasisIds)
-    working.requestContext = { ...live.requestContext }
-    working.ordinaryRequestObservations = new Map(live.ordinaryRequestObservations)
-    return working
+/** Cost fix S2 (design section 11.10; review F1): an indexed attempt computes on a detached working
+ * state. Every container the live policy holds (Map, Set, array, plain object), and each container
+ * directly inside one, is copied, so no in-place write reaches the live state before the attempt's one
+ * synchronous publication. Publication then writes each copy back into its own original, so every
+ * holder keeps its identity; a field the attempt REPLACED is assigned, as on the full read. Not
+ * copied: the output-authority graph (immutable and only ever replaced, cost fix D4), the shared
+ * counter registry, and the message-ref maps, which the read replaces before any use. */
+const NOT_COPIED: ReadonlySet<PropertyKey> = new Set(["outputAuthority", "ordinaryCounters", "messageRefs"])
+const plainObject = (value: object) => {
+    const proto = Object.getPrototypeOf(value)
+    return proto === Object.prototype || proto === null
 }
-function mergeInto(target: unknown, source: unknown): boolean {
-    if (target instanceof Map && source instanceof Map) {
-        target.clear()
-        for (const [key, value] of source) target.set(key, value)
-        return true
-    }
-    if (target instanceof Set && source instanceof Set) {
-        target.clear()
-        for (const value of source) target.add(value)
-        return true
-    }
-    if (Array.isArray(target) && Array.isArray(source)) {
-        target.splice(0, target.length, ...source)
-        return true
-    }
-    if (target && source && typeof target === "object" && typeof source === "object") {
-        for (const key of Object.keys(target)) if (!(key in source)) delete (target as Record<string, unknown>)[key]
-        Object.assign(target, source)
-        return true
-    }
-    return false
+type Originals = WeakMap<object, object>
+function copyContainer(value: unknown, originals: Originals, depth: number): unknown {
+    if (depth <= 0 || value === null || typeof value !== "object" || Object.isFrozen(value)) return value
+    let copy: object
+    if (value instanceof Map) copy = new Map([...value].map(([key, item]) => [key, copyContainer(item, originals, depth - 1)]))
+    else if (value instanceof Set) copy = new Set(value)
+    else if (Array.isArray(value)) copy = value.map((item) => copyContainer(item, originals, depth - 1))
+    else if (plainObject(value)) {
+        const descriptors = Object.getOwnPropertyDescriptors(value)
+        for (const descriptor of Object.values(descriptors))
+            if ("value" in descriptor) descriptor.value = copyContainer(descriptor.value, originals, depth - 1)
+        copy = Object.create(Object.getPrototypeOf(value), descriptors)
+    } else return value
+    originals.set(copy, value)
+    return copy
 }
-/** Replaced fields are assigned; copied containers are merged into the live ones, so any holder
- * keeps their identity. Runs synchronously after admission, with no await before it. */
-function publishPolicy(live: Policy, working: Policy) {
+/** Write a copy back into its original, recursively; returns the value the holder keeps. */
+function writeBack(value: unknown, originals: Originals): unknown {
+    if (value === null || typeof value !== "object") return value
+    const original = originals.get(value)
+    if (!original) return value
+    if (original instanceof Map && value instanceof Map) {
+        for (const key of [...original.keys()]) if (!value.has(key)) original.delete(key)
+        for (const [key, item] of value) original.set(key, writeBack(item, originals))
+    } else if (original instanceof Set && value instanceof Set) {
+        original.clear()
+        for (const item of value) original.add(item)
+    } else if (Array.isArray(original) && Array.isArray(value)) {
+        original.splice(0, original.length, ...value.map((item) => writeBack(item, originals)))
+    } else {
+        const target = original as Record<string, unknown>, source = value as Record<string, unknown>
+        for (const key of Object.keys(target)) if (!Object.hasOwn(source, key)) delete target[key]
+        for (const key of Object.keys(source)) {
+            const descriptor = Object.getOwnPropertyDescriptor(source, key)!
+            if ("value" in descriptor) target[key] = writeBack(descriptor.value, originals)
+        }
+    }
+    return original
+}
+function detachPolicy(live: Policy): { working: Policy; originals: Originals } {
+    const originals: Originals = new WeakMap()
+    const descriptors = Object.getOwnPropertyDescriptors(live) as Record<PropertyKey, PropertyDescriptor>
+    for (const key of Reflect.ownKeys(descriptors)) {
+        const descriptor = descriptors[key]
+        if ("value" in descriptor && !NOT_COPIED.has(key)) descriptor.value = copyContainer(descriptor.value, originals, 2)
+    }
+    // Created, not assigned (CP-046 forbids replacing contextAwareness); its copy is written back.
+    return { working: Object.create(Object.getPrototypeOf(live), descriptors) as Policy, originals }
+}
+/** Synchronous, after admission: copies go back into their originals; replaced fields are assigned. */
+function publishPolicy(live: Policy, working: Policy, originals: Originals) {
     for (const key of Reflect.ownKeys(working)) {
-        const next = (working as unknown as Record<PropertyKey, unknown>)[key]
-        const previous = (live as unknown as Record<PropertyKey, unknown>)[key]
-        if (next === previous) continue
-        if (DETACHED_CONTAINERS.has(key) && previous !== undefined && next !== undefined && mergeInto(previous, next)) continue
-        if ("value" in Object.getOwnPropertyDescriptor(working, key)!)
-            (live as unknown as Record<PropertyKey, unknown>)[key] = next
+        const descriptor = Object.getOwnPropertyDescriptor(working, key)!
+        if (!("value" in descriptor)) continue
+        const next = descriptor.value, previous = (live as unknown as Record<PropertyKey, unknown>)[key]
+        const original = next !== null && typeof next === "object" ? originals.get(next) : undefined
+        if (original !== undefined && original === previous) { writeBack(next, originals); continue }
+        if (next !== previous) (live as unknown as Record<PropertyKey, unknown>)[key] = next
+    }
+}
+
+/** A detached attempt wrote live state (test guard only). Never a miss: it always surfaces. */
+export class IcmV2LiveWriteViolation extends Error {
+    constructor(readonly path: string) {
+        super(`ICM row index attempt wrote live policy state before publication (test guard): ${path}`)
+        this.name = "IcmV2LiveWriteViolation"
+    }
+}
+const liveWriteViolations: string[] = []
+let stageBPlant: ((live: Policy, working: Policy) => void) | undefined
+/** Test-only: run at the start of an indexed attempt's detached computation (a deliberate live write
+ * here is what the guard must catch, miss or no miss). */
+export function plantStageBForTests(plant?: (live: Policy, working: Policy) => void): void {
+    if (!rawFreezeActive()) throw new Error("plantStageBForTests is test-only")
+    stageBPlant = plant
+}
+/** Test-only: violations recorded since the last call, including any a caller swallowed. */
+export function takeLiveWriteViolationsForTests(): string[] { return liveWriteViolations.splice(0) }
+/** One detached attempt over `live`, for a consumer of an indexed read (render). `publish` writes
+ * the attempt's state into `live`; `discard` drops it. Both run the test guard. */
+export function detachedAttempt(live: Policy, root: object = live) {
+    const before = rawFreezeActive() ? liveFingerprint(root) : undefined
+    const { working, originals } = detachPolicy(live)
+    const guard = () => {
+        if (before === undefined) return
+        const changed = firstDifference(before, liveFingerprint(root))
+        if (changed) { liveWriteViolations.push(changed); throw new IcmV2LiveWriteViolation(changed) }
+    }
+    let published = false
+    return {
+        working,
+        publish() { guard(); publishPolicy(live, working, originals); published = true },
+        /** Drop the attempt. After a publication there is nothing left to discard. */
+        discard() { if (!published) guard() },
     }
 }
 /** Test-only witness that a detached attempt wrote nothing live. Accessors are not invoked. */
@@ -316,6 +364,10 @@ function stagedBlockIds(policy: Policy): ReadonlySet<number> | undefined {
     }
     return ids
 }
+const sameIds = (a: ReadonlySet<number> | undefined, b: ReadonlySet<number> | undefined) =>
+    (a?.size ?? 0) === (b?.size ?? 0) && [...(a ?? [])].every((id) => b!.has(id))
+/** The detached attempt of one indexed read, so its exceptional exits run the test guard. */
+interface AttemptHolder { attempt?: ReturnType<typeof detachedAttempt> }
 const MISSED = Symbol("icm-row-index-miss")
 /** observeBlockHighWater's own predicate: whether reading this view would raise the high-water. */
 const raisesHighWater = (state: { readonly blockLabelHighWater: number }, view: Pick<CoreView, "records">) =>
@@ -350,16 +402,25 @@ export async function readPolicyView(
 ): Promise<PolicyRead> {
     if (rows?.available(sessionID)) {
         const ledger = createMissLedger()
+        const holder: AttemptHolder = {}
         let read: PolicyRead | typeof MISSED | undefined
         try {
-            read = await readOnce(core, sessionID, slot, config, logger, boundary, current, operation, pricing, admitSuspended, { rows, ledger })
+            read = await readOnce(core, sessionID, slot, config, logger, boundary, current, operation, pricing, admitSuspended, { rows, ledger, holder })
         } catch (error) {
+            // F1: the test guard runs on every exit of a detached attempt, and its violation is
+            // never mistaken for a miss, even when the attempt also missed.
+            if (error instanceof IcmV2LiveWriteViolation) throw error
+            holder.attempt?.discard()
             if (!attemptMissed(ledger, error)) throw error
             read = MISSED
             logger.debug("ICM row index attempt discarded", { attempt: "discarded", cause: String(error),
                 misses: ledger.misses.slice(0, 4) })
         }
-        if (read !== MISSED && read) return read
+        if (read !== MISSED && read) {
+            // F2: from here on a consumer's read of an unloaded leaf throws as well as recording.
+            ledger.strict = true
+            return read
+        }
         if (read === MISSED) {
             const first = ledger.misses[0]
             rows.disable(sessionID, first ? `${first.rowID} ${first.field}` : "IcmV2UnloadedBody")
@@ -379,7 +440,7 @@ async function readOnce(
     operation: IcmV2Application | undefined,
     pricing: boolean,
     admitSuspended: boolean,
-    index?: { readonly rows: RowSource; readonly ledger: MissLedger },
+    index?: { readonly rows: RowSource; readonly ledger: MissLedger; readonly holder: AttemptHolder },
 ): Promise<PolicyRead | typeof MISSED | undefined> {
     const policy = slot.policy
     const ready = () => {
@@ -395,12 +456,14 @@ async function readOnce(
     let bodies: readonly StoredRow[]
     let unscoped: CoreView
     let selectedBoundary: IcmV2Boundary
+    // The demand's policy inputs; admission below declines this indexed attempt if they moved.
+    const demandedPrepared = slot.preparedPopulation, demandedStaged = index ? stagedBlockIds(policy) : undefined
     if (index) {
         const hydrated = await index.rows.hydrate({
             sessionID,
             view: async (selected) => (await core.view(sessionID, { presented: false, boundary: selected, bodies: true })) as unknown as View,
             select: (newest) => selectPolicyBoundary(slot.boundary, newest?.model as IcmV2Boundary | undefined, boundary),
-            demand: { prepared: slot.preparedPopulation?.intervals, stagedBlockIds: stagedBlockIds(policy) },
+            demand: { prepared: demandedPrepared?.intervals, stagedBlockIds: demandedStaged },
             check: () => {
                 ready()
                 if (current && !current()) throw new Error("ICM policy preparation was superseded")
@@ -537,11 +600,20 @@ async function readOnce(
     }
     if (current && !current()) throw new Error("ICM policy preparation was superseded")
     ready()
+    // F2: the demand was computed before the awaits. If another action has since staged or unstaged a
+    // plan, or a new preparation moved the prepared intervals, the prefetched set may not cover what
+    // this policy reads: decline this indexed attempt (a full read, the index stays enabled).
+    if (index && (slot.preparedPopulation !== demandedPrepared || !sameIds(demandedStaged, stagedBlockIds(policy)))) {
+        logger.debug("ICM row index attempt declined; the staged plan or prepared population moved during hydration")
+        return undefined
+    }
     // Admitted. An indexed attempt computes on a detached working state and a local record of the
     // slot fields; the full read keeps today's in-place writes.
     const live = policy
-    const before = index && rawFreezeActive() ? liveFingerprint({ policy: live, slot }) : undefined
-    const target = index ? detachPolicy(live) : live
+    const attempt = index ? detachedAttempt(live, { policy: live, slot }) : undefined
+    if (index) index.holder.attempt = attempt
+    const target = attempt ? attempt.working : live
+    if (attempt) stageBPlant?.(live, target)
     const writes: SlotWrites = {}
     applyPolicyHistory(target, ownerState, slot.ownerState)
     writes.ownerState = ownerState
@@ -685,16 +757,14 @@ async function readOnce(
         mapped,
         history,
         policyGraph,
+        ...(index ? { indexed: { missed: () => index.ledger.misses.length > 0,
+            disable: (reason: string) => index.rows.disable(sessionID, reason) } } : {}),
     }
     writes.queueBasis = target.stagedOps.length ? basis : null
-    if (index) {
-        if (before !== undefined) {
-            const changed = firstDifference(before, liveFingerprint({ policy: live, slot }))
-            if (changed) throw new Error(`ICM row index attempt wrote live policy state before publication (test guard): ${changed}`)
-        }
+    if (attempt) {
         // The ledger check: an attempt that read any unloaded leaf publishes nothing.
-        if (index.ledger.misses.length) return MISSED
-        publishPolicy(live, target)
+        if (index!.ledger.misses.length) { attempt.discard(); return MISSED }
+        attempt.publish()
     }
     for (const seq of mapped.skippedCompanions)
         logger.warn("ICM imported companion skipped; its current row shape does not prove a pair", {

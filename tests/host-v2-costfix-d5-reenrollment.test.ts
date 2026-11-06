@@ -78,16 +78,16 @@ test("D5-A: a warm slot whose records are current re-establishes only the readin
         h.clearCalls()
         await h.services.prepareRestoreSelection(next)
         const fast = h.services.select(f.sessionID, { kind: "preparation", facts: next })
-        const fastCalls = { ...h.calls }
+        const fastCalls = { ...h.calls }, fastReads = h.policyReads()
         assert.ok(fastCalls.view > 0, "the counter is re-derived from current Core facts, not reused")
-        assert.equal(fastCalls.allBodies, 0, "records proved current: no full history read")
+        assert.equal(fastReads, 0, "records proved current: no full history read")
         // Control: the same facts with the warm proof dropped take the full record branch.
         h.services.invalidateSelection(f.sessionID)
         h.clearCalls()
         const control = { ...next }
         await h.services.prepareRestoreSelection(control)
         const full = h.services.select(f.sessionID, { kind: "preparation", facts: control })
-        assert.ok(h.calls.allBodies > 0, "calibration: the full derive reads all bodies on this fixture")
+        assert.ok(h.policyReads() > 0, "calibration: the full derive reads all bodies on this fixture")
         assert.equal(full.counter.kind, fast.counter.kind)
         assert.deepEqual([...full.suppressed].sort(), [...fast.suppressed].sort(), "same suppression from both arms")
         const sample = "The selection counts this evidence with the arithmetic the reading selects.", pair = ["first evidence", "second evidence"]
@@ -156,12 +156,12 @@ async function appliedWriteThenNext(between?: (h: Awaited<ReturnType<typeof crea
         assert.ok(written[0].records.length > 0 && written[0].records.every((record: any) =>
             record.kind === "replace" && record.field === "tool.input" && record.meta?.kind === "applied-call"), "an actual applied-call input write")
         await between?.(h)
-        h.calls.allBodies = 0
+        const reads0 = () => h.calls.allBodies + (h.services.rowIndex?.stats().hydrations ?? 0); let base = reads0()
         await h.prepare("msg_d5_next")
-        const reads = h.calls.allBodies
-        h.calls.allBodies = 0
+        const reads = reads0() - base
+        base = reads0()
         await h.prepare("msg_d5_after")
-        return { reads, settled: h.calls.allBodies }
+        return { reads, settled: reads0() - base }
     } finally { await h.close() }
 }
 test("D5-C: ICM's real applied-call input write keeps the next preparation off full history; a real application does not", async () => {

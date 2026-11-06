@@ -1,4 +1,5 @@
 import type { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import type { LLMRequest } from "@opencode/ai/effect"
 import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
@@ -24,7 +25,7 @@ import { loadContextRuntime } from "./capability"
 import { enrollmentReading, loadIcmV2State, pendingIcmV2Normalizations } from "./loaded-state"
 import type { IcmV2OwnerSession } from "./owner"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, View } from "./owner-contract"
-import { readPolicyView, selectPolicyBoundary } from "./policy-view"
+import { detachedAttempt, IcmV2LiveWriteViolation, readPolicyView, selectPolicyBoundary } from "./policy-view"
 import { reconcileIcmV2Phases, refreshIcmV2CriticalOnOverflowFigure } from "./phases"
 import { policyRecords, readPolicyRecordGraph } from "./records/read"
 import { recordsToolBridge } from "./records/tool-bridge"
@@ -41,7 +42,10 @@ import { refreshAccountingFacts, observeAccountingTemplate } from "./accounting-
 import { restoreRetirementFacts } from "./restoration-facts"
 import { clearLanePoison, isLanePoisoned } from "../../state/mutation-lane"
 import { createWithholdingRecovery, type SessionChanges } from "./withholding-recovery"
-import { createRowIndex, type RowIndexChanges, type RowSource, type SessionChangesRevision } from "./row-index"
+import { createRowIndex, lateReadPoint, missedError, type RowIndexChanges, type RowSource, type SessionChangesRevision } from "./row-index"
+
+/** A lifecycle restore consumer read an unloaded leaf of its indexed read (S2, review F2). */
+class RestoreConsumerMiss extends Error { constructor() { super("ICM lifecycle restore read an unloaded body; re-running on the full read") } }
 import { storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
 import { applyPolicyHistory, restoreSavedCurrency } from "./lifecycle"
 import { handoverBoundaryOf, readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
@@ -212,6 +216,9 @@ export function createIcmV2DriverServices(options: {
     changesRevision?: SessionChangesRevision
     /** Test seam: the row index's process budget. */
     rowIndexBudgetBytes?: number
+    /** Test seam: the row index's own S14 and body reads, so I/O tests can tell them from other consumers'.
+     * Production leaves it unset: the index uses `changes` and Core's decoded `bodies`. */
+    rowIndexIO?: { readonly changes?: RowIndexChanges; readonly bodies?: (id: Session.ID, ids: readonly SessionMessage.ID[]) => Promise<readonly unknown[]> }
     /** Forward to the activation's real reconciler, after accounting observes the application.
      * A closure may resolve that reconciler after assembly has constructed it. */
     applied: IcmV2Accounting["applied"]
@@ -228,8 +235,8 @@ export function createIcmV2DriverServices(options: {
     const getState = (id: string) => getSlot(id).policy!
     // Cost fix S2: one stored-row index per activation, only on a host with both S14 seams.
     const rows: RowSource | undefined = options.changes && options.changesRevision ? createRowIndex({
-        changes: options.changes as unknown as RowIndexChanges, changesRevision: options.changesRevision,
-        bodies: (id, ids) => context.bodies(id, ids, { presented: false }), logger, budgetBytes: options.rowIndexBudgetBytes,
+        changes: options.rowIndexIO?.changes ?? options.changes as unknown as RowIndexChanges, changesRevision: options.changesRevision,
+        bodies: options.rowIndexIO?.bodies ?? ((id, ids) => context.bodies(id, ids, { presented: false })), logger, budgetBytes: options.rowIndexBudgetBytes,
     }) : undefined
     const kernel = createIcmV2Accounting({ context, getSlot, config, logger, ordinaryCounters: options.ordinaryCounters, rows })
     const recoveryPrepared = new WeakSet<PreRenderFacts>()
@@ -472,27 +479,28 @@ export function createIcmV2DriverServices(options: {
             if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy render was superseded")
             // The read-dependent section below recomputes every value it writes from `view`, so a
             // late miss (a consumer reading an unloaded leaf) re-runs it once on a full read (S2).
-            const fromRead = (view: Awaited<ReturnType<typeof read>>) => {
-            overflowMetadata(policy, view)
-            const census = policy.overflowEventThisStep ? floorCensusAt(event.sessionID,
+            const fromRead = (view: Awaited<ReturnType<typeof read>>, state: typeof policy) => {
+            if (view.indexed) lateReadPoint("render", view.rawMessages)
+            overflowMetadata(state, view)
+            const census = state.overflowEventThisStep ? floorCensusAt(event.sessionID,
                 Math.min(facts.revision, view.basis.view.revision), event.assistantMessageID) : undefined
             if (census && census.selectedCount > 0) {
                 // v1 refreshes critical severity after NEW withholding, not a queue-only event.
-                refreshIcmV2CriticalOnOverflowFigure(policy, config, log, renderFigure,
-                    getEffectiveInputBoundary(policy, { ...config, compactionAuto: false }))
+                refreshIcmV2CriticalOnOverflowFigure(state, config, log, renderFigure,
+                    getEffectiveInputBoundary(state, { ...config, compactionAuto: false }))
             }
             if (refreshFigure) {
                 // Proof/adoption already happened. This is a fresh figure, not a policy
                 // reconciliation: no beginNoticePreparation, phase/step clock or grant.
-                overflowProjection(policy, config, facts, renderFigure ?? null, census)
-            } else if (currentFigure !== undefined) overflowProjection(policy, config, facts, currentFigure, census)
+                overflowProjection(state, config, facts, renderFigure ?? null, census)
+            } else if (currentFigure !== undefined) overflowProjection(state, config, facts, currentFigure, census)
             messages = view.messages
             result.messages = messages
             result.active = view.active
             let regionActive: Map<string, ActiveAsyncRegion> | undefined
             const hasRegion = [...view.classifications.values()].some((value) => value.kind === "classified")
             if (capabilities.prune || capabilities.distill) {
-                const regions = buildAsyncRegionContext(policy, view.rawMessages, view.classifications, view.snapshot)
+                const regions = buildAsyncRegionContext(state, view.rawMessages, view.classifications, view.snapshot)
                 result.regions = { context: regions, deliverySteps: view.chronology.stepAtMessage }
                 regionActive = new Map()
                 for (const [id, verdict] of view.classifications) {
@@ -503,7 +511,7 @@ export function createIcmV2DriverServices(options: {
                 }
             } else if (!hasRegion) regionActive = new Map()
             if (capabilities.anyStageTool) {
-                const topology = buildTopologyView({ state: policy, presented: messages, raw: view.rawMessages,
+                const topology = buildTopologyView({ state, presented: messages, raw: view.rawMessages,
                     activeTable: view.active, activeBlocks: view.snapshot.view.activeBlocks,
                     callbacks: callbackVerdictsFrom(view.classifications), regionActive,
                     enabled: { prune: capabilities.prune, distill: capabilities.distill },
@@ -511,23 +519,36 @@ export function createIcmV2DriverServices(options: {
                     protectedDistilledOutputs: config.protectedDistilledOutputs,
                     protectedCompressedBlocks: config.protectedCompressedBlocks,
                     toolStepByPart: toolStepsByPartKey(view.chronology), omitBodyProtected: checkpoint,
-                    noticeDelivery: effectiveDelivery(policy.requestContext) })
+                    noticeDelivery: effectiveDelivery(state.requestContext) })
                 result.topology = topology.block
                 if (topology.fixedCause !== undefined)
-                    log.debug("Topology fixed tier withheld", { cause: topology.fixedCause, currentStep: policy.currentStep })
-                if (management) policy.observationSpine = topology.spine
+                    log.debug("Topology fixed tier withheld", { cause: topology.fixedCause, currentStep: state.currentStep })
+                if (management) state.observationSpine = topology.spine
             }
             }
-            fromRead(view)
-            if (view.lateMiss()) {
+            // S2 (review F2): a consumer of an indexed read computes on a detached state and publishes it
+            // only on a normal exit with no miss. Any miss, thrown or recorded, discards the attempt and
+            // re-runs this section once on a full read; nothing built from a placeholder is kept.
+            let missed = false
+            if (view.indexed) {
+                const attempt = detachedAttempt(policy)
+                try { fromRead(view, attempt.working); missed = view.lateMiss() } catch (error) {
+                    if (error instanceof IcmV2LiveWriteViolation) throw error
+                    attempt.discard()
+                    if (!view.lateMiss() && !missedError(error)) throw error
+                    missed = true
+                }
+                if (missed) attempt.discard()
+                else attempt.publish()
+            } else fromRead(view, policy)
+            if (missed) {
                 rows?.disable(event.sessionID, "render consumer")
+                result.regions = undefined; result.topology = undefined; result.active = undefined
                 view = await read(true)
                 if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy render was superseded")
-                result.regions = undefined; result.topology = undefined; result.active = undefined
-                fromRead(view)
+                fromRead(view, policy)
             }
-        }
-        capturePresentationCoordinate(policy, messages)
+        }        capturePresentationCoordinate(policy, messages)
         // D, after every owned await, governs accumulation. N/P governs capacity only.
         result.accumulationAnchor = accumulationAnchorFor(policy, policy.contextAwareness.lastTokenCount)
         return result
@@ -567,14 +588,23 @@ export function createIcmV2DriverServices(options: {
                 for (const full of [false, true]) {
                 const read = await readPolicyView(context, id, entry, config, logger.forSession(id), undefined, undefined, undefined, false, false,
                     full ? undefined : rows)
+                try {
+                if (read.indexed) lateReadPoint("restore", read.rawMessages)
                 refreshAccountingFacts(entry, read.basis.view)
                 observeAccountingTemplate(entry.accounting!, read.basis.view.template, read.basis.revision, read.basis.view.state)
                 const facts = restoreSelection.preparation(id)
                 // The equal-revision preparation will not repair these facts again.
                 // Reuse the cold reader's scoped product metadata, not another Core read.
                 await restoreRetirementFacts(entry.accounting!, read.basis.view, enrollmentReading(read.basis.view, facts?.reading))
+                // F2: restoration work (it can commit) is never dispatched from a read a consumer missed.
+                if (read.lateMiss()) throw new RestoreConsumerMiss()
                 if (facts) await kernel.restoreWork({ ...facts, reading: enrollmentReading(read.basis.view, facts.reading) }, entry, read)
                 if (!read.lateMiss()) break
+                } catch (error) {
+                    // Every exit with a miss re-runs restoration once on a full read; other errors propagate.
+                    if (full || !read.indexed || error instanceof IcmV2LiveWriteViolation ||
+                        !(error instanceof RestoreConsumerMiss || read.lateMiss() || missedError(error))) throw error
+                }
                 rows?.disable(id, "lifecycle restore consumer")
                 }
             },

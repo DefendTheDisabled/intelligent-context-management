@@ -230,3 +230,76 @@ test("S2 demand: section 11.4's D from metadata alone", () => {
     // a7: last prepared interval; a8: changed; a9: skipped and staged; a10: staged block; a11: retired omission.
     assert.equal(wanted.has("a3"), false, "an omitted, settled, unchanged ordinary row stays a skeleton")
 })
+
+/** A collectable-or-not witness (review F3): `--expose-gc` set at runtime, gc reached through a fresh context. */
+async function collect() {
+    const v8 = await import("node:v8"), vm = await import("node:vm")
+    v8.setFlagsFromString("--expose-gc")
+    const gc = vm.runInNewContext("gc") as () => void
+    for (let pass = 0; pass < 4; pass++) { await new Promise<void>((resolve) => setImmediate(resolve)); gc() }
+}
+test("S2 retention (F3): an evicted, disabled or reset index is collectable after a refresh; distinct-session churn keeps only what the budget holds", async () => {
+    const s = store(history(40))
+    const size = rowIndexEntry(assistant("a0", 2), 2).bytes * 41
+    const manager = createRowIndex({
+        changes: s.source.changes, changesRevision: async () => ({ revision: await s.source.capture("ses_log" as any) }),
+        bodies: async (_s, ids) => ids.flatMap((id) => s.rows.has(id) ? [structuredClone(s.rows.get(id)!)] : []),
+        logger: { forSession: () => ({ debug() {}, warn() {} }) } as any, budgetBytes: Math.ceil(size * 1.3 * 4),
+    })
+    // A refreshed then disabled index: its refresh job's value must not keep the entries reachable.
+    assert.ok(await manager.hydrate(s.input("ses_disabled")))
+    s.insert(assistant("late", 100))
+    assert.ok(await manager.fresh("ses_disabled" as any))
+    const disabled = new WeakRef(manager.entries("ses_disabled")!)
+    manager.disable("ses_disabled", "test")
+    await collect()
+    assert.equal(disabled.deref(), undefined, "a disabled index's entries are released, not held by its settled refresh")
+    // Distinct-session churn past the budget: every evicted index is released.
+    const refs: WeakRef<object>[] = []
+    for (let k = 0; k < 12; k++) {
+        const sid = `ses_churn_${k}`
+        assert.ok(await manager.hydrate(s.input(sid)))
+        assert.ok(await manager.fresh(sid as any))
+        refs.push(new WeakRef(manager.entries(sid)!))
+    }
+    await collect()
+    const alive = refs.filter((ref) => ref.deref() !== undefined).length
+    const published = Array.from({ length: 12 }, (_, k) => manager.entries(`ses_churn_${k}`)).filter(Boolean).length
+    assert.ok(manager.stats().evictions >= 6, `the churn really evicted (${manager.stats().evictions})`)
+    assert.equal(alive, published, `only the indexes the budget still publishes are reachable (${alive} reachable, ${published} published)`)
+    assert.ok(published <= 6, `the budget bounds what stays published (${published})`)
+})
+test("S2 cold build (F4): one producer per session; waiters on a failed build decline; a disable during the final boundary view supersedes it", async () => {
+    const s = store(history(20))
+    let captures = 0, release!: () => void, resetNext = true
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const manager = createRowIndex({
+        changes: async (input) => {
+            if (input.after !== undefined && resetNext) { resetNext = false; await held; return { revision: "x", reset: true, entries: [] } }
+            return s.source.changes(input)
+        },
+        changesRevision: async () => { captures++; return { revision: await s.source.capture("ses_log" as any) } },
+        bodies: async (_s, ids) => ids.flatMap((id) => s.rows.has(id) ? [structuredClone(s.rows.get(id)!)] : []),
+        logger: { forSession: () => ({ debug() {}, warn() {} }) } as any,
+    })
+    const waiting = [manager.hydrate(s.input("ses_one")), manager.hydrate(s.input("ses_one")), manager.hydrate(s.input("ses_one"))]
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    release()
+    assert.deepEqual(await Promise.all(waiting), [undefined, undefined, undefined], "the failed build produced nothing for anyone")
+    assert.equal(captures, 1, "one producer: the waiters consumed its outcome instead of starting builders")
+    assert.equal(manager.stats().retainedBytes, 0, "no reservation survives")
+    assert.ok(await manager.hydrate(s.input("ses_one")), "a later action produces once more")
+    assert.equal(captures, 2)
+    // A disable during the build's final boundary view (its last await) supersedes the build.
+    let views = 0
+    const input: RowIndexHydrateInput = { ...s.input("ses_two"),
+        view: async (boundary) => {
+            const value = await s.input("ses_two").view(boundary)
+            if (++views === 2) manager.disable("ses_two", "test")
+            return value
+        },
+        select: (newest) => newest ? { providerID: "anthropic", id: "claude" } as any : "latest" }
+    assert.equal(await manager.hydrate(input), undefined, "the superseded build publishes nothing")
+    assert.equal(views, 2, "test premise: the final boundary view ran")
+    assert.equal(manager.entries("ses_two"), undefined)
+})

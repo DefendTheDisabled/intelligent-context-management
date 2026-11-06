@@ -10,6 +10,7 @@ import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { Activation } from "../lib/host/v2/activation"
 import { assembleIcmV2Driver } from "../lib/host/v2/assembly"
 import { createIcmV2DriverServices } from "../lib/host/v2/driver-services"
+import { takeLiveWriteViolationsForTests } from "../lib/host/v2/policy-view"
 import type { IcmV2ContextEvent } from "../lib/host/v2/request-driver"
 import type { ContextDomain, PreRenderFacts, Reading } from "../lib/host/v2/owner-contract"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
@@ -338,7 +339,8 @@ export async function createA3Fixture(options: {
                 tailSeq: core.drive.snapshot().rows.at(-1)!.seq,
                 ...(mode === "late" ? { mode, target: step.projection.figure, rejected: { message: "fixture provider rejection" } } : { mode }) })
         },
-        close: async () => { try { await runtime.dispose() } finally { restoreBinding() } },
+        close: async () => { try { await runtime.dispose() } finally { restoreBinding() }
+            assert.deepEqual(takeLiveWriteViolationsForTests(), [], "no indexed attempt wrote live policy state before publication") },
     }
 }
 

@@ -1,0 +1,246 @@
+/**
+ * Cost fix S2, code-review fixes (review db5078f3, F1-F6), through the real driver services and the C0 fake Core:
+ *   F1  a discarded attempt never writes the incoming policy (the withheld-output map included); the
+ *       live-write guard survives a miss;
+ *   F2  once a read has returned, a consumer's read of an unloaded leaf throws; every consumer exit with
+ *       a miss (thrown, swallowed then thrown, or swallowed) discards and re-runs once on a full read;
+ *       a demand whose policy inputs moved during hydration declines without disabling the index;
+ *   F5  only physical absence earns an absent stamp in R-89's capture-first baseline;
+ *   F6  a declined cold index action reuses its census instead of a third metadata head.
+ * F3/F4 (retention, single producer) are in host-v2-costfix-s2-row-index; the withholding and floor
+ * consumer arms are in host-v2-a7-presentation and host-v2-floor.
+ */
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
+import { IcmV2LiveWriteViolation, plantStageBForTests, readPolicyView, takeLiveWriteViolationsForTests } from "../lib/host/v2/policy-view"
+import { IcmV2UnloadedBody, plantDemandGapForTests, plantLateReadForTests, unloadedLeaves } from "../lib/host/v2/row-index"
+import { firstPullStamps } from "../lib/host/v2/withholding-recovery"
+import { mapRows, type StoredRow } from "../lib/host/v2/evidence"
+import { harness, id, initialRows, row } from "./host-v2-services-fixture"
+import { WORK, close, compressed, fixture, managementRender, rows } from "./host-v2-costfix-s2-scene"
+
+/** Read one unloaded leaf of a mapped skeleton (a text, reasoning or tool body the index did not load). */
+function readUnloadedLeaf(messages: readonly unknown[]): void {
+    for (const message of messages as { parts: Record<string, any>[] }[])
+        for (const part of message.parts) {
+            const own = unloadedLeaves(part)
+            if (own?.length) { void part[own[0]]; return }
+            const state = part.state && unloadedLeaves(part.state)
+            if (state?.length) { void part.state[state[0]]; return }
+        }
+    throw new Error("test premise: the indexed read holds a skeleton")
+}
+async function read(h: Awaited<ReturnType<typeof fixture>>, sid: string) {
+    const entry = h.owner.sessions.get(sid as never)!
+    return readPolicyView(h.context as never, sid as never, entry as never, h.config, h.logger, undefined, undefined, undefined, false, true,
+        h.services.rowIndex)
+}
+
+test("S2 F1: a discarded attempt leaves the incoming withheld-output map's contents and identity; an empty-ledger attempt publishes its cleanup", async () => {
+    let failFull = false
+    const h = await fixture(true, { bodies: (next) => async (...args) => {
+        if (failFull && args[1] === undefined) { failFull = false; throw new Error("planted full-read failure") }
+        return next(...args)
+    } })
+    try {
+        const sid = await compressed(h)
+        await managementRender(h, "build")
+        const live = h.owner.sessions.get(sid as never)!.policy!
+        // A withholding record on an omitted call: the renderer's obsolete-withholding cleanup deletes its metadata.
+        const head = await h.context.view(sid as never, { presented: false })
+        const written = await h.context.commit(sid as never, { base: head.revision, author: { kind: "operator" }, records: [{
+            id: "s2-f1-wh", kind: "replace", target: { messageID: id("s2_5"), callID: "call_s2_5" }, field: "tool.output",
+            value: "[withheld]", recoverable: true,
+            meta: { v: 2, kind: "withholding", tier: "storage-only", withheldTokens: 50, counter: activeOrdinaryCounter(live).profileId } }] } as never)
+        assert.ok((written as { ok: boolean }).ok)
+        const entry = { tool: "read", tier: "storage-only", estimatedTokens: 50 } as never
+        const map = live.overflowWithheldOutputs
+        // Control: an empty-ledger indexed attempt publishes the cleanup's deletion into the same map.
+        map.set("call_s2_5", entry)
+        const published = await read(h, sid)
+        assert.equal(published.indexed, true)
+        assert.equal(live.overflowWithheldOutputs, map, "publication keeps the map's identity")
+        assert.equal(map.has("call_s2_5"), false, "the cleanup's deletion is published")
+        // A miss, then a failing full-read retry: nothing reaches the incoming map.
+        map.set("call_s2_5", entry)
+        plantDemandGapForTests((ids) => ids.filter((value) => value !== id(`s2_${WORK - 1}`)))
+        failFull = true
+        await assert.rejects(read(h, sid), /planted full-read failure/)
+        assert.equal(live.overflowWithheldOutputs, map, "identity survives the discard and the failed retry")
+        assert.equal(map.get("call_s2_5"), entry, "contents survive the discard and the failed retry")
+    } finally { await close(h) }
+})
+
+test("S2 F1: the live-write guard surfaces even when the attempt also missed; a write to the working state is not a violation", async () => {
+    for (const write of ["live", "working"] as const) {
+        const h = await fixture(true)
+        try {
+            const sid = await compressed(h)
+            await managementRender(h, "build")
+            plantDemandGapForTests((ids) => ids.filter((value) => value !== id(`s2_${WORK - 1}`)))
+            plantStageBForTests((live, working) => {
+                const target = write === "live" ? live : working
+                target.lastManagementSucceeded = !target.lastManagementSucceeded
+            })
+            if (write === "live") {
+                await assert.rejects(read(h, sid), IcmV2LiveWriteViolation)
+                assert.ok(takeLiveWriteViolationsForTests().some((path) => path.includes("lastManagementSucceeded")))
+            } else {
+                const fallback = await read(h, sid)
+                assert.equal(fallback.indexed, false, "the planted miss still fell back to the full read")
+                assert.deepEqual(takeLiveWriteViolationsForTests(), [])
+            }
+        } finally { plantStageBForTests(undefined); await close(h) }
+    }
+})
+
+test("S2 F2: after the read returns, a consumer's unloaded-leaf read throws and is recorded", async () => {
+    const h = await fixture(true)
+    try {
+        const sid = await compressed(h)
+        await managementRender(h, "build")
+        const result = await read(h, sid)
+        assert.equal(result.indexed, true)
+        assert.equal(result.lateMiss(), false)
+        assert.throws(() => readUnloadedLeaf(result.rawMessages), IcmV2UnloadedBody)
+        assert.equal(result.lateMiss(), true, "the miss is recorded as well as thrown")
+        assert.equal(result.basis.indexed?.missed(), true, "a retained basis carries the same miss proof")
+    } finally { await close(h) }
+})
+
+for (const mode of ["throw", "swallow-then-throw", "swallow", "ordinary", "none"] as const)
+    test(`S2 F2 render consumer: ${mode === "ordinary" ? "an ordinary error with no miss propagates" : mode === "none" ? "no miss, no retry" : `a late miss (${mode}) discards and re-runs once on a full read`}`, async () => {
+        const h = await fixture(true)
+        try {
+            await compressed(h)
+            await managementRender(h, "build")
+            let armed = mode !== "none"
+            plantLateReadForTests((consumer, messages) => {
+                if (consumer !== "render" || !armed) return
+                armed = false
+                if (mode === "ordinary") throw new Error("ordinary render failure")
+                if (mode === "throw") return readUnloadedLeaf(messages)
+                try { readUnloadedLeaf(messages) } catch { /* a consumer that swallows the throw */ }
+                if (mode === "swallow-then-throw") throw new Error("ordinary failure after a swallowed miss")
+            })
+            const before = h.services.rowIndex!.stats().fallbacks
+            h.clearCalls()
+            if (mode === "ordinary") {
+                await assert.rejects(managementRender(h, "late"), /ordinary render failure/)
+                assert.equal(h.services.rowIndex!.stats().fallbacks, before, "no miss: not converted into a fallback")
+                return
+            }
+            const { entry, rendered } = await managementRender(h, "late")
+            assert.ok(rendered.messages.length > 0)
+            assert.ok(entry.policy!.observationSpine, "the render published its topology")
+            if (mode === "none") {
+                assert.equal(h.calls.allBodies, 0)
+                assert.equal(h.services.rowIndex!.stats().fallbacks, before)
+            } else {
+                assert.equal(h.services.rowIndex!.stats().fallbacks, before + 1, "one discard")
+                assert.equal(h.calls.allBodies, 1, "one full-read re-run")
+            }
+        } finally { await close(h) }
+    })
+
+test("S2 F2: a demand whose policy inputs moved during hydration declines this attempt without disabling the index", async () => {
+    let armed = false
+    const h = await fixture(true, { view: (next) => async (...args) => {
+        const value = await next(...args)
+        if (armed && (args[1] as { bodies?: boolean }).bodies) {
+            armed = false
+            const slot = h.owner.sessions.get([...h.owner.sessions.keys()][0])!
+            // A new prepared-population value (here: absent rather than null) changes what the demand covered.
+            slot.preparedPopulation = (slot.preparedPopulation === null ? undefined : null) as never
+        }
+        return value
+    } })
+    try {
+        const sid = await compressed(h)
+        await managementRender(h, "build")
+        const slot = h.owner.sessions.get(sid as never)!
+        const before = h.services.rowIndex!.stats()
+        armed = true
+        const declined = await read(h, sid)
+        assert.equal(declined.indexed, false, "the moved demand took the full read")
+        assert.equal(h.services.rowIndex!.stats().fallbacks, before.fallbacks, "not a miss: no fallback is counted")
+        assert.equal(h.services.rowIndex!.available(sid), true, "the index stays enabled")
+        assert.ok(h.logs.some((text) => /staged plan or prepared population moved/.test(text)))
+        assert.equal((await read(h, sid)).indexed, true, "the next action is indexed again")
+    } finally { await close(h) }
+})
+
+test("S2 F5: R-89's first-pull stamps treat a held but unmapped row as present (baseline), and only a row the read lacks as absent", async () => {
+    const h = await harness(undefined, { rows: [...initialRows(),
+        row(20, "sys_note", "system", { text: "a control row that maps to no message" })], rowIndex: false })
+    try {
+        const sid = [...h.owner.sessions.keys()][0] ?? (await h.prepare()).sessionID
+        const view = await h.context.view(sid as never, { presented: false })
+        const raw = await h.context.bodies(sid as never, undefined, { presented: false })
+        const mapped = mapRows(sid as never, raw as unknown as StoredRow[], view.rows)
+        assert.ok(mapped.rowByID.has(id("sys_note") as never), "test premise: the read holds the row")
+        assert.ok(!mapped.messages.some((message) => message.info.id === id("sys_note")), "test premise: it maps to no message")
+        assert.equal(firstPullStamps(mapped, [id("sys_note")]), undefined, "a present, unmapped dependency takes the full baseline")
+        const absent = firstPullStamps(mapped, [id("never_stored")])
+        assert.ok(absent?.has(id("never_stored")), "a row the complete read lacks gets the absent stamp")
+        const mappedRow = firstPullStamps(mapped, [id("goal")])
+        assert.ok(mappedRow && mappedRow.get(id("goal")) !== absent!.get(id("never_stored")), "a mapped row gets its own digest")
+    } finally { await h.close() }
+})
+
+test("S2 F6 (R-87): a cold index action declined by an S14 reset reuses its census; it reads no more metadata heads than the full path", async () => {
+    const views: number[] = []
+    for (const rowIndex of [false, true]) {
+        let armed = false
+        const h = await harness((config) => { config.tools.settings.appliedCallPlaceholders = true }, {
+            rows: rows(), produceReadingAfterEnrollment: true, rowIndex,
+            // The index's build ends with a pull on its captured cursor: force that one to reset.
+            wrapChanges: (next) => (input) => next(armed && input.after !== undefined ? (armed = false, { ...input, after: "expired-cursor" }) : input),
+        })
+        try {
+            await compressed(h)
+            const slot = h.owner.sessions.get([...h.owner.sessions.keys()][0])!
+            const settled = { ...(await h.prepare()), revision: slot.accounting!.expectedRevision }
+            h.services.invalidateSelection(settled.sessionID)
+            h.clearCalls()
+            armed = rowIndex
+            await h.services.prepareRestoreSelection({ ...settled })
+            if (rowIndex) {
+                assert.ok(h.services.rowIndex!.stats().resets >= 1, "test premise: the cold build was reset")
+                assert.equal(h.services.rowIndex!.entries(settled.sessionID), undefined, "nothing partial was published")
+            }
+            views.push(h.calls.view)
+        } finally { await close(h) }
+    }
+    assert.equal(views[1], views[0], `metadata heads: full path ${views[0]}, declined index ${views[1]}`)
+    assert.ok(views[0] <= 2, `R-87: at most two metadata heads (${views[0]})`)
+})
+
+for (const mode of ["thrown-miss", "ordinary"] as const)
+    test(`S2 F2 lifecycle restore consumer: ${mode === "thrown-miss" ? "a late miss re-runs the restoration once on a full read" : "an ordinary error with no miss propagates"}`, async () => {
+        const h = await fixture(true)
+        try {
+            const sid = await compressed(h)
+            h.services.forget(sid as never)
+            h.owner.sessions.clear()
+            let armed = true, reached = false
+            plantLateReadForTests((consumer) => {
+                if (consumer !== "restore" || !armed) return
+                armed = false; reached = true
+                if (mode === "ordinary") throw new Error("ordinary restore failure")
+                throw new IcmV2UnloadedBody(id("s2_0"), "content.0.text")
+            })
+            if (mode === "ordinary") {
+                await assert.rejects(h.prepare(), /ordinary restore failure/)
+                assert.equal(h.services.rowIndex!.stats().fallbacks, 0)
+                return
+            }
+            h.clearCalls()
+            await h.prepare()
+            assert.equal(reached, true, "test premise: the cold restore read through the index")
+            assert.equal(h.services.rowIndex!.stats().fallbacks, 1, "one discard")
+            assert.ok(h.calls.allBodies >= 1, "the restoration re-ran on the full read")
+            assert.ok(h.owner.sessions.get(sid as never)?.policy, "the restored policy is published")
+        } finally { await close(h) }
+    })

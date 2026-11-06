@@ -12,7 +12,7 @@ import { restorePolicyHistory } from "./lifecycle"
 import { enrollmentReading, loadIcmV2State } from "./loaded-state"
 import type { MappedRows } from "./evidence"
 import { stableCanonicalJson } from "../../state/fingerprints"
-import { readPolicyView, type PolicyBasis, type RecordsSession } from "./policy-view"
+import { IcmV2LiveWriteViolation, readPolicyView, type PolicyBasis, type PolicyRead, type RecordsSession } from "./policy-view"
 import { commitFinishedGraph } from "./records/compile"
 import { liveWithholding, planWithholdingRecovery, storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
 import type { ContextDomain, PreRenderFacts, View } from "./owner-contract"
@@ -21,7 +21,7 @@ import type { RecordApplicationValued } from "./records/tool-bridge"
 import { refreshAccountingFacts, type AccountingFacts } from "./accounting-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
 import { readHandoverBoundary, scopeToHandover, commitRefusalMessage } from "./handover"
-import type { RowSource } from "./row-index"
+import { lateReadPoint, missedError, type RowSource } from "./row-index"
 
 /** Existing ACF S14 wire subset. Revisions are opaque; reset replaces the baseline.
  * Encoded rows are inspected only for dependency metadata, never retained. */
@@ -31,6 +31,17 @@ export type SessionChanges = (input: { sessionID: Session.ID; after?: string }) 
 }>
 /** S2: a consumer of an indexed basis read an unloaded leaf; re-run on the full read. */
 class RecoveryLateMiss extends Error { constructor() { super("ICM withholding recovery read an unloaded row body") } }
+/** A first-pull stamp needs a row the read holds but did not map to a message (a system/control row or
+ * a folded companion): its presence is not proof of absence, so the old full baseline proves it (F5). */
+class RecoveryNeedsBaseline extends Error { constructor() { super("ICM withholding recovery needs a full S14 baseline for an unmapped row") } }
+type Attempt = { read?: PolicyRead }
+let fencePlant: (() => void) | undefined
+/** Test-only: run `plant` once, at the start of the next pre-retirement publication fence, that is
+ * after a retirement plan exists and before its S14 pull (the boundary the fence protects). */
+export function plantPublicationFenceForTests(plant?: () => void): void {
+    if (process.env.ICM_TEST_RAW_FREEZE !== "1") throw new Error("plantPublicationFenceForTests is test-only")
+    fencePlant = plant
+}
 interface Dependencies { rows: Set<string>; children: Set<string> }
 interface Qualified extends Dependencies { cursor: string; recordRevision: number; model: string; metadata: ReadonlyMap<string, string> }
 const modelKey = (facts: PreRenderFacts) => JSON.stringify([facts.model.providerID, facts.model.id])
@@ -100,6 +111,19 @@ const dependencyMetadata = (mapped: MappedRows, id: string, byID?: ReadonlyMap<s
             return launch && part.type === "tool" ? [{ callID: part.callID, ...launch }] : []
         }) } : null)
 }
+/** R-89's capture-first stamps (S2): each row's digest from the complete read after the capture.
+ * Undefined when a row is HELD but maps to no message (a system/control row, a folded companion):
+ * mapped absence is not physical absence, so the caller takes the old full baseline (review F5).
+ * Only a row the read does not hold at all gets the absent stamp. */
+export function firstPullStamps(mapped: MappedRows, rows: Iterable<string>): Map<string, string> | undefined {
+    const byID = new Map(mapped.messages.map((message) => [message.info.id, message]))
+    const stamps = new Map<string, string>()
+    for (const row of rows) {
+        if (!byID.has(row) && mapped.rowByID.has(row as never)) return undefined
+        stamps.set(row, dependencyMetadata(mapped, row, byID))
+    }
+    return stamps
+}
 export function withholdingChangesAffect(change: Awaited<ReturnType<SessionChanges>>, known: Dependencies): boolean {
     if (change.reset) return true
     return change.entries.some(({ message }) => {
@@ -154,6 +178,7 @@ export function createWithholdingRecovery(options: {
         const cursor = known && priorLinksQualified && [...deps.rows].every((row) => known.metadata.has(row)) ? known.cursor : undefined
         const stamps = new Map([...deps.rows].map((row) => [row, dependencyMetadata(basis.mapped, row, byID)]))
         return async () => {
+            if (fencePlant) { const plant = fencePlant; fencePlant = undefined; plant() }
             if (!options.changes) throw new Error("ICM live withholding recovery requires the existing S14 session.changes capability")
             const change = scopeChanges(await options.changes({ sessionID: id, after: cursor }), basis.handoverBoundary)
             if (proof?.strict && cursor && withholdingChangesAffect(change, proof.strict))
@@ -180,16 +205,22 @@ export function createWithholdingRecovery(options: {
         async run(facts: PreRenderFacts, supplied?: View, admitted?: IcmV2Application, valid?: () => void): Promise<View | undefined> {
             // S2: a consumer that read an unloaded leaf of an indexed basis re-runs once on a full read,
             // before any commit was dispatched; a miss-caused error never leaves this coordinator.
-            try { return await runOnce(facts, supplied, admitted, valid) } catch (error) {
-                if (!(error instanceof RecoveryLateMiss)) throw error
+            const first: Attempt = {}
+            try { return await runOnce(facts, supplied, admitted, valid, { full: false, baseline: false }, first) } catch (error) {
+                if (error instanceof IcmV2LiveWriteViolation) throw error
+                if (error instanceof RecoveryNeedsBaseline) return runOnce(facts, supplied, admitted, valid, { full: false, baseline: true }, {})
+                // F2: every exit with a miss (thrown, recorded, or this coordinator's own check) re-runs once on a
+                // full read; an error with no miss propagates unchanged.
+                if (!first.read?.indexed || !(error instanceof RecoveryLateMiss || missedError(error) || first.read.lateMiss())) throw error
                 options.rows?.disable(facts.sessionID, "withholding recovery consumer")
-                return runOnce(facts, supplied, admitted, valid)
+                return runOnce(facts, supplied, admitted, valid, { full: true, baseline: false }, {})
             }
         },
         forget(id: string) { qualified.delete(id) },
         dispose() { qualified.clear() },
     }
-    async function runOnce(facts: PreRenderFacts, supplied?: View, admitted?: IcmV2Application, valid?: () => void): Promise<View | undefined> {
+    async function runOnce(facts: PreRenderFacts, supplied: View | undefined, admitted: IcmV2Application | undefined, valid: (() => void) | undefined,
+        mode: { readonly full: boolean; readonly baseline: boolean }, attempt: Attempt): Promise<View | undefined> {
             const warm = options.getSlot(facts.sessionID)
             const scoped = supplied && scopeToHandover(supplied, await readHandoverBoundary(context, facts.sessionID, supplied))
             if (scoped ? !hasWithholding(scoped) : !warm?.accounting?.withholdingIDs?.size) {
@@ -210,7 +241,7 @@ export function createWithholdingRecovery(options: {
                 // S2 (R-93 first-pull fold): with no cursor, capture S14's revision (no rows read) BEFORE the
                 // policy read, instead of a whole-history baseline. Its stamps then come from that complete
                 // read, and the captured cursor redelivers every insertion or update since the capture.
-                const captured = !cursor && !!options.rows
+                const captured = !cursor && !!options.rows && !mode.baseline
                 let change: Awaited<ReturnType<SessionChanges>> = captured ? { revision: await options.rows!.capture(facts.sessionID), reset: false, entries: [] }
                     : await changes({ sessionID: facts.sessionID, after: cursor })
                 current()
@@ -238,18 +269,23 @@ export function createWithholdingRecovery(options: {
                     slot.ownerState = loaded.state; slot.policy = restorePolicyHistory(loaded.state, facts.sessionID)
                 }
                 const read = await readPolicyView(context, facts.sessionID, slot, config, logger, facts.model, () => { current(); return true }, operation,
-                    false, false, options.rows)
+                    false, false, mode.full ? undefined : options.rows)
+                attempt.read = read
+                // F2: nothing this coordinator publishes (a qualification, a valuation, a commit) is built from a
+                // read a consumer has missed.
+                const unmissed = () => { if (read.lateMiss()) throw new RecoveryLateMiss() }
                 current()
                 const basis = read.basis, deps = dependencies(basis, facts.sessionID)
                 if (captured) {
                     // Stamps for the UNION of the dependencies and every launch row (proof.rows), from the
                     // complete read after the capture. A row the read lacks is absent there; a row it
                     // read only as a skeleton is a recorded miss, never an absent stamp.
-                    const byID = new Map(basis.mapped.messages.map((message) => [message.info.id, message]))
                     for (const message of basis.mapped.messages)
                         if (message.parts.some((part) => part.type === "tool" && asyncLaunchOf({ type: "tool", id: part.callID,
                             name: part.tool, state: part.state } as Parameters<typeof asyncLaunchOf>[0]))) observedLinks.add(message.info.id)
-                    for (const row of new Set([...deps.rows, ...observedLinks])) observed.set(row, dependencyMetadata(basis.mapped, row, byID))
+                    const stamps = firstPullStamps(basis.mapped, new Set([...deps.rows, ...observedLinks]))
+                    if (!stamps) throw new RecoveryNeedsBaseline()
+                    for (const [row, stamp] of stamps) observed.set(row, stamp)
                 }
                 // Keep the physical cursor/reset protocol, but qualify only this
                 // basis's raw segment. The response was captured before the raw read.
@@ -257,19 +293,22 @@ export function createWithholdingRecovery(options: {
                     if (entry.seq < basis.handoverBoundary) { observed.delete(entry.message.id); observedLinks.delete(entry.message.id) }
                 change = scopeChanges(change, basis.handoverBoundary)
                 const plan = planWithholdingRecovery(basis, { graph: basis.policyGraph.graph, regions: basis.policyGraph.regions }, slot.policy!, config, logger)
+                if (read.indexed) lateReadPoint("withholding", basis.mapped.messages)
                 if (!plan.retire.length) {
+                    unmissed()
                     qualified.set(facts.sessionID, { ...deps, cursor: change.revision,
                         metadata: retainedMetadata(deps, observed, change.reset),
                         recordRevision: basis.revision === warm?.accounting?.expectedRevision ? warm.accounting.recordRevision ?? basis.revision : basis.revision,
                         model: modelKey(facts) })
                     return supplied
                 }
+                unmissed()
                 const proof = retainedMetadata(deps, observed, change.reset)
                 const rawPublication = plan.rawRetire?.length ? publication(facts.sessionID, basis, plan.rawRetire,
                     { cursor: change.revision, rows: observedLinks, metadata: observed, strict: deps }) : undefined
                 const valued = await options.value(facts, basis, slot.ownerState, plan, operation, warm)
                 current()
-                if (read.lateMiss()) throw new RecoveryLateMiss()
+                unmissed()
                 // A raw/correlation edit need not move Core's record clock. Qualify
                 // the exact dependencies again before emitting a removal decision.
                 let fence = change
@@ -278,6 +317,7 @@ export function createWithholdingRecovery(options: {
                     delta: valued.delta, withholding: plan, purpose: "withholding-recovery",
                 }, { kind: "preparation" }, { operation,
                     beforeCommit: async () => {
+                        unmissed()
                         fence = rawPublication ? await rawPublication() : scopeChanges(await changes({ sessionID: facts.sessionID, after: change.revision }), basis.handoverBoundary)
                         current()
                         if (!rawPublication && withholdingChangesAffect(fence, deps))

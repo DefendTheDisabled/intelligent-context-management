@@ -16,6 +16,7 @@ import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
 import { createS14Fixture } from "./instruments/icm3-s14-fixture"
 import { createS14Log, rowIndexByDefault } from "./instruments/icm3-s14-log"
 import type { SessionChangesRevision } from "../lib/host/v2/row-index"
+import { takeLiveWriteViolationsForTests } from "../lib/host/v2/policy-view"
 
 export const id = (value: string) => `msg_${value}` as Reading["assistantMessageID"]
 export const usage = () => ({ input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } })
@@ -54,6 +55,11 @@ export interface ServicesFixture {
     core: ReturnType<typeof createFake>
     context: ContextDomain
     services: ReturnType<typeof createIcmV2DriverServices>
+    /** S2: the row index's own S14 pulls and body reads (not counted in `calls`). */
+    indexIO: { changes: number; bodies: number }
+    policyReads: () => number
+    historyReads: () => number
+    rowIndexOn: boolean
     applied: Pick<ReturnType<typeof createAppliedCallReconciler>, "status">
     drainAppliedJobs: () => Promise<void>
     owner: ReturnType<typeof createIcmV2Owner>
@@ -127,6 +133,10 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     const core = inputs.core ?? createFake(ownReading ? rows.filter((row) => row.message.id !== id("reading")) : rows,
         { sessionID, budgets: inputs.budgets, snapshot: inputs.snapshot })
     const calls = { view: 0, allBodies: 0, targetedBodies: 0, readings: 0, changes: 0 }, s14 = { firstPulls: 0, captures: 0 }
+    // S2: the row index's own S14 pulls and body reads are counted here, not in `calls`, so the existing
+    // I/O assertions keep meaning "other consumers' reads" (R-90's withholding pulls, a raw re-read).
+    const indexIO = { changes: 0, bodies: 0 }
+    let fromIndex = false
     const commits: Array<Parameters<ContextDomain["commit"]>[1]> = []
     const logs: string[] = [], dropped: number[] = []
     const details: { text: string; data: unknown }[] = []
@@ -145,10 +155,17 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     const ordinaryCounters = (inputs.wrapCounters ?? ((registry) => registry))(await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger }))
     const services = createIcmV2DriverServices({ context, config, logger, ordinaryCounters,
         ...(inputs.changes !== false && (inputs.rowIndex ?? rowIndexByDefault()) ? (() => {
-            const log = createS14Log(() => core.drive.snapshot().rows, { changes: (after) => { calls.changes++; if (after === undefined) s14.firstPulls++ },
+            const log = createS14Log(() => core.drive.snapshot().rows, { changes: (after) => {
+                if (fromIndex) { indexIO.changes++; return }
+                calls.changes++; if (after === undefined) s14.firstPulls++ },
                 capture: () => { s14.captures++ } })
-            return { changes: (inputs.wrapChanges ?? ((changes) => changes))(log.changes), changesRevision: inputs.wrapChangesRevision ? inputs.wrapChangesRevision(log.changesRevision) : log.changesRevision,
-                rowIndexBudgetBytes: inputs.rowIndexBudgetBytes }
+            const wrapChanges = inputs.wrapChanges ?? ((changes) => changes)
+            const indexChanges: typeof log.changes = (input) => { fromIndex = true; try { return log.changes(input) } finally { fromIndex = false } }
+            const wrapBodies = inputs.wrapBodies ?? ((bodies) => bodies)
+            const indexBodies = wrapBodies(async (...args) => { indexIO.bodies++; return core.domain.bodies(...args) })
+            return { changes: wrapChanges(log.changes), changesRevision: inputs.wrapChangesRevision ? inputs.wrapChangesRevision(log.changesRevision) : log.changesRevision,
+                rowIndexBudgetBytes: inputs.rowIndexBudgetBytes,
+                rowIndexIO: { changes: wrapChanges(indexChanges) as never, bodies: (id: typeof SESSION, ids: readonly any[]) => indexBodies(id, ids, { presented: false }) } }
         })() : {
         changes: inputs.changes === false ? undefined : (inputs.wrapChanges ?? ((changes) => changes))(createS14Fixture(() => core.drive.snapshot().rows, () => { calls.changes++ })),
         }),
@@ -238,10 +255,19 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     })
     const sources = (e: IcmV2ContextEvent) => new Map(e.messages.slice(0, 4).map((message, index) => [message,
         { row: index === 0 ? id("goal") : index < 3 ? id("body") : id("reading"), ...(index === 1 || index === 2 ? { item: 0 } : {}) }]))
-    const clearCalls = () => { calls.view = calls.allBodies = calls.targetedBodies = calls.readings = calls.changes = s14.firstPulls = s14.captures = 0 }
-    return { config, core, context, services, applied, drainAppliedJobs: async () => { await Promise.allSettled([...jobs]) },
+    const stat = () => services.rowIndex?.stats()
+    let hydrationsAtClear = 0, buildsAtClear = 0
+    const clearCalls = () => { calls.view = calls.allBodies = calls.targetedBodies = calls.readings = calls.changes = s14.firstPulls = s14.captures = 0
+        indexIO.changes = indexIO.bodies = 0; hydrationsAtClear = stat()?.hydrations ?? 0; buildsAtClear = stat()?.builds ?? 0 }
+    /** Policy reads since clearCalls, in either mode: full raw reads plus indexed hydrations (S2). */
+    const policyReads = () => calls.allBodies + (stat()?.hydrations ?? 0) - hydrationsAtClear
+    /** Whole-history reads since clearCalls: full raw reads plus index cold builds (each reads every body once). */
+    const historyReads = () => calls.allBodies + (stat()?.builds ?? 0) - buildsAtClear
+    return { config, core, context, services, indexIO, policyReads, historyReads, rowIndexOn: !!services.rowIndex, applied, drainAppliedJobs: async () => { await Promise.allSettled([...jobs]) },
         owner, driver, ordinaryCounters, reading, prepare, event, sources, calls, s14, clearCalls,
         commits, logs, details, logger, dropped, reconciles: () => reconciles,
         close: async () => { active = false; applied.dispose(); await Promise.allSettled(jobs); await registration.dispose();
+            // S2 (review F1): a detached attempt that wrote live state fails its test, even if a caller swallowed the throw.
+            assert.deepEqual(takeLiveWriteViolationsForTests(), [], "no indexed attempt wrote live policy state before publication")
             driver.dispose(); services.dispose(); observation.dispose() } }
 }

@@ -163,7 +163,7 @@ test("Phase B real services: ordinary warm reads are bounded; request driver adm
         await h.prepare()
         // prepare's direct fake view is deliberately not instrumented.
         assert.equal(h.calls.view, 0)
-        assert.equal(h.calls.allBodies, 0)
+        assert.equal(h.policyReads(), 0)
         assert.equal(h.calls.readings, 0)
         assert.equal(h.calls.targetedBodies, 1, "the real reading's timestamp/model is one targeted raw read")
         const entry = h.owner.sessions.get(SESSION)!
@@ -200,7 +200,7 @@ test("Phase B real services: every management render reads fresh once; post-floo
         observeManagementTools(e, entry.policy!, h.config)
         h.clearCalls()
         await h.services.reconcile(e, f, entry, { isNewTurn: false })
-        assert.equal(h.calls.allBodies, 1)
+        assert.equal(h.policyReads(), 1)
         assert.equal(h.calls.view, 1)
         assert.ok(entry.policy!.observationSpine)
         const steps = entry.policy!.stepsSinceManagement, counter = entry.policy!.accumulationCounter
@@ -208,7 +208,7 @@ test("Phase B real services: every management render reads fresh once; post-floo
         h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "new_evidence", "user", { text: "new storage evidence, absent from the previous render" }))
         h.clearCalls()
         const refreshed = await h.services.renderAfterFloor(e, f, entry)
-        assert.equal(h.calls.allBodies, 1)
+        assert.equal(h.policyReads(), 1)
         assert.equal(h.calls.view, 1)
         assert.ok(refreshed.messages.some((message) => message.info.id === id("new_evidence")))
         assert.ok(refreshed.topology?.includes("context-topology"))
@@ -254,13 +254,13 @@ test("Phase B real services: checkpoint topology uses genuine reading growth, on
                 request: entry.policy!.modelLimitsFor,
             }))
             assert.equal(!!opened.topology, enabled)
-            assert.equal(h.calls.allBodies, enabled ? 1 : 0)
+            assert.equal(h.policyReads(), enabled ? 1 : 0)
             assert.equal(h.calls.view, enabled ? 1 : 0)
             assert.equal(entry.policy!.observationSpine, null, "checkpoint composition publishes no authority spine")
             h.clearCalls()
             const repeat = await h.services.reconcile({ ...e, assistantMessageID: id("checkpoint_following_row") }, f, entry, { isNewTurn: false })
             assert.equal(repeat.topology, undefined)
-            assert.equal(h.calls.allBodies, 0)
+            assert.equal(h.policyReads(), 0)
             assert.equal(h.calls.view, 0)
         } finally { await h.close() }
     }
@@ -321,7 +321,7 @@ test("Phase B real services: floor proof precedes accounting adoption; reported 
         h.clearCalls()
         const rendered = await h.services.renderAfterFloor(e, { ...f, revision: accepted.revision }, entry)
         assert.equal(h.calls.view, 1)
-        assert.equal(h.calls.allBodies, 1, "metadata and topology share the one actual policy read")
+        assert.equal(h.policyReads(), 1, "metadata and topology share the one actual policy read")
         assert.ok(state.nextRequestEstimate!.count > final.figure, "post-floor refresh counts the actual new request")
         assert.equal(state.lastOverflowProjection!.projectedTokens, state.nextRequestEstimate!.count)
         assert.equal(state.ordinaryCounterEpoch, epoch, "post-floor refresh keeps D's ordinary/held currency")
@@ -673,7 +673,7 @@ test("Phase B R77: actual cold GPT selection precedes publication, writes no K8,
         assert.equal(h.commits.length, before, "selection normalizes only memory; no early K8 writer")
         assert.equal(cold.counter.kind, O200K_BODY_PROFILE_ID)
         assert.deepEqual([...cold.suppressed], [])
-        assert.equal(h.calls.allBodies, 0, "an observed no-record census needs no full raw-history read")
+        assert.equal(h.policyReads(), 0, "an observed no-record census needs no full raw-history read")
         assert.throws(() => h.services.select(SESSION, { kind: "preparation", facts: { ...f } }), IcmV2RestoreSelectionRefusal,
             "structurally equal facts do not borrow another preparation's result")
         await h.owner.registration.hooks.preRender(f)

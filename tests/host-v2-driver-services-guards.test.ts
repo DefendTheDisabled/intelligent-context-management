@@ -349,7 +349,7 @@ test("Phase B guard: the actual post-floor publisher installs metadata before an
         await h.services.renderAfterFloor(event, proof.facts, proof.entry)
         const state = proof.entry.policy!
         assert.equal(h.calls.view, 1)
-        assert.equal(h.calls.allBodies, 1)
+        assert.equal(h.policyReads(), 1)
         assert.ok(state.overflowWithheldOutputs.has("call_read"), "whole-publisher omission is ERR_ASSERTION, never get(undefined).tool")
         const metadata = state.overflowWithheldOutputs.get("call_read")
         assert.ok(metadata)
@@ -397,7 +397,7 @@ test("Phase B guard: real native callback floor reconstructs its region locator 
         await h.services.renderAfterFloor(event, proof.facts, proof.entry)
         const metadata = proof.entry.policy!.overflowWithheldRegions
         assert.equal(h.calls.view, 1)
-        assert.equal(h.calls.allBodies, 1)
+        assert.equal(h.policyReads(), 1)
         assert.ok(metadata.has(key), "whole callback-publisher omission fails an assertion before lookup")
         const value = metadata.get(key)
         assert.ok(value)
