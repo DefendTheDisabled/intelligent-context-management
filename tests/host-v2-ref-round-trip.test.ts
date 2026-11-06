@@ -426,6 +426,14 @@ it("round trip under S=[]: promoting the longer ref makes it the body tools' rou
         await staged(createDistillTool(h.toolContext).execute({ targets: [{ id: longer, distillation: "kept" }] },
             h.invocation("msg_rt_render", "call_rt_cap_alias_d")))
         assert.deepEqual(stagedToolCalls(state, "extract-distill"), [COLLIDE[0]])
+        // Later promotions report the working ref, never the captured key, and add no further alias.
+        const again = await promote(h, [longer])
+        assert.ok(again.includes(`${longer}: already eligible`), again)
+        const another = at("call_abcdef11")
+        const viaAnother = await promote(h, [another])
+        assert.ok(viaAnother.includes(`${longer}: already eligible`), `the existing working ref is the handle:\n${viaAnother}`)
+        assert.equal(state.manageableIdMap.has(another), false, "no alias beyond the one the output needed")
+        assert.ok(!`${again}\n${viaAnother}`.includes(`${captured}:`), "the captured key is never handed back")
     } finally { await h.close() }
 })
 

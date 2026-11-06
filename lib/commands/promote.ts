@@ -502,16 +502,18 @@ function promoteCompoundRef(
     // occurrence proof so a real-but-uncached part earns a truthful cause.
     const occurrence = resolved?.occurrence ?? resolveRefToOccurrence(ref, views.refs())
     const callID = state.manageableIdMap.get(ref) ?? occurrence?.callID
-    // The submitted ref named this output uniquely by identity. Where promotion mints no grant
-    // below, keep that ref addressable if no key the output already holds resolves back to it. An
-    // exact-raw capture (`resolveCallIdFragmentDetailed`) leaves the minted key one every body tool
-    // refuses as ambiguous. Without this, a duplicate grant or an ordinary decline would leave no
-    // body-tool route to an output the agent's own ref singles out.
-    const keepAddressable = (): string | null => {
-        if (resolved || !callID || occurrence?.callID !== callID || state.manageableIdMap.has(ref)) return null
+    // The ref an agent can use for this output where promotion mints no grant below. It is the first
+    // key the output holds that resolves back to it by identity. When none does, the submitted ref is
+    // admitted if it named this output uniquely. An exact-raw capture (`resolveCallIdFragmentDetailed`)
+    // leaves the minted key one every body tool refuses as ambiguous. Without this, a duplicate grant
+    // or an ordinary decline would leave no body-tool route to an output the agent's own ref singles
+    // out, or would hand back the refused key.
+    const usableRef = (): string | null => {
+        if (resolved || !callID) return null
         for (const [key, mapped] of state.manageableIdMap) {
-            if (mapped === callID && resolveRefToOccurrence(key, views.refs())?.callID === callID) return null
+            if (mapped === callID && resolveRefToOccurrence(key, views.refs())?.callID === callID) return key
         }
+        if (occurrence?.callID !== callID || state.manageableIdMap.has(ref)) return null
         state.manageableIdMap.set(ref, callID)
         return ref
     }
@@ -590,7 +592,7 @@ function promoteCompoundRef(
     // A duplicate grant is not ordinary eligibility. Key directly on the one authority datum
     // after form consultation so managed and compress-only forms cannot re-mint.
     if (state.promotedCallIds.has(callID)) {
-        keepAddressable()
+        if (branch.kind !== "compress-only") usableRef()
         return { success: false, error: alreadyPromotedOutput(ref, branch) }
     }
 
@@ -619,7 +621,7 @@ function promoteCompoundRef(
         // was still required. Admit through the same collision-aware path as list construction,
         // but mint no protection grant and emit no capacity delta from this decline.
         const admitted = admitManageableCallID(state, callID, messages)
-        const admittedRef = keepAddressable() ?? admitted ?? ref
+        const admittedRef = usableRef() ?? admitted ?? ref
         return branch.kind === "raw-special"
             ? {
                   success: false,

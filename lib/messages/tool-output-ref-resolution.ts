@@ -214,7 +214,8 @@ export function createToolOutputRefResolver(deps: {
  * CallID (`resolveCallIdFragmentDetailed`'s capture rule). Compress `preserve`, and promotion of a
  * ref the admission map does not hold, read identity without the map, so this one verdict keeps
  * them from naming the wrong output. Promotion admits a longer, uniquely resolving ref when the
- * captured key is all the output holds (`promoteCompoundRef`'s `keepAddressable`).
+ * captured key is all the output holds, and afterwards reports that ref rather than the captured
+ * key (`promoteCompoundRef`'s `usableRef`).
  */
 export function bodyToolLane(
     resolver: ToolOutputRefResolver,
