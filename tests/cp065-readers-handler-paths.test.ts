@@ -21,7 +21,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createCommandExecuteHandler, computeUsableCapacity } from "../lib/hooks.js"
-import { readTransformInput } from "../lib/request-context"
+import { fixtureRequestContext } from "./kernel-step-fixture"
 import { selectReplayedRequestModel } from "../lib/messages/replayed-reasoning"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { createSessionState } from "../lib/state/state.js"
@@ -293,7 +293,7 @@ async function prepare(
     // The caller declares the current catalog facts; the kernel fixture does not
     // recreate v1 catalog hydration. Historical identity is still accepted only
     // by the real provider-reading/provenance path below.
-    const current = selectReplayedRequestModel(messages, readTransformInput(input).servingModel)
+    const current = selectReplayedRequestModel(messages, fixtureRequestContext(input).servingModel)
     if (current) {
         state.modelLimitsFor = { providerId: current.providerID, modelId: current.modelID,
             apiModelId: current.modelID === MODEL_B ? "api-b" : "api-a" }

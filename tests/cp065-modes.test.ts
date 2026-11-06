@@ -17,12 +17,8 @@ import {
     parseCompactThreshold,
     resolveCapacityThreshold,
 } from "../lib/compact-threshold"
-import { effectiveDelivery, readTransformInput } from "../lib/request-context"
-import {
-    recommendCompactDelivery,
-    refreshTransformRequestMode,
-    resolveRequestMode,
-} from "../lib/request-mode"
+import { effectiveDelivery } from "../lib/request-context"
+import { resolveRequestMode } from "../lib/request-mode"
 import { getCurrentParams } from "../lib/token-utils"
 import { getLastUserMessage } from "../lib/shared-utils"
 import {
@@ -130,41 +126,12 @@ const exitDefaults: ExitEvaluationInput = {
 after(() => __setPhysicalWriteForTests(null))
 
 describe("CP065 §4.1/4.8 — effective policy and serving-model authority", () => {
-    it("config-hook defaults exact compact routes only, preserves explicit allow/refuse and model settings", () => {
-        const cfg = config()
-        cfg.contextAwareness.modelModes = {
-            "anthropic/compact-a": "compact",
-            "anthropic/compact-b": "compact",
-            "anthropic/ordinary": "optimize",
-            short: "compact",
-        }
-        const host: any = {
-            provider: {
-                anthropic: {
-                    models: {
-                        "compact-a": {
-                            limit: { context: 1_000_000 },
-                            notices: { requestOnly: "allow" },
-                        },
-                        "compact-b": { notices: { requestOnly: "refuse" } },
-                        ordinary: {},
-                        short: { name: "retain" },
-                    },
-                },
-            },
-        }
-        recommendCompactDelivery(host, cfg)
-        assert.equal(host.provider.anthropic.models["compact-a"].notices.requestOnly, "allow")
-        assert.equal(host.provider.anthropic.models["compact-b"].notices.requestOnly, "refuse")
-        assert.deepEqual(host.provider.anthropic.models["compact-a"].limit, { context: 1_000_000 })
-        assert.equal(host.provider.anthropic.models.short.notices.requestOnly, "refuse")
-        assert.equal(host.provider.anthropic.models.short.name, "retain")
-        assert.equal(host.provider.anthropic.models.ordinary.notices, undefined)
-        const absent: any = {}
-        recommendCompactDelivery(absent, cfg)
-        assert.equal(absent.provider.anthropic.models["compact-a"].notices.requestOnly, "refuse")
-        assert.equal(absent.provider.anthropic.models.ordinary, undefined)
-    })
+    // RETIRED with v1's config-hook default (`recommendCompactDelivery`, removed from the 3.x
+    // line; it mutated the host config object, hence its own-key/prototype cases). v2 sets the
+    // compact default on the host model catalog: host-v2-driver "M2b defaults: exact
+    // provider/model precedence matches v1; explicit policy and existing default are untouched"
+    // (compared with PINNED v1's function) and "M2b defaults: update-time explicit values survive
+    // a stale list snapshot".
     it("a serving-model rule beats agent preference; fallback changes mode without touching queue/protection/accumulation", () => {
         const cfg = config()
         cfg.contextAwareness.agentOverrides = { "test-agent": { mode: "cyclic" } }
@@ -177,36 +144,21 @@ describe("CP065 §4.1/4.8 — effective policy and serving-model authority", () 
         state.accumulationCounter = 123_456
         state.promotedCallIds.add("retain")
         const queue = state.stagedOps
-        state.requestContext = readTransformInput({
-            model: { providerID: "anthropic", modelID: "selected" },
-            notices: { requestOnly: "refuse" },
-        })
+        state.requestContext = {
+            servingModel: { providerID: "anthropic", modelID: "selected" },
+            requestOnly: "refuse",
+        }
         assert.equal(resolveRequestMode(state, cfg, undefined, log.warn), "compact")
-        state.requestContext = readTransformInput({
-            model: { providerID: "anthropic", modelID: "fallback" },
-            notices: { requestOnly: "refuse" },
-        })
+        state.requestContext = {
+            servingModel: { providerID: "anthropic", modelID: "fallback" },
+            requestOnly: "refuse",
+        }
         assert.equal(resolveRequestMode(state, cfg, undefined, log.warn), "optimize")
         state.requestContext.servingModel.modelID = "unmapped"
         assert.equal(resolveRequestMode(state, cfg, undefined, log.warn), "cyclic")
         assert.equal(state.stagedOps, queue)
         assert.equal(state.accumulationCounter, 123_456)
         assert.ok(state.promotedCallIds.has("retain"))
-    })
-    it("config defaults are own-safe and treat undefined as unspecified, not an explicit user choice", () => {
-        const cfg = config()
-        cfg.contextAwareness.modelModes = JSON.parse(
-            '{"__proto__/safe":"compact","constructor/safe":"compact","p/m":"compact"}',
-        )
-        const host: any = {
-            provider: { p: { models: { m: { notices: { requestOnly: undefined } } } } },
-        }
-        recommendCompactDelivery(host, cfg)
-        assert.equal(Object.hasOwn(host.provider, "__proto__"), true)
-        assert.equal(host.provider["__proto__"].models.safe.notices.requestOnly, "refuse")
-        assert.equal(host.provider.constructor.models.safe.notices.requestOnly, "refuse")
-        assert.equal(host.provider.p.models.m.notices.requestOnly, "refuse")
-        assert.equal(Object.hasOwn(Object.prototype, "models"), false)
     })
     it("without H4 the old enrollment priority and policy object identity stay unchanged", () => {
         const cfg = config()
@@ -244,10 +196,10 @@ describe("CP065 §4.1/4.8 — effective policy and serving-model authority", () 
     it("H4 model wins selected history for params, limit hydration and incumbent overflow identity", async () => {
         const state = compactState()
         state.modelLimitsFor = null
-        state.requestContext = readTransformInput({
-            model: { providerID: "openai", modelID: "gpt-5.5" },
-            notices: { requestOnly: "refuse" },
-        })
+        state.requestContext = {
+            servingModel: { providerID: "openai", modelID: "gpt-5.5" },
+            requestOnly: "refuse",
+        }
         const history: any[] = [
             {
                 info: {
@@ -314,27 +266,11 @@ describe("CP065 §4.1/4.8 — effective policy and serving-model authority", () 
             "{} keeps selected-model fallback",
         )
     })
-    it("legacy transforms do not resolve ordinary mode prematurely, but never admit compact without stored policy", () => {
-        const cfg = config()
-        cfg.contextAwareness.mode = "optimize"
-        const state = compactState()
-        state.requestContext = {}
-        state.resolvedMode = undefined
-        const policy = resolveEnrolledContextAwarenessPolicy(cfg.contextAwareness, "test-agent")
-        state.enrolledContextAwareness = policy
-        assert.equal(refreshTransformRequestMode(state, cfg), undefined)
-        assert.equal(state.enrolledContextAwareness, policy)
-        state.requestContext = { requestOnly: "refuse" }
-        assert.equal(refreshTransformRequestMode(state, cfg), "optimize")
-        cfg.contextAwareness.mode = "compact"
-        state.requestContext = {}
-        state.resolvedMode = undefined
-        state.enrolledContextAwareness = resolveEnrolledContextAwarenessPolicy(
-            cfg.contextAwareness,
-            "test-agent",
-        )
-        assert.equal(refreshTransformRequestMode(state, cfg), "optimize")
-    })
+    // RETIRED with v1's legacy-transform mode deferral (`refreshTransformRequestMode`, removed
+    // from the 3.x line): v2's request driver resolves the mode on every preparation with the
+    // serving model supplied. Its second property - compact is never admitted without stored
+    // delivery - is asserted on the live resolver by "compact + allow and no supplied policy
+    // resolve to optimize, warning only once per process" above.
     it("system-prompt text follows the request's delivery and the history's stored notices", () => {
         // Ported from the removed v1 system hook onto the live renderer it called, which v2's
         // context hook and cold fallback call directly. The hook's own observed-model tuple gate

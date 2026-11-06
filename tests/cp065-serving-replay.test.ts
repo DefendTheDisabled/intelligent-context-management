@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { updateContextUsage } from "../lib/hooks.js"
-import { readTransformInput } from "../lib/request-context.js"
+import { fixtureRequestContext } from "./kernel-step-fixture"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation.js"
 import { buildTopologyView } from "../lib/messages/topology-adapter.js"
@@ -99,7 +99,7 @@ function fixture(selected: typeof generated, serving: typeof generated | undefin
                         : {})
             // Explicit catalog facts for this fixture, not retired host hydration.
             // Both model aliases above declare their API id equal to the alias.
-            const tuple = selectReplayedRequestModel(f.raw, readTransformInput(request).servingModel)!
+            const tuple = selectReplayedRequestModel(f.raw, fixtureRequestContext(request).servingModel)!
             f.state.modelLimitsFor = { providerId: tuple.providerID, modelId: tuple.modelID, apiModelId: tuple.modelID }
             await handler(request, output)
             return output.messages

@@ -7,8 +7,10 @@ import {
     recommendCompactModelDelivery,
     registerCompactDeliveryDefault,
 } from "../lib/host/v2/model-defaults"
+import { pathToFileURL } from "node:url"
+import { resolve } from "node:path"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
-import { recommendCompactDelivery } from "../lib/request-mode"
+import { loadA3V1 } from "./host-v2-a3-v1"
 import { loadContextRuntime } from "../lib/host/v2/capability"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { facts, fixtureRows, SESSION } from "../.c0/packages/core/test/acf/context/suite"
@@ -554,6 +556,13 @@ test("M2b defaults: exact provider/model precedence matches v1; explicit policy 
     assert.deepEqual(editor.models[6].notices, { default: "allow" })
     recommendCompactModelDelivery(editor, config)
     assert.equal(editor.updates.length, 2, "a replayed transform makes no extra update")
+    // The v1 comparison runs PINNED v1's config-hook default (the 3.x line no longer carries
+    // it): qualified by loadA3V1 before its module is imported, as host-v2-cold-legacy-domain does.
+    const approved = "C:/ai-work/DTD/context-management/intelligent-context-management"
+    const root = process.env.ICM_V1_PHASE_ORACLE ?? approved
+    assert.equal(resolve(root).toLowerCase(), resolve(approved).toLowerCase(), "only the approved external v1 oracle")
+    await loadA3V1(root)
+    const { recommendCompactDelivery } = await import(pathToFileURL(`${root}/lib/request-mode.ts`).href)
     const legacy: any = {
         provider: {
             p: {

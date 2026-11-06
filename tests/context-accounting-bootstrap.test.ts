@@ -10,8 +10,7 @@ import {
     hydrateCurrentModelLimits,
     MODEL_LIMIT_CATALOG_TIMEOUT_MS,
 } from "../lib/hooks.js"
-import { createKernelStepFixture } from "./kernel-step-fixture"
-import { readTransformInput } from "../lib/request-context"
+import { createKernelStepFixture, fixtureRequestContext } from "./kernel-step-fixture"
 import { checkSession, createSessionState } from "../lib/state/state.js"
 import {
     buildOrdinaryCounterEpoch,
@@ -45,7 +44,7 @@ function createChatMessageTransformHandler(client: any, sessions: Map<string, an
     return async (input: unknown, output: { messages: WithParts[] }) => {
         const state = sessions.get(output.messages[0]?.info.sessionID) ?? sessions.values().next().value
         assert.ok(state, "catalog component has its explicit session input")
-        state.requestContext = readTransformInput(input)
+        state.requestContext = fixtureRequestContext(input)
         await hydrateCurrentModelLimits(client, state, cfg, logger, output.messages, timeoutMs)
         return kernel(input, output)
     }
@@ -757,7 +756,9 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         assert.ok(transcript.some((message) => message.parts.some((part: any) =>
             part.type === "text" && part.text.includes("ICM · WORK PHASE"))), "real notice producer completed")
         assert.equal(current.lastUserMessageId, "u1")
-        assert.deepEqual(catalogState(current), beforeCatalog)
+        // The kernel resolves the request mode each step, as v2's request driver does (v1's
+        // legacy-transform deferral left the 3.x line); the timed-out catalog writes nothing.
+        assert.deepEqual(catalogState(current), { ...beforeCatalog, resolvedMode: "optimize" })
 
         const afterTimeout = catalogState(current)
         settle({ data: body({ context: 400_000, output: 10_000 }) })
