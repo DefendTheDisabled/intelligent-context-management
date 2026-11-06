@@ -145,6 +145,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     })
     const jobs = new Set<Promise<unknown>>()
     applied = createAppliedCallReconciler({ core: context, config, select: services.select, restored: services.restored,
+        committed: services.committed, // mirrors assembly.ts
         track: (job) => { jobs.add(job); void job.finally(() => jobs.delete(job)).catch(() => {}) },
         log: (text) => logs.push(text), warn: (_id, text) => logs.push(text) })
     const observation = createIcmV2Observation(context, logger)

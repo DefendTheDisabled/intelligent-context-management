@@ -19,6 +19,7 @@ import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
 import type { ManageToolContext } from "../lib/tools/types"
 import { V1_HOST_BINDING, V2_HOST_BINDING, setHostToolBinding } from "../lib/host/tool-binding"
 import { harness, id, model, request, row, usage, type ServicesFixture } from "./host-v2-services-fixture"
+import { createA3Fixture, model as a3Model, tool as a3Tool } from "./host-v2-a3-phaseb-fixture"
 
 /** One real compress + execute, so the session holds records and the selection's record branch
  * (full history read + render) is the expensive arm these tests discriminate. */
@@ -89,10 +90,13 @@ test("D5-A: a warm slot whose records are current re-establishes only the readin
         assert.ok(h.calls.allBodies > 0, "calibration: the full derive reads all bodies on this fixture")
         assert.equal(full.counter.kind, fast.counter.kind)
         assert.deepEqual([...full.suppressed].sort(), [...fast.suppressed].sort(), "same suppression from both arms")
+        const sample = "The selection counts this evidence with the arithmetic the reading selects.", pair = ["first evidence", "second evidence"]
+        assert.equal(fast.counter.count(sample), full.counter.count(sample), "same count from both arms")
+        assert.equal(fast.counter.countBatch(pair), full.counter.countBatch(pair), "same batch count from both arms")
     } finally { await h.close(); setHostToolBinding(V1_HOST_BINDING) }
 })
 test("D5-B: ICM's own input-only applied-call write keeps the warm selection current; any other write does not", async () => {
-    for (const arm of ["input-only", "other-record", "records-moved", "unobserved"] as const) {
+    for (const arm of ["input-only", "journal-input", "other-record", "records-moved", "unobserved"] as const) {
         const h = await harness((config) => { config.tools.settings.appliedCallPlaceholders = true })
         try {
             const f = await h.prepare(), entry = h.owner.sessions.get(f.sessionID)!
@@ -105,7 +109,9 @@ test("D5-B: ICM's own input-only applied-call write keeps the warm selection cur
             assert.ok(committed.ok)
             const claimed = arm === "other-record"
                 ? [{ id: "d5_omit", kind: "omit", owner: "icm", targets: [] }]
-                : [{ id: "d5_input", kind: "replace", field: "tool.input", owner: "icm", target: { messageID: id("body"), callID: "call_read" } }]
+                : [{ id: "d5_input", kind: "replace", field: "tool.input", owner: "icm", target: { messageID: id("body"), callID: "call_read" },
+                    // journal-input: an input replacement that is NOT an applied call stays in the record graph.
+                    meta: { v: 2, kind: arm === "journal-input" ? "tool" : "applied-call" } }]
             // records-moved: an input-only claim whose CAS base already holds a record created after the warm proof.
             const base = arm === "records-moved" ? { ...view, records: [...view.records, { id: "d5_foreign", kind: "omit", targets: [], createdSeq: view.revision, supersedes: [], masked: false }] } : view
             if (arm !== "unobserved")
@@ -121,4 +127,54 @@ test("D5-B: ICM's own input-only applied-call write keeps the warm selection cur
             else assert.ok(h.calls.view > 0, `${arm}: the selection re-derives as before`)
         } finally { await h.close() }
     }
+})
+
+/** The real producer path (review SH1): actual assembly wires the reconciler's accepted-write
+ * notification. A same-row compress + execute defers its earlier-call placeholder; the reconciler's
+ * optional pass commits it as a preparation-authored applied-call input write AFTER that preparation
+ * recorded its warm proof. Returns the full-history reads of the request after that write. */
+async function appliedWriteThenNext(between?: (h: Awaited<ReturnType<typeof createA3Fixture>>) => Promise<void>) {
+    const h = await createA3Fixture({ change: (config) => { config.tools.settings.appliedCallPlaceholders = true } })
+    try {
+        await h.prepare("msg_d5_warm"); await h.complete("msg_d5_warm", 10100)
+        const args = { topic: "primary evidence", content: { startId: "msg0001", endId: "msg0001",
+            summary: "The primary evidence establishes the needed facts, with their rationale. ".repeat(40) } }
+        const running = { type: "tool", id: "call_d5_exec", name: "execute-management", state: { status: "running", input: {}, metadata: {} }, time: { created: 900 } }
+        await h.prepare("msg_d5_both")
+        h.append({ id: "msg_d5_both", type: "assistant", agent: "build", model: a3Model, content: [a3Tool("call_d5_stage", "staged", "compress", args), running] })
+        h.state().contextAwareness.managementPhaseActive = true
+        await createCompressTool(h.toolContext).execute(args, h.invocation("msg_d5_both", "call_d5_stage"))
+        assert.match(String(await createExecuteTool(h.toolContext).execute({}, h.invocation("msg_d5_both", "call_d5_exec"))), /^Executed: 1 op/)
+        h.state().contextAwareness.managementPhaseActive = false
+        await h.complete("msg_d5_both", 10200, [a3Tool("call_d5_stage", "staged", "compress", args),
+            { ...running, state: { status: "completed", input: {}, content: [{ type: "text", text: "done" }] }, time: { created: 900, completed: 901 } }])
+        const before = h.commits.length
+        await h.prepare("msg_d5_write"); await h.complete("msg_d5_write", 10300)
+        const written = h.commits.slice(before)
+        assert.equal(written.length, 1, "the deferred placeholder is one reconciler write")
+        assert.equal(written[0].author.kind, "preparation")
+        assert.ok(written[0].records.length > 0 && written[0].records.every((record: any) =>
+            record.kind === "replace" && record.field === "tool.input" && record.meta?.kind === "applied-call"), "an actual applied-call input write")
+        await between?.(h)
+        h.calls.allBodies = 0
+        await h.prepare("msg_d5_next")
+        const reads = h.calls.allBodies
+        h.calls.allBodies = 0
+        await h.prepare("msg_d5_after")
+        return { reads, settled: h.calls.allBodies }
+    } finally { await h.close() }
+}
+test("D5-C: ICM's real applied-call input write keeps the next preparation off full history; a real application does not", async () => {
+    const own = await appliedWriteThenNext()
+    assert.equal(own.reads, 0, "accepted applied-call write advanced the warm proof (no full-history derive)")
+    assert.equal(own.settled, 0)
+    // Opposite control: a real non-input write (a second compress application, from its own rows)
+    // between the applied-call write and the next request makes the selection re-derive.
+    const other = await appliedWriteThenNext(async (h) => {
+        h.state().contextAwareness.managementPhaseActive = true
+        await h.stage("A second, separate finding with its own rationale. ".repeat(30), "msg0002", "_d5")
+        await h.execute("_d5")
+        h.state().contextAwareness.managementPhaseActive = false
+    })
+    assert.ok(other.reads > 0, "calibration: a real non-input record write re-derives from full history")
 })

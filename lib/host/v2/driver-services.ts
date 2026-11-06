@@ -545,9 +545,12 @@ export function createIcmV2DriverServices(options: {
             // nothing the restore selection derives (its counter and block suppression), so a warm
             // selection at `base` stays current at `revision` instead of re-deriving from full history
             // on the next request. Any other record, or a retired record not provably an input
-            // replacement, leaves the selection to re-derive as before.
-            const input = (record: { kind?: string; field?: string } | undefined) =>
-                record?.kind === "replace" && record.field === "tool.input"
+            // replacement, leaves the selection to re-derive as before. "Applied-call" metadata is
+            // the selection's own discriminator: the record-graph reader routes exactly those records
+            // out of the graph (records/read.ts), whereas a journal-prune tool.input stays in it.
+            const input = (record: { kind?: string; field?: string; meta?: unknown } | undefined) =>
+                record?.kind === "replace" && record.field === "tool.input" &&
+                (record.meta as { kind?: unknown } | undefined)?.kind === "applied-call"
             const byID = new Map(view.records.map((entry) => [entry.id, entry.record]))
             if (batch.records.every(input) && (batch.retire ?? []).every((id) => input(byID.get(id))) &&
                 (batch.supersede ?? []).every((edge) => edge.ids.every((id) => input(byID.get(id)))))
