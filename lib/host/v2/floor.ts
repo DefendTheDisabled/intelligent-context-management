@@ -93,8 +93,12 @@ export interface FloorReceipt {
     readonly census?: FloorSelectionCensus
 }
 /** At most late + its new preparation. Own products, receipts and scoped failed-attempt facts only. */
-export interface FloorState { offers: Offer[]; facts?: FloorFacts }
-export interface IcmV2Floor extends Pick<OwnerHooks, "floor" | "preRender" | "prepared"> { facts(sessionID: string): FloorFacts | undefined }
+export interface FloorState { offers: Offer[]; facts?: FloorFacts
+    /** The row whose own tier-zero failure observe last settled. v1's settlement keeps the phase open
+     * and so consumes the row's provisional exit (V `lib/state/staged-queue.ts` settleFailedManagementAttempt). */
+    failedRow?: string }
+export interface IcmV2Floor extends Pick<OwnerHooks, "floor" | "preRender" | "prepared"> { facts(sessionID: string): FloorFacts | undefined
+    failedRow(sessionID: string): string | undefined }
 type Accounting = Pick<IcmV2Accounting, "request" | "getFrame" | "quote" | "tokenQuote" | "readBasis" | "valueFloorApplication" | "select" | "applied" | "finishFloor" | "adoptFloor" | "observeCommit" | "revalue">
 const positive = (n: number | undefined): n is number => typeof n === "number" && Number.isFinite(n) && n > 0
 const failureScope = (state: SessionState) => [state, state.checkpointEpoch, state.phaseReason,
@@ -479,6 +483,7 @@ export function createIcmV2Floor(options: Accounting & {
             if (!offer.failure.scope.every((value, index) => value === scope[index])) continue
             settleFailedManagementAttempt(live, logger, { stage: "overflow-commit", error: offer.failure.error,
                 attempted: offer.ops.map((op) => op.seq) })
+            s.failedRow = offer.assistantMessageID
             logger.warn("Overflow queue auto-apply failed — withholding instead; queue retained", {
                 opCount: offer.ops.length, error: offer.failure.error })
         }
@@ -593,5 +598,6 @@ export function createIcmV2Floor(options: Accounting & {
             s.facts = { ...s.facts, figure: frame.figure, assistantMessageID: frame.assistantMessageID, attempt: frame.attempt }
         s.offers = []
     }
-    return { floor, preRender, prepared, facts: (sessionID: string) => state(getSlot(sessionID)).facts }
+    return { floor, preRender, prepared, facts: (sessionID: string) => state(getSlot(sessionID)).facts,
+        failedRow: (sessionID: string) => state(getSlot(sessionID)).failedRow }
 }

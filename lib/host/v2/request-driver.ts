@@ -120,6 +120,8 @@ export function createIcmV2RequestDriver(options: {
     accounting: Pick<OwnerHooks, "project" | "floor" | "prepared"> & Partial<Pick<OwnerHooks, "preRender">>
     /** Already proved by floor.preRender, never proposals, a figure, or prepared.floor. */
     floorFacts?: (sessionID: string) => FloorFacts | undefined
+    /** N-2: the row whose own tier-zero failure the floor settled (v1's settlement consumes its exit). */
+    floorFailedRow?: (sessionID: string) => string | undefined
     /** Current figure/render only, including real withholding metadata from its one fresh
      * management read. MUST NOT run beginNoticePreparation or the semantic phase clock. */
     reconcileAfterFloor?: (
@@ -449,7 +451,8 @@ export function createIcmV2RequestDriver(options: {
             // N-2: the previous row's exit still awaited its floor, no accepted prepare receipt resumed
             // it there (a suffix), and PATH A did not settle it at prepared, so this row decides it.
             const previous = row?.captured?.terminal
-            const carried = previous?.deferred && !row!.suffix ? previous : undefined
+            const carried = previous?.deferred && !row!.suffix && options.floorFailedRow?.(event.sessionID) !== row!.id
+                ? previous : undefined
             // Reconcile may have spent a clock before failing. Without proof of
             // the contrary, consume this row rather than double-spend on retry.
             row = {
@@ -659,10 +662,13 @@ export function createIcmV2RequestDriver(options: {
             // resolves it after the overflow round (V `lib/messages/inject.ts` resolvePostOverflowDisposition),
             // and with nothing accepted the post-round figure is this final projection. PATH A holding
             // here is v1's answer on this request; otherwise the next row resolves the exit.
+            // A settled tier-zero failure for this row already consumed the exit, as v1's settlement
+            // does (G-1); the accepted-suffix path has the same precedence (failedAttempt).
             const unwound = draft?.terminal
             if (unwound?.deferred && !frame!.suffix && current(input.sessionID, entry, state)) {
                 const scope = terminalScope(state)
-                if (state.contextAwareness.managementPhaseActive && !state.cooldownPending && state.lastExitTier === null &&
+                if (options.floorFailedRow?.(input.sessionID) === input.assistantMessageID) unwound.deferred = false
+                else if (state.contextAwareness.managementPhaseActive && !state.cooldownPending && state.lastExitTier === null &&
                     unwound.scope.every((value, index) => value === scope[index])) {
                     if (settleUnwoundOnPathA(state, options.config, logger(input.sessionID), unwound.value)) unwound.deferred = false
                     else unwound.pathAFailed = true

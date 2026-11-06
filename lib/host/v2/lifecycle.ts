@@ -11,7 +11,7 @@ import type { IcmV2SessionState, IcmV2QueueBasis, IcmV2ShellResultSpan } from ".
 import { createIcmV2SessionState } from "./session-state"
 import { encodeIcmV2State, type IcmV2State } from "./state"
 import { loadIcmV2State } from "./loaded-state"
-import { commitIcmV2StateRebased, assertIcmReady, releaseIcmApplication, type IcmV2FreshState } from "./state-commit"
+import { commitIcmV2StateRebased, assertIcmReady, releaseIcmApplication, IcmV2ReadinessDeclined, type IcmV2FreshState } from "./state-commit"
 import { observeStateOnlyAccountingCommit } from "./accounting-facts"
 import type { ContextDomain, LifecycleEvent, View } from "./owner-contract"
 import type { CoreResult as CommitResult } from "./records/types"
@@ -444,7 +444,8 @@ export function createIcmV2Lifecycle<
             // The value and base belong to the same fresh read. A current base
             // must never authorize overwriting newer K-8 with stale memory.
             const loaded = await loadIcmV2State(context, sessionID, view)
-            if (loaded.normalizations.length) throw new Error("ICM normalization must settle before a lifecycle writer")
+            // A readiness refusal, as state-commit's rebase refusal is: settlement owns it (N-1, G-2).
+            if (loaded.normalizations.length) throw new IcmV2ReadinessDeclined("ICM normalization must settle before a lifecycle writer")
             if (event.type === "fork" && entry) entry.forkRemap = event.rows
             let derived = await derive(event, sessionID, view, loaded)
             retainCheckpoint(derived)

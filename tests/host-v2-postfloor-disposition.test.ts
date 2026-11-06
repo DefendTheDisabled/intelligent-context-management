@@ -917,6 +917,54 @@ test("N-2 late-floor acceptance: a carried exit closes on the new row after its 
         assert.deepEqual(closeLines(notice), expected)
     } finally { await h.close() }
 })
+for (const mode of ["optimize", "compact"] as const)
+test(`N-2 failed tier zero with no accepted batch (${mode}): v1's failure settlement consumes the exit; the queue stays staged`, async () => {
+    // Review G-1 (2026-11-06T01-55). Expected values come from pinned v1's own settlement and resolver:
+    // settleFailedManagementAttempt keeps the phase open (stayOpenManagementPhase) and sets retry, so
+    // the post-overflow disposition finds no cooldown left to close.
+    const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 19200,
+        mode, carrier: "refuse", managementPhase: 95, terminal: { total: 15200, reasoning: 3000 } })
+    try {
+        const oracle = await loadA3V1(process.env.ICM_V1_PHASE_ORACLE!)
+        const expected = oracle.factory.createSessionState()
+        const error = new Error("tier-zero valuation fault; no withholding candidates")
+        const ops = [...state.stagedOps]
+        Object.assign(expected, { sessionId: h.sid, agentName: "build", modelId: "gpt-6.1-sol",
+            stagedOps: [...ops], cooldownPending: true, lastExitTier: 2,
+            turnBoundaryExit: true, turnBoundaryVoluntary: true, resolvedMode: mode,
+            phaseReason: "capacity-threshold" })
+        Object.assign(expected.contextAwareness, { managementPhaseActive: true, activated: true,
+            usableCapacity: 20000, lastTokenCount: 18000, lastUsagePct: 90 })
+        const log: any = { debug() {}, error() {}, warn() {} }
+        oracle.settleOverflowFailure(expected, log, error)
+        const policy = oracle.configuration.ensureEnrolledContextAwarenessPolicy(expected, h.config.contextAwareness, () => {})
+        assert.ok(policy)
+        oracle.resolveDisposition(expected, policy, log)
+        assert.equal(expected.contextAwareness.managementPhaseActive, true)
+        assert.equal(expected.turnHasUnresolvedManagementRetry, true)
+        assert.equal(expected.stagedOps.length, 1)
+        // The actual floor, with only its application valuation made to throw after valuing.
+        const faulty = createIcmV2Floor({ ...h.services.accounting, context: h.context, getSlot: () => h.entry(),
+            config: h.config, logger: h.toolContext.logger, publicationFence: h.services.publicationFence,
+            async valueFloorApplication(input: any, observe: any, current: any) {
+                await h.services.accounting.valueFloorApplication(input, observe, current)
+                throw error
+            } } as any)
+        Object.assign(h.services.accounting, { floor: faulty.floor })
+        const result = await h.floor(before)
+        assert.equal(result.floor.accepted, "none")
+        await h.core.drive.prepared({ ...before.preparedInput, floor: result.floor })
+        assert.ok(h.logs.some((line) => /^Queue execution failed . nothing applied, queue retained whole$/.test(line.message)))
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+        await h.complete("msg_voluntary_floor", before.projection.figure,
+            [{ type: "text", text: "continue the interrupted work" }], { finish: "tool-calls" })
+        await h.prepare("msg_after_failed_floor")
+        assert.equal(state.contextAwareness.managementPhaseActive, expected.contextAwareness.managementPhaseActive)
+        assert.equal(state.turnHasUnresolvedManagementRetry, expected.turnHasUnresolvedManagementRetry)
+        assert.deepEqual(state.stagedOps, ops, "the agent's staged decision is not discarded")
+    } finally { await h.close() }
+})
 test("post-floor native stale phase: actual exit cleanup before receipt adoption cannot be overwritten", async () => {
     const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200,
         terminal: { total: 16000, reasoning: 3000 } })

@@ -51,6 +51,7 @@ export interface IcmV2ComposedDriverServices extends IcmV2DriverServices {
     accounting: IcmV2Accounting & Pick<OwnerHooks, "floor">
     floor: IcmV2Floor
     floorFacts: IcmV2Floor["facts"]
+    floorFailedRow: IcmV2Floor["failedRow"]
     toolBridge: ReturnType<typeof recordsToolBridge>
     /** Same activation-owned fence used by both publication adapters. */
     publicationFence: WithholdingPublicationFence
@@ -473,7 +474,7 @@ export function createIcmV2DriverServices(options: {
     }
 
     return {
-        accounting, floor, preRender, settle, floorFacts: floor.facts, toolBridge, getState, select, resetDelivery,
+        accounting, floor, preRender, settle, floorFacts: floor.facts, floorFailedRow: floor.failedRow, toolBridge, getState, select, resetDelivery,
         publicationFence: withholding.publicationFence,
         prepareRestoreSelection: restoreSelection.prepare,
         invalidateSelection: restoreSelection.invalidate,
