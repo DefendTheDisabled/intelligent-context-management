@@ -156,7 +156,7 @@ it("RESET-1: native shell keeps bounded output, every content item and metadata 
     ]) {
         const state = createSessionState()
         state.resetActive = true
-        state.resetCarrier = { invoker: { callId: "call" }, appended: false } as any
+        state.resetCarrier = { invoker: { callId: "call", messageId: "assistant" }, appended: false } as any
         const metadata = { truncated: false, preserved: "yes" }
         const event: any = {
             ...native,
@@ -165,7 +165,7 @@ it("RESET-1: native shell keeps bounded output, every content item and metadata 
             result: { content, metadata, output: { ignored: true } },
         }
         assert.equal(
-            appendNativeShellReset(event, new Map([["session", state]]), new Logger(false)),
+            appendNativeShellReset(event, (id) => (id === "session" ? state : undefined), new Logger(false)),
             true,
         )
         assert.equal(event.result.metadata, metadata)
@@ -178,7 +178,7 @@ it("RESET-1: native shell keeps bounded output, every content item and metadata 
                 { type: "text", text: renderResetMethodBlock() },
             ])
         assert.equal(
-            appendNativeShellReset(event, new Map([["session", state]]), new Logger(false)),
+            appendNativeShellReset(event, (id) => (id === "session" ? state : undefined), new Logger(false)),
             false,
         )
     }

@@ -29,12 +29,10 @@ import { icmLabelTemplate, commitLabelTemplate, sameLabelTemplate } from "../lib
 import {
     createIcmV2Owner,
     registerIcmV2Owner,
-    logNonCreditingReadings,
     type IcmV2OwnerSession,
 } from "../lib/host/v2/owner"
 import { createIcmV2State, encodeIcmV2State, decodeIcmV2State } from "../lib/host/v2/state"
 import { registerTextCompletion, type CompletedText } from "../lib/host/v2/text"
-import { subscribeOwnerEvents } from "../lib/host/v2/owner-events"
 import { IcmV2CommitRejected, restorePolicyHistory } from "../lib/host/v2/lifecycle"
 import { readPolicyView } from "../lib/host/v2/policy-view"
 import { commitIcmV2State } from "../lib/host/v2/state-commit"
@@ -190,7 +188,6 @@ function harness(
         ready?: () => boolean
         subagent?: boolean
         hooks?: Partial<OwnerHooks>
-        now?: () => number
         cfg?: ReturnType<typeof config>
         operationSurvives?: (op: StagedOperation, view: View) => Promise<boolean>
     } = {},
@@ -226,8 +223,6 @@ function harness(
             invalidatePlaceholders: (sessionID) => invalidations.push(sessionID),
             queueDropped: (_sessionID, count) => dropped.push(count),
             log: (message, detail) => log.push([message, detail]),
-            warn: () => {},
-            now: overrides.now,
         },
     )
     return { core, owner, log, invalidations, dropped, restored, dead }
@@ -670,12 +665,10 @@ test("C-5: per-plugin ctx identity, API failure, ordinary failure and absent cap
     )
 })
 
-test("C-5: dispatch all four request hooks, first-process template sync, budget warning and disposal", async () => {
+test("C-5: dispatch all four request hooks, first-process template sync, no ICM budget warning (Core's), and disposal", async () => {
     const called: string[] = []
-    let ticks = 0
     const h = await enrolled(
         harness(undefined, {
-            now: () => (ticks += 1001),
             hooks: {
                 preRender: async () => {
                     called.push("preRender")
@@ -723,52 +716,13 @@ test("C-5: dispatch all four request hooks, first-process template sync, budget 
         intervals: [],
     })
     assert.deepEqual(called, ["preRender", "preRender", "project", "floor", "prepared"])
-    assert.equal(h.log.filter(([message]) => message === "ICM hook budget exceeded").length, 5)
+    assert.equal(h.log.filter(([message]) => /budget/i.test(message)).length, 0)
     await assert.rejects(h.owner.register(), /already registered/)
     await h.registrationHandle.dispose()
     assert.equal(h.owner.sessions.size, 0)
     // The enrolled session stays Core-gated as managed while its owner is absent: neither native
     // compaction nor an ICM hook runs (Part 2 status object, not the old bare string).
     assert.deepEqual(h.core.drive.status(), { enrolled: true, owner: "icm", status: "absent", mode: "managed" })
-})
-
-test("C-5: typed bus filter handles move only, abort owns its subscription", async () => {
-    let types: readonly string[] | undefined
-    let signal!: AbortSignal
-    const log: string[] = []
-    const event = {
-        subscribe(options: { types?: readonly string[]; signal?: AbortSignal }) {
-            types = options.types
-            signal = options.signal!
-            return (async function* () {
-                yield { type: "session.moved", data: { sessionID: SESSION } }
-                await new Promise<void>((resolve) =>
-                    signal.addEventListener("abort", () => resolve(), { once: true }),
-                )
-            })()
-        },
-    } as unknown as Context["event"]
-    const subscription = subscribeOwnerEvents(event, (message) => log.push(message))
-    await new Promise((resolve) => setImmediate(resolve))
-    assert.deepEqual(types, ["session.moved"])
-    await subscription.dispose()
-    assert.equal(signal.aborted, true)
-    assert.deepEqual(log, ["ICM session moved; records retained"])
-})
-
-test("C-5: failed bus subscription retains its receipt but disposal is safe", async () => {
-    const event = {
-        subscribe: () =>
-            (async function* () {
-                throw new Error("broken stream")
-            })(),
-    } as unknown as Context["event"]
-    const log: string[] = []
-    const subscription = subscribeOwnerEvents(event, (message) => log.push(message))
-    await assert.rejects(subscription.done, /broken stream/)
-    const failure = await subscription.dispose().catch((error: unknown) => error)
-    assert.equal(failure, undefined)
-    assert.deepEqual(log, ["ICM event subscription failed"])
 })
 
 test("T-LIFE: revert repairs only deleted invoker; records die with author, policy history stays", async () => {
@@ -1288,16 +1242,21 @@ test("R-S1: copied reading with dropped binding is observed as non-crediting (no
     const readings = await child.domain.readings(forked.event.sessionID, {})
     assert.equal(readings.length, 1)
     assert.equal(readings[0].revision, undefined)
-    const reaction = harness(child)
+    // R12: the fork reaction no longer re-reads every reading for a debug count.
+    let reads = 0
+    const reaction = harness(child, {
+        context: {
+            ...child.domain,
+            readings: async (...args) => {
+                reads++
+                return child.domain.readings(...args)
+            },
+        },
+    })
     await reaction.owner.register()
     await reaction.owner.registration.hooks.lifecycle(forked.event)
-    assert.equal(reaction.log.filter(([message]) => message === "Reading non-crediting").length, 1)
-    const messages: string[] = []
-    logNonCreditingReadings(readings, (message) => messages.push(message))
-    assert.deepEqual(messages, ["Reading non-crediting"])
-    messages.length = 0
-    logNonCreditingReadings([{ ...readings[0], revision: 0 }], (message) => messages.push(message))
-    assert.deepEqual(messages, [])
+    assert.equal(reads, 0)
+    assert.equal(reaction.log.filter(([message]) => message === "Reading non-crediting").length, 0)
 })
 
 test("M-1: cold restart, fork and reconcile initialize enrollment policy without owns", async () => {
@@ -1645,24 +1604,28 @@ test("R-1: per-session lifecycle serialization and no duplicate preRender reconc
     assert.equal(entry.reconcilePending, false)
 })
 
-// A one-shot await gate over the existing harness, not a second lifecycle lane.
-function r62ReadingsGate(core: ReturnType<typeof createFake>) {
+// A one-shot await gate over the existing harness, not a second lifecycle lane. It holds the
+// reaction's first view read after arming (lifecycle react's captured head) once that read has
+// returned its revision and state, before the reaction decodes or publishes from it. The tests'
+// own direct reads use core.domain, not this gate. (The reaction no longer reads context.readings:
+// the debug-only non-crediting census was removed as a useless mechanism, R12.)
+function r62ViewGate(core: ReturnType<typeof createFake>) {
     let entered!: () => void, resume!: () => void, armed = false
     const reached = new Promise<void>((resolve) => { entered = resolve })
     const held = new Promise<void>((resolve) => { resume = resolve })
     const context: ContextDomain = {
         ...core.domain,
-        async readings(...args) {
-            const readings = await core.domain.readings(...args)
+        async view(...args) {
+            const view = await core.domain.view(...args)
             if (armed) { armed = false; entered(); await held }
-            return readings
+            return view
         },
     }
     return { context, reached, resume, arm: () => { armed = true } }
 }
 
 for (const newer of [false, true]) test(`R62: no-write reconcile ${newer ? "preserves a newer Core-reader adoption" : "adopts an unchanged captured head"}`, async (t) => {
-    const core = createFake(nativeRows(), { sessionID: SESSION }), gate = r62ReadingsGate(core)
+    const core = createFake(nativeRows(), { sessionID: SESSION }), gate = r62ViewGate(core)
     const h = await enrolled(harness(core, { context: gate.context }))
     const entry = h.owner.sessions.get(SESSION)!, before = await core.domain.view(SESSION, { presented: false })
     // Opaque history markers, not a claimed management application or arithmetic epoch.
@@ -1673,7 +1636,7 @@ for (const newer of [false, true]) test(`R62: no-write reconcile ${newer ? "pres
     if (!newer) { accepted = await write(); assert.ok(accepted.ok) }
     gate.arm()
     const pending = h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
-    await gate.reached // react has already captured and decoded its view.
+    await gate.reached // react has already captured its view; it decodes only after resume.
     try {
         if (newer) {
             accepted = await write()
@@ -1707,7 +1670,7 @@ for (const newer of [false, true]) test(`R62: no-write reconcile ${newer ? "pres
 // Part 2 has no release: leaving ICM is a handover, and the owner's set-aside (assembly's answer to Core's handed-over
 // refusal, or the preRender W-1 check) is what drops the entry the held reaction still points at.
 for (const mode of ["set-aside", "dispose"] as const) test(`R62: ${mode} during a held no-write reconcile cannot republish`, async (t) => {
-    const core = createFake(nativeRows(), { sessionID: SESSION }), gate = r62ReadingsGate(core)
+    const core = createFake(nativeRows(), { sessionID: SESSION }), gate = r62ViewGate(core)
     const h = await enrolled(harness(core, { context: gate.context }))
     gate.arm()
     const pending = h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })

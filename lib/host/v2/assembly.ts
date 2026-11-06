@@ -20,7 +20,6 @@ import { createIcmV2Observation } from "./observation"
 import { createAppliedCallReconciler, type AppliedCallRestore } from "./applied-calls"
 import type { SelectAppliedCalls } from "./applied-call-policy"
 import { registerCompactDeliveryDefault } from "./model-defaults"
-import { subscribeOwnerEvents } from "./owner-events"
 import type { loadContextRuntime } from "./capability"
 import type { FloorFacts } from "./floor"
 import { ICM_NOT_MANAGING, observeHandoverContext, captureHandoverRefusal, readHandoverBoundary, isHandedOver } from "./handover"
@@ -165,7 +164,6 @@ export async function assembleIcmV2Driver(
         // registrations follow the handshake, never a temporary false owns answer.
         enrollmentReady: () => !activation.closed,
         log: (message, detail) => logger.debug(message, detail),
-        warn: (message, detail) => { logger.warn(message, detail); void warn(message) },
         loadRuntime: options.loadRuntime,
     })
     let installed = false
@@ -243,8 +241,7 @@ export async function assembleIcmV2Driver(
             return activation.track(job)
         }))
         resources.push(await registerCompactDeliveryDefault(ctx.model, config))
-        resources.push(subscribeOwnerEvents(ctx.event, (message, detail) => logger.debug(message, detail)))
-        installed = true // external context capture begins only with its complete callback stack
+            installed = true // external context capture begins only with its complete callback stack
     } catch (error) {
         await dispose().catch((cleanupError) => logger.error("ICM setup cleanup failed", { error: String(cleanupError) }))
         throw error

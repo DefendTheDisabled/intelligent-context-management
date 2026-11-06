@@ -2234,9 +2234,9 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
             "phase was already active → entry flag will be false (the M2 condition)",
         )
 
-        const after: any = { tool: "shell", status: "completed", sessionID: h.sid, id: callID,
+        const after: any = { tool: "shell", status: "completed", sessionID: h.sid, messageID, id: callID,
             result: { content: resetResult.message, metadata: { truncated: false } } }
-        assert.equal(appendNativeShellReset(after, new Map([[h.sid, state]]), h.toolContext.logger), true)
+        assert.equal(appendNativeShellReset(after, (id) => (id === h.sid ? state : undefined), h.toolContext.logger), true)
         await h.complete(messageID, undefined, [tool(callID, after.result.content, "shell", { command: "icm-cmd reset" })])
         const current = await h.prepare("msg_cli_after_reset")
         const injected = texts(current.event.tail ?? []).join("\n")

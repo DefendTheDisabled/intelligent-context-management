@@ -21,13 +21,17 @@ export interface StatsCommandContext {
     logger: Logger
     sessionId: string
     messages: WithParts[]
+    /** The saved-session aggregate. Default: v1's durable sidecar counters. `null`: the host has no
+     * all-session counter reader (OpenCode v2 keeps counters in each session's Core context
+     * state), so the block is omitted rather than reporting sidecars this host never writes. */
+    loadAllTime?: ((epoch: string) => Promise<CounterAggregatedStats>) | null
 }
 
 function formatStatsMessage(
     sessionTokens: number,
     sessionTools: number,
     sessionMessages: number | null,
-    allTime: CounterAggregatedStats,
+    allTime: CounterAggregatedStats | null,
     lastManagementTimestamp: number | null,
     ordinaryCounterEpoch: string | null,
 ): string {
@@ -46,6 +50,7 @@ function formatStatsMessage(
         ? new Date(lastManagementTimestamp).toISOString()
         : "none"
     lines.push(`  Last managed:    ${lastMgmt}`)
+    if (allTime === null) return lines.join("\n")
     lines.push("")
     // The all-time block reports DURABLE COUNTERS only. `totalManageTokens` is written at
     // application time, so summing it needs no host round-trip and no certified replay. The two
@@ -86,7 +91,10 @@ export async function handleStatsCommand(ctx: StatsCommandContext): Promise<void
     // the evidenced tool/message counts and stays covered by its existing suites; this command no
     // longer pays that cost to print a token total that was already counter-derived.
     const selectedEpoch = state.stats.counterEpoch ?? LEGACY_STATS_EPOCH
-    const allTime = await loadAllSessionStatsFromCounters(logger, selectedEpoch)
+    const load = ctx.loadAllTime === undefined
+        ? (epoch: string) => loadAllSessionStatsFromCounters(logger, epoch)
+        : ctx.loadAllTime
+    const allTime = load ? await load(selectedEpoch) : null
 
     const message = formatStatsMessage(
         sessionTokens,
@@ -104,10 +112,10 @@ export async function handleStatsCommand(ctx: StatsCommandContext): Promise<void
         sessionTokens,
         sessionTools,
         sessionMessages,
-        allTimeTokens: allTime.totalTokens,
-        allTimeSessions: allTime.sessionCount,
-        allTimeUnavailable: allTime.unavailableSessionCount,
+        allTimeTokens: allTime?.totalTokens ?? null,
+        allTimeSessions: allTime?.sessionCount ?? null,
+        allTimeUnavailable: allTime?.unavailableSessionCount ?? null,
         selectedEpoch,
-        omittedEpochSidecars: allTime.omittedEpochSidecars,
+        omittedEpochSidecars: allTime?.omittedEpochSidecars ?? null,
     })
 }

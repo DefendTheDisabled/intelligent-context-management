@@ -58,7 +58,6 @@ function fixture(
             invalidatePlaceholders: () => {},
             queueDropped: () => {},
             log: () => {},
-            warn: () => {},
         },
     )
     return { core, context, owner, sessionID, restored: () => restored }

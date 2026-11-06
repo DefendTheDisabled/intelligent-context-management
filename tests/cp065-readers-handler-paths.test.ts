@@ -788,11 +788,19 @@ describe("CP-ctx-065 §7.4 — the notices column follows stored history across 
         )
 
         const handler = createCommandExecuteHandler(
-            h.client,
-            new Map([[SES, state]]),
+            {
+                client: h.client,
+                getState: (id) => (id === SES ? state : undefined),
+                readMessages: async (id) => {
+                    const response = await h.client.session.messages({ path: { id } })
+                    return response.data ?? response
+                },
+                sweep: async () => {
+                    throw new Error("sweep is not under test")
+                },
+            },
             log.logger,
             config,
-            "",
         )
         await handler(
             { command: "icm", sessionID: SES, arguments: "context" },

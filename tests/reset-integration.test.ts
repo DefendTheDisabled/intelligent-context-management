@@ -29,7 +29,7 @@ let computeUsableCapacity: any
 let addCompressedBlockHeader: any
 let countBody: any
 let activeOrdinaryCounter: any
-let appendResetMethod: any
+let appendNativeShellReset: any
 let renderResetMethodBlock: any
 let estimatePostAnchorGrowth: any
 
@@ -50,7 +50,8 @@ before(async () => {
     ;({ computeUsableCapacity } = await import("../lib/hooks.js"))
     ;({ addCompressedBlockHeader } = await import("../lib/tools/compress-utils.js"))
     ;({ countBody, activeOrdinaryCounter } = await import("../lib/state/ordinary-accounting.js"))
-    ;({ appendResetMethod, renderResetMethodBlock } = await import("../lib/messages/reset-carrier.js"))
+    ;({ renderResetMethodBlock } = await import("../lib/messages/reset-carrier.js"))
+    ;({ appendNativeShellReset } = await import("../lib/host/v2/reset.js"))
     ;({ estimatePostAnchorGrowth } = await import("../lib/state/post-management-baseline.js"))
 })
 
@@ -1268,14 +1269,12 @@ describe("CP-036 §10.3 (T-05) / CP-ctx-065 §6 — reset's method is never syst
             presentationPending: true,
             retargetedPhase: null,
         }
-        const output = { title: "icm-cmd reset", output: "In-session reset initiated.\n", metadata: {} }
-        const appended = appendResetMethod(
-            state,
-            { tool: "bash", sessionID: "ses_ri", callID: "c-reset" },
-            output,
-            noopLogger,
-        )
-        return { appended, output: output.output }
+        // The native shell's completed result for the fenced call (CP-ctx-074 C-33).
+        const output: any = { tool: "shell", status: "completed", sessionID: "ses_ri", messageID: "a-reset", id: "c-reset",
+            input: { command: "icm-cmd reset" },
+            result: { content: "In-session reset initiated.\n", metadata: { truncated: false } } }
+        const appended = appendNativeShellReset(output, () => state, noopLogger)
+        return { appended, output: output.result.content }
     }
 
     it("the system prompt carries no reset protocol once the same request's apply completed the reset", async () => {

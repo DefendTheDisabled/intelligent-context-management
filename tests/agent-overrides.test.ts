@@ -1005,7 +1005,7 @@ describe("CP-039 policy resolution and lifecycle", () => {
                     isSubagent: async () => false, enrollmentReady: () => true,
                     hooks: { preRender: services.preRender, project: services.accounting.project,
                         floor: services.floor.floor, prepared: services.accounting.prepared },
-                    invalidatePlaceholders: services.invalidateSelection, queueDropped: services.queueDropped, log() {}, warn() {} })
+                    invalidatePlaceholders: services.invalidateSelection, queueDropped: services.queueDropped, log() {} })
                 const registration = await owner.register()
                 try {
                     if (delivered) await core.drive.lifecycle(fork.event)

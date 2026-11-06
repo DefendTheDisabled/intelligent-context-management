@@ -76,7 +76,7 @@ import { handleStatsCommand } from "./commands/stats"
 import { handleContextCommand } from "./commands/context"
 import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
-import { ICM_CLI_COMMANDS } from "./commands/types"
+import { ICM_CLI_COMMANDS, cliOnlyCommandMessage } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
 import {
     capturePreApplyEvidence,
@@ -2503,14 +2503,24 @@ const CLI_COMMAND_SET = new Set<string>(ICM_CLI_COMMANDS)
 const getCliCommandSentinel = (subcommand: string): string =>
     `__ICM_${subcommand.toUpperCase().replace(/-/g, "_")}_HANDLED__`
 
+/** Native v2 seams for the `/icm` dispatcher (CP-ctx-074 C-33). There is no sidecar restore:
+ * a session ICM does not manage has no runtime state to report on. */
+export interface IcmCommandHost {
+    /** `session.prompt` reaches the operator's command report, never the session. */
+    readonly client: any
+    getState(sessionID: string): SessionState | undefined
+    readMessages(sessionID: string): Promise<WithParts[]>
+    sweep(sessionID: string, state: SessionState, args: string[]): Promise<string>
+}
+
+const NOT_MANAGED = "ICM is not managing this session now; no runtime state is available."
+
 export function createCommandExecuteHandler(
-    client: any,
-    sessions: Map<string, SessionState>,
+    host: IcmCommandHost,
     logger: Logger,
     config: PluginConfig,
-    workingDirectory: string,
-    ordinaryCounters?: import("./accounting/ordinary-body-counter").OrdinaryCounterRegistry,
 ) {
+    const { client } = host
     return async (
         input: { command: string; sessionID: string; arguments: string },
         _output: { parts: any[] },
@@ -2523,29 +2533,9 @@ export function createCommandExecuteHandler(
             // Session-scoped logger (DD-1/R1): command handling logs to this
             // session's per-session daily file.
             const slog = logger.forSession(input.sessionID)
-
-            const messagesResponse = await client.session.messages({
-                path: { id: input.sessionID },
-            })
-            const messages = (messagesResponse.data || messagesResponse) as WithParts[]
-
-            // Use existing session state from Map. If not present (command ran
-            // before chat.message, or session is not ICM-managed), create a
-            // temporary state for diagnostic output WITHOUT adding to the Map.
-            // This prevents /icm commands from bypassing the enablement gate.
-            const realState = sessions.get(input.sessionID)
-            let state = realState
-            if (!state) {
-                state = createSessionState(ordinaryCounters)
-                state.sessionId = input.sessionID
-                // Don't add to sessions Map — this is a temporary state for commands only
-                const restored = await restoreFromPersistence(state, input.sessionID, slog, messages)
-                // CP-ctx-068 R3 — process a pending compaction before any command reads or
-                // writes this state. A restore that found no sidecar writes nothing.
-                if (restored !== null && state.persistedStateUnreadable === null) {
-                    await checkSession(state, slog, messages)
-                }
-            }
+            const state = host.getState(input.sessionID)
+            // Reports reach the operator channel, so their prompt parameters are unused here.
+            const params = { providerId: undefined, modelId: undefined, agent: undefined, variant: undefined }
 
             const args = (input.arguments || "").trim().split(/\s+/).filter(Boolean)
             const subcommand = args[0]?.toLowerCase() || ""
@@ -2554,30 +2544,27 @@ export function createCommandExecuteHandler(
 
             if (isCliOnlyCommand) {
                 // CP-ctx-071: `log-sweep` is maintenance, so the management wording would mislead.
-                const message =
-                    subcommand === "log-sweep"
-                        ? "log-sweep is a CLI command for agents. Ask the agent to run `icm-cmd log-sweep`."
-                        : `${subcommand} is a CLI command for agents. Instruct the agent if you want management initiated.`
-                await sendIgnoredMessage(
-                    client,
-                    input.sessionID,
-                    message,
-                    getCurrentParams(state, messages, slog),
-                    slog,
-                )
+                await sendIgnoredMessage(client, input.sessionID, cliOnlyCommandMessage(subcommand), params, slog)
                 slog.info("CLI-only command rejected from slash-command path", { subcommand })
+                throw new Error(getCliCommandSentinel(subcommand))
+            }
+
+            const managed = subcommand === "context" || subcommand === "stats" || subcommand === "sweep"
+            if (managed && !state) {
+                await sendIgnoredMessage(client, input.sessionID, NOT_MANAGED, params, slog)
+                slog.info("ICM command declined for an unmanaged session", { subcommand })
                 throw new Error(getCliCommandSentinel(subcommand))
             }
 
             if (subcommand === "context") {
                 await handleContextCommand({
                     client,
-                    state,
+                    state: state!,
                     config,
                     logger: slog,
                     sessionId: input.sessionID,
-                    messages,
-                    noticeDelivery: effectiveDelivery(state.requestContext),
+                    messages: await host.readMessages(input.sessionID),
+                    noticeDelivery: effectiveDelivery(state!.requestContext),
                 })
                 throw new Error("__ICM_CONTEXT_HANDLED__")
             }
@@ -2585,33 +2572,19 @@ export function createCommandExecuteHandler(
             if (subcommand === "stats") {
                 await handleStatsCommand({
                     client,
-                    state,
+                    state: state!,
                     logger: slog,
                     sessionId: input.sessionID,
-                    messages,
+                    messages: await host.readMessages(input.sessionID),
+                    // v2 keeps counters in each session's Core context state; no sidecars.
+                    loadAllTime: null,
                 })
                 throw new Error("__ICM_STATS_HANDLED__")
             }
 
             if (subcommand === "sweep") {
-                await hydrateCurrentModelLimits(
-                    client,
-                    state,
-                    config,
-                    slog,
-                    messages,
-                    MODEL_LIMIT_CATALOG_TIMEOUT_MS,
-                )
-                await handleSweepCommand({
-                    client,
-                    state,
-                    config,
-                    logger: slog,
-                    sessionId: input.sessionID,
-                    messages,
-                    args: _subArgs,
-                    workingDirectory,
-                })
+                const message = await host.sweep(input.sessionID, state!, _subArgs)
+                await sendIgnoredMessage(client, input.sessionID, message, params, slog)
                 throw new Error("__ICM_SWEEP_HANDLED__")
             }
 
@@ -2624,10 +2597,10 @@ export function createCommandExecuteHandler(
 
             await handleHelpCommand({
                 client,
-                state,
+                state: state ?? createSessionState(),
                 logger: slog,
                 sessionId: input.sessionID,
-                messages,
+                messages: [],
             })
             throw new Error("__ICM_HELP_HANDLED__")
         }

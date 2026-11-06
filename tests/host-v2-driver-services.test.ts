@@ -979,7 +979,7 @@ test("Phase B R77: real Core fork selection normalizes only memory, then agrees 
             isSubagent: async () => false, hooks: services.accounting,
             restoreAppliedCalls: (f) => services.prepareRestoreSelection(f),
             invalidatePlaceholders: services.invalidateSelection, queueDropped: services.queueDropped,
-            log: () => {}, warn: () => {}, enrollmentReady: () => true })
+            log: () => {}, enrollmentReady: () => true })
         childRegistration = await owner.register()
         const view = await child.domain.view(childID, { presented: false, boundary: "latest" })
         assert.equal(view.fork!.parent, SESSION)

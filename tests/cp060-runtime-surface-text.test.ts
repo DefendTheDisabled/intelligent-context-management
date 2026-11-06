@@ -15,6 +15,7 @@ import { buildObservationSpine } from "../lib/messages/observation-spine.js"
 import { censusComposition, decideObservationCounter } from "../lib/messages/context-observation.js"
 import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 import { withLegacyProtection } from "./legacy-protection-fixture.js"
+import { ipcNativeStub } from "./ipc-native-stub.js"
 
 /**
  * CP-ctx-060 — agent-facing runtime text.
@@ -151,8 +152,8 @@ function startHarness(state: any): Harness {
     }
 
     const server = createIcmIpcServer({
-        client: { session: { messages: async () => ({ data: [] }) } },
-        sessions: new Map([[SESSION, state]]),
+        client: {},
+        native: ipcNativeStub(new Map([[SESSION, state]])).native,
         config: deepCloneConfig(defaultConfig),
         logger: noopLogger,
     })

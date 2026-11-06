@@ -27,7 +27,6 @@ function ownerHarness(
         restore?: (entry: IcmV2OwnerSession) => Promise<void>
         hooks?: Partial<OwnerHooks>
         loadRuntime?: typeof loadContextRuntime
-        now?: () => number
         observeFacts?: (facts: PreRenderFacts) => void
     } = {},
 ) {
@@ -37,8 +36,7 @@ function ownerHarness(
             fixtureRows().filter((row) => row.seq <= 7),
             { sessionID: SESSION },
         )
-    const logs: Array<[string, unknown]> = [],
-        warnings: Array<[string, unknown]> = []
+    const logs: Array<[string, unknown]> = []
     let restores = 0
     const owner = createIcmV2Owner(
         { context: overrides.context ?? core.domain },
@@ -64,12 +62,10 @@ function ownerHarness(
             invalidatePlaceholders: () => {},
             queueDropped: () => {},
             log: (message, detail) => logs.push([message, detail]),
-            warn: (message, detail) => warnings.push([message, detail]),
             loadRuntime: overrides.loadRuntime,
-            now: overrides.now,
         },
     )
-    return { owner, core, logs, warnings, restores: () => restores }
+    return { owner, core, logs, restores: () => restores }
 }
 
 test("M2b early facts: cold waits publish current facts first and an old callback cannot delegate late", async () => {
@@ -403,85 +399,52 @@ test("M2b disposal: drains a cold publisher and clears even when registration di
     await assert.rejects(h.owner.registration.hooks.preRender(facts()), /hooks unavailable/)
 })
 
-test("M2b budgets: each dispatch warns only above its own budget, including a failed hook", async () => {
-    let clock = 0,
-        duration = 0
+test("R12 budgets: ICM keeps no hook timer or warning above budget (Core logs it); values and failures pass through", async () => {
+    // A real overrun of `prepared`'s 25 ms budget: a re-added ICM timer would log or toast here.
+    const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
+    const over = ICM_HOOK_BUDGETS.prepared + 15
     const h = ownerHarness({
-        now: () => clock,
         hooks: {
-            preRender: async () => {
-                clock += duration
-            },
-            project: async () => {
-                clock += duration
-                return { figure: 37, overTrigger: false }
-            },
-            floor: async () => {
-                clock += duration
-                return {}
-            },
             prepared: async () => {
-                clock += duration
+                await sleep(over)
             },
         },
     })
     await h.owner.register()
     await h.core.drive.enroll(facts())
     await h.owner.registration.hooks.preRender(facts())
-    const hooks = h.owner.registration.hooks
-    const calls = {
-        preRender: () => hooks.preRender(facts()),
-        project: () =>
-            hooks.project({
+    const prepared = () =>
+        h.owner.registration.hooks.prepared({
+            sessionID: SESSION,
+            assistantMessageID: "msg_attempt" as any,
+            attempt: 0,
+            revision: 0,
+            boundary: "latest",
+            population: { boundary: 0, skipped: [] },
+            intervals: [],
+            request: {} as any,
+        })
+    const start = performance.now()
+    await prepared()
+    assert.ok(performance.now() - start > ICM_HOOK_BUDGETS.prepared, "FIXTURE GUARD: the hook really overran")
+    assert.deepEqual(h.logs.filter(([message]) => /budget/i.test(message)), [], "no ICM budget line")
+    assert.equal(
+        (
+            await h.owner.registration.hooks.project({
                 ...facts(),
                 assistantMessageID: "msg_attempt" as any,
                 attempt: 0,
                 request: {} as any,
                 sources: new Map(),
-            }),
-        floor: () =>
-            hooks.floor({
-                sessionID: SESSION,
-                revision: 0,
-                mode: "prepare",
-                projected: 100,
-                tailSeq: 7,
-            }),
-        prepared: () =>
-            hooks.prepared({
-                sessionID: SESSION,
-                assistantMessageID: "msg_attempt" as any,
-                attempt: 0,
-                revision: 0,
-                boundary: "latest",
-                population: { boundary: 0, skipped: [] },
-                intervals: [],
-                request: {} as any,
-            }),
-    }
-    for (const [name, call] of Object.entries(calls)) {
-        duration = ICM_HOOK_BUDGETS[name as keyof typeof calls]
-        const before = h.warnings.length
-        await call()
-        assert.equal(h.warnings.length, before, `exactly ${name}'s budget is not overrun`)
-        duration++
-        await call()
-        assert.equal(h.warnings.length, before + 1)
-        assert.deepEqual(h.warnings.at(-1), [
-            "ICM hook budget exceeded",
-            { hook: name, milliseconds: duration, budget: duration - 1 },
-        ])
-    }
-    assert.equal(
-        (await calls.project()).figure,
+            })
+        ).figure,
         37,
         "dispatch returns the accounting handler's value",
     )
     const failing = ownerHarness({
-        now: () => clock,
         hooks: {
             prepared: async () => {
-                clock += 26
+                await sleep(over)
                 throw new Error("hook failed")
             },
         },
@@ -500,7 +463,7 @@ test("M2b budgets: each dispatch warns only above its own budget, including a fa
         }),
         /hook failed/,
     )
-    assert.equal(failing.warnings.length, 1)
+    assert.deepEqual(failing.logs.filter(([message]) => /budget/i.test(message)), [])
 })
 
 function modelEditor(models: Array<any>) {
@@ -612,36 +575,33 @@ test("M2b defaults: update-time explicit values survive a stale list snapshot", 
     }
 })
 
-test("M2b lifecycle budget: cold lifecycle overrun warns; exact budget does not", async () => {
-    for (const duration of [1000, 1001]) {
-        let clock = 0
-        let reads = 0
-        const core = createFake(
-            fixtureRows().filter((row) => row.seq <= 7),
-            { sessionID: SESSION },
-        )
-        const h = ownerHarness({
-            core,
-            now: () => clock,
-            context: {
-                ...core.domain,
-                view: async (...args) => {
-                    if (reads++ === 0) clock += duration
-                    return core.domain.view(...args)
-                },
+test("M2b lifecycle: a cold reconcile reads its view and its final metadata HEAD check, and no readings", async () => {
+    let reads = 0,
+        readings = 0
+    const core = createFake(
+        fixtureRows().filter((row) => row.seq <= 7),
+        { sessionID: SESSION },
+    )
+    const h = ownerHarness({
+        core,
+        context: {
+            ...core.domain,
+            view: async (...args) => {
+                reads++
+                return core.domain.view(...args)
             },
-        })
-        await h.owner.register()
-        await h.core.drive.enroll(facts())
-        await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
-        assert.equal(reads, 2, "cold lifecycle includes its final metadata HEAD check; duration prices the whole hook")
-        assert.equal(h.warnings.length, duration === 1000 ? 0 : 1)
-        if (duration > 1000)
-            assert.deepEqual(h.warnings[0], [
-                "ICM hook budget exceeded",
-                { hook: "lifecycle", milliseconds: 1001, budget: 1000 },
-            ])
-    }
+            // R12: the debug-only readings() count on fork/reconcile is gone.
+            readings: async (...args) => {
+                readings++
+                return core.domain.readings(...args)
+            },
+        },
+    })
+    await h.owner.register()
+    await h.core.drive.enroll(facts())
+    await h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
+    assert.equal(reads, 2, "cold lifecycle includes its final metadata HEAD check")
+    assert.equal(readings, 0, "no full readings read for a debug count")
 })
 
 test("M2b disposal lane: an earlier settled callback cannot erase a newer pending reaction", async () => {

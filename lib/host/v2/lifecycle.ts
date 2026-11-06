@@ -10,10 +10,10 @@ import { rebuildStagedPrimaryTargets } from "../../state/staged-queue"
 import type { IcmV2SessionState, IcmV2QueueBasis, IcmV2ShellResultSpan } from "./session-state"
 import { createIcmV2SessionState } from "./session-state"
 import { encodeIcmV2State, type IcmV2State } from "./state"
-import { admitIcmV2Reading, loadIcmV2State } from "./loaded-state"
+import { loadIcmV2State } from "./loaded-state"
 import { commitIcmV2StateRebased, assertIcmReady, releaseIcmApplication, type IcmV2FreshState } from "./state-commit"
 import { observeStateOnlyAccountingCommit } from "./accounting-facts"
-import type { ContextDomain, LifecycleEvent, View, Reading } from "./owner-contract"
+import type { ContextDomain, LifecycleEvent, View } from "./owner-contract"
 import type { CoreResult as CommitResult } from "./records/types"
 
 /** M1b supplies these operations over its own reader. Lifecycle knows neither its
@@ -26,12 +26,6 @@ export interface IcmV2LifecycleReader<Entry> {
 }
 export interface LifecycleLog {
     (message: string, detail?: unknown): void
-}
-
-/** R-S1 is an observation, not removal-credit arithmetic (M2). */
-export function logNonCreditingReadings(readings: readonly Reading[], log: LifecycleLog): void {
-    const count = readings.filter((reading) => reading.revision === undefined).length
-    if (count) log("Reading non-crediting", { count })
 }
 
 /** Irreducible history only. Never restores phases, queues, grants or population.
@@ -453,14 +447,6 @@ export function createIcmV2Lifecycle<
             const loaded = await loadIcmV2State(context, sessionID, view)
             if (loaded.normalizations.length) throw new Error("ICM normalization must settle before a lifecycle writer")
             if (event.type === "fork" && entry) entry.forkRemap = event.rows
-            if (event.type === "fork" || event.type === "reconcile") {
-                logNonCreditingReadings(
-                    (await context.readings(sessionID, {})).map(
-                        (reading) => admitIcmV2Reading(view, reading)!,
-                    ),
-                    options.log,
-                )
-            }
             let derived = await derive(event, sessionID, view, loaded)
             retainCheckpoint(derived)
             let revision = view.revision

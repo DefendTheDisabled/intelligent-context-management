@@ -27,6 +27,7 @@ import { handleEnumerate, ENUMERATE_HELP } from "../lib/commands/enumerate.js"
 import { ICM_CLI_COMMANDS } from "../lib/commands/types.js"
 import { createIcmIpcServer } from "../lib/ipc-server.js"
 import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
+import { ipcNativeStub } from "./ipc-native-stub.js"
 
 const SES = "ses_cp047_accept"
 const CALL_A = "toolu_01NFqKaaaa"
@@ -476,8 +477,8 @@ describe("CP-ctx-047 §4.3 — the 8 KiB payload limit is INBOUND only", () => {
         }
         try {
             const server = createIcmIpcServer({
-                client: { session: { messages: async () => ({ data: [] }) } },
-                sessions: new Map([[SES, state]]),
+                client: {},
+                native: ipcNativeStub(new Map([[SES, state]])).native,
                 config: makeConfig(),
                 logger: noopLogger,
             })

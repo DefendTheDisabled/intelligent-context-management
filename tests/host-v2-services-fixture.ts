@@ -183,7 +183,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
             if (!inputs.assemblyLifecycle) { applied.invalidate(sessionID); services.invalidateSelection(sessionID) }
         },
         queueDropped: services.queueDropped,
-        log: (text, data) => { logs.push(text); details.push({ text, data }) }, warn: (text) => logs.push(text),
+        log: (text, data) => { logs.push(text); details.push({ text, data }) },
     })
     const registration = await owner.register()
     await core.drive.enroll({ ...facts(), sessionID, model: boundary, apiModelID })

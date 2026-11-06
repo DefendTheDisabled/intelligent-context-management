@@ -604,7 +604,9 @@ test("post-floor late NEW row ordinary key, then prepare suffix despite XR5's la
         await h.driver.hooks.prepared({ ...suffixRow.prepared, floor: late.floor })
         assert.equal(h.state.stagedOps.length, 0, "late-only report cannot strand an accepted prepare queue")
         const log = h.logs.findLast((line) => line.message === "Prepared observed")!
-        assert.deepEqual(JSON.parse(log.data.ownFloorReturns).map((trace: any) => trace.mode), ["late", "prepare"])
+        assert.equal(log.data.ownFloorReturns, undefined, "R12: prepared no longer re-serializes floor proposals")
+        assert.deepEqual(h.logs.filter((line) => line.message === "ICM floor returned").slice(-2)
+            .map((line) => JSON.parse(line.data.floorReturn).mode), ["late", "prepare"])
         assert.equal(h.counts().ordinary, 2)
         assert.equal(h.counts().postFloor, 1)
         await h.drain()

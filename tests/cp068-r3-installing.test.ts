@@ -78,7 +78,7 @@ async function nativeForkOwner(core: ReturnType<typeof createFake>, h: ServicesF
         isSubagent: async () => false, enrollmentReady: () => true,
         hooks: { preRender: services.preRender, project: services.accounting.project,
             floor: services.floor.floor, prepared: services.accounting.prepared },
-        invalidatePlaceholders: services.invalidateSelection, queueDropped: services.queueDropped, log() {}, warn() {} })
+        invalidatePlaceholders: services.invalidateSelection, queueDropped: services.queueDropped, log() {} })
     const registration = await owner.register()
     return { owner, close: async () => { await registration.dispose(); services.dispose() } }
 }
@@ -291,16 +291,6 @@ describe("CP-ctx-068 R3 — installing callers process before install (T14b)", (
         reread.sessionId = sid
         assert.ok(await restoreFromPersistence(reread, sid, logger, raw))
         assert.deepEqual(reread.outputAuthority.legacyCompressedMessageIds, [], "the reset was saved")
-    })
-
-    it("T14b control: /icm temporary state processes the same sidecar before the command", async () => {
-        const { sid, raw, logger } = await unprocessedSidecar("t14bc")
-        const handler = createCommandExecuteHandler(promptClient(() => raw), new Map(), logger, fullConfig(), "")
-        await assert.rejects(handler({ command: "icm", sessionID: sid, arguments: "context" }, { parts: [] }), /__ICM_CONTEXT_HANDLED__/)
-        const reread = createSessionState()
-        reread.sessionId = sid
-        assert.ok(await restoreFromPersistence(reread, sid, logger, raw))
-        assert.deepEqual(reread.outputAuthority.legacyCompressedMessageIds, [], "the reset was saved before the command")
     })
 
     it("T14b control: a restore that finds no sidecar writes none", async () => {

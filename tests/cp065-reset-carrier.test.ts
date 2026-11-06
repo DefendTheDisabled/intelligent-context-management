@@ -5,7 +5,7 @@
  * cleanup" rows; §12.1 gate "Reset").
  *
  * Three pieces share one record (`SessionState.resetCarrier`): the reset the IPC fence admitted
- * writes it; ICM's `tool.execute.after` handler appends the method to exactly that call's output;
+ * writes it; ICM's native shell `execute.after` appender adds the method to exactly that call's output;
  * the first preparation afterwards checks the result, with the method, is in the view ICM sends,
  * and otherwise ends the reset ELEVATION only. These tests drive retained IPC, command,
  * after-hook and peer-policy interfaces; native floor joins use the actual C0 producers below.
@@ -36,7 +36,6 @@ import { RESET_INVOKER_GONE_TEXT, RESET_NOT_PRESENTED_TEXT } from "../lib/messag
 import {
     checkResetFirstPresentation,
     corroboratePendingResetInvoker,
-    createResetCarrierHandler,
     findResetPresentation,
     renderResetMethodBlock,
     resetInvokerEvidence,
@@ -44,6 +43,8 @@ import {
     type ResetHistoryEvidence,
 } from "../lib/messages/reset-carrier.js"
 import { reconcileInitControlRecord } from "../lib/state/init-control.js"
+import { appendNativeShellReset } from "../lib/host/v2/reset.js"
+import { ipcNativeStub } from "./ipc-native-stub"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8").replace(/\r\n/g, "\n")
@@ -73,6 +74,19 @@ function expectedMethodBlock(): string {
     // a comment that never reaches a provider. CP073 independently pins raw/generated parity.
     const method = read("lib/prompts/reset.md").replace(/^<!--[^\n]*-->\n/, "").trim()
     return `<system-reminder>\n${HEADING}\n\n${method}\n</system-reminder>`
+}
+
+/** The native shell's completed `execute.after` event for one call. CP-ctx-074 C-33 wires the
+ * native appender (`lib/host/v2/reset.ts`) in place of v1's `tool.execute.after` handler. */
+function shellAfter(callID: string, content: unknown, messageID = "a-001", sessionID = SES): any {
+    return { tool: "shell", status: "completed", sessionID, messageID, id: callID,
+        input: { command: "icm-cmd reset" }, result: { content, metadata: { truncated: false } } }
+}
+
+/** Runs the real native appender over one event and returns the result content it leaves. */
+function appendAfter(sessions: ReadonlyMap<string, any>, logger: any, event: any): any {
+    appendNativeShellReset(event, (id) => sessions.get(id), logger)
+    return event.result?.content
 }
 
 // --- fixtures ----------------------------------------------------------------
@@ -247,12 +261,7 @@ async function startReset(
         invoker,
     })
     assert.equal(result.success, true, `precondition: the reset is admitted (${result.message})`)
-    const output = { title: "icm-cmd reset", output: `${result.message}\n`, metadata: {} }
-    await createResetCarrierHandler(new Map([[SES, state]]), logger)(
-        { tool: "bash", sessionID: SES, callID: callId },
-        output,
-    )
-    return output.output
+    return appendAfter(new Map([[SES, state]]), logger, shellAfter(callId, `${result.message}\n`))
 }
 
 let storedPreparation = 0
@@ -430,7 +439,7 @@ interface Harness {
     stop: () => void
 }
 
-function startHarness(state: any, messages: any[], config: any): Harness {
+function startHarness(state: any, config: any, invoker?: any): Harness {
     const priorBun = (globalThis as any).Bun
     const box: { fetch: ((req: Request) => Response | Promise<Response>) | null } = { fetch: null }
     ;(globalThis as any).Bun = {
@@ -439,9 +448,11 @@ function startHarness(state: any, messages: any[], config: any): Harness {
             return { port: 9999, unref() {}, stop() {} }
         },
     }
+    // The native authority returns the invoker command-services proved (tested in
+    // host-v2-native-commands); this harness checks the server threads it into handleReset.
     const server = createIcmIpcServer({
-        client: { session: { messages: async () => ({ data: messages }) } },
-        sessions: new Map([[SES, state]]),
+        client: {},
+        native: ipcNativeStub(new Map([[SES, state]]), { invoker }).native,
         config,
         logger: captureLogger(),
     })
@@ -483,7 +494,10 @@ describe("CP-ctx-065 §6 — the method block", () => {
     })
 })
 
-describe("CP-ctx-065 §6 — ICM's tool.execute.after handler", () => {
+describe("CP-ctx-065 §6 — ICM's native shell execute.after appender (v1 handler parity)", () => {
+    // The first six cases and their expected strings are v1's own handler tests at the oracle
+    // (7e205dda tests/cp065-reset-carrier.test.ts:526-623), now driven through the native shell
+    // result. The native-only cases after them cover what v1's call-ID match did not need.
     function carrierState(): any {
         const state = sessionState()
         state.resetActive = true
@@ -497,64 +511,58 @@ describe("CP-ctx-065 §6 — ICM's tool.execute.after handler", () => {
         return state
     }
 
-    const hook = (state: any) => createResetCarrierHandler(new Map([[SES, state]]), captureLogger())
-    const bashOutput = (output: any = "In-session reset initiated.\n") => ({
-        title: "bash",
-        output,
-        metadata: {},
-    })
+    const hook = (state: any) => (event: any) => appendAfter(new Map([[SES, state]]), captureLogger(), event)
+    const resetOutput = (content: any = "In-session reset initiated.\n", messageID?: string) =>
+        shellAfter(RESET_CALL, content, messageID)
 
-    it("appends the method to the reset call's output exactly once", async () => {
+    it("appends the method to the reset call's output exactly once", () => {
         const state = carrierState()
-        const output = bashOutput()
-        await hook(state)({ tool: "bash", sessionID: SES, callID: RESET_CALL }, output)
+        const event = resetOutput()
+        hook(state)(event)
         // The CLI's trailing newline plus one more: a blank line before the block.
-        assert.equal(output.output, `In-session reset initiated.\n\n${expectedMethodBlock()}`)
+        assert.equal(event.result.content, `In-session reset initiated.\n\n${expectedMethodBlock()}`)
         assert.equal(state.resetCarrier.appended, true)
 
         // The same call again (a second plugin trigger, a retry) adds nothing.
-        await hook(state)({ tool: "bash", sessionID: SES, callID: RESET_CALL }, output)
-        assert.equal(occurrences(output.output, HEADING), 1)
+        hook(state)(event)
+        assert.equal(occurrences(event.result.content, HEADING), 1)
     })
 
-    it("CONTROL: a non-reset Bash call in the same session is untouched; the reset call still gets the method", async () => {
+    it("CONTROL: a non-reset shell call in the same session is untouched; the reset call still gets the method", () => {
         const state = carrierState()
-        const other = bashOutput("git status\n")
-        await hook(state)({ tool: "bash", sessionID: SES, callID: "call-other" }, other)
-        assert.equal(other.output, "git status\n", "same tool, different call: nothing appended")
+        const other = shellAfter("call-other", "git status\n")
+        hook(state)(other)
+        assert.equal(other.result.content, "git status\n", "same tool, different call: nothing appended")
         assert.equal(state.resetCarrier.appended, false)
 
-        const reset = bashOutput()
-        await hook(state)({ tool: "bash", sessionID: SES, callID: RESET_CALL }, reset)
-        assert.ok(reset.output.includes(HEADING), "the matching call is still served")
+        const reset = resetOutput()
+        hook(state)(reset)
+        assert.ok(reset.result.content.includes(HEADING), "the matching call is still served")
     })
 
-    it("a session without a reset in flight is untouched, and one session's carrier does not reach another", async () => {
+    it("a session without a reset in flight is untouched, and one session's carrier does not reach another", () => {
         const idle = sessionState()
         const busy = carrierState()
         const sessions = new Map<string, any>([
             [SES, idle],
             ["ses_other", busy],
         ])
-        const output = bashOutput()
-        await createResetCarrierHandler(sessions, captureLogger())(
-            { tool: "bash", sessionID: SES, callID: RESET_CALL },
-            output,
-        )
-        assert.equal(output.output, "In-session reset initiated.\n")
+        const event = resetOutput()
+        appendAfter(sessions, captureLogger(), event)
+        assert.equal(event.result.content, "In-session reset initiated.\n")
         assert.equal(busy.resetCarrier.appended, false)
     })
 
-    it("declines once the episode ended before the call returned (a sibling completed or cancelled it)", async () => {
+    it("declines once the episode ended before the call returned (a sibling completed or cancelled it)", () => {
         const state = carrierState()
         state.resetActive = false
-        const output = bashOutput()
-        await hook(state)({ tool: "bash", sessionID: SES, callID: RESET_CALL }, output)
-        assert.equal(output.output, "In-session reset initiated.\n")
+        const event = resetOutput()
+        hook(state)(event)
+        assert.equal(event.result.content, "In-session reset initiated.\n")
         assert.equal(state.resetCarrier.appended, false)
     })
 
-    it("keeps the call's own output intact: blank-line separation, no extra line after a trailing newline", async () => {
+    it("keeps the call's own output intact: blank-line separation, no extra line after a trailing newline", () => {
         const cases: [string, string][] = [
             ["", ""],
             ["done\n", "\n"],
@@ -562,22 +570,47 @@ describe("CP-ctx-065 §6 — ICM's tool.execute.after handler", () => {
         ]
         for (const [base, separator] of cases) {
             const state = carrierState()
-            const output = bashOutput(base)
-            await hook(state)({ tool: "bash", sessionID: SES, callID: RESET_CALL }, output)
+            const event = resetOutput(base)
+            hook(state)(event)
             assert.equal(
-                output.output,
+                event.result.content,
                 `${base}${separator}${expectedMethodBlock()}`,
                 JSON.stringify(base),
             )
         }
     })
 
-    it("a non-text output is left as is", async () => {
+    it("a non-text output is left as is", () => {
         const state = carrierState()
-        // Built directly: `bashOutput(undefined)` would take the default parameter.
-        const output: any = { title: "bash", output: undefined, metadata: {} }
-        await hook(state)({ tool: "bash", sessionID: SES, callID: RESET_CALL }, output)
-        assert.equal(output.output, undefined)
+        const event = resetOutput(undefined)
+        event.result.content = undefined // the default parameter would otherwise supply text
+        hook(state)(event)
+        assert.equal(event.result.content, undefined)
+        assert.equal(state.resetCarrier.appended, false)
+    })
+
+    it("native: the same call ID in another row is not the fenced call (the fence proved row and call)", () => {
+        const state = carrierState()
+        const elsewhere = resetOutput("In-session reset initiated.\n", "a-002")
+        hook(state)(elsewhere)
+        assert.equal(elsewhere.result.content, "In-session reset initiated.\n")
+        assert.equal(state.resetCarrier.appended, false)
+        const fenced = resetOutput()
+        hook(state)(fenced)
+        assert.ok(fenced.result.content.includes(HEADING))
+    })
+
+    it("native: only the native shell's completed result is served", () => {
+        const state = carrierState()
+        // An errored call has no result to carry the method.
+        const errored: any = { ...resetOutput(), status: "error", error: "boom" }
+        delete errored.result
+        assert.equal(appendNativeShellReset(errored, () => state, captureLogger()), false)
+        // A same-named replacement without the native shell's bounded-output metadata.
+        const replaced = resetOutput()
+        replaced.result.metadata = {}
+        hook(state)(replaced)
+        assert.equal(replaced.result.content, "In-session reset initiated.\n")
         assert.equal(state.resetCarrier.appended, false)
     })
 })
@@ -595,15 +628,11 @@ describe("CP-ctx-065 §6 — the carrier is written by the reset the IPC fence a
         __resetLanesForTests()
     })
 
-    const fencedMessages = (callID: string): any[] => [
-        assistantMessage("msg_a", Date.now(), [
-            { type: "tool", id: "prt_bash_1", callID, tool: "bash", state: { status: "running" } },
-        ]),
-    ]
+    const fenced = (callId: string) => ({ kind: "tool-call", messageId: "msg_a", partId: "prt_bash_1", callId })
 
     it("an admitted reset names its fenced invoking call, and the after-hook appends to exactly that call", async () => {
         const state = sessionState()
-        harness = startHarness(state, fencedMessages("call_bash_reset"), transformConfig())
+        harness = startHarness(state, transformConfig(), fenced("call_bash_reset"))
         const response = await harness.request({
             command: "reset",
             args: [],
@@ -626,18 +655,15 @@ describe("CP-ctx-065 §6 — the carrier is written by the reset the IPC fence a
             retargetedPhase: null,
         })
 
-        const output = { title: "icm-cmd reset", output: `${body.message}\n`, metadata: {} }
-        await createResetCarrierHandler(new Map([[SES, state]]), captureLogger())(
-            { tool: "bash", sessionID: SES, callID: "call_bash_reset" },
-            output,
-        )
-        assert.equal(output.output, `${body.message}\n\n${expectedMethodBlock()}`)
+        const content = appendAfter(new Map([[SES, state]]), captureLogger(),
+            shellAfter("call_bash_reset", `${body.message}\n`, "msg_a"))
+        assert.equal(content, `${body.message}\n\n${expectedMethodBlock()}`)
     })
 
     it("CONTROL: a refused reset writes no carrier, and its call's output is untouched", async () => {
         const state = sessionState()
         state.contextAwareness.activated = false // eligibility requires activation
-        harness = startHarness(state, fencedMessages("call_bash_reset"), transformConfig())
+        harness = startHarness(state, transformConfig(), fenced("call_bash_reset"))
         const response = await harness.request({
             command: "reset",
             args: [],
@@ -649,12 +675,9 @@ describe("CP-ctx-065 §6 — the carrier is written by the reset the IPC fence a
         assert.equal(state.resetActive, false)
         assert.equal(state.resetCarrier, null)
 
-        const output = { title: "icm-cmd reset", output: `${body.message}\n`, metadata: {} }
-        await createResetCarrierHandler(new Map([[SES, state]]), captureLogger())(
-            { tool: "bash", sessionID: SES, callID: "call_bash_reset" },
-            output,
-        )
-        assert.equal(output.output, `${body.message}\n`)
+        const content = appendAfter(new Map([[SES, state]]), captureLogger(),
+            shellAfter("call_bash_reset", `${body.message}\n`, "msg_a"))
+        assert.equal(content, `${body.message}\n`)
     })
 
     it("the system-prompt path no longer renders reset.md; the carrier owns it", () => {
@@ -1426,12 +1449,8 @@ describe("CP-ctx-065 §6 — restart", () => {
         assert.equal(restored.resetCarrier, null)
 
         // The old call's result is ordinary tool history; a late hook for it gets nothing new.
-        const late = { title: "icm-cmd reset", output: "late\n", metadata: {} }
-        await createResetCarrierHandler(new Map([[SES, restored]]), logger)(
-            { tool: "bash", sessionID: SES, callID: "call-reset-1" },
-            late,
-        )
-        assert.equal(late.output, "late\n")
+        const late = appendAfter(new Map([[SES, restored]]), logger, shellAfter("call-reset-1", "late\n"))
+        assert.equal(late, "late\n")
 
         restored.modelContextLimit = 1_000_000
         restored.modelInputLimit = 1_000_000

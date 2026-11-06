@@ -14,8 +14,10 @@ export interface ManageToolContext {
     /**
      * A resolved `effects` is the accounting kernel's valuation of the ACCEPTED application. It replaces
      * the prepared effects for the live install and the execute report; a void result leaves them in force.
+     * `operator` authors `/icm sweep` (CP-ctx-074 B02, R-40): Core binds it to the newest durable row.
      */
-    commitPolicyGraph?: (input: { sessionID: string; projected: SessionState; authorMessageID: string; callID: string;
+    commitPolicyGraph?: (input: ({ authorMessageID: string; callID: string; operator?: never } |
+        { operator: true; authorMessageID?: never; callID?: never }) & { sessionID: string; projected: SessionState;
         basis?: import("../host/v2/policy-view").PolicyBasis; effects: import("../state/types").AppliedEffectsRecord }) => Promise<void | {
             readonly effects: import("../state/types").AppliedEffectsRecord; beforeInstall?: () => void; installed?: () => void }>
 }

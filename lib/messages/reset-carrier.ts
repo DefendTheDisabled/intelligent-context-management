@@ -8,10 +8,11 @@
  *
  *   1. `handleReset` writes the record on success, naming the invoking call the IPC invoker fence
  *      resolved before any authority changed (`ipc-server.ts`), and the phase it retargeted.
- *   2. `appendResetMethod` - ICM's `tool.execute.after` handler - appends the method to that call's
- *      output. OpenCode awaits the hook after the tool's own truncation and before storage
- *      (`session/tools.ts:126-134`, `tool/tool.ts:120-145` at opencode `31301107b2`), so the
- *      method is stored with the result and is never truncated.
+ *   2. `appendNativeShellReset` (`host/v2/reset.ts`) - ICM's native shell `execute.after` hook -
+ *      appends the method to that call's result. The native shell's bounded-output metadata
+ *      bypasses the later generic truncator, so the method is stored with the result untruncated.
+ *      (v1's `tool.execute.after` twin, `appendResetMethod`, served the v1 host only and was
+ *      removed with it: CP-ctx-074 C-33.)
  *   3. `checkResetFirstPresentation` runs at the first preparation after initiation, after ICM's
  *      management and overflow handling and before its notices: if the result is in the view ICM
  *      will send, with the method, delivery is settled; if not, the reset ELEVATION ends.
@@ -53,73 +54,6 @@ import { capacityPathAHolds, wrapDirective } from "./inject"
 export function renderResetMethodBlock(): string {
     const method = renderResetPrompt().replace(/\r\n/g, "\n").trim()
     return wrapDirective(`Reset protocol.\n\n${method}`)
-}
-
-/** The `tool.execute.after` input/output shapes (`packages/plugin/src/index.ts:297-304`). */
-export interface ToolExecuteAfterInput {
-    tool: string
-    sessionID: string
-    callID: string
-}
-
-export interface ToolExecuteAfterOutput {
-    title: string
-    output: string
-    metadata: any
-}
-
-/**
- * Append the method to the reset call's returned output - once, and only to that call.
- *
- * Matched by call ID alone, as the invoker fence matches it: a call ID names exactly one tool
- * call, so a tool-name literal would add coupling without discrimination
- * (`state/invoker-boundary.ts`).
- *
- * Declines when the episode has already ended (`resetActive` false): a sibling call in the same
- * step can apply the queue and complete the reset before this call returns, and the method must
- * not be taught for a phase that has closed. The first-presentation check then drops the record.
- */
-export function appendResetMethod(
-    state: SessionState,
-    input: ToolExecuteAfterInput,
-    output: ToolExecuteAfterOutput,
-    logger: Logger,
-): boolean {
-    const carrier = state.resetCarrier
-    if (!carrier || carrier.appended || input.callID !== carrier.invoker.callId) return false
-    if (!state.resetActive) {
-        logger.info("Reset protocol not appended - its episode ended before the call returned", {
-            callId: input.callID,
-        })
-        return false
-    }
-    if (typeof output?.output !== "string") {
-        logger.warn("Reset protocol not appended - the call's output is not text", {
-            callId: input.callID,
-            tool: input.tool,
-        })
-        return false
-    }
-    const base = output.output
-    const separator = base.length === 0 ? "" : base.endsWith("\n") ? "\n" : "\n\n"
-    const block = renderResetMethodBlock()
-    output.output = base + separator + block
-    carrier.appended = true
-    logger.info("Reset protocol appended to its invoking call's result", {
-        callId: input.callID,
-        tool: input.tool,
-        methodChars: block.length,
-    })
-    return true
-}
-
-/** ICM's `tool.execute.after` hook. Every tool call passes through; only the reset call is touched. */
-export function createResetCarrierHandler(sessions: Map<string, SessionState>, logger: Logger) {
-    return async (input: ToolExecuteAfterInput, output: ToolExecuteAfterOutput): Promise<void> => {
-        const state = sessions.get(input.sessionID)
-        if (!state?.resetCarrier) return
-        appendResetMethod(state, input, output, logger.forSession(input.sessionID))
-    }
 }
 
 export type ResetPresentationVerdict =

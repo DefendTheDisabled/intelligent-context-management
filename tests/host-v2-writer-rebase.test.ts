@@ -540,7 +540,6 @@ function fixture(
             invalidatePlaceholders: () => {},
             queueDropped: (_session, count) => void dropped.push(count),
             log: (message, detail) => void logs.push([message, detail]),
-            warn: () => {},
         },
     )
     return { core, context, owner, hooks, attempts, restored, logs, dropped, reads, published, sessionID }

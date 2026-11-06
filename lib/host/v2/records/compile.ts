@@ -58,6 +58,25 @@ function linkUnit(
         : record
 }
 
+/** The newest durable row an operator commit binds to (R-40): any non-assistant row, or a
+ * completed assistant. `/icm sweep` selects only at or before it; a running step stays out. */
+export function operatorBoundSeq(
+    basis: PolicyBasis,
+    messagesById: ReturnType<typeof buildRawMessageIndex>["messagesById"] = buildRawMessageIndex(
+        basis.mapped.messages,
+    ).messagesById,
+): number {
+    return (
+        basis.view.rows.findLast((entry) => {
+            const message = messagesById.get(entry.id)
+            return (
+                entry.type !== "assistant" ||
+                (message?.info.role === "assistant" && message.info.time.completed !== undefined)
+            )
+        })?.seq ?? -1
+    )
+}
+
 /** R-4: a completed, v1-validated G′−G, never an interpretation of staged operations. */
 export function compileRecordChange(
     basis: PolicyBasis,
@@ -107,16 +126,7 @@ export function compileRecordChange(
         return { seq: seq(key.messageId), callId: key.callId }
     }
     const bound =
-        author.kind === "tool-call"
-            ? seq(author.messageID)
-            : (basis.view.rows.findLast((entry) => {
-                  const message = raw.messagesById.get(entry.id)
-                  return (
-                      entry.type !== "assistant" ||
-                      (message?.info.role === "assistant" &&
-                          message.info.time.completed !== undefined)
-                  )
-              })?.seq ?? -1)
+        author.kind === "tool-call" ? seq(author.messageID) : operatorBoundSeq(basis, raw.messagesById)
     const maxTarget = author.kind === "tool-call" ? bound - 1 : bound
     const ownerUnits = new Map<string, string>()
     let hasNewLegacy = false

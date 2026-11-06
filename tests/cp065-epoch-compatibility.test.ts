@@ -84,7 +84,7 @@ async function nativeEpochOwner(core: ReturnType<typeof createFake>, h: Services
         isSubagent: async () => false, enrollmentReady: () => true,
         hooks: { preRender: services.preRender, project: services.accounting.project,
             floor: services.floor.floor, prepared: services.accounting.prepared },
-        invalidatePlaceholders: services.invalidateSelection, queueDropped: services.queueDropped, log() {}, warn() {} })
+        invalidatePlaceholders: services.invalidateSelection, queueDropped: services.queueDropped, log() {} })
     const registration = await owner.register()
     return { owner, services, close: async () => { await registration.dispose(); services.dispose() } }
 }

@@ -39,7 +39,7 @@ async function fixture() {
         reader: { restore: async () => {}, operationSurvives: async () => true },
         hooks: { preRender: async () => {}, project: async () => ({ figure: 0, overTrigger: false }),
             floor: async () => ({}), prepared: async () => {} },
-        invalidatePlaceholders: () => {}, queueDropped: () => {}, log: () => {}, warn: () => {},
+        invalidatePlaceholders: () => {}, queueDropped: () => {}, log: () => {},
     })
     const registration = await owner.register()
     assert.equal(await core.drive.enroll(facts()), true)
