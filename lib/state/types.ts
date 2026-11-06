@@ -1135,7 +1135,7 @@ export interface SessionState {
          * reconstructs it exactly.
          *
          * `null` means "not resolved this step" and is a real state, not a defensive one:
-         * `updateContextUsage` has three guards that return before resolving, so the field is
+         * `updateContextUsage` has two guards that return before resolving, so the field is
          * cleared at entry and written only on resolution. A consumer seeing `null` falls back
          * to its own scan, which is precisely the pre-C-4 behaviour.
          */
@@ -1152,7 +1152,7 @@ export interface SessionState {
          * exactly the pre-L5a path.
          *
          * `null`/absent means "not bound this step" and is a real state for the same reason
-         * `counter` has one: the three guards above the resolution in `updateContextUsage` return
+         * `counter` has one: the guards above the resolution in `updateContextUsage` return
          * before it exists.
          */
         transaction?: OverflowProjectionTransaction | null
@@ -2459,7 +2459,7 @@ export interface OverflowProjectionTransaction {
      *
      * Kept rather than deleted so a consumer can tell "no transaction" from "a transaction that no
      * longer describes this step" — but never read as current. `updateContextUsage` returns on
-     * three guards above the binding, and a stale record presented as bound is exactly the
+     * two guards above the binding, and a stale record presented as bound is exactly the
      * misdenomination C-4 and §5.3 step 3 exist to prevent.
      */
     stale?: boolean
@@ -2527,8 +2527,8 @@ export type PersistedPostManagementBaseline =
  *     `post-management-baseline.ts:91`, as PA-3 specifies. Since CP-036 §6.3 a second writer
  *     exists — the first reset apply releases the held pre-reset baseline's validation flag
  *     (v1's `applyQueueOnOverflowPreflight` in `hooks.ts` did so on its path until it was
- *     removed from the 3.x line, and `hooks.ts`'s `applyCurrencyMetadataOnly` still clears the
- *     flag) — so the original premise, "never assigned in `hooks.ts`", is still untrue and
+ *     removed from the 3.x line, as was `hooks.ts`'s `applyCurrencyMetadataOnly`, which also
+ *     cleared the flag, in fu1 F2) — so the original premise, "never assigned in `hooks.ts`", was untrue on v1 and
  *     must not be used to re-derive this row. Like the row above, the exclusion rests on
  *     applier-ownership ALONE.
  *   ADDED — `lastTokenCountProvenance`: written by `setContextCount` on both the baseline

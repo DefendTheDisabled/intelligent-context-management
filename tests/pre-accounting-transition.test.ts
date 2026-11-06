@@ -1340,20 +1340,22 @@ describe("CP-038 §9.1 C-4 — the step binds its counter identity", () => {
     // v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
     // N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
     // `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
-    // the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
-    // (flagged in the removal ledger). Canonical v1 keeps these cases.
+    // the enrolled binder, whose cases stay. Awareness-off through the native floor is
+    // compared with pinned v1 in host-v2-fu1o-awareness-off (fu1 F2). Canonical v1 keeps these cases.
 
     it("clears a stale identity before ANY guard can return", () => {
         // Cleared at entry rather than per early-return path: this exercises the FIRST guard,
         // so a clear placed after any of the three would leave last step's identity standing
         // — the value that would silently misdenominate a projection on a step whose
         // accounting never ran.
+        // fu1 F2 PORT: the first guard was v1's `contextAwareness.enabled === false`, which 3.x no
+        // longer has (its only callers force awareness on). The first guard is now "no model
+        // limits", so that is the one this case drives.
         const state = makeState()
         state.overflowBoundEffects.counter = { providerId: "stale", modelId: "stale" }
-        const disabled = cfg()
-        disabled.contextAwareness.enabled = false
+        state.modelContextLimit = 0
 
-        updateContextUsage(state, disabled, noopLogger, raw(), new Set<string>(), false)
+        updateContextUsage(state, cfg(), noopLogger, raw(), new Set<string>(), false)
 
         assert.equal(state.overflowBoundEffects.counter, null, "no identity outlives its step")
     })

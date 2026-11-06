@@ -218,7 +218,7 @@ const getOverflowConfig = (config: PluginConfig) =>
 /**
  * CP-ctx-058 L5b-ii — THE ONE READ OF THE BOUND TRANSACTION, and the one place `stale` is obeyed.
  *
- * `updateContextUsage` MARKS the carried record `stale` on each of its three early-return guards
+ * `updateContextUsage` MARKS the carried record `stale` on each of its early-return guards
  * rather than deleting it, so "no transaction" and "a transaction that no longer describes this
  * step" stay distinguishable (`types.ts`'s `stale` docblock). L5a fixes recorded the other half as
  * a deliberate residual: the flag was *set* and no consumer refused the flagged record, so every
@@ -462,7 +462,7 @@ export function resolveOverflowCounterIdentity(
  * and a second copy is how one of them would keep re-deriving.
  *
  * The fallback is a real path, not defensive padding. `updateContextUsage` returns before
- * resolving on three guards (disabled, no model limits, unenrolled), and clears the field at
+ * resolving on two guards (no model limits, unenrolled), and clears the field at
  * entry so a stale identity can never be mistaken for this step's. A fresh scan is then
  * exactly the pre-C-4 behaviour — no worse, and honest about what it is.
  */
@@ -488,7 +488,7 @@ export function resolveStepOverflowCounter(
     // unqualified route and an unbound caller both resolve exactly what they resolved before.
     //
     // CP-ctx-058 L5b-ii — TIER 1 REFUSES A STALE RECORD. `updateContextUsage` marks the carried
-    // transaction stale on each of its three early-return guards; reading it here denominated this
+    // transaction stale on each of its early-return guards; reading it here denominated this
     // step's terms in LAST step's P. A guarded step now falls to tier 2/3, which is precisely the
     // "a step that bound an identity but no transaction" / "neither" case those tiers describe.
     const transaction = boundProjectionTransaction(state)
