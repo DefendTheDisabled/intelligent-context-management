@@ -18,6 +18,7 @@ import { pinnedV1 } from "./instruments/icm3-pinned-v1"
 import { setup as accountingSetup, id, request, logger } from "./instruments/icm3-accounting-fixture"
 import { decodeIcmV2State, encodeIcmV2State, type IcmV2State } from "../lib/host/v2/state"
 import type { Snapshot } from "../.c0/packages/core/test/acf/context/fake"
+import { decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 
 // v1's refusal (V `lib/tools/execute.ts:132,182`), then ruling 5's way out.
 const V1_STALE = "Queued management was staged under a different ordinary counter epoch; queue retained."
@@ -406,6 +407,64 @@ test(`epoch R-92 F3: after a restart, a stored reading of ${name} between the sa
         assert.equal(h.state().acceptedReadingBinding?.reading.messageId, "msg_f3_selected", "fixture: the selected reading was accounted")
         assert.equal(v1.apiModelId, intermediate === model.id ? model.id : null,
             "PREMISE: pinned v1 continues the saved API model only when the reading between agrees")
+        assert.equal(h.state().ordinaryReadingIdentity?.apiModelId ?? null, v1.apiModelId)
+        assert.equal(h.state().ordinaryCounterEpoch, v1.epoch)
+    } finally { await h.close() }
+})
+
+// F7 (re-check at 3904ecac): v1's guard bounds "between" by creation time, inclusively, not by stored position (V
+// lib/state/reading-provenance.ts:294-340 @7e205dda: "a reading created in the same millisecond as either end must agree
+// too"). The saved reading is msg_reading, created at 400. msg_spare, stored just before it, becomes a tokenized reading
+// created at that same 400, of model A (CONTROL) or B; the restarted process then accounts a later reading of A.
+async function sameMillisecondRestart(spareModel: string) {
+    const first = await createA3Fixture()
+    let snapshot: Snapshot, saved: SavedBinding
+    try {
+        first.window(12000)
+        await first.prepare("msg_f7_before_restart")
+        snapshot = structuredClone(first.core.drive.snapshot())
+        saved = decodeIcmV2State(snapshot.state).readingBinding
+    } finally { await first.close() }
+    assert.equal(saved?.binding.reading.messageId, "msg_reading", "PREMISE: the saved binding is msg_reading's")
+    assert.equal(saved?.binding.reading.timeCreated, 400, "PREMISE: created at 400")
+    const spare = { id: "msg_spare", type: "assistant", agent: "build", model: { providerID: model.providerID, id: spareModel },
+        content: [{ type: "text", text: "work" }], finish: "stop", tokens: usage(9000), time: { created: 400, completed: 401 } }
+    const rows = snapshot!.rows.map((row) => row.message.id === "msg_spare" ? { ...row, message: decodeRow(spare as any) } : row)
+    assert.ok(rows.findIndex((row) => row.message.id === "msg_spare") < rows.findIndex((row) => row.message.id === "msg_reading"),
+        "PREMISE: stored before the saved reading")
+    const h = await createA3Fixture({ snapshot: { ...snapshot!, rows } })
+    h.append({ id: "msg_f7_selected", type: "assistant", agent: "build", model, content: [{ type: "text", text: "work" }],
+        finish: "stop", tokens: usage(9000), time: { created: 11_000, completed: 11_001 } })
+    h.core.drive.reading({ assistantMessageID: "msg_f7_selected" as any, tokens: usage(9000) })
+    h.window(12000)
+    await h.prepare("msg_f7_after_restart")
+    // Pinned v1: its restore of the same saved evidence (V state.ts:548-581), then its guard over the stored readings.
+    const v1 = await pinnedV1(["lib/state/reading-provenance.ts", "lib/messages/sync.ts", "lib/state/ordinary-counter-epoch.ts"])
+    const state = v1.createSessionState(h.state().ordinaryCounters)
+    state.sessionId = h.sid
+    const binding = v1.validateAcceptedReadingBinding(saved!.binding, saved!.epoch, h.sid)
+    const counter = binding ? v1.resolveEpochBodyCounter(state, saved!.epoch) : null
+    state.acceptedReadingBinding = binding
+    state.ordinaryCounterEpoch = binding && counter && v1.buildOrdinaryCounterEpoch(binding.identity, counter,
+        v1.parseOrdinaryCounterEpoch(saved!.epoch)?.structureRevision) === saved!.epoch ? saved!.epoch : null
+    state.modelLimitsFor = { providerId: model.providerID, modelId: model.id, apiModelId: model.id }
+    const message = (id: string, modelID: string, created: number): any => ({ info: { id, sessionID: h.sid, role: "assistant",
+        providerID: model.providerID, modelID, time: { created }, tokens: { input: 8_999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } },
+        parts: [{ type: "step-finish", id: `${id}#step-finish` }] })
+    const selected = message("msg_f7_selected", model.id, 11_000)
+    const observed = v1.observeReadingCurrency(state, [message("msg_spare", spareModel, 400), message("msg_reading", model.id, 400), selected],
+        v1.selectProviderReading([selected])!)
+    assert.ok(observed, "v1 derives a currency for the selected reading")
+    return { h, v1: { apiModelId: observed.identity.apiModelId, epoch: observed.epoch } }
+}
+
+for (const [name, spareModel] of [["model A (CONTROL)", model.id], ["model B", "another-model"]] as const)
+test(`epoch R-92 F7: a reading of ${name} stored before the saved one, in its millisecond, decides continuity as v1`, async () => {
+    const { h, v1 } = await sameMillisecondRestart(spareModel)
+    try {
+        assert.equal(h.state().acceptedReadingBinding?.reading.messageId, "msg_f7_selected", "fixture: the selected reading was accounted")
+        assert.equal(v1.apiModelId, spareModel === model.id ? model.id : null,
+            "PREMISE: pinned v1 continues the saved API model only when that reading agrees")
         assert.equal(h.state().ordinaryReadingIdentity?.apiModelId ?? null, v1.apiModelId)
         assert.equal(h.state().ordinaryCounterEpoch, v1.epoch)
     } finally { await h.close() }

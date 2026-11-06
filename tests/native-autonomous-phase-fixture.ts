@@ -64,10 +64,12 @@ export async function nativeTerminalFloorScene(options: {
     mode?: "optimize" | "compact"; managementPhase?: number; compactThreshold?: unknown
     beforeFloor?: (state: SessionState, h: Awaited<ReturnType<typeof createA3Fixture>>) => void
     captureWaitMs?: number
+    budgets?: NonNullable<Parameters<typeof createA3Fixture>[0]>["budgets"]
+    floorReprojectionMs?: number
 }) {
     const { initialTotal, terminal } = options
     const h = await createA3Fixture({ carrier: options.carrier ?? "allow", initialTotal, floorFault: options.floorFault, toast: options.toast,
-        mode: options.mode, captureWaitMs: options.captureWaitMs,
+        mode: options.mode, captureWaitMs: options.captureWaitMs, budgets: options.budgets, floorReprojectionMs: options.floorReprojectionMs,
         model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
         change(config) {
             config.contextAwareness.thresholds.managementPhase = options.managementPhase ?? 90

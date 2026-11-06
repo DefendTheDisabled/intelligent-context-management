@@ -80,8 +80,9 @@ export interface IcmV2Accounting extends Pick<OwnerHooks, "preRender" | "project
     valueApplication: ValueIcmApplication
     valueFloorApplication: ValueIcmApplication
     request(slot: RecordsSession): AccountingRequestData | undefined
-    /** Projects a request whose projection ICM's own application declined, once it has settled (F1). */
-    reproject(slot: RecordsSession): Promise<void>
+    /** Projects a request whose projection ICM's own application declined, once it has settled (F1), on that
+     * attempt's own preparation (F6). `alive` false stops the continuation before it projects (F8). */
+    reproject(slot: RecordsSession, alive?: () => boolean): Promise<void>
     tokenQuote(slot: RecordsSession, budgetRemainingMs: number, current?: () => boolean): Promise<AccountingTokenQuote | null>
     quote(slot: RecordsSession, counter: OverflowTokenCounter, remaining: number, current?: () => boolean): Promise<ApplicationCountingObservation | null>
     finishFloor(slot: RecordsSession, after: CountingView, projected: SessionState, delta: AccountingDelta, counter: OverflowTokenCounter, state: IcmV2State, guard?: RemovalAdjustment): { state: IcmV2State; installation?: AccountingInstallation }
@@ -113,26 +114,25 @@ export async function readAccountingReading(context: Pick<ContextDomain, "bodies
     return { message, info: message.info }
 }
 
-/** CP-ctx-068 R1's guard (`readingsBetweenAgree`) requires every stored reading between the saved binding's
- * reading and the selected one to carry the saved model; v1 hands it the whole transcript. The kernel accounts
- * one reading row, so while a restored binding can still be inferred to continue (nothing accepted since the
- * restart, and not that same reading), the guard is given those stored rows: from the saved reading's row (or
- * the start, when it is gone) up to the selected one, read once. Otherwise only the selected reading (F3). */
+/** CP-ctx-068 R1's guard (`readingsBetweenAgree`) requires every stored reading created between the saved
+ * binding's reading and the selected one, inclusively, and every undated one, to carry the saved model; v1 hands
+ * it the whole transcript. The kernel accounts one reading row, so while a restored binding can still be inferred
+ * to continue (nothing accepted since the restart, and not that same reading), the guard is given v1's domain:
+ * every stored assistant row, read once (F3). Creation time, not row position, bounds it, and no Core metadata
+ * carries time, so a narrower read could not establish that domain (F7). Otherwise only the selected reading.
+ * Unscoped, as v1's transcript is: native compaction and a handover leave earlier readings stored, and any row
+ * beyond a narrower domain can only refuse the inference, never establish it. */
 export async function currencyEvidence(context: Pick<ContextDomain, "view" | "bodies">, sessionID: Session.ID,
     state: Pick<SessionState, "ordinaryReadingIdentity" | "acceptedReadingBinding">, selected: ProviderReadingSelection): Promise<WithParts[]> {
     const saved = state.acceptedReadingBinding
     if (state.ordinaryReadingIdentity !== null || !saved || saved.reading.messageId === selected.info.id) return [selected.message]
-    // Unscoped, so the live, cold-selection and valuation readers all judge the same stored readings.
-    const rows = (await context.view(sessionID, { presented: false })).rows
-    const start = rows.findIndex((row) => row.id === saved.reading.messageId)
-    const end = rows.findIndex((row) => row.id === selected.info.id)
-    const ids = rows.slice(Math.max(0, start), end < 0 ? rows.length : end)
-        .flatMap((row) => row.type === "assistant" ? [row.id as SessionMessage.ID] : [])
-    const between = ids.length ? (await context.bodies(sessionID, ids, { presented: false })).flatMap((row) => {
+    const ids = (await context.view(sessionID, { presented: false })).rows
+        .flatMap((row) => row.type === "assistant" && row.id !== selected.info.id ? [row.id as SessionMessage.ID] : [])
+    const stored = ids.length ? (await context.bodies(sessionID, ids, { presented: false })).flatMap((row) => {
         const mapped = mapRow(sessionID, row as StoredRow)
         return mapped ? [mapped] : []
     }) : []
-    return [...between, selected.message]
+    return [...stored, selected.message]
 }
 
 /** The messages whose label suffixes the kernel's template growth walk must visit. When no
@@ -278,8 +278,9 @@ export function createIcmV2Accounting(options: {
         if (slot.accounting) pruneAccountingFacts(slot.accounting, facts.reading)
         // A prepared floor re-render may call preRender twice on the same row.
         // This function never writes a correction or any other Core commit.
+        return prep
     }
-    const preRender: OwnerHooks["preRender"] = (facts) => prepare(facts)
+    const preRender: OwnerHooks["preRender"] = async (facts) => { await prepare(facts) }
     const pending = (slot: RecordsSession, cut: Cut | undefined, counter: OverflowTokenCounter) => {
         const facts = slot.accounting!
         return pendingRestorations(facts, cut as Reading | undefined)
@@ -789,10 +790,22 @@ export function createIcmV2Accounting(options: {
         preRender, project, prepared, policyFigure, select, valueApplication,
         valueFloorApplication: (input, observe, current) => value(input, observe, true, [], current),
         request: (slot: RecordsSession) => { const prep = preparations.get(slot); return prep?.frame ?? prep?.request },
-        async reproject(slot: RecordsSession) {
+        async reproject(slot: RecordsSession, alive: () => boolean = () => true) {
             // Nothing when a projection exists, or a newer preparation replaced the declined one.
             const prep = preparations.get(slot), input = prep?.declined
-            if (prep && input && !prep.request) await project(input)
+            if (!prep || !input || prep.request) return
+            // F6: price the rejected request on its own attempt's reading, model/counter and capacity. A
+            // preRender skipped behind the application left an older preparation, and an equal presentation
+            // revision does not prove equal request facts. Preparing the same reading again is a re-render's
+            // repetition; preparation fences itself against a newer one at each await.
+            const { assistantMessageID: _id, attempt: _attempt, request: _request, sources: _sources, ...facts } = input
+            const made = await prepare(facts)
+            // F8: past the floor's share of its budget, or once a newer preparation exists, the continuation
+            // stops here; project's entry would otherwise clear a newer request's projection.
+            if (!alive() || preparations.get(slot) !== made) return
+            await project(input)
+            // A projection that finished after its floor answered leaves that floor no request.
+            if (!alive() && preparations.get(slot) === made) { made.frame = undefined; made.request = undefined; made.declined = input }
         },
         getFrame: (sessionID: string) => preparations.get(getSlot(sessionID))?.frame,
         async quote(slot, counter, remaining, valid) {

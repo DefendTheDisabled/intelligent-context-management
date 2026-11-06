@@ -27,8 +27,13 @@ import { buildUnrenderableBlocksWarning } from "../../state/compress-journal"
 import { awaitIcmApplication, icmApplicationRunning, IcmV2ReadinessDeclined, IcmV2CaptureDeferred, ICM_CAPTURE_WAIT_MS } from "./state-commit"
 
 export { ICM_CAPTURE_WAIT_MS }
-/** The prepared row whose response a row's capture observes as its terminal, as of the row's context hook. */
-export interface IcmV2TerminalAt { readonly prepared: string | undefined }
+/** A row's observation witness, as of its context hook: the prepared row whose response its capture observes as
+ * terminal (F5), and the observation itself once made (F10). */
+export interface IcmV2TerminalAt {
+    readonly prepared: string | undefined
+    /** The row's observation, kept by its first capture attempt; a retried take reuses it (F10). */
+    observed?: { readonly isNewTurn: boolean }
+}
 /** A capture this row deferred behind ICM's own application: the ordinary one or a floor suffix. */
 type Deferred = { suffix: boolean; take: () => Promise<RowDraft> }
 
@@ -573,29 +578,43 @@ export function createIcmV2RequestDriver(options: {
     const beforeTool = async (sessionID: Session.ID) => {
         const entry = entryFor(sessionID)
         if (!entry) return
-        if (icmApplicationRunning(undefined, sessionID, entry)) await awaitIcmApplication(undefined, sessionID, entry)
-        const row = drafts.get(entry), state = entry.policy
-        if (!row || !state || !current(sessionID, entry, state)) return
-        if (row.deferred.length && !row.recompute) row.recompute = (async () => {
-            const skipped = options.prepareSkipped?.(sessionID)
-            if (skipped) { await skipped; if (!current(sessionID, entry, state)) return }
-            state.requestContext.requestOnly = "refuse"
-            const drafted: RowDraft[] = []
-            const queued = row.deferred
-            row.deferred = []
-            for (const { suffix, take } of queued) {
-                if (!current(sessionID, entry, state)) return
-                const part = await take()
-                if (suffix) row.suffix = Promise.resolve(part)
-                else { row.value = Promise.resolve(part); row.captured = part }
-                if (!current(sessionID, entry, state)) return
-                part.storedAttempted = true
-                await store(sessionID, entry, part.notice)
-                drafted.push(part)
+        // F9: a take that defers again behind a later application is completed for this same tool call. Each
+        // deferral is a decline behind an application of ICM's own, so a pass admitted with none running is the
+        // retry after one that already stopped; a third such pass in a row is not, and the tool proceeds.
+        for (let idle = 0; ;) {
+            if (icmApplicationRunning(undefined, sessionID, entry)) { await awaitIcmApplication(undefined, sessionID, entry); idle = 0 }
+            else idle++
+            const row = drafts.get(entry), state = entry.policy
+            if (!row || !state || !current(sessionID, entry, state)) return
+            if (row.recompute) { await row.recompute; continue }
+            if (!row.deferred.length) return
+            if (idle > 2) {
+                logger(sessionID).warn("ICM row capture still deferred with no own application running; the tool proceeds", { assistantMessageID: row.id })
+                return
             }
-            await persistParts(sessionID, entry, state, drafted)
-        })().finally(() => { row.recompute = undefined })
-        await row.recompute
+            row.recompute = (async () => {
+                const skipped = options.prepareSkipped?.(sessionID)
+                if (skipped) { await skipped; if (!current(sessionID, entry, state)) return }
+                state.requestContext.requestOnly = "refuse"
+                const drafted: RowDraft[] = []
+                const queued = row.deferred
+                row.deferred = []
+                for (const { suffix, take } of queued) {
+                    if (!current(sessionID, entry, state)) return
+                    const part = await take()
+                    // Deferred again: its placeholder is not the row's capture; the next pass runs it (F9).
+                    if (row.deferred.some((item) => item.take === take)) continue
+                    if (suffix) row.suffix = Promise.resolve(part)
+                    else { row.value = Promise.resolve(part); row.captured = part }
+                    if (!current(sessionID, entry, state)) return
+                    part.storedAttempted = true
+                    await store(sessionID, entry, part.notice)
+                    drafted.push(part)
+                }
+                await persistParts(sessionID, entry, state, drafted)
+            })().finally(() => { row.recompute = undefined })
+            await row.recompute
+        }
     }
     const hooks: Omit<OwnerHooks, "lifecycle"> = {
         async preRender(facts) {

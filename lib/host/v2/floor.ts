@@ -101,6 +101,9 @@ export interface FloorState { offers: Offer[]; facts?: FloorFacts
 export interface IcmV2Floor extends Pick<OwnerHooks, "floor" | "preRender" | "prepared"> { facts(sessionID: string): FloorFacts | undefined
     failedRow(sessionID: string): string | undefined }
 type Accounting = Pick<IcmV2Accounting, "request" | "getFrame" | "quote" | "tokenQuote" | "readBasis" | "valueFloorApplication" | "select" | "applied" | "finishFloor" | "adoptFloor" | "observeCommit" | "revalue">
+/** A late round's reprojection may run until this point in the floor's Core budget (ms from the floor's start);
+ * the application wait takes at most ICM_HOOK_WAIT_SHARE of it, and planning has the rest (F8). */
+export const ICM_FLOOR_REPROJECTION_MS = ICM_HOOK_BUDGETS.floor * 0.75
 const positive = (n: number | undefined): n is number => typeof n === "number" && Number.isFinite(n) && n > 0
 const failureScope = (state: SessionState) => [state, state.checkpointEpoch, state.phaseReason,
     state.resetCount, state.contextAwareness.managementCycleCount, state.managementActivityGeneration,
@@ -202,6 +205,8 @@ export function createIcmV2Floor(options: Accounting & {
     metadata?: (slot: RecordsSession) => View | undefined
     publicationFence?: WithholdingPublicationFence
     reproject?: IcmV2Accounting["reproject"]
+    /** Test seam: where reprojection stops (default ICM_FLOOR_REPROJECTION_MS), as a fake's budget differs. */
+    reprojectionMs?: number
 }): IcmV2Floor {
     const { config, logger, getSlot } = options, clock = options.now ?? (() => performance.now())
     const state = options.state ?? ((slot: RecordsSession) => slot.floor ??= { offers: [] })
@@ -246,12 +251,29 @@ export function createIcmV2Floor(options: Accounting & {
         if (icmApplicationRunning(options.context, input.sessionID, slot))
             await awaitIcmApplication(options.context, input.sessionID, slot, ICM_HOOK_BUDGETS.floor * ICM_HOOK_WAIT_SHARE - (clock() - start))
         // F1: a late round after a projection that application declined projects the rejected request now,
-        // so the floor can still withhold; otherwise it would have no request to plan on.
-        if (input.mode === "late" && !options.request(slot)?.view && options.reproject)
-            await options.reproject(slot).catch((error) => {
+        // so the floor can still withhold; otherwise it would have no request to plan on. F8: that work shares
+        // this floor's budget. Past its share the floor answers nothing, as with no request, rather than run
+        // into Core's timeout; the continuation then stops at its next fence (`reproject`).
+        if (input.mode === "late" && !options.request(slot)?.view && options.reproject) {
+            const deadline = start + (options.reprojectionMs ?? ICM_FLOOR_REPROJECTION_MS)
+            // Once this floor has answered, its continuation never projects: a timer may fire just before the
+            // clock reaches the deadline, so the deadline alone cannot tell it.
+            let timer: ReturnType<typeof setTimeout> | undefined, answered = false
+            const reprojected = options.reproject(slot, () => !answered && clock() < deadline).then(() => true, (error) => {
                 if (error instanceof IcmV2ReadinessDeclined) throw error
                 logger.debug("ICM late floor could not project its declined request", { sessionID: input.sessionID, error: String(error) })
+                return true
             })
+            const done = await Promise.race([reprojected, new Promise<false>((settle) => {
+                timer = setTimeout(() => settle(false), Math.max(0, deadline - clock()))
+            })]).finally(() => clearTimeout(timer))
+            if (!done) {
+                answered = true
+                reprojected.catch(() => {})
+                logger.debug("ICM late floor's reprojection ran past its share of the floor budget", { sessionID: input.sessionID })
+                return {}
+            }
+        }
         const data = options.request(slot)
         assertIcmReady(options.context, input.sessionID, slot)
         let base = slot.accounting?.expectedRevision ?? input.revision

@@ -94,6 +94,10 @@ export async function createA3Fixture(options: {
     writeFault?: "throw" | "refuse"; floorFault?: "both" | "commit"
     change?: (config: ReturnType<typeof deepCloneConfig>) => void
     captureWaitMs?: number
+    /** Core fake hook budgets (default 2000 ms each) and the floor's late reprojection deadline (default 1500 ms,
+     * inside that floor budget; production stops at ICM_FLOOR_REPROJECTION_MS of Core's 100 ms). */
+    budgets?: Partial<Record<"preRender" | "project" | "prepared" | "floor" | "lifecycle", number>>
+    floorReprojectionMs?: number
 } = {}) {
     const model = options.model ?? facts().model
     const config = deepCloneConfig(defaultConfig), sid = options.sessionID ?? SESSION
@@ -117,7 +121,7 @@ export async function createA3Fixture(options: {
     // later responses are. Pre-existing usage would be an R88 raw-history case.
     const core = createFake(inputs.slice(0, -1).map((input, index) => ({ seq: index + 1, message: decodeRow(input) })),
         { sessionID: sid, snapshot: options.snapshot,
-            budgets: { preRender: 2000, project: 2000, prepared: 2000, floor: 2000, lifecycle: 2000 } })
+            budgets: { preRender: 2000, project: 2000, prepared: 2000, floor: 2000, lifecycle: 2000, ...options.budgets } })
     const calls = { view: 0, bodies: 0, allBodies: 0, readings: 0, reconcile: 0, afterFloor: 0 }
     const logs: Array<{ level: string; message: string; data: any }> = [], commits: any[] = []
     const logger: any = { forSession: () => logger, savePreparedRequest: async () => {},
@@ -169,6 +173,7 @@ export async function createA3Fixture(options: {
         captureWaitMs: options.captureWaitMs,
         services: (getSlot) => {
             services = createIcmV2DriverServices({ context, getSlot, config, logger, ordinaryCounters,
+                floorReprojectionMs: options.floorReprojectionMs ?? 1500,
                 changes: createS14Fixture(() => core.drive.snapshot().rows),
                 applied: (session, plan, revision, restoration) => {
                     if (plan && revision !== undefined) runtime.appliedCalls.applied(session, plan, revision, restoration)

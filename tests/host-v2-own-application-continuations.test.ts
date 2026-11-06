@@ -1,9 +1,11 @@
-/** Fresh review F1, F2, F4, F5 (Associate-GPT ses_e4e9ac1eaffe7rgUZaLKz2DYVv, at b38778f5). ICM's own application can
+/** Fresh review F1, F2, F4, F5 (Associate-GPT ses_e4e9ac1eaffe7rgUZaLKz2DYVv, at b38778f5) and its re-check F6, F8, F9,
+ * F10 (at 3904ecac; F7 is in host-v2-epoch-observation). ICM's own application can
  * begin across any await of a hook or a row capture, not only before it (rulings 3-4). Each case runs the actual
  * assembly, services and kernel on Core's fake, with a control that differs only in that interleaving. */
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { beginIcmApplication } from "../lib/host/v2/state-commit"
+import { ICM_FLOOR_REPROJECTION_MS } from "../lib/host/v2/floor"
 import { createA3Fixture, tool, usage, type A3Fixture } from "./host-v2-a3-phaseb-fixture"
 import { nativeTerminalFloorScene } from "./native-autonomous-phase-fixture"
 
@@ -213,5 +215,177 @@ test("F5: a deferred row capture grades the terminal its row saw, as the undefer
             "CONTROL: the voluntary terminal closes the phase at Tier 2 and discards the unapplied queue, as v1")
         assert.deepEqual(deferred.observed, control.observed)
         assert.equal(deferred.h.core.drive.status().status, "active")
+    } finally { await control.h.close(); await deferred.h.close() }
+})
+
+const lateRound = (h: A3Fixture, counts: { input: number; limit: number }) => h.core.drive.floor({ sessionID: h.sid,
+    revision: h.core.drive.snapshot().revision, projected: 0, tailSeq: h.core.drive.snapshot().rows.at(-1)!.seq, mode: "late",
+    target: 0, rejected: { message: "fixture provider rejection" }, counts: { ...counts, unit: "tokens" } } as any)
+
+// F6 (re-check at 3904ecac): a late round's reprojection prices the rejected request on that attempt's own reading, model
+// and capacity, which Core passes project (d0532f32 acf/context/prepare.ts:114-122). A preRender skipped behind ICM's own
+// application leaves the previous preparation (reading A, window 20000); this request carries reading B and window
+// 30000. An equal presentation revision does not make the two requests' facts equal.
+for (const arm of ["its preparation ran (CONTROL)", "its preparation and projection were declined behind it"] as const)
+test(`F6: a late round reprojects on the rejected attempt's own facts when ${arm}`, { timeout: 60_000 }, async () => {
+    const h = await entryFixture()
+    try {
+        h.window(20000)
+        await h.prepare("msg_f6_a")
+        await h.complete("msg_f6_a", 19000, [{ type: "text", text: "a" }])
+        h.core.drive.reading({ assistantMessageID: "msg_f6_a" as any, tokens: usage(19000) })
+        await h.prepare("msg_f6_b")
+        await h.complete("msg_f6_b", 24000, [tool("call_f6_b", "new output ".repeat(6000), "read", { filePath: "f6.txt" })])
+        h.core.drive.reading({ assistantMessageID: "msg_f6_b" as any, tokens: usage(24000) })
+        h.window(30000)
+        const own = arm === "its preparation ran (CONTROL)" ? undefined : ownApplication(h)
+        const step = await h.prepare("msg_f6_c", 0, { finish: false })
+        if (own) {
+            assert.deepEqual({ figure: step.projection.figure, overTrigger: step.projection.overTrigger }, { figure: 0, overTrigger: false },
+                "PREMISE: the projection was declined, neutrally")
+            own.app.finish()
+        }
+        const late = await lateRound(h, { input: 35000, limit: 30000 })
+        assert.equal(late.floor.accepted, "commit", JSON.stringify(late))
+        const frame = h.services.accounting.getFrame(h.sid)
+        assert.deepEqual({ reading: frame?.reading?.assistantMessageID, input: h.state().modelInputLimit }, { reading: "msg_f6_b", input: 30000 },
+            "the rejected request was priced on its own reading and capacity")
+        assert.equal(h.core.drive.status().status, "active")
+    } finally { await h.close() }
+})
+
+// F8 (re-check): the late reprojection shares the floor's Core budget (100 ms, d0532f32 plugin/src/effect/acf-context.ts
+// HOOK_BUDGETS; an async floor timeout marks the owner failing, acf/context/invoke.ts:53-60). Past
+// ICM_FLOOR_REPROJECTION_MS the floor answers nothing, and the continuation, released later, installs no request for a
+// floor that already answered. Core's fake runs that budget here. The paired control is F1's declined-projection arm:
+// the same late round, reprojected within its share, withholds.
+test("F8: a late reprojection held past its share answers within the floor's budget, and its continuation installs nothing", { timeout: 60_000 }, async () => {
+    const { h } = await nativeTerminalFloorScene({ initialTotal: 18200, stage: "none", terminal: { total: 16000, reasoning: 3000 },
+        withholding: true, captureWaitMs: 40, budgets: { floor: 100 }, floorReprojectionMs: ICM_FLOOR_REPROJECTION_MS })
+    const domain = h.core.domain as { bodies: typeof h.core.domain.bodies }, bodies = domain.bodies
+    try {
+        await h.complete("msg_voluntary_floor", undefined, [tool("call_f8_read", "new recoverable output ".repeat(3000), "read",
+            { filePath: "f8.txt" })])
+        let own: ReturnType<typeof ownApplication> | undefined
+        await h.prepare("msg_f8_next", 0, { finish: false, mutate: () => { own = ownApplication(h) } })
+        own!.app.finish()
+        // The reprojection's preparation reads its reading's own row; that read is held until the floor has answered.
+        let release!: () => void, held = false
+        const gate = new Promise<void>((done) => { release = done })
+        domain.bodies = async (...args: Parameters<typeof bodies>) => {
+            if (held || !new Error().stack?.includes("at prepare ")) return bodies(...args)
+            held = true
+            await gate
+            return bodies(...args)
+        }
+        const from = h.logs.length, started = performance.now()
+        const late = await lateRound(h, { input: 25000, limit: 20000 })
+        const elapsed = performance.now() - started
+        assert.ok(held, "PREMISE: the reprojection's read was held")
+        assert.equal(h.core.drive.status().status, "active", `the floor answered inside Core's budget (${Math.round(elapsed)} ms)`)
+        assert.equal(late.floor.accepted, "none", JSON.stringify(late))
+        assert.ok(h.logs.slice(from).some((log) => log.message === "ICM late floor's reprojection ran past its share of the floor budget"))
+        release()
+        for (let i = 0; i < 20; i++) await new Promise((done) => setImmediate(done))
+        assert.equal(h.services.accounting.request(h.entry())?.view, undefined, "the late continuation installed no request")
+    } finally { domain.bodies = bodies; await h.close() }
+})
+
+// F8's fence, without a clock: a projection that finishes after its floor answered (`alive` turned false while it ran)
+// leaves that floor no request. In this scene the projection makes no Core read once its preparation refreshed the facts,
+// so no timer can land inside it; production projections that read can. CONTROL: alive throughout, the request stays.
+for (const arm of ["alive throughout (CONTROL)", "its floor answered while it projected"] as const)
+test(`F8 fence: a reprojection whose floor ${arm === "alive throughout (CONTROL)" ? "stays alive" : "answered while it projected"} ${arm === "alive throughout (CONTROL)" ? "keeps" : "leaves no"} request`, { timeout: 60_000 }, async () => {
+    const { h } = await nativeTerminalFloorScene({ initialTotal: 18200, stage: "none", terminal: { total: 16000, reasoning: 3000 },
+        withholding: true, captureWaitMs: 40 })
+    try {
+        let own: ReturnType<typeof ownApplication> | undefined
+        await h.prepare("msg_f8_fence", 0, { finish: false, mutate: () => { own = ownApplication(h) } })
+        own!.app.finish()
+        assert.equal(h.services.accounting.request(h.entry())?.view, undefined, "PREMISE: the projection was declined")
+        let checks = 0
+        await h.services.accounting.reproject(h.entry(), () => arm === "alive throughout (CONTROL)" || ++checks === 1)
+        const installed = h.services.accounting.request(h.entry())?.view !== undefined
+        assert.equal(installed, arm === "alive throughout (CONTROL)")
+        if (arm !== "alive throughout (CONTROL)") assert.equal(checks, 2, "PREMISE: checked before and after its projection")
+    } finally { await h.close() }
+})
+
+// F9 (re-check): a capture deferred twice, the second time behind an application begun at its own retry and finished at
+// once, is still completed for the same management tool (ruling 3: the tool meets its row's policy).
+async function twiceDeferred(twice: boolean) {
+    const h = await entryFixture()
+    h.window(20000)
+    const own = ownApplication(h)
+    const from = h.logs.length
+    await h.prepare("msg_f9_entry")
+    assert.ok(h.logs.slice(from).some((log) => log.message === "ICM row capture deferred behind its own running application"),
+        "PREMISE: the row's capture was deferred")
+    own.app.finish()
+    if (twice) {
+        const reconcile = h.services.reconcile
+        h.services.reconcile = async (...args) => {
+            h.services.reconcile = reconcile
+            const again = beginIcmApplication(h.context, h.sid, h.entry())
+            queueMicrotask(() => again.finish())
+            return reconcile(...args)
+        }
+    }
+    const args = { ids: ["msg0001-body"] }
+    await h.complete("msg_f9_entry", undefined, [tool("call_f9_prune", "staging", "prune", args)])
+    await h.runtime.driver.beforeTool(h.sid)
+    const { createPruneTool } = await import("../lib/tools/prune")
+    const result = await createPruneTool(h.toolContext).execute(args, h.invocation("msg_f9_entry", "call_f9_prune"))
+        .then((value) => value, (error: Error) => error.message)
+    const deferrals = h.logs.slice(from).filter((log) => log.message === "ICM row capture deferred behind its own application").length
+    return { h, result, deferrals }
+}
+
+test("F9: a capture deferred again at its retry is completed before the management tool runs", { timeout: 60_000 }, async () => {
+    const control = await twiceDeferred(false), twice = await twiceDeferred(true)
+    try {
+        assert.match(String(control.result), /^Queued prune/, "CONTROL: one deferral, completed by the tool")
+        assert.equal(twice.deferrals, 1, "PREMISE: the retry was declined behind the second application")
+        assert.match(String(twice.result), /^Queued prune/)
+        for (const arm of [control, twice]) assert.equal(arm.h.core.drive.status().status, "active")
+    } finally { await control.h.close(); await twice.h.close() }
+})
+
+// F10 (re-check): a deferred capture retried after the row's observation reuses it. v1 defers a checkpoint at a turn
+// boundary (V lib/messages/sync.ts:499-520 @7e205dda, `!isNewTurn`); observing the row again would find its new user turn
+// already recorded and fire the checkpoint this row defers. Growth 10000 -> 15000 passes the 3000 accumulation interval.
+async function newTurnRow(deferred: boolean) {
+    const h = await createA3Fixture({ carrier: "allow", initialTotal: 10000, captureWaitMs: 40 })
+    h.window(100000)
+    await h.prepare("msg_f10_warm")
+    assert.equal(h.state().assessmentCheckpointActive, false, "PREMISE: no checkpoint at the warm row")
+    await h.complete("msg_f10_warm", 15000, [{ type: "text", text: "warm" }], { finish: "stop" })
+    h.core.drive.reading({ assistantMessageID: "msg_f10_warm" as any, tokens: usage(15000) })
+    h.append({ id: "msg_f10_user", type: "user", text: "A new question" })
+    let own: ReturnType<typeof ownApplication> | undefined
+    if (deferred) {
+        // At the services' reconcile, which the assembly calls after the row's observation.
+        const reconcile = h.services.reconcile
+        h.services.reconcile = async (...args) => { h.services.reconcile = reconcile; own = ownApplication(h); return reconcile(...args) }
+    }
+    const from = h.logs.length
+    await h.prepare("msg_f10_next")
+    if (deferred) {
+        assert.ok(h.logs.slice(from).some((log) => log.message === "ICM row capture deferred behind its own application"),
+            "PREMISE: the capture was declined after its observation and deferred")
+        own!.app.finish()
+        await h.runtime.driver.beforeTool(h.sid)
+    }
+    const state = h.state()
+    return { h, observed: { newTurn: state.isNewTurnThisStep, checkpoint: state.assessmentCheckpointActive, epoch: state.checkpointEpoch } }
+}
+
+test("F10: a capture deferred after the row's observation keeps its new-turn signal", { timeout: 60_000 }, async () => {
+    const control = await newTurnRow(false), deferred = await newTurnRow(true)
+    try {
+        assert.deepEqual(control.observed, { newTurn: true, checkpoint: false, epoch: 0 },
+            "CONTROL: the new user turn defers the checkpoint, as v1")
+        assert.deepEqual(deferred.observed, control.observed)
+        for (const arm of [control, deferred]) assert.equal(arm.h.core.drive.status().status, "active")
     } finally { await control.h.close(); await deferred.h.close() }
 })

@@ -209,6 +209,8 @@ export function createIcmV2DriverServices(options: {
      * A closure may resolve that reconciler after assembly has constructed it. */
     applied: IcmV2Accounting["applied"]
     queueDropped: IcmV2DriverServices["queueDropped"]
+    /** Test seam for the floor's late reprojection deadline (floor.ts ICM_FLOOR_REPROJECTION_MS). */
+    floorReprojectionMs?: number
 }): IcmV2ComposedDriverServices {
     const { context, config, logger } = options
     const getSlot = (id: string) => {
@@ -305,7 +307,7 @@ export function createIcmV2DriverServices(options: {
         options.applied(...args)
     }
     const floor = createIcmV2Floor({ ...kernel, context, getSlot, config, logger, select, applied,
-        publicationFence: withholding.publicationFence })
+        publicationFence: withholding.publicationFence, reprojectionMs: options.floorReprojectionMs })
     const floorCensusAt = (sessionID: string, revision: number, assistantMessageID?: string) => floor.facts(sessionID)?.acceptedReceipts
         .filter((receipt) => receipt.revision <= revision &&
             (receipt.mode === "late" || receipt.assistantMessageID === assistantMessageID)).at(-1)?.census
