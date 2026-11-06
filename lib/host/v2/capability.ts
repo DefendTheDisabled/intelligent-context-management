@@ -28,10 +28,6 @@ export const FOUNDATION_OWNER = {
     },
 }
 
-export interface ContextCapability {
-    register(input: typeof FOUNDATION_OWNER): Promise<{ dispose(): Promise<void> }>
-}
-
 export const INACTIVE_REPORT =
     `ICM 3.x needs OpenCode built from acf-main-v2 with the Part 2 context subsystem (context API major ${ICM_CONTEXT_API_VERSION}). ` +
     "ICM is inactive in this Location."
@@ -43,32 +39,4 @@ export function inactiveRegistrationReport(error: unknown): string | undefined {
     if (error._tag === "ContextApiIncompatible") return INACTIVE_REPORT
     if (error._tag === "ContextOwnerConflict")
         return "ICM is inactive in this Location: another context-management plugin is already registered as the owner."
-}
-
-/** One call per Location activation, before any policy registrations or IPC. */
-export async function activateFoundation(
-    context: ContextCapability | undefined,
-    report: (message: string) => Promise<void>,
-): Promise<{ dispose(): Promise<void> } | undefined> {
-    if (typeof context?.register !== "function") {
-        await report(INACTIVE_REPORT)
-        return undefined
-    }
-    let registration: { dispose(): Promise<void> } | undefined
-    try {
-        // TODO(C-5): replace this non-enrolling stub with the configured owner.
-        registration = await context.register(FOUNDATION_OWNER)
-        await loadContextRuntime()
-        return registration
-    } catch (error) {
-        try {
-            await registration?.dispose()
-        } catch {}
-        const message = inactiveRegistrationReport(error)
-        if (message !== undefined) {
-            await report(message)
-            return undefined
-        }
-        throw error
-    }
 }

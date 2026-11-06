@@ -1,6 +1,6 @@
-import type { View, Reading, LifecycleEvent } from "./owner-contract"
-import type { AccountingFacts, AccountingSlot } from "./accounting-facts"
-import { assertAccountingReading, refreshAccountingFacts } from "./accounting-facts"
+import type { View, Reading } from "./owner-contract"
+import type { AccountingFacts } from "./accounting-facts"
+import { assertAccountingReading } from "./accounting-facts"
 import { loadContextRuntime } from "./capability"
 import { isForkRegionRestoration } from "./fork-regions"
 
@@ -139,28 +139,4 @@ async function deriveRetirementFacts(
         if (restored) result.push(restored)
     }
     return result
-}
-
-/** Event ordering is owned here: diff against the ledger BEFORE this event,
- * then replace metadata. A full lifecycle repair uses refresh + cold restore
- * instead, which discards stale pending facts and permits reading regression. */
-export async function observeRetirementFacts(
-    slot: AccountingSlot, view: View, _event: Extract<LifecycleEvent, { type: "retired" }>,
-    reading: Reading | undefined,
-): Promise<void> {
-    const previous = slot.accounting
-    // An own commit or another repair may have advanced while this view was
-    // being read. Never overwrite its newer proof with the callback's old view.
-    if (previous && view.revision < previous.expectedRevision) return
-    if (!previous) {
-        refreshAccountingFacts(slot, view)
-        await restoreRetirementFacts(slot.accounting!, view, reading)
-        return
-    }
-    const pending = previous.restorations ?? []
-    const next = await deriveRetirementFacts(view, reading, previous.retired)
-    refreshAccountingFacts(slot, view)
-    slot.accounting!.restorations = [...pending, ...next]
-    slot.accounting!.prunedThrough = reading?.revision === undefined ? previous.prunedThrough :
-        Math.max(previous.prunedThrough ?? 0, reading.revision)
 }

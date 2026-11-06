@@ -48,11 +48,8 @@ import type { CoreRecord, RecordCore } from "../lib/host/v2/records/types"
 import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/active-representation"
 import { V1_ICM, V1_PIN } from "./host-v2-m1f-v1"
 import { setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
-import {
-    readRecordGraph,
-    policyRecords,
-    readAppliedCallEvidence,
-} from "../lib/host/v2/records/read"
+import { policyRecords, readAppliedCallEvidence } from "../lib/host/v2/records/read"
+import { readRecordGraph } from "./host-v2-record-oracle"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
 import { planApplicationAppliedCalls } from "../lib/host/v2/applied-calls"
 import { createCompressTool } from "../lib/tools/compress"

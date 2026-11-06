@@ -10,7 +10,8 @@ import { createSessionState } from "../lib/state/state"
 import { defaultConfig } from "../lib/config"
 import { mapRows, type StoredRow } from "../lib/host/v2/evidence"
 import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
-import { readRecordGraph, readAppliedCallEvidence, authoredAt } from "../lib/host/v2/records/read"
+import { readAppliedCallEvidence, authoredAt } from "../lib/host/v2/records/read"
+import { readRecordGraph } from "./host-v2-record-oracle"
 import {
     createAppliedCallReconciler,
     planApplicationAppliedCalls,

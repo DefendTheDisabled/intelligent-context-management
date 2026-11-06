@@ -6,7 +6,7 @@ import {
     normalizeDisabledAgentNames,
     applyEnrollmentContextAwarenessPolicy,
 } from "../../enrollment"
-import { ICM_CONTEXT_API_VERSION, INACTIVE_REPORT, inactiveRegistrationReport, loadContextRuntime } from "./capability"
+import { ICM_CONTEXT_API_VERSION, loadContextRuntime } from "./capability"
 import { icmLabelTemplate, commitLabelTemplate } from "./labels"
 import type {
     ContextDomain,
@@ -328,27 +328,5 @@ export function createIcmV2Owner(
                 },
             }
         },
-    }
-}
-
-/** Registration failures have the same one-report/no-retained-owner contract as
- * the M1a handshake; ordinary exceptions are not disguised as incompatibility. */
-export async function registerIcmV2Owner(
-    owner: ReturnType<typeof createIcmV2Owner> | undefined,
-    report: (message: string) => Promise<void>,
-) {
-    if (!owner) {
-        await report(INACTIVE_REPORT)
-        return undefined
-    }
-    try {
-        return await owner.register()
-    } catch (error) {
-        const message = inactiveRegistrationReport(error)
-        if (message !== undefined) {
-            await report(message)
-            return undefined
-        }
-        throw error
     }
 }

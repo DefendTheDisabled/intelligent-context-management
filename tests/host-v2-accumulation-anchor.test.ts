@@ -16,7 +16,6 @@ import {
     createIcmV2State,
     decodeIcmV2State,
     encodeIcmV2State,
-    resumeAccumulation,
     type IcmV2AccumulationFacts,
 } from "../lib/host/v2/state"
 import { effectiveAccumulationAnchor } from "../lib/state/persistence"
@@ -102,13 +101,10 @@ test("R41 anchor helpers: v1's effectiveAccumulationAnchor gives the same number
     assert.equal(accumulationAnchorFor(unanchored, 1500), null, "K-8 stores that as null")
 })
 
-test("R41 anchor helpers: the first governing figure after a restart rebuilds max(0, figure - anchor)", () => {
-    assert.deepEqual(resumeAccumulation(400, 1000), { counter: 600, anchor: 400 })
-    assert.deepEqual(resumeAccumulation(400.5, 1000.75), { counter: 600.25, anchor: 400.5 })
-    assert.deepEqual(resumeAccumulation(0, 1000), { counter: 1000, anchor: 0 }, "0 is an anchor")
-    assert.deepEqual(resumeAccumulation(1500, 1000), { counter: 0, anchor: 1500 }, "v1's floor")
-    assert.deepEqual(resumeAccumulation(null, 1000), { counter: 0, anchor: 1000 }, "null seeds")
-})
+// "R41 anchor helpers" retired with resumeAccumulation (necessity N5: a production helper nothing
+// called). The kernel's actual restart rebuild, max(0, count - anchor), is host-v2-floor "R81
+// lifecycle before preparation keeps effective-E work coherent through context, growth and second
+// restart" and "R81 lifecycle cold work remains owed after a real post-count AP operand failure".
 
 test("R41 anchor restore: a stored anchor queues v1's resume rebuild; null leaves a never-saved session", () => {
     const policy = restorePolicyHistory(roundTrip(1234.5), SESSION)
@@ -125,13 +121,12 @@ test("R41 anchor restore: a stored anchor queues v1's resume rebuild; null leave
     assert.equal(fresh.accumulationAnchorNeedsReset, false)
 })
 
-test("R41 anchor restore: written at a zeroing, stored, restored and resumed reproduces the counter", () => {
+test("R41 anchor restore: written at a zeroing, stored and restored keeps the anchor for the rebuild", () => {
     const written = accumulationAnchorFor(kernel({ accumulationAnchor: 1500 }), 1500)
     const policy = restorePolicyHistory(roundTrip(written), SESSION)
-    const resumed = resumeAccumulation(policy.accumulationAnchor ?? null, 1900)
-    assert.deepEqual(resumed, { counter: 400, anchor: 1500 }, "the growth since the zeroing")
-    // CP-ctx-068's capped residual: management shrank the context across the restart.
-    assert.equal(resumeAccumulation(policy.accumulationAnchor ?? null, 1200).counter, 0)
+    // The rebuild itself is the kernel's restoreWork (host-v2-floor R81 lifecycle tests).
+    assert.equal(policy.accumulationAnchor, 1500, "the zeroing's anchor survives the round trip")
+    assert.equal(policy.accumulationNeedsDerive, true)
 })
 
 test("R41 anchor: applyPolicyHistory never overwrites the kernel's live anchor or counter", () => {

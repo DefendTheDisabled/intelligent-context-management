@@ -36,7 +36,7 @@ export function restorePolicyHistory(state: IcmV2State, sessionID: Session.ID): 
     policy.sessionId = sessionID
     applyPolicyHistory(policy, state)
     // R41: a stored token anchor is rebuilt against the first governing figure, v1's resume
-    // rebuild (`resumeAccumulation`); the counter itself is never restored. A null anchor is v1's
+    // rebuild (accounting.ts restoreWork); the counter itself is never restored. A null anchor is v1's
     // never-saved session: nothing to derive, the first clean figure seeds it.
     if (state.accumulationAnchor !== null) {
         policy.accumulationAnchor = state.accumulationAnchor

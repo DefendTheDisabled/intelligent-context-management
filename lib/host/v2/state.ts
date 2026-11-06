@@ -42,7 +42,8 @@ export const IcmV2StateSchema = z
         blockLabelHighWater: ordinal,
         /** R41 token anchor (CP-ctx-074 §2.14): v1's effective anchor, `max(0, figure - counter)`
          * as the zeroing that wrote it saw them, in the governing policy figure's own currency,
-         * exact and unrounded. A restart rebuilds the counter against it (`resumeAccumulation`).
+         * exact and unrounded. A restart rebuilds the counter against it (v1's resume rebuild, `max(0, figure - anchor)`, in
+ * the accounting kernel's restoreWork).
          * `null` is unestablished: nothing was anchored yet, or a compaction reset cleared it
          * before any figure existed (R-50), so the next governing figure seeds it. Never a row
          * position, and never derived from one. */
@@ -133,18 +134,6 @@ export function accumulationAnchorFor(
     if (kernel.accumulationAnchor === undefined) return null
     if (kernel.accumulationNeedsDerive || figure === null) return kernel.accumulationAnchor
     return Math.max(0, figure - kernel.accumulationCounter)
-}
-
-/** What the first governing `figure` after a restart makes of a stored anchor: v1's resume rebuild,
- * `max(0, figure - anchor)`, with CP-ctx-068's approximate and capped residuals. A `null` anchor
- * seeds at the figure with counter 0 (v1's deferred re-anchor and session-start seed). */
-export function resumeAccumulation(
-    anchor: number | null,
-    figure: number,
-): { counter: number; anchor: number } {
-    return anchor === null
-        ? { counter: 0, anchor: figure }
-        : { counter: Math.max(0, figure - anchor), anchor }
 }
 
 // C-9's state-only writer is state-commit.ts; callers own event timing.

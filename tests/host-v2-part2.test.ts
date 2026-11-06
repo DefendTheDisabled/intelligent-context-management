@@ -5,8 +5,8 @@ import { facts, SESSION, decodeRow } from "../.c0/packages/core/test/acf/context
 import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { Activation } from "../lib/host/v2/activation"
 import { activateIcmV2Services } from "../lib/host/v2/activation-services"
-import { createIcmV2Owner, registerIcmV2Owner } from "../lib/host/v2/owner"
-import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
+import { createIcmV2Owner } from "../lib/host/v2/owner"
+import { FOUNDATION_OWNER, inactiveRegistrationReport } from "../lib/host/v2/capability"
 import { createIcmV2State, decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
 import { readPolicyView, type PolicyBasis } from "../lib/host/v2/policy-view"
 import { bindIcmV2NormalizationReader, loadIcmV2State, pendingIcmV2Normalizations } from "../lib/host/v2/loaded-state"
@@ -236,7 +236,10 @@ test("P2 W4: another owner is an inactive report and is never displaced", async 
     const core = createFake(initialRows(), { sessionID: SESSION }), reports: string[] = []
     const first = await core.asOwner("other").register({ ...FOUNDATION_OWNER, owner: "other", owns: async () => true })
     try {
-        assert.equal(await succeeds(() => registerIcmV2Owner(owner(core), async (message) => { reports.push(message) })), undefined)
+        // owner.register refuses; activation maps the refusal (necessity N5 retired registerIcmV2Owner).
+        const error = await owner(core).register().then(() => assert.fail("a second owner must be refused"), (cause: unknown) => cause)
+        const message = inactiveRegistrationReport(error)
+        if (message !== undefined) reports.push(message)
         assert.equal(reports.length, 1)
         assert.match(reports[0], /inactive.*another context-management plugin/)
         await core.drive.enroll(facts())
@@ -247,10 +250,9 @@ test("P2 W4: another owner is an inactive report and is never displaced", async 
 test("P2 W4 control: a caller/owner mismatch remains a setup defect", async () => {
     const core = createFake([], { sessionID: SESSION }), candidate = owner(core)
     const invalid = { register: () => core.asOwner("other").register(candidate.registration) }
-    let reports = 0
-    await assert.rejects(registerIcmV2Owner(invalid as never, async () => { reports++ }),
-        (error: any) => error?._tag === "ContextOwnerMismatch")
-    assert.equal(reports, 0)
+    const error = await invalid.register().then(() => assert.fail("a mismatch must be refused"), (cause: unknown) => cause)
+    assert.equal((error as any)?._tag, "ContextOwnerMismatch")
+    assert.equal(inactiveRegistrationReport(error), undefined, "a mismatch is a setup defect, not an inactive report")
 })
 
 test("P2 B2: copied call IDs decode only after H, preserve unscoped high-water, and accept a copy edit", async () => {

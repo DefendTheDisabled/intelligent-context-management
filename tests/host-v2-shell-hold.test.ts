@@ -42,7 +42,8 @@ import {
 import type { ManageToolContext } from "../lib/tools/types"
 import type { CoreCommit } from "../lib/host/v2/records/types"
 import { recordTestPolicy } from "./host-v2-record-test-policy"
-import { readAppliedCallEvidence, readRecordGraph } from "../lib/host/v2/records/read"
+import { readAppliedCallEvidence } from "../lib/host/v2/records/read"
+import { readRecordGraph } from "./host-v2-record-oracle"
 import {
     deriveAppliedCallIndex,
     APPLIED_DISTILLATION_PLACEHOLDER,

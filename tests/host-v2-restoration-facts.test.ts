@@ -4,7 +4,7 @@ import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, decodeRow, facts, fixtureRows, tokens } from "../.c0/packages/core/test/acf/context/suite"
 import type { StoredRow } from "../.c0/packages/plugin/src/promise/acf-context"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
-import { retirementRestoration, pendingRestorations, restoreRetirementFacts, observeRetirementFacts } from "../lib/host/v2/restoration-facts"
+import { retirementRestoration, pendingRestorations, restoreRetirementFacts } from "../lib/host/v2/restoration-facts"
 import { ensureAccountingFacts, refreshAccountingFacts, pruneAccountingFacts, observeAccountingCommit, creditAfterReading } from "../lib/host/v2/accounting-facts"
 import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import type { AccountingFacts } from "../lib/host/v2/accounting-facts"
@@ -162,16 +162,14 @@ test("T-RET cold rewind: a later-created omit and its owner retirement are not a
         { id: "first", kind: "omit", intervals: [{ lo: 1, hi: 1 }] },
     ] })
     assert.ok(original.ok)
-    const value = createIcmV2SessionState()
-    refreshAccountingFacts(value, await core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" }))
     await core.drive.retire(["first"])
     const atEvent = await core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
-    const event = { type: "retired", sessionID: SESSION, ids: ["first"], reason: "content-changed" } as const
-    await observeRetirementFacts(value, atEvent, event, reading(original.revision))
-    assert.deepEqual(value.accounting!.restorations?.[0].targets, [{ messageID: id("one"), field: "row" }])
-    // Repeating the event cannot append a duplicate; the wrapper diffs first.
-    await observeRetirementFacts(value, atEvent, event, reading(original.revision))
-    assert.equal(value.accounting!.restorations?.length, 1)
+    // Necessity N5: the warm per-event observer (observeRetirementFacts) had no production caller;
+    // a lifecycle repair is refresh plus this cold restore, so the event-time ledger is that.
+    const value = { accounting: ledger() }
+    await restoreRetirementFacts(value.accounting, atEvent, reading(original.revision))
+    assert.deepEqual(value.accounting.restorations?.[0].targets, [{ messageID: id("one"), field: "row" }])
+    assert.equal(value.accounting.restorations?.length, 1)
     const later = await core.domain.commit(SESSION, { base: atEvent.revision, author: { kind: "operator" }, records: [
         { id: "later", kind: "omit", intervals: [{ lo: 1, hi: 1 }] },
     ] })
@@ -222,73 +220,11 @@ test("T-RET gate repair: cold and exceptional refresh recover pending facts from
     assert.equal(options.length, 3)
 })
 
-test("T-RET warm observation: one view containing a later event cannot swallow its restoration", async () => {
-    const core = await setup()
-    const base = (await core.domain.view(SESSION, { presented: false })).revision
-    const applied = await core.domain.commit(SESSION, { base, author: { kind: "operator" }, records: [
-        { id: "first", kind: "omit", intervals: [{ lo: 1, hi: 1 }] },
-        { id: "second", kind: "omit", intervals: [{ lo: 2, hi: 2 }] },
-    ] })
-    assert.ok(applied.ok)
-    const value = createIcmV2SessionState()
-    refreshAccountingFacts(value, await core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" }))
-    await core.drive.retire(["first"])
-    await core.drive.retire(["second"])
-    const view = await core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
-    const event = { type: "retired", sessionID: SESSION, ids: ["first"], reason: "content-changed" } as const
-    await observeRetirementFacts(value, view, event, reading(applied.revision))
-    assert.deepEqual(value.accounting!.restorations?.flatMap((item) => item.targets.map((target) => target.messageID)), [id("one"), id("two")])
-    await observeRetirementFacts(value, view, { ...event, ids: ["second"] }, reading(applied.revision))
-    assert.equal(value.accounting!.restorations?.length, 2)
-})
-
-test("T-RET warm rewind: a later upgraded stamp never resurrects an effect already known dead", async () => {
-    const core = await setup()
-    const base = (await core.domain.view(SESSION, { presented: false })).revision
-    const a = await core.domain.commit(SESSION, { base, author: { kind: "operator" }, records: [
-        { id: "a", kind: "carrier", anchor: id("one"), text: "old" },
-        { id: "b", kind: "carrier", anchor: id("two"), text: "second" },
-    ], supersede: [{ by: "b", ids: ["a"] }] })
-    assert.ok(a.ok)
-    const b = await core.domain.commit(SESSION, { base: a.revision, author: { kind: "operator" }, records: [], retire: ["b"] })
-    assert.ok(b.ok)
-    const c = await core.domain.commit(SESSION, { base: b.revision, author: { kind: "operator" }, records: [
-        { id: "c", kind: "carrier", anchor: id("tail"), text: "third" },
-    ], supersede: [{ by: "c", ids: ["a"] }] })
-    assert.ok(c.ok)
-    const value = createIcmV2SessionState()
-    refreshAccountingFacts(value, await core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" }))
-    await core.drive.retire(["c"])
-    await core.drive.retire(["b"])
-    const view = await core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
-    assert.equal(view.records.find((entry) => entry.id === "b")!.retired!.reason, "content-changed")
-    await observeRetirementFacts(value, view, { type: "retired", sessionID: SESSION, ids: ["c"], reason: "content-changed" }, reading(c.revision))
-    assert.deepEqual(value.accounting!.restorations?.flatMap((item) => item.carriers), ["ctx_a"])
-})
-
-test("T-RET stale lifecycle view never overwrites a newer observed own commit", async () => {
-    const core = await setup()
-    const base = (await core.domain.view(SESSION, { presented: false })).revision
-    const applied = await core.domain.commit(SESSION, { base, author: { kind: "operator" }, records: [
-        { id: "first", kind: "omit", intervals: [{ lo: 1, hi: 1 }] },
-    ] })
-    assert.ok(applied.ok)
-    await core.drive.retire(["first"])
-    const older = await core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
-    const value = createIcmV2SessionState()
-    const event = { type: "retired", sessionID: SESSION, ids: ["first"], reason: "content-changed" } as const
-    await observeRetirementFacts(value, older, event, reading(applied.revision))
-    const delta = { total: 7, pre: 7, post: 0 }
-    const own = await core.domain.commit(SESSION, { base: older.revision, author: { kind: "operator" }, records: [], delta })
-    assert.ok(own.ok)
-    observeAccountingCommit(value, { base: older.revision, revision: own.revision, authorSeq: 20, delta, deltaStale: false })
-    const current = value.accounting
-    await observeRetirementFacts(value, older, event, reading(applied.revision))
-    assert.equal(value.accounting, current)
-    assert.equal(value.accounting!.expectedRevision, own.revision)
-    assert.equal(creditAfterReading(value.accounting!, reading(applied.revision)).pre, 7)
-    assert.equal(value.accounting!.restorations?.length, 1)
-})
+// Retired with observeRetirementFacts (necessity N5: a production function nothing called; a
+// lifecycle repair is refresh plus cold restore, covered above and by "T-RET gate repair"): "T-RET
+// warm observation: one view containing a later event cannot swallow its restoration", "T-RET warm
+// rewind: a later upgraded stamp never resurrects an effect already known dead" and "T-RET stale
+// lifecycle view never overwrites a newer observed own commit".
 
 // The retained R88 rationale was that release replaced every retirement stamp, so two worlds with different true
 // exposure became one cold substrate and no function of it could recover which duplicate omission was live. Part 2

@@ -36,7 +36,7 @@ import {
     appliedCallKey,
     applyAppliedCallPlaceholders,
 } from "../lib/messages/active-representation"
-import { readRecordGraph } from "../lib/host/v2/records/read"
+import { readRecordGraph } from "./host-v2-record-oracle"
 import type { CoreRecord, RecordCore, CoreView } from "../lib/host/v2/records/types"
 import {
     compileRecordChange,

@@ -31,10 +31,10 @@ import type {
     ContextDomain,
 } from "../.c0/packages/plugin/src/promise/acf-context"
 import {
-    activateFoundation,
     FOUNDATION_OWNER,
     ICM_CONTEXT_API_VERSION,
     INACTIVE_REPORT,
+    inactiveRegistrationReport,
 } from "../lib/host/v2/capability"
 import {
     createIcmV2State,
@@ -192,33 +192,22 @@ test("C0 export manifest hashes exact LF bytes", () => {
     )
 })
 
-test("capability: missing subsystem and incompatible API report once, register no owner", async () => {
+// Necessity N5: activateFoundation had no production caller. Activation registers through
+// owner.register and maps a refusal with inactiveRegistrationReport (activation-services); an
+// absent subsystem is host-v2-activation's "absent/incompatible Core registers none".
+test("capability: an incompatible API maps to the one inactive report and registers no owner", async () => {
     const incompatible = createFake([], { sessionID: SESSION })
-    for (const context of [
-        undefined,
-        {
-            register: (input: typeof FOUNDATION_OWNER) =>
-                incompatible.domain.register({ ...input, api: CONTEXT_API_VERSION + 1 }),
-        },
-    ]) {
-        const reports: string[] = []
-        assert.equal(
-            await activateFoundation(context, async (message) => {
-                reports.push(message)
-            }),
-            undefined,
-        )
-        assert.deepEqual(reports, [INACTIVE_REPORT])
-    }
+    const error = await incompatible.domain.register({ ...FOUNDATION_OWNER, api: CONTEXT_API_VERSION + 1 })
+        .then(() => assert.fail("an incompatible API must be refused"), (cause: unknown) => cause)
+    assert.equal(inactiveRegistrationReport(error), INACTIVE_REPORT)
+    assert.equal(await incompatible.drive.enroll(facts()), false, "no owner was retained")
+    assert.equal(inactiveRegistrationReport(new Error("ordinary failure")), undefined, "a defect is not inactivity")
     const core = createFake([], { sessionID: SESSION })
-    const registration = await activateFoundation(core.domain, async () => {
-        assert.fail("compatible Core must not report inactive")
-    })
-    assert.ok(registration)
+    const registration = await core.domain.register(FOUNDATION_OWNER)
     assert.equal(
         await core.drive.enroll(facts()),
         false,
-        "M1a stub must not enroll or manage sessions",
+        "the foundation owner (disabled activation's registration) must not enroll or manage sessions",
     )
     await registration.dispose()
 })
