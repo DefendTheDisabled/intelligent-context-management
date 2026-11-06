@@ -428,8 +428,8 @@ describe("CP-058 L5a fixes B3 — failure and declared fallback are different th
     // v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
     // N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
     // `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
-    // the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
-    // (flagged in the removal ledger). Canonical v1 keeps these cases.
+    // the enrolled binder, whose cases stay. Awareness-off through the native floor is
+    // compared with pinned v1 in host-v2-fu1o-awareness-off (fu1 F2). Canonical v1 keeps these cases.
 
     it("CONFUSABLE NEGATIVE — an UNQUALIFIED route keeps its declared incumbent unchanged", async () => {
         // (a) vs (b): both end with "no qualified engine counted this", and only the transaction
@@ -511,8 +511,8 @@ describe("CP-058 L5a fixes — should-fix set", () => {
     // v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
     // N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
     // `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
-    // the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
-    // (flagged in the removal ledger). Canonical v1 keeps these cases.
+    // the enrolled binder, whose cases stay. Awareness-off through the native floor is
+    // compared with pinned v1 in host-v2-fu1o-awareness-off (fu1 F2). Canonical v1 keeps these cases.
 
     it("CONFUSABLE NEGATIVE — a session that never counts discloses nothing", async () => {
         const { registry: counters } = await registry()
@@ -717,8 +717,8 @@ describe("CP-058 L5a fixes 2 B7 + disclosure", () => {
     // v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
     // N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
     // `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
-    // the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
-    // (flagged in the removal ledger). Canonical v1 keeps these cases.
+    // the enrolled binder, whose cases stay. Awareness-off through the native floor is
+    // compared with pinned v1 in host-v2-fu1o-awareness-off (fu1 F2). Canonical v1 keeps these cases.
 
 })
 

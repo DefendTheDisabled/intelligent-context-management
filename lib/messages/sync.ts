@@ -721,8 +721,8 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
                 //
                 // Note what this does NOT do: when the observer finds no usable reading, this
                 // producer never runs (`readingUsable: false` returns above the applier), so nothing
-                // is written and the O value and its basis survive intact — which is exactly the
-                // state R2's binders read to continue the projection in O's own currency.
+                // is written and the retained value and its basis survive intact. (v1's binders read
+                // a surviving overflow-written O value there to continue it; 3.x writes none, fu1 F5.)
                 basis: { kind: "establish", removalGuard: nextBaseline?.removalGuard ?? null },
             },
             overflowReasoningCarry: nextCarry,

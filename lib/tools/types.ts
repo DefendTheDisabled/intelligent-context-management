@@ -14,7 +14,7 @@ export interface ManageToolContext {
      * context by `host/v2/activation-services.ts`. Each action gets a fresh raw view. Required:
      * the 3.x line has no v1 sidecar fallback (CP-ctx-074 S-31).
      */
-    readPolicyView: (sessionID: string) => Promise<Pick<Awaited<ReturnType<typeof import("../host/v2/policy-view").readPolicyView>>, "rawMessages" | "chronology" | "basis"> & { retainQueueBasis(): void }>
+    readPolicyView: (sessionID: string) => Promise<Pick<Awaited<ReturnType<typeof import("../host/v2/policy-view").readPolicyView>>, "rawMessages" | "chronology" | "basis"> & Partial<Pick<Awaited<ReturnType<typeof import("../host/v2/policy-view").readPolicyView>>, "snapshot">> & { retainQueueBasis(): void }>
     /**
      * A resolved `effects` is the accounting kernel's valuation of the ACCEPTED application. It replaces
      * the prepared effects for the live install and the execute report; a void result leaves them in force.
@@ -23,5 +23,7 @@ export interface ManageToolContext {
     commitPolicyGraph: (input: ({ authorMessageID: string; callID: string; operator?: never } |
         { operator: true; authorMessageID?: never; callID?: never }) & { sessionID: string; projected: SessionState;
         basis?: import("../host/v2/policy-view").PolicyBasis; effects: import("../state/types").AppliedEffectsRecord }) => Promise<void | {
-            readonly effects: import("../state/types").AppliedEffectsRecord; beforeInstall?: () => void; installed?: () => void }>
+            readonly effects: import("../state/types").AppliedEffectsRecord; beforeInstall?: () => void; installed?: () => void
+            /** The install threw: leave the accepted application to recovery (never throws). */
+            abandon?: () => void }>
 }

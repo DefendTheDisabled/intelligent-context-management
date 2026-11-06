@@ -7,6 +7,7 @@ import type { AppliedEffectsRecord, ApplyStagedQueueResult, SessionState, WithPa
 import type { CommitReadyQueueApplication, RealSummaryValuation } from "../state/staged-queue"
 import { createCertifiedSiblingValuer } from "../messages/certified-closure-valuation"
 import {
+    clearStagedOps,
     installStagedQueue,
     invocationCallId,
     logQueueExecuted,
@@ -22,7 +23,7 @@ import { bindPreparedQueue, noteCommitDegraded, toolCallBoundaryFromKey } from "
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import { measureMessageTokensFor } from "./compress"
 import { activeOrdinaryCounter, countBody } from "../state/ordinary-accounting"
-import { runDurableMutation } from "../state/mutation-lane"
+import { LaneInstallError, runDurableMutation } from "../state/mutation-lane"
 import { ensureEnrolledContextAwarenessPolicy } from "../config"
 import {
     capturePreApplyEvidence,
@@ -44,7 +45,7 @@ import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
 import { sendExecuteNotification } from "../ui/notification"
 import { formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { loadPrompt } from "../prompts"
-import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
+import { policyReadSnapshot } from "../state/current-compression"
 import { hasStaleOrdinaryEpochOperation } from "../state/ordinary-counter-epoch"
 import {
     hasKnownOwningRequestMismatch,
@@ -145,26 +146,24 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
             // WARN is deliberately NOT withdrawn — it records an attempt that genuinely
             // happened, which is what a field diagnosis wants to see.
             //
-            // D-11 — this is a MARK-AND-RESTORE, which is structurally a lost-update: it
-            // restores an ABSOLUTE value, so it would erase any increment that landed in the
-            // window, not only this attempt's. It is correct today, and the precondition is
-            // recorded rather than left implicit (the F-8 lesson from this same wave — a
-            // sound behaviour resting on an unstated premise): inside this lane the ONLY
-            // incrementers are `noteCommitDegraded` at the CB-3 branch below and inside
-            // `bindPreparedQueue`, both within this `prepare` — and they are mutually exclusive
-            // branches, so an attempt notes at most one. Outside it, the v2 floor adds an
-            // accepted batch's degrades and the request driver drains the counter to zero, both
-            // in this session's request-preparation hooks, which do not run while this session's
-            // tool call executes (v1's tier zero and transform drain had the same placement).
-            // A decrement, or a per-attempt count
-            // reconciled at the end, would be invariant to that precondition instead of
-            // depending on it; both need per-attempt state threaded through
-            // `bindPreparedQueue`, which is why this stays a recorded premise rather than a
-            // refactor. **If any site can ever increment or drain while this window is open, this
-            // must change.**
-            const degradeMark = state.pendingDegradeWarnings
+            // D-11 (fu1) — this attempt's own notes are HELD OUT of the shared counter until Core
+            // accepts its commit, instead of a mark taken here and restored absolutely on failure.
+            // The restore was a lost-update resting on the premise that no other site increments
+            // or drains while this window is open; that premise does not hold. Core's hook wrapper
+            // (`acf/context/invoke.ts`, `Effect.timeoutOption`) stops waiting on an over-budget
+            // hook without cancelling ICM's promise, so a late preRender's floor observation can
+            // still add an accepted batch's degrades (`host/v2/floor.ts`), and a late `prepared`
+            // can still drain (`request-driver.ts`), while this session's next tool call runs. The
+            // two incrementers (`noteCommitDegraded` at CB-3, and inside `bindPreparedQueue`) run in
+            // `prepare`'s synchronous section, so the difference across that section is exactly
+            // this attempt's notes: they move out at its end, return on an accepted commit or any
+            // failure that is not a typed refusal, and are dropped only on a refusal (which proves Core
+            // wrote nothing). Under the old premise the counter is the same at every
+            // point a drain could read it; without it, other writers' increments survive and an
+            // unlanded degrade is never reported.
+            let unlandedDegrades = 0
             const withdrawUnlandedDegrade = (): void => {
-                state.pendingDegradeWarnings = degradeMark
+                unlandedDegrades = 0
             }
             try {
                 // The raw view is read INSIDE the lane (`prepare` below), through the records
@@ -242,11 +241,11 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         // The lane/fetch awaits may admit auxiliary hooks or a new reading. Recheck
                         // the SAME invocation's evidence before allocating/preparing any candidate.
                         requireOwningCurrency()
+                        // D-11: no await from here to this section's return or catch.
+                        const degradeBase = state.pendingDegradeWarnings
                         const now = Date.now()
-                        const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(
-                            state,
-                            messages,
-                        ).view.omittedMessageIds
+                        const currentSnapshot = policyReadSnapshot(state, messages, policyView.snapshot)
+                        const compressionOmittedMessageIds = currentSnapshot.view.omittedMessageIds
                         // CP-037 B-1F — the apply-time valuation of any message withheld by
                         // current-turn exclusion, so this path's accounting is restated from
                         // what actually applies rather than inherited from what was staged.
@@ -255,6 +254,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             messages,
                             logger,
                             measureMessageTokensFor(state, compressionOmittedMessageIds),
+                            currentSnapshot,
                         )
                         // RULING 2 — every bind-stage throw settles §4.7 obligation 3 before
                         // it propagates. The sources are `resolveAuthoredKey`,
@@ -395,6 +395,8 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                 projected,
                                 messages,
                             )
+                            unlandedDegrades = state.pendingDegradeWarnings - degradeBase
+                            state.pendingDegradeWarnings = degradeBase
                             return {
                                 authorCallID: authoredKey?.callId ?? invokingCallId,
                                 now,
@@ -404,7 +406,8 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                 projected,
                             }
                         } catch (error) {
-                            withdrawUnlandedDegrade()
+                            // Synchronous with the notes, so this restores exactly this attempt's.
+                            state.pendingDegradeWarnings = degradeBase
                             // CP-ctx-058 L10d — THE INTERNALS' NEW HOME, at the boundary where
                             // the agent actually receives this error. `message` is now a plain
                             // instruction the agent can act on; the exact diagnosis — which
@@ -438,6 +441,9 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         // `candidate.effects` after this returns, so the live state and the report carry
                         // that valuation, not the prepared one. A void result leaves the prepared effects.
                         if (committed) { candidate.effects = committed.effects; candidate.accepted = committed }
+                        // Core accepted the commit: the degrade has landed (D-11).
+                        state.pendingDegradeWarnings += unlandedDegrades
+                        unlandedDegrades = 0
                     },
                     install: ({ prepared, bound, now, effects, accepted }: ExplicitQueueCandidate) => {
                         accepted?.beforeInstall?.()
@@ -543,6 +549,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         accepted?.installed?.()
                         return { applied, approx, completedReset: completesReset }
                     },
+                    abandon: ({ accepted }: ExplicitQueueCandidate) => accepted?.abandon?.(),
                 }
                 const { applied, approx, completedReset } =
                     await runWithExplicitQueueApplicationFence(state, () =>
@@ -591,8 +598,17 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     withdrawUnlandedDegrade()
                     settleFailedManagementAttempt(state, logger, { stage: "persist", error })
                 } else {
+                    // D-11: only a typed refusal proves Core wrote nothing. Any other failure may follow an
+                    // accepted commit (the bridge throws after Core accepts when normalization is unsettled),
+                    // so the attempt's held degrades land, as the shared counter kept them before D-11.
+                    state.pendingDegradeWarnings += unlandedDegrades
+                    unlandedDegrades = 0
                     state.lastManagementSucceeded = false
                     state.turnHasUnresolvedManagementRetry = true
+                    // F-79: Core accepted this queue's commit and the install threw, so its operations
+                    // ARE durably applied; kept, they would re-apply after the settle step reloads
+                    // from Core. v1 clears the queue with its sidecar reload (V hooks.ts:2684-2688).
+                    if (error instanceof LaneInstallError) clearStagedOps(state)
                 }
                 throw error
             }

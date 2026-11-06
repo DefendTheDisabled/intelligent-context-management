@@ -74,9 +74,9 @@ const laneTails = new Map<string, Promise<void>>()
 
 /**
  * Sessions whose install threw (F-79). Live state may be inconsistent with what was persisted.
- * On the 3.x line nothing reloads or clears a poisoned lane: v1's transform reload and its
- * `clearLanePoison` left with the v1 host (necessity recheck N4), and `retireLane` has no caller,
- * so the session refuses further mutations for the rest of the process.
+ * v1 reloads from the sidecar at its next transform and only then clears the tombstone. 3.x
+ * reloads from Core at the next preparation's settle step (`host/v2/driver-services.ts`), which
+ * clears it on success (`clearLanePoison`).
  */
 const poisonedLanes = new Map<string, unknown>()
 
@@ -174,6 +174,11 @@ export interface DurableMutation<C, R> {
      * hazard §14 models, not the mechanism ICM uses.
      */
     install: (candidate: C) => R
+    /**
+     * Called when `install` throws, before the lane is tombstoned: hands whatever the persisted
+     * write still holds (on 3.x, Core's accepted application) to its recovery path. Must not throw.
+     */
+    abandon?: (candidate: C) => void
 }
 
 /**
@@ -190,6 +195,7 @@ export function runDurableMutation<C, R>(sessionId: string, mutation: DurableMut
         try {
             return mutation.install(candidate)
         } catch (cause) {
+            mutation.abandon?.(candidate)
             poisonedLanes.set(sessionId, cause)
             throw new LaneInstallError(sessionId, cause)
         }
@@ -209,6 +215,20 @@ export function runLocalMutation<T>(sessionId: string, fn: () => Promise<T> | T)
 /** True while the given session's lane is held by the current async execution. */
 export function isLaneHeld(sessionId: string): boolean {
     return heldSessions.getStore()?.has(sessionId) === true
+}
+
+export function isLanePoisoned(sessionId: string): boolean {
+    return poisonedLanes.has(sessionId)
+}
+
+/**
+ * Clear the tombstone after live state has been reloaded from the authoritative store. v1 calls
+ * it after its transform's sidecar reload; 3.x after a successful settle-step reload from Core.
+ * The tombstone clears ONLY on a successful reload; a failed reload leaves the lane poisoned and
+ * every later mutation keeps failing closed.
+ */
+export function clearLanePoison(sessionId: string): void {
+    poisonedLanes.delete(sessionId)
 }
 
 /** Drop a retired session's lane bookkeeping. Does not wait for in-flight work. */

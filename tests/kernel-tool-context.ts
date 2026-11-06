@@ -65,8 +65,9 @@ type Inputs = "fetch" | "sync"
 /**
  * Certifying compression derivations this helper performs before an extract-distill or prune
  * handler runs: the tool-cache sync derives once (the records bridge's policy read does the
- * same before every tool). v1's handlers shared their own derivation with the sync, so a suite
- * that counts certifications per handler call adds this to the handler's own count.
+ * same before every tool) and supplies it as the read's `snapshot`, which the handler reuses
+ * (fu1 F1), as v1's handlers shared their own derivation with the sync. A suite that counts
+ * certifications per handler call adds this to the handler's own count.
  */
 export const SYNC_INPUT_CERTIFICATIONS = 1
 
@@ -76,8 +77,8 @@ function rawPolicyView(ctx: KernelToolContext, inputs: Inputs): ManageToolContex
         const payload = response?.data || response
         const rawMessages: WithParts[] = Array.isArray(payload) ? payload : []
         const state = ctx.getState(sessionID)
-        if (inputs === "sync") {
-            const compression = deriveCurrentCompressionSnapshot(state, rawMessages)
+        const compression = inputs === "sync" ? deriveCurrentCompressionSnapshot(state, rawMessages) : undefined
+        if (compression) {
             syncToolCache(
                 state,
                 ctx.config,
@@ -90,6 +91,7 @@ function rawPolicyView(ctx: KernelToolContext, inputs: Inputs): ManageToolContex
         let chronology: ReturnType<typeof stepChronology> | undefined
         return {
             rawMessages,
+            ...(compression ? { snapshot: compression } : {}),
             get chronology() {
                 return (chronology ??= stepChronology(
                     state,

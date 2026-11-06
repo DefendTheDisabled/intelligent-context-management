@@ -4,6 +4,7 @@ import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import { harness, request } from "./host-v2-services-fixture"
 import { pinnedV1 } from "./instruments/icm3-pinned-v1"
 import { COMMIT_DEGRADED_USER_WARNING } from "../lib/state/bind"
+import { buildUnrenderableBlocksWarning } from "../lib/state/compress-journal"
 
 /**
  * FLAG C - a degraded commit reaches the operator once, as v1's transform drain delivers it.
@@ -99,4 +100,91 @@ test("FLAG C NEGATIVE CONTROL: with nothing pending, neither pinned v1 nor the n
     const native = await nativeDrain(0)
     assert.deepEqual(native.shown, [])
     assert.equal(native.logs.includes("Degraded commit reported to the operator"), false)
+})
+
+/**
+ * F-17 - per-block render suppressions reach the operator once, as v1's transform drain delivers
+ * them (V `lib/hooks.ts:3087-3092`: copy, clear, warn-log, ONE warning naming every block). The
+ * text is v1's own builder, unchanged; the warned set, not the drained report, keeps CP-077's
+ * applied-call qualification conservative afterwards.
+ */
+async function pinnedUnrenderableDrain(blockIds: number[]) {
+    const v1 = await pinnedV1(["lib/hooks.ts", "lib/state/compress-journal.ts"])
+    const config = v1.deepCloneConfig(v1.defaultConfig)
+    config.compactionAuto = false
+    config.contextAwareness.enabled = true
+    const state = v1.createTestSessionState()
+    state.sessionId = "ses_drain"
+    state.contextAwareness.activated = true
+    state.modelContextLimit = 1_000_000
+    state.contextAwareness.usableCapacity = 1_000_000
+    state.contextAwareness.lastTokenCount = 100_000
+    state.pendingUnrenderableBlockIds = [...blockIds]
+    for (const blockId of blockIds) state.unrenderableBlocksWarned.add(blockId)
+    const prompts: any[] = [], warnings: Array<{ message: string; detail: unknown }> = []
+    const client = { session: { prompt: async (payload: any) => { prompts.push(payload) } } }
+    const logger: any = { info() {}, error() {}, debug() {}, warn(message: string, detail: unknown) { warnings.push({ message, detail }) },
+        async saveContext() {}, forSession() { return logger } }
+    const handler = v1.createChatMessageTransformHandler(client, new Map([["ses_drain", state]]), logger, config)
+    await handler({}, { messages: [{
+        info: { id: "u1", sessionID: "ses_drain", role: "user", time: { created: 100 }, agent: "build",
+            model: { providerID: "anthropic", modelID: "claude" } },
+        parts: [{ type: "text", text: "go" }],
+    }] })
+    const shown = prompts.filter((p) => JSON.stringify(p ?? "").includes("cannot be rendered on this request"))
+    return { state, shown, warnings, build: v1.buildUnrenderableBlocksWarning as (ids: readonly number[]) => string }
+}
+
+async function nativeUnrenderableDrain(blockIds: number[], preparations = 1) {
+    const h = await harness()
+    try {
+        const shown: string[] = []
+        let suppressedAfter: number[] = []
+        for (let n = 0; n < preparations; n++) {
+            const facts = await h.prepare()
+            const live = h.services.getState(SESSION)
+            if (n === 0) {
+                live.pendingUnrenderableBlockIds = [...blockIds]
+                for (const blockId of blockIds) live.unrenderableBlocksWarned.add(blockId)
+            }
+            const before = h.logs.length
+            await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: h.reading.assistantMessageID,
+                attempt: n + 1, revision: facts.revision, boundary: facts.model, request: request([]) })
+            shown.push(...h.logs.slice(before).filter((text) => text.includes("cannot be rendered on this request")))
+            suppressedAfter = [...h.services.select(SESSION, { kind: "application", projected: live, basis: undefined as any }).suppressed]
+        }
+        const live = h.services.getState(SESSION)
+        return { shown, remaining: live.pendingUnrenderableBlockIds, warned: [...live.unrenderableBlocksWarned],
+            suppressedAfter, logs: h.logs }
+    } finally { await h.close() }
+}
+
+test("F-17: newly suppressed blocks become ONE operator warning naming them, as pinned v1 drains them", async () => {
+    const v1 = await pinnedUnrenderableDrain([2, 4])
+    assert.equal(v1.shown.length, 1, "pinned v1 drains two blocks to one warning")
+    assert.deepEqual(v1.state.pendingUnrenderableBlockIds, [], "and clears its report")
+    assert.deepEqual([...v1.state.unrenderableBlocksWarned], [2, 4], "but not its once-per-block warned set")
+    const payload = v1.shown[0]
+    assert.equal(payload.body.noReply, true, "v1 starts no model turn")
+    assert.equal(payload.body.parts[0].ignored, true, "v1 keeps it out of the model context: operator-facing")
+    assert.equal(payload.body.parts[0].text, v1.build([2, 4]))
+    assert.equal(buildUnrenderableBlocksWarning([2, 4]), v1.build([2, 4]), "3.x restores v1's text unchanged")
+    assert.equal(buildUnrenderableBlocksWarning([7]), v1.build([7]), "and its singular form")
+    assert.deepEqual(v1.warnings.filter((w) => w.message === "Unrenderable compression blocks reported to the operator")
+        .map((w) => w.detail), [{ blockIds: [2, 4] }])
+
+    const native = await nativeUnrenderableDrain([2, 4], 2)
+    assert.deepEqual(native.shown, [payload.body.parts[0].text], "one warning over two preparations, v1's text")
+    assert.deepEqual(native.remaining, v1.state.pendingUnrenderableBlockIds)
+    assert.deepEqual(native.warned, [...v1.state.unrenderableBlocksWarned])
+    assert.ok(native.logs.includes("Unrenderable compression blocks reported to the operator"), "the record v1 writes at its drain")
+    assert.deepEqual(native.suppressedAfter, [2, 4], "CP-077 still treats both blocks as suppressed after the drain")
+})
+
+test("F-17 NEGATIVE CONTROL: with nothing newly suppressed, neither pinned v1 nor the native drain warns", async () => {
+    const v1 = await pinnedUnrenderableDrain([])
+    assert.equal(v1.shown.length, 0)
+    const native = await nativeUnrenderableDrain([])
+    assert.deepEqual(native.shown, [])
+    assert.equal(native.logs.includes("Unrenderable compression blocks reported to the operator"), false)
 })

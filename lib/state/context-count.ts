@@ -26,12 +26,18 @@ export type ContextCountUpdate =
  * The superseded design inferred the disposition from `provenance` — measured established, derived
  * carried. It was wrong in a way a producer-driven audit caught and review had not: a HOLD growth
  * recomputation writes `provenance: "derived"`, so an INDEPENDENTLY recomputed `anchor + growth`
- * number inherited a preceding overflow projection's label. Measured: a HOLD of 73,151 arriving
- * after an O value of 77,312 was tagged `overflow-projection` and re-armed its 900 consumed
- * reasoning. The number's producer, not the number's predecessor, decides its provenance.
+ * number inherited its predecessor's label (v1 measured a HOLD of 73,151 wearing a preceding
+ * overflow projection's). The number's producer, not the number's predecessor, decides its
+ * provenance.
  *
- *   - a full `ContextCountBasis` — the OVERFLOW writebacks, which alone know P, the counted scope
- *     and the reasoning they consumed;
+ * fu1 F5 — NO FULL-BASIS ARM ON 3.x. v1's overflow writeback passed a whole `ContextCountBasis`
+ * (origin `overflow-projection`) so a later step with no usable reading could continue the floor's
+ * projected figure in its own currency. Its producer left with v1's tier zero (necessity N4) and
+ * nothing on 3.x writes one: the v2 floor's withholding is durable Core records, and every
+ * preparation's figure is recomputed by the accounting kernel from the accepted reading and the
+ * current request, so no figure is carried across a step. The disposition now admits only the three
+ * kinds below, which makes "no caller can install an O" a compile-time fact. v1 keeps the arm.
+ *
  *   - `{ kind: "establish" }` — a genuine accepted reading, a baseline arm, or a HOLD
  *     recomputation: fresh lineage from the active epoch, degradation cleared. §5.3 step 6's "an
  *     independently valid reading or baseline replaces the value". Explicit rather than inferred
@@ -48,7 +54,6 @@ export type ContextCountUpdate =
  *     a previous session's evidence.
  */
 export type ContextCountBasisDisposition =
-    | ContextCountBasis
     | { kind: "carry" }
     | {
           kind: "establish"
@@ -85,10 +90,6 @@ function retainedBasisFor(
     // below describes for the count/provenance triple.
     if (update.count === null) return null
     const requested = update.basis
-    // A full record: the OVERFLOW writebacks, which alone hold P, the counted scope and the
-    // reasoning they consumed. Taken verbatim — this function must not second-guess a caller that
-    // knows strictly more than it does.
-    if ("origin" in requested) return requested
     // R3 — session reinitialization. The ledgers are emptied by the writer alongside this.
     if (requested.kind === "clear") return null
     // ⚠ NO INFERENCE FROM `provenance`. The superseded form read "derived" as "carries", which is
@@ -96,14 +97,12 @@ function retainedBasisFor(
     // disposition docblock). The caller states which producer made this number; this function only
     // obeys.
     if (requested.kind === "carry" && state.contextCountBasis) {
-        // §5.2 row 5 / §5.3 step 6 — the successor keeps the predecessor's basis, origin, counted
-        // scope, consumed reasoning and degradation, WHOLE.
+        // §5.3 step 6 — the successor keeps the predecessor's basis, origin, counted scope and
+        // degradation, WHOLE.
         //
         // ⚠ Returned UNCHANGED rather than rebuilt with today's scope, and that is the subtle half.
         // Refreshing `countedScope` to the current epoch would leave the value claiming a scope
-        // that never produced it — a derived successor of an overflow projection is still that
-        // projection's number, which is precisely why row 5 says "keep O's actual basis/origin and
-        // counted scope" rather than "keep O's origin".
+        // that never produced it: an in-currency adjustment of a number is still that number.
         return state.contextCountBasis
     }
     // ESTABLISH — a measured reading, an explicit baseline replacement, or the session's first
@@ -119,13 +118,9 @@ function retainedBasisFor(
     const basisId = resolvable ? activeOrdinaryCounter(state).profileId : null
     return {
         origin: update.provenance === "measured" ? "provider-measured" : "ordinary-epoch",
-        // ONE SHAPE FOR THIS FIELD — the bare profile id, NOT `bodyCounterId`'s JSON triple.
-        //
-        // The overflow writeback fills this same field from `projectionBasisId`, which is a bare
-        // profile id or a declared fallback's own kind (`bytelen`, `claude2x1.35`). Establishing a
-        // triple here would make one field carry two incomparable shapes depending on which writer
-        // produced the value, so nothing downstream could compare a retained basis against a
-        // projection basis without first knowing which path had written it.
+        // ONE SHAPE FOR THIS FIELD — the bare profile id, NOT `bodyCounterId`'s JSON triple, the
+        // same shape a projection's `projectionBasisId` takes (a bare profile id or a declared
+        // fallback's own kind, `bytelen`, `claude2x1.35`), so the two stay comparable.
         //
         // Narrowing loses nothing. EP-D's minting rule makes `profileId` an immutable key on its
         // own — any changed text rule, preprocessing, frame convention or vocabulary asset mints a
@@ -171,7 +166,7 @@ export function setContextCount(state: SessionState, update: ContextCountUpdateW
     // from a conversation it no longer is. The three are one fact about "what this session has
     // counted", so they are cleared together by the writer that owns the first of them rather than
     // by three statements a future reinit path must remember to repeat.
-    if ("kind" in update.basis && update.basis.kind === "clear") {
+    if (update.basis.kind === "clear") {
         state.countedProfileIds.clear()
         state.countedProjectionBasisIds.clear()
     }

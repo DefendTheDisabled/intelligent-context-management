@@ -2,7 +2,7 @@ import { tool } from "../host/tool"
 import { configuredTool, semanticToolInList } from "../host/tool-binding"
 import type { ManageToolContext } from "./types"
 import type { WithParts, ManageOrigin, SessionState, ToolParameterEntry } from "../state"
-import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
+import { policyReadSnapshot } from "../state/current-compression"
 import { getCurrentParams } from "../token-utils"
 import { formatSignedTopologyTokens } from "../messages/topology-surface"
 import { formatTokenCount as formatTokens } from "../ui/utils"
@@ -422,7 +422,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 const policyView = await ctx.readPolicyView(sessionId)
                 const messages: WithParts[] = policyView.rawMessages
 
-                const compression = deriveCurrentCompressionSnapshot(state, messages)
+                const compression = policyReadSnapshot(state, messages, policyView.snapshot)
                 const compressionOmittedMessageIds = compression.view.omittedMessageIds
                 // The cache already values this population; body tools reuse its canonical
                 // table. Missing refs still fail identity before the operation matrix.

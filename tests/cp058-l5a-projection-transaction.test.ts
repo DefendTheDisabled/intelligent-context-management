@@ -543,18 +543,20 @@ describe("CP-ctx-058 L5a T7 — every overflow ingress binds, or provably does n
     // v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
     // N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
     // `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
-    // the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
-    // (flagged in the removal ledger). Canonical v1 keeps these cases.
+    // the enrolled binder, whose cases stay. Awareness-off through the native floor is
+    // compared with pinned v1 in host-v2-fu1o-awareness-off (fu1 F2). Canonical v1 keeps these cases.
 
-    it("the enrolled binder is gated: disabled, no-limit and unenrolled each bind nothing", async () => {
-        for (const guard of ["disabled", "no-limit"] as const) {
+    // fu1 F2 PORT: the "disabled" arm retired with v1's `contextAwareness.enabled === false` guard,
+    // which 3.x no longer has (its only callers, `host/v2/accounting.ts`, force awareness on).
+    it("the enrolled binder is gated: a no-limit step binds nothing", async () => {
+        for (const guard of ["no-limit"] as const) {
             const { registry: counters } = await registry()
             const state = acceptedState(counters)
             if (guard === "no-limit") state.modelContextLimit = 0
             const messages = [assistant(state, "a1", 100, 90_000)]
             updateContextUsage(
                 state,
-                testConfig(guard !== "disabled"),
+                testConfig(),
                 noopLogger,
                 messages,
                 new Set(),
