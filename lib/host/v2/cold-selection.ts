@@ -44,6 +44,10 @@ type Options = {
     prepareRecords?: (facts: PreRenderFacts, view: View, current: () => void, operation: IcmV2Application) =>
         Promise<{ view: View; settled: boolean }>
 }
+const unconfirmed = (launches: ReadonlyMap<string, unknown>) => {
+    for (const launch of launches.values()) if (launch === null) return true
+    return false
+}
 const tuple = (facts: PreRenderFacts) => JSON.stringify([facts.agent, facts.model.providerID, facts.model.id, facts.apiModelID])
 const noJournal = () => ({ changes: [], postReadingOutputGrowth: 0, postReadingRegionGrowth: 0,
     compressionUndoGrowth: 0, restoredOutputGrowth: 0 })
@@ -198,7 +202,7 @@ export function createIcmV2RestoreSelection(options: Options) {
             // the R-83 batch retires it; a launch row can change without a lifecycle event.
             const needsRecordCheck = !!options.prepareRecords &&
                 (!slot?.accounting || (!!slot.accounting.fork &&
-                    (!forkSettled.has(slot) || [...slot.forkRegionLaunches.values()].includes(null))))
+                    (!forkSettled.has(slot) || unconfirmed(slot.forkRegionLaunches))))
             if (!enabled && !needsRecordCheck) return Promise.resolve()
             if (closed) return Promise.reject(new IcmV2RestoreSelectionRefusal("ICM restore selection activation is closed"))
             const old = pending.get(facts.sessionID)

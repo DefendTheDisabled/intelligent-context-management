@@ -118,8 +118,8 @@ export async function retireForkRegions(core: ContextDomain, facts: PreRenderFac
             mapped = mapRows(facts.sessionID, scopeHandoverBodies(view, raw, handover) as unknown as StoredRow[], scoped.rows)
             census = forkRegionCensus(scoped, known, mapped)
         }
-        // Settled: nothing to retire and every launch established. A fork child cannot gain an
-        // orphan without a lifecycle event, so its preparation can stop re-checking (R8).
+        // Settled: nothing to retire and every launch established. Preparation stops re-checking (R8)
+        // until a lifecycle invalidates it or a reader holding raw records an unconfirmed product.
         if (!census.orphaned.size) return { view, launches: census.launches, committed: false, settled: !census.unknown }
         if (census.rawOrphaned.size) {
             if (!publication || !mapped) throw new Error("ICM raw-dependent fork retirement lacks its publication fence")
