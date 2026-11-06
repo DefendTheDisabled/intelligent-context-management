@@ -9,7 +9,7 @@ import { overflowCounterForKind, type OverflowTokenCounter } from "../../token-u
 import { updateContextUsage } from "../../hooks"
 import { setContextCount } from "../../state/context-count"
 import { activeOrdinaryCounter, prepareOrdinaryDependencies, epochBodyDescriptor } from "../../state/ordinary-accounting"
-import { createReadingProvenanceHandler, restoreAcceptedReadingBinding } from "../../state/reading-provenance"
+import { createReadingProvenanceHandler } from "../../state/reading-provenance"
 import { GUARDED_STRUCTURE_REVISION, guardRemovalApplication, type RemovalAdjustment } from "../../accounting/removal-guard"
 import { armPostManagementBaseline, estimatePostAnchorGrowth, isAtOrBeforeAnchor } from "../../state/post-management-baseline"
 import { prepareApplicationBaseline } from "../../tools/guarded-queue-accounting"
@@ -46,7 +46,7 @@ import type { AppliedCallRestore } from "./applied-call-restorations"
 import { accumulationAnchorFor, readingBindingFor, type IcmV2State } from "./state"
 import type { ProviderReadingSelection } from "../../messages/sync"
 import { createIcmV2SessionState } from "./session-state"
-import { restorePolicyHistory } from "./lifecycle"
+import { restorePolicyHistory, restoreSavedCurrency } from "./lifecycle"
 import { assertIcmReady, icmApplication, type IcmV2Application } from "./state-commit"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { WithholdingPlan } from "./withholding"
@@ -937,8 +937,7 @@ export function createIcmV2Accounting(options: {
             slot.policy = warm?.policy ? cloneStateForValuation(warm.policy) : restorePolicyHistory(saved, facts.sessionID)
             if (options.ordinaryCounters) slot.policy.ordinaryCounters = options.ordinaryCounters
             // R-92: the cold valuation restores the saved binding and epoch as the live entry does.
-            if (!warm?.policy) await restoreAcceptedReadingBinding(slot.policy, saved.readingBinding?.binding,
-                saved.readingBinding?.epoch, facts.sessionID)
+            if (!warm?.policy) await restoreSavedCurrency(slot.policy, saved, facts.sessionID)
             await prepare(facts, { slot, view: basis.view, operation })
             const counter = activeOrdinaryCounter(slot.policy)
             const overlays = basis.view.records.flatMap((entry) => !entry.retired && !entry.masked && entry.record &&

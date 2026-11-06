@@ -3,6 +3,7 @@ import { commitRefusalMessage } from "./handover"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionState, StagedOperation } from "../../state/types"
 import { createSessionState } from "../../state/state"
+import { restoreAcceptedReadingBinding } from "../../state/reading-provenance"
 import { resetOnCompaction } from "../../state/utils"
 import { exitManagementPhase } from "../../state/phase-lifecycle"
 import { restComposedPlan, storeComposedPlan } from "../../state/composed-plan"
@@ -43,6 +44,22 @@ export function restorePolicyHistory(state: IcmV2State, sessionID: Session.ID): 
         policy.accumulationNeedsDerive = true
     }
     return policy
+}
+
+/** R-92: v1's restore ingress for the saved binding and its epoch (V lib/state/state.ts:548-581), then v1's
+ * anchor gate (V :782-791). A saved anchor is derived from only when that binding, its epoch and this build's
+ * counter agree. Otherwise v1 keeps no numeric continuity from it: no counted work, no anchor, and a re-anchor
+ * owed at the first clean figure, so an invalid or foreign binding leaves no restorable anchor. `policy` is
+ * `restorePolicyHistory(saved)`, which applied the anchor before the binding could be checked. */
+export async function restoreSavedCurrency(policy: SessionState, saved: IcmV2State, sessionID: string): Promise<boolean> {
+    const bound = await restoreAcceptedReadingBinding(policy, saved.readingBinding?.binding, saved.readingBinding?.epoch, sessionID)
+    if (!bound && saved.accumulationAnchor !== null) {
+        policy.accumulationCounter = 0
+        policy.accumulationAnchor = undefined
+        policy.accumulationNeedsDerive = false
+        policy.accumulationAnchorNeedsReset = true
+    }
+    return bound
 }
 
 /** Value equality that ignores key order and undefined-valued keys. */

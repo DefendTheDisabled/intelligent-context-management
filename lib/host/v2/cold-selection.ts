@@ -14,13 +14,13 @@ import { readAccountingReading } from "./accounting"
 import { mapRows, type StoredRow } from "./evidence"
 import { loadContextRuntime } from "./capability"
 import { enrollmentReading, loadIcmV2State } from "./loaded-state"
-import { applyPolicyHistory, resetCompactedPolicy, restorePolicyHistory } from "./lifecycle"
+import { applyPolicyHistory, resetCompactedPolicy, restorePolicyHistory, restoreSavedCurrency } from "./lifecycle"
 import { readPolicyRecordGraph, readRecordHistory, policyRecords } from "./records/read"
 import { CorePreInstallRefusal } from "./records/errors"
 import { suppressedBlocks, type AppliedCallSelection, type SelectAppliedCalls } from "./applied-call-policy"
 import type { ContextDomain, PreRenderFacts, View } from "./owner-contract"
 import type { IcmV2OwnerSession } from "./owner"
-import { observeReadingCurrency, restoreAcceptedReadingBinding } from "../../state/reading-provenance"
+import { observeReadingCurrency } from "../../state/reading-provenance"
 import { isAtOrBeforeAnchor } from "../../state/post-management-baseline"
 import { forkRegionCensus } from "./fork-regions"
 import { beginIcmApplication, type IcmV2Application } from "./state-commit"
@@ -84,8 +84,7 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     // R-92: a cold read-model restores the saved binding and epoch as the live entry does
     // (driver-services reader.restore), so its currency cannot differ from the real owner's.
     if (!warm?.policy) {
-        await restoreAcceptedReadingBinding(state, loaded.state.readingBinding?.binding,
-            loaded.state.readingBinding?.epoch, facts.sessionID)
+        await restoreSavedCurrency(state, loaded.state, facts.sessionID)
         current()
     }
     state.agentName = facts.agent
