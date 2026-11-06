@@ -139,9 +139,10 @@ async function entryRow(mode: "none" | "capture" | "tool" | "late", viaBeforeToo
     let own = mode === "none" || mode === "late" ? undefined : ownApplication(h, mode === "capture" ? 2 : 3)
     if (mode === "late") {
         // It begins inside the preparation, after the wait: an inner gate declines the rest of it.
-        const original = h.services.accounting.preRender!
-        h.services.accounting.preRender = async (facts) => {
-            h.services.accounting.preRender = original
+        const accounting = h.services.accounting as { preRender?: (facts: any) => Promise<void> }
+        const original = accounting.preRender!
+        accounting.preRender = async (facts: any) => {
+            accounting.preRender = original
             own = ownApplication(h)
             return original(facts)
         }
