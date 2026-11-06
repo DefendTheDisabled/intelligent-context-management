@@ -96,7 +96,8 @@ test("R7: the kernel's label walk copies no message prefix when no non-anchor la
     const reading = t.reading.assistantMessageID
     const slice = Array.prototype.slice
     // A copy of the message list up to the reading, made by the kernel itself or by the label
-    // scope helper. Other prefix copies (the restoration partition's) are not the label walk.
+    // scope helper; any other caller's prefix copy is counted apart (fu1 item 9 removed the
+    // restoration partition's, the only one the projection made).
     let prefixCopies = 0, otherCopies = 0
     Array.prototype.slice = function (this: any[], ...args: any[]) {
         const [start, end] = args
@@ -114,12 +115,17 @@ test("R7: the kernel's label walk copies no message prefix when no non-anchor la
             anchorIndex: 1 }, reading, false)
         assert.equal(prefixCopies, 1, "the instrument sees a prefix copy")
         prefixCopies = 0
+        // Negative control: another caller's copy of the same shape is not the label walk.
+        void [{ info: { id: "m1" }, parts: [] }, { info: { id: reading }, parts: [] }].slice(0, 2)
+        assert.equal(prefixCopies, 0)
+        assert.equal(otherCopies, 1, "negative control: the instrument separates another caller's prefix copy")
+        otherCopies = 0
         await t.project([t.a, t.b, t.r])
         const frame = t.accounting.getFrame(SESSION)!
         assert.equal(frame.view.messages[frame.view.anchorIndex]?.info.id, reading,
             "premise: the kernel's view anchors the reading, so its label walk runs")
-        assert.ok(otherCopies > 0, "negative control: the instrument separates another site's prefix copy")
         assert.equal(prefixCopies, 0, "the kernel visits the anchored message only")
+        assert.equal(otherCopies, 0, "fu1 item 9: the restoration partition builds its sets without a prefix copy")
     } finally {
         Array.prototype.slice = slice
     }
@@ -302,7 +308,7 @@ test("F1: a tool action derives the compression snapshot only in its policy read
             return warned
         } })
         const ref = (msg: string, call: string) => `${state.messageRefs.byRawId.get(msg)}-${call.slice(5, 11)}`
-        const counted = async (name: string, args: unknown, run: (id: string, call: string) => Promise<unknown>) => {
+        const counted = async (name: string, args: object, run: (id: string, call: string) => Promise<unknown>) => {
             const id = `msg_f1_${name}`, call = `call_f1_author_${name}`
             await h.prepare(id)
             h.append({ id, type: "assistant", agent: "build", model: h.entry().boundary,

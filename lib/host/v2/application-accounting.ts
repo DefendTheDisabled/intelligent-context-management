@@ -104,10 +104,12 @@ export function renderApplicationViews(
 
 export function applicationPartition(messages: WithParts[], reading?: Pick<Reading, "assistantMessageID" | "revision">, products: WithParts[] = []): ViewSidePartition {
     const index = reading ? messages.findIndex((message) => message.info.id === reading.assistantMessageID) : -1
-    const pre = new Set(index < 0 ? [] : messages.slice(0, index + 1).map((message) => message.info.id))
-    const summaries = new Set([...pre].map((id) => generateStableId("msg_icm_summary", id)))
+    // fu1 item 9: the same sets in the same order, without copying the prefix or the lists.
+    const pre = new Set<string>(), summaries = new Set<string>()
+    for (let i = 0; i <= index; i++) pre.add(messages[i].info.id)
+    for (const id of pre) summaries.add(generateStableId("msg_icm_summary", id))
     const existing = new Set(messages.map((message) => message.info.id))
-    for (const message of [...messages, ...products]) {
+    for (const list of [messages, products]) for (const message of list) {
         const anchor = (message.info as any).icmAnchorID
         // An existing product has an actual before-view position. Only a new
         // product needs its logical anchor to establish the reading side.
