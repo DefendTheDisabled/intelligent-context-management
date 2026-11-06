@@ -71,10 +71,18 @@ export async function runNativeSweep(input: {
                 await prepareOrdinaryDependencies(state, selectProviderReading(messages))
                 const raw = buildRawMessageIndex(messages)
                 const bound = operatorBoundSeq(view.basis, raw.messagesById)
+                // Core accepts a target only in a settled assistant row (completed, every tool item
+                // terminal), and only at or before the operator's bound (R-40). An unfinished row
+                // can sit before a newer non-assistant row, so the bound alone does not exclude it.
                 const inFlight = (callID: string) => {
                     const parent = raw.toolsByCallId.get(callID)?.parentMessageId
-                    const row = parent === undefined ? undefined : view.basis.mapped.rowByID.get(parent)
-                    return row !== undefined && row.seq > bound
+                    if (parent === undefined) return false
+                    const row = view.basis.mapped.rowByID.get(parent)
+                    if (row !== undefined && row.seq > bound) return true
+                    const message = raw.messagesById.get(parent)
+                    return message?.info.role === "assistant" && (message.info.time.completed === undefined ||
+                        message.parts.some((part: any) => part.type === "tool" &&
+                            part.state?.status !== "completed" && part.state?.status !== "error"))
                 }
                 const selection = selectSweepTargets(state, config, logger, messages, args, inFlight)
                 if (selection.kind === "report") return { kind: "report", message: selection.message }

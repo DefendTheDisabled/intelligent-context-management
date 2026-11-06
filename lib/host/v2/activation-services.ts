@@ -253,6 +253,8 @@ export async function activateIcmV2Services(
                 {
                     client: commandClient,
                     getState: policyOf,
+                restore: async (id) => activation.closed ? undefined
+                    : (await assembly!.owner.restoreForCommand(id as Session.ID))?.policy ?? undefined,
                     readMessages: (id) => native.readMessages(id),
                     sweep: (id, live, args) =>
                         runNativeSweep({

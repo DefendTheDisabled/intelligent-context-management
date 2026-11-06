@@ -260,6 +260,20 @@ export function createIcmV2Owner(
                 facts.agent === event.agent && facts.model.providerID === event.model.providerID &&
                 facts.model.id === event.model.id
         },
+        /** An operator command before this process's first preparation of a session Core shows
+         * ICM-enrolled (a restart): the same cold lane and loader as preRender (CP-ctx-074 2.6, the
+         * command reads the view population). Enrollment policy and accounting facts stay for the
+         * next preparation, which still treats the entry as cold. Anything else is not restored. */
+        async restoreForCommand(sessionID: Session.ID): Promise<IcmV2OwnerSession | undefined> {
+            if (!runtimeReady || closing) return undefined
+            return controller.runSession(sessionID, async () => {
+                const existing = sessions.get(sessionID)
+                if (existing) return existing
+                const view = await context.view(sessionID, { presented: false, boundary: "latest" })
+                if (closing || view.owner !== "icm" || view.enrolledSeq === undefined) return undefined
+                return (await controller.restore(sessionID, view)) ?? undefined
+            })
+        },
         /** Core's budget may stop waiting for a cold preRender. The context hook
          * must still await its initialization; warm requests do not join this lane. */
         async waitForCold(sessionID: Session.ID) {

@@ -130,6 +130,34 @@ test("C-33 native sweep: a call in the running step is left out and reported, ne
     }
 })
 
+test("C-33 native sweep: an unfinished row before a newer user row is still left out; settled targets commit", async () => {
+    const h = await harness()
+    try {
+        await h.prepare()
+        // The unfinished assistant row sits BEFORE the operator's bound (a newer user row), so
+        // the bound alone would admit its completed output and Core would refuse the whole batch.
+        const running = row(h.core.drive.snapshot().clock + 1, "running", "assistant", { content: [{ type: "tool",
+            id: "call_live", name: "read", state: { status: "completed", input: { path: "live.ts" },
+                content: [{ type: "text", text: body }] }, time: { created: 400, completed: 401 } }] })
+        ;(running.message as any).time = { created: 400 }
+        h.core.drive.append(running)
+        h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "later", "user", { text: "and now this" }))
+        const before = h.commits.length
+        const report = await sweep(h, ["2"])
+        assert.match(report, /1 in the running step/)
+        assert.equal(h.commits.length, before + 1, "the settled target still commits")
+        const commit = h.commits.at(-1)!
+        const targets = commit.records.map((record: any) => record.target?.callID)
+        assert.ok(targets.includes("call_read"))
+        assert.equal(targets.includes("call_live"), false)
+        const view = await h.core.domain.view(SESSION, { presented: false, bodies: true })
+        assert.ok(view.records.some((entry: any) => !entry.retired && entry.record?.target?.callID === "call_read"),
+            "Core accepted the batch")
+    } finally {
+        await h.close()
+    }
+})
+
 test("C-33 native sweep: no established ordinary epoch declines with v1's text before any write", async () => {
     const rows = [...initialRows(), row(4, "running", "assistant", { content: [{ type: "text", text: "working" }] })]
     ;(rows[3].message as any).time = { created: 400 } // the newest step has not settled

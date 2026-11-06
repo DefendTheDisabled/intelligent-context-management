@@ -18,6 +18,8 @@ import { hostToolBinding } from "../lib/host/tool-binding"
 import { currentLogRoot } from "../lib/log-root"
 import { flushLogs } from "../lib/logger"
 import { createIcmIpcServer } from "../lib/ipc-server"
+import { createIcmV2State } from "../lib/host/v2/state"
+import { commitIcmV2State } from "../lib/host/v2/state-commit"
 import { __resetLogSweepForTests } from "../lib/commands/log-sweep"
 import { execFileSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
@@ -898,6 +900,44 @@ test("C-33 /icm: one native command with v1's description; help, CLI-only and co
         assert.equal(h.core.drive.snapshot().rows.length, 2, "no command writes a session row or prompt")
         await result.dispose()
         assert.equal(h.commands.size, 0, "disposal removes the registration")
+    } finally {
+        await h.dispose()
+    }
+})
+
+// v1 restored a temporary state from the sidecar for a session not in memory. v2's analogue is
+// the owner's own cold load of the durable K-8 history (CP-ctx-074 2.6), with no preparation.
+test("C-33 /icm: a managed session this process has not prepared (a restart) loads its durable state for the command", async () => {
+    const v1 = await v1Oracle()
+    const { h, run } = await commandHarness()
+    try {
+        const result = await h.start()
+        assert.equal(await h.core.drive.enroll(facts()), true)
+        // Durable history no process has loaded: a restart's starting point, no preRender here.
+        const before = await h.core.domain.view(SESSION, { presented: false })
+        const durable = { ...createIcmV2State(), writerSessionID: SESSION, activated: true,
+            stats: { manageTokenCounter: 1234, totalManageTokens: 5678 } }
+        const written = await commitIcmV2State(h.core.domain, SESSION,
+            { base: before.revision, author: { kind: "operator" }, state: durable })
+        assert.ok(written.ok)
+        const rows = h.core.drive.snapshot().rows.length
+        const [stats] = await run("stats")
+        assert.equal(stats.kind, "command")
+        const loaded = result.services!.getState(SESSION)
+        assert.equal(loaded.stats.totalManageTokens, 5678, "the command read the durable counters")
+        const messages = (await result.client!.session.messages({ path: { id: SESSION } })) as any[]
+        const [v1Stats] = await v1.slash("stats", loaded, messages, h.config)
+        const lines = v1Stats.split("\n")
+        const last = lines.findIndex((line: string) => line.trimStart().startsWith("Last managed:"))
+        assert.equal(stats.text, lines.slice(0, last + 1).join("\n"), "v1's /icm stats over the loaded state")
+        const [context] = await run("context")
+        assert.deepEqual([context.text], await v1.slash("context", loaded, messages, h.config))
+        assert.equal(h.core.drive.snapshot().rows.length, rows, "the command writes no session row")
+        // The next preparation adopts the loaded entry and still applies its enrollment policy.
+        await h.core.drive.preRender(facts())
+        assert.strictEqual(result.services!.getState(SESSION), loaded)
+        assert.ok(loaded.enrolledContextAwareness, "the preparation's cold enrollment step still ran")
+        assert.equal(loaded.stats.totalManageTokens, 5678)
     } finally {
         await h.dispose()
     }

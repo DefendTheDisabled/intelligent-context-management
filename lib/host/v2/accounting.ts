@@ -109,15 +109,20 @@ export async function readAccountingReading(context: Pick<ContextDomain, "bodies
     return { message, info: message.info }
 }
 
-/** One activation, one selector and one kernel. No owner registration or binding
- * switch. The caller orders this preRender after load/repair and before CP-077. */
 /** The messages whose label suffixes the kernel's template growth walk must visit. When no
  * non-anchor label can be owed (the template is already in D, or it does not emit), only the
- * reading's own text labels are priced, so only that message is visited (necessity R7). */
+ * reading's own text labels are priced, so only that message is visited (necessity R7). The
+ * counting view anchors the reading's own message (canonical-counting.ts), so that is one
+ * index read; the loaded-slice search remains only for a view anchored elsewhere. */
 export function labelGrowthScope(view: Pick<CountingView, "messages" | "anchorIndex">, readingID: string, anchorOnly: boolean): readonly WithParts[] {
-    const loaded = view.messages.slice(0, view.anchorIndex + 1)
-    return anchorOnly ? loaded.filter((message) => message.info.id === readingID) : loaded
+    if (!anchorOnly) return view.messages.slice(0, view.anchorIndex + 1)
+    const anchor = view.anchorIndex >= 0 ? view.messages[view.anchorIndex] : undefined
+    if (anchor?.info.id === readingID) return [anchor]
+    return view.messages.slice(0, view.anchorIndex + 1).filter((message) => message.info.id === readingID)
 }
+
+/** One activation, one selector and one kernel. No owner registration or binding
+ * switch. The caller orders this preRender after load/repair and before CP-077. */
 
 export function createIcmV2Accounting(options: {
     context: ContextDomain

@@ -69,6 +69,18 @@ test("R7: with no non-anchor label owed, the label walk visits only the reading'
         "included or non-emitting: anchor message only")
     assert.deepEqual(labelGrowthScope({ ...view, anchorIndex: 1 }, "reading", true), [],
         "a reading beyond the anchor slice is not visited, as before")
+    // Cost, not only the answer: the anchor-only path reads the anchored slot and nothing else.
+    const reads: string[] = []
+    const counted = new Proxy(view.messages, { get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads.push(key)
+        return Reflect.get(target, key, receiver)
+    } })
+    const anchored = { messages: counted, anchorIndex: 2 }
+    assert.deepEqual(labelGrowthScope(anchored, "reading", true).map((m) => m.info.id), ["reading"])
+    assert.deepEqual(reads, ["2"], "one slot read, no prefix scan or copy")
+    reads.length = 0
+    assert.deepEqual(labelGrowthScope(anchored, "reading", false).map((m) => m.info.id), ["m1", "m2", "reading"])
+    assert.deepEqual(reads, ["0", "1", "2"], "the owed-label case still walks the loaded prefix")
 })
 
 test("R8: a fork child's R-83 check runs on its first warm load and after invalidation, not every step", async () => {

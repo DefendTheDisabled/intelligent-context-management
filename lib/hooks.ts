@@ -1348,6 +1348,8 @@ export interface IcmCommandHost {
     /** `session.prompt` reaches the operator's command report, never the session. */
     readonly client: any
     getState(sessionID: string): SessionState | undefined
+    /** A managed session this process has not loaded yet (restart): load it for the command. */
+    restore?(sessionID: string): Promise<SessionState | undefined>
     readMessages(sessionID: string): Promise<WithParts[]>
     sweep(sessionID: string, state: SessionState, args: string[]): Promise<string>
 }
@@ -1372,7 +1374,6 @@ export function createCommandExecuteHandler(
             // Session-scoped logger (DD-1/R1): command handling logs to this
             // session's per-session daily file.
             const slog = logger.forSession(input.sessionID)
-            const state = host.getState(input.sessionID)
             // Reports reach the operator channel, so their prompt parameters are unused here.
             const params = { providerId: undefined, modelId: undefined, agent: undefined, variant: undefined }
 
@@ -1380,6 +1381,9 @@ export function createCommandExecuteHandler(
             const subcommand = args[0]?.toLowerCase() || ""
             const _subArgs = args.slice(1)
             const isCliOnlyCommand = CLI_COMMAND_SET.has(subcommand)
+            const managed = subcommand === "context" || subcommand === "stats" || subcommand === "sweep"
+            const state = host.getState(input.sessionID) ??
+                (managed && !isCliOnlyCommand ? await host.restore?.(input.sessionID) : undefined)
 
             if (isCliOnlyCommand) {
                 // CP-ctx-071: `log-sweep` is maintenance, so the management wording would mislead.
@@ -1388,7 +1392,6 @@ export function createCommandExecuteHandler(
                 throw new Error(getCliCommandSentinel(subcommand))
             }
 
-            const managed = subcommand === "context" || subcommand === "stats" || subcommand === "sweep"
             if (managed && !state) {
                 await sendIgnoredMessage(client, input.sessionID, NOT_MANAGED, params, slog)
                 slog.info("ICM command declined for an unmanaged session", { subcommand })

@@ -514,6 +514,50 @@ async function excludedQueue(withholding = false, manage = 13, total = 17) {
     return { t, live, clock, goal, summary, input: { ...await t.inputFor(), tailSeq: clock + 2 } }
 }
 
+// The floor's own caller edge (`projectQueue` handing `measureMessageTokensFor` to
+// `prepareStagedQueue`), which the retired v1 tier-zero caller test pinned for v1's caller.
+// A compress staged over removable evidence AND an instruction that has since become current:
+// the floor keeps the instruction and must RESTATE the operation's value by its measured
+// weight. Without a measurer the core takes the DD-5 rung (claim nothing), which this pins out.
+test("necessity F4: the floor supplies the measurer; a now-current instruction is kept and its weight restated as pinned v1 does", async (context) => {
+    const t = await setup(), live = t.slot.policy!, clock = t.core.drive.snapshot().clock
+    Object.assign(t.f().capacity, { input: 20000, ceiling: 10000 })
+    const goal = id("f4_instruction"), text = "The authored instruction is current again. ".repeat(40)
+    t.core.drive.append({ seq: clock + 1, message: decodeRow({ id: goal, type: "user", text, time: { created: (clock + 1) * 100 } }) })
+    t.core.drive.append(raw(clock + 2, "f4_stage", [tool("call_f4_stage", "staged", "compress")]))
+    await t.project()
+    const counter = activeOrdinaryCounter(live), summary = "Source material consolidated."
+    const bodyText = "source material ".repeat(500)
+    stageOperation(live, { tool: "compress", anchorMessageId: id("body"), expandedSummary: summary,
+        consumedBlockIds: [], manageableToolIds: ["call_body"], manageableMessageIds: [id("body"), goal], preserveCallIds: [],
+        outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] }, guardCurrentTurn: true,
+        newSummaryTokens: counter.count(summary), liveRemoved: counter.count(bodyText) + counter.count(text),
+        plannedDelta: counter.count(bodyText) + counter.count(text) - counter.count(summary), origins: new Map() })
+    t.slot.queueBasis = (await readPolicyView(t.core.domain, SESSION, t.slot, t.c, { debug() {}, info() {}, warn() {} } as any)).basis
+    live.contextAwareness.managementPhaseActive = true; live.contextAwareness.activated = true
+    live.phaseReason = "capacity-threshold"
+    const oracle = await pinnedQueueAttempt(t)
+    const [expected] = oracle.prepared.effectiveOps
+    assert.equal(oracle.prepared.effectiveOps.length, 1, "pinned v1 keeps the operation")
+    assert.deepEqual(expected.manageableMessageIds, [id("body")], "pinned v1 withholds the now-current instruction")
+    assert.ok(expected.liveRemoved !== null && expected.liveRemoved < (live.stagedOps[0] as typeof expected).liveRemoved!, "v1 restated it by a measured weight")
+    const result = await t.core.drive.floor({ ...await t.inputFor(), tailSeq: clock + 2 })
+    const withheld = t.logs.filter((entry) => entry.message === "Current-turn message withheld from queue application")
+    context.diagnostic(JSON.stringify({ accepted: result.floor.accepted, withheld: withheld.map((entry) => entry.data),
+        expected: { liveRemoved: expected.liveRemoved, plannedDelta: expected.plannedDelta } }))
+    assert.ok(withheld.length > 0, "the floor's own preparation withheld the instruction")
+    for (const entry of withheld) {
+        assert.equal(entry.data.valued, true, "the floor supplied a measurer, not the DD-5 rung")
+        assert.equal(entry.data.plannedDelta, expected.plannedDelta, "and the same restated value pinned v1 computes")
+    }
+    assert.equal(result.floor.accepted, "commit", JSON.stringify(result))
+    await t.project()
+    const receipt = t.floor.facts(SESSION)!.acceptedReceipts.at(-1)!
+    assert.equal(receipt.queueApplied?.opCount, 1, "the restated operation really applied")
+    assert.ok((await t.core.domain.bodies(SESSION, undefined, { presented: true, boundary: t.f().model }))
+        .some((row) => "text" in row && row.text === text), "the now-current instruction stays in the request")
+})
+
 for (const withholding of [true, false])
 test(`M2fix S1 all excluded ${withholding ? "with" : "without"} withholding: pinned zero-operation consumption earns no application credit`, async () => {
     const { t, live, summary, input } = await excludedQueue(withholding)
