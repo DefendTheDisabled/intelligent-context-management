@@ -24,7 +24,7 @@ import { loadContextRuntime } from "./capability"
 import { enrollmentReading, loadIcmV2State, pendingIcmV2Normalizations } from "./loaded-state"
 import type { IcmV2OwnerSession } from "./owner"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, View } from "./owner-contract"
-import { readPolicyView } from "./policy-view"
+import { readPolicyView, selectPolicyBoundary } from "./policy-view"
 import { reconcileIcmV2Phases, refreshIcmV2CriticalOnOverflowFigure } from "./phases"
 import { policyRecords, readPolicyRecordGraph } from "./records/read"
 import { recordsToolBridge } from "./records/tool-bridge"
@@ -118,7 +118,7 @@ function overflowProjection(state: SessionState, config: PluginConfig, facts: Pr
         withheldTokens: [...state.overflowWithheldOutputs.values(), ...state.overflowWithheldRegions.values()]
             .reduce((total, entry) => total + entry.estimatedTokens, 0),
         headroomAfter: boundary - figure,
-        outcome: figure <= recoveryTarget ? "full-success" : count ? "partial-success" : "prevention-failed" }
+        outcome: figure <= recoveryTarget ? "full-success" : figure <= boundary ? "partial-success" : "prevention-failed" }
 }
 
 /** Cold/lifecycle target survival uses M1b's actual population projection and v1 replay.
@@ -129,6 +129,7 @@ async function operationSurvives(
     sessionID: Session.ID,
     operation: StagedOperation,
     original: View,
+    selectedPopulation?: View["population"],
 ): Promise<boolean> {
     const unscoped = original.records.some((record) => !record.retired && !record.record)
         ? await context.view(sessionID, { presented: false, bodies: true, boundary: "latest" })
@@ -141,15 +142,20 @@ async function operationSurvives(
     const mapped = mapRows(sessionID, scopeHandoverBodies(unscoped, raw, handover) as unknown as readonly StoredRow[], view.rows,
         loaded.state.importedCompanions.filter((seq) => handover === null || seq >= handover))
     const foreign = forkRegionCensus(view, undefined, mapped).orphaned
-    const graph = readPolicyRecordGraph({ ...view, records: view.records.filter((entry) => !foreign.has(entry.id)) },
+    const population = selectedPopulation ?? view.population
+    if (!population) throw new Error("ICM lifecycle survival requires Core's named population")
+    // Keep the raw/K-8/high-water and handover census above neutral. Policy lineage,
+    // active blocks and omissions all need this SAME serving population. Spread the
+    // already H-scoped view so an unscoped population reply cannot restore old rows/records.
+    const policyView = { ...view, population }
+    const graph = readPolicyRecordGraph({ ...policyView, records: policyView.records.filter((entry) => !foreign.has(entry.id)) },
         mapped, loaded.state.blockLabelHighWater,
-        policyRecords(view, await loadContextRuntime()).filter((entry) => !foreign.has(entry.id)))
+        policyRecords(policyView, await loadContextRuntime()).filter((entry) => !foreign.has(entry.id)))
     const snapshot = deriveCurrentCompressionSnapshot({ outputAuthority: graph.graph }, mapped.messages)
     const author = operation.authoredKey
     if (author && !mapped.messages.some((message) => message.info.id === author.messageId &&
         message.parts.some((part) => part.id === author.partId && part.type === "tool" && part.callID === author.callId))) return false
-    if (!view.population) throw new Error("ICM lifecycle survival requires Core's named population")
-    const population = view.population, skipped = new Set(population.skipped)
+    const skipped = new Set(population.skipped)
     const rowsByID = new Map(view.rows.map((row) => [String(row.id), row]))
     // shared-utils::isNativelyCompacted's Core population rule, over the same raw IDs.
     // Raw survival alone cannot keep a queued target outside the current model's window.
@@ -292,6 +298,9 @@ export function createIcmV2DriverServices(options: {
     }
     const floor = createIcmV2Floor({ ...kernel, context, getSlot, config, logger, select, applied,
         publicationFence: withholding.publicationFence })
+    const floorCensusAt = (sessionID: string, revision: number, assistantMessageID?: string) => floor.facts(sessionID)?.acceptedReceipts
+        .filter((receipt) => receipt.revision <= revision &&
+            (receipt.mode === "late" || receipt.assistantMessageID === assistantMessageID)).at(-1)?.census
     const settle = async (facts: PreRenderFacts) => {
         const slot = options.getSlot(facts.sessionID)
         if (!slot) return // The existing cold-selection read owns unpublished restoration.
@@ -356,6 +365,9 @@ export function createIcmV2DriverServices(options: {
         const frame = kernel.getFrame(input.sessionID)
         if (frame?.request === input.request && frame.projection) {
             const projection = frame.projection
+            const policy = getState(input.sessionID)
+            const census = policy.overflowEventThisStep ? floorCensusAt(input.sessionID, input.revision, input.assistantMessageID) : undefined
+            overflowProjection(policy, config, input, frame.figure, census)
             logger.forSession(input.sessionID).debug("Overflow projection", {
                 projectedTokens: projection.projected,
                 effectiveBoundary: projection.effectiveBoundary,
@@ -387,12 +399,6 @@ export function createIcmV2DriverServices(options: {
             } as unknown as LLMRequest)
             if (getSlot(event.sessionID) !== entry) throw new Error("ICM post-floor figure was superseded")
         }
-        if (policy.overflowEventThisStep) {
-            // v1's post-withholding severity refresh, after own-record acceptance proof.
-            // N/P governs this disclosure only: do not write it over D or spend a policy step.
-            refreshIcmV2CriticalOnOverflowFigure(policy, config, log, renderFigure,
-                getEffectiveInputBoundary(policy, { ...config, compactionAuto: false }))
-        }
         const contextMessages = canonicalCountingView({ messages: event.messages }, facts.reading, policyAnchor, undefined,
             { sessionID: event.sessionID, model: policy.replayedRequestModel ?? undefined }).messages
         resetDelivery.beforeNotices(event, policy, contextMessages, refreshFigure)
@@ -411,9 +417,13 @@ export function createIcmV2DriverServices(options: {
             const view = await readPolicyView(context, event.sessionID, entry, config, log)
             if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy render was superseded")
             overflowMetadata(policy, view)
-            const census = policy.overflowEventThisStep ? floor.facts(event.sessionID)?.acceptedReceipts
-                .filter((receipt) => receipt.revision <= Math.min(facts.revision, view.basis.view.revision) &&
-                    (receipt.mode === "late" || receipt.assistantMessageID === event.assistantMessageID)).at(-1)?.census : undefined
+            const census = policy.overflowEventThisStep ? floorCensusAt(event.sessionID,
+                Math.min(facts.revision, view.basis.view.revision), event.assistantMessageID) : undefined
+            if (census && census.selectedCount > 0) {
+                // v1 refreshes critical severity after NEW withholding, not a queue-only event.
+                refreshIcmV2CriticalOnOverflowFigure(policy, config, log, renderFigure,
+                    getEffectiveInputBoundary(policy, { ...config, compactionAuto: false }))
+            }
             if (refreshFigure) {
                 // Proof/adoption already happened. This is a fresh figure, not a policy
                 // reconciliation: no beginNoticePreparation, phase/step clock or grant.
@@ -486,7 +496,23 @@ export function createIcmV2DriverServices(options: {
                 await restoreRetirementFacts(entry.accounting!, read.basis.view, enrollmentReading(read.basis.view, facts?.reading))
                 if (facts) await kernel.restoreWork({ ...facts, reading: enrollmentReading(read.basis.view, facts.reading) }, entry, read)
             },
-            operationSurvives: (id, operation, view) => operationSurvives(context, id, operation, view),
+            async queuePopulation(id, entry, original) {
+                // The neutral lifecycle snapshot still owns K-8, reset and historical evidence.
+                // Select the serving population for every policy projection and membership check,
+                // once per nonempty reaction, never through a cached prepared population.
+                const boundary = entry.boundary
+                const newest = boundary == null ? (await context.bodies(id, undefined, { presented: false }))
+                    .findLast((row) => row.type === "assistant")?.model : undefined
+                const selectedBoundary = selectPolicyBoundary(boundary, newest as PreRenderFacts["model"] | undefined)
+                const selected = selectedBoundary === "latest" ? original : await context.view(id, {
+                    presented: false, boundary: typeof selectedBoundary === "object" ? { ...selectedBoundary } : selectedBoundary,
+                })
+                if (selected.revision !== original.revision)
+                    throw new Error("ICM lifecycle model population moved; retry reconciliation")
+                if (!selected.population) throw new Error("ICM lifecycle survival requires Core's named population")
+                return selected.population
+            },
+            operationSurvives: (id, operation, view, population) => operationSurvives(context, id, operation, view, population),
         },
         restored(id, fact) {
             // A restoration can commit BEFORE cold publication. Its raw operands already live
@@ -503,17 +529,20 @@ export function createIcmV2DriverServices(options: {
                 messages: event.messages, system: event.system, tools: event.tools,
             } as unknown as LLMRequest)
             const policy = entry.policy!
+            const boundary = getEffectiveInputBoundary(policy, { ...config, compactionAuto: false })
+            const overflowPending = config.contextAwareness.overflowProtection.enabled && figure !== null && boundary !== null &&
+                figure >= Math.max(0, boundary - config.contextAwareness.overflowProtection.safetyMargin)
             const freezeOrdinaryDecisions = policy.modelLimitsFor !== null && policy.ordinaryReadingIdentity !== null &&
                 !requestMatchesOrdinaryReading(policy.modelLimitsFor, policy.ordinaryReadingIdentity)
             const wasCheckpoint = policy.assessmentCheckpointActive
             if (config.contextAwareness.enabled)
                 reconcileIcmV2Phases(policy, config, logger.forSession(event.sessionID), {
-                    ...observation, freezeOrdinaryDecisions,
+                    ...observation, freezeOrdinaryDecisions, overflowPending,
                     // The accounting applier has already sanitized the currency and recorded
                     // its explicit process serial; forwarding it again would double the event.
                     resetsAccumulation: false,
                 })
-            return render(event, facts, entry, !wasCheckpoint && policy.assessmentCheckpointActive, false, figure)
+            return { ...await render(event, facts, entry, !wasCheckpoint && policy.assessmentCheckpointActive, false, figure), overflowPending }
         },
         renderAfterFloor: (event, facts, entry) => render(event, facts, entry, false, true),
     }

@@ -12,6 +12,7 @@
  * Everything runs on the C0 fake Core. Nothing here claims real-Core, provider or field behaviour.
  */
 import assert from "node:assert/strict"
+import { refreshAccountingFacts } from "../lib/host/v2/accounting-facts"
 import { test } from "node:test"
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
@@ -26,6 +27,11 @@ import type { CommitResult, ContextDomain, View } from "../lib/host/v2/owner-con
 import { createIcmV2Owner, type IcmV2OwnerSession } from "../lib/host/v2/owner"
 import { createIcmV2State, decodeIcmV2State, type IcmV2State } from "../lib/host/v2/state"
 import type { StagedOperation } from "../lib/state/types"
+import { readPolicyView } from "../lib/host/v2/policy-view"
+import { pinnedV1 } from "./instruments/icm3-pinned-v1"
+import { reconcileIcmV2Phases } from "../lib/host/v2/phases"
+import { exitManagementPhase } from "../lib/state/phase-lifecycle"
+import { handleInitManagement } from "../lib/commands/init-management"
 import {
     commitIcmV2State,
     commitIcmV2StateRebased,
@@ -117,7 +123,7 @@ function spy(core: Core, before?: (n: number) => Promise<void> | void) {
 }
 const preparation: IcmV2StateAuthor = { kind: "preparation" }
 const noRebase = () => {
-    throw new Error("rebase must not be called")
+    assert.fail("rebase must not be called")
 }
 
 test("W-HELPER: an accepted write returns Core's revision as the next base; the load revision is stale", async () => {
@@ -465,7 +471,10 @@ interface Hooks {
     afterCommit?: (n: number, result: CommitResult) => void
     view?: (view: View) => View
     /** The lifecycle reader's survival probe: an await inside a reaction, after its commit. */
-    operationSurvives?: () => Promise<boolean>
+    operationSurvives?: (op: StagedOperation) => Promise<boolean>
+    /** After the reaction's possible CAS, before its final head check. */
+    observe?: (entry: IcmV2OwnerSession, view: View) => Promise<void>
+    complete?: () => void
 }
 const op = (seq: number): StagedOperation => ({
     tool: "prune",
@@ -484,10 +493,12 @@ function fixture(
     const restored: number[] = []
     const logs: Array<[string, unknown]> = []
     const dropped: number[] = []
+    const reads: number[] = [], published: number[] = []
     const context: ContextDomain = {
         ...core.domain,
         view: async (session, options) => {
             const view = await core.domain.view(session, options)
+            reads.push(view.revision)
             return hooks.view ? hooks.view(view) : view
         },
         readings: async (session, options) => {
@@ -512,9 +523,14 @@ function fixture(
             isSubagent: async () => false,
             reader: {
                 restore: async (_session, _entry, view) => void restored.push(view.revision),
-                operationSurvives: async () =>
-                    hooks.operationSurvives ? hooks.operationSurvives() : true,
+                operationSurvives: async (_session, op) =>
+                    hooks.operationSurvives ? hooks.operationSurvives(op) : true,
             },
+            observe: async (_session, entry, view) => {
+                await hooks.observe?.(entry, view)
+                return () => { published.push(view.revision) }
+            },
+            observeLifecycle: () => hooks.complete,
             hooks: {
                 preRender: async () => {},
                 project: async () => ({ figure: 0, overTrigger: false }),
@@ -527,7 +543,7 @@ function fixture(
             warn: () => {},
         },
     )
-    return { core, context, owner, hooks, attempts, restored, logs, dropped, sessionID }
+    return { core, context, owner, hooks, attempts, restored, logs, dropped, reads, published, sessionID }
 }
 type Fixture = ReturnType<typeof fixture>
 async function enroll(h: Fixture) {
@@ -575,6 +591,158 @@ async function warm(patch: (state: IcmV2State) => void = () => {}) {
     return { h, entry }
 }
 const rebasedLogs = (h: Fixture) => h.logs.filter(([m]) => m === "Lifecycle state write rebased")
+
+test("M2fix S6: next preRender completes an accepted orphan repair after its publication race", async () => {
+    const { h, entry } = await warm(), policy = entry.policy!
+    const oracle = await pinnedV1(["lib/state/init-control.ts"])
+    const expected = oracle.createSessionState(), record = entry.ownerState.initControlRecord!
+    expected.contextAwareness.managementPhaseActive = true
+    expected.phaseReason = "optimization-checkpoint"
+    expected.checkpointEpoch = record.epoch
+    expected.initManagementUsedThisEpoch = true
+    expected.initControlRecord = { checkpointEpoch: record.epoch,
+        preCommandInitManagementUsedThisEpoch: record.used,
+        invoker: { messageId: record.messageID, partId: "gone-part", callId: record.callID } }
+    expected.stagedOps = [op(1)]
+    const quiet: any = { debug() {}, info() {}, warn() {}, error() {} }
+    assert.equal(oracle.reconcileInitControlRecord(expected, [], quiet), "restored-boundary-gone")
+    assert.equal(expected.contextAwareness.managementPhaseActive, false, "actual pinned v1 closes the old orphan")
+
+    policy.contextAwareness.managementPhaseActive = true
+    policy.phaseReason = "optimization-checkpoint"
+    policy.stagedOps = [op(1)]
+    const read = await readPolicyView(h.context, SESSION, entry, deepCloneConfig(defaultConfig), quiet)
+    refreshAccountingFacts(entry, read.basis.view)
+    const presentation = entry.accounting!.presentationRevision
+    entry.queueBasis = read.basis
+    assert.ok(entry.population)
+    entry.preparedPopulation = { assistantMessageID: mid("msg_previous"), boundary: "latest",
+        population: entry.population, intervals: [] }
+    entry.shellResultSpans.set(mid("msg_shell"), { bodyStart: 0, bodyEnd: 3, callID: "shell-call", command: "echo old", head: "", tail: "" })
+    h.published.length = 0
+    let complete = 0
+    h.hooks.complete = () => { complete++ }
+    h.hooks.observe = async () => {
+        h.hooks.observe = undefined
+        assert.equal((await stored(h.core)).initControlRecord, null,
+            "the REAL accepted CAS already consumed the invoker before the head race")
+        assert.equal(entry.ownerState.initControlRecord, null, "its accepted history was installed synchronously")
+        assert.equal(entry.accounting!.expectedRevision, await revisionOf(h.core), "the actual lifecycle receipt already advances next CAS")
+        assert.equal(entry.accounting!.presentationRevision, presentation, "state-only repair does not move the loaded cut")
+        await write(h.core, (state) => { state.blockLabelHighWater = 88; state.stats.totalManageTokens = 123 })
+    }
+    await reconcile(h)
+    assert.equal(entry.reconcilePending, true)
+    assert.equal(policy.contextAwareness.managementPhaseActive, true, "close/publication are still owed")
+    assert.deepEqual(h.published, [], "the overtaken observation did not publish")
+    assert.equal(complete, 0, "a returned-but-pending reaction must not acknowledge lifecycle completion")
+    await h.owner.registration.hooks.preRender(facts(await revisionOf(h.core), h.sessionID))
+    assert.equal(policy.contextAwareness.managementPhaseActive, expected.contextAwareness.managementPhaseActive)
+    assert.equal(policy.stagedOps.length, expected.stagedOps.length)
+    assert.equal(entry.reconcilePending, false)
+    assert.equal(entry.ownerState.blockLabelHighWater, 88, "the overtaking history is retained")
+    assert.equal(policy.stats.totalManageTokens, 123)
+    assert.equal(entry.preparedPopulation, null)
+    assert.equal(entry.population, null)
+    assert.equal(entry.queueBasis, null)
+    assert.equal(entry.shellResultSpans.size, 0)
+    assert.deepEqual(h.published, [await revisionOf(h.core)], "only the fresh retry's observation published")
+    assert.equal(complete, 1, "the ORIGINAL deferred completion ran once after actual publication")
+    assert.deepEqual(h.dropped, [1])
+    const reads = h.reads.length
+    await h.owner.registration.hooks.preRender(facts(await revisionOf(h.core), h.sessionID))
+    assert.equal(h.reads.length, reads, "the following quiet preparation adds no lifecycle IO")
+    assert.equal(complete, 1)
+})
+
+test("M2fix S6: a real later checkpoint and persisted init supersede the old owed close", async () => {
+    const { h, entry } = await warm(), policy = entry.policy!, old = entry.ownerState.initControlRecord!
+    const config = deepCloneConfig(defaultConfig), quiet: any = { debug() {}, info() {}, warn() {}, error() {} }
+    policy.contextAwareness.managementPhaseActive = true
+    policy.phaseReason = "optimization-checkpoint"
+    let epoch = -1
+    h.hooks.observe = async () => {
+        h.hooks.observe = undefined
+        assert.equal((await stored(h.core)).initControlRecord, null, "old repair really committed first")
+        exitManagementPhase(policy)
+        policy.resolvedMode = "optimize"
+        policy.modelContextLimit = 1_000_000
+        policy.contextAwareness.lastTokenCount = 10_000
+        policy.contextAwareness.usableCapacity = 1_000_000
+        policy.nextRequestEstimate = null
+        policy.accumulationCounter = policy.enrolledContextAwareness!.accumulationInterval.optimize + 1
+        policy.accumulationNeedsDerive = false
+        const result = reconcileIcmV2Phases(policy, config, quiet,
+            { isNewTurn: false, freezeOrdinaryDecisions: false, resetsAccumulation: false })
+        assert.equal(result?.checkpointFired, true, "the actual phase kernel, not an epoch assignment, opens the next checkpoint")
+        epoch = policy.checkpointEpoch
+        assert.ok(epoch > old.epoch)
+        const opened = await handleInitManagement({ state: policy, config, logger: quiet, client: {}, sessionId: SESSION, messages: [],
+            // In-process handler route, not IPC qualification. Its success is backed by
+            // an ACTUAL Core write, never an accepted candidate or fabricated receipt.
+            persistCandidate: async (candidate) => {
+                assert.equal(typeof candidate.session.initManagementUsedThisEpoch, "boolean")
+                await write(h.core, (state) => {
+                    state.checkpointEpoch = policy.checkpointEpoch
+                    state.initManagementUsedThisEpoch = candidate.session.initManagementUsedThisEpoch === true
+                })
+                return true
+            } })
+        assert.equal(opened.success, true)
+        assert.equal(policy.contextAwareness.managementPhaseActive, true)
+    }
+    await reconcile(h)
+    assert.equal(entry.reconcilePending, true)
+    await h.owner.registration.hooks.preRender(facts(await revisionOf(h.core), h.sessionID))
+    const oracle = await pinnedV1(["lib/state/init-control.ts"]), expected = oracle.createSessionState()
+    expected.checkpointEpoch = epoch
+    expected.contextAwareness.managementPhaseActive = true
+    expected.phaseReason = "optimization-checkpoint"
+    expected.initControlRecord = { checkpointEpoch: old.epoch, preCommandInitManagementUsedThisEpoch: old.used,
+        invoker: { messageId: old.messageID, partId: "gone-part", callId: old.callID } }
+    assert.equal(oracle.reconcileInitControlRecord(expected, [], quiet), "cleared-epoch-advance")
+    assert.equal(policy.contextAwareness.managementPhaseActive, expected.contextAwareness.managementPhaseActive)
+    assert.equal(policy.checkpointEpoch, epoch)
+    assert.equal(policy.initManagementUsedThisEpoch, true)
+    assert.equal(entry.reconcilePending, false)
+})
+
+test("M2fix S6: a no-write race retries dead-queue, population and history publication on next preRender", async () => {
+    const { h, entry } = await warm((state) => { state.initControlRecord = null })
+    const quiet: any = { debug() {}, info() {}, warn() {}, error() {} }, dead = op(1), kept = op(2)
+    entry.policy!.stagedOps = [dead]
+    const read = await readPolicyView(h.context, SESSION, entry, deepCloneConfig(defaultConfig), quiet)
+    entry.queueBasis = read.basis
+    entry.preparedPopulation = { assistantMessageID: mid("msg_previous"), boundary: "latest", population: entry.population!, intervals: [] }
+    entry.shellResultSpans.set(mid("msg_shell"), { bodyStart: 0, bodyEnd: 3, callID: "shell-call", command: "echo old", head: "", tail: "" })
+    h.hooks.operationSurvives = async (candidate) => candidate === kept
+    h.published.length = 0
+    let complete = 0
+    h.hooks.complete = () => { complete++ }
+    h.hooks.observe = async () => {
+        h.hooks.observe = undefined
+        entry.policy!.stagedOps.push(kept)
+        await write(h.core, (state) => { state.stats.totalManageTokens = 145; state.blockLabelHighWater = 90 })
+    }
+    await reconcile(h)
+    assert.equal(h.attempts.length, 0, "no lifecycle write was owed")
+    assert.equal(entry.reconcilePending, true)
+    assert.deepEqual(entry.policy!.stagedOps, [dead, kept])
+    assert.deepEqual(h.published, [])
+    assert.equal(complete, 0)
+    await h.owner.registration.hooks.preRender(facts(await revisionOf(h.core), h.sessionID))
+    assert.deepEqual(entry.policy!.stagedOps, [kept], "fresh membership preserves independently staged surviving objects")
+    assert.equal(entry.ownerState.blockLabelHighWater, 90)
+    assert.equal(entry.policy!.stats.totalManageTokens, 145)
+    assert.equal(entry.preparedPopulation, null)
+    assert.equal(entry.population, null)
+    assert.equal(entry.queueBasis, null)
+    assert.equal(entry.shellResultSpans.size, 0)
+    assert.deepEqual(h.published, [await revisionOf(h.core)])
+    assert.deepEqual(h.dropped, [1])
+    assert.equal(complete, 1)
+    assert.equal(entry.reconcilePending, false)
+})
 
 test("W-LIFE: a lost CAS rebases once; the repair is recomputed on fresh K-8 and newer slots survive, in memory too", async () => {
     const { h, entry } = await warm()
@@ -758,7 +926,10 @@ test("W-LIFE: a no-write reaction that a warm writer overtakes never lowers the 
     assert.equal(entry.policy!.checkpointEpoch, 4)
     assert.deepEqual(entry.policy!.stats, { manageTokenCounter: 41, totalManageTokens: 99 })
     assert.equal(entry.policy!.outputAuthority.nextCompressBlockId, 91)
+    assert.equal(entry.reconcilePending, true, "the newer history wins, but this reaction still owes publication")
+    await h.owner.registration.hooks.preRender(facts(await revisionOf(h.core), h.sessionID))
     assert.equal(entry.reconcilePending, false)
+    assert.deepEqual(entry.ownerState, newer)
 })
 
 test("W-LIFE: positive control: an undisturbed no-write reaction still refreshes stale memory from K-8", async () => {
@@ -969,17 +1140,58 @@ test("W-LIFE: the rebase re-derives against the fresh read's rows, not the first
             used: false,
         }
     })
-    h.hooks.beforeCommit = async (n) => void (n === 1 && (await bump(h.core)))
+    const policy = entry.policy!, queued = op(1)
+    policy.contextAwareness.managementPhaseActive = true
+    policy.phaseReason = "optimization-checkpoint"
+    policy.stagedOps = [queued]
+    policy.promotedCallIds.add("c1")
+    const quiet: any = { debug() {}, info() {}, warn() {}, error() {} }
+    const read = await readPolicyView(h.context, SESSION, entry, deepCloneConfig(defaultConfig), quiet)
+    entry.queueBasis = read.basis
+    entry.preparedPopulation = { assistantMessageID: mid("msg_previous"), boundary: "latest",
+        population: entry.population!, intervals: [] }
+    entry.shellResultSpans.set(mid("msg_shell"), { bodyStart: 0, bodyEnd: 3, callID: "shell-call", command: "echo old", head: "", tail: "" })
+    h.hooks.beforeCommit = async (n) => {
+        if (n !== 1) return
+        assert.equal(policy.contextAwareness.managementPhaseActive, true)
+        assert.equal(policy.phaseReason, "optimization-checkpoint")
+        assert.equal(policy.stagedOps[0], queued)
+        assert.ok((await h.core.domain.view(SESSION, { presented: false })).rows.some((row) => row.seq === 3),
+            "the first derivation can remap the missed-fork invoker, not close it")
+        await bump(h.core)
+    }
     let reads = 0
-    // The second read (the rebase's) no longer has the invoker row: a revert landed meanwhile.
+    // Fresh-row/missed-callback contract input, not an executed Native revert or scheduler claim.
+    // Core's real competing CAS forces the rebase; its fresh metadata no longer contains the invoker.
     h.hooks.view = (view) =>
         ++reads < 2 ? view : { ...view, rows: view.rows.filter((row) => row.seq !== 3) }
     await reconcile(h)
     assert.equal(h.attempts.length, 2)
+    assert.deepEqual(h.attempts[0].result, stale)
+    assert.equal(h.attempts[1].result.ok, true)
     const durable = await stored(h.core)
     assert.equal(durable.initControlRecord, null, "boundary gone on the fresh rows")
     assert.equal(durable.initManagementUsedThisEpoch, false)
     assert.deepEqual(entry.ownerState, durable)
+    const oracle = await pinnedV1(["lib/state/init-control.ts"]), expected = oracle.createSessionState()
+    expected.contextAwareness.managementPhaseActive = true
+    expected.phaseReason = "optimization-checkpoint"
+    expected.checkpointEpoch = 0
+    expected.initManagementUsedThisEpoch = true
+    expected.initControlRecord = { checkpointEpoch: 0, preCommandInitManagementUsedThisEpoch: false,
+        invoker: { messageId: "old_id", partId: "old-part", callId: "c1" } }
+    expected.stagedOps = [queued]
+    assert.equal(oracle.reconcileInitControlRecord(expected, [], quiet), "restored-boundary-gone")
+    assert.equal(policy.contextAwareness.managementPhaseActive, expected.contextAwareness.managementPhaseActive,
+        "F1: the SURVIVING rebase's boundary-gone result still owes the old checkpoint close")
+    assert.equal(policy.stagedOps.length, expected.stagedOps.length)
+    assert.equal(policy.promotedCallIds.size, expected.promotedCallIds.size)
+    assert.deepEqual(h.dropped, [1])
+    assert.equal(entry.population, null)
+    assert.equal(entry.preparedPopulation, null)
+    assert.equal(entry.queueBasis, null)
+    assert.equal(entry.shellResultSpans.size, 0)
+    assert.equal(entry.reconcilePending, false)
 })
 
 // ─────────────────────── the exported kernel sync an event writer reuses ───────────────────────

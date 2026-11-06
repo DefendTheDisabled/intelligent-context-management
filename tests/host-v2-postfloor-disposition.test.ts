@@ -4,11 +4,17 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { loadA3V1, A3_V1_PIN } from "./host-v2-a3-v1"
-import { initialInputs, v1Input, usage } from "./host-v2-a3-phaseb-fixture"
+import { createA3Fixture, initialInputs, v1Input, usage, tool } from "./host-v2-a3-phaseb-fixture"
 import { nativeTerminalFloorScene } from "./native-autonomous-phase-fixture"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle"
+import { createIcmV2Floor } from "../lib/host/v2/floor"
+import { pinnedV1 } from "./instruments/icm3-pinned-v1"
 
-async function pinnedFloor(initialTotal: 18200 | 19800, carrier: "allow" | "refuse") {
+async function pinnedFloor(initialTotal: number, carrier: "allow" | "refuse", options: {
+    fresh?: boolean; noFloor?: boolean; safetyMargin?: number; stagingTotal?: number; recoverySpare?: boolean
+    outcome?: boolean; growthRepeats?: number; growthTool?: string; excluded?: string[]
+    critical?: number
+} = {}) {
     const root = process.env.ICM_V1_PHASE_ORACLE
     assert.equal(root?.replaceAll("\\", "/").replace(/\/$/, ""),
         "C:/ai-work/DTD/context-management/intelligent-context-management", "explicit untouched oracle required")
@@ -27,21 +33,28 @@ async function pinnedFloor(initialTotal: 18200 | 19800, carrier: "allow" | "refu
     Object.assign(config, { snapshots: "off", compactionAuto: false, manageNotification: "off" })
     Object.assign(config.contextAwareness, { mode: "optimize", modelModes: {}, stepProtection: 0,
         accumulationInterval: { optimize: 3000, cyclic: 0, compact: 3000 }, assessmentStepLimit: 3,
-        thresholds: { advisory: 0, managementPhase: 90, critical: 0 } })
-    Object.assign(config.contextAwareness.overflowProtection, { safetyMargin: 2000, operationalRoom: 1000,
+        thresholds: { advisory: 0, managementPhase: 90, critical: options.critical ?? 0 } })
+    Object.assign(config.contextAwareness.overflowProtection, { safetyMargin: options.safetyMargin ?? 2000, operationalRoom: 1000,
         excludedTools: ["read"] })
     config.stepProtection.enabled = false
     config.tools.settings.appliedCallPlaceholders = false
     config.tools.settings.protectedTools = []
-    const logs: Array<{ message: string; data: any }> = [], writes: any[] = []
+    const logs: Array<{ message: string; data: any }> = [], writes: any[] = [], notifications: string[] = []
     const logger: any = { forSession: () => logger, saveContextSnapshot: async () => {},
         ...Object.fromEntries(["debug", "info", "warn", "error"].map((level) => [level,
             (message: string, data: any) => logs.push({ message, data })])) }
     const state = oracle.factory.createSessionState(await oracle.registry({ legacyCounter: oracle.legacyCounter, logger }))
     Object.assign(state, { sessionId: sid, agentName: "build", modelId: model.id,
-        modelContextLimit: 20000, modelInputLimit: 20000,
+        modelContextLimit: options.fresh ? 100000 : 20000, modelInputLimit: options.fresh ? 100000 : 20000,
         modelLimitsFor: { providerId: model.providerID, modelId: model.id, apiModelId: model.api.id } })
-    const client: any = { session: { messages: async () => ({ data: structuredClone(history) }), prompt: async () => ({}) } }
+    // The small oracle has no model catalogue client. Supply the SAME host
+    // capacity fact as the actual C0 fixture, not an output/phase override.
+    if (options.fresh) state.contextAwareness.usableCapacity = 100000
+    const client: any = { session: { messages: async () => ({ data: structuredClone(history) }), prompt: async (input: any) => {
+        assert.equal(input.body.noReply, true)
+        for (const part of input.body.parts) { assert.equal(part.ignored, true); notifications.push(part.text) }
+        return {}
+    } } }
     const transform = oracle.transform(client, new Map([[sid, state]]), logger, config)
     const waiting = new Map<string, any>()
     const prepare = async (id: string) => {
@@ -59,13 +72,39 @@ async function pinnedFloor(initialTotal: 18200 | 19800, carrier: "allow" | "refu
         return output
     }
     await oracle.prepared(state, "msg_reading", model)
+    if (options.fresh) {
+        config.contextAwareness.overflowProtection.excludedTools = options.excluded ?? []
+        history.push(encode({ id: "msg_z_overflow_growth", type: "assistant", content: [
+            tool("call_entry_growth", "new recoverable evidence ".repeat(options.growthRepeats ?? (options.noFloor ? 5000 : 10000)), options.growthTool)],
+            time: { created: 450, completed: 451 }, finish: "tool-calls" }))
+        const first = await prepare("msg_z_overflow_floor")
+        if (options.outcome) return { pin: A3_V1_PIN, state, logs, writes, notifications, output: first, entered: undefined, closeText: undefined }
+        const text = (output: any) => carrier === "refuse" ? writes.at(-1)?.text ?? "" : output.messages
+            .flatMap((message: any) => message.parts.filter((part: any) => part.type === "text").map((part: any) => part.text)).join("\n")
+        const entered = { reason: state.phaseReason, active: state.contextAwareness.managementPhaseActive,
+            d: initialTotal, usable: state.contextAwareness.usableCapacity, threshold: state.enrolledContextAwareness.thresholds.managementPhase,
+            text: text(first) }
+        assert.ok(entered.d < entered.usable * entered.threshold / 100)
+        if (options.noFloor) {
+            assert.equal(state.overflowEventThisStep, false)
+            assert.equal(entered.reason, "capacity-threshold", "the actual below-trigger v1 request still earns late capacity entry")
+            return { pin: A3_V1_PIN, state, logs, writes, notifications, output: first, entered, closeText: undefined }
+        }
+        assert.equal(entered.reason, "overflow", "the actual pinned transform gives overflow first ownership")
+        assert.equal(state.overflowWithheldOutputs.has("call_entry_growth"), true)
+        await prepare("msg_z_overflow_seen")
+        history.push(encode({ id: "msg_z_overflow_seen", type: "assistant", content: [{ type: "text", text: "done" }],
+            time: { created: 510, completed: 511 }, finish: "stop", tokens: usage(initialTotal) }))
+        const closed = await prepare("msg_z_overflow_closed")
+        return { pin: A3_V1_PIN, state, logs, writes, notifications, output: closed, entered, closeText: text(closed) }
+    }
     await prepare("msg_voluntary_warm")
     assert.equal(state.contextAwareness.managementPhaseActive, true, "real capacity entry, not a phase override")
     const author = { id: "msg_voluntary_prune", type: "assistant", content: [{ type: "tool", id: "call_voluntary_prune",
         name: "prune", state: { status: "completed", input: {}, content: [{ type: "text", text: "staged prune" }] } }],
         // A real below-trigger reading keeps the plan queued until the terminal response.
         // Unlike the native component fixture, the full v1 transform runs its floor EVERY time.
-        time: { created: 500, completed: 501 }, finish: "tool-calls", tokens: usage(14000) }
+        time: { created: 500, completed: 501 }, finish: "tool-calls", tokens: usage(options.stagingTotal ?? 14000) }
     await prepare(author.id)
     history.push(encode(author))
     const ref = [...state.manageableIdMap.entries()].find(([, target]) => target === "call_body")?.[0]
@@ -75,6 +114,9 @@ async function pinnedFloor(initialTotal: 18200 | 19800, carrier: "allow" | "refu
             metadata() {}, agent: "build", directory: "", worktree: "" })
     assert.equal(state.stagedOps.length, 1, "actual pinned tool stages an actual-priced queue")
     assert.equal(state.phaseHadManagementTool, false)
+    if (options.recoverySpare) history.push(encode({ id: "msg_voluntary_spare", type: "assistant",
+        content: [tool("call_recovery_spare", "late recoverable spare ".repeat(500), "bash")],
+        time: { created: 505, completed: 506 }, finish: "tool-calls" }))
     await prepare("msg_voluntary_terminal")
     history.push(encode({ id: "msg_voluntary_terminal", type: "assistant", content: [{ type: "text", text: "management complete" }],
         time: { created: 510, completed: 511 }, finish: "stop", tokens: usage(initialTotal === 18200 ? 16000 : 19800, 3000) }))
@@ -90,7 +132,7 @@ async function pinnedFloor(initialTotal: 18200 | 19800, carrier: "allow" | "refu
     if (initialTotal === 18200) assert.ok(admission > observed && admission < applied,
         "real provisional admission precedes the floor, with final disposition still pending")
     else assert.equal(admission, -1, "insufficient control has PATH A authority, not a fabricated admitted candidate")
-    return { pin: A3_V1_PIN, state, logs, writes, output }
+    return { pin: A3_V1_PIN, state, logs, writes, notifications, output, entered: undefined, closeText: undefined }
 }
 
 test("post-floor pinned v1: actual full transform/usage/prune; R47/R70 carrier boundary is explicit", async (t) => {
@@ -190,19 +232,467 @@ test("post-floor native retry: withholding does not erase a real failed action's
     }
 })
 
-test("post-floor native materialized close: a later accepted floor owns its new overflow phase", async () => {
-    const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200,
-        terminal: { total: 16000, reasoning: 0 }, withholding: true, safetyMargin: 5000 })
+test("post-floor captured retry: a completed final contribution cannot erase consumed retry evidence", async (t) => {
+    const oracle = await loadA3V1(process.env.ICM_V1_PHASE_ORACLE!)
+    const config = oracle.configuration.deepCloneConfig(oracle.configuration.defaultConfig)
+    config.contextAwareness.mode = "optimize"
+    config.contextAwareness.modelModes = {}
+    config.contextAwareness.thresholds = { advisory: 0, managementPhase: 90, critical: 0 }
+    const expected = []
+    const registry = await oracle.registry({ legacyCounter: oracle.legacyCounter, logger: { debug() {}, warn() {} } })
+    for (const retry of [true, false]) {
+        const logs: any[] = [], logger: any = { debug: (message: string, data: any) => logs.push({ message, data }), warn() {} }
+        const state = oracle.factory.createSessionState(registry)
+        Object.assign(state, { sessionId: "ses_captured_retry_oracle", agentName: "build", modelId: "gpt-6.1-sol",
+            resolvedMode: "optimize", phaseReason: "capacity-threshold", cooldownPending: true,
+            lastExitTier: 2, turnBoundaryVoluntary: true, turnHasUnresolvedManagementRetry: retry })
+        Object.assign(state.contextAwareness, { usableCapacity: 20000, lastTokenCount: 11000,
+            lastUsagePct: 55, managementPhaseActive: true })
+        const policy = oracle.configuration.ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness, () => {})
+        assert.ok(policy)
+        oracle.resolveDisposition(state, policy, logger)
+        const decision = logs.findLast((line) => line.message === "Tier-2 post-overflow disposition resolved")!
+        assert.ok(decision, "the actual resolver reached the non-PATH-A disposition, not capacity masking")
+        expected.push({ keepOpen: !state.cooldownPending, retry: state.turnHasUnresolvedManagementRetry,
+            reason: decision.data.reason, applied: decision.data.applied, queued: decision.data.queued })
+    }
+    assert.deepEqual(expected, [
+        { keepOpen: true, retry: false, reason: "retry", applied: false, queued: false },
+        { keepOpen: false, retry: false, reason: null, applied: false, queued: false },
+    ], "actual pinned inject.ts:957–985 distinguishes preserved retry from the close control")
+    const peer = "final peer growth ".repeat(2400)
+    let early: { governing: number; generation: number } | undefined
+    const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200, carrier: "allow", stage: "failed",
+        terminal: { total: 11000, reasoning: 0, finish: "stop" }, withholding: true,
+        finalContribution(request, live) {
+            assert.equal(live.contextAwareness.managementPhaseActive, true)
+            assert.equal(live.turnHasUnresolvedManagementRetry, false, "the real early disposition already consumed live R")
+            assert.equal(live.stagedOps.length, 0)
+            assert.equal(live.phaseHadManagementTool, false)
+            assert.equal(live.contextAwareness.managementCycleCount, 0)
+            assert.ok(live.lastOverflowProjection!.projectedTokens < 18000, "R91 did not defer this below-trigger context")
+            early = { governing: live.lastOverflowProjection!.projectedTokens, generation: live.queueApplicationGeneration }
+            request.messages.push({ role: "user", content: [{ type: "text", text: peer }] } as any)
+        } })
     try {
-        assert.equal(state.contextAwareness.managementPhaseActive, false, "ordinary V already closed and discarded Q")
-        assert.equal(state.stagedOps.length, 0)
+        assert.ok(early)
+        assert.equal(h.services.accounting.getFrame(h.sid)!.counter.kind, "o200kBaseLiteral")
+        const tokenUtils = await pinnedV1(["lib/token-utils.ts"])
+        const counter = tokenUtils.overflowCounterForKind("o200k")
+        assert.equal(counter.kind, "o200k")
+        const price = await counter.countBatch([peer])
+        assert.ok(price > 0)
+        assert.ok(before.projection.overTrigger, JSON.stringify({ governing: early.governing, peer: price, final: before.projection.figure }))
+        assert.equal(h.logs.findLast((line) => line.message === "Tier-2 post-overflow disposition resolved")?.data.reason, "retry")
+        const clock = h.calls.reconcile, generation = state.queueApplicationGeneration
+        assert.equal(generation, early.generation)
+        assert.equal((await h.floor(before)).floor.accepted, "commit")
+        const after = await h.prepare("msg_voluntary_floor", 0, { promote: false })
+        const receipt = h.services.floorFacts(h.sid)!.acceptedReceipts.at(-1)!
+        assert.equal(receipt.tier0Applied, false, "WH-only recovery cannot advance the captured application generation")
+        assert.equal(receipt.queueApplied, undefined)
+        assert.ok(receipt.census)
+        assert.ok(receipt.census.selectedCount > 0)
+        assert.equal(state.queueApplicationGeneration, generation)
+        assert.ok(after.projection.figure < 18000, "post-WH PATH A cannot mask a lost captured retry")
+        assert.equal(state.contextAwareness.managementPhaseActive, expected[0].keepOpen)
+        assert.equal(state.turnHasUnresolvedManagementRetry, expected[0].retry)
+        assert.equal(h.logs.findLast((line) => line.message === "Tier-2 post-overflow disposition resolved")?.data.reason, expected[0].reason)
+        assert.equal(state.stepsSinceManagement, 0)
+        assert.equal(state.contextAwareness.managementCycleCount, 0)
+        assert.equal(state.phaseHadManagementTool, false)
+        assert.equal(state.executeCompletedPendingExit, false)
+        const dispositions = h.logs.filter((line) => line.message === "Tier-2 post-overflow disposition resolved").length
+        await h.prepare("msg_voluntary_floor", 1, { promote: false })
+        assert.equal(h.calls.reconcile, clock)
+        assert.equal(state.queueApplicationGeneration, generation)
+        assert.equal(h.logs.filter((line) => line.message === "Tier-2 post-overflow disposition resolved").length, dispositions)
+        t.diagnostic(JSON.stringify({ pin: A3_V1_PIN, counter: "o200kBaseLiteral", input: 20000, trigger: 18000,
+            governing: early.governing, pinnedPeerPrice: price, final: before.projection.figure,
+            after: after.projection.figure, selected: receipt.census.selectedCount,
+            generation, clock, liveRetryConsumed: !state.turnHasUnresolvedManagementRetry }))
+    } finally { await h.close() }
+})
+
+test("M2fix R91 terminal close: pinned v1 applies the staged queue before the overflowing row can close", async () => {
+    const oracle = await pinnedFloor(18200, "allow", { safetyMargin: 5000, stagingTotal: 5000, recoverySpare: true })
+    assert.equal(oracle.state.stagedOps.length, 0)
+    const applied = oracle.logs.findLast((line) => line.message === "Overflow queue-execution applied")!.data
+    assert.ok(applied.opCount > 0, "the pinned apply event survives exit cleanup of the transient marker")
+    assert.equal(oracle.state.outputAuthority.outputs.revisions.call_body.revisions.at(-1).representation.kind, "prune")
+    const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200,
+        terminal: { total: 16000, reasoning: 0 }, safetyMargin: 5000, stagingTotal: 5000, recoverySpare: true })
+    try {
+        assert.equal(state.contextAwareness.managementPhaseActive, true, "turn-end stays provisional until this row's floor")
+        assert.equal(state.stagedOps.length, 1, "the draft does not discard the agent's staged decision")
         const clock = h.calls.reconcile
         assert.equal((await h.floor(before)).floor.accepted, "commit")
         await h.prepare("msg_voluntary_floor", 0, { promote: false })
-        assert.equal(state.contextAwareness.managementPhaseActive, true, "old materialized close is never replayed")
-        assert.equal(state.phaseReason, "overflow")
-        assert.equal(state.contextAwareness.managementCycleCount, 0)
+        assert.equal(state.stagedOps.length, oracle.state.stagedOps.length)
+        const receipt = h.services.floorFacts(h.sid)!.acceptedReceipts.at(-1)!
+        assert.equal(receipt.tier0Applied, true, "the actual own-ID receipt proves tier zero, not withholding alone")
+        assert.equal(receipt.queueApplied?.opCount, applied.opCount)
+        assert.equal(state.outputAuthority.outputs.revisions.call_body.revisions.at(-1)!.representation.kind, "prune")
+        assert.equal(state.contextAwareness.managementPhaseActive, oracle.state.contextAwareness.managementPhaseActive)
         assert.equal(h.calls.reconcile, clock)
+    } finally { await h.close() }
+})
+
+for (const carrier of ["allow", "refuse"] as const)
+test(`M2fix R91 fresh overflow ${carrier}: production-shaped entry and the real overflow close notice match pinned v1`, async () => {
+    const oracle = await pinnedFloor(70000, carrier, { fresh: true, safetyMargin: 4000 })
+    const h = await createA3Fixture({ carrier, initialTotal: 70000,
+        model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+        change(config) { config.contextAwareness.thresholds.managementPhase = 90
+            config.contextAwareness.overflowProtection.safetyMargin = 4000
+            config.contextAwareness.overflowProtection.operationalRoom = 1000 } })
+    try {
+        h.window(100000)
+        await h.complete("msg_z_overflow_growth", undefined, [tool("call_entry_growth", "new recoverable evidence ".repeat(10000))])
+        const before = await h.prepare("msg_z_overflow_floor", 0, { finish: false }), state = h.state()
+        assert.ok(state.contextAwareness.lastTokenCount! < state.contextAwareness.usableCapacity! * .9)
+        assert.ok(before.projection.overTrigger, "the final actual request is over the transport trigger too")
+        assert.equal(state.contextAwareness.managementPhaseActive, false, "late N capacity entry waits for the floor")
+        const clock = h.calls.reconcile
+        assert.equal((await h.floor(before)).floor.accepted, "commit")
+        const after = await h.prepare("msg_z_overflow_floor", 0, { promote: false })
+        assert.equal(state.phaseReason, oracle.entered!.reason)
+        assert.equal(state.contextAwareness.managementPhaseActive, oracle.entered!.active)
+        const entry = carrier === "allow" ? after.tail.join("\n") : h.writes.filter((w) => w.key === "prep:msg_z_overflow_floor:floor").map((w) => w.text).join("\n")
+        assert.match(oracle.entered!.text, /· overflow/)
+        assert.match(entry, /· overflow/)
+        assert.match(entry, /OVERFLOW-THRESHOLD/)
+        assert.doesNotMatch(entry, /MANAGEMENT PHASE[^\n]* - capacity/)
+        assert.equal(h.calls.reconcile, clock, "same-row acceptance spends no second ordinary policy clock")
+        await h.prepare("msg_z_overflow_seen")
+        await h.complete("msg_z_overflow_seen", 70000, [{ type: "text", text: "done" }], { finish: "stop" })
+        const closed = await h.prepare("msg_z_overflow_closed")
+        const close = carrier === "allow" ? closed.tail.join("\n") : h.writes.filter((w) => w.key === "prep:msg_z_overflow_closed").map((w) => w.text).join("\n")
+        assert.equal(state.contextAwareness.managementPhaseActive, oracle.state.contextAwareness.managementPhaseActive)
+        assert.match(oracle.closeText!, /Overflow phase closed/)
+        assert.match(close, /Overflow phase closed/)
+    } finally { await h.close() }
+})
+
+test("M2fix R91 no floor: a co-tenant shrink defers late capacity entry to the next genuine reading", async () => {
+    const oracle = await pinnedFloor(70000, "allow", { fresh: true, noFloor: true, safetyMargin: 4000 })
+    const h = await createA3Fixture({ carrier: "allow", initialTotal: 70000,
+        model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+        change(config) { config.contextAwareness.thresholds.managementPhase = 90
+            config.contextAwareness.overflowProtection.safetyMargin = 4000
+            config.contextAwareness.overflowProtection.operationalRoom = 1000 } })
+    try {
+        h.window(100000)
+        await h.complete("msg_z_overflow_growth", undefined, [tool("call_entry_growth", "new recoverable evidence ".repeat(10000))])
+        const first = await h.prepare("msg_z_overflow_floor", 0, { mutate(request) {
+            for (const message of request.messages) for (const part of message.content)
+                if (part.type === "tool-result" && part.id === "call_entry_growth")
+                    Object.assign(part, { result: { type: "text", value: "new recoverable evidence ".repeat(5000) } })
+        } })
+        assert.equal(first.projection.overTrigger, false, "the actual FINAL request needs no floor")
+        assert.equal(h.services.floorFacts(h.sid)?.acceptedReceipts.length ?? 0, 0)
+        assert.equal(h.state().contextAwareness.managementPhaseActive, false, "only this one request defers the late entry")
+        await h.complete("msg_z_overflow_floor", 93000, [{ type: "text", text: "continue" }])
+        await h.prepare("msg_z_overflow_later")
+        assert.equal(h.state().contextAwareness.lastTokenCount, 93000, "the actual next Core-bound usage drives the ordinary phase kernel")
+        assert.equal(h.state().contextAwareness.managementPhaseActive, oracle.entered!.active)
+        assert.equal(h.state().phaseReason, oracle.entered!.reason)
+    } finally { await h.close() }
+})
+
+test("M2fix S2 failed tier zero: pinned catch settlement precedes the suffix and preserves the real staged decisions", async () => {
+    const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200,
+        terminal: { total: 16000, reasoning: 3000 }, withholding: true })
+    try {
+        const oracle = await loadA3V1(process.env.ICM_V1_PHASE_ORACLE!), expected = oracle.factory.createSessionState()
+        const ops = [...state.stagedOps], failure = new Error("M2fix valuation failure after the actual price")
+        Object.assign(expected, { stagedOps: [...ops], cooldownPending: true, lastExitTier: 2, stepsSinceManagement: 5,
+            turnBoundaryExit: true, turnBoundaryVoluntary: true, lastManagementSucceeded: true })
+        expected.contextAwareness.managementPhaseActive = true
+        const warnings: string[] = [], log: any = { error() {}, warn: (message: string) => warnings.push(message) }
+        oracle.settleOverflowFailure(expected, log, failure)
+        const faulty = createIcmV2Floor({ ...h.services.accounting, context: h.context, getSlot: () => h.entry(),
+            config: h.config, logger: h.toolContext.logger, publicationFence: h.services.publicationFence,
+            async valueFloorApplication(input, observe, current) {
+                await h.services.accounting.valueFloorApplication(input, observe, current)
+                throw failure
+            } })
+        // The existing production observer/facts accessor shares this actual session's
+        // ONE FloorState. Only the valuation publisher is faulted, not Core acceptance.
+        Object.assign(h.services.accounting, { floor: faulty.floor })
+        const clock = h.calls.reconcile
+        assert.equal((await h.floor(before)).floor.accepted, "commit", "actual withholding still commits")
+        await h.prepare("msg_voluntary_floor", 0, { promote: false })
+        const receipt = h.services.floorFacts(h.sid)!.acceptedReceipts.at(-1)!
+        assert.equal(receipt.tier0Applied, false)
+        assert.deepEqual(state.stagedOps, expected.stagedOps)
+        assert.equal(state.stagedOps[0], ops[0])
+        assert.equal(state.turnHasUnresolvedManagementRetry, expected.turnHasUnresolvedManagementRetry)
+        assert.equal(state.lastManagementSucceeded, expected.lastManagementSucceeded)
+        assert.equal(state.contextAwareness.managementPhaseActive, expected.contextAwareness.managementPhaseActive)
+        assert.equal(state.cooldownPending, expected.cooldownPending)
+        assert.equal(state.stepsSinceManagement, expected.stepsSinceManagement)
+        assert.equal(h.calls.reconcile, clock)
+        assert.equal(h.logs.filter((line) => line.level === "warn" && line.message === warnings[0]).length, 1)
+        await h.prepare("msg_voluntary_floor", 1, { promote: false })
+        assert.equal(h.logs.filter((line) => line.level === "warn" && line.message === warnings[0]).length, 1)
+    } finally { await h.close() }
+})
+
+test("M2fix S2 budget admission: unavailable read cost retains Q without inventing failure or retry evidence", async () => {
+    const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200,
+        terminal: { total: 16000, reasoning: 3000, finish: "unknown" }, withholding: true })
+    try {
+        const ops = [...state.stagedOps], entry = h.entry()
+        entry.queueBasis = null; entry.lastPolicyReadMs = null
+        assert.equal((await h.floor(before)).floor.accepted, "commit")
+        await h.prepare("msg_voluntary_floor", 0, { promote: false })
+        assert.deepEqual(state.stagedOps, ops)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(h.logs.some((line) => line.message === "Overflow queue auto-apply failed — withholding instead; queue retained"), false)
+        assert.equal(h.services.floorFacts(h.sid)!.acceptedReceipts.at(-1)!.tier0Applied, false)
+    } finally { await h.close() }
+})
+
+test("M2fix M4 queue-only event keeps pinned v1's ordinary critical severity", async () => {
+    const oracle = await pinnedFloor(18200, "allow", { critical: 85 })
+    assert.equal(oracle.state.contextAwareness.criticalActive, false, "the actual v1 queue-only branch does not refresh from N")
+    const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200,
+        terminal: { total: 16000, reasoning: 3000 }, critical: 85 })
+    try {
+        assert.equal(state.contextAwareness.criticalActive, false)
+        assert.equal((await h.floor(before)).floor.accepted, "commit")
+        const after = await h.prepare("msg_voluntary_floor", 0, { promote: false })
+        const receipt = h.services.floorFacts(h.sid)!.acceptedReceipts.at(-1)!
+        assert.equal(receipt.tier0Applied, true)
+        assert.equal(receipt.census!.selectedCount, 0)
+        assert.ok(Math.round(after.projection.figure / state.contextAwareness.usableCapacity! * 100) >= 85,
+            "a refresh from N would flip the actual result, not pass accidentally")
+        assert.equal(state.contextAwareness.criticalActive, oracle.state.contextAwareness.criticalActive)
+    } finally { await h.close() }
+})
+
+test("M2fix M4 new withholding refreshes from projectedAfter and can clear ordinary critical severity", async () => {
+    const oracle = await pinnedFloor(97000, "refuse", { fresh: true, outcome: true, safetyMargin: 4000,
+        growthRepeats: 0, critical: 96 })
+    assert.equal(oracle.state.contextAwareness.criticalActive, false)
+    const h = await createA3Fixture({ carrier: "refuse", initialTotal: 97000,
+        model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+        change(config) {
+            config.contextAwareness.thresholds.managementPhase = 90
+            config.contextAwareness.thresholds.critical = 96
+            Object.assign(config.contextAwareness.overflowProtection, { safetyMargin: 4000, operationalRoom: 1000 })
+        } })
+    try {
+        h.window(100000)
+        await h.complete("msg_z_overflow_growth", undefined, [tool("call_entry_growth", "")])
+        const before = await h.prepare("msg_z_overflow_floor", 0, { finish: false })
+        assert.equal(h.state().contextAwareness.criticalActive, true, "ordinary D genuinely began above critical")
+        assert.equal((await h.floor(before)).floor.accepted, "commit")
+        await h.prepare("msg_z_overflow_floor", 0, { promote: false })
+        assert.ok(h.services.floorFacts(h.sid)!.acceptedReceipts.at(-1)!.census!.selectedCount > 0)
+        assert.equal(h.state().contextAwareness.criticalActive, oracle.state.contextAwareness.criticalActive)
+    } finally { await h.close() }
+})
+
+for (const scenario of [
+    { name: "full", total: 70000, growth: 10000, excluded: [] as string[], tool: "read", outcome: "full-success", warnings: 0 },
+    { name: "partial without candidates", total: 97000, growth: 0, excluded: ["read"], tool: "read", outcome: "partial-success", warnings: 0 },
+    { name: "failed without candidates", total: 105000, growth: 0, excluded: ["read"], tool: "read", outcome: "prevention-failed", warnings: 1 },
+    { name: "failed after withholding", total: 105000, growth: 2000, excluded: ["read"], tool: "bash", outcome: "prevention-failed", warnings: 1 },
+]) test(`M2fix S5 ${scenario.name}: actual boundary outcome and once-per-event operator warning match pinned v1`, async () => {
+    const oracle = await pinnedFloor(scenario.total, "refuse", { fresh: true, outcome: true, safetyMargin: 4000,
+        growthRepeats: scenario.growth, growthTool: scenario.tool, excluded: scenario.excluded })
+    const warning = (text: unknown): text is string => typeof text === "string" && text.startsWith("[ICM] Overflow protection still projects")
+    const expected = oracle.notifications.filter(warning)
+    assert.equal(oracle.state.lastOverflowProjection.outcome, scenario.outcome)
+    assert.equal(expected.length, scenario.warnings, "the actual pinned transform emitted the operator warning")
+    const warnings: string[] = []
+    const h = await createA3Fixture({ carrier: "refuse", initialTotal: scenario.total,
+        model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+        toast: async (body) => { if (warning(body.message)) warnings.push(body.message) },
+        change(config) { config.contextAwareness.thresholds.managementPhase = 90
+            Object.assign(config.contextAwareness.overflowProtection, { safetyMargin: 4000, operationalRoom: 1000, excludedTools: scenario.excluded }) } })
+    try {
+        h.window(100000)
+        await h.complete("msg_z_overflow_growth", undefined,
+            [tool("call_entry_growth", "new recoverable evidence ".repeat(scenario.growth), scenario.tool)])
+        const before = await h.prepare("msg_z_overflow_floor", 0, { finish: false })
+        assert.equal(before.projection.overTrigger, true)
+        const floor = await h.floor(before)
+        if (floor.floor.accepted === "none") await h.core.drive.prepared({ ...before.preparedInput, floor: floor.floor })
+        else await h.prepare("msg_z_overflow_floor", 0, { promote: false })
+        assert.equal(h.state().lastOverflowProjection!.outcome, oracle.state.lastOverflowProjection.outcome)
+        assert.deepEqual(warnings, expected)
+        if (floor.floor.accepted !== "none") {
+            await h.prepare("msg_z_overflow_floor", 1, { promote: false })
+            assert.deepEqual(warnings, expected, "a same-event retry reuses the warning disposition")
+        }
+    } finally { await h.close() }
+})
+
+for (const above of [false, true]) test(`M2fix F2 accepted floor: actual final request ${above ? "above" : "below"} boundary settles one operator warning`, async () => {
+    // The full pinned transform supplies the warning text and the safe limited-candidate contrast.
+    // The later co-tenant input has no v1 transform position analogue: price it with pinned v1's
+    // declared byte counter instead of deriving an expected answer from the port's final figure.
+    const safe = await pinnedFloor(70000, "allow", { fresh: true, outcome: true, safetyMargin: 4000,
+        growthRepeats: 10000, growthTool: "bash", excluded: ["read"] })
+    const warning = (text: string) => text.startsWith("[ICM] Overflow protection still projects")
+    assert.equal(safe.state.lastOverflowProjection.outcome, "full-success")
+    assert.deepEqual(safe.notifications.filter(warning), [])
+    const failed = await pinnedFloor(105000, "refuse", { fresh: true, outcome: true, safetyMargin: 4000,
+        growthRepeats: 0, excluded: ["read"] })
+    const expectedWarning = failed.notifications.filter(warning)
+    assert.equal(expectedWarning.length, 1, "actual pinned v1 emits the exact existing builder text")
+    const warnings: string[] = []
+    const h = await createA3Fixture({ carrier: "allow", initialTotal: 70000,
+        toast: async (body) => { if (warning(body.message)) warnings.push(body.message) },
+        change(config) {
+            config.contextAwareness.thresholds.managementPhase = 90
+            config.contextAwareness.thresholds.critical = 100
+            Object.assign(config.contextAwareness.overflowProtection, { safetyMargin: 4000, operationalRoom: 1000,
+                excludedTools: ["read"], maxWithheldOutputs: 1 })
+        } })
+    try {
+        h.window(100000)
+        await h.complete("msg_f2_growth", undefined,
+            [tool("call_f2_growth", "new recoverable evidence ".repeat(10000), "bash")])
+        const before = await h.prepare("msg_f2_floor", 0, { finish: false })
+        assert.equal(before.projection.overTrigger, true)
+        assert.equal(h.services.accounting.getFrame(h.sid)!.counter.kind, "bytelen",
+            "pin the declared actual-side counter BEFORE independent expected arithmetic")
+        const oracle = await pinnedV1(["lib/token-utils.ts"])
+        const counter = oracle.overflowCounterForKind("bytelen")
+        const peer = above ? "co-tenant FINAL request evidence ".repeat(10000) : "small co-tenant final input"
+        const peerPrice = counter.countBatch([peer])
+        assert.equal(peerPrice > 100000, above, "pinned v1 alone proves whether this added input exceeds the whole boundary")
+        assert.equal((await h.floor(before)).floor.accepted, "commit")
+        const clock = h.calls.reconcile
+        let governing: { figure: number; critical: boolean } | undefined
+        const render = h.services.renderAfterFloor
+        Object.assign(h.services, { renderAfterFloor: async (...args: Parameters<typeof render>) => {
+            const result = await render(...args)
+            governing = { figure: h.state().lastOverflowProjection!.projectedTokens,
+                critical: h.state().contextAwareness.criticalActive }
+            return result
+        } })
+        const mutate: NonNullable<Parameters<typeof h.prepare>[2]>["mutate"] = (request) => {
+            request.messages.push({ role: "user", content: [{ type: "text", text: peer }] })
+        }
+        const after = await h.prepare("msg_f2_floor", 0, { promote: false, mutate })
+        const receipt = h.services.floorFacts(h.sid)!.acceptedReceipts.at(-1)!
+        assert.equal(receipt.assistantMessageID, "msg_f2_floor")
+        assert.equal(receipt.mode, "prepare")
+        assert.equal(receipt.census!.eligibleCount, 1)
+        assert.equal(receipt.census!.selectedCount, 1)
+        assert.ok(governing && governing.figure < 100000, "the real accepted-floor governing request was within the INPUT boundary")
+        assert.equal(governing.critical, false)
+        assert.equal(after.projection.figure > 100000, above, "observe the ACTUAL completed request, including allow tail/suffix and peer input")
+        assert.equal(h.state().lastOverflowProjection!.projectedTokens, after.projection.figure)
+        assert.equal(h.state().contextAwareness.criticalActive, governing.critical, "M4 is not refreshed at this final bookkeeping point")
+        assert.deepEqual(warnings, above ? expectedWarning : [], "F2: warning follows final request evidence, not the earlier governing prediction")
+        await h.prepare("msg_f2_floor", 1, { promote: false, mutate })
+        assert.deepEqual(warnings, above ? expectedWarning : [], "same own-floor event warns at most once across an actual retry")
+        if (!above) {
+            const larger = "later co-tenant FINAL input ".repeat(10000)
+            assert.ok(counter.countBatch([larger]) > 100000)
+            const later = (request: Parameters<NonNullable<typeof mutate>>[0]) => {
+                request.messages.push({ role: "user", content: [{ type: "text", text: larger }] })
+            }
+            assert.ok((await h.prepare("msg_f2_floor", 2, { promote: false, mutate: later })).projection.figure > 100000)
+            assert.deepEqual(warnings, expectedWarning, "an earlier safe final request does not spend this event's warning")
+            await h.prepare("msg_f2_floor", 3, { promote: false, mutate: later })
+            assert.deepEqual(warnings, expectedWarning)
+        }
+        assert.equal(h.calls.reconcile, clock, "neither final warning nor retry spends another ordinary clock")
+    } finally { await h.close() }
+})
+
+for (const above of [false, true]) test(`M2fix F2b terminal floor: final ${above ? "above" : "below"} boundary after actual close cannot lend warning authority to the next row`, async () => {
+    const closed = await pinnedFloor(18200, "allow")
+    assert.equal(closed.state.contextAwareness.managementPhaseActive, false)
+    assert.equal(closed.state.contextAwareness.managementCycleCount, 1)
+    assert.equal(closed.state.stagedOps.length, 0)
+    const warning = (text: unknown): text is string => typeof text === "string" && text.startsWith("[ICM] Overflow protection still projects")
+    const failed = await pinnedFloor(105000, "refuse", { fresh: true, outcome: true, safetyMargin: 4000,
+        growthRepeats: 0, excluded: ["read"] })
+    const expectedWarning = failed.notifications.filter(warning)
+    assert.equal(expectedWarning.length, 1, "the actual pinned full transform supplies the existing warning semantics/text")
+    const warnings: string[] = []
+    const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200, carrier: "allow", critical: 100,
+        terminal: { total: 16000, reasoning: 3000, finish: "stop" },
+        toast: async (body) => { if (warning(body.message)) warnings.push(body.message) } })
+    try {
+        assert.equal(before.projection.overTrigger, true)
+        assert.equal(h.services.accounting.getFrame(h.sid)!.counter.kind, "o200kBaseLiteral",
+            "declare the actual GPT projection profile before independent pinned arithmetic")
+        const oracle = await pinnedV1(["lib/token-utils.ts"])
+        const counter = oracle.overflowCounterForKind("o200k")
+        assert.equal(counter.kind, "o200k")
+        const large = "unwithholdable FINAL co-tenant input ".repeat(10000), small = "small final peer input"
+        assert.ok(counter.countBatch([large]) > 20000, "pinned o200k prices the added input ALONE above the declared whole INPUT boundary")
+        assert.ok(counter.countBatch([small]) < 20000)
+        assert.equal((await h.floor(before)).floor.accepted, "commit")
+        const clock = h.calls.reconcile
+        let governing: { figure: number; critical: boolean } | undefined
+        const render = h.services.renderAfterFloor
+        Object.assign(h.services, { renderAfterFloor: async (...args: Parameters<typeof render>) => {
+            const result = await render(...args)
+            governing = { figure: state.lastOverflowProjection!.projectedTokens,
+                critical: state.contextAwareness.criticalActive }
+            return result
+        } })
+        let first = true
+        const peer = (text: string): NonNullable<Parameters<typeof h.prepare>[2]>["mutate"] => (request) => {
+            assert.equal(state.contextAwareness.managementPhaseActive, false, "the ACTUAL accepted-terminal suffix has already closed")
+            assert.equal(state.overflowEventThisStep, false, "real exit cleanup cleared the old phase-scoped overflow flag")
+            assert.equal(state.stagedOps.length, 0)
+            assert.equal(state.outputAuthority.outputs.revisions.call_body.revisions.at(-1)!.representation.kind, "prune")
+            assert.equal(state.contextAwareness.managementCycleCount, closed.state.contextAwareness.managementCycleCount)
+            assert.equal(h.calls.reconcile, clock)
+            if (first) {
+                first = false
+                assert.equal(state.lastOverflowProjection, undefined, "exit also cleared the governing projection before this final request")
+                assert.ok(governing && governing.figure < 20000)
+                assert.equal(governing.critical, false)
+                const receipt = h.services.floorFacts(h.sid)!.acceptedReceipts.at(-1)!
+                assert.equal(receipt.mode, "prepare")
+                assert.equal(receipt.assistantMessageID, before.preparedInput.assistantMessageID)
+                assert.equal(receipt.tier0Applied, true)
+                assert.ok(receipt.recordIDs.length > 0 && receipt.queueApplied!.opCount > 0,
+                    "own-ID/typed-author/tail/delta acceptance applied T0, not a cleared or discarded plan")
+            }
+            request.messages.push({ role: "user", content: [{ type: "text", text }] })
+        }
+        const after = await h.prepare("msg_voluntary_floor", 0, { promote: false, mutate: peer(above ? large : small) })
+        assert.equal(after.projection.figure > 20000, above)
+        assert.equal(state.lastOverflowProjection!.projectedTokens, after.projection.figure)
+        if (above) assert.equal(state.lastOverflowProjection!.outcome, "prevention-failed")
+        else assert.notEqual(state.lastOverflowProjection!.outcome, "prevention-failed")
+        assert.deepEqual(warnings, above ? expectedWarning : [], "F2b: THIS row's own floor survives phase cleanup for its actual final warning")
+        await h.prepare("msg_voluntary_floor", 1, { promote: false, mutate: peer(above ? large : small) })
+        assert.deepEqual(warnings, above ? expectedWarning : [])
+        if (!above) {
+            assert.ok((await h.prepare("msg_voluntary_floor", 2, { promote: false, mutate: peer(large) })).projection.figure > 20000)
+            assert.deepEqual(warnings, expectedWarning, "a safe final request did not spend the closed row's warning")
+            await h.prepare("msg_voluntary_floor", 3, { promote: false, mutate: peer(large) })
+            assert.deepEqual(warnings, expectedWarning)
+        }
+        assert.equal(state.contextAwareness.criticalActive, governing!.critical, "M4 remains at its governing point, not this final request")
+        assert.equal(h.calls.reconcile, clock)
+        const receipts = h.services.floorFacts(h.sid)!.acceptedReceipts.map((receipt) => receipt.revision)
+        assert.ok(receipts.length > 0)
+        await h.complete("msg_voluntary_floor", 10000, [{ type: "text", text: "following ordinary work" }])
+        const following = await h.prepare("msg_f2b_following", 0, { promote: false, mutate: (request) => {
+            assert.equal(state.overflowEventThisStep, false)
+            request.messages.push({ role: "user", content: [{ type: "text", text: large }] })
+        } })
+        assert.equal(h.calls.reconcile, clock + 1, "the actual following ordinary row earns exactly its own clock")
+        assert.ok(following.projection.figure > 20000)
+        assert.deepEqual(h.services.floorFacts(h.sid)!.acceptedReceipts.map((receipt) => receipt.revision), receipts)
+        assert.deepEqual(warnings, expectedWarning, "a following ordinary row cannot borrow the old consumed revision before its own possible floor")
+        // No floor was run for the following row. A later legitimate floor/none-accepted warning is a separate producer.
     } finally { await h.close() }
 })
 

@@ -6,6 +6,7 @@ import type { ContextDomain } from "./owner-contract"
 import { decodeIcmV2State, createIcmV2State, type IcmV2State } from "./state"
 import { commitIcmV2StateRebased } from "./state-commit"
 import { applyPolicyHistory } from "./lifecycle"
+import { observeStateOnlyAccountingCommit } from "./accounting-facts"
 
 const flags = [
     "activated",
@@ -105,6 +106,9 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
                 author: { kind: "preparation" },
                 state: apply(fresh),
                 check,
+                accepted: (receipt, _state, _delta, base) => {
+                    if (current()) observeStateOnlyAccountingCommit(entry, base, receipt)
+                },
                 rebase: ({ state }) => { check(); return apply(state) },
             })
         } catch (error) {

@@ -44,6 +44,7 @@ import { readAppliedCallAccounting } from "../lib/host/v2/applied-call-restorati
 import { transitionKey, restorationPricer } from "../lib/host/v2/restoration-pricing"
 import { pendingRestorations } from "../lib/host/v2/restoration-facts"
 import { setup, logger, id, usage, canonical, request, native } from "./instruments/icm3-accounting-fixture"
+import { pinnedV1 } from "./instruments/icm3-pinned-v1"
 
 for (const imported of [false, true])
 test(`R88 enrollment: ${imported ? "atomic v1-shaped import" : "raw session"} excludes late usage on an old row and counts the actual request`, async () => {
@@ -198,7 +199,9 @@ test("T-ACC kernel: D includes all headers; only the actual suffix grows, with v
     const after = canonical("user", "co-tenant-after", [{ type: "text", text: "growth" }])
     const { figure } = await t.project([before, t.a, t.b, t.r, after])
     const frame = t.accounting.getFrame(SESSION)!
-    assert.equal(figure, 10000 + frame.counter.countBatch(["growth"]) + 4)
+    assert.equal(frame.counter.kind, "bytelen", "M6: the test/model route selects the declared byte fallback")
+    const oracle = await pinnedV1(["lib/token-utils.ts"])
+    assert.equal(figure, 10000 + oracle.overflowCounterForKind("bytelen").countBatch(["growth"]) + 4)
     assert.equal(frame.view.anchorIndex, 2)
     assert.equal(frame.canWithhold(`${id("body")}#0`), true)
     const largeHeader = await t.project([before, t.a, t.b, t.r, after], t.sources, { request: request([before, t.a, t.b, t.r, after], "changed system".repeat(10000)) })
@@ -214,7 +217,9 @@ test("T-ACC kernel: actual paired tool input/result costs one tool and one messa
     const sources = new Map(t.sources); sources.set(call, { row: "new-row" as any, item: 0 }); sources.set(result, { row: "new-row" as any, item: 0 })
     const value = await t.project([t.a, t.b, t.r, call, result], sources)
     const frame = t.accounting.getFrame(SESSION)!
-    assert.equal(value.figure, 10000 + frame.counter.countBatch(['{"path":"b"}', "output"]) + 4 + 65)
+    assert.equal(frame.counter.kind, "bytelen", "M6: counter admission is pinned before calculating the independent expected price")
+    const oracle = await pinnedV1(["lib/token-utils.ts"])
+    assert.equal(value.figure, 10000 + oracle.overflowCounterForKind("bytelen").countBatch(['{"path":"b"}', "output"]) + 4 + 65)
     assert.equal(frame.projection!.components.futureIcmInjection, 0)
     assert.equal(frame.projection!.components.messageIdTags, 0)
     assert.equal(frame.projection!.triggerThreshold, frame.projection!.effectiveBoundary - t.config.contextAwareness.overflowProtection.safetyMargin)

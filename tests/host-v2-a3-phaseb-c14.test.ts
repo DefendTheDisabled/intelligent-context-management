@@ -316,7 +316,10 @@ test("A3 actual applications/reset/cycle traces in all modes and both carriers; 
                 const h = await createA3Fixture({ mode, carrier })
                 const trace: any[] = []
                 try {
-                    h.window(12000)
+                    // This is the explicit-application/reset story, not an undriven
+                    // overflowing request. Keep management's denominator while declaring
+                    // a larger transport boundary; R91 must not be bypassed with D.
+                    h.window(12000, 1_000_000)
                     await h.prepare("msg_capacity")
                     assert.equal(h.state().contextAwareness.managementPhaseActive, true)
                     trace.push({ event: "capacity", ...phaseTrace(h.state()) })

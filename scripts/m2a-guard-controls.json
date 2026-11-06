@@ -599,7 +599,7 @@
     "from": "fresh.resetOwed && !write.ownsReset",
     "to": "false",
     "tests": ["tests/host-v2-state-commit.test.ts"],
-    "pattern": "^K-8 rebased writer does not own an actual native-compaction reset$",
+    "pattern": "^K-8 rebased writer does not own the reset owed by a handover and return$",
     "expect": "killed"
   },
   {
@@ -698,7 +698,7 @@
     "from": "if (!observed.has(counter.kind)) throw new Error(\"ICM floor application omitted a priced currency\")",
     "to": "if (!observed.has(counter.kind)) observed.set(counter.kind, quotes.get(counter.kind)!)",
     "tests": ["tests/host-v2-floor.test.ts"],
-    "pattern": "^CB4 omitted valuation currency cannot be replaced by its before-application quote$",
+    "pattern": "^floor omitted valuation currency cannot be replaced by its before-application quote$",
     "expect": "killed"
   },
   {
@@ -1181,7 +1181,7 @@
   {
     "id": "POSTFLOOR_RETAINS_UNWOUND_TERMINAL",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "capture(event, facts, entry, true, draft.terminal)",
+    "from": "capture(event, facts, entry, true, failedAttempt ? undefined : draft.terminal)",
     "to": "capture(event, facts, entry, true)",
     "tests": ["tests/host-v2-postfloor-disposition.test.ts"],
     "pattern": "^post-floor native stop/allow: retained decision, immutable draft and once-only suffix$",
@@ -1211,7 +1211,7 @@
     "from": "retry: retained.value.retry && retained.application === state.queueApplicationGeneration",
     "to": "retry: false",
     "tests": ["tests/host-v2-postfloor-disposition.test.ts"],
-    "pattern": "^post-floor native retry: withholding does not erase a real failed action's R$",
+    "pattern": "^(post-floor native retry: withholding does not erase a real failed action's R|post-floor captured retry: a completed final contribution cannot erase consumed retry evidence)$",
     "expect": "killed"
   },
   {
@@ -1253,8 +1253,8 @@
   {
     "id": "F1_C9_COMMON_RETRY_CHECK",
     "file": "lib/host/v2/policy-event.ts",
-    "from": "                check,\n                rebase:",
-    "to": "                rebase:",
+    "from": "                check,\n                accepted:",
+    "to": "                accepted:",
     "tests": ["tests/host-v2-policy-event-lifetime.test.ts"],
     "pattern": "^F1 C9: the common writer checks lifetime again between rebase and retry CAS$",
     "expect": "killed"
@@ -1469,7 +1469,7 @@
   {
     "id": "R89_FORK_RAW_PUBLICATION_FENCE",
     "file": "lib/host/v2/fork-regions.ts",
-    "from": "            await publication(facts.sessionID, { mapped, view }, ids)()",
+    "from": "            await publication(facts.sessionID, { mapped, view, handoverBoundary: handover }, ids)()",
     "to": "",
     "tests": ["tests/host-v2-a7-presentation.test.ts"],
     "pattern": "^R89 fork raw fallback: same-head valid correlation refuses obsolete orphan retirement$",
@@ -1550,8 +1550,8 @@
   {
     "id": "CLI_F1_ORIGINAL_ENTRY_LIFETIME",
     "file": "lib/host/v2/command-services.ts",
-    "from": "activation.closed || options.getSlot(id as Session.ID) !== entry || entry.policy !== policy",
-    "to": "activation.closed || entry.policy !== policy",
+    "from": "!activation.closed && options.getSlot(id as Session.ID) === entry && entry.policy === policy",
+    "to": "!activation.closed && entry.policy === policy",
     "tests": ["tests/host-v2-cli-lifetime.test.ts"],
     "pattern": "^CLI-F1 IPC: lifecycle restore during author proof fences the still-nonnull original policy$",
     "expect": "killed"
@@ -1559,7 +1559,7 @@
   {
     "id": "CLI_F1_EXACT_POLICY_LIFETIME",
     "file": "lib/host/v2/command-services.ts",
-    "from": " || entry.policy !== policy",
+    "from": " && entry.policy === policy",
     "to": "",
     "tests": ["tests/host-v2-cli-lifetime.test.ts"],
     "pattern": "^CLI-F1 adapter contract: exact policy identity is required even when the entry object stays$",
@@ -1568,8 +1568,8 @@
   {
     "id": "CLI_F1_ACTIVATION_LIFETIME",
     "file": "lib/host/v2/command-services.ts",
-    "from": "if (activation.closed || options.getSlot(id as Session.ID) !== entry",
-    "to": "if (options.getSlot(id as Session.ID) !== entry",
+    "from": "!activation.closed && options.getSlot(id as Session.ID) === entry && entry.policy === policy",
+    "to": "options.getSlot(id as Session.ID) === entry && entry.policy === policy",
     "tests": ["tests/host-v2-cli-lifetime.test.ts"],
     "pattern": "^CLI-F1 adapter: closing activation revokes an author proof already awaiting raw storage$",
     "expect": "killed"
@@ -1580,14 +1580,14 @@
     "from": "check ? () => { check(); return true } : undefined,",
     "to": "undefined,",
     "tests": ["tests/host-v2-cli-lifetime.test.ts"],
-    "pattern": "^CLI-F1 IPC raw reader: revocation fences the original entry's policy-view adoption$",
+    "pattern": "^CLI-F1 IPC raw reader: (revocation fences the original entry's policy-view adoption|adapter closure fences adoption with the original entry and policy intact)$",
     "expect": "killed"
   },
   {
     "id": "CLI_F1_BOTH_CAS_CHECKS",
     "file": "lib/host/v2/command-services.ts",
-    "from": "                            check: checkCommand,\n                            accepted: (receipt)",
-    "to": "                            accepted: (receipt)",
+    "from": "                            check: checkCommand,\n                            accepted: (receipt, _state, _delta, base)",
+    "to": "                            accepted: (receipt, _state, _delta, base)",
     "tests": ["tests/host-v2-cli-lifetime.test.ts"],
     "pattern": "^CLI-F1 adapter contract: revoked (initial|rebased) common CAS is not dispatched$",
     "expect": "killed"
@@ -1604,8 +1604,8 @@
   {
     "id": "CLI_F1_ACCEPTED_RECEIPT_REPORTING",
     "file": "lib/host/v2/command-services.ts",
-    "from": "accepted: (receipt) => { acceptedRevision = receipt.revision }",
-    "to": "accepted: () => {}",
+    "from": "acceptedRevision = receipt.revision",
+    "to": "void receipt.revision",
     "tests": ["tests/host-v2-cli-lifetime.test.ts"],
     "pattern": "^CLI-F1 accepted (init-management|reset): a delayed receipt preserves the Core fact without revoked local adoption$",
     "expect": "killed"
@@ -1658,8 +1658,8 @@
   {
     "id": "CLI_F1_SEMANTIC_BOTH_CAS_CHECKS",
     "file": "lib/host/v2/command-services.ts",
-    "from": "                            check: checkCommand,\n                            accepted: (receipt)",
-    "to": "                            check,\n                            accepted: (receipt)",
+    "from": "                            check: checkCommand,\n                            accepted: (receipt, _state, _delta, base)",
+    "to": "                            check,\n                            accepted: (receipt, _state, _delta, base)",
     "tests": ["tests/host-v2-cli-lifetime.test.ts"],
     "pattern": "^CLI-F1 semantic pre-CAS: (initial|rebased) write refuses a real same-pair checkpoint transition$",
     "expect": "killed"

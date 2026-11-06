@@ -394,9 +394,16 @@ async function transformCase(
                     files: [{ data: "AAAA", mime: "image/png", source: { type: "inline" } }] })
             else h.append({ id: "msg_capacity_growth", type: "assistant", agent: "build",
                     model: { providerID: "openai", id: "gpt-6.1-sol" },
-                    content: [{ type: "text", text: "growth ".repeat(kind === "overflow" ? 29000 : 11000) }] })
-            let current = await h.prepare("msg_capacity_current", 0, { finish: false })
+                    content: [{ type: "text", text: "growth ".repeat(11000) }] })
+            let current = await h.prepare(kind === "overflow" ? "msg_capacity_entered" : "msg_capacity_current", 0, { finish: false })
             if (kind === "overflow") {
+                assert.ok(entryFigure?.count != null && entryFigure.count >= 90000)
+                assert.equal(current.projection.overTrigger, false, "establish capacity on a genuinely non-overflowing prior row")
+                assert.equal(state.phaseReason, "capacity-threshold")
+                h.append({ id: "msg_capacity_later_growth", type: "assistant", agent: "build",
+                    model: { providerID: "openai", id: "gpt-6.1-sol" },
+                    content: [{ type: "text", text: "growth ".repeat(18000) }] })
+                current = await h.prepare("msg_capacity_current", 0, { finish: false })
                 assert.equal(current.projection.overTrigger, true)
                 const accepted = await h.floor(current)
                 assert.equal(accepted.floor.accepted, "commit")
@@ -511,15 +518,16 @@ describe("CP-ctx-067 T15/T16 — entry and hold on N", () => {
             }
     })
     for (const kind of ["open", "overflow", "disabled", "image", "frozen"] as const) {
-        it(kind === "overflow" ? "T15: a context crossing keeps capacity origin when accepted overflow nests" :
+        it(kind === "overflow" ? "T15: an earlier context crossing keeps capacity origin when accepted overflow nests" :
             `T15: ${kind} does not create a late capacity entry`, async () => {
             const f = await transformCase(kind)
             if (kind === "open") {
                 assert.equal(f.state.phaseReason, "optimization-checkpoint")
                 assert.equal(f.state.managementPhaseEntryThisStep, false)
             } else if (kind === "overflow") {
-                // R57/R58: ordinary policy runs on context before final projection/floor.
-                assert.ok(f.entryFigure!.count >= 90000, "the actual policy figure crossed first")
+                // R91 gives a simultaneous fresh crossing to overflow. Here the
+                // real capacity entry already happened on a below-trigger row.
+                assert.ok(f.entryFigure!.count >= 90000, "the earlier actual policy figure crossed first")
                 assert.equal(f.state.phaseReason, "capacity-threshold")
                 assert.equal(f.state.contextAwareness.managementPhaseActive, true)
                 assert.equal(f.events.filter((event) => event.message === "Management cycle entered").length, 1)

@@ -92,8 +92,8 @@
     {
         "id": "floor-no-callback-no-raw-pull",
         "file": "lib/host/v2/accounting.ts",
-        "from": "const raw = callback ? await context.bodies(input.sessionID, undefined, { presented: false }) : []",
-        "to": "const raw = await context.bodies(input.sessionID, undefined, { presented: false })",
+        "from": "const physical = callback ? await context.bodies(input.sessionID, undefined, { presented: false }) : []",
+        "to": "const physical = await context.bodies(input.sessionID, undefined, { presented: false })",
         "tests": ["tests/host-v2-native-driver-repair.test.ts"],
         "pattern": "^Native repair: first-use effective protection is session-routed and quiet requests do not republish it$",
         "expect": "killed"

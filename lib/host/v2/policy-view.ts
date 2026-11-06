@@ -49,6 +49,15 @@ export interface PolicyBasis {
 }
 export type RecordsSession = IcmV2SessionState<PolicyBasis, ShellResultSpan>
 
+/** One boundary precedence for policy reads and lifecycle queue membership. */
+export function selectPolicyBoundary(
+    current: IcmV2Boundary | null | undefined,
+    newestAssistant: IcmV2Boundary | undefined,
+    explicit?: IcmV2Boundary,
+): IcmV2Boundary {
+    return explicit ?? current ?? newestAssistant ?? "latest"
+}
+
 export function observePreparedPopulation(
     slot: IcmV2SessionState,
     input: IcmV2PreparedPopulation,
@@ -191,11 +200,8 @@ export async function readPolicyView(
     const raw = await core.bodies(sessionID, undefined, { presented: false })
     const bodies = raw as unknown as readonly StoredRow[]
     const newestAssistant = bodies.findLast((row) => row.type === "assistant")
-    const selectedBoundary =
-        boundary ??
-        slot.boundary ??
-        (newestAssistant?.model as IcmV2Boundary | undefined) ??
-        "latest"
+    const selectedBoundary = selectPolicyBoundary(slot.boundary,
+        newestAssistant?.model as IcmV2Boundary | undefined, boundary)
     const unscoped = await core.view(sessionID, {
         presented: false,
         boundary: selectedBoundary,

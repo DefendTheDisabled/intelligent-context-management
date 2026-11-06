@@ -929,11 +929,13 @@ export const capacityPathAHolds = (
     return thresholds.managementPhase > 0 && getThresholdPct(state) >= thresholds.managementPhase
 }
 
-/** Only operands of an actually unwound, already-admitted Tier-2 decision. Native keeps
+/** Only operands of an actually unwound, already-admitted exit. Native keeps
  * these in its ordinary row draft until that row's proved floor can finish the decision. */
 export interface UnwoundTerminalDisposition {
     readonly voluntary: boolean
     readonly retry: boolean
+    /** Existing callers without this field retain the Tier-2 contract. */
+    readonly tier?: 0 | 2 | 3
 }
 
 /** Resolve every provisional exit against the freshest post-overflow lifecycle state. */
@@ -1046,6 +1048,7 @@ export const insertManagementContext = (
     terminal?: {
         resume?: UnwoundTerminalDisposition
         onUnwind?: (value: UnwoundTerminalDisposition) => void
+        beforeOverflow?: boolean
     },
 ): PreparedIcmNotice | undefined => {
     const delivery = effectiveDelivery(state.requestContext)
@@ -1129,13 +1132,17 @@ export const insertManagementContext = (
 
     // CP-042: finalize the provisional exit only after overflow queue application and
     // withholding have updated the canonical threshold field, and before any injection gate.
-    if (terminal?.resume) {
+    if (terminal?.beforeOverflow && state.cooldownPending) {
+        if (state.lastExitTier !== null) terminal.onUnwind?.({ tier: state.lastExitTier,
+            voluntary: state.turnBoundaryVoluntary, retry: state.turnHasUnresolvedManagementRetry })
+        stayOpenManagementPhase(state)
+    } else if (terminal?.resume) {
         state.cooldownPending = true
-        state.lastExitTier = 2
+        state.lastExitTier = terminal.resume.tier ?? 2
         state.turnBoundaryVoluntary = terminal.resume.voluntary
         state.turnHasUnresolvedManagementRetry ||= terminal.resume.retry
     }
-    resolvePostOverflowDisposition(state, enrolledPolicy, logger, terminal?.onUnwind)
+    if (!terminal?.beforeOverflow) resolvePostOverflowDisposition(state, enrolledPolicy, logger, terminal?.onUnwind)
 
     const shouldInjectCritical = thresholds.critical > 0 && state.contextAwareness.criticalActive
     const shouldInjectManagementPhase =

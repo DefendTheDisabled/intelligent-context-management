@@ -21,6 +21,7 @@ import { markPersistPending } from "../../state/persistence"
 import { accumulationAnchorFor } from "./state"
 import type { LifecycleEvent } from "./owner-contract"
 import type { FloorFacts, FloorReceipt } from "./floor"
+import { buildOverflowWarnings } from "../../messages/overflow-protection"
 
 /** The ACF additions are structural: published stock SDK declarations omit them. */
 export interface IcmV2ContextEvent {
@@ -47,6 +48,8 @@ export interface IcmV2PolicyRender {
      * currency; null is the deferred anchor, seeded by the next governing figure. The reconciler
      * owns it: the driver never derives it from a CAS view, a reading or a row position. */
     accumulationAnchor: number | null
+    /** R91: this context's own N predicts a floor round, not its acceptance. */
+    overflowPending?: boolean
 }
 /** Scalar causality only: a new row/terminal/plan, phase entry, reset or lifecycle repair
  * invalidates an older decision. Application evidence A/Q and accounting are NOT restored. */
@@ -132,7 +135,7 @@ export function createIcmV2RequestDriver(options: {
     const factsBySession = new Map<Session.ID, PreRenderFacts>()
     const drafts = new WeakMap<
         IcmV2OwnerSession,
-        { id: SessionMessage.ID; value: Promise<RowDraft>; captured?: RowDraft; suffix?: Promise<RowDraft> }
+        { id: SessionMessage.ID; value: Promise<RowDraft>; captured?: RowDraft; suffix?: Promise<RowDraft>; ownFloorRevision?: number; warnedFloor?: number }
     >()
     // A receipt is an event, not a perpetual reason to publish. Only this numeric watermark
     // crosses rows; the floor owns the bounded proof metadata and no request is retained here.
@@ -165,6 +168,12 @@ export function createIcmV2RequestDriver(options: {
     }
     const current = (id: Session.ID, entry: IcmV2OwnerSession, policy: SessionState) =>
         entryFor(id) === entry && entry.policy === policy
+    const warnOverflow = (state: SessionState) => {
+        const outcome = state.lastOverflowProjection?.outcome
+        const warnings = outcome ? buildOverflowWarnings(outcome) : []
+        for (const warning of warnings) void options.warn(warning.message)
+        return warnings.length > 0
+    }
     const rearmUnknownReset = (entry: IcmV2OwnerSession, rows?: Map<string, NoticeReceipt>) => {
         const state = entry.policy!
         const reset = state.noticeDelivery.successfulKeys.reset
@@ -248,7 +257,7 @@ export function createIcmV2RequestDriver(options: {
         const currentScope = retained && terminalScope(state)
         const resume = retained && state.contextAwareness.managementPhaseActive && !state.cooldownPending &&
             state.lastExitTier === null && retained.scope.every((value, index) => value === currentScope![index])
-            ? { voluntary: retained.value.voluntary,
+            ? { voluntary: retained.value.voluntary, tier: retained.value.tier,
                 // Successful application resolved old retry evidence. Withholding did not.
                 retry: retained.value.retry && retained.application === state.queueApplicationGeneration }
             : undefined
@@ -266,7 +275,7 @@ export function createIcmV2RequestDriver(options: {
                 rendered.active,
                 rendered.topology,
                 (texts) => nativeTail.push(...texts),
-                afterFloor ? { resume } : { onUnwind: (value) => {
+                afterFloor ? { resume } : { beforeOverflow: rendered.overflowPending, onUnwind: (value) => {
                     terminal = { value, scope: terminalScope(state), application: state.queueApplicationGeneration }
                 } },
             )
@@ -325,7 +334,8 @@ export function createIcmV2RequestDriver(options: {
     const consumeFloor = (entry: IcmV2OwnerSession, receipts: readonly FloorReceipt[]) => {
         if (!receipts.length) return
         const state = entry.policy!
-        consumedFloor.set(entry, Math.max(...receipts.map((receipt) => receipt.revision)))
+        const revision = Math.max(...receipts.map((receipt) => receipt.revision))
+        consumedFloor.set(entry, revision)
         state.overflowEventThisStep = true
         const queues = receipts.flatMap((receipt) => receipt.queueApplied ? [receipt.queueApplied] : [])
         state.overflowQueueAppliedThisStep = queues.length ? {
@@ -339,6 +349,7 @@ export function createIcmV2RequestDriver(options: {
         // status and topology already use the ordinary applied-transformation predicate.
         state.noticeDelivery.phaseLine = null
         state.noticeDelivery.footer = undefined
+        return revision
     }
     const captureFailed = (event: IcmV2ContextEvent, entry: IcmV2OwnerSession, policy: SessionState, afterFloor = false) => (error: unknown): RowDraft => {
         const live = current(event.sessionID, entry, policy)
@@ -417,11 +428,12 @@ export function createIcmV2RequestDriver(options: {
             state.overflowQueueAppliedThisStep = undefined
             // A late accept causes a NEW row. Its complete event belongs in the ordinary
             // prep:<newRow> draft, not a suffix or a made-up response identity.
-            consumeFloor(entry, freshFloor())
+            const ownFloorRevision = consumeFloor(entry, freshFloor())
             // Reconcile may have spent a clock before failing. Without proof of
             // the contrary, consume this row rather than double-spend on retry.
             row = {
                 id,
+                ownFloorRevision,
                 value: capture(event, facts, entry).catch(captureFailed(event, entry, state)),
             }
             drafts.set(entry, row)
@@ -431,14 +443,15 @@ export function createIcmV2RequestDriver(options: {
         row.captured = draft
         const prepareReceipts = freshFloor().filter((receipt) => receipt.mode === "prepare" && receipt.assistantMessageID === id)
         if (!row.suffix && prepareReceipts.length && options.reconcileAfterFloor) {
-            consumeFloor(entry, prepareReceipts)
+            row.ownFloorRevision = consumeFloor(entry, prepareReceipts)
             // Accepted records changed the presentation. A failed suffix must not
             // leave its prior observation usable; this is still the SAME row/clock.
             state.presentationCoordinate = null
             state.observationSpine = null
             // A second context after acceptance reuses ordinary policy/text, adding just this
             // once-captured event. A retry after P10 failure consumes the same suffix too.
-            row.suffix = capture(event, facts, entry, true, draft.terminal).catch(captureFailed(event, entry, state, true))
+            const failedAttempt = state.turnHasUnresolvedManagementRetry && prepareReceipts.some((receipt) => receipt.tier0Failed)
+            row.suffix = capture(event, facts, entry, true, failedAttempt ? undefined : draft.terminal).catch(captureFailed(event, entry, state, true))
         }
         const parts = [draft, ...(row.suffix ? [await row.suffix] : [])]
         for (const part of parts) {
@@ -500,6 +513,7 @@ export function createIcmV2RequestDriver(options: {
         },
         async project(input) {
             const entry = entryFor(input.sessionID)
+            const policy = entry?.policy
             if (entry) {
                 const pending = new Map<string, string>()
                 for (const lifetime of [entry.policy!.noticeDelivery.checkpoint, entry.policy!.noticeDelivery.management]) {
@@ -529,14 +543,28 @@ export function createIcmV2RequestDriver(options: {
             }
             // First-sight evidence survives a counting failure/timeout. That
             // failure must not turn a genuinely shown opener into an unseen one.
-            return options.accounting.project(input)
+            const projected = await options.accounting.project(input)
+            if (entry && policy && current(input.sessionID, entry, policy) &&
+                policy.lastOverflowProjection?.projectedTokens === projected.figure) {
+                const row = drafts.get(entry), revision = row?.ownFloorRevision
+                // Only an own event already consumed into THIS row can warn here. Its final
+                // request includes the tail/suffix and peer edits; M4's governing severity stays put.
+                // Phase exit may clear its legacy flags, not this row's accepted receipt provenance.
+                if (row?.id === input.assistantMessageID && revision !== undefined &&
+                    revision <= input.revision && row.warnedFloor !== revision && warnOverflow(policy))
+                    row.warnedFloor = revision
+            }
+            return projected
         },
         async floor(input) {
+            const entry = entryFor(input.sessionID), policy = entry?.policy
             const result = await options.accounting.floor(input)
             const trace = { mode: input.mode, revision: input.revision,
                 commit: floorProposal(result.commit), fallback: floorProposal(result.fallback) }
             floorReturns.set(input.sessionID, [...(floorReturns.get(input.sessionID) ?? []), trace].slice(-2))
             logger(input.sessionID).debug("ICM floor returned", { floorReturn: JSON.stringify(trace) })
+            if (!result.commit && !result.fallback && entry && policy && current(input.sessionID, entry, policy) &&
+                policy.lastOverflowProjection?.projectedTokens === input.projected) warnOverflow(policy)
             return result
         },
         async prepared(input) {
@@ -569,6 +597,8 @@ export function createIcmV2RequestDriver(options: {
                 return
             }
             const state = entry.policy!
+            if (input.floor?.accepted === "none" && ownFloorReturns.some((returned) => returned.mode === input.floor!.mode &&
+                (returned.commit || returned.fallback))) warnOverflow(state)
             const probe = probes.get(input.request)
             probes.delete(input.request)
             if (probe?.row === input.assistantMessageID && probe.attempt === input.attempt)

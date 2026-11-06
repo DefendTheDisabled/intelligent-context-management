@@ -11,11 +11,13 @@ import { rememberNoticeKey } from "../lib/state/notice-delivery"
 import { reconcileIcmV2Phases } from "../lib/host/v2/phases"
 import { setContextCount } from "../lib/state/context-count"
 import { recordTestPolicy } from "./host-v2-record-test-policy"
-import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { createFake, type Snapshot } from "../.c0/packages/core/test/acf/context/fake"
 import { fixtureRows, facts, SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import type { Session } from "@opencode/schema/session"
+import { decodeIcmV2State } from "../lib/host/v2/state"
 
 function deferred() { let resolve!: () => void; const promise = new Promise<void>((done) => resolve = done); return { promise, resolve } }
-async function harness(options: { restore?: () => Promise<void>; runtimeFailure?: boolean; toast?: () => Promise<void>; disabled?: boolean; figure?: (event: IcmV2ContextEvent) => number; beforeCapture?: () => Promise<void>; subagent?: boolean } = {}) {
+async function harness(options: { restore?: () => Promise<void>; runtimeFailure?: boolean; toast?: () => Promise<void>; disabled?: boolean; figure?: (event: IcmV2ContextEvent) => number; beforeCapture?: () => Promise<void>; subagent?: boolean; nativeNotices?: boolean; snapshot?: Snapshot } = {}) {
     const config = deepCloneConfig(defaultConfig)
     config.enabled = !options.disabled
     config.snapshots = "off"
@@ -23,7 +25,10 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
     config.contextAwareness.mode = "optimize"
     config.contextAwareness.disabledAgents = ["excluded-worker"]
     config.tools.settings.appliedCallPlaceholders = false
-    const core = createFake(fixtureRows().filter((row) => row.seq <= 7), { sessionID: SESSION })
+    const core = createFake(fixtureRows().filter((row) => row.seq <= 7), { sessionID: SESSION, snapshot: options.snapshot })
+    const cores = new Map<Session.ID, typeof core>([[SESSION, core]])
+    const coreFor = (id: Session.ID) => { const value = cores.get(id); assert.ok(value, `known fixture session ${id}`); return value }
+    let ownerInput: Parameters<typeof core.domain.register>[0] | undefined
     const trace: string[] = [], logs: string[] = [], warnings: string[] = [], revisions: number[] = []
     const log: any = { forSession: () => log, debug: (text: string) => logs.push(text), error: (text: string) => logs.push(text), warn: (text: string) => logs.push(text), info() {} }
     let context!: (event: IcmV2ContextEvent) => Promise<void>
@@ -32,26 +37,38 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
     let captures = 0
     const reads = { view: 0, bodies: 0 }, faults: { view?: () => Promise<void> } = {}
     let synthetic = 0
+    const storedWrites: Array<{ sessionID: Session.ID; id: string; seq: number; key: string; text: string }> = []
     const ctx: any = {
         context: { ...core.domain,
             view: async (...args: Parameters<typeof core.domain.view>) => {
                 reads.view++
-                const view = await core.domain.view(...args)
+                const view = await coreFor(args[0]).domain.view(...args)
                 await faults.view?.()
                 return view
             },
-            bodies: async (...args: Parameters<typeof core.domain.bodies>) => { reads.bodies++; return core.domain.bodies(...args) },
+            bodies: async (...args: Parameters<typeof core.domain.bodies>) => { reads.bodies++; return coreFor(args[0]).domain.bodies(...args) },
+            commit: (...args: Parameters<typeof core.domain.commit>) => coreFor(args[0]).domain.commit(...args),
+            readings: (...args: Parameters<typeof core.domain.readings>) => coreFor(args[0]).domain.readings(...args),
             register: async (input: any) => {
             trace.push("register")
             assert.deepEqual(trace, ["register"], "CP §2.3: capability precedes native registrations")
             for (const hook of ["preRender", "project", "floor", "prepared", "lifecycle"])
                 assert.equal(typeof input.hooks[hook], "function", `the ${hook} callback frame already exists`)
             const owner = await core.domain.register(input)
+            ownerInput = input
             return { ...owner, dispose: async () => { trace.push("dispose-owner"); await owner.dispose() } }
         } },
         session: {
             hook: async (name: string, cb: typeof context) => { assert.equal(name, "context"); trace.push("context"); context = cb; return { dispose: async () => { trace.push("dispose-context") } } },
-            synthetic: async () => { synthetic++; return { id: "msg_waiting" } },
+            synthetic: async (input: any) => {
+                synthetic++
+                if (!options.nativeNotices) return { id: "msg_waiting" }
+                const target = coreFor(input.sessionID), id = `msg_f3_notice_${synthetic}`, seq = target.drive.snapshot().clock + 1
+                target.drive.append({ seq, message: decodeRow({ id, type: "synthetic", text: input.text,
+                    metadata: input.metadata, time: { created: seq } }) })
+                storedWrites.push({ sessionID: input.sessionID, id, seq, key: input.metadata.stored_notice.key, text: input.text })
+                return { id, kind: "stored" }
+            },
         },
         model: { transform: async (cb: (editor: any) => void) => { trace.push("model"); cb({ list: () => [], update() {} }); return { dispose: async () => { trace.push("dispose-model") } } } },
         event: { subscribe: (input: any) => { trace.push("events"); subscription = input; return (async function* () { await new Promise<void>((done) => input.signal.addEventListener("abort", () => { trace.push("abort-events"); done() }, { once: true })) })() } },
@@ -85,7 +102,15 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
         system: [{ type: "text", text: "original" }], messages: [], tail: [], notices: { requestOnly: "allow", source: "user" } })
     return { setup, core, trace, logs, warnings, activation, context: (event: IcmV2ContextEvent) => context(event), makeEvent,
         captures: () => captures, subscription: () => subscription, hasContext: () => typeof context === "function", revisions,
-        reads, faults, synthetic: () => synthetic }
+        reads, faults, synthetic: () => synthetic, storedWrites,
+        async fork(sessionID: Session.ID, through: number) {
+            assert.ok(ownerInput)
+            const copied = core.drive.fork({ sessionID, through, eventID: `evt_${sessionID}` })
+            const child = createFake([], { sessionID, snapshot: copied.snapshot })
+            cores.set(sessionID, child)
+            const registration = await child.domain.register(ownerInput)
+            return { core: child, event: copied.event, dispose: () => registration.dispose() }
+        } }
 }
 
 test("P2 admission: plain warm decline is quiet before cached system capture; one authority refresh then no reads", async () => {
@@ -645,4 +670,156 @@ test("M2b stored seq assembly: a cold revert rearms the normalized K-8 latch aft
     assert.equal(restored.policy!.persistPending, true)
     assert.deepEqual(runtime.driver.receipts(SESSION), [])
     await runtime.dispose()
+})
+
+async function warmResetNoticeParent(restore?: () => Promise<void>) {
+    const h = await harness({ nativeNotices: true, figure: () => 950000, restore })
+    const runtime = (await h.setup())!
+    try {
+        await h.core.drive.enroll(facts())
+        await h.core.drive.preRender(facts())
+        const parent = runtime.owner.sessions.get(SESSION)!
+        const view = await h.core.domain.view(SESSION, { presented: false })
+        // Controlled durable prior-capacity history. The availability notice, latch, key,
+        // stored receipt, fork pairs and subsequent cadence all come from their REAL producers.
+        assert.equal((await h.core.domain.commit(SESSION, { base: view.revision, author: { kind: "operator" }, records: [],
+            state: encodeIcmV2State({ ...parent.ownerState, activated: true, capacityManagementOccurred: true }) })).ok, true)
+        await h.core.drive.lifecycle({ type: "reconcile", sessionID: SESSION })
+        await h.core.drive.preRender(facts())
+        const event = h.makeEvent("msg_f3_parent")
+        Object.assign(event, { notices: { requestOnly: "refuse", source: "user" } })
+        await h.context(event)
+        const notice = h.storedWrites.find((write) => write.sessionID === SESSION && write.text.includes("IN-SESSION RESET AVAILABLE"))
+        assert.ok(notice, "actual assembly/driver composed and stored the warm parent's reset availability")
+        assert.equal(parent.policy!.noticeDelivery.successfulKeys.reset?.key, notice.key)
+        assert.equal(parent.policy!.resetNoticeShown, true)
+        assert.equal(decodeIcmV2State((await h.core.domain.view(SESSION, { presented: false })).state).resetNoticeShown, true,
+            "the actual policy-event writer persisted its consumed latch")
+        return { h, runtime, notice, event }
+    } catch (error) { await runtime.dispose(); throw error }
+}
+
+async function coldForkNoticeWorld(race: boolean, copiedNotice: boolean, transition: "none" | "drop" | "handover" = "none") {
+    const childID = `ses_f3_child_${race}_${copiedNotice}` as Session.ID
+    let childCore: ReturnType<typeof createFake> | undefined, moved = false
+    const { h, runtime, notice, event } = await warmResetNoticeParent(async () => {
+        if (!race || !childCore || moved) return
+        moved = true
+        // An actually admitted independent operator CAS, NOT CP077 work bypassing its token.
+        // The interleaving is a Core-contract scenario, not an observed Native schedule.
+        const view = await childCore.domain.view(childID, { presented: false })
+        const accepted = await childCore.domain.commit(childID, { base: view.revision, author: { kind: "operator" }, records: [] })
+        assert.equal(accepted.ok, true)
+    })
+    let child: Awaited<ReturnType<typeof h.fork>> | undefined
+    try {
+        child = await h.fork(childID, copiedNotice ? notice.seq : notice.seq - 1)
+        childCore = child.core
+        const mapped = new Map(child.event.rows).get(notice.id as any)
+        assert.equal(mapped !== undefined, copiedNotice, "actual typed fork pairs discriminate copied versus omitted notice")
+        await child.core.drive.lifecycle(child.event) // captures the REAL warm-parent completion
+        assert.equal(moved, race)
+        if (race) {
+            assert.equal(child.core.drive.status().status, "failing")
+            assert.equal(runtime.owner.sessions.has(childID), false, "the cold target was never published")
+        }
+        if (transition === "drop") {
+            // Explicit owner-drop contract: cancellation must work even with NO published entry.
+            // This is not a claim that a Native session removal is followed by resumption.
+            runtime.owner.setAside(childID)
+        } else if (transition === "handover") {
+            const original = (await child.core.domain.view(childID, { presented: false })).enrolledSeq
+            const handed = await child.core.drive.handover({}, facts(child.core.drive.snapshot().revision, childID))
+            assert.ok(handed, "a real source-completed H is published")
+            assert.equal(child.core.drive.status().mode, "native")
+            assert.equal(await child.core.drive.returned(), true)
+            assert.ok((await child.core.domain.view(childID, { presented: false })).enrolledSeq! > original!,
+                "Core's ACTUAL return opens a new enrollment, not an invented epoch")
+        }
+        // Core itself retries a failed callback as generic reconcile before the next preRender.
+        // Do not replay the fork callback or invoke its private completion to manufacture repair.
+        await child.core.drive.preRender(facts(child.core.drive.snapshot().revision, childID))
+        const restored = runtime.owner.sessions.get(childID)!
+        assert.ok(restored?.policy)
+        assert.equal(child.core.drive.status().status, "active")
+        const capacity = restored.policy!.capacityManagementOccurred
+        const retainedParentReceipt = mapped !== undefined && runtime.driver.receipts(childID).some((receipt) => receipt.id === mapped)
+        const childEvent = h.makeEvent("msg_f3_child")
+        Object.assign(childEvent, { sessionID: childID, notices: event.notices })
+        await h.context(childEvent)
+        const firstAvailability = h.storedWrites.some((write) => write.sessionID === childID && write.text.includes("IN-SESSION RESET AVAILABLE"))
+
+        let survivorAvailability: boolean | undefined
+        if (copiedNotice) {
+            assert.ok(child.core.drive.snapshot().rows.some((row) => row.message.id === mapped))
+            const before = h.storedWrites.length
+            await child.core.drive.revert(notice.seq + 1) // the copied notice SURVIVES
+            assert.ok(child.core.drive.snapshot().rows.some((row) => row.message.id === mapped))
+            await child.core.drive.preRender(facts(child.core.drive.snapshot().revision, childID))
+            const next = h.makeEvent("msg_f3_survivor")
+            Object.assign(next, { sessionID: childID, notices: event.notices })
+            await h.context(next)
+            survivorAvailability = h.storedWrites.slice(before).some((write) => write.sessionID === childID && write.text.includes("IN-SESSION RESET AVAILABLE"))
+        }
+        return { behavior: { firstAvailability, survivorAvailability, writes: h.storedWrites.filter((write) => write.sessionID === childID)
+            .map(({ id, key, text }) => ({ id, key, text })) }, capacity, retainedParentReceipt }
+    } finally {
+        await child?.dispose()
+        await runtime.dispose()
+    }
+}
+
+for (const copied of [false, true]) test(`M2fix F3 warm-parent fork: ${copied ? "copied" : "omitted"} notice has the same fresh-child receipt and cadence after cold retry`, async () => {
+    const clean = await coldForkNoticeWorld(false, copied)
+    assert.equal(clean.capacity, false, "real fork adoption clears parent-session capacity evidence")
+    assert.equal(clean.behavior.firstAvailability, false, "reset availability is not inherited authority")
+    if (copied) assert.equal(clean.behavior.survivorAvailability, false)
+    const raced = await coldForkNoticeWorld(true, copied)
+    assert.equal(raced.capacity, false)
+    assert.deepEqual(raced.behavior, clean.behavior, "F3: generic reconcile must preserve the ORIGINAL warm-parent fork completion's real notice behavior")
+})
+
+for (const transition of ["drop", "handover"] as const) test(`M2fix F3 cold fork: ${transition} cancels the old completion before publication`, async () => {
+    const current = await coldForkNoticeWorld(true, true, transition)
+    assert.equal(current.retainedParentReceipt, false,
+        "no old receipt provenance is installed after explicit drop or return to a NEW enrolled scope")
+})
+
+async function coldRevertNoticeWorld(race: boolean) {
+    const warm = await warmResetNoticeParent()
+    const snapshot = warm.h.core.drive.snapshot(), notice = warm.notice
+    await warm.runtime.dispose()
+    let moved = false
+    const h = await harness({ nativeNotices: true, snapshot, figure: () => 950000, restore: async () => {
+        if (!race || moved) return
+        moved = true
+        const view = await h.core.domain.view(SESSION, { presented: false })
+        const accepted = await h.core.domain.commit(SESSION, { base: view.revision, author: { kind: "operator" }, records: [] })
+        assert.equal(accepted.ok, true, "the cold publication race uses a real admitted operator CAS")
+    } })
+    const runtime = (await h.setup())!
+    try {
+        assert.equal(runtime.owner.sessions.size, 0, "a fresh activation has no live entry or private notice receipts")
+        await h.core.drive.revert(notice.seq)
+        assert.ok(!h.core.drive.snapshot().rows.some((row) => row.message.id === notice.id), "Core really deleted the stored notice")
+        assert.equal(moved, race)
+        if (race) {
+            assert.equal(h.core.drive.status().status, "failing")
+            assert.equal(runtime.owner.sessions.has(SESSION), false, "failed cold publication exposes no entry")
+        }
+        await h.core.drive.preRender(facts(h.core.drive.snapshot().revision)) // Core's actual generic-reconcile retry
+        const entry = runtime.owner.sessions.get(SESSION)!
+        assert.equal(entry.ownerState.capacityManagementOccurred, true, "same-session history retains its actual prior-capacity evidence")
+        const event = h.makeEvent("msg_f3_cold_revert")
+        Object.assign(event, { notices: { requestOnly: "refuse", source: "user" } })
+        await h.context(event)
+        return h.storedWrites.some((write) => write.text.includes("IN-SESSION RESET AVAILABLE"))
+    } finally { await runtime.dispose() }
+}
+
+test("M2fix F3 cold revert: the original completion restores actual reset-availability cadence after generic retry", async () => {
+    const clean = await coldRevertNoticeWorld(false)
+    assert.equal(clean, true, "the undisturbed actual producer rearms the genuinely deleted notice")
+    assert.equal(await coldRevertNoticeWorld(true), clean,
+        "F3: loss of the cold completion suppresses a real operator/agent availability notice, not merely a private callback count")
 })

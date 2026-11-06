@@ -185,7 +185,8 @@ export type IcmV2RebasedWrite =
  * one fresh read, `rebase`, and one more attempt. A second refusal is final: nothing is
  * installed anywhere, and the writer drops the write and recomposes at its next row.
  *
- * A state-only commit moves Core's revision R to R+1 and leaves presentation alone.
+ * A state-only commit moves Core's revision R to the returned R' and leaves presentation alone.
+ * Revisions are durable event sequence numbers; the advance need not be numeric +1.
  * `prepared.revision` and a reading's binding stay R, as sent at load. Use the returned
  * `revision` as the next base, never R, and install the committed `state` and that
  * revision in the same synchronous step.

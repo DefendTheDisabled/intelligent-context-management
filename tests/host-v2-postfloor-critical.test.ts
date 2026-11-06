@@ -46,7 +46,7 @@ async function scene(critical: number, reasoning = 0, window = 50_000) {
 function facts(h: Awaited<ReturnType<typeof scene>>) {
     const state = h.state(), usable = state.contextAwareness.usableCapacity!
     const N = state.lastOverflowProjection?.projectedTokens
-    assert.ok(N != null, "the actual post-floor renderer published its governing projection")
+    assert.ok(N != null, "the actual final request published its projection")
     const D = state.contextAwareness.lastTokenCount!
     return { D, N, usable, rawPct: 100 * N / usable, pct: Math.round(100 * N / usable),
         ordinaryPct: Math.round(100 * D / usable), critical: state.contextAwareness.criticalActive }
@@ -64,16 +64,38 @@ test("post-floor critical: disabled enrolled critical never arms on an accepted 
     } finally { await h.close() }
 })
 
-test("post-floor critical: production rounding can reach the enrolled threshold below its exact percentage", async (t) => {
-    const h = await scene(50, 0, 32_100)
+for (const [window, critical, name] of [
+    [32_100, true, "post-floor critical: production rounding can reach the enrolled threshold below its exact percentage"],
+    [33_350, false, "M2fix M4 final projection bookkeeping does not refresh critical again after withholding"],
+] as const) test(name, async (t) => {
+    const h = await scene(50, 0, window)
+    const render = h.services.renderAfterFloor
+    let governing: { figure?: number; critical: boolean; threshold?: number; event: boolean } | undefined
+    Object.assign(h.services, { renderAfterFloor: async (...args: Parameters<typeof render>) => {
+        const result = await render(...args), state = h.state()
+        governing = { figure: state.lastOverflowProjection?.projectedTokens,
+            critical: state.contextAwareness.criticalActive, threshold: state.enrolledContextAwareness?.thresholds.critical,
+            event: state.overflowEventThisStep }
+        return result
+    } })
     try {
         const step = await h.prepare("msg_critical_rounding", 0, { finish: false })
         assert.equal((await h.floor(step)).floor.accepted, "commit")
         await h.prepare("msg_critical_rounding", 0, { promote: false })
+        assert.ok(h.services.floorFacts(h.sid)!.acceptedReceipts.at(-1)!.census!.selectedCount > 0,
+            "this is an actual withholding refresh, not a queue-only event")
         const actual = facts(h)
-        t.diagnostic(JSON.stringify(actual))
-        assert.ok(actual.rawPct < 50 && actual.pct === 50, "a real joined projection distinguishes round from floor")
-        assert.equal(actual.critical, true, "use v1's rounded percentage")
+        t.diagnostic(JSON.stringify({ ...actual, governing }))
+        assert.ok(governing?.figure != null, "observe the actual renderer before suffix/final-request bookkeeping")
+        assert.equal(governing.threshold, 50)
+        assert.equal(governing.event, true)
+        const raw = governing.figure / actual.usable * 100
+        if (critical) assert.ok(raw < 50 && Math.round(raw) === 50,
+            "the actual post-withholding operand distinguishes round from floor")
+        else assert.ok(Math.round(raw) < 50 && actual.pct >= 50,
+            "a later final projection would give the opposite severity")
+        assert.equal(governing.critical, critical, "use v1's post-withholding rounded percentage")
+        assert.equal(actual.critical, governing.critical, "final projection accounting is not another v1 severity event")
     } finally { await h.close() }
 })
 

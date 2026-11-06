@@ -8,6 +8,7 @@ import * as handover from "../lib/host/v2/handover"
 import { createIcmIpcServer, type IpcPayload } from "../lib/ipc-server"
 import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
 import { commitIcmV2StateRebased } from "../lib/host/v2/state-commit"
+import { observeStateOnlyAccountingCommit } from "../lib/host/v2/accounting-facts"
 import { loadIcmV2State } from "../lib/host/v2/loaded-state"
 import { readPolicyView } from "../lib/host/v2/policy-view"
 import { restorePolicyHistory } from "../lib/host/v2/lifecycle"
@@ -53,6 +54,7 @@ function adapterAtWriterBoundary(writer: typeof commitIcmV2StateRebased): typeof
         "./policy-view": { readPolicyView },
         "./loaded-state": { loadIcmV2State },
         "./state-commit": { commitIcmV2StateRebased: writer },
+        "./accounting-facts": { observeStateOnlyAccountingCommit },
         "./shell": { MISSING_INVOKER_MESSAGE },
         "./handover": handover,
     }
@@ -174,6 +176,7 @@ test("CLI-F1 IPC positive: current init and reset keep durable-before-live order
     for (const command of ["init-management", "reset"] as const) {
         const t = await commandFixture()
         if (command === "reset") resetReady(t)
+        const presentation = t.entry.accounting!.presentationRevision
         const server = ipc(t)
         const commit = t.h.context.commit.bind(t.h.context)
         t.context.commit = async (...args) => {
@@ -184,6 +187,8 @@ test("CLI-F1 IPC positive: current init and reset keep durable-before-live order
             const result = await server.invoke()
             assert.equal(result.success, true, result.message)
             assert.equal(controlWrites(t).length, 1)
+            assert.equal(t.entry.accounting!.expectedRevision, (await t.h.core.domain.view(SESSION, { presented: false })).revision)
+            assert.equal(t.entry.accounting!.presentationRevision, presentation, "CLI state-only write keeps the loaded presentation cut")
             assert.equal(t.state.contextAwareness.managementPhaseActive, true)
             if (command === "reset") { assert.equal(t.state.resetActive, true); assert.equal(t.state.contextAwareness.managementCycleCount, 1) }
             else assert.equal(t.state.initManagementUsedThisEpoch, true)
@@ -244,6 +249,48 @@ test("CLI-F1 IPC raw reader: revocation fences the original entry's policy-view 
         assert.match(result.message, revoked)
         assert.equal(controlWrites(t).length, 0)
     } finally { pause.resume(); server.stop(); await t.h.close() }
+})
+
+test("CLI-F1 IPC raw reader: adapter closure fences adoption with the original entry and policy intact", async () => {
+    // Pick<Activation, "closed"> is the actual adapter capability. Unlike handover,
+    // changing this contract input leaves policy-view's independent ready() guard live.
+    for (const closed of [false, true]) {
+        const t = await commandFixture(), pause = gate(), server = ipc(t)
+        const bodies = t.h.context.bodies.bind(t.h.context)
+        t.context.bodies = async (...args) => {
+            const value = await bodies(...args)
+            if (args[1] === undefined) await pause.pause()
+            return value
+        }
+        try {
+            const pending = server.invoke()
+            await pause.entered
+            const ownerState = t.entry.ownerState, revision = t.entry.latestViewRevision,
+                refs = t.state.messageRefs, graph = t.state.outputAuthority
+            const history = structuredClone(ownerState), products = structuredClone(graph)
+            t.activation.closed = closed
+            assert.equal(t.h.owner.sessions.get(SESSION), t.entry)
+            assert.equal(t.entry.policy, t.state, "the reader's nonnull policy identity still qualifies")
+            assert.equal(t.h.core.drive.status().mode, "managed", "no handover masks the adapter check")
+            pause.resume()
+            const result = await pending
+            if (closed) {
+                assert.equal(t.state.messageRefs, refs, "internal adoption must not precede an outer command rejection")
+                assert.equal(t.entry.ownerState, ownerState)
+                assert.deepEqual(t.entry.ownerState, history)
+                assert.equal(t.entry.latestViewRevision, revision)
+                assert.equal(t.state.outputAuthority, graph)
+                assert.deepEqual(t.state.outputAuthority, products)
+                assert.equal(result.success, false)
+                assert.match(result.message, revoked)
+                assert.equal(controlWrites(t).length, 0)
+            } else {
+                assert.equal(result.success, true, result.message)
+                assert.notEqual(t.state.messageRefs, refs, "positive: this same reader really publishes its view")
+                assert.equal(controlWrites(t).length, 1)
+            }
+        } finally { pause.resume(); server.stop(); await t.h.close() }
+    }
 })
 
 test("CLI-F1 IPC: lifecycle restore during author proof fences the still-nonnull original policy", async () => {
