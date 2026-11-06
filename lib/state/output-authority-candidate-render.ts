@@ -84,9 +84,8 @@ export type CandidateActiveRevisionSelection =
 
 /** True only for a genuine, own-property `source: "migration-barrier"` marker — an inherited or
  *  merely-present-as-undefined `source` never masquerades as a barrier (mirrors the identical
- *  own-property discriminant `output-authority-fork-candidate.ts#remapToolRevisionStreamCandidate`
- *  and `output-authority-candidate-validators.ts#validateToolRevisionStreamShape` already use,
- *  reused verbatim here rather than re-invented a third time). */
+ *  own-property discriminant `output-authority-candidate-validators.ts#validateToolRevisionStreamShape`
+ *  already uses, reused verbatim here rather than re-invented). */
 function isMigrationBarrierRevision(
     revision: ToolRevision | MigrationBarrierRevision,
 ): revision is MigrationBarrierRevision {
@@ -744,7 +743,6 @@ export function candidateValuationText(active: ActiveOutput): string | null {
 
 // Re-exported so a caller of this module's table/selection functions never has to import
 // `buildRawMessageIndex` from `../messages/active-representation` separately merely to build the
-// `raw` argument every function above requires — the same re-export convenience
-// `output-authority-fork-candidate.ts` already extends to `buildForkTargetIndex`.
+// `raw` argument every function above requires.
 export { buildRawMessageIndex }
 import { hostToolIs, toolBodyEditable } from "../host/tool-binding"

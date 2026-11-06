@@ -2,14 +2,13 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { readFile, writeFile } from "node:fs/promises"
 import { readFileSync } from "node:fs"
-import { productionFixture, observe, cold, projectedForkAndCold as forkAndCold, toolPart, text } from "./cp054-production-fixture.js"
+import { productionFixture, observe, cold, toolPart, text } from "./cp054-production-fixture.js"
 import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/active-representation.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { projectOverflow } from "../lib/messages/overflow-protection.js"
 import { overflowSelectionFixture } from "./overflow-selection-fixture.js"
 import { flushPendingPersistence, getSessionFilePath, snapshotPersistedSessionState } from "../lib/state/persistence.js"
 import { PreserveApplicationError } from "../lib/state/staged-queue.js"
-import type { ExactCompressCommitRecordCandidate } from "../lib/state/types.js"
 import { classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
 import { messageGrantKey, regionGrantKey } from "../lib/messages/utils.js"
 import { candidateIntegrity } from "../lib/state/output-authority-candidate-graph.js"
@@ -18,7 +17,7 @@ import { createTestSessionState as createSessionState } from "./ordinary-epoch-f
 import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"
 
 for (const path of ["execute", "overflow"] as const) for (const prior of [false, true]) {
-    test(`A-T1/2/6/13 U-T2/5: real compound preserve ${path}, ${prior ? "prior replacement" : "raw"}, cold/fork/shared death`, async () => {
+    test(`A-T1/2/6/13 U-T2/5: real compound preserve ${path}, ${prior ? "prior replacement" : "raw"}, cold/shared death`, async () => {
         const f = productionFixture()
         if (prior) {
             await f.body("extract-distill", "bodyBB")
@@ -59,13 +58,8 @@ for (const path of ["execute", "overflow"] as const) for (const prior of [false,
         assert.equal(Object.hasOwn(f.state.manage, "toolIds"), false)
         const restored = await cold(f)
         assert.deepEqual(restored.state.outputAuthority, f.state.outputAuthority)
-        const child = await forkAndCold(restored, f.raw)
-        const childRecord = child.state.outputAuthority.records[0] as ExactCompressCommitRecordCandidate
-        assert.deepEqual(childRecord.selectedSourceMessageIds, ["child-R1", "child-P", "child-R2"])
-        assert.deepEqual(childRecord.outputEffects.map((e) => e.parentMessageId), ["child-P"])
-        assert.equal(childRecord.forkLineage.length, 1)
-        assert.equal(childRecord.forkLineage[0].sourceRecordIntegrityFingerprint, record.recordIntegrityFingerprint)
-        for (const [subject, raw, prefix] of [[f, f.raw, ""], [restored, f.raw, ""], [child, child.raw, "child-"]] as const) {
+        // CP-ctx-074 R2: the v1 graph-fork child subject is retired with its projector.
+        for (const [subject, raw, prefix] of [[f, f.raw, ""], [restored, f.raw, ""]] as const) {
             const live = observe(subject, raw)
             assert.deepEqual([...live.replay.activeBlocks.keys()], [1])
             assert.equal(live.output("keepAA"), kept)
@@ -325,7 +319,7 @@ for (const hold of ["file", "step", "callback-step"] as const) test(`A-T4 U-T3: 
 // The legal two-compress/disjoint-effects graph remains a separately labelled schema contract
 // in output-authority-p3-graph.test.ts, not an invented successful public producer history.
 for (const path of ["execute", "overflow"] as const) for (const second of ["compress-induced", "direct-prune"] as const) {
-    test(`A-T7/8 U-T10/21: public disjoint external-parent bodies ${second} through ${path}, cold/fork/death`, async () => {
+    test(`A-T7/8 U-T10/21: public disjoint external-parent bodies ${second} through ${path}, cold/death`, async () => {
         const { f } = heldFixture("configured")
         await f.body("extract-distill", "keepAA") // S=0 permits body work although C keeps P.
         if (second === "direct-prune") await f.body("prune", "bodyBB")
@@ -349,8 +343,8 @@ for (const path of ["execute", "overflow"] as const) for (const second of ["comp
         assert.deepEqual(f.state.outputAuthority.outputs.revisions.bodyBB.revisions.map((r) => r.source), [second === "direct-prune" ? "prune" : "compress-induced"])
         for (const callId of ["keepAA", "bodyBB"]) assert.deepEqual(f.state.outputAuthority.outputs.revisions[callId].revisions[0].commit, record.commit)
         const loaded = await cold(f)
-        const child = await forkAndCold(loaded, f.raw)
-        for (const [subject, raw, prefix] of [[f, f.raw, ""], [loaded, f.raw, ""], [child, child.raw, "child-"]] as const) {
+        // CP-ctx-074 R2: the v1 graph-fork child subject is retired with its projector.
+        for (const [subject, raw, prefix] of [[f, f.raw, ""], [loaded, f.raw, ""]] as const) {
             const live = observe(subject, raw)
             assert.equal(live.replay.omittedMessageIds.has(`${prefix}P`), false)
             assert.match(live.output("keepAA")!, /PRIOR REPLACEMENT keepAA/)
@@ -384,8 +378,8 @@ for (const mixed of [false, true]) test(`A-T8/15: two public ranges share a mess
     assert.deepEqual(second.outputEffects.map((e) => e.callId), ["secondOO"])
     assert.deepEqual(f.state.outputAuthority.outputs.revisions, {})
     const loaded = await cold(f)
-    const child = await forkAndCold(loaded, f.raw)
-    for (const [subject, raw, prefix] of [[f, f.raw, ""], [loaded, f.raw, ""], [child, child.raw, "child-"]] as const) {
+    // CP-ctx-074 R2: the v1 graph-fork child subject is retired with its projector.
+    for (const [subject, raw, prefix] of [[f, f.raw, ""], [loaded, f.raw, ""]] as const) {
         const live = observe(subject, raw)
         assert.equal(live.replay.activeBlocks.size, 2)
         const actual = live.model.find((m) => m.info.id === `${prefix}P`)!.parts

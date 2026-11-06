@@ -13,7 +13,6 @@ import { ensureEnrolledContextAwarenessPolicy } from "../lib/config.js"
 import { loadSessionState, saveSessionState, snapshotPersistedSessionState, savePersistedSessionState } from "../lib/state/persistence.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
 import { createSessionDeletedHandler } from "../lib/session-delete.js"
-import { projectGraphAndCold } from "./cp054-projected-fork-fixture"
 import { buildOrdinaryCounterEpoch, GUARDED_STRUCTURE_REVISION, LEGACY_STRUCTURE_REVISION, parseOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import { LEGACY_BODY_COUNTER, LEGACY_BODY_PROFILE_ID } from "../lib/accounting/legacy-body-counter.js"
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
@@ -1048,25 +1047,7 @@ describe("CP053 graph projection and lifecycle; R47 copied-reading replacement",
     // host-v2-r47-fork-units "Core whole-unit positive" / "partial-unit negative"
     // and accounting-kernel's two R76 high-clock/actual-credit witnesses exercise
     // the actual Core/lifecycle/read replacement. M3 legacy conversion is separate.
-    for (const withBinding of [true, false]) for (const completeMap of [true, false]) {
-        it(`KERNEL ${withBinding ? "bound" : "unbound"} source / ${completeMap ? "present" : "missing"} reading part preserves the retained graph`, async () => {
-            const e = await bound()
-            seedCurrentOutputRepresentation(e.state, { callId: "retained" })
-            e.state.accumulationAnchor = 12_000
-            e.state.contextAwareness.postManagementBaseline = { active: true, baselineCount: 40_000,
-                baselineUsagePct: 4, anchorMessageId: "tool-owner", anchorCreatedAt: 200, overflowReasoningCarry: 17 }
-            if (!withBinding) e.state.acceptedReadingBinding = null
-            const sourceReading = structuredClone(e.reading)
-            if (!completeMap) sourceReading.parts = []
-            const sourceOwner = message(e.state, A, "tool-owner", 200, null)
-            delete sourceOwner.info.tokens
-            sourceOwner.parts.push({ id: "retained-part", type: "tool", callID: "retained", tool: "read",
-                state: { status: "completed", input: {}, output: "retained body", time: { start: 201, end: 202 } } })
-            const child = await projectGraphAndCold({ state: e.state, config, logger }, [sourceReading, sourceOwner])
-            assert.equal("retained" in child.state.outputAuthority.outputs.revisions, true)
-            assert.equal("retained" in e.state.outputAuthority.outputs.revisions, true)
-        })
-    }
+    // CP-ctx-074 R2 retired the four KERNEL graph-projection cases with the v1 projector.
     it("compaction clears observations but retains accepted count identity; whole reset clears both", async () => {
         const e = await bound()
         const accepted = e.state.acceptedReadingBinding

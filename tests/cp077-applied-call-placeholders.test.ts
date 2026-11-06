@@ -7,7 +7,7 @@ import ts from "typescript"
 import { resolve, dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { applyDeclarations } from "./cp065-barrier-replica"
-import { cold, projectedForkAndCold as forkAndCold, toolPart } from "./cp054-production-fixture"
+import { cold, toolPart } from "./cp054-production-fixture"
 import { fixture, render, compress, distill, execute, findTool, SUMMARY, DISTILLATION, appendText, appendExecute } from "./cp077-fixture"
 import { appliedCallKey, deriveAppliedCallIndex, withAppliedCallPlaceholders, applyAppliedCallPlaceholders,
     appliedSummaryPlaceholder, APPLIED_DISTILLATION_PLACEHOLDER, buildRawMessageIndex,
@@ -286,18 +286,9 @@ describe("CP077 E1 — application and presentation", () => {
         assert.ok(after.some((m) => m.info.id === "R1"))
     })
 
-    it("T-11 graph projection remaps author IDs; Core reduced-carry replacement is separately mapped", async () => {
-        // R47: normal arm is pure graph/cold. The deleted sidecar reduced-carry ARM
-        // is replaced by "R47 Core partial-unit negative" in host-v2-r47-fork-units:
-        // actual Core fork/lifecycle/read drops whole units without a phantom graph.
-        // R76 accounting tests cover copied-binding normalization/own credit. No
-        // claim that this projector is Core custody or that M3 degraded loss is waived.
-        const f = fixture()
-        await compress(f); await execute(f)
-        const forked = await forkAndCold(f, f.raw)
-        assert.equal(input(render(forked, forked.raw)).content.summary, cp)
-        assert.equal((forked.state.outputAuthority.records[0] as any).authoredKey.partId, "child-p-compress-call")
-    })
+    // T-11 (v1 graph-fork author-ID remap) retired with the projector, CP-ctx-074 R2. ICM 3.x
+    // forks through Core's remap; the reduced-carry replacement is "R47 Core partial-unit
+    // negative" in host-v2-r47-fork-units, and R76 accounting tests cover copied bindings.
 
     it("T-12 keyless legacy and degraded evidence cannot identify an author", async () => {
         const f = fixture()

@@ -1,11 +1,9 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
-import { projectGraphAndCold } from "./cp054-projected-fork-fixture.js"
-import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { deriveExactCandidateTopology, buildValidatedExactCandidateRecord } from "../lib/state/exact-candidate-topology.js"
-import { candidateIntegrity } from "../lib/state/output-authority-candidate-graph.js"
+import { candidateIntegrity, validateOutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph.js"
 import { computeHistoricalV6RecordIntegrity } from "../lib/state/output-authority-historical-v6.js"
 import { CandidateSidecarTransaction } from "../lib/state/output-authority-transaction-candidate.js"
 import { historicalV6Snapshot, makePreCutoverOutputSidecar } from "./output-authority-fixtures.js"
@@ -15,8 +13,9 @@ function message(id: string, calls: string[] = []): any {
 }
 
 // R47 retires the custody writer's warning/toast-after-sidecar-publish assertions. Native
-// whole-unit positive/negative replacement: host-v2-r47-fork-units.test.ts. These four cases
-// retain the real historical conversion and graph projection/cold-loader duties; not Core copy.
+// whole-unit positive/negative replacement: host-v2-r47-fork-units.test.ts. CP-ctx-074 R2 removed
+// the v1 graph-fork projector these cases fed; they retain the real historical conversion and the
+// source graph's validation after host cleanup, which that projector checked first.
 for (const historical of [false, true]) for (const partial of [false, true]) test(`kernel projection ${historical ? "recorded-v6" : "current"}: ${partial ? "missing output occurrences" : "ordinary carry"}`, async () => {
     const originalRaw = [message("source-parent", ["kept", "effect", "independent"]), message("source-remove"), message("source-author", ["author"]), message("source-execute", ["execute"])]
     const rawIndex = buildRawMessageIndex(originalRaw)
@@ -49,8 +48,7 @@ for (const historical of [false, true]) for (const partial of [false, true]) tes
     // Real host cleanup may remove body occurrences while the exact record remains valid.
     const raw = structuredClone(originalRaw)
     if (partial) raw[0].parts = raw[0].parts.filter((part: any) => part.callID === "independent")
-    const logger: any = { info() {}, debug() {}, error() {}, warn() {}, forSession() { return this } }
-    const child = await projectGraphAndCold({ state: source, config: deepCloneConfig(defaultConfig), logger }, raw)
-    assert.equal(child.state.outputAuthority.records.length, 1)
+    const replay = validateOutputAuthorityCandidateGraph(source.outputAuthority, buildRawMessageIndex(raw))
+    assert.deepEqual([...replay.activeBlocks.keys()], [1])
     assert.equal(source.outputAuthority.records.length, 1)
 })

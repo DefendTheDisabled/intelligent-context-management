@@ -4,7 +4,6 @@ import assert from "node:assert/strict"
 import {
     CanonicalSerializationError,
     computeBoundFingerprint,
-    computeForkMappingFingerprint,
     computeOrderedPartIdsFingerprint,
     computeOriginMigrationFingerprint,
     computeRecordIntegrityFingerprint,
@@ -431,20 +430,6 @@ describe("fingerprints", () => {
             )
         })
 
-        it("fork-map-v1", () => {
-            assert.equal(
-                computeForkMappingFingerprint({
-                    sourceSessionId: "s",
-                    targetSessionId: "t",
-                    sourceForkBoundary: { lastCopiedMessageId: "m9" },
-                    messageIDMap: { a: "A" },
-                    partIDMap: { p: "P" },
-                    copiedCallIDs: ["c1"],
-                }),
-                "f87ace456ebb829419921f12e67123255fffe4b7f2619bb4a30cde0627dccf3b",
-            )
-        })
-
         it("summary-v1 and ordered-parts-v1", () => {
             assert.equal(
                 computeStoredSummaryFingerprint("[Compressed conversation b1]"),
@@ -756,49 +741,6 @@ describe("fingerprints", () => {
             ],
         })
         assert.notEqual(one, three)
-    })
-
-    it("fork mapping fingerprint is independent of map iteration order", () => {
-        const a = computeForkMappingFingerprint({
-            sourceSessionId: "s",
-            targetSessionId: "t",
-            sourceForkBoundary: { lastCopiedMessageId: "m9" },
-            messageIDMap: new Map([
-                ["b", "B"],
-                ["a", "A"],
-            ]),
-            partIDMap: {},
-            copiedCallIDs: ["z", "a"],
-        })
-        const b = computeForkMappingFingerprint({
-            sourceSessionId: "s",
-            targetSessionId: "t",
-            sourceForkBoundary: { lastCopiedMessageId: "m9" },
-            messageIDMap: { a: "A", b: "B" },
-            partIDMap: new Map(),
-            copiedCallIDs: ["a", "z"],
-        })
-        assert.equal(a, b)
-    })
-
-    it("fork mapping distinguishes an absent optional from a present one", () => {
-        const without = computeForkMappingFingerprint({
-            sourceSessionId: "s",
-            targetSessionId: "t",
-            sourceForkBoundary: { lastCopiedMessageId: "m9" },
-            messageIDMap: {},
-            partIDMap: {},
-            copiedCallIDs: [],
-        })
-        const with_ = computeForkMappingFingerprint({
-            sourceSessionId: "s",
-            targetSessionId: "t",
-            sourceForkBoundary: { lastCopiedMessageId: "m9", lastCopiedPartId: "p1" },
-            messageIDMap: {},
-            partIDMap: {},
-            copiedCallIDs: [],
-        })
-        assert.notEqual(without, with_)
     })
 })
 

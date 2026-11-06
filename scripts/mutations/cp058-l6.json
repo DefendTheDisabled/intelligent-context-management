@@ -151,18 +151,6 @@
       ]
     },
     {
-      "id": "dp",
-      "description": "CP 5.6 POPULATION (d) - THE REDUCED-CARRY ROUTE IS UNREACHABLE. The candidate exact arm stops raising `CompressionMappingUnavailableError` when a carried record's anchor was not copied, so a fork whose source had its anchor reverted out of host history takes the ORDINARY path and projects a record whose anchor the child does not contain. The reduced-carry machinery then never runs at all. THE REACHABILITY HALF, and it is the half that needed proving: plan 7.51 item 4 recorded that `forkAndCold` arms nothing, which was true of a whole-copy fork and left the entire reduced path unexercised by any test. This row is what establishes the landed leaf actually drives that route rather than asserting properties of a path it never entered - if the leaf passed with this mutation applied, it would be measuring an ordinary fork.",
-      "file": "lib/state/output-authority-graph-fork.ts",
-      "find": "            if (remapCommitBoundary(outer.commit, input, target) && !input.messageIDMap[outer.anchorMessageId]) throw new CompressionMappingUnavailableError(\"exact compression anchor message was not copied\")",
-      "replace": "            if (false) throw new CompressionMappingUnavailableError(\"exact compression anchor message was not copied\")",
-      "type": "type-1",
-      "expectKills": [
-        "REDUCED CARRY: a reverted anchor drives the real handler down `fork.ts:136`, and the child arms full projection",
-        "RELEASE: the same child earning its own reading stands the correction down, and the projection FALLS"
-      ]
-    },
-    {
       "id": "dq",
       "description": "THE AUDIT'S `audit-ext` SHAPE, PROMOTED TO A STANDING ROW. Identical to `dd` in file, target, shape and site - `sessionBoundCounter`'s `count` AND `countBatch` - with ONE variable changed: the legacy counter is reached REGISTRY-EXTERNALLY, from the frozen module constant, instead of through `state.ordinaryCounters`. `LEGACY_ONLY_REGISTRY.legacy` IS `LEGACY_BODY_COUNTER`, so this restores exactly the defect `dd` restores: a universal second Claude-2 count on every ordinary count on every route. At the audited tip it killed ZERO of 4,352 while `dd` killed 6, which is the measurement that motivated the whole fixes round. NOTE WHICH INSTRUMENT RETIRES IT, because the brief predicted the other one: the sentinel's route-2 extension CANNOT see this - a registry swap reaches nothing when there is no registry in the path - so the kill comes from the source census, which flags the new unsanctioned `.legacy` read in a function no sanction governs.",
       "file": "lib/state/ordinary-accounting.ts",
