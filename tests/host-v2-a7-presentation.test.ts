@@ -44,6 +44,7 @@ import { validateOutputAuthorityCandidateGraph } from "../lib/state/output-autho
 import { isSummaryCompaction } from "../lib/host/v2/source"
 import { isForkRegionRestoration } from "../lib/host/v2/fork-regions"
 import { holdFakeFloorWindow } from "./host-v2-floor-window-fixture"
+import { observeManagementTools } from "../lib/host/v2/management-capabilities"
 
 const tool = (call: string, name: string, input: object = {}) => ({ type: "tool", id: call, name,
     state: { status: "completed", input, content: [{ type: "text", text: "completed" }] },
@@ -1184,7 +1185,9 @@ for (const change of ["dependency update", "affecting insert", "unrelated insert
         const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex: true,
             wrapChangesRevision: (next) => async (input) => {
                 const value = await next(input)
-                // The first capture is the restore's index build; the second is R-89's own.
+                // The first capture is R-89's own (withholding runs before the restore selection); the
+                // second is the index build inside R-89's read, before its census: so the change lands
+                // between R-89's capture and its dependency read.
                 if (++captures === 2) {
                     if (change === "dependency update") {
                         const callback = h.core.drive.snapshot().rows.find((row) => row.message.id === id("callback"))!.message as any
@@ -1212,6 +1215,58 @@ for (const change of ["dependency update", "affecting insert", "unrelated insert
             assert.equal(h.calls.view, 0, "requalified once, then quiet")
         } finally { await h.close() }
     })
+
+test("S2 R89 first pull: a lagging index (an old omitted row gained a task launch before R-89's capture) serves R-89 the fresh row; R-89 decides as the full read does", async () => {
+    const binding = setHostToolBinding(V2_HOST_BINDING)
+    const outcomes: unknown[] = []
+    try {
+        for (const rowIndex of [true, false]) {
+            const { t, original } = await regionWithholding()
+            const body = t.fake.drive.snapshot().rows.find((row) => row.message.id === id("body"))!
+            // No live withholding yet, so the index is built by an earlier management render, not by R-89.
+            await commit(t.fake, [], ["region-wh"])
+            // The old row is omitted, so a stale skeleton would be served unless the index catches up.
+            await commit(t.fake, [{ id: "s2-old-omit", kind: "omit", intervals: [{ lo: body.seq, hi: body.seq }], meta: { v: 2, kind: "floor" } } as CoreRecord])
+            const demanded: string[][] = []
+            let mutated = false
+            const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex,
+                wrapBodies: (next) => async (...args) => { if (args[1] && mutated) demanded.push([...args[1]]); return next(...args) } })
+            try {
+                const f = await h.prepare(t.reading), entry = h.owner.sessions.get(f.sessionID)!
+                entry.policy!.contextAwareness.managementPhaseActive = true
+                const event = h.event("s2_render")
+                observeManagementTools(event, entry.policy!, h.config)
+                await h.services.reconcile(event, f, entry, { isNewTurn: false })
+                entry.policy!.contextAwareness.managementPhaseActive = false
+                if (rowIndex) assert.equal(h.services.rowIndex!.entries(SESSION)!.get(id("body"))!.toolDemand, false, "the index exists, built before the change")
+                // Lagging index: the old omitted row gains a native task launch after the index's last refresh.
+                const old = h.core.drive.snapshot().rows.find((row) => row.message.id === id("body"))!.message as any
+                const launch = tool("call_s2_late_launch", "subagent")
+                ;(launch.state as any).metadata = { status: "running", sessionID: "ses_a7_native_child" }
+                old.content.push(launch)
+                mutated = true
+                // Withholding becomes live: the next preparation is R-89's first pull (no cursor).
+                const before = h.commits.length
+                await commit(h.core, [{ id: "region-wh2", kind: "replace", target: { messageID: id("callback") }, field: "text", recoverable: true,
+                    value: envelope(buildOverflowRegionReplacementNotice(original)), meta: { v: 2, kind: "withholding", tier: "storage-only",
+                        withheldTokens: original.estimatedTokens, counter: activeOrdinaryCounter(t.slot.policy!).profileId,
+                        withholdingLocator: withholdingLocatorDigest(original) } }])
+                await h.prepare(t.reading)
+                if (rowIndex) {
+                    assert.ok(h.s14.captures >= 2, "R-89's first pull captured instead of reading the whole history")
+                    assert.ok(demanded.some((list) => list.includes(id("body"))), "the changed old row's fresh body reached R-89's read")
+                    assert.equal(h.services.rowIndex!.entries(SESSION)!.get(id("body"))!.toolDemand, true, "the index caught up before serving R-89")
+                    assert.equal(h.services.rowIndex!.stats().fallbacks, 0)
+                }
+                h.clearCalls()
+                await h.prepare(t.reading)
+                outcomes.push({ commits: h.commits.slice(before).map((batch) => ({ records: batch.records.map((record) => record.id), retire: batch.retire ?? [] })),
+                    quietAfter: h.calls.allBodies })
+            } finally { await h.close() }
+        }
+        assert.deepEqual(outcomes[0], outcomes[1], "R-89's decisions with the lagging index equal the full read's")
+    } finally { binding() }
+})
 
 test("S2 R89 first pull: launch rows outside the dependencies are stamped, so the publication fence keeps its cursor", async () => {
     const binding = setHostToolBinding(V2_HOST_BINDING)
