@@ -360,10 +360,10 @@ const ABSENT_REJECT = (ref: string): string =>
  * The refusal of an identity-ambiguous compound ref, or null when the ref is not ambiguous.
  *
  * It uses compress `preserve`'s form, `ambiguous, N candidates`. When exactly one sibling minted
- * the fragment, it also names the ref that resolves to that output alone (`unambiguousFragment`):
- * that sibling is the output `enumerate` listed under the ref, and an exact-raw capture has made
- * its minted ref unusable. Identical stripped twins have two minters, and a typed ambiguous
- * fragment has none, so neither names one.
+ * the fragment, that sibling is the output `enumerate` listed under the ref, and an exact-raw
+ * capture has made its minted ref unusable. The refusal then also names the ref that resolves to
+ * that output alone, when `unambiguousFragment` finds one. Identical stripped twins have two
+ * minters, and a typed fragment no sibling minted has none, so neither names one.
  */
 function ambiguousRefReject(ref: string, resolver: ToolOutputRefResolver): string | null {
     const parent = resolver.resolveParent(ref)
