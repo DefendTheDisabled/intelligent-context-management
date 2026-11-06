@@ -52,6 +52,11 @@ import {
     owningRequestMatchesReading,
 } from "../state/reading-provenance"
 
+/** v1's stale-epoch refusal (V `lib/tools/execute.ts:132,182`) plus its way out (ruling 5, epochq): only re-staging
+ * stamps the current epoch, so name the agent's command for clearing the stale queue. v1 takes the hint later. */
+export const STALE_EPOCH_REFUSAL = "Queued management was staged under a different ordinary counter epoch; queue retained. " +
+    "Run `icm-cmd queue-clear`, then stage again the operations you still want."
+
 const EXECUTE_MANAGEMENT_DESCRIPTION = loadPrompt("execute-management-tool-spec")
 
 interface ExplicitQueueCandidate {
@@ -132,11 +137,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     "Current request and accepted ordinary reading use different model identities; queue retained.",
                 )
             }
-            if (hasStaleOrdinaryEpochOperation(state)) {
-                throw new Error(
-                    "Queued management was staged under a different ordinary counter epoch; queue retained.",
-                )
-            }
+            if (hasStaleOrdinaryEpochOperation(state)) throw new Error(STALE_EPOCH_REFUSAL)
 
             state.lastManagementSucceeded = false
             // F-6 — a degrade is DECIDED inside `prepare` but only becomes a real capability
@@ -178,11 +179,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             "Current request and accepted ordinary reading use different model identities; queue retained.",
                         )
                     }
-                    if (hasStaleOrdinaryEpochOperation(state)) {
-                        throw new Error(
-                            "Queued management was staged under a different ordinary counter epoch; queue retained.",
-                        )
-                    }
+                    if (hasStaleOrdinaryEpochOperation(state)) throw new Error(STALE_EPOCH_REFUSAL)
                 }
 
                 // CP-038 §2.14 / DD-61 `required` half — ML-3 COMPLETE: prepare → persist →

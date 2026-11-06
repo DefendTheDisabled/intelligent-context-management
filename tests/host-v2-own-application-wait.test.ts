@@ -127,7 +127,7 @@ test("own application still running at the bound: neutral answers, never a faili
 /** Capacity entry at the row (18200 of a 20000 window, management at 90%), as nativeAutonomousPhase. The own
  * application runs from before the row: its preRender skips. It stops while the capture waits ("capture"), or
  * only once a management tool waits ("tool"), the capture having been deferred. */
-async function entryRow(mode: "none" | "capture" | "tool", viaBeforeTool = true) {
+async function entryRow(mode: "none" | "capture" | "tool" | "late", viaBeforeTool = true) {
     const h = await createA3Fixture({ carrier: "allow", initialTotal: 18200, captureWaitMs: 40,
         model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
         change(config) {
@@ -136,10 +136,23 @@ async function entryRow(mode: "none" | "capture" | "tool", viaBeforeTool = true)
             config.contextAwareness.overflowProtection.operationalRoom = 1000
         } })
     h.window(20000)
-    const own = mode === "none" ? undefined : ownApplication(h, mode === "capture" ? 2 : 3)
+    let own = mode === "none" || mode === "late" ? undefined : ownApplication(h, mode === "capture" ? 2 : 3)
+    if (mode === "late") {
+        // It begins inside the preparation, after the wait: an inner gate declines the rest of it.
+        const original = h.services.accounting.preRender!
+        h.services.accounting.preRender = async (facts) => {
+            h.services.accounting.preRender = original
+            own = ownApplication(h)
+            return original(facts)
+        }
+    }
     const from = h.logs.length
     const preparing = h.prepare("msg_wait_entry")
-    if (own && mode === "capture") { await own.waited; own.app.finish() }
+    if (mode === "capture" || mode === "late") {
+        while (!own) await new Promise((done) => setImmediate(done))
+        await own.waited
+        own.app.finish()
+    }
     await preparing
     const deferred = h.logs.slice(from).some((log) => log.message === "ICM row capture deferred behind its own running application")
     const phaseAtRequest = h.state().contextAwareness.managementPhaseActive
@@ -164,8 +177,12 @@ async function entryRow(mode: "none" | "capture" | "tool", viaBeforeTool = true)
 test("a management tool during a running own application waits, runs its row's deferred capture, and succeeds where the undeferred row does", { timeout: 60_000 }, async () => {
     const control = await entryRow("none")
     const waited = await entryRow("capture")
+    const late = await entryRow("late")
     const deferred = await entryRow("tool")
     try {
+        assert.equal(late.deferred, false)
+        assert.equal(late.phaseAtRequest, true, "a preparation declined from inside reran at the capture, once the application stopped")
+        assert.deepEqual(late.policy, control.policy)
         assert.equal(waited.deferred, false, "the capture waited the application out")
         assert.equal(waited.phaseAtRequest, true, "it decided on this request's own preparation, run once the application stopped")
         assert.match(String(waited.result), /^Queued prune/)
@@ -179,7 +196,7 @@ test("a management tool during a running own application waits, runs its row's d
         assert.deepEqual(deferred.policy, control.policy, "the deferred capture made the undeferred row's decision")
         assert.ok(deferred.h.writes.some((write) => write.key === "prep:msg_wait_entry"), "its notice took the stored carrier")
         assert.equal(deferred.h.core.drive.status().status, "active")
-    } finally { await control.h.close(); await waited.h.close(); await deferred.h.close() }
+    } finally { await control.h.close(); await waited.h.close(); await late.h.close(); await deferred.h.close() }
 })
 
 test("CONTROL: a management tool that does not wait first meets the deferred row's absent policy", { timeout: 60_000 }, async () => {

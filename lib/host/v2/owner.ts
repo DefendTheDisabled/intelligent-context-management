@@ -254,7 +254,11 @@ export function createIcmV2Owner(
                 ready()
                 if (currentFacts.get(facts.sessionID) !== facts) return
                 try { await prepare() }
-                catch (error) { declined("preRender", facts.sessionID, error) }
+                catch (error) {
+                    // Declined by one that began after the wait: keep the work for this request too.
+                    declined("preRender", facts.sessionID, error)
+                    if (currentFacts.get(facts.sessionID) === facts) skippedPreparations.set(facts.sessionID, { facts, run: prepare })
+                }
             })
             if (cold || refresh) {
                 coldPreparations.set(facts.sessionID, call)
@@ -336,7 +340,10 @@ export function createIcmV2Owner(
             if (!runtimeReady || closing || currentFacts.get(sessionID) !== skipped.facts) return undefined
             return timed("preRender", async () => {
                 try { await skipped.run() }
-                catch (error) { declined("preRender", sessionID, error) }
+                catch (error) {
+                    declined("preRender", sessionID, error)
+                    if (currentFacts.get(sessionID) === skipped.facts) skippedPreparations.set(sessionID, skipped)
+                }
             })
         },
         claimContextPreparation(event: Pick<PreRenderFacts, "sessionID" | "agent" | "model">): boolean {

@@ -10,6 +10,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createA3Fixture, model, usage, type A3Fixture } from "./host-v2-a3-phaseb-fixture"
 import { beginIcmApplication, IcmV2ReadinessDeclined } from "../lib/host/v2/state-commit"
+import { STALE_EPOCH_REFUSAL } from "../lib/tools/execute"
+import { execFileSync } from "node:child_process"
 import { createIcmV2Accounting } from "../lib/host/v2/accounting"
 import { handleQueueClear } from "../lib/commands/queue-clear"
 import { pinnedV1 } from "./instruments/icm3-pinned-v1"
@@ -17,7 +19,9 @@ import { setup as accountingSetup, id, request, logger } from "./instruments/icm
 import { decodeIcmV2State, encodeIcmV2State, type IcmV2State } from "../lib/host/v2/state"
 import type { Snapshot } from "../.c0/packages/core/test/acf/context/fake"
 
-const STALE = "Queued management was staged under a different ordinary counter epoch; queue retained."
+// v1's refusal (V `lib/tools/execute.ts:132,182`), then ruling 5's way out.
+const V1_STALE = "Queued management was staged under a different ordinary counter epoch; queue retained."
+const STALE = STALE_EPOCH_REFUSAL
 
 /** Pinned v1: its unconditional producer records every request; its derivation names each reading's epoch. */
 async function v1Epochs(h: A3Fixture, requests: readonly string[], readings: readonly string[]) {
@@ -160,6 +164,12 @@ test("epoch: with no prior preparation, a declined project still records the req
     const expected = await v1Observation(t.f.sessionID, id("cold"), t.f)
     assert.ok(expected)
     assert.deepEqual(t.slot.policy!.ordinaryRequestObservations.get(id("cold")), expected)
+})
+
+test("epoch: the stale refusal is v1's text plus the command that recovers", () => {
+    const v1 = execFileSync("git", ["-C", process.env.ICM_V1_PHASE_ORACLE!, "show", "7e205dda:lib/tools/execute.ts"], { encoding: "utf8" })
+    assert.equal(v1.split(JSON.stringify(V1_STALE)).length - 1, 2, "canonical v1 refuses with exactly this text at both sites")
+    assert.equal(STALE, `${V1_STALE} Run \`icm-cmd queue-clear\`, then stage again the operations you still want.`)
 })
 
 // The path out of a genuine epoch change is v1's: execute refuses and retains; queue-clear, then re-stage.
