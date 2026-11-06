@@ -32,10 +32,40 @@ export function assertIcmReady(context: object, sessionID: string, entry?: objec
     if (pendingApplications(context, sessionID, entry).some((pending) => pending.running || !admitSuspended))
         throw new IcmV2ReadinessDeclined("ICM application settlement is pending; this contribution was declined before publication")
 }
-/** Whether this session's own ICM application is running now: callers wait only then, so an ordinary
- * request keeps its synchronous ordering. */
+/** O1 review F1: a revert's notice-receipt decision still reading its rows. Hooks and tools wait for it
+ * exactly as for a running application, so no preparation spends notice cadence the decision may re-arm.
+ * Waiting only: it declines no commit (assertIcmReady does not see it). */
+const receiptDecisions = new WeakMap<object, Pick<IcmV2Application, "running" | "stopped">>()
+export function holdIcmReceiptDecision(entry: object): () => void {
+    let running = true, done!: () => void
+    const hold = { get running() { return running }, stopped: new Promise<void>((resolve) => { done = resolve }) }
+    receiptDecisions.set(entry, hold)
+    return () => {
+        running = false
+        if (receiptDecisions.get(entry) === hold) receiptDecisions.delete(entry)
+        done()
+    }
+}
+/** Review F1-R1/F2: a row capture that awaited across the start of a receipt decision settles it before
+ * spending the policy that decision may re-arm, as the synchronous seq decision is already applied by
+ * then: after each capture await that precedes such a mutation (observation, driver-services reconcile
+ * before the phase applier, request-driver before injection). Undefined, with no await, when none is
+ * held: ordinary ordering is unchanged. Unbounded, since the decision releases after its own bounded read. */
+export function settleIcmReceiptDecision(entry: object | undefined): Promise<void> | undefined {
+    if (!entry || !receiptDecisions.get(entry)?.running) return undefined
+    return (async () => {
+        for (let held = receiptDecisions.get(entry); held?.running; held = receiptDecisions.get(entry)) await held.stopped
+    })()
+}
+const pendingWaits = (context: object | undefined, sessionID: string, entry: object | undefined) => {
+    const decision = entry && receiptDecisions.get(entry)
+    const pending: Pick<IcmV2Application, "running" | "stopped">[] = pendingApplications(context, sessionID, entry)
+    return decision ? [...pending, decision] : pending
+}
+/** Whether this session's own ICM application (or a revert's receipt decision) is running now: callers
+ * wait only then, so an ordinary request keeps its synchronous ordering. */
 export const icmApplicationRunning = (context: object | undefined, sessionID: string, entry: object | undefined) =>
-    pendingApplications(context, sessionID, entry).some((pending) => pending.running)
+    pendingWaits(context, sessionID, entry).some((pending) => pending.running)
 /** A hook waits behind ICM's own running application for at most this share of its Core budget,
  * leaving the rest for its own work: the wait must never itself cost Core's timeout. */
 export const ICM_HOOK_WAIT_SHARE = 0.5
@@ -44,13 +74,14 @@ export const ICM_HOOK_WAIT_SHARE = 0.5
 export const ICM_CAPTURE_WAIT_MS = 1000
 /**
  * Wait, at most `ms`, for this session's RUNNING ICM application to stop: v1 ran every tool and
- * transform after the lane's application, and a v2 one can still run after a late hook. True when
- * none runs (absent, finished or suspended); false when one still runs at the bound.
+ * transform after the lane's application, and a v2 one can still run after a late hook. A revert's
+ * receipt decision counts as running here (review F1). True when none runs (absent, finished or
+ * suspended); false when one still runs at the bound.
  */
 export async function awaitIcmApplication(context: object | undefined, sessionID: string, entry: object | undefined, ms = Infinity): Promise<boolean> {
     const deadline = performance.now() + ms
     for (;;) {
-        const running = pendingApplications(context, sessionID, entry).find((pending) => pending.running)
+        const running = pendingWaits(context, sessionID, entry).find((pending) => pending.running)
         if (!running) return true
         const left = deadline - performance.now()
         if (!(left > 0)) return false
@@ -58,7 +89,7 @@ export async function awaitIcmApplication(context: object | undefined, sessionID
         const expired = new Promise<boolean>((done) => { if (left !== Infinity) timer = setTimeout(done, left, true) })
         const late = await Promise.race([running.stopped.then(() => false), expired])
         if (timer !== undefined) clearTimeout(timer)
-        if (late) return !pendingApplications(context, sessionID, entry).some((pending) => pending.running)
+        if (late) return !pendingWaits(context, sessionID, entry).some((pending) => pending.running)
     }
 }
 /** Applications begun or resumed per owner entry. One can begin and stop between two looks at `running`, so a
