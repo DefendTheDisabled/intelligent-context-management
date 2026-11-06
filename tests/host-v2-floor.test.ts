@@ -477,6 +477,76 @@ test("M2fix S1 genuine null bind: a keyless staged output takes pinned v1's degr
     assert.equal(t.slot.policy!.lastManagementSucceeded, false, "the separately adopted autonomous flag decision remains")
 })
 
+// FLAG C, the floor half. Pinned v1's binder notes ONE degrade for a keyless counted operation (its
+// compile-invalid entrance); 3.x binds on the floor's valuation clone, so the note reaches live policy
+// (and so the request driver's operator drain) only when Core accepts the batch that applied it.
+for (const accepted of [true, false]) test(`FLAG C floor: a degraded tier-zero batch ${accepted ? "counts pinned v1's one degrade once Core accepts it" : "CONTROL: offered but never accepted counts none"}`, async () => {
+    const t = await setup(), op = await t.stage("small genuine degraded product", "call_body", true), live = t.slot.policy!
+    const before = live.pendingDegradeWarnings
+    const oracle = await pinnedQueueAttempt(t)
+    assert.equal(oracle.bound, null)
+    const v1Noted = oracle.expected.pendingDegradeWarnings - before
+    assert.equal(v1Noted, 1, "pinned v1's binder notes exactly one degrade for this queue")
+    if (accepted) {
+        const outcome = await t.core.drive.floor(await t.inputFor())
+        assert.equal(outcome.floor.accepted, "commit", JSON.stringify(t.logs))
+        assert.equal(live.pendingDegradeWarnings, before, "planning on the clone leaves live policy untouched")
+        await t.project()
+        assert.equal(live.stagedOps.includes(op), false, "the degraded application was adopted")
+        assert.equal(live.pendingDegradeWarnings - before, v1Noted)
+    } else {
+        const offered = await t.floor.floor(await t.inputFor())
+        assert.ok(offered.commit && offered.fallback, "the same degraded tier zero is offered")
+        await t.project()
+        assert.equal(live.stagedOps[0], op)
+        assert.equal(live.pendingDegradeWarnings, before, "an unaccepted degrade never lands")
+    }
+})
+
+// FLAG A. v1's tier zero declines a queue staged under another ordinary counter epoch before it
+// values or binds anything (V `lib/hooks.ts:420-427`): retained whole, overflow withholds, and no
+// degrade is noted, because nothing applies. The expected outcome is pinned v1's own tier zero over the
+// same policy state and messages; the confusable control differs only in the operation's epoch.
+for (const stale of [true, false]) test(stale
+    ? "FLAG A: a stale-epoch queue at the floor is retained whole and withheld, never degraded, as pinned v1's tier zero declines it"
+    : "FLAG A CONTROL: the same queue in the current epoch passes the gate and tier zero applies it", async () => {
+    const t = await setup(), op = await t.stage(), live = t.slot.policy!
+    assert.ok(live.ordinaryCounterEpoch, "an established epoch, so staleness belongs to the operation alone")
+    // Fixture input: the operation was staged under another ordinary counter epoch.
+    if (stale) op.counterEpoch = `${live.ordinaryCounterEpoch}#staged-under-another-epoch`
+    const v1 = await pinnedV1(["lib/hooks.ts", "lib/tools/projection-queue-valuation.ts", "lib/accounting/legacy-body-counter.ts"])
+    const expected = v1.cloneStateForValuation({ ...live, ordinaryCounters: v1.LEGACY_ONLY_REGISTRY })
+    const v1Warnings: { message: string; data: any }[] = []
+    const v1Result = v1.applyQueueOnOverflowPreflight(expected, t.c,
+        { debug() {}, info() {}, error() {}, warn(message: string, data: any) { v1Warnings.push({ message, data }) } },
+        t.slot.queueBasis!.mapped.messages, new Set())
+    const declines = (entries: { message: string; data: any }[]) => entries
+        .filter((entry) => entry.message.includes("stale ordinary counter epoch")).map((entry) => [entry.message, entry.data])
+    assert.equal(declines(v1Warnings).length, stale ? 1 : 0, JSON.stringify(v1Warnings))
+    if (stale) {
+        assert.equal(v1Result, null, "pinned v1 applies nothing")
+        assert.equal(expected.stagedOps.length, 1, "and retains the queue")
+        assert.equal(expected.pendingDegradeWarnings, live.pendingDegradeWarnings, "and notes no degrade")
+    }
+    const logs: { message: string; data: any }[] = []
+    const capture: any = { debug() {}, error() {}, info(message: string, data: any) { logs.push({ message, data }) },
+        warn(message: string, data: any) { logs.push({ message, data }) } }
+    const floor = createIcmV2Floor({ ...t.accounting, context: t.core.domain, getSlot: () => t.slot, config: t.c, logger: capture })
+    const offered = await floor.floor(await t.inputFor())
+    assert.deepEqual(declines(logs), declines(v1Warnings), "the same decline, worded and dispositioned as pinned v1")
+    assert.ok(offered.commit, JSON.stringify(logs))
+    const withholdingOnly = offered.commit.records.every((record) => (record.meta as any)?.kind === "withholding")
+    assert.equal(withholdingOnly, stale, stale ? "no tier-zero record" : "tier zero adds its own records")
+    assert.equal(offered.fallback === undefined, stale, stale ? "nothing planned, so no separate fallback" : "the planned tier zero keeps its fallback")
+    const accepted = await t.core.domain.commit(SESSION, { ...offered.commit, author: { kind: "preparation" } })
+    assert.ok(accepted.ok)
+    const retry = live.turnHasUnresolvedManagementRetry
+    await t.project()
+    assert.equal(live.stagedOps[0] === op, stale, stale ? "the queue is retained whole" : "the applied queue is consumed")
+    assert.equal(live.pendingDegradeWarnings, 0, "no degrade either way: the gate refuses, and the current queue binds")
+    assert.equal(live.turnHasUnresolvedManagementRetry, retry, "a decline is not a failed attempt")
+})
+
 async function excludedQueue(withholding = false, manage = 13, total = 17) {
     const t = await setup(), live = t.slot.policy!, clock = t.core.drive.snapshot().clock
     Object.assign(t.f().capacity, { input: 20000, ceiling: 10000 })
@@ -2939,6 +3009,16 @@ test(qualified ? "R81 PUBLIC qualified GPT mixed-intent normalization retains B'
     } finally { restore() }
 })
 
+/** The floor's own 100 ms budget (`floor.ts`) defers applied-call hides once wall-clock time runs
+ * out, and its quotes return nothing (R67 pins that branch). An edge that asserts the in-budget plan
+ * holds the clock, so machine load cannot choose the branch: under a loaded run this edge planned no
+ * hide H and failed intermittently. Core's own hook budgets use real timers and are unaffected. */
+async function withHeldClock<T>(run: () => Promise<T>): Promise<T> {
+    const held = performance.now()
+    Object.defineProperty(performance, "now", { value: () => held, configurable: true, writable: true })
+    try { return await run() } finally { delete (performance as { now?: unknown }).now }
+}
+
 async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, options: { wholeFrame?: boolean; cold?: boolean } = {}) {
     const restore = setHostToolBinding(V2_HOST_BINDING)
     type Harness = Awaited<ReturnType<typeof servicesHarness>>
@@ -3109,7 +3189,7 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
         assert.equal(beforeFrame.view.messages.some((message) => message.info.id === authorID), !omitAuthor)
         assert.ok(projection.overTrigger, "the real next request must need tier-zero recovery")
         const base = next.loadedRevision
-        const outcome = await core.drive.floor({ sessionID: SESSION, revision: base, tailSeq: tail, mode: "prepare", projected: projection.figure })
+        const outcome = await withHeldClock(() => core.drive.floor({ sessionID: SESSION, revision: base, tailSeq: tail, mode: "prepare", projected: projection.figure }))
         assert.equal(outcome.floor.accepted, "commit", JSON.stringify({ outcome, logs: h.logs }))
         const applied = await core.domain.view(SESSION, { presented: false, bodies: true })
         const head = applied.records.find((record) => !record.retired && (record.meta as any)?.kind === "applied-call" && record.targets.includes(authorID))!

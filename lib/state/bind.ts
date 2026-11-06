@@ -273,9 +273,10 @@ export const COMMIT_BOUNDARY_UNRESOLVED = "Commit boundary unresolved"
  * (`prevention-failed` overflow) raised a user-facing warning while a *permanent* capability
  * loss did not.
  *
- * Routed through `pendingUserWarnings` → `sendIgnoredMessage`, which is user-visible in the
- * TUI and excluded from the model context — so this is operator-facing with no agent-facing
- * change, which is what F-6 recommends and all it recommends.
+ * v1 routed it through `pendingUserWarnings` → `sendIgnoredMessage`, user-visible in the TUI
+ * and excluded from the model context. ICM 3.x drains it in the request driver's `prepared`
+ * hook into the operator warning the overflow warnings use (`host/v2/request-driver.ts`) — still
+ * operator-facing with no agent-facing change, which is what F-6 recommends and all it recommends.
  */
 /*
  * CP-033 B-1 — "The queue applied in full" was true until blocks became manageable, and is now
@@ -313,7 +314,7 @@ export const COMMIT_DEGRADED_USER_WARNING =
  * rule. The CB-4 decline deliberately does NOT call this: it applies nothing, so there is no
  * capability loss to report and raising the operator warning there would be a false positive.
  *
- * The counter is drained once per transform step (`hooks.ts`) into one warning rather than
+ * The counter is drained once per prepared request (v1: per transform step) into one warning rather than
  * one per event. The consequence is a session-level property, identical for every
  * occurrence, so N identical notices in a step would add noise and no information; the debug
  * log keeps the per-event `path`/`reason` detail.

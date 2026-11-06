@@ -22,6 +22,7 @@ import { accumulationAnchorFor } from "./state"
 import type { LifecycleEvent } from "./owner-contract"
 import type { FloorFacts, FloorReceipt } from "./floor"
 import { buildOverflowWarnings } from "../../messages/overflow-protection"
+import { COMMIT_DEGRADED_USER_WARNING } from "../../state/bind"
 
 /** The ACF additions are structural: published stock SDK declarations omit them. */
 export interface IcmV2ContextEvent {
@@ -618,6 +619,14 @@ export function createIcmV2RequestDriver(options: {
             }
             observePreparedPopulation(entry, input)
             await options.accounting.prepared(input)
+            // F-6, v1's per-step drain (V `lib/hooks.ts:3068-3080`): degrades counted by explicit
+            // execute or by an accepted floor batch become ONE operator warning, on the channel the
+            // overflow warnings use, never in the model's context.
+            if (current(input.sessionID, entry, state) && state.pendingDegradeWarnings > 0) {
+                logger(input.sessionID).debug("Degraded commit reported to the operator", { events: state.pendingDegradeWarnings })
+                state.pendingDegradeWarnings = 0
+                void options.warn(COMMIT_DEGRADED_USER_WARNING)
+            }
             await snapshot
         },
     }
