@@ -355,3 +355,58 @@ test("epoch R-92: a fork child never trusts its parent's copied binding, as v1; 
         assert.equal(restarted.state().stagedOps.length, 0, `the child's queue staged after its restart was applied: ${result}`)
     } finally { await restarted.close() }
 })
+// F3 (fresh review, b38778f5): CP-ctx-068 R1 infers a restored binding's continuity only when every stored reading
+// between the saved one and the selected one carries the saved model (V lib/state/reading-provenance.ts:294-340,
+// 374-404 @7e205dda; v1 passes its whole transcript). The process before the restart saved its binding; two
+// tokenized assistant rows completed after that save, which it never accepted: one of model A (CONTROL) or B, then
+// the selected reading, of model A. Pinned v1's own guard over those stored readings is the oracle.
+async function interveningRestart(intermediate: string) {
+    const first = await createA3Fixture()
+    let snapshot: Snapshot, saved: SavedBinding
+    try {
+        first.window(12000)
+        await first.prepare("msg_f3_before_restart")
+        snapshot = structuredClone(first.core.drive.snapshot())
+        saved = decodeIcmV2State(snapshot.state).readingBinding
+    } finally { await first.close() }
+    assert.ok(saved, "PREMISE: the process before the restart saved its accepted binding")
+    const h = await createA3Fixture({ snapshot: snapshot! })
+    const row = (id: string, modelID: string, created: number) => h.append({ id, type: "assistant", agent: "build",
+        model: { providerID: model.providerID, id: modelID }, content: [{ type: "text", text: "work" }], finish: "stop",
+        tokens: usage(9000), time: { created, completed: created + 1 } })
+    row("msg_f3_between", intermediate, 10_000)
+    row("msg_f3_selected", model.id, 11_000)
+    h.core.drive.reading({ assistantMessageID: "msg_f3_selected" as any, tokens: usage(9000) })
+    h.window(12000)
+    await h.prepare("msg_f3_after_restart")
+    // Pinned v1: its restore of the same saved evidence (V state.ts:548-581), then its guard over the stored readings.
+    const v1 = await pinnedV1(["lib/state/reading-provenance.ts", "lib/messages/sync.ts", "lib/state/ordinary-counter-epoch.ts"])
+    const state = v1.createSessionState(h.state().ordinaryCounters)
+    state.sessionId = h.sid
+    const binding = v1.validateAcceptedReadingBinding(saved.binding, saved.epoch, h.sid)
+    const counter = binding ? v1.resolveEpochBodyCounter(state, saved.epoch) : null
+    state.acceptedReadingBinding = binding
+    state.ordinaryCounterEpoch = binding && counter && v1.buildOrdinaryCounterEpoch(binding.identity, counter,
+        v1.parseOrdinaryCounterEpoch(saved.epoch)?.structureRevision) === saved.epoch ? saved.epoch : null
+    state.modelLimitsFor = { providerId: model.providerID, modelId: model.id, apiModelId: model.id }
+    const message = (id: string, modelID: string, created: number): any => ({ info: { id, sessionID: h.sid, role: "assistant",
+        providerID: model.providerID, modelID, time: { created }, tokens: { input: 8_999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } },
+        parts: [{ type: "step-finish", id: `${id}#step-finish` }] })
+    const selected = message("msg_f3_selected", model.id, 11_000)
+    const observed = v1.observeReadingCurrency(state, [message("msg_f3_between", intermediate, 10_000), selected],
+        v1.selectProviderReading([selected])!)
+    assert.ok(observed, "v1 derives a currency for the selected reading")
+    return { h, v1: { apiModelId: observed.identity.apiModelId, epoch: observed.epoch } }
+}
+
+for (const [name, intermediate] of [["model A (CONTROL)", model.id], ["model B", "another-model"]] as const)
+test(`epoch R-92 F3: after a restart, a stored reading of ${name} between the saved and the selected one decides continuity as v1`, async () => {
+    const { h, v1 } = await interveningRestart(intermediate)
+    try {
+        assert.equal(h.state().acceptedReadingBinding?.reading.messageId, "msg_f3_selected", "fixture: the selected reading was accounted")
+        assert.equal(v1.apiModelId, intermediate === model.id ? model.id : null,
+            "PREMISE: pinned v1 continues the saved API model only when the reading between agrees")
+        assert.equal(h.state().ordinaryReadingIdentity?.apiModelId ?? null, v1.apiModelId)
+        assert.equal(h.state().ordinaryCounterEpoch, v1.epoch)
+    } finally { await h.close() }
+})

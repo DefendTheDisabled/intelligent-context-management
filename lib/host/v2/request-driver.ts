@@ -24,11 +24,13 @@ import type { FloorFacts, FloorReceipt } from "./floor"
 import { buildOverflowWarnings } from "../../messages/overflow-protection"
 import { COMMIT_DEGRADED_USER_WARNING } from "../../state/bind"
 import { buildUnrenderableBlocksWarning } from "../../state/compress-journal"
-import { awaitIcmApplication, icmApplicationRunning, IcmV2ReadinessDeclined } from "./state-commit"
+import { awaitIcmApplication, icmApplicationRunning, IcmV2ReadinessDeclined, IcmV2CaptureDeferred, ICM_CAPTURE_WAIT_MS } from "./state-commit"
 
-/** The context hook holds its request and Core sets it no budget, so a deadlock must not hang it: past
- * Core's longest ICM budget (lifecycle's 1 s), the row's capture is deferred to a management tool. */
-export const ICM_CAPTURE_WAIT_MS = 1000
+export { ICM_CAPTURE_WAIT_MS }
+/** The prepared row whose response a row's capture observes as its terminal, as of the row's context hook. */
+export interface IcmV2TerminalAt { readonly prepared: string | undefined }
+/** A capture this row deferred behind ICM's own application: the ordinary one or a floor suffix. */
+type Deferred = { suffix: boolean; take: () => Promise<RowDraft> }
 
 /** The ACF additions are structural: published stock SDK declarations omit them. */
 export interface IcmV2ContextEvent {
@@ -122,6 +124,8 @@ export function createIcmV2RequestDriver(options: {
         event: IcmV2ContextEvent,
         facts: PreRenderFacts,
         entry: IcmV2OwnerSession,
+        /** The terminal response as this row's context hook saw it, for a capture run later (F5). */
+        terminalAt?: IcmV2TerminalAt,
     ) => Promise<IcmV2PolicyRender>
     accounting: Pick<OwnerHooks, "project" | "floor" | "prepared"> & Partial<Pick<OwnerHooks, "preRender">>
     /** Already proved by floor.preRender, never proposals, a figure, or prepared.floor. */
@@ -153,7 +157,7 @@ export function createIcmV2RequestDriver(options: {
         IcmV2OwnerSession,
         { id: SessionMessage.ID; value: Promise<RowDraft>; captured?: RowDraft; suffix?: Promise<RowDraft>; ownFloorRevision?: number; warnedFloor?: number
             /** Captures this row deferred past their bound behind ICM's own running application. */
-            deferred: Array<{ suffix: boolean; take: () => Promise<RowDraft> }>; recompute?: Promise<void> }
+            deferred: Deferred[]; recompute?: Promise<void> }
     >()
     // A receipt is an event, not a perpetual reason to publish. Only this numeric watermark
     // crosses rows; the floor owns the bounded proof metadata and no request is retained here.
@@ -258,9 +262,10 @@ export function createIcmV2RequestDriver(options: {
         afterFloor = false,
         retained?: RowDraft["terminal"],
         carried?: RowDraft["terminal"],
+        terminalAt?: IcmV2TerminalAt,
     ) => {
         const state = entry.policy!
-        const rendered = await (afterFloor ? options.reconcileAfterFloor! : options.reconcile)(event, facts, entry)
+        const rendered = await (afterFloor ? options.reconcileAfterFloor!(event, facts, entry) : options.reconcile(event, facts, entry, terminalAt))
         if (!current(event.sessionID, entry, state))
             throw new Error("ICM row capture was superseded")
         const messages = [...rendered.messages]
@@ -393,6 +398,16 @@ export function createIcmV2RequestDriver(options: {
     }
     const deferredDraft = (event: IcmV2ContextEvent, policy: SessionState): RowDraft => ({ id: event.assistantMessageID!, tail: [],
         snapshot: shouldSaveContextSnapshot(options.config.snapshots, policy), storedAttempted: true, persistAttempted: true })
+    /** A capture declined behind ICM's own application before it spent any of the row's policy is deferred
+     * like one past its wait bound (F4): a management tool or the next row runs it. Any other failure
+     * consumes the row. */
+    const deferOrFail = (event: IcmV2ContextEvent, entry: IcmV2OwnerSession, policy: SessionState, frame: { deferred: Deferred[] },
+        retry: Deferred, afterFloor = false) => (error: unknown): RowDraft => {
+        if (!(error instanceof IcmV2CaptureDeferred) || !current(event.sessionID, entry, policy)) return captureFailed(event, entry, policy, afterFloor)(error)
+        frame.deferred.push(retry)
+        logger(event.sessionID).info("ICM row capture deferred behind its own application", { assistantMessageID: event.assistantMessageID, afterFloor })
+        return deferredDraft(event, policy)
+    }
     const captureWait = async (sessionID: Session.ID, entry: IcmV2OwnerSession) => !icmApplicationRunning(undefined, sessionID, entry) ||
         awaitIcmApplication(undefined, sessionID, entry, options.captureWaitMs ?? ICM_CAPTURE_WAIT_MS)
     const persistParts = async (sessionID: Session.ID, entry: IcmV2OwnerSession, state: SessionState, parts: readonly RowDraft[]) => {
@@ -501,12 +516,20 @@ export function createIcmV2RequestDriver(options: {
             // on this request's own capacity and usage facts, never the previous request's.
             const skipped = settled ? options.prepareSkipped?.(event.sessionID) : undefined
             if (skipped) { await skipped; if (!current(event.sessionID, entry, state)) return }
-            const take = () => capture(event, facts, entry, false, undefined, carried).catch(captureFailed(event, entry, state))
-            // Reconcile may have spent a clock before failing. Without proof of
-            // the contrary, consume this row rather than double-spend on retry.
-            row = settled ? { id, ownFloorRevision, value: take(), deferred: [] }
-                : { id, ownFloorRevision, value: Promise.resolve(deferredDraft(event, state)), deferred: [{ suffix: false, take }] }
-            if (!settled) logger(event.sessionID).info("ICM row capture deferred behind its own running application", { assistantMessageID: id })
+            // F5: a capture run later still observes the terminal response this row's context hook saw, not
+            // this request's own row, which its prepared hook makes the latest prepared population.
+            const terminalAt: IcmV2TerminalAt = { prepared: entry.preparedPopulation?.assistantMessageID }
+            // Reconcile may have spent a clock before failing. Without proof of the contrary, consume this
+            // row rather than double-spend on retry; a decline before it spent any (F4) is deferred instead.
+            const frame: NonNullable<typeof row> = { id, ownFloorRevision, value: Promise.resolve(deferredDraft(event, state)), deferred: [] }
+            const take = (): Promise<RowDraft> => capture(event, facts, entry, false, undefined, carried, terminalAt)
+                .catch(deferOrFail(event, entry, state, frame, { suffix: false, take }))
+            if (settled) frame.value = take()
+            else {
+                frame.deferred.push({ suffix: false, take })
+                logger(event.sessionID).info("ICM row capture deferred behind its own running application", { assistantMessageID: id })
+            }
+            row = frame
             drafts.set(entry, row)
         }
         const draft = await row.value
@@ -523,7 +546,8 @@ export function createIcmV2RequestDriver(options: {
             // once-captured event. A retry after P10 failure consumes the same suffix too.
             const failedAttempt = state.turnHasUnresolvedManagementRetry && prepareReceipts.some((receipt) => receipt.tier0Failed)
             const frame = row
-            const take = () => capture(event, facts, entry, true, failedAttempt ? undefined : frame.captured?.terminal).catch(captureFailed(event, entry, state, true))
+            const take = (): Promise<RowDraft> => capture(event, facts, entry, true, failedAttempt ? undefined : frame.captured?.terminal)
+                .catch(deferOrFail(event, entry, state, frame, { suffix: true, take }, true))
             frame.suffix = Promise.resolve(deferredDraft(event, state))
             if (icmApplicationRunning(undefined, event.sessionID, entry) && !await captureWait(event.sessionID, entry)) frame.deferred.push({ suffix: true, take })
             else if (current(event.sessionID, entry, state)) frame.suffix = take()

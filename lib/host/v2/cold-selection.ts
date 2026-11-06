@@ -10,7 +10,7 @@ import { computeReconciliation } from "../../messages/sync"
 import { applyContextUsageTransition } from "../../hooks"
 import { applyManagement } from "../../messages/apply-management"
 import { bindCapacity, readingCount, sameAccountingPresentation } from "./accounting-facts"
-import { readAccountingReading } from "./accounting"
+import { currencyEvidence, readAccountingReading } from "./accounting"
 import { mapRows, type StoredRow } from "./evidence"
 import { loadContextRuntime } from "./capability"
 import { enrollmentReading, loadIcmV2State } from "./loaded-state"
@@ -117,7 +117,9 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
         selected.info.time?.created ?? 0, baseline.anchorMessageId, baseline.anchorCreatedAt))) {
         // The actual ordinary kernel, with M2a's defer/no-journal contract. Only the
         // unpublished read-model receives this transition; no live clock or grant changes.
-        const currency = observeReadingCurrency(state, [selected.message], selected)
+        // F3: the restart-continuity guard reads the stored readings since the saved one (`currencyEvidence`).
+        const currency = observeReadingCurrency(state, await currencyEvidence(context, facts.sessionID, state, selected), selected)
+        current()
         if (!currency) throw new IcmV2RestoreSelectionRefusal("ICM restore selection's reading currency is unestablished")
         const limit = state.modelContextLimit
         state.modelContextLimit ??= Infinity

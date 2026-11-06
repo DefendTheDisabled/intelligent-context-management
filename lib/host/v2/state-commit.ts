@@ -20,6 +20,9 @@ export interface IcmV2Application {
 const applications = new WeakMap<object, Map<string, IcmV2Application>>()
 const applyingEntries = new WeakMap<object, IcmV2Application>()
 export class IcmV2ReadinessDeclined extends Error {}
+/** A row capture declined behind ICM's own application BEFORE it spent any of the row's policy: the
+ * driver defers the capture, as past its wait bound, instead of consuming the row (F4). */
+export class IcmV2CaptureDeferred extends IcmV2ReadinessDeclined {}
 const pendingApplications = (context: object | undefined, sessionID: string, entry?: object) =>
     [entry && applyingEntries.get(entry), context && applications.get(context)?.get(sessionID)]
         .filter((pending): pending is IcmV2Application => !!pending)
@@ -36,6 +39,9 @@ export const icmApplicationRunning = (context: object | undefined, sessionID: st
 /** A hook waits behind ICM's own running application for at most this share of its Core budget,
  * leaving the rest for its own work: the wait must never itself cost Core's timeout. */
 export const ICM_HOOK_WAIT_SHARE = 0.5
+/** The context hook holds its request and Core sets it no budget, so a deadlock must not hang it: past
+ * Core's longest ICM budget (lifecycle's 1 s), the row's capture is deferred to a management tool. */
+export const ICM_CAPTURE_WAIT_MS = 1000
 /**
  * Wait, at most `ms`, for this session's RUNNING ICM application to stop: v1 ran every tool and
  * transform after the lane's application, and a v2 one can still run after a late hook. True when

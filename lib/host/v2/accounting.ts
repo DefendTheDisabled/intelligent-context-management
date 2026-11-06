@@ -47,7 +47,7 @@ import { accumulationAnchorFor, readingBindingFor, type IcmV2State } from "./sta
 import type { ProviderReadingSelection } from "../../messages/sync"
 import { createIcmV2SessionState } from "./session-state"
 import { restorePolicyHistory, restoreSavedCurrency } from "./lifecycle"
-import { assertIcmReady, icmApplication, type IcmV2Application } from "./state-commit"
+import { assertIcmReady, icmApplication, IcmV2ReadinessDeclined, type IcmV2Application } from "./state-commit"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { WithholdingPlan } from "./withholding"
 import { readHandoverBoundary, scopeToHandover } from "./handover"
@@ -66,6 +66,8 @@ interface Preparation {
     absorbed?: AccountingInstallation & { delta: unknown; revision: number }
     /** Derived from Core's current stamp on this preparation, never an epoch flag. */
     fullViewRequired?: boolean
+    /** A projection ICM's own application declined keeps this request's own input, for a late floor (F1). */
+    declined?: Parameters<OwnerHooks["project"]>[0]
 }
 type PricingPreparation = Pick<Preparation, "selected" | "inputPrices" | "request" | "inputReadMs" | "installation"> & {
     facts: Pick<PreRenderFacts, "sessionID" | "reading">
@@ -78,6 +80,8 @@ export interface IcmV2Accounting extends Pick<OwnerHooks, "preRender" | "project
     valueApplication: ValueIcmApplication
     valueFloorApplication: ValueIcmApplication
     request(slot: RecordsSession): AccountingRequestData | undefined
+    /** Projects a request whose projection ICM's own application declined, once it has settled (F1). */
+    reproject(slot: RecordsSession): Promise<void>
     tokenQuote(slot: RecordsSession, budgetRemainingMs: number, current?: () => boolean): Promise<AccountingTokenQuote | null>
     quote(slot: RecordsSession, counter: OverflowTokenCounter, remaining: number, current?: () => boolean): Promise<ApplicationCountingObservation | null>
     finishFloor(slot: RecordsSession, after: CountingView, projected: SessionState, delta: AccountingDelta, counter: OverflowTokenCounter, state: IcmV2State, guard?: RemovalAdjustment): { state: IcmV2State; installation?: AccountingInstallation }
@@ -109,6 +113,28 @@ export async function readAccountingReading(context: Pick<ContextDomain, "bodies
     return { message, info: message.info }
 }
 
+/** CP-ctx-068 R1's guard (`readingsBetweenAgree`) requires every stored reading between the saved binding's
+ * reading and the selected one to carry the saved model; v1 hands it the whole transcript. The kernel accounts
+ * one reading row, so while a restored binding can still be inferred to continue (nothing accepted since the
+ * restart, and not that same reading), the guard is given those stored rows: from the saved reading's row (or
+ * the start, when it is gone) up to the selected one, read once. Otherwise only the selected reading (F3). */
+export async function currencyEvidence(context: Pick<ContextDomain, "view" | "bodies">, sessionID: Session.ID,
+    state: Pick<SessionState, "ordinaryReadingIdentity" | "acceptedReadingBinding">, selected: ProviderReadingSelection): Promise<WithParts[]> {
+    const saved = state.acceptedReadingBinding
+    if (state.ordinaryReadingIdentity !== null || !saved || saved.reading.messageId === selected.info.id) return [selected.message]
+    // Unscoped, so the live, cold-selection and valuation readers all judge the same stored readings.
+    const rows = (await context.view(sessionID, { presented: false })).rows
+    const start = rows.findIndex((row) => row.id === saved.reading.messageId)
+    const end = rows.findIndex((row) => row.id === selected.info.id)
+    const ids = rows.slice(Math.max(0, start), end < 0 ? rows.length : end)
+        .flatMap((row) => row.type === "assistant" ? [row.id as SessionMessage.ID] : [])
+    const between = ids.length ? (await context.bodies(sessionID, ids, { presented: false })).flatMap((row) => {
+        const mapped = mapRow(sessionID, row as StoredRow)
+        return mapped ? [mapped] : []
+    }) : []
+    return [...between, selected.message]
+}
+
 /** The messages whose label suffixes the kernel's template growth walk must visit. When no
  * non-anchor label can be owed (the template is already in D, or it does not emit), only the
  * reading's own text labels are priced, so only that message is visited (necessity R7). The
@@ -136,6 +162,11 @@ export function createIcmV2Accounting(options: {
     const preparations = new WeakMap<RecordsSession, Preparation>()
     const strictQuotes = new WeakSet<OverflowTokenCounter>()
     const check = (current?: () => boolean) => { if (current && !current()) throw new Error("ICM request superseded or accounting budget expired") }
+    /** The readiness term of a request's `current` predicate, last in its conjunction. An own application that
+     * began across an await is ICM's own transient state: it declines, typed, as at the hook's entry (rulings
+     * 3-4), where a lost request or presentation still fails as superseded (F2). */
+    const ownReady = (sessionID: string, slot: RecordsSession, admitSuspended = false) =>
+        (assertIcmReady(context, sessionID, slot, admitSuspended), true)
     const policy = (slot: RecordsSession) => {
         if (!slot.policy) throw new Error("ICM accounting requires the lifecycle-owned policy")
         return slot.policy
@@ -200,7 +231,7 @@ export function createIcmV2Accounting(options: {
         else assertIcmReady(context, facts.sessionID, slot)
         const prep: Preparation = { facts, selected: null, prepared: previous?.prepared, heldThrough: previous?.heldThrough, absorbed: previous?.absorbed, inputReadMs: previous?.inputReadMs, inputPrices: previous?.inputPrices ?? new Map() }
         preparations.set(slot, prep); state.nextRequestEstimate = null
-        const current = () => { subject?.operation?.check(); return preparations.get(slot) === prep && (subject !== undefined || !icmApplication(slot)) }
+        const current = () => { subject?.operation?.check(); return preparations.get(slot) === prep && (subject !== undefined || ownReady(facts.sessionID, slot)) }
         const refreshed = subject ? (await repair(slot, subject.view, facts.reading, current), subject.view) :
             await ensureAccountingFacts(context, slot, facts, (message, detail) => logger.debug(message, detail), current)
         check(current)
@@ -233,11 +264,13 @@ export function createIcmV2Accounting(options: {
         } else if (!state.contextAwareness.postManagementBaseline?.active || !isAtOrBeforeAnchor(selected.info.id,
             selected.info.time?.created ?? 0, state.contextAwareness.postManagementBaseline.anchorMessageId,
             state.contextAwareness.postManagementBaseline.anchorCreatedAt)) {
+            const currencyMessages = await currencyEvidence(context, facts.sessionID, state, selected)
+            check(current)
             const limit = state.modelContextLimit
             // Infinity is a local binding sentinel, not a learned host limit.
             state.modelContextLimit ??= Infinity
             try { updateContextUsage(state, { ...config, contextAwareness: { ...config.contextAwareness, enabled: true } },
-                logger, [selected.message], new Set(), false, { selected, deferPhasePolicy: true,
+                logger, [selected.message], new Set(), false, { selected, currencyMessages, deferPhasePolicy: true,
                     resumeUnestablished: state.accumulationNeedsDerive, accumulate: config.contextAwareness.enabled,
                     journalReconciliation: noJournal }) }
             finally { state.modelContextLimit = limit }
@@ -476,10 +509,23 @@ export function createIcmV2Accounting(options: {
     const project: OwnerHooks["project"] = async (input) => {
         const slot = getSlot(input.sessionID), prep = preparations.get(slot)
         await observeRequest(slot, input)
-        // A declined projection has no frame: an older attempt's view must not reach this request's floor.
-        if (prep) prep.frame = undefined
+        // A declined projection has no frame and no request data: an older attempt's view must not reach
+        // this request's floor. It keeps this request's own input instead, so a late floor after ICM's
+        // application has settled can project it and still withhold (F1, `reproject`).
+        if (prep) { prep.frame = undefined; prep.request = undefined; prep.declined = input }
         assertIcmReady(context, input.sessionID, slot)
         if (!prep) throw new Error("ICM project requires preRender")
+        prep.declined = undefined
+        try { return await projectRequest(slot, prep, input) }
+        catch (error) {
+            // F2: an own application that began across one of this projection's awaits declines it alike.
+            if (error instanceof IcmV2ReadinessDeclined && preparations.get(slot) === prep) {
+                prep.frame = undefined; prep.request = undefined; prep.declined = input
+            }
+            throw error
+        }
+    }
+    const projectRequest = async (slot: RecordsSession, prep: Preparation, input: Parameters<OwnerHooks["project"]>[0]) => {
         const data = { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision,
             request: input.request, sources: input.sources, reading: prep.facts.reading,
             view: undefined as CountingView | undefined, counter: undefined as OverflowTokenCounter | undefined,
@@ -491,7 +537,7 @@ export function createIcmV2Accounting(options: {
             } }
         prep.request = data; prep.frame = undefined; policy(slot).nextRequestEstimate = null
         const ownsRequest = () => preparations.get(slot) === prep && prep.request === data
-        const current = () => ownsRequest() && !icmApplication(slot) && sameAccountingPresentation(slot.accounting, data.revision)
+        const current = () => ownsRequest() && sameAccountingPresentation(slot.accounting, data.revision) && ownReady(input.sessionID, slot)
         data.view = adapt(slot, prep, input.request, input.sources, true)
         data.counter = bind(slot, prep, data.view)
         // A floor commit may move the revision; refresh facts and CP-077 authority
@@ -577,7 +623,7 @@ export function createIcmV2Accounting(options: {
         // D3: the row capture reads its figure past a suspended own application, never a running one.
         assertIcmReady(context, sessionID, slot, true)
         if (!prep || (!prep.selected && !prep.fullViewRequired)) return null
-        const data = prep.request, current = () => preparations.get(slot) === prep && prep.request === data && !icmApplication(slot)?.running
+        const data = prep.request, current = () => preparations.get(slot) === prep && prep.request === data && ownReady(sessionID, slot, true)
         const result = await kernel(slot, prep, await counting(slot, prep, request, undefined, false, current), current, undefined, undefined, request)
         check(current)
         const transaction = policy(slot).overflowBoundEffects.transaction
@@ -743,6 +789,11 @@ export function createIcmV2Accounting(options: {
         preRender, project, prepared, policyFigure, select, valueApplication,
         valueFloorApplication: (input, observe, current) => value(input, observe, true, [], current),
         request: (slot: RecordsSession) => { const prep = preparations.get(slot); return prep?.frame ?? prep?.request },
+        async reproject(slot: RecordsSession) {
+            // Nothing when a projection exists, or a newer preparation replaced the declined one.
+            const prep = preparations.get(slot), input = prep?.declined
+            if (prep && input && !prep.request) await project(input)
+        },
         getFrame: (sessionID: string) => preparations.get(getSlot(sessionID))?.frame,
         async quote(slot, counter, remaining, valid) {
             const prep = preparations.get(slot), data = prep?.request, start = now()
@@ -767,7 +818,7 @@ export function createIcmV2Accounting(options: {
         },
         adoptRecovery(sessionID, value, revision) {
             const prep = preparations.get(getSlot(sessionID))
-            if (prep) { prep.inputPrices.clear(); prep.frame = undefined; prep.request = undefined }
+            if (prep) { prep.inputPrices.clear(); prep.frame = undefined; prep.request = undefined; prep.declined = undefined }
             adoptInstallation(sessionID, value.effects.acceptedInstallation, value.delta, revision)
         },
         async tokenQuote(slot: RecordsSession, budgetRemainingMs: number, valid): Promise<AccountingTokenQuote | null> {
@@ -996,7 +1047,7 @@ export function createIcmV2Accounting(options: {
             assertIcmReady(context, sessionID, slot)
             await repair(slot, view, reading)
             const prep = preparations.get(slot)
-            if (prep) { prep.frame = undefined; prep.request = undefined; prep.inputPrices.clear(); prep.prepared = undefined }
+            if (prep) { prep.frame = undefined; prep.request = undefined; prep.declined = undefined; prep.inputPrices.clear(); prep.prepared = undefined }
         },
         /** Caller forwards accepted OWN commits with their known author position.
          * Missing metadata deliberately leaves the revision gate to perform repair. */

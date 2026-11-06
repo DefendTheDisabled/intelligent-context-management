@@ -33,7 +33,7 @@ import type { CoreRecord } from "./records/types"
 import { ICM_RECORD_META_VERSION } from "./records/meta"
 import { creditAfterReading, decodeAccountingDelta, readingCount, sameAccountingPresentation, observeStateOnlyAccountingCommit, type AccountingDelta } from "./accounting-facts"
 import { applicationPartition, applicationPrice, priceApplicationChange } from "./application-accounting"
-import { encodeIcmV2StateForSession, assertIcmReady, awaitIcmApplication, icmApplicationRunning, beginIcmApplication, settleIcmV2Normalization, icmApplication, commitIcmV2StateRebased, ICM_HOOK_WAIT_SHARE } from "./state-commit"
+import { encodeIcmV2StateForSession, assertIcmReady, awaitIcmApplication, icmApplicationRunning, beginIcmApplication, settleIcmV2Normalization, icmApplication, commitIcmV2StateRebased, ICM_HOOK_WAIT_SHARE, IcmV2ReadinessDeclined } from "./state-commit"
 import { decodeIcmV2State, type IcmV2State } from "./state"
 
 type Input = Parameters<OwnerHooks["floor"]>[0]
@@ -201,6 +201,7 @@ export function createIcmV2Floor(options: Accounting & {
     state?: (slot: RecordsSession) => FloorState; now?: () => number
     metadata?: (slot: RecordsSession) => View | undefined
     publicationFence?: WithholdingPublicationFence
+    reproject?: IcmV2Accounting["reproject"]
 }): IcmV2Floor {
     const { config, logger, getSlot } = options, clock = options.now ?? (() => performance.now())
     const state = options.state ?? ((slot: RecordsSession) => slot.floor ??= { offers: [] })
@@ -244,6 +245,13 @@ export function createIcmV2Floor(options: Accounting & {
         // which planning then shares, so the floor can still withhold on this request.
         if (icmApplicationRunning(options.context, input.sessionID, slot))
             await awaitIcmApplication(options.context, input.sessionID, slot, ICM_HOOK_BUDGETS.floor * ICM_HOOK_WAIT_SHARE - (clock() - start))
+        // F1: a late round after a projection that application declined projects the rejected request now,
+        // so the floor can still withhold; otherwise it would have no request to plan on.
+        if (input.mode === "late" && !options.request(slot)?.view && options.reproject)
+            await options.reproject(slot).catch((error) => {
+                if (error instanceof IcmV2ReadinessDeclined) throw error
+                logger.debug("ICM late floor could not project its declined request", { sessionID: input.sessionID, error: String(error) })
+            })
         const data = options.request(slot)
         assertIcmReady(options.context, input.sessionID, slot)
         let base = slot.accounting?.expectedRevision ?? input.revision

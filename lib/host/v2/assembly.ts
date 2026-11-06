@@ -126,7 +126,7 @@ export async function assembleIcmV2Driver(
             },
             observePrepared: (input) => appliedCalls.observePrepared(input),
         },
-        reconcile: async (event, facts, entry) => services.reconcile(event, facts, entry, await observation.observe(event, entry)),
+        reconcile: async (event, facts, entry, terminalAt) => services.reconcile(event, facts, entry, await observation.observe(event, entry, terminalAt)),
         persist: createPolicyEventWriter(context, logger, authority),
     })
     owner = createIcmV2Owner({ context }, {

@@ -30,7 +30,8 @@ import { policyRecords, readPolicyRecordGraph } from "./records/read"
 import { recordsToolBridge } from "./records/tool-bridge"
 import type { IcmV2ContextEvent, IcmV2PolicyRender } from "./request-driver"
 import { accumulationAnchorFor, decodeIcmV2State } from "./state"
-import { settleIcmV2Normalization, beginIcmApplication, icmApplication, type IcmV2Application } from "./state-commit"
+import { settleIcmV2Normalization, beginIcmApplication, icmApplication, awaitIcmApplication, IcmV2ReadinessDeclined,
+    IcmV2CaptureDeferred, ICM_CAPTURE_WAIT_MS, type IcmV2Application } from "./state-commit"
 import { createIcmV2RestoreSelection } from "./cold-selection"
 import { RecordMeta } from "./records/meta"
 import { CoreRecordReadRefusal } from "./records/errors"
@@ -402,6 +403,17 @@ export function createIcmV2DriverServices(options: {
         publicationFence: withholding.publicationFence,
     })
 
+    /** A row capture's figure precedes every decision it spends: declined behind ICM's own application, the
+     * capture is deferred, not consumed (F4). */
+    const captureFigure = async (event: IcmV2ContextEvent) => {
+        try {
+            return await kernel.policyFigure(event.sessionID, { messages: event.messages, system: event.system,
+                tools: event.tools } as unknown as LLMRequest)
+        } catch (error) {
+            if (error instanceof IcmV2ReadinessDeclined && !(error instanceof IcmV2CaptureDeferred)) throw new IcmV2CaptureDeferred(error.message)
+            throw error
+        }
+    }
     const render = async (event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession,
         checkpointOpened: boolean, refreshFigure = false, currentFigure?: number | null): Promise<IcmV2PolicyRender> => {
         if (getSlot(event.sessionID) !== entry) throw new Error("ICM render entry was replaced")
@@ -410,9 +422,7 @@ export function createIcmV2DriverServices(options: {
         if (refreshFigure) {
             // Same post-floor kernel/operands, moved only so reset's phase decision sees the
             // current governing figure BEFORE eligibility/topology/notice operands are built.
-            renderFigure = await kernel.policyFigure(event.sessionID, {
-                messages: event.messages, system: event.system, tools: event.tools,
-            } as unknown as LLMRequest)
+            renderFigure = await captureFigure(event)
             if (getSlot(event.sessionID) !== entry) throw new Error("ICM post-floor figure was superseded")
         }
         const contextMessages = canonicalCountingView({ messages: event.messages }, facts.reading, policyAnchor, undefined,
@@ -430,7 +440,16 @@ export function createIcmV2DriverServices(options: {
         }
         if (management || refreshFigure || (checkpoint && capabilities.anyStageTool)) {
             // Exactly one fresh M1b read per management render, also reused for regions/topology.
-            const view = await readPolicyView(context, event.sessionID, entry, config, log, undefined, undefined, undefined, false, true)
+            const read = () => readPolicyView(context, event.sessionID, entry, config, log, undefined, undefined, undefined, false, true)
+            let view: Awaited<ReturnType<typeof read>>
+            try { view = await read() } catch (error) {
+                // F4 (b): an own application that began during this read declines it after the row's policy was
+                // decided. That decision is spent, so wait for the application, bounded as a capture is, and read
+                // once more rather than lose the row. A replaced policy is not this case.
+                if (!(error instanceof IcmV2ReadinessDeclined) || entry.policy !== policy ||
+                    !await awaitIcmApplication(undefined, event.sessionID, entry, ICM_CAPTURE_WAIT_MS)) throw error
+                view = await read()
+            }
             if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy render was superseded")
             overflowMetadata(policy, view)
             const census = policy.overflowEventThisStep ? floorCensusAt(event.sessionID,
@@ -544,9 +563,7 @@ export function createIcmV2DriverServices(options: {
         async reconcile(event, facts, entry, observation) {
             if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy entry was replaced")
             // Driver owns new-assistant-ID admission. No reading or attempt is a response clock.
-            const figure = await kernel.policyFigure(event.sessionID, {
-                messages: event.messages, system: event.system, tools: event.tools,
-            } as unknown as LLMRequest)
+            const figure = await captureFigure(event)
             const policy = entry.policy!
             const boundary = getEffectiveInputBoundary(policy, { ...config, compactionAuto: false })
             // Strictly above the trigger, as v1's floor fires (V `lib/hooks.ts:430`, `projected <= trigger`
