@@ -12,6 +12,9 @@ import { formatTokenCount } from "../lib/ui/utils.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors.js"
+import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge.js"
+import { beginIcmApplication } from "../lib/host/v2/state-commit.js"
+import { createIcmV2SessionState } from "../lib/host/v2/session-state.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import { countTokens } from "../lib/token-utils.js"
 import { blockGrantKey } from "../lib/messages/utils.js"
@@ -1735,7 +1738,7 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
     // D-11 (fu1): Core's hook wrapper stops waiting on an over-budget hook without cancelling it, so a
     // late floor observation can add an accepted batch's degrades, or a late `prepared` can drain the
     // counter, while this session's execute persists. The CB-3 fixture gives the attempt one degrade.
-    async function runExecuteCommitting(state: any, messages: any[], commitPolicyGraph: () => Promise<void>) {
+    async function runExecuteCommitting(state: any, messages: any[], commitPolicyGraph: (input: any) => Promise<any>) {
         acceptExecutionReading(state, messages)
         const { logger } = capturingLogger()
         const client = makeClient(messages, { prompts: [] as string[] })
@@ -1781,6 +1784,30 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
             throw new Error("ICM application is durable but normalization is unsettled; live installation was withheld")
         }), (error: unknown) => !(error instanceof CorePreInstallRefusal))
         assert.equal(state.pendingDegradeWarnings, 1, "the accepted attempt's degrade is still reported")
+    })
+
+    // Review recheck: admission (another application holds the readiness slot) fails before Core dispatch; the
+    // records bridge now types every pre-dispatch failure as CorePreInstallRefusal (host/v2/records/tool-bridge.ts).
+    it("D-11: a real bridge admission refusal writes nothing and does not land this attempt's warning", async () => {
+        const state = makeState()
+        stagedPrune(state)
+        let writes = 0
+        const core: any = { commit: async () => { writes++; throw new Error("unreachable commit") } }
+        const slot = createIcmV2SessionState()
+        slot.policy = state
+        const bridge = recordsToolBridge(core, () => slot as any, makeConfig(), noopLogger, {
+            select: () => { throw new Error("unreachable selection") },
+            revalue: async () => { throw new Error("unreachable revalue") },
+        })
+        await assert.rejects(() => runExecuteCommitting(state, unidentifiableExecutePart(), async (input) => {
+            // A competing application acquires the real readiness slot after execute's preparation.
+            const other = beginIcmApplication(core, input.sessionID, slot)
+            try { return await bridge.commitPolicyGraph(input) }
+            finally { other.finish() }
+        }), (error: unknown) => error instanceof CorePreInstallRefusal && /settlement is pending/.test(String((error as any).detail)))
+        assert.equal(writes, 0, "actual Core commit was never reached")
+        assert.equal(state.stagedOps.length, 1, "no operation applied")
+        assert.equal(state.pendingDegradeWarnings, 0, "a proven no-write admission failure must not report applied degradation")
     })
 
     it("POSITIVE CONTROL: a resolvable authoring part binds and emits no degrade signature", async () => {

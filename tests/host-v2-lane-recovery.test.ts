@@ -91,6 +91,32 @@ test("F-79: a tombstone whose application a lifecycle already released still rel
     } finally { await h.close() }
 })
 
+// fu1 D-11 review recheck: the application's authority is revoked (as a lifecycle release does) while the real
+// bridge is still before its Core dispatch. Nothing reaches Core, so the bridge must say so with a typed refusal;
+// an untyped error reads as a possibly accepted commit (execute would then land its held degrades).
+test("D-11: an application whose authority is revoked before Core dispatch is a typed no-write refusal", async () => {
+    const h = await harness()
+    try {
+        await h.prepare()
+        const entry = h.owner.sessions.get(SESSION)!
+        const real = h.services.toolBridge
+        let revoked = false
+        const bridge = { readPolicyView: real.readPolicyView, commitPolicyGraph: (input: any) => {
+            const pending = real.commitPolicyGraph(input) // admitted; its work is suspended at its first await
+            revoked = icmApplication(entry) !== undefined
+            releaseIcmApplication(h.context, SESSION, entry, "lifecycle released it")
+            return pending
+        } } as Bridge
+        const before = h.commits.length
+        const report = await runNativeSweep({ sessionID: SESSION, live: entry.policy!, args: [], config: h.config,
+            logger: h.logger, workingDirectory: "C:/repo", bridge })
+        assert.ok(revoked, "PREMISE: the real application was admitted and running when it was revoked")
+        assert.equal(h.commits.length, before, "nothing reached Core")
+        assert.match(report, /^Nothing swept: ICM application failed before Core dispatch: .*lifecycle released it/, "a typed refusal, reported")
+        assert.equal(isLanePoisoned(SESSION), false)
+    } finally { await h.close() }
+})
+
 test("F-79 NEGATIVE CONTROL: an ordinary sweep leaves no tombstone and logs no recovery", async () => {
     const h = await harness()
     try {

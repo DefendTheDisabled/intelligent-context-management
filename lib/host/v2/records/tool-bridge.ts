@@ -85,14 +85,22 @@ async function beforeWrite<T>(work: () => Promise<T>): Promise<T> {
     }
 }
 
+/** Admission, and any failure before the Core commit is dispatched, proves Core wrote nothing. Type it,
+ * so callers settle a known no-write refusal: an untyped one reads as a possibly accepted commit (D-11). */
+const beforeDispatch = (error: unknown) => error instanceof CorePreInstallRefusal ? error
+    : new CorePreInstallRefusal(`ICM application failed before Core dispatch: ${String(error)}`)
+
 /** C-5/M2 elects when to install these hooks; no registration, binding switch or dispatch here. */
 async function applying<T>(core: RecordCore, sessionID: string, slot: RecordsSession, work: (operation: IcmV2Application) => Promise<T>): Promise<T> {
-    const operation = beginIcmApplication(core, sessionID, slot)
+    let operation: IcmV2Application
+    try { operation = beginIcmApplication(core, sessionID, slot) }
+    catch (error) { throw beforeDispatch(error) }
     try { return await work(operation) }
     catch (error) {
-        if (!operation.dispatched) operation.finish()
+        const dispatched = operation.dispatched
+        if (!dispatched) operation.finish()
         else { try { operation.suspend() } catch { operation.finish() } }
-        throw error
+        throw dispatched ? error : beforeDispatch(error)
     }
 }
 
