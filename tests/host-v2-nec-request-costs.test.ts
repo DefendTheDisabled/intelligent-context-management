@@ -83,6 +83,43 @@ test("R7: with no non-anchor label owed, the label walk visits only the reading'
     assert.deepEqual(reads, ["0", "1", "2"], "the owed-label case still walks the loaded prefix")
 })
 
+// Recheck finding (outer 8114d03): the helper test above passed with the kernel's call reverted.
+// This one goes through the real projection: with no non-anchor label owed, the kernel's label
+// walk makes no copy of the message prefix up to the reading.
+test("R7: the kernel's label walk copies no message prefix when no non-anchor label is owed", async () => {
+    const t = await setup()
+    const reading = t.reading.assistantMessageID
+    const slice = Array.prototype.slice
+    // A copy of the message list up to the reading, made by the kernel itself or by the label
+    // scope helper. Other prefix copies (the restoration partition's) are not the label walk.
+    let prefixCopies = 0, otherCopies = 0
+    Array.prototype.slice = function (this: any[], ...args: any[]) {
+        const [start, end] = args
+        if (start === 0 && typeof end === "number" && end > 0 && this[end - 1]?.info?.id === reading &&
+            Array.isArray(this[end - 1]?.parts)) {
+            const caller = new Error().stack?.split("\n")[2] ?? ""
+            if (/\bat (kernel|labelGrowthScope) /.test(caller)) prefixCopies++
+            else otherCopies++
+        }
+        return slice.apply(this, args as [number?, number?])
+    } as typeof slice
+    try {
+        // Calibrate the instrument on the owed-label path, which is such a copy.
+        labelGrowthScope({ messages: [{ info: { id: "m1" }, parts: [] }, { info: { id: reading }, parts: [] }] as any,
+            anchorIndex: 1 }, reading, false)
+        assert.equal(prefixCopies, 1, "the instrument sees a prefix copy")
+        prefixCopies = 0
+        await t.project([t.a, t.b, t.r])
+        const frame = t.accounting.getFrame(SESSION)!
+        assert.equal(frame.view.messages[frame.view.anchorIndex]?.info.id, reading,
+            "premise: the kernel's view anchors the reading, so its label walk runs")
+        assert.ok(otherCopies > 0, "negative control: the instrument separates another site's prefix copy")
+        assert.equal(prefixCopies, 0, "the kernel visits the anchored message only")
+    } finally {
+        Array.prototype.slice = slice
+    }
+})
+
 test("R8: a fork child's R-83 check runs on its first warm load and after invalidation, not every step", async () => {
     const h = await harness()
     let registration: Awaited<ReturnType<ReturnType<typeof createIcmV2Owner>["register"]>> | undefined
