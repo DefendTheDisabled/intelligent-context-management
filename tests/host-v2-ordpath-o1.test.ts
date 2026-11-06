@@ -8,7 +8,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createA3Fixture } from "./host-v2-a3-phaseb-fixture"
-import type { LifecycleEvent } from "../lib/host/v2/owner-contract"
+// Core's own exported contract (C0 pin), not ICM's owner-contract mirror: the canary must see Core change.
+import type { LifecycleEvent } from "../.c0/packages/plugin/src/promise/acf-context"
 import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
 
 type Fixture = Awaited<ReturnType<typeof createA3Fixture>>
