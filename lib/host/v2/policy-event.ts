@@ -4,7 +4,7 @@ import type { SessionState } from "../../state/types"
 import type { IcmV2OwnerSession } from "./owner"
 import type { ContextDomain } from "./owner-contract"
 import { decodeIcmV2State, createIcmV2State, readingBindingFor, type IcmV2State, type IcmV2ReadingBinding } from "./state"
-import { commitIcmV2StateRebased } from "./state-commit"
+import { commitIcmV2State, commitIcmV2StateRebased, encodeIcmV2StateForSession } from "./state-commit"
 import { applyPolicyHistory } from "./lifecycle"
 import { observeStateOnlyAccountingCommit } from "./accounting-facts"
 
@@ -43,6 +43,11 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
     getSlot(sessionID: Session.ID): IcmV2OwnerSession | undefined
     active(): boolean
 }) {
+    /** O2: the raw K-8 this writer last read or committed, and the revision it was read or committed at.
+     * Core writes K-8 only with a revision advance (projector.ts, Committed) and never rewrites a revision's
+     * row, so a CAS Core accepts at `revision` finds exactly `state` stored: the full read would have returned
+     * the same pair. Not `entry.latestViewRevision`, which other paths advance without installing K-8. */
+    const bases = new WeakMap<IcmV2OwnerSession, { readonly revision: number; readonly state: IcmV2State }>()
     return async (
         sessionID: Session.ID,
         entry: IcmV2OwnerSession,
@@ -73,12 +78,9 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
         const binding = readingBindingFor(policy)
         const bindingEvent = bindingKey(binding) !== bindingKey(before.readingBinding)
         if (!changedFlags.length && !changedCounters.length && !anchorEvent && !bindingEvent) return current()
-        const view = await core.view(sessionID, { presented: false, boundary: "latest" })
-        if (!current()) return false
-        const stored = view.state ? decodeIcmV2State(view.state) : createIcmV2State()
         // Consume the load-normalized marker and reset evidence/latch; an ordinary
         // writer does not re-interpret a fork/compaction or claim it applied a reset.
-        const fresh =
+        const compose = (stored: IcmV2State): IcmV2State =>
             stored.writerSessionID === sessionID
                 ? stored
                 : {
@@ -111,18 +113,41 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
                 next.initControlRecord = null
             return next
         }
-        let out: Awaited<ReturnType<typeof commitIcmV2StateRebased>>
+        const accepted = (receipt: Parameters<typeof observeStateOnlyAccountingCommit>[2], base: number) => {
+            if (current()) observeStateOnlyAccountingCommit(entry, base, receipt)
+        }
+        let out: Awaited<ReturnType<typeof commitIcmV2StateRebased>> | undefined
         try {
-            out = await commitIcmV2StateRebased(core, sessionID, {
-                base: view.revision,
-                author: { kind: "preparation" },
-                state: apply(fresh),
-                check,
-                accepted: (receipt, _state, _delta, base) => {
-                    if (current()) observeStateOnlyAccountingCommit(entry, base, receipt)
-                },
-                rebase: ({ state }) => { check(); return apply(state) },
-            })
+            // O2: one CAS from the held pair, skipped when this entry has seen a newer revision. Core accepts
+            // it only at that same revision, so it writes what the full read below would write. Any refusal
+            // other than a pure stale-base is Core's verdict, as for the first attempt below; a stale base
+            // wrote nothing and leaves the unchanged full-read path, whose own single rebase follows.
+            const held = bases.get(entry)
+            if (held && held.revision >= (entry.latestViewRevision ?? -1)) {
+                const state = apply(compose(held.state))
+                check()
+                const first = await commitIcmV2State(core, sessionID, { base: held.revision, author: { kind: "preparation" }, state })
+                if (first.ok) {
+                    accepted(first, held.revision)
+                    out = { status: "committed", revision: first.revision, state, rebased: false }
+                } else if (!first.rejected.length || first.rejected.some((item) => item.code !== "stale-base"))
+                    out = { status: "rejected", result: first, rebased: false }
+                else bases.delete(entry)
+            }
+            if (!out) {
+                const view = await core.view(sessionID, { presented: false, boundary: "latest" })
+                if (!current()) return false
+                const stored = view.state ? decodeIcmV2State(view.state) : createIcmV2State()
+                bases.set(entry, { revision: view.revision, state: stored })
+                out = await commitIcmV2StateRebased(core, sessionID, {
+                    base: view.revision,
+                    author: { kind: "preparation" },
+                    state: apply(compose(stored)),
+                    check,
+                    accepted: (receipt, _state, _delta, base) => accepted(receipt, base),
+                    rebase: ({ state }) => { check(); return apply(state) },
+                })
+            }
         } catch (error) {
             if (!current()) return false
             throw error
@@ -131,6 +156,11 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
         // keeps that fact; it grants no local publication to the revoked entry.
         if (!current()) return false
         const log = logger.forSession(sessionID)
+        // What Core now holds at the receipt's revision, as Core stores it; any other outcome leaves no
+        // pair this writer knows to be current.
+        if (out.status === "committed")
+            bases.set(entry, { revision: out.revision, state: decodeIcmV2State(encodeIcmV2StateForSession(sessionID, out.state)) })
+        else bases.delete(entry)
         if (out.status === "committed") {
             log.debug("Commit accepted", {
                 revision: out.revision,
