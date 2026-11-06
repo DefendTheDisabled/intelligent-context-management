@@ -30,10 +30,10 @@ foreach ($n in $Sizes) {
     $label = "$n-$Tag-$step$i"
     try {
       switch -Regex ($step) {
-        '^(icm|lean|noop|prof|plant-.+)$' {
+        '^(icm|lean|noop|noopctx|prof|plant-.+)$' {
           $db = "$root\db\run-$label.db"; Fresh "$root\db\$n.db" $db
-          $arm = if ($step -eq 'noop') { 'noop' } else { 'icm' }
-          $planFile = if ($step -eq 'noop') { "$root\plans\$n-noop.json" } else { "$root\plans\$n$PlanSuffix.json" }
+          $arm = if ($step -in 'noop','noopctx') { $step } else { 'icm' }
+          $planFile = if ($step -in 'noop','noopctx') { "$root\plans\$n-noop.json" } else { "$root\plans\$n$PlanSuffix.json" }
           $cfg = if ($step -eq 'lean') { 'lean' } else { 'prod' }
           $plant = if ($step -like 'plant-*') { $step.Substring(6) } else { '' }
           $r = & "$here\run-a4.ps1" -Label $label -Phase measure -Arm $arm -Plan $planFile -Database $db -Config $cfg -Plant $plant -CpuProf:($step -eq 'prof') 2>&1 | Out-String
