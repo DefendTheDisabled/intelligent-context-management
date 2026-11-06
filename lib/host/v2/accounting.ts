@@ -238,7 +238,8 @@ export function createIcmV2Accounting(options: {
             state.modelContextLimit ??= Infinity
             try { updateContextUsage(state, { ...config, contextAwareness: { ...config.contextAwareness, enabled: true } },
                 logger, [selected.message], new Set(), false, { selected, deferPhasePolicy: true,
-                    resumeUnestablished: state.accumulationNeedsDerive, journalReconciliation: noJournal }) }
+                    resumeUnestablished: state.accumulationNeedsDerive, accumulate: config.contextAwareness.enabled,
+                    journalReconciliation: noJournal }) }
             finally { state.modelContextLimit = limit }
         }
         if (slot.accounting) pruneAccountingFacts(slot.accounting, facts.reading)
@@ -330,7 +331,8 @@ export function createIcmV2Accounting(options: {
             state.modelContextLimit ??= Infinity
             try { updateContextUsage(state, { ...config, contextAwareness: { ...config.contextAwareness, enabled: true } }, logger,
                 view.messages, new Set(), false, { selected: { ...prep.selected, message }, deferPhasePolicy: true,
-                    positionGrowth: true, resumeUnestablished: state.accumulationNeedsDerive, journalReconciliation: noJournal }) }
+                    positionGrowth: true, resumeUnestablished: state.accumulationNeedsDerive, accumulate: config.contextAwareness.enabled,
+                    journalReconciliation: noJournal }) }
             finally { state.modelContextLimit = limit }
         }
         return resolveStepOverflowCounter(state, config, view.messages)
