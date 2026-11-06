@@ -1,18 +1,21 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { isNativelyCompacted } from "../lib/shared-utils.js"
-import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
+import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind.js"
+import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
+import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
+import { measureMessageTokensFor } from "../lib/tools/compress.js"
 import { computeReconciliation } from "../lib/messages/sync.js"
 import { stepChronology, countSteps } from "../lib/state/utils.js"
 import { estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
 import { syncToolCache } from "../lib/state/tool-cache.js"
 import { buildToolIdList } from "../lib/messages/utils.js"
-import { projectOverflow } from "../lib/messages/overflow-protection.js"
+import { projectOverflow, resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection.js"
 import { analyzeTokens } from "../lib/commands/context.js"
 import { applyManagement, deriveCurrentCompressionSnapshot } from "../lib/messages/apply-management.js"
 import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation.js"
 import { buildManagementActiveView, buildAsyncRegionContext } from "../lib/messages/target-classification.js"
-import { stageOperation } from "../lib/state/staged-queue.js"
+import { installStagedQueue, prepareDegradedCommitCandidate, prepareStagedQueue, stageOperation, valueQueueApplication } from "../lib/state/staged-queue.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
 import type { WithParts } from "../lib/state/types.js"
@@ -716,11 +719,10 @@ describe("COMPONENT freshness — immutable pre-queue versus post-queue authorit
         const state: any = createSessionState()
         state.sessionId = "ses_boundary"
         state.modelContextLimit = 200_000
-        // Genuinely near the trigger threshold (~196,000 with the default ~4,000 safety
-        // margin), not just a modest fraction of the limit — applyQueueOnOverflowPreflight
-        // gates auto-application on projectOverflow() actually exceeding it (hooks.ts:315),
-        // so a comfortably-under-limit count would correctly decline before the fixture's
-        // staged compress ever gets a chance to install.
+        // Near the trigger threshold, as when overflow's tier zero applies a queue. The queue is
+        // applied below through the same prepare -> bind -> value -> install chain the v2 floor
+        // runs (`host/v2/floor.ts`); v1's `applyQueueOnOverflowPreflight`, which this case
+        // originally used as its installer, was removed from the 3.x line.
         state.contextAwareness.lastTokenCount = 195_000
         stageOperation(state, {
             tool: "compress",
@@ -746,13 +748,26 @@ describe("COMPONENT freshness — immutable pre-queue versus post-queue authorit
         establishTestAcceptedReading(state, reading)
         const cfg = boundaryConfig()
 
-        // BOUNDARY 1: derived BEFORE the preflight's queue application (§4.4 point 1).
+        // BOUNDARY 1: derived BEFORE the queue application (§4.4 point 1).
         const boundary1 = deriveCurrentCompressionSnapshot(state, messages)
         assert.equal(boundary1.view.omittedMessageIds.has("u1"), false, "precondition: u1 not yet compressed")
 
-        // Queue mutation (§4.4 point 3): the preflight installs a REAL compress-journal record.
-        const applied = applyQueueOnOverflowPreflight(state, cfg, noopLogger(), messages, new Set<string>())
-        assert.notEqual(applied, null, "precondition: the queue applied")
+        // Queue mutation (§4.4 point 3): the real binder installs a REAL compress-journal record.
+        const logger = noopLogger()
+        const prepared = prepareStagedQueue(state, messages, logger, measureMessageTokensFor(state, new Set()))
+        const commitBoundary = resolveRequestTailBoundary(messages)
+        assert.ok(commitBoundary, "precondition: the fixture resolves a request-tail boundary")
+        const valuation = {
+            countSummaryTokens: (summary: string) => countBody(activeOrdinaryCounter(state), summary),
+            valueCertifiedSiblings: createCertifiedSiblingValuer(state, messages),
+        }
+        const bound = bindPreparedQueue({ state, messages, prepared,
+            currency: resolveQueueCurrencyIdentity(state, cfg, messages), commitBoundary,
+            ...valuation, path: "overflow-preflight", logger })
+        assert.ok(bound, "precondition: the queue binds an exact commit")
+        const ready = prepareDegradedCommitCandidate(state, prepared, bound)
+        const applied = installStagedQueue(state, ready, bound, valueQueueApplication(ready, bound, valuation, logger), logger)
+        assert.equal(applied.opCount, 1, "precondition: the queue applied")
         assert.equal(state.outputAuthority.records.length, 1, "precondition: an exact record was committed")
 
         // BOUNDARY 4: a FRESH snapshot derived AFTER the mutation (§4.4 point 4).

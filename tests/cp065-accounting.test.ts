@@ -32,17 +32,9 @@ import { loadSessionState } from "../lib/state/persistence.js"
 import type { PostManagementBaseline } from "../lib/state/types.js"
 import { restoreFromPersistence, createSessionState } from "../lib/state/state.js"
 import { setContextCount } from "../lib/state/context-count.js"
-import { updateContextUsage, applyQueueOnOverflowPreflight } from "../lib/hooks.js"
-import {
-    buildOverflowDirectiveText,
-    buildOverflowReplacementNotice,
-    projectOverflow,
-} from "../lib/messages/overflow-protection.js"
-import {
-    priceViewInProjectionCurrency,
-    projectionBindInputsFor,
-    valueStagedQueueInProjectionCurrency,
-} from "../lib/tools/projection-queue-valuation.js"
+import { updateContextUsage } from "../lib/hooks.js"
+import { buildOverflowReplacementNotice } from "../lib/messages/overflow-protection.js"
+import { recordDegradation } from "../lib/messages/overflow-currency.js"
 import {
     guardQueueApplication,
     queueRemovalAccounting,
@@ -619,107 +611,29 @@ describe("CP065 accounting producer → bind → persist → install → fresh r
         assert.equal(op.removedComponents!.reasoning, 800)
         assert.ok(!String(await f.execute()).includes(REMOVAL_GUARD_QUALIFIER))
     })
-    it("overflow applies the guard in its projection currency and discloses it only for this event", async () => {
-        const f = productionFixture()
-        f.raw
-            .find((m) => m.info.id === "R1")!
-            .parts.push(
-                {
-                    id: "enc",
-                    type: "reasoning",
-                    text: "",
-                    metadata: { openai: { reasoningEncryptedContent: "SECRET-ENCRYPTED" } },
-                } as any,
-                { id: "finish", type: "step-finish", tokens: { reasoning: 1_000_000 } } as any,
-            )
-        await f.compress([f.outputRef("keepAA")])
-        f.state.modelContextLimit = f.state.modelInputLimit = 9_000
-        f.state.contextAwareness.usableCapacity = 8_900
-        updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
-        assert.equal(f.state.overflowBoundEffects!.transaction!.requiresPValuation, true)
-        const effect = valueStagedQueueInProjectionCurrency({
-            state: f.state,
-            config: f.config,
-            logger: f.logger,
-            messages: f.raw,
-            compressionOmittedMessageIds: new Set(),
-            bind: projectionBindInputsFor(f.state, f.config, f.raw),
-        })
-        assert.equal(effect.removalAccounting!.pre.removed.reasoning, 800_000)
-        const guarded = guardRemovalApplication(
-            f.state.overflowBoundEffects!.transaction!.base!,
-            projectOverflow(f.state, f.config, f.raw, new Set())!.components.postReadingGrowth,
-            effect.removalAccounting!,
-        )
-        assert.equal(guarded.withheldCredit, true)
-        assert.ok(applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set()))
-        assert.equal(f.state.overflowQueueAppliedThisStep!.guardedRemoval, true)
-        assert.equal(f.state.overflowBoundEffects!.transaction!.base!, guarded.preCount)
-        assert.ok(guarded.preCount > 0)
-        assert.notEqual(
-            f.state.contextAwareness.lastTokenCount,
-            guarded.preCount,
-            "E and P do not borrow one another's amount",
-        )
-        assert.ok(buildOverflowDirectiveText(f.state, f.config).includes(REMOVAL_GUARD_QUALIFIER))
-        f.state.overflowQueueAppliedThisStep = undefined
-        assert.ok(!buildOverflowDirectiveText(f.state, f.config).includes(REMOVAL_GUARD_QUALIFIER))
-    })
-    it("guarded full projections retain their walk's gate, while anchored projections debit the base once", async () => {
-        for (const full of [true, false]) {
-            const f = await guardedFixture()
-            const op = f.state.stagedOps[0]
-            assert.equal(op.tool, "compress")
-            await f.own("execute-author")
-            f.state.modelLimitsFor = INJECTED_OPUS_ALIAS_IDENTITY
-            f.state.modelContextLimit = f.state.modelInputLimit = 390_000
-            f.state.contextAwareness.usableCapacity = 388_000
-            updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
-            const tx = f.state.overflowBoundEffects!.transaction!
-            assert.equal(tx.requiresPValuation, false, "P equals E for this control")
-            const before = tx.base!
-            if (full) f.state.overflowBoundEffects!.fullProjectionRequired = true
-            const applied = applyQueueOnOverflowPreflight(
-                f.state,
-                f.config,
-                f.logger,
-                f.raw,
-                new Set(),
-            )!
-            assert.ok(applied)
-            assert.equal(applied.removalGuard!.withheldCredit, true)
-            assert.equal(applied.removalGuard!.degraded, false)
-            if (full)
-                assert.equal(
-                    tx.base,
-                    before,
-                    "the whole-view walk prices all removed content as growth; its coherent P guard restores nothing",
-                )
-            else
-                assert.ok(
-                    tx.base! < before,
-                    "only the ordinary pre-reading debit moves an anchored base",
-                )
-        }
-    })
-    it("a residual guard adds degradation evidence without erasing earlier terms or dropped candidates", async () => {
-        const f = await guardedFixture(true)
-        await f.own("execute-author")
-        f.state.modelLimitsFor = INJECTED_OPUS_ALIAS_IDENTITY
-        f.state.modelContextLimit = f.state.modelInputLimit = 390_000
-        f.state.contextAwareness.usableCapacity = 388_000
-        updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
-        const tx = f.state.overflowBoundEffects!.transaction!
-        tx.degradation = {
-            status: "byte-length",
-            profileId: null,
-            terms: ["post-reading-growth"],
-            droppedCandidates: ["unpriced-target"],
-        }
-        assert.ok(applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set()))
-        assert.equal(tx.degradation!.status, "byte-length")
-        assert.deepEqual(tx.degradation!.terms, ["post-reading-growth", "removal"])
-        assert.deepEqual(tx.degradation!.droppedCandidates, ["unpriced-target"])
+    // v1's overflow tier zero (`applyQueueOnOverflowPreflight`) was removed from the 3.x line, and
+    // with it its three cases here: projection-currency guard + disclosure, the full/anchored
+    // transaction-base write-back, and the residual guard's "removal" degradation term. The guard
+    // and its one-event directive disclosure are ported to the v2 floor's actual tier zero
+    // (host-v2-floor "removal guard: an impossible tier-zero removal ..." and its coherent CONTROL);
+    // full-view versus anchored debit is host-v2-accounting-kernel "T-ACC missing-anchor fallback
+    // retains v1's full-view recount WITHOUT pre-anchor debit"; per-currency separation is its
+    // "T-FLOOR E!=P emits complete per-counter observations ...". The shared append rule the
+    // residual case leaned on stays here, directly on its live primitive.
+    it("a later degradation term is appended without erasing earlier terms or dropped candidates", () => {
+        const tx = {
+            degradation: {
+                status: "byte-length",
+                profileId: null,
+                terms: ["post-reading-growth"],
+                droppedCandidates: ["unpriced-target"],
+            },
+        } as any
+        recordDegradation(tx, "displaced-replacement")
+        recordDegradation(tx, "post-reading-growth")
+        assert.equal(tx.degradation.status, "byte-length")
+        assert.deepEqual(tx.degradation.terms, ["post-reading-growth", "displaced-replacement"])
+        assert.deepEqual(tx.degradation.droppedCandidates, ["unpriced-target"])
     })
     it("new guard identity includes B1; old amounts remain on their old revision", async () => {
         const { opus } = await registry()
@@ -935,28 +849,10 @@ describe("CP065 audit repairs — qualified basis, tail and continued correction
             "only the tail since the rolled boundary is growth",
         )
     })
-    it("overflow also publishes the prepared E count and tail, independently of P's base", async () => {
-        const f = await postGrowthFixture()
-        const expected = preparedGuard(f)
-        await f.own("execute-author")
-        f.state.modelLimitsFor = INJECTED_OPUS_ALIAS_IDENTITY
-        f.state.modelContextLimit = f.state.modelInputLimit = 9_000
-        f.state.contextAwareness.usableCapacity = 8_900
-        updateContextUsage(f.state, f.config, f.logger, f.raw, currentOmissions(f), false)
-        const applied = applyQueueOnOverflowPreflight(
-            f.state,
-            f.config,
-            f.logger,
-            f.raw,
-            currentOmissions(f),
-        )!
-        assert.ok(applied)
-        assert.equal(applied.removalGuard!.withheldCredit, false)
-        assert.equal(f.state.contextAwareness.lastTokenCount, expected.count)
-        const baseline = f.state.contextAwareness.postManagementBaseline!
-        const growth = estimatePostAnchorGrowth(f.state, f.raw, baseline, currentOmissions(f))
-        assert.equal(baseline.baselineCount + growth, expected.count)
-    })
+    // Its overflow twin ("overflow also publishes the prepared E count and tail ...") retired with
+    // v1's tier zero; the v2 floor's publication of the applied E figure and its saved anchors is
+    // host-v2-floor "real v1 T0 + withholding ..." (figure = 10000 - delta.pre) and "C9 real
+    // stage/commit/install then floor install saves token anchors across growth and restart".
     for (const degraded of [false, true]) {
         it(`guarded A then coherent B retains the pending ${degraded ? "degraded" : "nondegraded"} correction, without B's qualifier`, async () => {
             const f = await guardedFixture(degraded)
@@ -1300,34 +1196,10 @@ describe("CP065 audit repairs — qualified basis, tail and continued correction
             )
         })
     }
-    it("P=E does not borrow a rolled HOLD's later pre/post partition", async () => {
-        const f = await postGrowthFixture()
-        armPostManagementBaseline(f.state, [f.raw.find((m) => m.info.id === "R1")!], 80_000, 8)
-        f.state.contextAwareness.postManagementBaseline!.anchorCreatedAt = 5
-        await f.own("execute-author")
-        f.state.modelLimitsFor = INJECTED_OPUS_ALIAS_IDENTITY
-        f.state.modelContextLimit = f.state.modelInputLimit = 9_000
-        updateContextUsage(f.state, f.config, f.logger, f.raw, currentOmissions(f), false)
-        const tx = f.state.overflowBoundEffects!.transaction!
-        assert.equal(tx.requiresPValuation, false)
-        const before = tx.base
-        const ordinary = preparedGuard(f)
-        assert.ok(ordinary.preDelta > 49_000, "the rolled E base already holds R2")
-        const applied = applyQueueOnOverflowPreflight(
-            f.state,
-            f.config,
-            f.logger,
-            f.raw,
-            currentOmissions(f),
-        )
-        assert.ok(applied)
-        assert.equal(
-            tx.base,
-            before,
-            "the P walk places R2 after its earlier provider-reading anchor",
-        )
-        assert.equal(f.state.contextAwareness.lastTokenCount, ordinary.count)
-    })
+    // "P=E does not borrow a rolled HOLD's later pre/post partition" retired with v1's tier zero
+    // (its subject was that orchestrator's transaction-base write-back). The rolled-HOLD prepared
+    // partition stays covered above ("a rolled HOLD uses its baseline amount ..."); the v2 HOLD
+    // count is host-v2-accounting-kernel "T-ACC P=E HOLD uses the real full-context v1 count ...".
     it("a managed callback tail keeps its negative reconstruction offset while a later legitimate prune earns credit", async () => {
         const modern = await injectedModernRegistry()
         const f = productionFixture({

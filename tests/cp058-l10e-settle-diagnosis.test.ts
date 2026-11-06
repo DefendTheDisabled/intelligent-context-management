@@ -22,7 +22,7 @@
  * WHERE EACH LEAF MEASURES, and why it is not arbitrary:
  *
  *   §A  premise — a REAL refusal, from a real staged batch, carrying a real diagnosis.
- *   §B  THE DISCRIMINATOR, at `hooks.ts`'s overflow-commit settle, read back from a file the
+ *   §B  THE DISCRIMINATOR, at the overflow-commit settle (now the v2 floor's), read back from a file the
  *       REAL `Logger` wrote. Nothing short of the written bytes proves survival of `formatData`.
  *   §C  the same property at the commit settle the agent's own `execute-management` takes.
  *       Asserted on the captured field rather than on written bytes: the fixture owns that
@@ -39,7 +39,6 @@ import { tmpdir } from "os"
 import { join } from "path"
 import { Logger, flushLogs, __resetSessionLogState } from "../lib/logger.js"
 import { resetLogRootForTests } from "../lib/log-root.js"
-import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { settleFailedManagementAttempt } from "../lib/state/staged-queue.js"
 import { createSessionState } from "../lib/state/state.js"
 import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
@@ -121,17 +120,22 @@ describe("CP-ctx-058 L10e §B — THE DISCRIMINATOR: the written log line carrie
         const home = freshHome()
         const logger = new Logger(true, "off")
 
-        // The production autonomous path. The fixture's tiny limits put the projection far over
-        // the model input limit, so preflight genuinely attempts this queue and settles when the
-        // valuer refuses — `hooks.ts`'s `stage: "overflow-commit"`.
-        const result = applyQueueOnOverflowPreflight(
-            f.state,
-            f.config,
-            logger as any,
-            f.raw,
-            new Set<string>(),
-        )
-        assert.equal(result, null, "premise: the auto-apply must have failed, not installed")
+        // ICM 3.x: the autonomous path is the v2 floor, which settles a refused tier-zero offer
+        // with exactly this call (`host/v2/floor.ts`, `stage: "overflow-commit"`, the offer's
+        // operation seqs as `attempted`). v1's `applyQueueOnOverflowPreflight`, which this case
+        // drove, was removed from this line. The refusal itself is the REAL one from leaf A's
+        // production valuer, so the written line still measures the shared primitive end to end.
+        const op: any = f.state.stagedOps.at(-1)
+        const derived: any = deriveOutputAuthorityCandidate(buildRawMessageIndex(f.raw), op)
+        let refusal: unknown = null
+        try {
+            createCertifiedSiblingValuer(f.state, f.raw)(derived.topology.outputEffects)
+        } catch (error) {
+            refusal = error
+        }
+        assert.ok(refusal, "premise: the production valuer must refuse this batch")
+        settleFailedManagementAttempt(f.state, logger as any, { stage: "overflow-commit", error: refusal,
+            attempted: f.state.stagedOps.map((staged) => staged.seq) })
 
         await flushLogs()
         const written = readFileSync(flatLogPath(home), "utf8")

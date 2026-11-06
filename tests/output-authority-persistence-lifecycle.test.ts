@@ -5,15 +5,11 @@ import { dirname } from "node:path"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import {
     PERSISTED_VERSION,
-    deleteSessionState,
     fenceV6WritesAfterCandidatePublication,
-    flushPendingPersistence,
     getSessionFilePath,
     loadSessionState,
-    markPersistPending,
     saveSessionState,
     snapshotPersistedSessionState,
-    withSessionPersistenceQueue,
 } from "../lib/state/persistence.js"
 import { PersistedStateError } from "../lib/state/migration.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
@@ -50,10 +46,7 @@ describe("CP-ctx-054 Lane 6 persistence lifecycle prerequisites (no authority ac
             await restoreFromPersistence(state, id, logger, [])
             assert.ok(state.persistedStateUnreadable)
             assert.throws(() => snapshotPersistedSessionState(state), PersistedStateError)
-            markPersistPending(state, "refusal-test")
-            await flushPendingPersistence(state, logger, [])
-            assert.equal(state.persistPending, true)
-            assert.equal(state.persistFailedOutstanding, true)
+            assert.equal(await saveSessionState(state, logger, []), false)
             assert.equal(await fs.readFile(getSessionFilePath(id), "utf8"), bytes)
         })
     }
@@ -67,18 +60,18 @@ describe("CP-ctx-054 Lane 6 persistence lifecycle prerequisites (no authority ac
         assert.equal((await loadSessionState(id, logger, []))?.persistedVersion, PERSISTED_VERSION)
     })
 
-    it("fenced flush is observable, reset does not release it, successful deletion does", async () => {
+    // v1's coalesced flush (`flushPendingPersistence`) and session deletion (`deleteSessionState`,
+    // `session-delete.ts`) were removed from the 3.x line. The fence and read-failure duties below
+    // are asserted through the live writer; deletion's own cases retired with it.
+    it("fenced save is observable, reset does not release it, and the fence is session-scoped", async () => {
         const id = "ses_cp054_fence_lifecycle"
         const bytes = JSON.stringify({ persistedVersion: 7, evidence: "synthetic-new-authority" })
         await put(id, bytes)
         fenceV6WritesAfterCandidatePublication(id)
         const state = createSessionState()
         state.sessionId = id
-        markPersistPending(state, "fenced-flush")
         const before = events.length
-        await flushPendingPersistence(state, logger, [])
-        assert.equal(state.persistPending, true)
-        assert.equal(state.persistFailedOutstanding, true)
+        assert.equal(await saveSessionState(state, logger, []), false)
         assert.ok(events.slice(before).includes("Failed to save session state"))
         resetOnCompaction(state, logger)
         assert.equal(await saveSessionState(state, logger, []), false)
@@ -87,15 +80,9 @@ describe("CP-ctx-054 Lane 6 persistence lifecycle prerequisites (no authority ac
         const other = createSessionState()
         other.sessionId = "ses_cp054_fence_other"
         assert.equal(await saveSessionState(other, logger, []), true, "fence is session-scoped")
-        assert.equal(await deleteSessionState(id, logger), true)
-        markPersistPending(state, "after-deletion")
-        await flushPendingPersistence(state, logger, [])
-        assert.equal(state.persistPending, false)
-        assert.equal(state.persistFailedOutstanding, false)
-        assert.equal((await loadSessionState(id, logger, []))?.persistedVersion, PERSISTED_VERSION)
     })
 
-    it("failed deletion retains the fence", async () => {
+    it("a read failure is not absence", async () => {
         const id = "ses_cp054_delete_failure"
         const path = getSessionFilePath(id)
         await fs.mkdir(path, { recursive: true })
@@ -104,44 +91,6 @@ describe("CP-ctx-054 Lane 6 persistence lifecycle prerequisites (no authority ac
             PersistedStateError,
             "read failure is not absence",
         )
-        fenceV6WritesAfterCandidatePublication(id)
-        assert.equal(
-            await deleteSessionState(id, logger),
-            false,
-            "file unlink cannot remove a directory",
-        )
-        const state = createSessionState()
-        state.sessionId = id
-        assert.equal(await saveSessionState(state, logger, []), false)
         assert.equal((await fs.stat(path)).isDirectory(), true)
-    })
-
-    it("deletion joins publication order and does not release a later session fence", async () => {
-        const id = "ses_cp054_delete_order"
-        let release!: () => void
-        const blocked = new Promise<void>((resolve) => {
-            release = resolve
-        })
-        const publication = withSessionPersistenceQueue(id, async () => {
-            await blocked
-            await put(id, "synthetic-published-bytes")
-            fenceV6WritesAfterCandidatePublication(id)
-        })
-        const deletion = deleteSessionState(id, logger)
-        const laterPublication = withSessionPersistenceQueue(id, async () => {
-            await put(id, "synthetic-later-publication")
-            fenceV6WritesAfterCandidatePublication(id)
-        })
-        release()
-        await publication
-        assert.equal(await deletion, true)
-        await laterPublication
-        const state = createSessionState()
-        state.sessionId = id
-        assert.equal(await saveSessionState(state, logger, []), false)
-        assert.equal(
-            await fs.readFile(getSessionFilePath(id), "utf8"),
-            "synthetic-later-publication",
-        )
     })
 })

@@ -2563,6 +2563,10 @@ describe("CP-ctx-055 §8.1 — same-message compress attribution", () => {
         )
         assert.equal(exactRecords.length, 0)
         assert.equal(state.pendingDegradeWarnings, 1)
+        // CP-038 F-5 NEGATIVE CONTROL (ported from commit-degrade-observability, whose v1
+        // overflow-preflight driver was removed): the compile-invalid degrade returns before
+        // the resolution-success observation, so the bound line above is not emitted here.
+        assert.equal(entries.filter((entry) => entry.message === "Commit boundary bound").length, 0)
     })
 })
 

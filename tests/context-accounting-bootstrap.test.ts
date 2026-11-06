@@ -1,26 +1,23 @@
 import { describe, it, after } from "node:test"
 import assert from "node:assert/strict"
 import type { WithParts } from "../lib/state/types.js"
-import { hostSessionClient } from "./host-session-fixture.js"
 import { readFileSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { tmpdir } from "os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
-    createSystemPromptHandler,
     hydrateCurrentModelLimits,
     MODEL_LIMIT_CATALOG_TIMEOUT_MS,
 } from "../lib/hooks.js"
-import { createKernelStepFixture } from "./kernel-step-fixture"
-import { readTransformInput } from "../lib/request-context"
+import { createKernelStepFixture, fixtureRequestContext } from "./kernel-step-fixture"
 import { checkSession, createSessionState } from "../lib/state/state.js"
 import {
     buildOrdinaryCounterEpoch,
     parseOrdinaryCounterEpoch,
 } from "../lib/state/ordinary-counter-epoch.js"
 import { establishTestOrdinaryEpoch, observeTestReadingRequest } from "./ordinary-epoch-fixture.js"
-import { flushPendingPersistence, loadSessionState } from "../lib/state/persistence.js"
+import { loadSessionState, saveSessionState } from "../lib/state/persistence.js"
 import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
 
 // STORAGE ISOLATION — this suite reaches ICM persistence, and before this block it wrote
@@ -47,7 +44,7 @@ function createChatMessageTransformHandler(client: any, sessions: Map<string, an
     return async (input: unknown, output: { messages: WithParts[] }) => {
         const state = sessions.get(output.messages[0]?.info.sessionID) ?? sessions.values().next().value
         assert.ok(state, "catalog component has its explicit session input")
-        state.requestContext = readTransformInput(input)
+        state.requestContext = fixtureRequestContext(input)
         await hydrateCurrentModelLimits(client, state, cfg, logger, output.messages, timeoutMs)
         return kernel(input, output)
     }
@@ -443,17 +440,12 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         const cfg = config("optimize")
         cfg.contextAwareness.enabled = false
         const logger = captureLogger()
-        // R47 retires the host fire-and-forget tail, NOT same-epoch dirty marking.
-        // Drive the real CONDITIONAL flusher and prove a clean second flush writes
-        // nothing; an unconditional save here would conceal the duty under test.
-        let completeWrites!: () => void
-        const writesCompleted = new Promise<void>((resolve) => { completeWrites = resolve })
-        let writes = 0
-        const logInfo = logger.info
-        logger.info = (name: string, detail: unknown) => {
-            logInfo(name, detail)
-            if (name === "Saved session state to disk" && ++writes === 2) completeWrites()
-        }
+        // R47 retires the host fire-and-forget tail, NOT same-epoch dirty marking. v1's
+        // conditional sidecar flusher (`flushPendingPersistence`) was removed from the 3.x line;
+        // v2 clears the mark only when Core accepts the policy event (`host/v2/policy-event.ts`).
+        // So this case clears the mark between steps as that acceptance would, and the second
+        // step must mark the state dirty AGAIN; the persisted shape is read through the real
+        // writer the flusher wrapped (`saveSessionState`).
         const handler = createChatMessageTransformHandler(
             clientWith(body({ context: 1_000_000, output: 32_000 })),
             new Map([[current.sessionId, current]]),
@@ -467,10 +459,7 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         const first = messages("provider-a", "model-a", 950_000)
         await handler({}, { messages: first })
         assert.equal(current.persistPending, true, "first bound usage marked actual state dirty")
-        await flushPendingPersistence(current, logger, first)
-        assert.equal(writes, 1)
-        await flushPendingPersistence(current, logger, first)
-        assert.equal(writes, 1, "clean flush cannot manufacture the second write")
+        current.persistPending = false // as an accepted policy commit clears it
         assert.equal(current.ordinaryReadingIdentity.apiModelId, identity.apiModelId)
         assert.equal(current.accumulationCounter, 0)
         assert.equal(current.accumulationAnchor, undefined)
@@ -486,8 +475,7 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         await handler({}, { messages: next })
         assert.equal(current.ordinaryCounterEpoch, epoch)
         assert.equal(current.persistPending, true, "new reading in the SAME epoch marks state dirty")
-        await flushPendingPersistence(current, logger, next)
-        await writesCompleted
+        assert.equal(await saveSessionState(current, logger, next), true)
         // v7: `loadSessionState` decodes against raw messages and returns an envelope whose
         // non-output metadata lives on `.session`. Same assertion, new access path.
         assert.equal(
@@ -768,7 +756,9 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         assert.ok(transcript.some((message) => message.parts.some((part: any) =>
             part.type === "text" && part.text.includes("ICM · WORK PHASE"))), "real notice producer completed")
         assert.equal(current.lastUserMessageId, "u1")
-        assert.deepEqual(catalogState(current), beforeCatalog)
+        // The kernel resolves the request mode each step, as v2's request driver does (v1's
+        // legacy-transform deferral left the 3.x line); the timed-out catalog writes nothing.
+        assert.deepEqual(catalogState(current), { ...beforeCatalog, resolvedMode: "optimize" })
 
         const afterTimeout = catalogState(current)
         settle({ data: body({ context: 400_000, output: 10_000 }) })
@@ -950,192 +940,4 @@ describe("CP-046 catalog model-limit prerequisite", () => {
     // "post-floor render cannot rearm real stored-notice lifetimes..." and
     // "original real valuer tuple is committed and adopted..." cases. Those
     // witnesses establish Native ordering, not the deleted v1 pipeline's order.
-})
-
-describe("CP-046 accepted system observation preservation", () => {
-    it("overwrites provisional limits and tuple only after the existing gates", async () => {
-        const current = state("auto")
-        current.modelContextLimit = 400_000
-        current.modelInputLimit = 258_400
-        current.contextAwareness.usableCapacity = 238_400
-        current.modelLimitsFor = {
-            providerId: "provider-a",
-            modelId: "model-a",
-            apiModelId: "model-a",
-        }
-        const sessions = new Map([["ses_bootstrap", current]])
-        const handler = createSystemPromptHandler(sessions, captureLogger(), config("auto"), hostSessionClient([]))
-
-        await handler(
-            {
-                sessionID: "ses_bootstrap",
-                model: {
-                    id: "model-b",
-                    providerID: "provider-b",
-                    api: { id: "api-model-b" },
-                    limit: { context: 200_000, output: 16_000 },
-                },
-            },
-            { system: ["ordinary system"] },
-        )
-        assert.equal(current.modelContextLimit, 200_000)
-        assert.deepEqual(current.modelLimitsFor, {
-            providerId: "provider-b",
-            modelId: "model-b",
-            apiModelId: "api-model-b",
-        })
-        assert.equal(current.resolvedMode, "cyclic")
-    })
-
-    it("updates request observation only; even a later transform cannot label an old reading from it", async () => {
-        const current = state("optimize")
-        const messagesForStep = messages("provider-a", "model-a", 50_000)
-        const chat = createChatMessageTransformHandler(
-            clientWith(body({ context: 400_000, output: 32_000 }, { apiModelID: null })),
-            new Map([["ses_bootstrap", current]]),
-            captureLogger(),
-            config("optimize"),
-        )
-        await chat({}, { messages: messagesForStep })
-        const before = structuredClone({
-            epoch: current.ordinaryCounterEpoch,
-            reading: current.ordinaryReadingIdentity,
-            baseline: current.contextAwareness.postManagementBaseline,
-            accumulationCounter: current.accumulationCounter,
-            accumulationAnchor: current.accumulationAnchor,
-            stats: current.stats,
-        })
-        assert.equal(parseOrdinaryCounterEpoch(before.epoch)?.modelIdentity, "alias:model-a")
-
-        const system = createSystemPromptHandler(
-            new Map([["ses_bootstrap", current]]),
-            captureLogger(),
-            config("optimize"),
-            hostSessionClient([]),
-        )
-        await system(
-            {
-                sessionID: "ses_bootstrap",
-                model: {
-                    id: "model-a",
-                    providerID: "provider-a",
-                    api: { id: "exact-model-a" },
-                    limit: { context: 400_000, output: 32_000 },
-                },
-            },
-            { system: ["ordinary system"] },
-        )
-
-        assert.deepEqual(current.modelLimitsFor, {
-            providerId: "provider-a",
-            modelId: "model-a",
-            apiModelId: "exact-model-a",
-        })
-        assert.deepEqual(
-            {
-                epoch: current.ordinaryCounterEpoch,
-                reading: current.ordinaryReadingIdentity,
-                baseline: current.contextAwareness.postManagementBaseline,
-                accumulationCounter: current.accumulationCounter,
-                accumulationAnchor: current.accumulationAnchor,
-                stats: current.stats,
-            },
-            before,
-        )
-        await chat({}, { messages: messagesForStep })
-        assert.equal(parseOrdinaryCounterEpoch(current.ordinaryCounterEpoch)?.modelIdentity, "alias:model-a")
-    })
-
-    it("preserves the internal-agent veto before all system-path writes", async () => {
-        const current = state("optimize")
-        current.modelContextLimit = 400_000
-        current.contextAwareness.usableCapacity = 368_000
-        current.modelLimitsFor = {
-            providerId: "provider-a",
-            modelId: "model-a",
-            apiModelId: "model-a",
-        }
-        current.resolvedMode = "optimize"
-        const before = structuredClone({
-            context: current.modelContextLimit,
-            capacity: current.contextAwareness.usableCapacity,
-            tuple: current.modelLimitsFor,
-            mode: current.resolvedMode,
-        })
-        const handler = createSystemPromptHandler(
-            new Map([["ses_bootstrap", current]]),
-            captureLogger(),
-            config("optimize"),
-            hostSessionClient([]),
-        )
-        await handler(
-            {
-                sessionID: "ses_bootstrap",
-                model: {
-                    id: "tiny",
-                    providerID: "internal",
-                    api: { id: "tiny" },
-                    limit: { context: 8_000, output: 0 },
-                },
-            },
-            { system: ["You are a title generator"] },
-        )
-        assert.deepEqual(
-            {
-                context: current.modelContextLimit,
-                capacity: current.contextAwareness.usableCapacity,
-                tuple: current.modelLimitsFor,
-                mode: current.resolvedMode,
-            },
-            before,
-        )
-    })
-
-    it("preserves small-model truthy-context acceptance and unconditional mode assignment", async () => {
-        const small = state("auto")
-        const smallHandler = createSystemPromptHandler(
-            new Map([["ses_bootstrap", small]]),
-            captureLogger(),
-            config("auto"),
-            hostSessionClient([]),
-        )
-        await smallHandler(
-            {
-                sessionID: "ses_bootstrap",
-                model: {
-                    id: "tiny",
-                    providerID: "provider-tiny",
-                    api: { id: "tiny-api" },
-                    limit: { context: 10_000, output: 0 },
-                },
-            },
-            { system: ["ordinary system"] },
-        )
-        assert.equal(small.modelContextLimit, 10_000)
-        assert.equal(small.contextAwareness.usableCapacity, -22_000)
-        assert.deepEqual(small.modelLimitsFor, {
-            providerId: "provider-tiny",
-            modelId: "tiny",
-            apiModelId: "tiny-api",
-        })
-        assert.equal(small.resolvedMode, "cyclic")
-
-        const absent = state("auto")
-        const absentHandler = createSystemPromptHandler(
-            new Map([["ses_bootstrap", absent]]),
-            captureLogger(),
-            config("auto"),
-            hostSessionClient([]),
-        )
-        await absentHandler(
-            {
-                sessionID: "ses_bootstrap",
-                model: { id: "unknown", providerID: "provider", limit: { context: 0, output: 0 } },
-            },
-            { system: ["ordinary system"] },
-        )
-        assert.equal(absent.modelContextLimit, undefined)
-        assert.equal(absent.modelLimitsFor, null)
-        assert.equal(absent.resolvedMode, "auto", "mode assignment stays outside the limit gate")
-    })
 })

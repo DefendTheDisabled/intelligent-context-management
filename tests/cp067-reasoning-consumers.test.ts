@@ -2,12 +2,17 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { computeLiveRemoved, sumRemovedMessages } from "../lib/tools/compress.js"
 import { projectOverflow } from "../lib/messages/overflow-protection.js"
-import {
-    priceViewInProjectionCurrency,
-    projectionBindInputsFor,
-    valueStagedQueueInProjectionCurrency,
-} from "../lib/tools/projection-queue-valuation.js"
-import { applyQueueOnOverflowPreflight, updateContextUsage } from "../lib/hooks.js"
+import { cloneStateForValuation, priceDetailedProjectionView } from "../lib/tools/projection-queue-valuation.js"
+import { applicationPartition } from "../lib/host/v2/application-accounting.js"
+import { updateContextUsage } from "../lib/hooks.js"
+import { prepareDegradedCommitCandidate, prepareStagedQueue, valueQueueApplication } from "../lib/state/staged-queue.js"
+import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind.js"
+import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
+import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection.js"
+import { capturePreApplyEvidence } from "../lib/state/reset-eligibility.js"
+import { measureMessageTokensFor } from "../lib/tools/compress.js"
+import { projectPostInstallState } from "../lib/tools/execute.js"
+import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
 import { loadSessionState, saveSessionState } from "../lib/state/persistence.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { LEGACY_BODY_PROFILE_ID } from "../lib/state/ordinary-counter-epoch.js"
@@ -113,7 +118,10 @@ describe("CP-ctx-067 T11/T12 — message reasoning components", () => {
             assert.equal(nonDivisible.credit - control.credit, 800)
         })
     }
-    it("T11 review MUST-1: overflow installation with R=1001 leaves a modern epoch saveable", async () => {
+    // ICM 3.x: v1's `applyQueueOnOverflowPreflight`, which this case drove, was removed from the
+    // line; the case now runs the v2 floor's tier-zero primitive chain (`host/v2/floor.ts`
+    // `projectQueue`) on a valuation clone, as the floor does, and saves the projected install.
+    it("T11 review MUST-1: tier-zero installation with R=1001 leaves a modern epoch saveable", async () => {
         const f = productionFixture({
             identity: INJECTED_OPUS_ALIAS_IDENTITY,
             ordinaryCounters: (await injectedModernRegistry()).registry,
@@ -131,14 +139,29 @@ describe("CP-ctx-067 T11/T12 — message reasoning components", () => {
             projection.projected > projection.triggerThreshold,
             "the actual autoapply trigger is crossed",
         )
-        assert.ok(applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set()))
-        assert.equal(f.state.stagedOps.length, 0)
+        const local = cloneStateForValuation(f.state)
+        const prepared = prepareStagedQueue(local, f.raw, f.logger, measureMessageTokensFor(local, new Set()))
+        const commitBoundary = resolveRequestTailBoundary(f.raw)
+        assert.ok(commitBoundary, "PREMISE: the fixture resolves a request-tail boundary")
+        const valuation = { countSummaryTokens: (summary: string) => countBody(activeOrdinaryCounter(local), summary),
+            valueCertifiedSiblings: createCertifiedSiblingValuer(local, f.raw) }
+        const bound = bindPreparedQueue({ state: local, messages: f.raw, prepared,
+            currency: resolveQueueCurrencyIdentity(local, f.config, f.raw), commitBoundary, ...valuation,
+            path: "overflow-preflight", logger: f.logger })
+        assert.ok(bound, "PREMISE: the tier-zero chain bound an exact commit")
+        const ready = prepareDegradedCommitCandidate(local, prepared, bound)
+        const effects = valueQueueApplication(ready, bound, valuation, f.logger)
+        const evidence = capturePreApplyEvidence(local, f.config.contextAwareness.thresholds.managementPhase, "overflow")
+        const installed = projectPostInstallState(local, ready, bound, Date.now(), evidence, f.config, f.raw, effects, () => {})
+        assert.equal(installed.stagedOps.length, 0)
+        assert.equal(installed.stats.totalManageTokens, effects.totalDelta, "PREMISE: the install credited the removal")
         assert.equal(
-            await saveSessionState(f.state, f.logger, f.raw),
+            await saveSessionState(installed, f.logger, f.raw),
             true,
             "a later save remains valid after autonomous installation",
         )
-        assert.ok(Number.isSafeInteger(f.state.stats.manageTokenCounter))
+        assert.ok(Number.isSafeInteger(installed.stats.manageTokenCounter))
+        assert.ok(Number.isSafeInteger(installed.stats.totalManageTokens))
         assert.ok(await loadSessionState(f.state.sessionId!, f.logger, f.raw))
     })
     it("T11: unknown usage earns no removal; model change keeps visible counting", () => {
@@ -166,22 +189,27 @@ describe("CP-ctx-067 T11/T12 — message reasoning components", () => {
         }
         const counter: any = { kind: "test", count: () => 0, countBatch: () => 0 }
         m.parts.push(...encrypted(0, 3))
-        const before = priceViewInProjectionCurrency(f.state, f.raw, counter, partition, "before")
+        const before = priceDetailedProjectionView(f.state, f.raw, counter, partition, "before").totals
         ;(m.parts.at(-1) as any).tokens.reasoning = 1000
-        const replay = priceViewInProjectionCurrency(f.state, f.raw, counter, partition, "before")
+        const replay = priceDetailedProjectionView(f.state, f.raw, counter, partition, "before").totals
         assert.equal(replay.pre - before.pre, 800)
         assert.deepEqual(
-            priceViewInProjectionCurrency(f.state, f.raw, counter, partition, "after"),
+            priceDetailedProjectionView(f.state, f.raw, counter, partition, "after").totals,
             replay,
             "a message the queue retains cancels, including its R",
         )
     })
-    it("T11: actual P clone-install cancels retained R even when it removes the latest user", async () => {
+    // Ported from v1's whole-queue P valuation (design C, removed from the 3.x line with v1's tier
+    // zero). The views are now priced by the live pricer v2's application accounting calls
+    // (`applicationPrice` -> `priceDetailedProjectionView`, no explicit model), partitioned by the
+    // live builder, with the serving tuple supplied as v2 supplies it from Core's model facts.
+    it("T11: application pricing cancels retained R even when the queue removes the latest user", async () => {
         const run = async (tokens: number, retainedTokens = 3001) => {
             const f = productionFixture()
             f.config.protectedUserMessages = false
             ;(f.raw[0].info as any).model.modelID = "older-model"
-            f.raw.find((m) => m.info.id === "R1")!.parts.push(...encrypted(tokens))
+            const r1 = f.raw.find((m) => m.info.id === "R1")!
+            r1.parts.push(...encrypted(tokens))
             f.raw.find((m) => m.info.id === "R2")!.parts.push(...encrypted(retainedTokens))
             await f.compress([f.outputRef("keepAA"), f.ref("R2")], "R1", "instruction")
             const op = f.state.stagedOps[0]
@@ -194,24 +222,24 @@ describe("CP-ctx-067 T11/T12 — message reasoning components", () => {
                 !op.manageableMessageIds.includes("R2"),
                 "the 3,001-token replay is really retained",
             )
-            updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
-            assert.equal(f.state.overflowBoundEffects?.transaction?.requiresPValuation, true)
+            ;(f.state as any).requestContext = {
+                ...f.state.requestContext,
+                servingModel: { providerID: (r1.info as any).providerID, modelID: (r1.info as any).modelID },
+            }
+            const after = f.raw.filter((m) => !op.manageableMessageIds.includes(m.info.id))
+            const partition = applicationPartition(f.raw, { assistantMessageID: f.raw.at(-1)!.info.id } as any)
+            const counter: any = { kind: "test", count: () => 0, countBatch: () => 0 }
             const rawBefore = structuredClone(f.raw)
-            const queueBefore = [...f.state.stagedOps]
-            const value = valueStagedQueueInProjectionCurrency({
-                state: f.state,
-                config: f.config,
-                logger: f.logger,
-                messages: f.raw,
-                compressionOmittedMessageIds: new Set(),
-                bind: projectionBindInputsFor(f.state, f.config, f.raw),
-            })
-            assert.deepEqual(f.raw, rawBefore, "valuation is clone-only")
-            assert.deepEqual(
-                f.state.stagedOps,
-                queueBefore,
-                "valuation does not consume the live queue",
-            )
+            const b = priceDetailedProjectionView(f.state, f.raw, counter, partition, "before").totals
+            const a = priceDetailedProjectionView(f.state, after, counter, partition, "after").totals
+            assert.deepEqual(f.raw, rawBefore, "pricing is read-only")
+            const value = {
+                totalDelta: b.pre + b.post - (a.pre + a.post),
+                preAnchorDelta: b.pre - a.pre,
+                postAnchorDelta: b.post - a.post,
+                beforeTokens: b.pre + b.post,
+                afterTokens: a.pre + a.post,
+            }
             return { plan: op.plannedDelta, value }
         }
         const control = await run(0)

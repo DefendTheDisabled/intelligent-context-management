@@ -81,7 +81,7 @@ export const TOOL_RESULT_OVERHEAD = 65
  *
  * `estimatePostReadingGrowthForOverflow` adds `messageCount * PER_MESSAGE_OVERHEAD` outside its
  * degradation branch, and CP §6 row 3 names the same quantity "genuine removed-part overhead". The
- * design-C queue valuation (`projection-queue-valuation.ts`) needs exactly this number so that a
+ * projection-currency pricer (`priceDetailedProjectionView`, `projection-queue-valuation.ts`) needs exactly this number so that a
  * message removed WHOLE credits its framing in P, and a second definition of a framing constant is
  * the drift class this CP has closed at four separate addresses. One home, two readers.
  */
@@ -469,12 +469,13 @@ function getProjectionBase(state: SessionState, appliedCallOffCharge = 0): numbe
     // BASE while `resolveStepOverflowCounter` was still correctly holding P fixed for the terms —
     // §5.3 step 3's currency guarantee defeated by the one number it did not cover. The fix keeps
     // the mid-step visibility the old rule was protecting and moves it onto the transaction:
-    // `applyQueueOnOverflowPreflight` updates `transaction.base` from the value it actually
+    // v1's overflow tier zero, `applyQueueOnOverflowPreflight` (removed from the 3.x line; the v2
+    // floor applies the queue through Core), updated `transaction.base` from the value it actually
     // applied, in the partition the base's counted scope admits (§5.3 step 5, landed at
-    // L5b-i(a)). So the projection still sees an applied queue — it now sees it as an adjustment
-    // to ITS OWN base rather than as whatever the shared scalar last happened to hold.
+    // L5b-i(a)). So the projection still saw an applied queue — as an adjustment to ITS OWN base
+    // rather than as whatever the shared scalar last happened to hold.
     //
-    // Live effect today is deliberately narrow, and saying so is not hedging: `requiresPValuation`
+    // Its live effect was deliberately narrow, and saying so is not hedging: `requiresPValuation`
     // RETAINS every P != E queue, so the only application that reaches the writeback is one where
     // P and E agree and both reads return the same number. This is the structural prerequisite for
     // activating that valuation (§5.3 step 4) — activating it first would re-mix the bases through
@@ -1068,8 +1069,9 @@ export function projectOverflow(
     if (!cfg.enabled || effectiveBoundary === null || getProjectionBase(state) === null) {
         return null
     }
-    // §8: the standalone caller (hooks.ts applyQueueOnOverflowPreflight — display/preflight) passes
-    // no counter → resolve internally. Deterministic, so identical to applyOverflowProtection's.
+    // §8: a caller that passes no counter resolves internally (v1's standalone preflight did; the
+    // v2 accounting kernel passes its bound counter). Deterministic, so identical to
+    // applyOverflowProtection's.
     // C-4: prefer the identity the step BOUND here too, so a preflight projection and the later
     // authoritative one are denominated identically rather than merely "deterministically" --
     // determinism was never the weak link, the scanned array was.

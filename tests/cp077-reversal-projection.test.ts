@@ -4,7 +4,7 @@ import { fixture, render, compress, distill, execute, appendExecute, findTool, S
 import { cold, message, text, toolPart } from "./cp054-production-fixture"
 import { saveSessionState } from "../lib/state/persistence"
 import { projectOverflow, resolveOverflowCounter, resolveStepOverflowCounter, computeAppliedCallFeatureOffCharge } from "../lib/messages/overflow-protection"
-import { updateContextUsage, preflightOverflowAccounting, applyQueueOnOverflowPreflight } from "../lib/hooks"
+import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks"
 import { collectMessageContents, requiresFullCurrentViewProjection, observeAppliedCallFirstTransform,
     requiresAppliedCallFeatureOffCharge, resolveOverflowTokenCounter } from "../lib/token-utils"
 import { applyManagement, deriveCurrentCompressionSnapshot } from "../lib/messages/apply-management"
@@ -14,7 +14,32 @@ import type { WithParts } from "../lib/state/types"
 import { observeTestReadingRequest } from "./ordinary-epoch-fixture"
 import { selectedBodyCounter } from "../lib/state/ordinary-accounting"
 import { analyzeTokens } from "../lib/commands/context"
-import { resolveRemovedMassRepresentation } from "../lib/tools/compress"
+import { resolveRemovedMassRepresentation, measureMessageTokensFor } from "../lib/tools/compress"
+import { installStagedQueue, prepareDegradedCommitCandidate, prepareStagedQueue, valueQueueApplication } from "../lib/state/staged-queue"
+import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind"
+import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation"
+import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection"
+import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting"
+
+/**
+ * The overflow arms' applier was v1's tier zero (`applyQueueOnOverflowPreflight`), removed from
+ * the 3.x line. This runs the v2 floor's tier-zero bind (`host/v2/floor.ts` `projectQueue`:
+ * request-tail boundary, path "overflow-preflight") and installs through the shared
+ * `installStagedQueue`, so the request-tail commit these arms undo is the floor's.
+ */
+function tierZeroApply(f: ReturnType<typeof fixture>) {
+    const prepared = prepareStagedQueue(f.state, f.raw, f.logger, measureMessageTokensFor(f.state, new Set()))
+    const commitBoundary = resolveRequestTailBoundary(f.raw)
+    assert.ok(commitBoundary, "PREMISE: the fixture resolves a request-tail boundary")
+    const valuation = { countSummaryTokens: (summary: string) => countBody(activeOrdinaryCounter(f.state), summary),
+        valueCertifiedSiblings: createCertifiedSiblingValuer(f.state, f.raw) }
+    const bound = bindPreparedQueue({ state: f.state, messages: f.raw, prepared,
+        currency: resolveQueueCurrencyIdentity(f.state, f.config, f.raw), commitBoundary, ...valuation,
+        path: "overflow-preflight", logger: f.logger })
+    assert.ok(bound, "PREMISE: the tier-zero bind produced an exact commit")
+    const ready = prepareDegradedCommitCandidate(f.state, prepared, bound)
+    return installStagedQueue(f.state, ready, bound, valueQueueApplication(ready, bound, valuation, f.logger), f.logger)
+}
 
 const size = (f: ReturnType<typeof fixture>, messages: WithParts[]): number => {
     const counter = resolveOverflowCounter(f.config, f.raw)
@@ -285,7 +310,7 @@ describe("CP077 E1 — reverse-direction projection", () => {
                 // fixture's accepted binding alone is not that per-request observation.
                 await f.own("execute-author")
                 f.state.contextAwareness.lastTokenCount = 999_999
-                assert.ok(applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set()))
+                assert.equal(tierZeroApply(f).opCount, 1)
             } else await execute(f)
             const renderedA = render(f, f.raw)
             const placeholder = findTool(renderedA, author).state.input

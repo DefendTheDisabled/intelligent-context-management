@@ -45,7 +45,12 @@ import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { bindCommitCandidate } from "../lib/state/bind.js"
 import { projectPostInstallState } from "../lib/tools/execute.js"
 import { capturePreApplyEvidence } from "../lib/state/reset-eligibility.js"
-import { applyQueueOnOverflowPreflight, preflightOverflowAccounting, updateContextUsage } from "../lib/hooks.js"
+import { preflightOverflowAccounting, updateContextUsage } from "../lib/hooks.js"
+import { cloneStateForValuation } from "../lib/tools/projection-queue-valuation.js"
+import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind.js"
+import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
+import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection.js"
+import { measureMessageTokensFor } from "../lib/tools/compress.js"
 import { handleSweepCommand } from "../lib/commands/sweep.js"
 import { estimateTokensBatch } from "../lib/token-utils.js"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
@@ -55,7 +60,7 @@ import { calculateToolTokenReductions } from "../lib/token-utils.js"
 import {
     loadAllSessionStats,
     getSessionFilePath,
-    savePersistedSessionState,
+    saveCandidateSessionState,
     snapshotPersistedSessionState,
 } from "../lib/state/persistence.js"
 import { serializeCandidateV7 } from "../lib/state/output-authority-transaction-candidate.js"
@@ -593,14 +598,24 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
             callIDs: ["a"],
             targetDeltas: { a: 101 },
         })
-        const applied = applyQueueOnOverflowPreflight(
-            preflightState,
-            testConfig(),
-            noopLogger,
-            messages,
-            new Set(),
-        )
-        assert.ok(applied)
+        // ICM 3.x: v1's `applyQueueOnOverflowPreflight` was removed from this line. The tier-zero
+        // arm now runs the v2 floor's exact chain (`host/v2/floor.ts` `projectQueue`) on a
+        // valuation clone, as the floor does. The applied FIGURE after growth (v1's
+        // 999,000 + growth - totalDelta write) is the v2 accounting kernel's, asserted in
+        // host-v2-floor "real v1 T0 + withholding ..." and "A2 growth-heavy actual tier zero ...".
+        const local = cloneStateForValuation(preflightState)
+        const prepared = prepareStagedQueue(local, messages, noopLogger, measureMessageTokensFor(local, new Set()))
+        const commitBoundary = resolveRequestTailBoundary(messages)
+        assert.ok(commitBoundary, "PREMISE: the request tail resolves")
+        const valuation = { countSummaryTokens: (summary: string) => countBody(selectedBodyCounter(local), summary),
+            valueCertifiedSiblings: createCertifiedSiblingValuer(local, messages) }
+        const bound = bindPreparedQueue({ state: local, messages, prepared,
+            currency: resolveQueueCurrencyIdentity(local, testConfig(), messages), commitBoundary, ...valuation,
+            path: "overflow-preflight", logger: noopLogger })
+        const ready = prepareDegradedCommitCandidate(local, prepared, bound)
+        const applied = valueQueueApplication(ready, bound, valuation, noopLogger)
+        const installed = projectPostInstallState(local, ready, bound, 400,
+            capturePreApplyEvidence(local, 90, "overflow"), testConfig(), messages, applied)
         // ⚠ CP-ctx-058 L6b — MEASURED, and it corrects this case's framing rather than confirming
         // it. Re-homing the retired `ordinaryCounterpart.current.source === "preflight-v2"` label
         // onto the applied arm's `representation` was tried as "staged-placeholder" and came back
@@ -622,11 +637,8 @@ describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
             "bound-real",
             "this preflight bound a commit, so its deltas are in committed-byte arithmetic",
         )
-        assert.equal(
-            preflightState.contextAwareness.lastTokenCount,
-            999_000 + growth - applied.totalDelta,
-        )
-        assert.equal(preflightState.stagedOps.length, 0)
+        assert.ok(applied.totalDelta > 0, "PREMISE: the prune removed real mass")
+        assert.equal(installed.stagedOps.length, 0)
     })
 
     it("recomputes both survivor populations after partial tool-prune supersession", async () => {
@@ -1238,7 +1250,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
 
         // The hold's anchor message is the honest raw view for the save and the restore.
         const anchorRaw = [assistant(state, "a1", 100, 80_000)]
-        assert.equal(await savePersistedSessionState(state.sessionId!, raw, noopLogger, { raw: anchorRaw }), true)
+        assert.equal(await saveCandidateSessionState(state.sessionId!, raw, noopLogger, anchorRaw), true)
         const restored = createSessionState(counters)
         restored.sessionId = state.sessionId
         await restoreFromPersistence(restored, restored.sessionId!, noopLogger, anchorRaw)
@@ -1426,9 +1438,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         assert.equal(snapshot.session.accumulationAnchor, 70_000 - 6_789, "PREMISE: the modern anchor is written")
         assert.ok(snapshot.session.contextAwareness.postManagementBaseline, "PREMISE: the modern hold is written")
         assert.equal(
-            await savePersistedSessionState(state.sessionId!, snapshot, noopLogger, {
-                raw: [assistant(state, "a1", 100)],
-            }),
+            await saveCandidateSessionState(state.sessionId!, snapshot, noopLogger, [assistant(state, "a1", 100)]),
             true,
         )
         const oldReader = await loadActualPreCReader()
@@ -1458,12 +1468,10 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         residue.sessionId = `ses_c_residue_${Math.random().toString(36).slice(2)}`
         residue.ordinaryCounterEpoch = STABLE
         residue.stats = { manageTokenCounter: 7, totalManageTokens: 123, counterEpoch: STABLE }
-        await savePersistedSessionState(
+        await saveCandidateSessionState(
             residue.sessionId,
             snapshotPersistedSessionState(residue) as any,
-            noopLogger,
-            { raw: [] },
-        )
+            noopLogger, [])
 
         const run = Math.random().toString(36).slice(2)
         const state = createSessionState()
@@ -1475,12 +1483,10 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         })!
         state.ordinaryCounterEpoch = mine
         state.stats = { manageTokenCounter: 7, totalManageTokens: 123, counterEpoch: mine }
-        await savePersistedSessionState(
+        await saveCandidateSessionState(
             state.sessionId,
             snapshotPersistedSessionState(state) as any,
-            noopLogger,
-            { raw: [] },
-        )
+            noopLogger, [])
 
         const aggregated = await loadAllSessionStats(noopLogger, async () => [], mine)
         assert.equal(aggregated.totalTokens, 123, "residue under the stable epoch must not alias in")
@@ -1532,7 +1538,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
             }, []),
             /epochTotals value/,
         )
-        await savePersistedSessionState(state.sessionId, payload, noopLogger, { raw: [] })
+        await saveCandidateSessionState(state.sessionId, payload, noopLogger, [])
         const aggregated = await loadAllSessionStats(noopLogger, async () => [], selectedEpoch)
         // The epoch-scoped numeric total — this test's subject — is unchanged.
         assert.equal(aggregated.totalTokens, 123)
@@ -1549,12 +1555,10 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         // all-file partition, but contributes no selected-epoch numeric activity.
         const idle = createSessionState()
         idle.sessionId = `ses_c_stats_idle_${Math.random().toString(36).slice(2)}`
-        assert.equal(await savePersistedSessionState(
+        assert.equal(await saveCandidateSessionState(
             idle.sessionId,
             snapshotPersistedSessionState(idle),
-            noopLogger,
-            { raw: [] },
-        ), true)
+            noopLogger, []), true)
         const withIdle = await loadAllSessionStats(noopLogger, async () => [], selectedEpoch)
         assert.equal(withIdle.totalTokens, aggregated.totalTokens)
         assert.equal(withIdle.sessionCount, aggregated.sessionCount + 1)
@@ -1656,12 +1660,10 @@ async function lazyRegistry(opts: { failing?: boolean; routes?: Map<string, any>
         // about building the fixture.
         const { registry: eager } = await registry()
         const saved = acceptedState(eager)
-        await savePersistedSessionState(
+        await saveCandidateSessionState(
             saved.sessionId!,
             snapshotPersistedSessionState(saved),
-            noopLogger,
-            { raw: [] },
-        )
+            noopLogger, [])
 
         const { reg, counts } = await lazyRegistry()
         assert.equal(reg.isPrepared(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR), false)
@@ -1864,12 +1866,10 @@ async function lazyRegistry(opts: { failing?: boolean; routes?: Map<string, any>
     it("an ingress whose dependency FAILS degrades to the declared fallback and caches it", async () => {
         const { registry: eager } = await registry()
         const saved = acceptedState(eager)
-        await savePersistedSessionState(
+        await saveCandidateSessionState(
             saved.sessionId!,
             snapshotPersistedSessionState(saved),
-            noopLogger,
-            { raw: [] },
-        )
+            noopLogger, [])
 
         const { reg, counts } = await lazyRegistry({ failing: true })
         const restored = createSessionState(reg)

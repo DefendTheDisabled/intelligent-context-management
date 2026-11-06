@@ -5,16 +5,11 @@
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync } from "node:fs"
 import { checkSession, createSessionState, restoreFromPersistence } from "../lib/state/state.js"
-import { getSessionFilePath, saveSessionState } from "../lib/state/persistence.js"
+import { saveSessionState } from "../lib/state/persistence.js"
 import { handleSweepCommand } from "../lib/commands/sweep.js"
-import { handleInitManagement } from "../lib/commands/init-management.js"
-import { createChatMessageEnrollmentHandler } from "../lib/enrollment.js"
-import { createCommandExecuteHandler, createSystemPromptHandler } from "../lib/hooks.js"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { establishExactAcceptedReading } from "./ordinary-epoch-fixture.js"
-import { hostSessionClient } from "./host-session-fixture.js"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts } from "../.c0/packages/core/test/acf/context/suite"
 import { harness, id, row, model, request, usage, type ServicesFixture } from "./host-v2-services-fixture"
@@ -235,76 +230,13 @@ describe("CP-ctx-068 R3 — sweep processes a compaction first (T14)", () => {
     }
 })
 
-describe("CP-ctx-068 R3 — installing callers process before install (T14b)", () => {
-    /** Unprocessed sidecar: a no-time floor entry naming the retained tail; binding before the summary. */
-    async function unprocessedSidecar(tag: string) {
-        const sid = newSessionId(tag)
-        const t = compactedTranscript(sid, { post: false })
-        const bash = { id: "p-bash-call", type: "tool", callID: "bash-call", tool: "bash",
-            state: { status: "running", input: {}, time: { start: 211 } } }
-        const u3 = userMessage(sid, "u3", 200)
-        const a3 = assistantMessage(sid, "a3", 210, { tools: [bash], tokens: null, finish: null, stepFinish: false })
-        const raw = [...t.storage, u3, a3]
-        const logger = makeLogger()
-        const state = liveState(sid)
-        establishExactAcceptedReading(state, t.a2, A)
-        state.outputAuthority.legacyCompressedMessageIds = ["a2"]
-        state.contextAwareness.activated = true
-        state.checkpointEpoch = 4
-        assert.equal(await saveSessionState(state, logger, raw), true)
-        return { sid, raw, logger }
-    }
-    const model = { id: A.modelId, providerID: A.providerId, api: { id: A.apiModelId },
-        limit: { context: 1_000_000, output: 32_000 } }
-
-    it("T14b: system-hook recovery resets and saves before install; init-management then dates a clean state", async () => {
-        const { sid, raw, logger } = await unprocessedSidecar("t14b")
-        const sessions = new Map<string, SessionState>()
-        const cfg = fullConfig()
-        await createSystemPromptHandler(sessions, logger, cfg, hostSessionClient(raw))({ sessionID: sid, model } as any, { system: [] })
-        const installed = sessions.get(sid)
-        assert.ok(installed, "premise: system-hook recovery installed the session")
-        assert.equal(installed.lastCompaction, T, "processed before install")
-        assert.deepEqual(installed.outputAuthority.legacyCompressedMessageIds, [], "stale entry reset")
-        const result = await handleInitManagement({ client: promptClient(() => raw), state: installed, config: cfg, logger,
-            sessionId: sid, messages: raw, invoker: { kind: "tool-call", messageId: "a3", partId: "p-bash-call", callId: "bash-call" } })
-        assert.equal(result.success, true, result.message)
-        // Live restore into the active state, as mutation-lane recovery does.
-        assert.ok(await restoreFromPersistence(installed, sid, logger, raw))
-        const before = resets(logger)
-        await checkSession(installed, logger, raw)
-        assert.equal(resets(logger), before, "the invoker record votes post over a clean state")
-        assert.deepEqual(installed.outputAuthority.legacyCompressedMessageIds, [])
-        assert.equal(installed.initManagementUsedThisEpoch, true, "the command's latch is kept")
-    })
-
-    it("T14b control: enrollment processes the same sidecar before install and saves the reset", async () => {
-        const { sid, raw, logger } = await unprocessedSidecar("t14be")
-        const sessions = new Map<string, SessionState>()
-        await createChatMessageEnrollmentHandler(hostSessionClient(raw), sessions, logger, fullConfig().contextAwareness, [])(
-            { sessionID: sid, agent: "test-agent", model: { modelID: A.modelId } } as any,
-            { message: { agent: "test-agent", model: { modelID: A.modelId } } } as any)
-        const installed = sessions.get(sid)!
-        assert.equal(installed.lastCompaction, T)
-        assert.deepEqual(installed.outputAuthority.legacyCompressedMessageIds, [])
-        const reread = createSessionState()
-        reread.sessionId = sid
-        assert.ok(await restoreFromPersistence(reread, sid, logger, raw))
-        assert.deepEqual(reread.outputAuthority.legacyCompressedMessageIds, [], "the reset was saved")
-    })
-
-    it("T14b control: a restore that finds no sidecar writes none", async () => {
-        const sid = newSessionId("t14bn")
-        const t = compactedTranscript(sid)
-        const logger = makeLogger()
-        const sessions = new Map<string, SessionState>()
-        await createChatMessageEnrollmentHandler(hostSessionClient(t.storage), sessions, logger, fullConfig().contextAwareness, [])(
-            { sessionID: sid, agent: "test-agent", model: { modelID: A.modelId } } as any,
-            { message: { agent: "test-agent", model: { modelID: A.modelId } } } as any)
-        assert.ok(sessions.get(sid), "premise: enrolled")
-        assert.equal(existsSync(getSessionFilePath(sid)), false)
-    })
-})
+// T14b retired. Its two v1 enrollment-installation controls (sidecar processed before install
+// and saved; no sidecar, no write) went with v1's chat.message enrollment handler. v2 restores on
+// its owner's cold path: host-v2-compaction "R-46: cold restart repairs an unprocessed return
+// boundary before publishing state; failed first load retries" and "R-46: same-session equal
+// marker writes nothing, and an older/vanished boundary never regresses it". Its /icm control
+// (temporary sidecar restore before the command) went with v1's /icm sidecar restore: the native
+// /icm reads the live owner policy (host-v2-activation "/icm: ... match pinned v1").
 
 describe("CP-ctx-068 sweep refuses during an unfinished compaction (T14c)", () => {
     /** U stored, S stored but unfinished (step-start only), S's request observed naming A. */

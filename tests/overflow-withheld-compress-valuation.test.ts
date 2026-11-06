@@ -12,7 +12,15 @@ import {
     buildOverflowReplacementNotice,
     projectOverflow,
 } from "../lib/messages/overflow-protection.js"
-import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
+import { cloneStateForValuation } from "../lib/tools/projection-queue-valuation.js"
+import { prepareDegradedCommitCandidate, prepareStagedQueue, valueQueueApplication } from "../lib/state/staged-queue.js"
+import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind.js"
+import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
+import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection.js"
+import { capturePreApplyEvidence } from "../lib/state/reset-eligibility.js"
+import { measureMessageTokensFor } from "../lib/tools/compress.js"
+import { projectPostInstallState } from "../lib/tools/execute.js"
+import { countBody } from "../lib/state/ordinary-accounting.js"
 import { productionFixture } from "./cp054-production-fixture.js"
 
 const IDENTITY = {
@@ -125,22 +133,40 @@ describe("D2b overflow-withheld compress valuation", () => {
             assert.ok(control.expectedOrdinary > withheld.expectedOrdinary + 1_000)
 
             const expectedMDelta = withheld.expectedOrdinary - withheld.op.newSummaryTokens
+            let subject = withheld.f.state
             if (path === "explicit") {
                 await withheld.f.execute()
             } else {
-                const applied = applyQueueOnOverflowPreflight(
-                    withheld.f.state,
-                    withheld.f.config,
-                    withheld.f.logger,
-                    withheld.f.raw,
-                    new Set(),
-                )
-                assert.ok(applied)
+                // ICM 3.x: v1's `applyQueueOnOverflowPreflight` was removed from this line. The
+                // tier-zero arm runs the v2 floor's chain (`host/v2/floor.ts` `projectQueue`) on a
+                // valuation clone through its projected install; the floor logs no "Queue
+                // executed", so its applied arm is read off the valued effects instead.
+                const f = withheld.f, local = cloneStateForValuation(f.state)
+                const prepared = prepareStagedQueue(local, f.raw, f.logger, measureMessageTokensFor(local, new Set()))
+                const commitBoundary = resolveRequestTailBoundary(f.raw)
+                assert.ok(commitBoundary, "PREMISE: the request tail resolves")
+                const valuation = { countSummaryTokens: (summary: string) => countBody(activeOrdinaryCounter(local), summary),
+                    valueCertifiedSiblings: createCertifiedSiblingValuer(local, f.raw) }
+                const bound = bindPreparedQueue({ state: local, messages: f.raw, prepared,
+                    currency: resolveQueueCurrencyIdentity(local, f.config, f.raw), commitBoundary, ...valuation,
+                    path: "overflow-preflight", logger: f.logger })
+                const ready = prepareDegradedCommitCandidate(local, prepared, bound)
+                const effects = valueQueueApplication(ready, bound, valuation, f.logger)
+                subject = projectPostInstallState(local, ready, bound, Date.now(),
+                    capturePreApplyEvidence(local, f.config.contextAwareness.thresholds.managementPhase, "overflow"),
+                    f.config, f.raw, effects, () => {})
+                assert.equal(subject.stagedOps.length, 0)
+                assert.equal(effects.representation, "bound-real")
+                assert.equal(effects.totalDelta, expectedMDelta)
             }
 
-            const event = withheld.f.events.findLast((entry) => entry.message === "Queue executed")
-            assert.ok(event)
-            assert.equal(event.fields.ordinaryPath, "V1-selected")
+            // The "Queue executed" record is explicit execute's; the tier-zero arm asserted its
+            // representation and amount on the valued effects above.
+            const event = path === "explicit"
+                ? withheld.f.events.findLast((entry) => entry.message === "Queue executed")
+                : undefined
+            if (path === "explicit") assert.ok(event)
+            if (event) assert.equal(event.fields.ordinaryPath, "V1-selected")
             // CP-ctx-058 L5b §5.3 step 5 — SUPERSEDED EXPECTATION, named.
             //
             // This asserted the two paths report DIFFERENT representations, which was true while
@@ -149,7 +175,7 @@ describe("D2b overflow-withheld compress valuation", () => {
             // `V3-bound-real` whichever path drove it, and the old expectation would pin the
             // defect §6 row 8 exists to close. The duty it served — that this field truthfully
             // names what was applied — is preserved and is why the value had to change.
-            assert.equal(event.fields.legacyPath, "V3-bound-real")
+            if (event) assert.equal(event.fields.legacyPath, "V3-bound-real")
             // ⚠ NON-DISCRIMINATING FOR REPRESENTATION, deliberately recorded so a later reader
             // does not mistake this suite for coverage of the placeholder/real distinction. These
             // expectations are computed from the STAGED placeholder summary, and they hold on both
@@ -157,7 +183,7 @@ describe("D2b overflow-withheld compress valuation", () => {
             // `r - p` and `r - s` coincide here. The distinction is covered by
             // `tests/cp058-l5b-bound-real-preflight.test.ts`, which sets the two sizes apart on
             // purpose. This suite's own duty is the M/L notice valuation below, which is unaffected.
-            assert.equal(event.fields.plannedTokens, expectedMDelta)
+            if (event) assert.equal(event.fields.plannedTokens, expectedMDelta)
             // CP-ctx-058 L6b — `legacyPlannedTokens` retired (§5.5 row 3 diagnostics). Note that
             // `legacyPath` above is NOT retired: it is the V2/V3 representation discriminator the
             // field-test corpus analysis keys on, and it keeps its name.
@@ -174,14 +200,14 @@ describe("D2b overflow-withheld compress valuation", () => {
             //     preflight path would re-assert the latent proxy defect §6 row 8 closed.
             //     `contextCountBasis.origin` is not a substitute either — its vocabulary is
             //     provider-measured | ordinary-epoch | legacy-hold | overflow-projection.
-            assert.equal(withheld.f.state.contextAwareness.lastTokenCount, BASE - expectedMDelta)
+            assert.equal(subject.contextAwareness.lastTokenCount, BASE - expectedMDelta)
             assert.equal(
-                withheld.f.state.contextAwareness.postManagementBaseline?.baselineCount,
+                subject.contextAwareness.postManagementBaseline?.baselineCount,
                 BASE - expectedMDelta,
             )
 
             const projection = projectOverflow(
-                withheld.f.state,
+                subject,
                 withheld.f.config,
                 withheld.f.raw,
                 new Set(),

@@ -26,7 +26,8 @@ import { computeJournalReconciliation } from "../lib/messages/journal-reconcilia
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { isMessageOutsideModelView } from "../lib/shared-utils.js"
 import { collectMessageContents, resolveOverflowTokenCounter } from "../lib/token-utils.js"
-import { deleteSessionState, saveSessionState } from "../lib/state/persistence.js"
+import { rm } from "node:fs/promises"
+import { getSessionFilePath, saveSessionState } from "../lib/state/persistence.js"
 
 /**
  * CP-ctx-051 §5.1 / §11.1 — exact undo through the certifying kernel.
@@ -326,7 +327,7 @@ describe("CP-ctx-051 lane H — exact undo matrix", () => {
                 ["anchor-restart", "source-restart"],
             )
         } finally {
-            await deleteSessionState(sessionId, logger)
+            await rm(getSessionFilePath(sessionId), { force: true })
         }
     })
 

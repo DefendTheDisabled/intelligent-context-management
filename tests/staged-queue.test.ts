@@ -29,7 +29,7 @@ import {
 } from "../lib/tools/compress-utils.js"
 import {
     __setPhysicalWriteForTests,
-    flushPendingPersistence,
+    saveSessionState,
 } from "../lib/state/persistence.js"
 import { evaluateExitCondition } from "../lib/state/phase-transitions.js"
 
@@ -709,8 +709,10 @@ describe("applyStagedQueue", () => {
     // transactional model there is no partial state to snapshot, and the failure path
     // performs no sidecar write to reject. The durable obligation that remains — and is
     // what this test now pins — is that the stay-open transition mutates persisted fields,
-    // so the failure arms pending persistence and the later coalesced flush carries it.
-    it("arms pending persistence on failure so the stay-open transition reaches the flush", async () => {
+    // so the failure arms pending persistence and the saved state carries it. (v1's coalesced
+    // flush, `flushPendingPersistence`, was removed from the 3.x line; the state is saved here
+    // through the writer it wrapped, `saveSessionState`.)
+    it("arms pending persistence on failure so the stay-open transition reaches the saved state", async () => {
         const state = createSessionState()
         state.sessionId = `ses_cp042_partial_retry_${Date.now()}`
         state.contextAwareness.managementPhaseActive = true
@@ -755,9 +757,8 @@ describe("applyStagedQueue", () => {
             })
             // The one-shot fault is over; discard the test proxy, not its canonical records.
             state.outputAuthority.records = [...state.outputAuthority.records]
-            await flushPendingPersistence(state, noopLogger, fixtureMessages())
+            assert.equal(await saveSessionState(state, noopLogger, fixtureMessages()), true)
 
-            assert.equal(state.persistPending, false)
             const recovered = JSON.parse(recoveredContent)
             assert.deepEqual(recovered.graph.outputs.revisions, {}, "no operation reached live state")
             assert.equal(recovered.session.stats.totalManageTokens, 0, "no statistics were folded")

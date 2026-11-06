@@ -240,10 +240,12 @@ describe("CP-036 change 4 — the exit-time assignment is gone (R-3/R-15)", () =
 
     it("both apply boundaries now carry the qualification", () => {
         const execute = readFileSync(path.join(LIB, "tools", "execute.ts"), "utf8")
-        const hooks = readFileSync(path.join(LIB, "hooks.ts"), "utf8")
+        // The overflow apply boundary is the v2 floor's tier-zero adoption; v1's own tier zero
+        // (`hooks.ts` applyQueueOnOverflowPreflight) was removed from the 3.x line.
+        const floor = readFileSync(path.join(LIB, "host", "v2", "floor.ts"), "utf8")
         for (const [name, src] of [
             ["tools/execute.ts", execute],
-            ["hooks.ts", hooks],
+            ["host/v2/floor.ts", floor],
         ] as const) {
             assert.ok(
                 stripComments(src).includes("qualifiesForCapacityEvidence"),

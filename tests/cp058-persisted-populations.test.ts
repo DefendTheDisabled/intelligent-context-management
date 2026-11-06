@@ -16,7 +16,7 @@ import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-cto
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import {
     getSessionFilePath,
-    savePersistedSessionState,
+    saveCandidateSessionState,
     snapshotPersistedSessionState,
 } from "../lib/state/persistence.js"
 import {
@@ -271,12 +271,10 @@ async function writeSession(descriptor: OrdinaryBodyCounterDescriptor, registry:
         counterEpoch: epoch,
         epochTotals: { [epoch]: { manageTokenCounter: 11, totalManageTokens: 222 } },
     } as any
-    await savePersistedSessionState(
+    await saveCandidateSessionState(
         state.sessionId,
         snapshotPersistedSessionState(state),
-        noopLogger,
-        { raw: [] },
-    )
+        noopLogger, [])
     return { sessionId: state.sessionId, epoch }
 }
 
@@ -376,7 +374,14 @@ function keyPaths(value: unknown, prefix = "", out: string[] = []): string[] {
  * Named so both sides of every comparison below are reached the same way: a writer is an argument,
  * never an ambient import on one side and a bundle on the other.
  */
-const THIS_BUILD_WRITER = { savePersistedSessionState, snapshotPersistedSessionState }
+// `savePersistedSessionState` left the 3.x line with v1's save side; this build's runtime writer of an
+// explicit candidate is `saveCandidateSessionState` (same serializer, same per-session lane). The
+// old builds `loadWriterAt` returns still export the old name, so this build is adapted to it.
+const THIS_BUILD_WRITER = {
+    savePersistedSessionState: (sessionId: string, candidate: any, logger: any, options: { raw: readonly WithParts[] }) =>
+        saveCandidateSessionState(sessionId, candidate, logger, options.raw),
+    snapshotPersistedSessionState,
+}
 
 /**
  * Save through a given writer module and return BOTH the parsed sidecar and its raw bytes.

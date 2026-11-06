@@ -249,10 +249,3 @@ export async function cold(f: ReturnType<typeof productionFixture>, raw = f.raw)
     assert.equal(state.persistedStateUnreadable, null)
     return { state, config: f.config, logger: f.logger }
 }
-
-/** R47: a graph-only projection/serializer fixture, NOT Core fork or custody acceptance.
- * Lazy so the independent pinned-v6 producer never loads current graph dependencies. */
-export async function projectedForkAndCold(f: Pick<ReturnType<typeof productionFixture>, "state" | "config" | "logger">, raw: WithParts[]) {
-    const { projectGraphAndCold } = await import("./cp054-projected-fork-fixture.js")
-    return projectGraphAndCold(f, raw)
-}

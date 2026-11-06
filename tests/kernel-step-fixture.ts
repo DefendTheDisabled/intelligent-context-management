@@ -1,6 +1,6 @@
 import { updateContextUsage, observeTerminalAssistant, preflightOverflowAccounting } from "../lib/hooks"
-import { refreshTransformRequestMode } from "../lib/request-mode"
-import { readTransformInput, effectiveDelivery } from "../lib/request-context"
+import { resolveRequestMode } from "../lib/request-mode"
+import { effectiveDelivery, type RequestContext } from "../lib/request-context"
 import { beginNoticePreparation, observeNoticePresentation, recordRequestOnlyPresentation } from "../lib/state/notice-delivery"
 import { syncToolCache } from "../lib/state/tool-cache"
 import { stepChronology, toolStepsByPartKey } from "../lib/state/utils"
@@ -23,16 +23,43 @@ import type { SessionState, WithParts } from "../lib/state/types"
  * model catalog, labels/declarations, custody, persistence, overflow writer or H4
  * acceptance. Callers must seed model limits/enrollment. Real kernel producers,
  * phase policy, cache/map, renderers and notice cadence execute without copied
- * decision branches. Native joins use host-v2-services-fixture instead. */
+ * decision branches. Native joins use host-v2-services-fixture instead.
+ * Each step resolves the request mode as v2's request driver does (`resolveRequestMode`). */
+
+/** This fixture's input grammar - `{ sessionID, responseID, model: { providerID, modelID },
+ * notices: { requestOnly, store }, presentation: { declare }, purpose }` - read into the
+ * request context ICM consumes. Production v2 builds that context field by field from its
+ * event (host/v2/request-driver.ts); v1's transform-input parser left the 3.x line. A
+ * missing or malformed field reads as absent. */
+export function fixtureRequestContext(input: unknown): RequestContext {
+    const record = (value: unknown): Record<string, any> | undefined =>
+        value !== null && typeof value === "object" ? (value as Record<string, any>) : undefined
+    const text = (value: unknown): value is string => typeof value === "string" && value.length > 0
+    const raw = record(input)
+    const ctx: RequestContext = {}
+    if (!raw) return ctx
+    if (text(raw.sessionID)) ctx.sessionID = raw.sessionID
+    if (text(raw.responseID)) ctx.responseID = raw.responseID
+    const model = record(raw.model)
+    if (model && text(model.providerID) && text(model.modelID))
+        ctx.servingModel = { providerID: model.providerID, modelID: model.modelID }
+    const notices = record(raw.notices)
+    if (notices?.requestOnly === "allow" || notices?.requestOnly === "refuse") ctx.requestOnly = notices.requestOnly
+    if (typeof notices?.store === "function") ctx.store = notices.store
+    if (typeof record(raw.presentation)?.declare === "function") ctx.declare = raw.presentation.declare
+    if (raw.purpose === "prompt" || raw.purpose === "compaction") ctx.purpose = raw.purpose
+    return ctx
+}
+
 export function createKernelStepFixture(client: any, sessions: Map<string, SessionState>, logger: any, config: any) {
     return async (input: unknown, output: { messages: WithParts[] }) => {
-        const context = readTransformInput(input)
+        const context = fixtureRequestContext(input)
         const state = sessions.get(context.sessionID ?? output.messages[0]?.info.sessionID) ??
             (sessions.size === 1 ? sessions.values().next().value : undefined)
         if (!state) throw new Error("Kernel fixture requires an explicitly seeded session")
         logger = logger.forSession?.(state.sessionId) ?? logger
         state.requestContext = context
-        refreshTransformRequestMode(state, config, undefined, (text, detail) => logger.warn(text, detail))
+        resolveRequestMode(state, config, undefined, (text, detail) => logger.warn(text, detail))
         const raw = structuredClone(output.messages)
         if (state.postManagementBaselineNeedsValidation) validateRestoredBaseline(state, raw)
         state.historyHoldsNotice = historyHoldsNotice(raw)

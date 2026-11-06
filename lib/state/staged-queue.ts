@@ -607,9 +607,10 @@ export interface WithheldStagedEffects {
  *
  * Every consumer of "what does this operation actually contribute" reads this one producer:
  * `compileQueue`'s bound V1/V3 effects and its record drafting, `computeQueueApplication`'s
- * candidate V2 aggregates and credit — and therefore, transitively, `applyQueueOnOverflowPreflight`
- * (which consumes the returned V2 arm directly) and the detached persistence projection (which runs
- * the same install). Re-audit 4's two blockers were both consequences of separate arithmetic homes:
+ * candidate V2 aggregates and credit — and therefore, transitively, overflow's tier-zero
+ * application (the v2 floor, `host/v2/floor.ts`, built on `prepareStagedQueue`; v1's
+ * `applyQueueOnOverflowPreflight` consumed the returned V2 arm directly until it was removed from
+ * the 3.x line) and the detached persistence projection (which runs the same install). Re-audit 4's two blockers were both consequences of separate arithmetic homes:
  * synchronous subsumption reached the compiled effects and a late degraded wrapper, but not the
  * candidate aggregates that overflow and durable credit read, and a multi-target prune was
  * classified by `targetsOf(op)[0]` alone.
@@ -1327,8 +1328,9 @@ function computeQueueApplication(
     }
 
     // Gate C re-audit 4 — §6.2 subsumption for BOTH domains, from the one authoritative producer.
-    // These candidate aggregates are not a private estimate: `applyQueueOnOverflowPreflight`
-    // consumes the returned V2 arm directly, `installQueueApplication` credits from them when
+    // These candidate aggregates are not a private estimate: v1's overflow tier zero consumed the
+    // returned V2 arm directly (`applyQueueOnOverflowPreflight`, since removed from the 3.x line),
+    // `installQueueApplication` credits from them when
     // unbound, and the detached persistence projection records the result. Deriving them from
     // anything but the counted contribution is what let a covered synchronous prune be counted
     // twice in overflow's pre-anchor deltas and persisted twice as lifetime credit.
@@ -1880,8 +1882,10 @@ function installBoundCommit(state: SessionState, bound: BoundCommit): void {
  *
  * This is the pre-bind wrapper: prepare → install, with no commit boundary resolved and so
  * no `BoundCommit` to pass on. Both production commit paths now bind first and call
- * `installStagedQueue` directly — `execute.ts` with CB-3 inside the mutation lane,
- * `applyQueueOnOverflowPreflight` with CB-4 on §6.1's local-swap branch.
+ * `installStagedQueue` — `execute.ts` with CB-3 inside the mutation lane, and the v2 overflow
+ * floor (`host/v2/floor.ts`) through `projectPostInstallState`. (v1's tier zero,
+ * `applyQueueOnOverflowPreflight`, bound with CB-4 on §6.1's local-swap branch until it was
+ * removed from the 3.x line.)
  *
  * It is retained because a large body of tests exercises queue application without caring
  * about exact journals. Do NOT reach for it in production code: a batch applied through here

@@ -1,9 +1,9 @@
 import { it } from "node:test"
 import assert from "node:assert/strict"
 import * as fs from "node:fs/promises"
-import { dirname, basename } from "node:path"
+import { dirname } from "node:path"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
-import { saveSessionState, savePersistedSessionState, snapshotPersistedSessionState, getSessionFilePath, loadSessionState } from "../lib/state/persistence.js"
+import { saveSessionState, snapshotPersistedSessionState, getSessionFilePath } from "../lib/state/persistence.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { seedCurrentLegacyBlocks, seedCurrentOutputRepresentation, historicalV6Snapshot, makePreCutoverOutputSidecar } from "./output-authority-fixtures.js"
@@ -50,24 +50,10 @@ it("legacy anchor loss survives warm render, actual save and cold restart withou
     assert.doesNotMatch(JSON.stringify(view), /lost summary/)
 })
 
-for (const [name, bytes] of [["malformed", "{broken"], ["duplicate", JSON.stringify({ ...historicalV6Snapshot(), persistedVersion: 3, compressSummaries: [{ blockId: 1, anchorMessageId: "old", summary: "one" }, { blockId: 1, anchorMessageId: "old", summary: "two" }] })]]) {
-    it(`full fork replacement backs up opaque ${name} target bytes`, async () => {
-        const id = `ses_audit_replace_${name}`
-        await put(id, bytes)
-        await assert.rejects(loadSessionState(id, logger, [message("target")]))
-        const state = createSessionState()
-        state.sessionId = id
-        const envelope = snapshotPersistedSessionState(state)
-        assert.equal(await savePersistedSessionState(id, envelope, logger, { raw: [message("target")] }), false, "ordinary replacement retains source admission")
-        assert.equal(await fs.readFile(getSessionFilePath(id), "utf8"), bytes)
-        assert.equal(await savePersistedSessionState(id, envelope, logger, { backupExisting: true, raw: [message("target")] }), true)
-        const path = getSessionFilePath(id)
-        const backups = (await fs.readdir(dirname(path))).filter((f) => f.startsWith(basename(path)) && f.endsWith(".bak"))
-        assert.ok(backups.length > 0)
-        assert.ok((await Promise.all(backups.map((f) => fs.readFile(`${dirname(path)}/${f}`, "utf8")))).includes(bytes))
-        assert.equal((await loadSessionState(id, logger, [message("target")]))?.persistedVersion, 7)
-    })
-}
+// "full fork replacement backs up opaque target bytes" RETIRED with v1's fork-custody writer,
+// `savePersistedSessionState` (its `backupExisting` was the only producer of the transaction's
+// fork-full-replacement mode; removed from the 3.x line). The transaction class's own
+// fork-full-replacement fault cases below still construct it directly.
 
 it("actual old migration retains a missing-anchor legacy record; malformed structure still refuses", async () => {
     const id = "ses_audit_old_anchor"
@@ -129,7 +115,10 @@ for (const fault of ["backup", "publish", "source-change", "new-invalid"] as con
     })
 }
 
-it("full replacement validates destination raw, not the independently valid old target's parent links", async () => {
+// The writer legs (fork-full-replacement and derived publication through v1's
+// `savePersistedSessionState`) left with that writer; the destination-raw validation itself is
+// the serializer's, asserted below.
+it("candidate serialization validates destination raw, not the independently valid old target's parent links", async () => {
     const raw = [message("P"), message("R"), message("author"), message("execute")]
     raw[0].parts = [{ id: "part-call", type: "tool", callID: "call", tool: "read", state: { status: "completed", input: {}, output: "raw" } }]
     raw[2].parts = [{ id: "part-author", type: "tool", callID: "author-call", tool: "compress", state: { status: "completed", input: {}, output: "queued" } }]
@@ -151,17 +140,10 @@ it("full replacement validates destination raw, not the independently valid old 
     const missingNewAnchor = buildRawMessageIndex(raw.filter((m) => m.info.id !== "R"))
     assert.doesNotThrow(() => validateOutputAuthorityCandidateGraph(old.graph, missingNewAnchor))
     assert.throws(() => validateOutputAuthorityCandidateGraph(old.graph, missingNewAnchor, { bindingCommit: record.commit }), /absent/, "new bind still requires its published block to render")
-    const bytes = Buffer.from(serializeCandidateV7(old, raw)).toString("utf8")
+    assert.doesNotThrow(() => serializeCandidateV7(old, raw))
     const targetRaw = structuredClone(raw)
     targetRaw[0].info.id = "different-parent"
     assert.throws(() => serializeCandidateV7(old, targetRaw), /parent/)
-    const id = "ses_audit_target_raw"
-    await put(id, bytes)
-    assert.equal(await savePersistedSessionState(id, old, logger, { backupExisting: true, raw: targetRaw }), false, "replacement never bypasses destination validation")
-    assert.equal(await fs.readFile(getSessionFilePath(id), "utf8"), bytes)
-    const fresh = snapshotPersistedSessionState(createSessionState())
-    assert.equal(await savePersistedSessionState(id, fresh, logger, { raw: targetRaw }), false)
-    assert.equal(await savePersistedSessionState(id, fresh, logger, { backupExisting: true, raw: targetRaw }), true)
 })
 
 for (const form of ["raw", "body", "prune", "withheld", "unaddressed"] as const) {

@@ -1,18 +1,4 @@
-import { readHostMessages } from "./shared-utils"
 import { semanticToolInList } from "./host/tool-binding"
-import {
-    guardQueueApplication,
-    prepareApplicationBaseline,
-    queueRemovalAccounting,
-} from "./tools/guarded-queue-accounting"
-import { projectPostInstallState } from "./tools/execute"
-import {
-    guardRemovalApplication,
-    removalTotal,
-    type RemovalAdjustment,
-    type ScopedRemovalAccounting,
-} from "./accounting/removal-guard"
-import type { OpencodeClient } from "@opencode-ai/sdk"
 import type {
     ContextUsageTransition,
     EnrolledContextAwarenessPolicy,
@@ -31,28 +17,17 @@ import {
     compressedBlocksProtected,
     distilledOutputsProtected,
 } from "./messages/body-protected"
-import {
-    ensureEnrolledContextAwarenessPolicy,
-    resolveEnrolledContextAwarenessPolicy,
-} from "./config"
-import { logEnrolledContextAwarenessPolicy, normalizeDisabledAgentNames } from "./enrollment"
-import {
-    projectOverflow,
-    resolveOverflowAnchorIndex,
-    resolveOverflowCounterIdentity,
-    resolveQueueCurrencyIdentity,
-} from "./messages/overflow-protection"
+import { ensureEnrolledContextAwarenessPolicy } from "./config"
+import { resolveOverflowCounterIdentity, resolveQueueCurrencyIdentity } from "./messages/overflow-protection"
 import {
     applyRetainedOverflowContinuation,
     buildOverflowProjectionTransaction,
     resolveTransactionCounter,
-    recordDegradation,
 } from "./messages/overflow-currency"
 // CP-ctx-058 L5a fixes B1 — needed to tell "this route qualifies nothing" from "this route
 // qualifies the legacy profile", which `resolvePreferred` deliberately does not distinguish.
 import { LEGACY_BODY_PROFILE_ID } from "./accounting/legacy-body-counter"
 import { computeJournalReconciliation } from "./messages/journal-reconciliation"
-import { createCertifiedSiblingValuer } from "./messages/certified-closure-valuation"
 import {
     computeReconciliation,
     selectProviderReading,
@@ -61,7 +36,6 @@ import {
 import { checkSession, setContextCount, getCapacityFigure, getCapacityThresholdPct } from "./state"
 import {
     buildOrdinaryCounterEpoch,
-    hasStaleOrdinaryEpochOperation,
     logOrdinaryEpochObservation,
     parseOrdinaryCounterEpoch,
     rekeyOrdinaryEpochState,
@@ -78,45 +52,15 @@ import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
 import { ICM_CLI_COMMANDS, cliOnlyCommandMessage } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
-import {
-    capturePreApplyEvidence,
-    postApplyThresholdPct,
-    qualifiesForCapacityEvidence,
-    qualifiesForResetCompletion,
-    resolveManagementCapabilities,
-} from "./state/reset-eligibility"
+import { resolveManagementCapabilities } from "./state/reset-eligibility"
 import { markPersistPending } from "./state/persistence"
-import {
-    installStagedQueue,
-    logQueueExecuted,
-    prepareDegradedCommitCandidate,
-    prepareStagedQueue,
-    settleFailedManagementAttempt,
-    valueQueueApplication,
-    type ApplyStagedQueueResult,
-    type RealSummaryValuation,
-} from "./state/staged-queue"
-import {
-    bindPreparedQueue,
-    COMMIT_BOUNDARY_UNRESOLVED,
-} from "./state/bind"
-import { measureMessageTokensFor } from "./tools/compress"
-import {
-    projectionBindInputsFor,
-    requiresProjectionValuation,
-    valueStagedQueueInProjectionCurrency,
-    type ProjectionQueueEffect,
-} from "./tools/projection-queue-valuation"
-import { activeOrdinaryCounter } from "./state/ordinary-accounting"
-import { clearTurnBoundary, completeAppliedReset } from "./state/phase-lifecycle"
+import { clearTurnBoundary } from "./state/phase-lifecycle"
 import {
     recordAccumulationZeroing,
     recordPhaseZeroings,
     type PhaseZeroingEvents,
 } from "./state/accumulation-zeroing"
 import {
-    armPostManagementBaseline,
-    estimatePostAnchorGrowth,
     // CP-ctx-058 L5a fixes 2 B5(b) — the HOLD-release predicate, imported rather than
     // reimplemented so the binder's lineage decision cannot drift from the producer that
     // actually performs the release.
@@ -128,7 +72,6 @@ import {
     getCurrentParams,
     hasTokenizedAssistantUsage,
     observeAppliedCallFirstTransform,
-    type OverflowTokenCounter,
 } from "./token-utils"
 
 export type TerminalAssistantGrade = "V" | "I" | null
@@ -290,629 +233,6 @@ export function observeTerminalAssistant(
         lengthSetRetry,
         liveContinuationTool,
     }
-}
-
-export function applyQueueOnOverflowPreflight(
-    state: SessionState,
-    config: PluginConfig,
-    logger: Logger,
-    messages: WithParts[],
-    compressionOmittedMessageIds: ReadonlySet<string>,
-    counter?: OverflowTokenCounter,
-): ApplyStagedQueueResult | null {
-    if (state.persistedStateUnreadable ||
-        state.outputAuthority?.outputs.outputRepresentationAuthority !== "journal") {
-        logger.warn("Overflow autoapply refused: journal authority is not installed")
-        return null
-    }
-    if (config.contextAwareness.overflowProtection?.enabled === false) {
-        return null
-    }
-    if (state.stagedOps.length === 0) {
-        return null
-    }
-
-    // §9 rule 7 HEALTH GATE — "overflow persistence failure → do not autoapply; withhold."
-    //
-    // The explicit execute path realizes rule 7 by persisting the candidate BEFORE installing
-    // it (`execute.ts`, ML-3). That mechanism is structurally unavailable here: this runs
-    // inside the synchronous region of the message-transform hook, and `hooks.ts` above
-    // depends on that synchrony ("Nothing between updateContextUsage and
-    // insertManagementContext mutates managementPhaseActive"). Introducing an `await` would
-    // open a window for a concurrent tool call or IPC command to mutate state mid-transform,
-    // on every provider request's critical path — a cost out of all proportion to the risk.
-    //
-    // So rule 7's SUBSTANCE is honored synchronously instead: decline to auto-apply while
-    // persistence is unhealthy, and let overflow fall back to WITHHOLDING, which is its
-    // native behaviour and always transport-safe. The request still gets sendable; it simply
-    // recovers capacity by withholding recoverable output rather than by applying a queue
-    // whose result could not be durably recorded.
-    //
-    // `persistFailedOutstanding` is the discriminator because neither existing signal can be
-    // one: `persistPending` is equally true for ordinary dirtiness, and `persistPendingReason`
-    // is not rewritten by the flush's re-arm.
-    //
-    // ACCEPTED RESIDUAL: on the healthy path the post-apply flush is still deferred, so a
-    // crash between apply and flush can lose the record of an applied queue. Bounded by the
-    // re-arm, and by `compileQueue`'s fail-closed validation of any stale queue resurrected
-    // afterwards. Same class as the `flushPendingPersistence` last-step residual.
-    if (state.persistFailedOutstanding) {
-        logger.warn(
-            "Overflow queue auto-apply skipped — persistence unhealthy; withholding instead",
-            {
-                opCount: state.stagedOps.length,
-                persistPendingReason: state.persistPendingReason,
-            },
-        )
-        return null
-    }
-
-    // CP-ctx-058 L5 AUDIT SHOULD-FIX 1 - HOISTED ABOVE THE VALUATION, and the disposition is
-    // unchanged: this gate always declined and withheld. What moved is WHEN it declines.
-    //
-    // It used to sit below `valueStagedQueueInProjectionCurrency`, so a P != E queue on a stale
-    // ordinary epoch paid for a state clone, a clone-prepare, a clone-BIND and two full-view
-    // renders and tokenizations - on the transform hook's synchronous critical path - to produce
-    // a figure this gate then guaranteed nothing would consume. The decline is traceless, so that
-    // was cost rather than incorrectness; it is still cost nothing buys.
-    //
-    // It also closes a DISCLOSURE defect measured while moving it: a stale epoch makes the
-    // queue fail closed INSIDE the valuation, so the step declined wearing the valuation-failure
-    // signature ("unvalued in this step's projection currency") and the real cause never reached
-    // the operator. The cause-specific warn now fires first.
-    //
-    // It joins the persistence-health gate above for the reason that one sits there: both answer
-    // "may this queue be applied at all", which is prior to "what is it worth".
-    if (hasStaleOrdinaryEpochOperation(state)) {
-        logger.warn("Overflow queue auto-apply skipped — stale ordinary counter epoch; withholding instead", {
-            disposition: "retained-and-withheld",
-            opCount: state.stagedOps.length,
-            ordinaryCounterEpoch: state.ordinaryCounterEpoch,
-        })
-        return null
-    }
-
-    const projection = projectOverflow(state, config, messages, compressionOmittedMessageIds, counter)
-    if (projection === null || projection.projected <= projection.triggerThreshold) {
-        return null
-    }
-
-    // CB-4 — the exact raw request-tail boundary, HOISTED ABOVE THE VALUATION (R-C6).
-    //
-    // It moved because the valuation now BINDS on its clone, and a bind needs this boundary. The
-    // gate keeps its disposition exactly: `null` means the tail sequence cannot be proven, and
-    // CJ-5/§2.4/§4.2/§9 rule 2 all give one answer — do not autoapply, retain the queue and
-    // withhold. Resolving it here also means a queue that cannot commit is never valued, and the
-    // `COMMIT_BOUNDARY_UNRESOLVED` disclosure still fires for exactly the population it described.
-    //
-    // It does NOT degrade the way CB-3 does, and the asymmetry is the point. Overflow's autoapply
-    // is ICM's own convenience, not something the agent asked for: declining it costs nothing the
-    // agent chose, the queue survives intact for a later *explicit* execute that can bind it with
-    // exact records, and withholding is overflow's native, always transport-safe recovery.
-    // Applying here without records would spend the queue's one chance at an exact commit to save
-    // a step ICM was going to protect anyway.
-    //
-    // Resolving before `prepareStagedQueue` remains deliberate: preparing first would advance
-    // `managementActivityGeneration` (CP-042 obligation 1) for an attempt that never mutates
-    // anything.
-    const bindInputs = projectionBindInputsFor(state, config, messages)
-    const commitBoundary = bindInputs.commitBoundary
-    if (!commitBoundary) {
-        // The shared signature, with the disposition that distinguishes this site from the
-        // two degrade entrances: nothing is applied here, so `noteCommitDegraded` is
-        // deliberately NOT called — there is no capability loss for an operator warning to
-        // report, and raising one would be a false positive.
-        logger.warn(COMMIT_BOUNDARY_UNRESOLVED, {
-            path: "overflow-preflight",
-            disposition: "retained-and-withheld",
-            reason: "no provable raw request-tail sequence (CB-4) — queue retained, withholding instead",
-            opCount: state.stagedOps.length,
-        })
-        return null
-    }
-
-    // CP-ctx-058 R-C6 — THE BIND INPUTS, BUILT ONCE AND SPENT ON BOTH BINDS.
-    //
-    // The clone-bind inside the valuation and the live bind below must be denominated by the same
-    // arithmetic, and building them once is what guarantees that rather than leaving two call
-    // sites to happen to agree. The counters are safe to share because `ordinaryCounters`' object
-    // identity is preserved BY REFERENCE through `cloneStateForValuation`, so a counter built here
-    // IS the clone's counter. `valueCertifiedSiblings` is deliberately NOT built here: it captures
-    // its state by reference and memoizes a compression snapshot, so each bind builds its own over
-    // the state it values (see `ProjectionBindInputs`).
-    // Built above by `projectionBindInputsFor`, the single construction the tests drive too.
-
-    // CP-ctx-058 §5.3 step 4 — ACTIVATED. P != E NO LONGER MEANS "RETAIN"; IT MEANS "VALUE IN P".
-    //
-    // Staged effects are valued in E, the ordinary epoch's arithmetic. When an admitted
-    // provider-measured base binds P = Q and Q differs from E, auto-applying an E-denominated saving
-    // against a P-denominated projection is the mixed basis §5 exists to close, arriving through the
-    // credit rather than through the base. The superseded behaviour here took step 4's own FAILURE
-    // clause unconditionally — retain and withhold — which is safe but spends queue-first recovery,
-    // the floor's cheapest tier, on precisely the sessions whose currencies disagree.
-    //
-    // THE USER'S RULING IS QUEUE-FIRST ON MISMATCH. So the queue is valued in the transaction's own
-    // currency by rendering the request as it stands and as it would stand installed, and pricing
-    // the difference in P (`projection-queue-valuation.ts`). The whole valuation runs against clones,
-    // so a DECLINE leaves no trace — `managementActivityGeneration` cannot record an event that did
-    // not happen, and `output.messages` reaches the authoritative render at `:3073` untouched.
-    //
-    // The failure clause survives, narrowed to what it is for: if the valuation cannot produce a
-    // figure, retain and withhold. Never install unvalued.
-    let projectionEffect: ProjectionQueueEffect | null = null
-    const unvaluedTransaction = state.overflowBoundEffects?.transaction
-    if (unvaluedTransaction?.requiresPValuation === true) {
-        // A STALE transaction is refused rather than valued, and the reason is the consumer's:
-        // the adjustment site below declines to spend a figure against a stale record, so valuing
-        // one would be work whose result nothing may consume. This preserves the pre-activation
-        // disposition for exactly the population that still cannot be served.
-        if (!requiresProjectionValuation(unvaluedTransaction)) {
-            logger.warn(
-                "Overflow queue auto-apply skipped — staged effects are unvalued in this step's projection currency and the transaction is stale; withholding instead",
-                {
-                    opCount: state.stagedOps.length,
-                    projectionProfile: unvaluedTransaction.currency.profile?.profileId ?? null,
-                    projectionOrigin: unvaluedTransaction.origin,
-                },
-            )
-            return null
-        }
-        try {
-            projectionEffect = valueStagedQueueInProjectionCurrency({
-                state,
-                config,
-                logger,
-                messages,
-                compressionOmittedMessageIds,
-                // R-C6 — the SAME object the live bind below spends.
-                bind: bindInputs,
-            })
-        } catch (error) {
-            logger.warn(
-                "Overflow queue auto-apply skipped — staged effects are unvalued in this step's projection currency; withholding instead",
-                {
-                    disposition: "retained-and-withheld",
-                    opCount: state.stagedOps.length,
-                    projectionProfile: unvaluedTransaction.currency.profile?.profileId ?? null,
-                    projectionOrigin: unvaluedTransaction.origin,
-                    error,
-                },
-            )
-            return null
-        }
-        logger.info("Overflow queue valued in projection currency", {
-            opCount: state.stagedOps.length,
-            projectionProfile: unvaluedTransaction.currency.profile?.profileId ?? null,
-            projectionOrigin: unvaluedTransaction.origin,
-            projectionCounter: projectionEffect.counterKind,
-            projectionPreAnchorDelta: projectionEffect.preAnchorDelta,
-            projectionPostAnchorDelta: projectionEffect.postAnchorDelta,
-            projectionTotalDelta: projectionEffect.totalDelta,
-        })
-    }
-
-    // The SECOND commit path (grounding §3.2): overflow may apply the whole queue
-    // autonomously, so irreversibility begins here just as it does at `execute-management`.
-    // It therefore binds too — CJ-3's "one commit boundary for the whole batch" must hold
-    // for an overflow-applied batch, or an autonomously committed compress would create a
-    // block with no exact record and silently lose exact undo.
-    //
-    // What it does NOT do is acquire the mutation lane or persist first. §9 rule 7 settles
-    // that: this runs inside the synchronous region of the transform hook, and introducing
-    // an `await` would open a mid-transform mutation window on every provider request's
-    // critical path. Bind is pure and synchronous, so it takes §6.1 step (12)'s LOCAL-SWAP
-    // branch; `candidateState` and persist-before-install remain the explicit path's alone.
-    // RULING 2 — this whole region runs inside the message-transform hook, which has NO
-    // top-level try/catch (`createChatMessageTransformHandler`). An escaping throw is
-    // therefore not a failed operation but a failed PROVIDER REQUEST. OpenCode prevents that
-    // request's dispatch and returns the session to idle; a future request may retry after the
-    // exceptional state is repaired. Avoiding a repeated request failure remains worthwhile.
-    //
-    // Overflow already owns a correct answer to "the queue cannot be applied" — withhold
-    // instead, which is its native, always transport-safe recovery and exactly what the
-    // CB-4-unresolvable and persistence-unhealthy branches above do. Returning null routes
-    // this failure into that same fallback with the queue retained whole, so a later
-    // explicit execute can still bind it with exact records.
-    //
-    // `installStagedQueue` is no-throw by construction, so reaching the catch means nothing
-    // was installed and "retained whole" is a fact rather than a hope.
-    // CP-036 §4.2 — capacity-evidence inputs, captured BEFORE the apply. `setContextCount`
-    // below rewrites `lastTokenCount` from the applied delta, so reading the threshold after
-    // the install would measure the post-apply world and silently narrow qualification.
-    const evidencePolicy = ensureEnrolledContextAwarenessPolicy(
-        state,
-        config.contextAwareness,
-        (message, details) => logger.warn(message, details),
-    )
-    const evidenceCapture = capturePreApplyEvidence(
-        state,
-        evidencePolicy?.thresholds.managementPhase ?? 0,
-        "overflow",
-        evidencePolicy ? resolveCapacityThreshold(state, evidencePolicy) : undefined,
-    )
-    // Capture the pre-apply value before installation changes the representation.
-    //
-    // ⚠ CP-ctx-058 L6b — THE COUNTERPART L5a CONTAINED IS NOW DELETED, and the containment it
-    // needed goes with it. L5a had moved `currentLegacyPathCount` inside the `try` because the
-    // predicate no longer guarded any arithmetic this function performs — it only threw, and
-    // outside the containment a defect in it could disable queue-first recovery and withholding on
-    // the transport floor. That hazard is now structurally absent rather than contained: there is
-    // no second base to look up, so nothing here can throw on the twin's behalf.
-    const baseTokensBeforeApply = state.contextAwareness.lastTokenCount
-
-    let applied: ApplyStagedQueueResult
-    let projectionGuard: RemovalAdjustment | undefined
-    let projectionAccountingForApplied: ScopedRemovalAccounting | undefined
-    let withheldProjectionCredit = 0
-    // CP-ctx-058 §5.3 step 4 — the hoisted `appliedRepresentation` that used to live here is
-    // GONE, and its removal is the point. It was computed as `bound ? "V3-bound-real" :
-    // "V2-staged-placeholder"`, which is a proxy that can no longer answer the question: an
-    // unbound application now reports committed bytes when its valuation succeeds and the staged
-    // plan when it does not, and only `installStagedQueue` knows which happened. The label now
-    // travels on the result, so this path cannot report one arm while applying another.
-    try {
-        // CP-037 B-1F — same apply-time valuation as the explicit path, from the one shared
-        // definition. Overflow is the path where inherited accounting does its damage: it
-        // reports a post-apply count from `preAnchorDelta`, so crediting a message that was
-        // withheld would under-report the request by bytes that are still there — the one error
-        // direction the transport floor cannot absorb.
-        const prepared = prepareStagedQueue(
-            state,
-            messages,
-            logger,
-            measureMessageTokensFor(state, compressionOmittedMessageIds),
-        )
-        // CP-ctx-058 §5.3 step 4 — the real-byte valuations this path supplies, built ONCE and
-        // handed to both the binder and the installer. One object rather than two literals
-        // because the bound and degraded arms must be denominated by the same functions: if they
-        // were constructed separately, the only thing keeping a bound apply and a degraded apply
-        // on the same currency would be that two call sites happened to agree.
-        const realSummaryValuation: RealSummaryValuation = {
-            // R-C6 — the counters HOISTED above the valuation, so the clone-bind and this bind are
-            // denominated by one construction rather than by two that happen to agree.
-            countSummaryTokens: bindInputs.countSummaryTokens,
-            // ONE valuer for this application, for the same reason the object itself is built
-            // once: the binder and the degraded arm must price the certified closure against the
-            // same snapshot and the same counter pair, not merely reach equal numbers.
-            //
-            // ⚠ Built HERE rather than hoisted, and that is R-C6's one deliberate exception. This
-            // valuer captures its state by reference and memoizes a compression snapshot on first
-            // use, so a single instance shared with the clone-bind would value this bind against a
-            // snapshot cached over the CLONE. Each bind builds its own over the state it values.
-            valueCertifiedSiblings: createCertifiedSiblingValuer(state, messages),
-        }
-        const bound = bindPreparedQueue({
-            state,
-            messages,
-            prepared,
-            // R-C5 — resolved against LIVE here, exactly as it was before R-C6 hoisted the
-            // construction. The mark lands where it always did: on a step that actually binds.
-            currency: bindInputs.resolveCurrency(state),
-            commitBoundary,
-            countSummaryTokens: realSummaryValuation.countSummaryTokens,
-            valueCertifiedSiblings: realSummaryValuation.valueCertifiedSiblings,
-            path: "overflow-preflight",
-            logger,
-        })
-        const commitPrepared = prepareDegradedCommitCandidate(state, prepared, bound)
-        // CP-ctx-058 §5.3 step 4 — valued ONCE, then installed. This path installs only once (it
-        // has no persisted projection to keep faithful), so the record changes no number here;
-        // building it the same way the explicit path does is what keeps ONE contract for "what
-        // this application did" rather than two that happen to agree.
-        const guardedEffects = guardQueueApplication(
-            state,
-            commitPrepared,
-            valueQueueApplication(commitPrepared, bound, realSummaryValuation, logger),
-            messages,
-            bound,
-        )
-        // P can share E's counter without sharing its HOLD anchor. Partition the same
-        // typed effects against the projection walk, not the ordinary baseline's timestamp.
-        const projectionAnchorIndex = resolveOverflowAnchorIndex(state, messages)
-        const projectionAnchor = messages[projectionAnchorIndex]
-        const projectionBasis = {
-            id: projectionAnchor?.info.id ?? "",
-            created: projectionAnchor?.info.time.created ?? -1,
-            held: false,
-        }
-        const projectionAccounting =
-            projectionEffect?.removalAccounting ??
-            queueRemovalAccounting(commitPrepared, guardedEffects, bound, projectionBasis)
-        projectionAccountingForApplied = projectionAccounting
-        if (projectionAccounting) {
-            projectionGuard = guardRemovalApplication(
-                state.overflowBoundEffects?.transaction?.base ?? projection.components.baseTokens,
-                projection.components.postReadingGrowth,
-                projectionAccounting,
-                projectionEffect?.beforePostTokens ??
-                    estimatePostAnchorGrowth(
-                        state,
-                        messages,
-                        {
-                            active: true,
-                            baselineCount: 0,
-                            baselineUsagePct: 0,
-                            anchorMessageId: projectionBasis.id,
-                            anchorCreatedAt: projectionBasis.created,
-                            overflowReasoningCarry: 0,
-                        },
-                        compressionOmittedMessageIds,
-                        activeOrdinaryCounter(state),
-                        true,
-                    ),
-            )
-            if (projectionGuard.withheldCredit) {
-                // Restore all credit withheld by this application. The base's normal
-                // pre-anchor adjustment is still gated by the projection walk below;
-                // an unanchored whole-view walk must not debit the same content twice.
-                withheldProjectionCredit = Math.max(
-                    0,
-                    removalTotal(projectionAccounting.pre.removed) -
-                        projectionAccounting.pre.added +
-                        removalTotal(projectionAccounting.post.removed) -
-                        projectionAccounting.post.added -
-                        projectionGuard.preDelta -
-                        projectionGuard.postDelta,
-                )
-            }
-        }
-        // Prepare the tail on the existing detached post-install projection. A required
-        // counter failure still reaches the retain-and-withhold catch before live install.
-        const projected = projectPostInstallState(
-            state,
-            commitPrepared,
-            bound,
-            Date.now(),
-            evidenceCapture,
-            config,
-            messages,
-            guardedEffects,
-        )
-        const effects = prepareApplicationBaseline(guardedEffects, projected, messages)
-        applied = installStagedQueue(state, commitPrepared, bound, effects, logger)
-    } catch (error) {
-        // `prepareStagedQueue` settles its own throws before rethrowing; settling again is
-        // free (every act is an assignment to a fixed value) and is what keeps every other
-        // source — bind, the CJ-4 validator, currency resolution — from being a subset.
-        settleFailedManagementAttempt(state, logger, { stage: "overflow-commit", error })
-        logger.warn("Overflow queue auto-apply failed — withholding instead; queue retained", {
-            opCount: state.stagedOps.length,
-            error,
-        })
-        return null
-    }
-    logQueueExecuted(logger, applied)
-    // CP-036 §6.4 — a reset apply on this path, which drives both the baseline supersession
-    // below and the completion test. `opCount > 0` is what makes it an APPLY rather than an
-    // attempt.
-    const isResetApply = evidenceCapture.wasResetActive && applied.opCount > 0
-    const baseTokens = baseTokensBeforeApply
-    // Ordinary occupancy and the P transaction are distinct readers. The prepared E
-    // adjustment includes its own growth; P alone uses the projection's pre-anchor delta.
-    let postApplyTokens: number | null = null
-    if (baseTokens !== null || applied.removalGuard) {
-        const adjusted = applied.removalGuard
-            ? applied.removalGuard.count
-            : baseTokens! - applied.preAnchorDelta
-        postApplyTokens = adjusted
-        const displayCeiling = getDisplayCeiling(state)
-        const adjustedPct =
-            displayCeiling > 0 ? Math.round((adjusted / displayCeiling) * 100) : null
-        if ((isResetApply || applied.removalGuard) && adjustedPct !== null && applied.opCount > 0) {
-            // §5.1 item 4 / §6.4 — SUPERSEDE the held pre-reset baseline at the first reset
-            // apply. DD-18 now preserves that baseline through reset ENTRY, and this path
-            // never armed, so without this line the stale pre-reset `baselineCount` would keep
-            // being reported after reset work landed — the exact stale-high count the
-            // preservation rule exists to avoid, reintroduced by this CP's own change.
-            // (`setContextCount` writes the count but does not touch the baseline, so the
-            // discriminator would go on holding the old one.)
-            //
-            // Supersede, NEVER null: `armPostManagementBaseline` overwrites the baseline and
-            // recaptures the LIVE `overflowReasoningCarry` into it, so the carry is carried
-            // through untouched. Zeroing it — which every baseline-NULLING path correctly does
-            // — would destroy the only provenance for R_prev, and this path is where that
-            // does its damage: the body count and reasoning carry are separate summed
-            // contributions to the overflow projection, so a lost carry UNDER-projects the
-            // next request, the one error direction the transport floor cannot absorb.
-            armPostManagementBaseline(state, messages, adjusted, adjustedPct, applied.removalGuard)
-            // §6.3's second half — the held baseline's validation flag goes with it. A fresh
-            // baseline is not a restored one, so a pending "validate the restored baseline"
-            // check has nothing left to mean.
-            state.postManagementBaselineNeedsValidation = false
-        } else {
-            setContextCount(state, {
-                count: adjusted,
-                usagePct: adjustedPct,
-                provenance: "derived",
-                // R1 — CARRY, and this is the one site where that is the honest answer.
-                //
-                // What must be unchanged for a carry is the PROVENANCE, not the magnitude: a basis
-                // records what produced the lineage, and removing applied content from a value does
-                // not change what counted it, its origin or its scope. This caller contributes no
-                // new arithmetic — it subtracts a delta it just applied, in that value's own
-                // currency.
-                //
-                // Contrast the HOLD recomputation, which RE-DERIVES `anchor + growth` with the
-                // epoch's counter: that is a different producer and establishes instead. Tagging
-                // this one `establish` would erase an overflow lineage the next transform's binder
-                // depends on (R2); tagging the HOLD one `carry` is the mislabel R1 exists to close.
-                basis: { kind: "carry" },
-            })
-        }
-        // CP-ctx-058 L5b-ii — THE APPLIED QUEUE ADJUSTS THIS TRANSACTION'S OWN BASE.
-        //
-        // The second half of the E/P base separation. `getProjectionBase` no longer reads the
-        // shared scalar, so without this line a queue applied here would be invisible to the
-        // re-projection below — losing exactly the mid-step visibility the superseded rule in
-        // `getProjectionBase` was written to protect. The separation keeps that property and
-        // changes only WHOSE number carries it.
-        //
-        // Applied as a DELTA to the transaction's own base rather than assigned from `adjusted`,
-        // and that is not a stylistic preference. `adjusted` is derived from the shared scalar as
-        // it stood before the apply; assigning it would re-import the scalar's lineage through the
-        // back door on precisely the path this landing is separating. Subtracting the delta leaves
-        // the base in its own lineage and records only the in-scope adjustment — which is what
-        // §5.3 step 5 means by "adjust only for effects inside the projection base's counted
-        // scope". The two agree whenever the scalar and the base agree; they should, and where
-        // they do not the transaction's own value is the correct one.
-        //
-        // ⚠ CP-ctx-058 §5.3 step 4 ACTIVATION — THE FIGURE SUBTRACTED HERE IS DENOMINATED IN THE
-        // BASE'S OWN CURRENCY, WHICH IS NOT ALWAYS E.
-        //
-        // `applied.preAnchorDelta` is the E-denominated pre-anchor half. It was the only figure
-        // available while `requiresPValuation` retained every P != E queue, so nothing could reach
-        // this line unless P and E were the same arithmetic. Activation removes that guarantee: a
-        // P != E queue now installs, and subtracting its E figure from a P-denominated base would
-        // re-admit the mixed basis through the base after the gate had just shut the door on it.
-        //
-        // So the P figure is used whenever one was produced, and the E-valued `AppliedEffectsRecord`
-        // continues, untouched, to credit / stats / baseline. TWO NUMBERS, TWO READERS: the E record
-        // describes what the queue did in the ordinary epoch's arithmetic (which is what lifetime
-        // credit and the post-management baseline are denominated in), while this one describes what
-        // it did to THIS projection. Mutation `ci` swaps them.
-        //
-        // PRE-ANCHOR ONLY, and the partition is not cosmetic: the base covers the measured reading,
-        // and the growth walk re-measures everything after that reading from the post-apply view.
-        // The post-anchor half is therefore already the growth term's business, and charging it
-        // here would double-count it. Mutation `cp` ignores the partition.
-        //
-        // CP-ctx-058 L5 AUDIT BLOCKER 1 - AND THE WARRANT ABOVE HOLDS ONLY WHILE THE WALK IS
-        // ANCHORED AT ALL. This comment used to say "everything AFTER THE ANCHOR" without naming
-        // the condition, and the sentence was false on a live path. `resolveOverflowAnchorIndex`
-        // answers -1 on three branches - a full-projection requirement, a bound record's
-        // `fullProjectionRequired`, and a bound reading whose message has left the array - and at
-        // -1 `estimatePostReadingGrowthForOverflow` starts at index 0 with `includeAllParts` true
-        // for every message. The walk then re-measures the WHOLE view, pre-anchor material
-        // included, so nothing is left for the base to carry and subtracting anything here removes
-        // the same saving twice. Measured before the repair: a queue that removed S moved the
-        // projection by 2S (389 in P, 112 in E) - an UNDER-projection, the one error direction the
-        // transport floor cannot absorb.
-        //
-        // ASKED OF THE WALK'S OWN RESOLVER, not of a second predicate restating it, so the two can
-        // never drift apart again. `preAnchorMessageIdsOf` now derives the P figure's partition
-        // from the same function, which is why the P branch below is already zero here; this gate
-        // is what carries the E branch, where no P valuation runs and the only figure available is
-        // partitioned by the ORDINARY rule (CP-ctx-058 section 5.3 step 5: the ordinary and
-        // transport partitions need not coincide).
-        //
-        // L9-R1 - AND THE ANCHOR MESSAGE ITSELF IS NOW PART OF THE WARRANT RATHER THAN ITS
-        // EXCEPTION. The remaining case L9-R measured was a target ON the anchor message: the
-        // partition called the whole message pre-anchor while the walk charged every TOOL part on
-        // it "regardless of the anchor rule", so a prune there moved BOTH terms - measured 429/429
-        // (P) and 112/112 (P=E), a 2S drop, against 389/0 for a genuinely pre-anchor target on an
-        // earlier message.
-        //
-        // WHICH SURFACE IS RIGHT DEPENDS ON THE STEP THAT DELIVERED THE PART, and the host settles
-        // it. Every `step-start` and `step-finish` is appended to the SAME assistant message and
-        // `assistantMessage.tokens` is overwritten at each step-finish
-        // (`session/processor.ts:709-746`), so a message's reading is its FINAL step's usage. A tool
-        // part carried in an EARLIER step of that message is inside the base - the partition was
-        // right and the walk's charge was a standing conservative over-charge. A part at the
-        // message's FINAL step was produced after the reading and is NOT inside the base, so
-        // subtracting its saving here removed a saving the base never held: an UNDER-projection.
-        //
-        // ONE RULE NOW ANSWERS BOTH SURFACES: `anchorPartSide` (`state/utils.ts`), read by this
-        // partition through `isPreAnchorOperation`, by the P partition through
-        // `priceViewInProjectionCurrency`, and by the growth walk at `i === anchorIdx` including its
-        // covered-part recount. It reads the same `step-start` delimiter `stepChronology` counts and
-        // mints no second definition of "step". It answers `null` for a message carrying no step
-        // boundary - not a production shape, but the ordinary shape of this project's fixtures -
-        // and every consumer then keeps its pre-existing disposition, which scopes the repair to the
-        // evidence that supports it.
-        //
-        // REACHABILITY, since it is what made this worth building: a final-step part has age 0 by
-        // construction, so `isStepProtected` holds it and `syncToolCache` never admits it
-        // (`tool-cache.ts:100-102`). Two routes lift the hold - a configured
-        // `contextAwareness.stepProtection: 0`, and the reset bypass, which LATCHES because
-        // admission is decided once. Both are pinned in
-        // `tests/cp058-l9r-anchor-message-admission.test.ts`; the arithmetic they reach is pinned in
-        // `tests/cp058-l9r1-anchor-part-side.test.ts`.
-        const appliedTo = state.overflowBoundEffects?.transaction
-        if (appliedTo && appliedTo.stale !== true && appliedTo.base !== null) {
-            const growthAnchorIndex = resolveOverflowAnchorIndex(state, messages)
-            const baseCurrencyPreAnchorDelta =
-                growthAnchorIndex < 0
-                    ? 0
-                    : projectionEffect !== null
-                      ? projectionEffect.preAnchorDelta
-                      : projectionAccountingForApplied
-                        ? removalTotal(projectionAccountingForApplied.pre.removed) -
-                          projectionAccountingForApplied.pre.added
-                        : applied.preAnchorDelta
-            appliedTo.base = appliedTo.base - baseCurrencyPreAnchorDelta + withheldProjectionCredit
-            if (projectionGuard?.degraded) {
-                const previousDegradation = appliedTo.degradation
-                recordDegradation(appliedTo, "removal")
-                if (!previousDegradation && appliedTo.degradation) {
-                    appliedTo.degradation.status = "removal-guard-hold"
-                }
-            }
-        }
-    }
-    // CP-036 §4.2 — capacity evidence on the overflow path.
-    //
-    // DURABILITY IS PER-PATH, and this is the half that cannot persist-before-install. The
-    // explicit path folds evidence into the candidate `runDurableMutation` persists first;
-    // this path runs inside the synchronous region of the transform hook and must not `await`
-    // (see the §9 rule-7 note above), so it takes §6.1's local-swap branch. Evidence is
-    // therefore written live and marked dirty, exactly as the queue-applied event and the
-    // corrected count immediately around it are. The residual — a crash between apply and
-    // flush — is the one already accepted and bounded in this function, not a new exposure.
-    if (qualifiesForCapacityEvidence(evidenceCapture, applied.opCount)) {
-        state.capacityManagementOccurred = true
-    }
-    // CP-036 §6.1/§6.4 — completion SITE (a) on the overflow path. Same boundary and the same
-    // rule as the explicit path: the reset completes only when this apply leaves capacity
-    // BELOW the management threshold; otherwise it persists with full eligibility and overflow
-    // recovery continues under the same elevation.
-    //
-    // `Date.now()` rather than a threaded value: this path has no persisted candidate to keep
-    // a timestamp consistent with (§4.2 — it takes the local-swap branch), so the completion
-    // instant IS the only instant.
-    const completesReset = qualifiesForResetCompletion(
-        evidenceCapture,
-        applied.opCount,
-        postApplyThresholdPct(state, postApplyTokens),
-        postApplyTokens,
-    )
-    if (completesReset) {
-        completeAppliedReset(state, Date.now())
-    }
-    // §6.4's ORDERING CONSTRAINT — the event is assigned AFTER completion, and the order is
-    // the substance. `completeAppliedReset` ends in `exitManagementPhase`, which sets
-    // `overflowQueueAppliedThisStep = undefined`; assigning the event first — the natural
-    // reading of "the event gains one field" — would erase the marker with NO error and no
-    // naive-fixture breakage.
-    //
-    // THE BLAST RADIUS IS LARGER THAN "the directive omits the reset" (sharpened by the §13.5
-    // design audit). The same helper also clears `overflowEventThisStep` and
-    // `lastOverflowProjection`, and the branch that rebuilds them
-    // (`overflow-protection.ts:449-466`, the under-trigger case this completion produces) is
-    // itself GATED ON `overflowQueueAppliedThisStep`. So the siblings recover *because* this
-    // assignment happened, not independently of it. Under the wrong order they do not recover:
-    // `overflowEventThisStep` never becomes true, `inject.ts`'s directive gate never fires, and
-    // the ENTIRE overflow directive is suppressed — the agent is told nothing at all about a
-    // transform that applied its queue and closed its reset.
-    //
-    // That coupling is also why `completedReset` is REQUIRED rather than optional on the event
-    // type: the one field nothing downstream rebuilds is the field everything downstream
-    // depends on.
-    state.overflowQueueAppliedThisStep = {
-        opCount: applied.opCount,
-        totalDelta: applied.totalDelta,
-        completedReset: completesReset,
-        guardedRemoval: Boolean(
-            applied.removalGuard?.withheldCredit || projectionGuard?.withheldCredit,
-        ),
-    }
-    markPersistPending(state, "overflow-queue-apply")
-    logger.info("Overflow queue-execution applied", {
-        opCount: applied.opCount,
-        totalDelta: applied.totalDelta,
-        preAnchorDelta: applied.preAnchorDelta,
-        completedReset: completesReset,
-    })
-    return applied
 }
 
 /**
@@ -1466,16 +786,18 @@ export function enterCapacityPhaseOnFigure(
  *
  *   - `capacityManagementOccurred` — reset-eligibility EVIDENCE, recorded at the apply
  *     boundary (CP-036 §4.2): inside the persisted candidate in `tools/execute.ts`, and live
- *     in `applyQueueOnOverflowPreflight` below. It was exit-lifecycle state written by
- *     `inject.ts` until CP-036 removed that assignment (R-3/R-4/R-15). The PROHIBITION is
- *     unchanged and still load-bearing: writing it here, on every accounting step, would
- *     clobber the evidence that gates `icm-cmd reset` eligibility.
+ *     at the v2 overflow floor's tier-zero adoption (`host/v2/floor.ts`; v1's own tier zero,
+ *     `applyQueueOnOverflowPreflight`, was removed from the 3.x line). It was exit-lifecycle
+ *     state written by `inject.ts` until CP-036 removed that assignment (R-3/R-4/R-15). The
+ *     PROHIBITION is unchanged and still load-bearing: writing it here, on every accounting
+ *     step, would clobber the evidence that gates `icm-cmd reset` eligibility.
  *   - `postManagementBaselineNeedsValidation` — armed at restore and consumed/cleared by the
  *     first-use validation in `post-management-baseline.ts`, as PA-3 specifies. CP-036 §6.3
- *     adds one more writer, in THIS file: the first reset apply in
- *     `applyQueueOnOverflowPreflight` releases the held pre-reset baseline's validation flag
- *     along with the baseline itself. So "never assigned in `hooks.ts`" — the premise this
- *     row originally rested on — is no longer true. The exclusion stands on the same ground
+ *     added a writer in this file (v1's overflow tier zero released the held pre-reset
+ *     baseline's flag on the first reset apply; that orchestrator was removed from the 3.x
+ *     line), and `applyCurrencyMetadataOnly` below also clears it on a currency transition.
+ *     So "never assigned in `hooks.ts`" — the premise this row originally rested on — is
+ *     still untrue. The exclusion stands on the same ground
  *     as the row above it: the per-step accounting APPLIER must not own the flag, because
  *     consuming it on every accounting step would discard the one-shot resume check that
  *     `post-management-baseline.ts` owns.
@@ -2259,8 +1581,10 @@ function applyCurrencyMetadataOnly(
     })
 }
 
-/** Pure rendering shared by the v1 system hook and v2's context hook. The latter
- * must not run v1's sidecar restore or model-limit hydration just to render text. */
+/** Pure rendering of ICM's system-prompt text, used by v2's context hook
+ * (`host/v2/request-driver.ts`) and the cold-failure fallback (`host/v2/assembly.ts`).
+ * It performs no sidecar restore or model-limit hydration; v1's system-hook wrapper
+ * that did both was removed from the 3.x line. */
 export function renderIcmSystemPrompt(
     state: SessionState,
     config: PluginConfig,
@@ -2306,173 +1630,6 @@ export function renderIcmSystemPrompt(
     // suppress the entire management prompt (CP-036's unchanged distinction).
     if (!promptCapabilities.anyStageTool) return undefined
     return renderSystemPrompt({ ...flags, executeManagement: true })
-}
-
-export function createSystemPromptHandler(
-    sessions: Map<string, SessionState>,
-    logger: Logger,
-    config: PluginConfig,
-    client: Pick<OpencodeClient, "session">,
-    ordinaryCounters?: import("./accounting/ordinary-body-counter").OrdinaryCounterRegistry,
-) {
-    return async (
-        input: {
-            sessionID?: string
-            model: SystemObservedModel
-        },
-        output: { system: string[] },
-    ) => {
-        // H2 fix: check internal-agent signatures BEFORE caching model limits.
-        // Title generator and summarizer use small models — caching their limits
-        // would overwrite the real session's modelContextLimit/usableCapacity.
-        const systemText = output.system.join("\n")
-        if (INTERNAL_AGENT_SIGNATURES.some((sig) => systemText.includes(sig))) {
-            logger.info("Skipping ICM system prompt injection for internal agent")
-            return
-        }
-
-        // Guard against missing sessionID (internal agents like title gen may not provide it)
-        if (!input.sessionID) {
-            return
-        }
-
-        // Session-scoped logger (DD-1/R1): everything past this point logs to this
-        // session's per-session daily file.
-        const slog = logger.forSession(input.sessionID)
-
-        // Map-based gating: look up session state
-        let state = sessions.get(input.sessionID)
-
-        // Compaction-restart recovery: if no managed Map state reaches this accepted system hook,
-        // restore from persistence. Current OpenCode compaction does invoke messages.transform first,
-        // but that handler returns when the Map entry is absent; this system hook remains the
-        // second-chance recovery path rather than the only hook that fires.
-        if (!state) {
-            const recovered = createSessionState(ordinaryCounters)
-            recovered.sessionId = input.sessionID
-            const raw = await readHostMessages(client, input.sessionID)
-            const persisted = await restoreFromPersistence(recovered, input.sessionID, slog, raw)
-            if (persisted) {
-                if (!recovered.agentName) {
-                    slog.warn(
-                        "Cold recovery agent identity unavailable; session remains outside managed recovery",
-                        {
-                            sessionID: input.sessionID,
-                            observedModelId: input.model?.modelID ?? input.model?.id,
-                        },
-                    )
-                    return
-                }
-                // The policy is process-local, so cold recovery seeds the first observed model
-                // only when absent and derives once from the persisted enrollment identity.
-                recovered.modelId ??= input.model?.modelID ?? input.model?.id
-                // Preserve the subagent hard-off gate; primary and non-disabled sessions recover.
-                const disabledAgents = normalizeDisabledAgentNames(
-                    config.contextAwareness.disabledAgents,
-                )
-                const isExempt =
-                    recovered.isSubAgent &&
-                    recovered.agentName != null &&
-                    disabledAgents.includes(recovered.agentName)
-                if (!isExempt) {
-                    // CP-ctx-068 R3 — the messages transform has already returned for want of a
-                    // map entry, so this restored state would otherwise stay unprocessed until the
-                    // next request while an IPC command (`init-management`) can write to it.
-                    // Process a pending compaction here, before installation (closure C3-M2).
-                    if (recovered.persistedStateUnreadable === null) {
-                        await checkSession(recovered, slog, raw)
-                    }
-                    recovered.enrolledContextAwareness = resolveEnrolledContextAwarenessPolicy(
-                        config.contextAwareness,
-                        recovered.agentName,
-                        recovered.modelId,
-                    )
-                    logEnrolledContextAwarenessPolicy(slog, config.contextAwareness, recovered)
-                    sessions.set(input.sessionID, recovered)
-                    state = recovered
-                    slog.info("Compaction-restart recovery: restored session from persistence", {
-                        sessionID: input.sessionID,
-                        agentName: recovered.agentName,
-                        isSubAgent: recovered.isSubAgent,
-                        enrollmentModelId: recovered.modelId,
-                        configuredMode: recovered.enrolledContextAwareness.configuredMode,
-                        modeSource: recovered.enrolledContextAwareness.modeSource,
-                    })
-                }
-            }
-            if (!state) {
-                return
-            }
-        }
-
-        // Cache model limits on the session-specific state
-        const suppliedModel = state.requestContext.servingModel
-        const observedId = input.model?.modelID ?? input.model?.id
-        const matchingObservation =
-            !suppliedModel ||
-            (suppliedModel.providerID === input.model?.providerID &&
-                suppliedModel.modelID === observedId)
-        if (matchingObservation && input.model?.limit?.context) {
-            state.modelContextLimit = input.model.limit.context
-            // Display ceiling for input-limited models (codex/GPT-5.x): undefined for
-            // Anthropic/Google. Consumed by getDisplayCeiling (CP-ICM-displaypct-input-ceiling).
-            state.modelInputLimit = input.model.limit.input
-
-            // Compute usableCapacity from model limits — matches OpenCode core isOverflow().
-            // config.compactionReserved is OpenCode's actual configured reserve captured by the
-            // `config` plugin hook (undefined → default fallback inside computeUsableCapacity).
-            const usable = computeUsableCapacity(input.model, config.compactionReserved)
-            state.contextAwareness.usableCapacity = usable
-            const observedModelId = input.model.modelID ?? input.model.id
-            const apiModelId =
-                typeof input.model.api?.id === "string" && input.model.api.id.length > 0
-                    ? input.model.api.id
-                    : null
-            state.modelLimitsFor =
-                input.model.providerID && observedModelId
-                    ? { providerId: input.model.providerID, modelId: observedModelId, apiModelId }
-                    : null
-            slog.debug("Cached model limits", {
-                contextLimit: state.modelContextLimit,
-                usableCapacity: usable,
-                modelOutputLimit: input.model.limit.output,
-                modelInputLimit: input.model.limit.input,
-            })
-            slog.debug("System prompt handler model object keys", {
-                keys: Object.keys(input.model),
-            })
-        }
-
-        const enrolledPolicy = ensureEnrolledContextAwarenessPolicy(
-            state,
-            config.contextAwareness,
-            (message, details) => slog.warn(message, details),
-        )
-        if (!enrolledPolicy) return
-
-        // === REQUEST-MODE RESOLUTION (CP-ctx-065 §4.8) ===
-        // A supplied serving-model rule wins mode preferences; older hosts keep enrollment's
-        // mode fallback. Numeric enrollment policy remains pinned in either path.
-        resolveRequestMode(
-            state,
-            config,
-            { providerID: input.model?.providerID, modelID: observedId },
-            (message, details) => slog.warn(message, details),
-        )
-
-        // CP-036 change 20 — the third of three sites that independently computed the
-        // stage-tool view (with `inject.ts` and the reset predicate). Host permissions
-        // ("most restrictive wins" between ICM config and opencode.json) now live in the
-        // shared resolver; this site consumes it, so the conditional prompt cannot render a
-        // tool the notice and handler consider unusable.
-        // System prompt is ALWAYS present from turn 1 when ICM is enabled.
-        // No activation gate. Modes of Management section orients the model.
-        // This is part of the static cached prefix — identical every turn.
-        const text = renderIcmSystemPrompt(state, config)
-        if (text !== undefined) output.system.push(text)
-        // CP-ctx-065 §6: reset adds nothing here, in any mode. Its method arrives in the result
-        // of the `icm-cmd reset` call that starts it (`messages/reset-carrier.ts`).
-    }
 }
 
 /**

@@ -7,11 +7,7 @@ import {
     isNoticeMessage,
     readNoticeMarker,
 } from "../lib/messages/notice.js"
-import {
-    effectiveDelivery,
-    hostSuppliesPolicy,
-    readTransformInput,
-} from "../lib/request-context.js"
+import { effectiveDelivery } from "../lib/request-context.js"
 
 const user = (extra: Record<string, unknown> = {}, parts: any[] = []): any => ({
     info: { id: "m", role: "user", sessionID: "s", ...extra },
@@ -78,60 +74,14 @@ describe("CP-ctx-065 H1 - notice marker readers", () => {
     })
 })
 
-describe("CP-ctx-065 H4 - transform input reader", () => {
-    it("today's empty input yields an empty context and request-only delivery", () => {
-        for (const input of [{}, undefined, null, "x", 3]) {
-            const ctx = readTransformInput(input)
-            assert.deepEqual(ctx, {})
-            assert.equal(effectiveDelivery(ctx), "allow")
-            assert.equal(hostSuppliesPolicy(ctx), false)
-        }
-    })
-
-    it("reads every contract field from a full H4 input", async () => {
-        const declared: string[][] = []
-        const ctx = readTransformInput({
-            sessionID: "ses_1",
-            responseID: "msg_r",
-            model: { providerID: "anthropic", modelID: "claude-opus-5-5" },
-            notices: { requestOnly: "refuse", store: async () => "stored" },
-            presentation: { declare: (ids: string[]) => declared.push(ids) },
-            purpose: "prompt",
-        })
-        assert.equal(ctx.sessionID, "ses_1")
-        assert.equal(ctx.responseID, "msg_r")
-        assert.deepEqual(ctx.servingModel, { providerID: "anthropic", modelID: "claude-opus-5-5" })
-        assert.equal(ctx.requestOnly, "refuse")
-        assert.equal(effectiveDelivery(ctx), "refuse")
-        assert.equal(hostSuppliesPolicy(ctx), true)
-        assert.equal(await ctx.store!({ producer: "icm", key: "k", text: "t" }), "stored")
-        ctx.declare!(["a"])
-        assert.deepEqual(declared, [["a"]])
-        assert.equal(ctx.purpose, "prompt")
-    })
-
-    it("an explicit allow is a supplied policy; malformed fields read as absent", () => {
-        const allow = readTransformInput({ notices: { requestOnly: "allow" } })
-        assert.equal(effectiveDelivery(allow), "allow")
-        assert.equal(hostSuppliesPolicy(allow), true)
-
-        const junk = readTransformInput({
-            sessionID: "",
-            model: { providerID: "anthropic" },
-            notices: { requestOnly: "REFUSE", store: "not a function" },
-            presentation: { declare: 1 },
-            purpose: "other",
-        })
-        assert.deepEqual(junk, {})
-        assert.equal(effectiveDelivery(junk), "allow", "an unrecognized policy never refuses")
-    })
-
-    it("a compaction preparation carries no writer", () => {
-        const ctx = readTransformInput({
-            notices: { requestOnly: "refuse" },
-            purpose: "compaction",
-        })
-        assert.equal(ctx.store, undefined)
-        assert.equal(ctx.purpose, "compaction")
+// v1's transform-input parser (`readTransformInput`) and its `hostSuppliesPolicy` probe left the
+// 3.x line with the v1 transform: v2's request driver builds the request context field by field
+// from its event (host/v2/request-driver.ts). The delivery rule every producer applies stays.
+describe("CP-ctx-065 4.1 - effective delivery", () => {
+    it("refuses only on an explicit refuse; absent, allow and unrecognized values allow", () => {
+        assert.equal(effectiveDelivery({}), "allow")
+        assert.equal(effectiveDelivery({ requestOnly: "allow" }), "allow")
+        assert.equal(effectiveDelivery({ requestOnly: "refuse" }), "refuse")
+        assert.equal(effectiveDelivery({ requestOnly: "REFUSE" as any }), "allow", "an unrecognized policy never refuses")
     })
 })

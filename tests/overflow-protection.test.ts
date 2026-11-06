@@ -13,7 +13,14 @@ import { createTestSessionState, establishTestOrdinaryEpoch, establishTestAccept
 import { createSessionState as unestablished } from "../lib/state/state.js"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
 import { estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
-import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
+import { cloneStateForValuation } from "../lib/tools/projection-queue-valuation.js"
+import { installStagedQueue, prepareDegradedCommitCandidate, prepareStagedQueue, valueQueueApplication } from "../lib/state/staged-queue.js"
+import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind.js"
+import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation.js"
+import { capturePreApplyEvidence } from "../lib/state/reset-eligibility.js"
+import { measureMessageTokensFor } from "../lib/tools/compress.js"
+import { projectPostInstallState } from "../lib/tools/execute.js"
+import { countBody } from "../lib/state/ordinary-accounting.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import { projectOverflow, buildOverflowDirectiveText, buildOverflowReplacementNotice,
     resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection.js"
@@ -312,6 +319,32 @@ describe("retained media/reasoning projection", () => {
     })
 })
 
+/**
+ * The v2 floor's tier-zero chain (`host/v2/floor.ts` `projectQueue`), which replaced v1's
+ * `applyQueueOnOverflowPreflight` (removed from the 3.x line) as these kernels' driver: request-tail
+ * boundary (absent: the floor defers and retains the queue), prepare, bind on path
+ * "overflow-preflight", degraded candidate, one valuation, then either the shared live install
+ * (`installStagedQueue`) or the floor's own projected install on a valuation clone
+ * (`projectPostInstallState`).
+ */
+function tierZero(s: any, c: any, raw: any[], install: "live" | "projected" = "live") {
+    const commitBoundary = resolveRequestTailBoundary(raw)
+    if (!commitBoundary) return null
+    const target = install === "live" ? s : cloneStateForValuation(s)
+    const prepared = prepareStagedQueue(target, raw, logger, measureMessageTokensFor(target, new Set()))
+    const valuation = { countSummaryTokens: (summary: string) => countBody(activeOrdinaryCounter(target), summary),
+        valueCertifiedSiblings: createCertifiedSiblingValuer(target, raw) }
+    const bound = bindPreparedQueue({ state: target, messages: raw, prepared, currency: resolveQueueCurrencyIdentity(target, c, raw),
+        commitBoundary, ...valuation, path: "overflow-preflight", logger })
+    const ready = prepareDegradedCommitCandidate(target, prepared, bound)
+    const effects = valueQueueApplication(ready, bound, valuation, logger)
+    if (install === "live") return { applied: installStagedQueue(target, ready, bound, effects, logger), effects, state: target, count: undefined }
+    let count: number | undefined
+    const projected = projectPostInstallState(target, ready, bound, Date.now(),
+        capturePreApplyEvidence(target, c.contextAwareness.thresholds.managementPhase, "overflow"), c, raw, effects, (value) => { count = value })
+    return { applied: undefined, effects, state: projected, count }
+}
+
 describe("retained queue kernels, not v1 host overflow orchestration", () => {
     it("A-currency queue before request B applies and arms an A-currency HOLD", () => {
         const a = { providerId: "anthropic", modelId: "alias-a", apiModelId: "claude-opus-5" }
@@ -322,40 +355,35 @@ describe("retained queue kernels, not v1 host overflow orchestration", () => {
         raw.forEach((m, i) => { m.info.time.created = i + 1 })
         accept(s, raw); stage(s, "old", 5000)
         assert.equal(resolveQueueCurrencyIdentity(s, c, raw).model, "alias-b")
-        const applied = applyQueueOnOverflowPreflight(s, c, logger, raw, new Set())
-        assert.equal(applied?.opCount, 1)
-        assert.equal(s.stagedOps.length, 0)
-        assert.deepEqual(s.ordinaryReadingIdentity, a)
-        assert.equal(s.contextAwareness.postManagementBaseline?.anchorMessageId, "reading")
-        assert.equal(s.contextAwareness.postManagementBaseline?.baselineCount, 44000)
+        const r = tierZero(s, c, raw, "projected")!
+        assert.ok(r, "PREMISE: the request tail resolves")
+        assert.equal(r.state.stagedOps.length, 0)
+        assert.deepEqual(r.state.ordinaryReadingIdentity, a)
+        assert.equal(r.state.contextAwareness.postManagementBaseline?.anchorMessageId, "reading")
+        assert.equal(r.state.contextAwareness.postManagementBaseline?.baselineCount, 44000)
     })
-    it("stale epoch retains the queue without a commit-degradation warning", () => {
-        const a = { providerId: "anthropic", modelId: "alias-a", apiModelId: "claude-opus-5" }
-        const b = { providerId: "anthropic", modelId: "alias-b", apiModelId: "claude-sonnet-5" }
-        const s = state(49000), raw = [user("ub", "anthropic", "alias-b"), assistant("old", [part("old")]), reading("rb", 49000)]
-        establishTestOrdinaryEpoch(s, a); s.contextAwareness.managementPhaseActive = true; stage(s, "old", 5000)
-        const epoch = buildOrdinaryCounterEpoch(b)!
-        s.ordinaryCounterEpoch = epoch; s.ordinaryReadingIdentity = b; s.modelLimitsFor = b; s.stats.counterEpoch = epoch
-        assert.equal(applyQueueOnOverflowPreflight(s, config(), logger, raw, new Set()), null)
-        assert.equal(s.stagedOps.length, 1)
-        assert.equal(s.pendingDegradeWarnings, 0)
-        assert.equal(Object.hasOwn(s.outputAuthority.outputs.revisions, "old"), false)
-    })
+    // "stale epoch retains the queue without a commit-degradation warning" RETIRED: its subject was
+    // v1 tier zero's own stale-epoch gate (`hasStaleOrdinaryEpochOperation` before valuation). The
+    // v2 floor has no equivalent gate (explicit execute keeps its own, `tools/execute.ts`); see the
+    // removal ledger's open question rather than a port onto a gate that does not exist.
     it("growth-inclusive prepared count preserves nominal PRE/POST deltas", () => {
         const s = state(49000), c = config(); s.contextAwareness.managementPhaseActive = true
         const raw = [user(), assistant("old", [part("old", "read", big(500))]), reading("anchor", 49000), assistant("new", [part("new", "read", big(500))])]
         raw.forEach((m, i) => { m.info.time.created = i + 1 })
-        const r = accept(s, raw)
+        const r0 = accept(s, raw)
         const growth = estimatePostAnchorGrowth(s, raw, { active: true, baselineCount: 49000, baselineUsagePct: 98,
-            anchorMessageId: r.info.id, anchorCreatedAt: r.info.time.created, overflowReasoningCarry: 0 }, new Set(), activeOrdinaryCounter(s), true)
+            anchorMessageId: r0.info.id, anchorCreatedAt: r0.info.time.created, overflowReasoningCarry: 0 }, new Set(), activeOrdinaryCounter(s), true)
         assert.ok(growth > 100)
         stage(s, "old", 1000); stage(s, "new", 100)
-        const applied = applyQueueOnOverflowPreflight(s, c, logger, raw, new Set())
-        assert.equal(applied?.preAnchorDelta, 1000)
-        assert.equal(applied?.postAnchorDelta, 100)
-        assert.equal(applied?.removalGuard?.withheldCredit, false)
-        assert.equal(s.contextAwareness.lastTokenCount, 49000 + growth - 1100)
-        assert.equal(s.contextAwareness.postManagementBaseline?.baselineCount, s.contextAwareness.lastTokenCount)
+        const r = tierZero(s, c, raw, "projected")!
+        assert.ok(r, "PREMISE: the request tail resolves")
+        assert.equal(r.effects.preAnchorDelta, 1000)
+        assert.equal(r.effects.postAnchorDelta, 100)
+        assert.equal(r.state.stagedOps.length, 0)
+        // v1 tier zero then wrote 49,000 + growth - 1,100 and anchored its HOLD on the reading. The
+        // v2 floor's growth-inclusive figure is its accounting kernel's, not this shared install's:
+        // host-v2-floor "A2 growth-heavy actual tier zero increases residual withholding need ..."
+        // and "C9 real stage/commit/install then floor install saves token anchors across growth ...".
     })
     it("unidentifiable actual tail retains queue; a tied identifiable user tail can bind", () => {
         for (const tied of [false, true]) {
@@ -365,16 +393,18 @@ describe("retained queue kernels, not v1 host overflow orchestration", () => {
             if (tied) raw.push(user("user-tail"))
             raw.forEach((m, i) => { m.info.time.created = tied ? 1 : i + 1 })
             accept(s, raw); stage(s, "old", 1000); stage(s, "new", 2000)
-            const warnings: unknown[] = []
-            const applied = applyQueueOnOverflowPreflight(s, config(), { ...logger, warn: (...args: unknown[]) => warnings.push(args) }, raw, new Set())
-            if (tied) assert.ok(applied)
-            else { assert.equal(applied, null); assert.equal(s.stagedOps.length, 2); assert.match(JSON.stringify(warnings), /no provable raw request-tail sequence/) }
+            // The boundary IS the floor's gate: without one it defers (`FloorQueueDeferred`) and
+            // retains the queue, with no degraded application (host-v2-floor "M2fix S1 genuine CB4 ...").
+            assert.equal(resolveRequestTailBoundary(raw) !== null, tied)
+            const r = tierZero(s, config(), raw)
+            if (tied) assert.equal(r?.applied?.opCount, 2)
+            else { assert.equal(r, null); assert.equal(s.stagedOps.length, 2) }
         }
     })
     it("post-queue candidacy excludes the managed output, not the still-raw sibling", () => {
         const s = state(49000), c = config(); s.contextAwareness.managementPhaseActive = true
         const raw = messages([part("queued"), part("raw")]); accept(s, raw); stage(s, "queued", 500)
-        assert.ok(applyQueueOnOverflowPreflight(s, c, logger, raw, new Set()))
+        assert.equal(tierZero(s, c, raw)?.applied?.opCount, 1)
         applyManagement(s, logger, c, raw)
         const selected = overflowSelectionFixture(s, c, raw)
         assert.equal(buildManagementActiveView(s, raw, ["queued"]).get("queued")?.kind, "journal-prune")
@@ -394,7 +424,7 @@ describe("retained queue kernels, not v1 host overflow orchestration", () => {
         assert.equal(raw.filter((m) => (m.parts ?? []).some((p: any) => p.text?.includes("summary text"))).length, 1)
         assert.equal(raw.some((m) => m.info.id === "anchor"), false)
     })
-    it("consumed-block preflight installs the legacy bridge and successor atomically", () => {
+    it("consumed-block tier zero installs the legacy bridge and successor atomically", () => {
         const s = state(49000), c = config()
         const records = legacyRecords([{ blockId: 1, anchorMessageId: "old", summary: "old summary " }])
         const prior = records[0]
@@ -408,11 +438,12 @@ describe("retained queue kernels, not v1 host overflow orchestration", () => {
             preserveCallIds: [], guardCurrentTurn: true, newSummaryTokens: 10, liveRemoved: 5000, plannedDelta: 4990, origins: new Map() })
         const raw = [user(), assistant("old", [part("old", "read", "old")]), assistant("new", [part("new", "read", "new")]), reading("anchor", 49000)]
         accept(s, raw)
-        assert.ok(applyQueueOnOverflowPreflight(s, c, logger, raw, new Set()))
+        assert.equal(tierZero(s, c, raw)?.applied?.opCount, 1)
         applyManagement(s, logger, c, raw)
         assert.deepEqual(s.outputAuthority.legacyCompressedMessageIds, ["new"])
         assert.deepEqual(s.outputAuthority.records.map((r) => "createdBlockId" in r ? `${r.kind}:b${r.createdBlockId}` : r.kind), ["legacy-compress:b1", "legacy-compress:b2"])
-        assert.equal(s.persistPendingReason, "overflow-queue-apply")
+        // v1 tier zero's own `markPersistPending("overflow-queue-apply")` is the v2 floor's adoption
+        // step now (`host/v2/floor.ts`), not part of this shared install.
         assert.match(text(raw), /new summary with \(b1\)/)
         assert.doesNotMatch(text(raw), /old summary/)
     })
