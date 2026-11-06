@@ -5,7 +5,7 @@
 param(
   [Parameter(Mandatory)][ValidatePattern('^[a-z0-9-]+$')][string]$Label,
   [Parameter(Mandatory)][ValidateSet('setup','normalize','measure')][string]$Phase,
-  [ValidateSet('icm','noop','stock')][string]$Arm = 'icm',
+  [ValidateSet('icm','noop','noopctx','stock')][string]$Arm = 'icm',
   [Parameter(Mandatory)][string]$Plan,
   [Parameter(Mandatory)][string]$Database,
   [ValidateSet('prod','lean')][string]$Config = 'prod',

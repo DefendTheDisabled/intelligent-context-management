@@ -484,14 +484,17 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
         const mod = yield* Effect.promise(() => import(pathToFileURL(path.join(packet, "server.js")).href))
         const definition = PluginPromise.fromPromise(mod.default)
         yield* plugins.activate([{ id: definition.id, revision: "a4", effect: definition.effect }])
-      } else if (arm === "noop") {
-        const definition = PluginPromise.fromPromise({ id: "icm", async setup(ctx: { context?: { register(r: unknown): Promise<unknown> } }) {
+      } else if (arm === "noop" || arm === "noopctx") {
+        // noopctx: the same empty owner plus an empty session context hook, so Core's refusal barrier
+        // (session/refusal.ts guard, model-request.ts agentHook) runs under refuse without any ICM work.
+        const definition = PluginPromise.fromPromise({ id: "icm", async setup(ctx: { context?: { register(r: unknown): Promise<unknown> }; session?: { hook(name: string, cb: (event: unknown) => unknown): Promise<unknown> } }) {
           if (!ctx.context) throw new Error("no context domain")
+          if (arm === "noopctx") await ctx.session!.hook("context", () => {})
           await ctx.context.register({ owner: "icm", api: 1, labels: template, owns: async () => true, hooks: {
             preRender: async () => {}, project: async () => ({ figure: 1000, overTrigger: false }), floor: async () => ({}),
             prepared: async () => {}, lifecycle: async () => {} } })
         } } as never)
-        yield* plugins.activate([{ id: definition.id, revision: "a4-noop", effect: definition.effect }])
+        yield* plugins.activate([{ id: definition.id, revision: `a4-${arm}`, effect: definition.effect }])
       }
       out.activationMs = now() - activateStart
       const listed = yield* plugins.list()

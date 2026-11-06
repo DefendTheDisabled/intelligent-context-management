@@ -23,10 +23,13 @@ foreach ($step in $Steps) {
   $runs = switch ($step) {
     'pw-icm'    { @(@{ label="conc-$Tag-pw-icm"; arm='icm'; plan='p50-pw' }) }
     'pw-noop'   { @(@{ label="conc-$Tag-pw-noop"; arm='noop'; plan='p50-pw' }) }
+  'pw-noopctx' { @(@{ label="conc-$Tag-pw-noopctx"; arm='noopctx'; plan='p50-pw' }) }
     'burst-icm' { @(@{ label="conc-$Tag-burst-icm"; arm='icm'; plan='p50-burst-w2m' }) }
     'q4-icm'    { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-icm-$_"; arm='icm'; plan="p50-q$_-pw" } } }
     'q4-noop'   { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-noop-$_"; arm='noop'; plan="p50-q$_-pw" } } }
     'pw-lean'   { @(@{ label="conc-$Tag-pw-lean"; arm='icm'; plan='p50-pw'; config='lean' }) }
+  'cold-icm'  { @(@{ label="conc-$Tag-cold-icm"; arm='icm'; plan='p50-cold-w2m' }) }
+  'cold-noop' { @(@{ label="conc-$Tag-cold-noop"; arm='noop'; plan='p50-cold-w2m' }) }
     'q4-lean'   { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-lean-$_"; arm='icm'; plan="p50-q$_-pw"; config='lean' } } }
   }
   $procs = foreach ($r in $runs) {
