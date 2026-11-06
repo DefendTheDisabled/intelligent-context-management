@@ -26,6 +26,8 @@ const management = new Set(["prune", "extract-distill", "compress", "execute-man
 export function createIcmV2Observation(core: ContextDomain, logger: Logger, receipts?: {
     pending: (id: Session.ID) => readonly string[]
     observed: (id: Session.ID, rows: View["rows"]) => void
+    /** O1: stored rows read by id, which carry no seq (request-driver.ts NoticeReceipt.rowSeen). */
+    present: (id: Session.ID, rows: readonly StoredRow[]) => void
 }) {
     let observations = new WeakMap<IcmV2OwnerSession, Observation>()
     const read = async (id: Session.ID, ids: readonly string[]) => ids.length
@@ -108,12 +110,15 @@ export function createIcmV2Observation(core: ContextDomain, logger: Logger, rece
             const raw = new Map((await read(event.sessionID, [...new Set(ids)])).map((row) => [row.id, row]))
             const pending = new Set(receipts?.pending(event.sessionID))
             if (ids.some((id) => pending.has(id) && raw.has(id))) {
-                // Bodies carry no seq. One metadata read only when a newly observed own
-                // receipt needs it; ordinary steps and already-known receipts do no view I/O.
+                // O1: revert needs only whether a receipt's row survives it, which a read of the row
+                // answers then (NoticeReceipt.rowSeen), so no seq and no metadata view is read here.
+                // As the view did, record every pending own receipt now stored, not only this event's:
+                // this event's bodies are already read, the rest (at most the five retained) by id.
+                const others = [...pending].filter((id) => !raw.has(id))
                 try {
-                    receipts!.observed(event.sessionID, (await core.view(event.sessionID, { presented: false })).rows)
+                    receipts!.present(event.sessionID, [...raw.values(), ...await read(event.sessionID, others)])
                 } catch (error) {
-                    logger.forSession(event.sessionID).warn("ICM notice receipt seq unavailable; revert will recompose conservatively", { error: String(error) })
+                    logger.forSession(event.sessionID).warn("ICM notice receipt rows unavailable; revert will recompose conservatively", { error: String(error) })
                 }
             }
             const mapped = ids.flatMap((id) => {

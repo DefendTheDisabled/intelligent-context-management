@@ -94,6 +94,10 @@ export interface NoticeReceipt {
     kind: "waiting" | "stored" | "unknown"
     /** Actual native row seq, never the enqueue tail or a presentation ordinal. */
     seq?: number
+    /** O1: this stored synthetic row was read, its seq not. Core deletes rows only by revert, as the
+     * suffix `seq >= boundary`, and delivers the event after (session/projector.ts RevertEvent.Committed),
+     * so whether the row survives a revert IS whether `seq < boundary`: revert reads that presence. */
+    rowSeen?: true
 }
 export function retainNoticeReceiptRows<T>(
     rows: Map<string, T>,
@@ -156,6 +160,8 @@ export function createIcmV2RequestDriver(options: {
     captureWaitMs?: number
     /** The owner's preparation this request skipped behind a running own application, if any is owed. */
     prepareSkipped?: (sessionID: Session.ID) => Promise<void> | undefined
+    /** O1: the stored rows with these ids (Core's `bodies`, unpresented), for revert's receipt presence. */
+    storedRows?: (sessionID: Session.ID, ids: readonly string[]) => Promise<readonly { readonly id: string; readonly type: string }[]>
 }) {
     const factsBySession = new Map<Session.ID, PreRenderFacts>()
     const drafts = new WeakMap<
@@ -821,24 +827,55 @@ export function createIcmV2RequestDriver(options: {
     return {
         context, hooks, observeFacts, beforeTool,
         /** Stored seq >= Core's inclusive boundary proves deletion; unknown stored/ambiguous
-         * receipts re-arm conservatively. Known waiting receipts use Q-AJ2, never a tail guess. */
-        revert(event: Extract<LifecycleEvent, { type: "revert" }>) {
+         * receipts re-arm conservatively. Known waiting receipts use Q-AJ2, never a tail guess.
+         * O1: a receipt whose row was seen without its seq is decided by one read of those rows,
+         * now, after Core's deletion: absent is exactly `seq >= boundary` (NoticeReceipt.rowSeen).
+         * A failed read re-arms them, as an unread seq always has. Synchronous when none is owed. */
+        revert(event: Extract<LifecycleEvent, { type: "revert" }>): void | Promise<void> {
             const dropped = Array.isArray(event.droppedSyntheticIDs) ? new Set<string>(event.droppedSyntheticIDs) : null
             if (dropped === null)
                 logger(event.sessionID).warn("ICM revert lacks droppedSyntheticIDs; re-arming unobserved notice receipts", { boundary: event.boundary })
             const entry = entryFor(event.sessionID)
             const rows = entry && noticeRows.get(entry)
             if (!entry) return
-            const keys = new Set<string>()
-            for (const [key, receipt] of rows ?? []) if (receipt.kind === "waiting"
-                ? dropped === null || dropped.has(receipt.id)
-                : receipt.seq === undefined || receipt.seq >= event.boundary) {
-                keys.add(key)
-                rows!.delete(key)
+            const policy = entry.policy!
+            const removed: [string, NoticeReceipt][] = []
+            const seen: [string, NoticeReceipt][] = []
+            for (const [key, receipt] of rows ?? []) {
+                if (receipt.kind !== "waiting" && receipt.seq === undefined && receipt.rowSeen) seen.push([key, receipt])
+                else if (receipt.kind === "waiting"
+                    ? dropped === null || dropped.has(receipt.id)
+                    : receipt.seq === undefined || receipt.seq >= event.boundary) removed.push([key, receipt])
             }
-            const changed = rearmStoredNoticeKeys(entry.policy!, keys)
-            if (rearmUnknownReset(entry, rows) || changed)
-                markPersistPending(entry.policy!, "removed-stored-reset-availability")
+            const settle = () => {
+                const keys = new Set<string>()
+                // A receipt this revert did not decide (stored meanwhile under the same key) stays.
+                for (const [key, receipt] of removed) if (rows!.get(key) === receipt) {
+                    keys.add(key)
+                    rows!.delete(key)
+                }
+                const changed = rearmStoredNoticeKeys(policy, keys)
+                if (rearmUnknownReset(entry, rows) || changed)
+                    markPersistPending(policy, "removed-stored-reset-availability")
+            }
+            if (!seen.length || !options.storedRows) {
+                removed.push(...seen)
+                return settle()
+            }
+            const read = options.storedRows
+            return (async () => {
+                let present: Set<string> | null
+                try {
+                    present = new Set((await read(event.sessionID, seen.map(([, receipt]) => receipt.id)))
+                        .filter((row) => row.type === "synthetic").map((row) => row.id))
+                } catch (error) {
+                    logger(event.sessionID).warn("ICM notice receipt rows unavailable at revert; re-arming them conservatively", { error: String(error) })
+                    present = null
+                }
+                if (!current(event.sessionID, entry, policy)) return
+                for (const item of seen) if (present === null || !present.has(item[1].id)) removed.push(item)
+                settle()
+            })()
         },
         /** Capture bounded receipt/cadence metadata now, never the parent's draft or text;
          * apply after the child's normalized entry is published. */
@@ -862,6 +899,21 @@ export function createIcmV2RequestDriver(options: {
                 const changed = rearmStoredNoticeKeys(child.policy!, missing)
                 if (rearmUnknownReset(child, copied) || changed)
                     markPersistPending(child.policy!, "fork-stored-reset-availability-not-copied")
+            }
+        },
+        /** O1: a stored synthetic row read by id (Core's `bodies` carry no seq). Durability evidence,
+         * NOT first sight, as below; revert reads the row's presence again when it needs the answer. */
+        observeReceiptPresence(id: Session.ID, stored: readonly { readonly id: string; readonly type: string }[]) {
+            const entry = entryFor(id)
+            const receipts = entry && noticeRows.get(entry)
+            if (!receipts?.size) return
+            const byID = new Map([...receipts.values()].map((receipt) => [receipt.id, receipt]))
+            for (const row of stored) {
+                const receipt = byID.get(row.id)
+                if (receipt && row.type === "synthetic") {
+                    receipt.kind = "stored"
+                    if (receipt.seq === undefined) receipt.rowSeen = true
+                }
             }
         },
         /** Raw metadata is durability evidence, NOT first sight. Only prepared can set that clock. */

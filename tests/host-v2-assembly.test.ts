@@ -641,7 +641,9 @@ test("M2b stored seq assembly: history metadata records the actual row, survivor
     Object.assign(next, { notices: first.notices })
     next.messages = [{ id: receipt.id, role: "user", content: [{ type: "text", text: "notice" }] }]
     await h.context(next)
-    assert.equal(runtime.driver.receipts(SESSION).find((item) => item.id === receipt.id)?.seq, noticeSeq)
+    // O1: the stored row is recorded, not its seq; revert reads its presence after Core's deletion.
+    assert.deepEqual(runtime.driver.receipts(SESSION).find((item) => item.id === receipt.id),
+        { id: receipt.id, kind: "stored", rowSeen: true })
     assert.equal(entry.policy!.noticeDelivery.management?.firstResponseID, null, "raw history is not model first sight")
     await h.core.drive.revert(noticeSeq + 1)
     assert.equal(entry.policy!.resetNoticeShown, true)
