@@ -15,11 +15,15 @@ import { establishTestOrdinaryEpoch, establishTestAcceptedReading, TEST_ORDINARY
 // `applyQueueOnOverflowPreflight` or `createExecuteTool`. A helper fixture cannot discriminate
 // between the two apply paths — which is exactly how U-4's two-path arithmetic claim survived
 // review (design audit F-2). This file drives the real callers.
+//
+// ICM 3.x: v1's tier zero (`applyQueueOnOverflowPreflight`) was removed from this line, and its
+// overflow arms with it. The overflow caller here is now the v2 floor, driven end to end through
+// `nativeResetFloor` (site (a) and the F-1 linkage); the explicit arms keep the shared reset,
+// occupancy and baseline-arming predicates both callers use.
 // ================================================================
 
 let createSessionState: any
 let stageOperation: any
-let applyQueueOnOverflowPreflight: any
 let insertManagementContext: any
 let buildOverflowDirectiveText: any
 let createExecuteTool: any
@@ -37,9 +41,7 @@ before(async () => {
     const stateModule = await import("../lib/state/state.js")
     createSessionState = () => establishTestOrdinaryEpoch(stateModule.createSessionState())
     ;({ stageOperation } = await import("../lib/state/staged-queue.js"))
-    ;({ applyQueueOnOverflowPreflight, renderIcmSystemPrompt } = await import(
-        "../lib/hooks.js"
-    ))
+    ;({ renderIcmSystemPrompt } = await import("../lib/hooks.js"))
     ;({ buildOverflowDirectiveText } = await import(
         "../lib/messages/overflow-protection.js"
     ))
@@ -290,8 +292,8 @@ describe("CP-036 D-01 — fixture validity: constructed capacity states must be 
 
 /**
  * A session whose projection sits ABOVE the overflow trigger — the only condition under which
- * `applyQueueOnOverflowPreflight` auto-applies at all (`hooks.ts:296` returns null on
- * `projected <= triggerThreshold`) — while ALSO sitting at or above the management threshold, so
+ * v1's tier zero (`applyQueueOnOverflowPreflight`, since removed from the 3.x line) auto-applied
+ * at all; kept as a D-01 reachability fixture — while ALSO sitting at or above the management threshold, so
  * a successful nonempty apply can carry it below and complete an active reset (§6.1).
  *
  * Reachable because the trigger and the management threshold use different bases: the trigger is
@@ -330,47 +332,37 @@ const CLOSED =
 // F-1 — a site-(a) overflow completion must not claim licensure
 // ================================================================
 
-describe("CP-036 site-(a) overflow completion — REAL caller (C-04, first half of F-1's chain)", () => {
-    it("a reset queue applied by the preflight completes the reset and CLOSES the phase", () => {
-        const state = seededWithQueue(true)
-        const applied = applyQueueOnOverflowPreflight(
-            state,
-            makeConfig(),
-            noopLogger,
-            messages(state),
-            new Set<string>(),
-        )
+describe("CP-036 site-(a) overflow completion - REAL caller (C-04, first half of F-1's chain)", () => {
+    // ICM 3.x: the real overflow caller is the v2 floor. These cases ran v1's tier zero on
+    // `seededWithQueue`; they now drive the floor's actual accepted queue, receipt adoption and
+    // post-floor phase disposition through `nativeResetFloor` (also host-v2-r47-reset-floor).
+    // `resetActive` is still the only difference between the case and its CONTROL.
+    const nativeResetFloor = async (reset: boolean) =>
+        (await import("./native-reset-floor-fixture")).nativeResetFloor(12000, { reset })
 
-        assert.ok(applied, "precondition: the projection was over trigger, so the queue applied")
-        assert.equal(applied.opCount, 1)
+    it("a reset queue applied by the floor's tier zero completes the reset and CLOSES the phase", async () => {
+        const { state, receipt } = await nativeResetFloor(true)
+        assert.equal(receipt?.queueApplied?.opCount, 1, "precondition: the queue applied")
         assert.equal(state.resetCount, 1, "site (a) recorded the completion")
         assert.equal(state.resetActive, false)
         assert.equal(state.allPromoted, false)
         assert.equal(
             state.contextAwareness.managementPhaseActive,
             false,
-            "completion closes the phase INSIDE the preflight — the state F-1 turns on",
+            "completion closes the phase at the floor's adoption - the state F-1 turns on",
         )
         assert.equal(
             state.overflowQueueAppliedThisStep?.completedReset,
             true,
-            "§6.4: the marker survived completion because it is assigned after it",
+            "6.4: the marker survived completion because it is assigned after it",
         )
     })
 
-    it("CONTROL: the same apply without a reset leaves the phase open and records no completion", () => {
+    it("CONTROL: the same apply without a reset leaves the phase open and records no completion", async () => {
         // `resetActive` is the only difference. Without it nothing closes the phase, which is
         // why this state could not arise before CP-036.
-        const state = seededWithQueue(false)
-        const applied = applyQueueOnOverflowPreflight(
-            state,
-            makeConfig(),
-            noopLogger,
-            messages(state),
-            new Set<string>(),
-        )
-
-        assert.ok(applied, "the queue still applies")
+        const { state, receipt } = await nativeResetFloor(false)
+        assert.equal(receipt?.queueApplied?.opCount, 1, "the queue still applies")
         assert.equal(state.resetCount, 0)
         assert.equal(state.contextAwareness.managementPhaseActive, true)
         assert.equal(state.overflowQueueAppliedThisStep?.completedReset, false)
@@ -379,7 +371,7 @@ describe("CP-036 site-(a) overflow completion — REAL caller (C-04, first half 
 
 describe("CP-036 F-1 — the directive must not claim licensure against a closed phase", () => {
     // The second half of F-1's chain, driven at the surface the fix changes. The state fed in
-    // here is exactly the state the real preflight produces above: phase closed, marker present
+    // here is exactly the state the floor's tier zero produces above: phase closed, marker present
     // with `completedReset: true`.
     const directiveFor = (phaseActive: boolean, completedReset: boolean): string => {
         const state = createSessionState()
@@ -670,16 +662,6 @@ function assertAdditiveCompressPremise(state: any): void {
     )
 }
 
-function runOverflowApply(state: any) {
-    return applyQueueOnOverflowPreflight(
-        state,
-        makeConfig(),
-        noopLogger,
-        anchoredMessages(state),
-        new Set<string>(),
-    )
-}
-
 /** The explicit caller. `messageID: "a2"` resolves CB-3 to the `execute-management` part there. */
 async function runExplicitApply(state: any): Promise<string> {
     const msgs = anchoredMessages(state)
@@ -724,20 +706,11 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
         })
     })
 
-    it("OVERFLOW: a zero-delta apply is observed as management yet completes nothing", () => {
-        const state = u4State()
-        stagePreAnchorPrune(state, 0)
-
-        const applied = runOverflowApply(state)
-
-        assert.ok(applied, "precondition: the projection was over trigger, so the queue applied")
-        assert.equal(applied.totalDelta, 0)
-        assert.equal(state.phaseHadManagementTool, true)
-        assert.equal(state.resetActive, true)
-        assert.equal(state.resetCount, 0)
-        assert.equal(state.contextAwareness.managementPhaseActive, true)
-        assert.equal(state.overflowQueueAppliedThisStep?.completedReset, false)
-    })
+    // The OVERFLOW arms of the zero-delta and net-additive cases retired with v1's tier zero,
+    // whose occupancy write and completion check they drove. Both callers' shared predicates
+    // (`capturePreApplyEvidence`, `postApplyThresholdPct`, `qualifiesForResetCompletion`) stay
+    // guarded by the EXPLICIT arms here; the v2 floor applies them at its adoption step
+    // (`host/v2/floor.ts`), whose completing case is host-v2-r47-reset-floor.
 
     it("EXPLICIT: a NET-ADDITIVE apply raises the estimate and completes nothing", async () => {
         // The same qualified D and actual priced growth back the prepared count. A net addition
@@ -761,55 +734,12 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
         assert.equal(state.contextAwareness.managementPhaseActive, true)
     })
 
-    it("OVERFLOW: the SAME net-additive queue keeps capacity binding, like explicit execute", () => {
-        // The partition remains +8K pre / -9K post. CP065's one prepared occupancy replaces the
-        // obsolete 192K pre-only figure; capacity, not the sign of either partition, decides.
-        const state = u4State()
-        stagePreAnchorPrune(state, 8_000)
-        stagePostAnchorAdditiveCompress(state, -9_000)
-        const growth = readingGrowth(state)
-
-        const applied = runOverflowApply(state)
-
-        assert.ok(applied)
-        assertAdditiveCompressPremise(state)
-        assert.equal(applied.totalDelta, -1_000, "net ADDITIVE overall")
-        assert.equal(applied.preAnchorDelta, 8_000, "yet genuinely recovering pre-anchor capacity")
-        assert.equal(
-            state.contextAwareness.lastTokenCount,
-            U4_COUNT + growth + 1_000,
-            "the same qualified growth-inclusive occupancy as explicit execute",
-        )
-        assert.equal(state.resetActive, true, "the actual occupancy is still above the boundary")
-        assert.equal(state.resetCount, 0)
-        assert.equal(state.contextAwareness.managementPhaseActive, true)
-    })
-
-    it("OVERFLOW: a net-additive apply that does NOT cross the boundary still completes nothing", () => {
-        // The other pre-removal amount also keeps capacity binding; its post debit is backed
-        // by actual raw growth, so this is a coherent application rather than a guard fallback.
-        const state = u4State()
-        stagePreAnchorPrune(state, 1_000)
-        stagePostAnchorAdditiveCompress(state, -2_000)
-        const growth = readingGrowth(state)
-
-        const applied = runOverflowApply(state)
-
-        assert.ok(applied)
-        assertAdditiveCompressPremise(state)
-        assert.equal(applied.totalDelta, -1_000, "net additive, exactly as above")
-        assert.equal(applied.preAnchorDelta, 1_000)
-        assert.equal(applied.removalGuard?.withheldCredit, false)
-        assert.equal(state.contextAwareness.lastTokenCount, U4_COUNT + growth + 1_000)
-        assert.equal(state.phaseHadManagementTool, true)
-        assert.equal(state.resetActive, true, "capacity still binds")
-        assert.equal(state.resetCount, 0)
-        assert.equal(state.overflowQueueAppliedThisStep?.completedReset, false)
-    })
-
-    it("CONTROL: on BOTH paths a genuinely positive apply that crosses the boundary completes", async () => {
+    it("CONTROL: a genuinely positive apply that crosses the boundary completes", async () => {
         // Proves every negative above reports a refusal rather than a fixture that never
-        // applied, never reached the completion test, or never had a reset to complete.
+        // applied, never reached the completion test, or never had a reset to complete. (Its v1
+        // overflow half, and "the two paths agree whenever the queue is wholly pre-anchor",
+        // retired with v1's tier zero; the v2 floor's completing apply is
+        // host-v2-r47-reset-floor and the site-(a) case above.)
         const explicit = u4State()
         const growth = readingGrowth(explicit)
         assert.ok(U4_COUNT + growth - 8_000 < mgmtThreshold())
@@ -818,25 +748,6 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
         assert.equal(explicit.contextAwareness.lastTokenCount, U4_COUNT + growth - 8_000)
         assert.equal(explicit.resetActive, false, "explicit: the growth-inclusive occupancy crosses the boundary")
         assert.equal(explicit.resetCount, 1)
-
-        const overflow = u4State()
-        stagePreAnchorPrune(overflow, 8_000)
-        const applied = runOverflowApply(overflow)
-        assert.ok(applied)
-        assert.equal(overflow.contextAwareness.lastTokenCount, U4_COUNT + growth - 8_000)
-        assert.equal(overflow.resetActive, false, "overflow: same figure, same verdict")
-        assert.equal(overflow.resetCount, 1)
-    })
-
-    it("CONTROL: the two paths agree whenever the queue is wholly pre-anchor", () => {
-        // Keep the degenerate partition control alongside the mixed-sign occupancy control.
-        // With no post-anchor operation, `totalDelta === preAnchorDelta` still holds.
-        const state = u4State()
-        stagePreAnchorPrune(state, 8_000)
-        const applied = runOverflowApply(state)
-        assert.ok(applied)
-        assert.equal(applied.totalDelta, applied.preAnchorDelta, "the partition is degenerate here")
-        assert.equal(applied.postAnchorDelta, 0)
     })
 })
 
@@ -1101,24 +1012,12 @@ describe("CP-036 §5.1 item 4 (C-09/10/11) — supersede the baseline, carry the
         assert.equal(state.contextAwareness.overflowReasoningCarry, CARRY, "the carry is untouched")
     })
 
-    it("OVERFLOW: the first apply does the same, on the path that never armed before", () => {
-        // This path previously took the `setContextCount` branch and never armed a baseline at
-        // all, so without CP-036's supersession the stale pre-reset `baselineCount` would keep
-        // being reported after reset work landed — the exact stale-high count DD-18 exists to
-        // avoid, reintroduced by this CP's own preservation rule.
-        const state = heldTriple()
-        const heldCount = state.contextAwareness.postManagementBaseline.baselineCount
-        stagePreAnchorPrune(state, STEP)
-
-        const applied = runOverflowApply(state)
-
-        assert.ok(applied)
-        assert.equal(state.resetActive, true, "precondition: no completion")
-        assert.notEqual(state.contextAwareness.postManagementBaseline?.baselineCount, heldCount)
-        assert.notEqual(state.contextAwareness.postManagementBaseline, null)
-        assert.equal(state.postManagementBaselineNeedsValidation, false)
-        assert.equal(state.contextAwareness.overflowReasoningCarry, CARRY)
-    })
+    // The OVERFLOW twins of the first and second apply ("the first apply does the same, on the
+    // path that never armed before" and "a SECOND apply's fresh baseline captures the live
+    // non-zero carry") retired with v1's tier zero, whose own `armPostManagementBaseline` call
+    // they guarded. The v2 floor does not arm a v1 baseline; its post-application anchors and
+    // reasoning carry are its accounting kernel's (host-v2-floor "C9 real stage/commit/install
+    // then floor install saves token anchors across growth and restart").
 
     it("EXPLICIT: a SECOND apply's fresh baseline captures the live non-zero carry", async () => {
         // C-10 proper. The second arming must read the carry from LIVE state, so a repeat
@@ -1144,53 +1043,27 @@ describe("CP-036 §5.1 item 4 (C-09/10/11) — supersede the baseline, carry the
         assert.equal(state.contextAwareness.overflowReasoningCarry, CARRY, "and live still holds it")
     })
 
-    it("OVERFLOW: a SECOND apply's fresh baseline captures the live non-zero carry", () => {
-        const state = heldTriple()
-        stagePreAnchorPrune(state, STEP)
-        runOverflowApply(state)
-
-        stageOperation(state, {
-            tool: "prune",
-            callIDs: ["c3"],
-            plannedDelta: STEP,
-            origins: new Map(),
-        } as any)
-        const second = runOverflowApply(state)
-
-        assert.ok(second, "the second overflow apply ran")
-        assert.equal(state.resetActive, true)
-        assert.equal(
-            state.contextAwareness.postManagementBaseline?.overflowReasoningCarry,
-            CARRY,
-        )
-        assert.equal(state.contextAwareness.overflowReasoningCarry, CARRY)
-    })
-
-    it("C-11: no reset apply path zeroes the carry — including one that COMPLETES", async () => {
+    it("C-11: no reset apply path zeroes the carry - including one that COMPLETES", async () => {
         // Completion is a reset path too, and it is the one most likely to zero things: it runs
-        // `settleAppliedReset` and `exitManagementPhase` over the whole phase. §13.1's rule is
-        // unqualified — no reset path sets the carry to `0`.
+        // `settleAppliedReset` and `exitManagementPhase` over the whole phase. 13.1's rule is
+        // unqualified - no reset path sets the carry to `0`. (Its v1 overflow half retired with
+        // v1's tier zero; see the note above the second-apply case.)
         const explicit = heldTriple()
-        stagePreAnchorPrune(explicit, 8_000) // crosses the boundary ⇒ completes
+        stagePreAnchorPrune(explicit, 8_000) // crosses the boundary - completes
         await runExplicitApply(explicit)
         assert.equal(explicit.resetActive, false, "precondition: this one completed")
         assert.equal(explicit.contextAwareness.overflowReasoningCarry, CARRY)
-
-        const overflow = heldTriple()
-        stagePreAnchorPrune(overflow, 8_000)
-        runOverflowApply(overflow)
-        assert.equal(overflow.resetActive, false, "precondition: this one completed too")
-        assert.equal(overflow.contextAwareness.overflowReasoningCarry, CARRY)
     })
 
-    it("CONTROL: the arming really READS live state — a changed carry is picked up", () => {
+    it("CONTROL: the arming really READS live state - a changed carry is picked up", async () => {
         // Without this, every assertion above would pass on an arming that merely copied the
         // held baseline's own `overflowReasoningCarry` field forward, or on one that never
         // re-armed at all. Moving the LIVE carry between the two applies discriminates: only a
-        // live read can observe the new value.
+        // live read can observe the new value. Ported from v1's tier-zero caller to explicit
+        // execute, which arms through the same `armPostManagementBaseline`.
         const state = heldTriple()
         stagePreAnchorPrune(state, STEP)
-        runOverflowApply(state)
+        await runExplicitApply(state)
         assert.equal(state.contextAwareness.postManagementBaseline?.overflowReasoningCarry, CARRY)
 
         state.contextAwareness.overflowReasoningCarry = CARRY + 999
@@ -1200,8 +1073,9 @@ describe("CP-036 §5.1 item 4 (C-09/10/11) — supersede the baseline, carry the
             plannedDelta: STEP,
             origins: new Map(),
         } as any)
-        runOverflowApply(state)
+        await runExplicitApply(state)
 
+        assert.equal(state.resetActive, true, "PREMISE: two applies on ONE live reset")
         assert.equal(
             state.contextAwareness.postManagementBaseline?.overflowReasoningCarry,
             CARRY + 999,
@@ -1209,15 +1083,16 @@ describe("CP-036 §5.1 item 4 (C-09/10/11) — supersede the baseline, carry the
         )
     })
 
-    it("CONTROL: a zero carry stays zero — the assertions track the value, not a non-null check", () => {
+    it("CONTROL: a zero carry stays zero - the assertions track the value, not a non-null check", async () => {
         // The negative pole. A test suite that only ever sees a non-zero carry cannot tell
         // "carried through" from "assigned some truthy default".
         const state = u4State()
         state.contextAwareness.overflowReasoningCarry = 0
         stagePreAnchorPrune(state, STEP)
 
-        runOverflowApply(state)
+        await runExplicitApply(state)
 
+        assert.ok(state.contextAwareness.postManagementBaseline, "PREMISE: the apply armed a baseline")
         assert.equal(state.contextAwareness.postManagementBaseline?.overflowReasoningCarry, 0)
         assert.equal(state.contextAwareness.overflowReasoningCarry, 0)
     })
@@ -1282,14 +1157,13 @@ describe("CP-036 §10.3 (T-05) / CP-ctx-065 §6 — reset's method is never syst
         const state = u4State()
         stagePreAnchorPrune(state, 8_000) // crosses the boundary ⇒ completes
 
-        // First half of the request: the messages transform.
-        const applied = applyQueueOnOverflowPreflight(
-            state, makeConfig(), noopLogger, anchoredMessages(state), new Set<string>(),
-        )
-        assert.ok(applied, "precondition: the queue applied")
+        // The completing apply. v1 drove it through its tier zero in the same request's messages
+        // transform; that orchestrator was removed from the 3.x line, so the real explicit
+        // caller completes the reset here (the v2 floor's completion is the site-(a) case).
+        assert.match(await runExplicitApply(state), /^Executed/, "precondition: the queue applied")
         assert.equal(state.resetActive, false, "precondition: and the reset completed")
 
-        // Second half of the SAME request: the system transform.
+        // Then the system prompt for the next render.
         const system = await systemPromptFor(state)
 
         assert.ok(
@@ -1333,10 +1207,7 @@ describe("CP-036 §10.3 (T-05) / CP-ctx-065 §6 — reset's method is never syst
         const state = u4State()
         stagePreAnchorPrune(state, 1_000) // stays at/above the boundary ⇒ no completion
 
-        const applied = applyQueueOnOverflowPreflight(
-            state, makeConfig(), noopLogger, anchoredMessages(state), new Set<string>(),
-        )
-        assert.ok(applied)
+        assert.match(await runExplicitApply(state), /^Executed/, "precondition: the queue applied")
         assert.equal(state.resetActive, true, "precondition: the reset persists")
 
         const system = await systemPromptFor(state)
@@ -1349,13 +1220,7 @@ describe("CP-036 §10.3 (T-05) / CP-ctx-065 §6 — reset's method is never syst
         // Named check #2: negative reset-method assertions need a nonempty ICM render.
         const state = u4State()
         stagePreAnchorPrune(state, 8_000)
-        applyQueueOnOverflowPreflight(
-            state,
-            makeConfig(),
-            noopLogger,
-            anchoredMessages(state),
-            new Set<string>(),
-        )
+        await runExplicitApply(state)
 
         const system = await systemPromptFor(state)
 

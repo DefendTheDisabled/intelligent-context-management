@@ -2,12 +2,11 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
-import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import type { StagedCompressOperation } from "../lib/state/types.js"
 import { productionFixture } from "./cp054-production-fixture.js"
 
 /**
- * Gate C / B2a — the bound authority must seal the arithmetic overflow preflight consumes.
+ * Gate C / B2a — the bound authority must seal the arithmetic an application consumes.
  *
  * For one counted pre-anchor compress with legacy removed mass `r`, staged placeholder summary
  * `p` and committed summary `s`:
@@ -30,7 +29,14 @@ import { productionFixture } from "./cp054-production-fixture.js"
  * and the committed summary is what moves both the applied base and the sealed identity.
  *
  * Both cases run through the REAL producer chain (compress tool -> prepare -> bind -> install ->
- * preflight credit), never a hand-written queue shape.
+ * applied credit), never a hand-written queue shape.
+ *
+ * ICM 3.x port: v1's overflow preflight (`applyQueueOnOverflowPreflight`) was removed from this
+ * line. The application seam is now driven through explicit `execute-management`
+ * (`createExecuteTool`, the tool v2 registers in `host/v2/activation-services.ts`), which seals
+ * through the same `bindPreparedQueue` bound-real arm. Measured at the port: base 19,999 applies
+ * to 9,490 for both placeholder shifts 0 and 250 (fingerprints differ), and to 9,650 with the
+ * longer committed summary. The v2 floor's own tier zero is covered in `host-v2-floor.test.ts`.
  */
 
 const IDENTITY = { providerId: "anthropic", modelId: "opus-alias", apiModelId: "claude-opus-5" }
@@ -42,13 +48,13 @@ async function counters() {
 }
 
 /**
- * Apply one queue through overflow preflight.
+ * Apply one queue through explicit execute (formerly overflow preflight; see the header).
  *
  * `placeholderShift` perturbs ONLY the carried staged placeholder `p`; `summary` perturbs the
  * committed bytes `s`. Exactly one of the two is moved per comparison, so each case names a
  * single independent variable.
  */
-async function preflightRun(
+async function applyRun(
     registry: Awaited<ReturnType<typeof counters>>,
     placeholderShift: number,
     summary = SUMMARY,
@@ -82,7 +88,8 @@ async function preflightRun(
         "the placeholder shift is present on the staged operation",
     )
 
-    assert.ok(applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set()))
+    const applied = String(await f.execute())
+    assert.equal(f.state.stagedOps.length, 0, `explicit execute applied the queue: ${applied}`)
     const record = f.state.outputAuthority.records[0]
     assert.equal(record.kind, "exact-compress")
     const originProof = (record as any).originProof
@@ -94,18 +101,18 @@ async function preflightRun(
     }
 }
 
-describe("Gate C B2a — the bound fingerprint seals the arm preflight applies", () => {
+describe("Gate C B2a — the bound fingerprint seals the arm an application applies", () => {
     it("a placeholder-only perturbation is INERT at the application seam (bound-real)", async () => {
         // SUPERSEDES the pre-L5b assertion that this perturbation moves the applied L base.
         // Duty preserved and re-pointed: the discriminating perturbation is now `s`, below.
         const registry = await counters()
-        const baseline = await preflightRun(registry, 0)
-        const shifted = await preflightRun(registry, 250)
+        const baseline = await applyRun(registry, 0)
+        const shifted = await applyRun(registry, 250)
 
         assert.equal(
             baseline.appliedBase,
             shifted.appliedBase,
-            "preflight consumes r - s, so the staged placeholder cannot move the applied base",
+            "the application consumes r - s, so the staged placeholder cannot move the applied base",
         )
         assert.equal(
             baseline.realSummaryBytes,
@@ -141,8 +148,8 @@ describe("Gate C B2a — the bound fingerprint seals the arm preflight applies",
         // The seal's live discriminator, and the confusable positive for the case above: if the
         // harness could not move the applied base at all, that case would pass vacuously.
         const registry = await counters()
-        const baseline = await preflightRun(registry, 0)
-        const longer = await preflightRun(registry, 0, `${SUMMARY} ${"EXTENDED BODY ".repeat(40)}`)
+        const baseline = await applyRun(registry, 0)
+        const longer = await applyRun(registry, 0, `${SUMMARY} ${"EXTENDED BODY ".repeat(40)}`)
 
         // FIXTURE GUARD — the committed bytes must genuinely differ, or the assertions below
         // describe a perturbation that never happened.
@@ -167,8 +174,8 @@ describe("Gate C B2a — the bound fingerprint seals the arm preflight applies",
         // Without this, a fingerprint that varied for an unrelated reason (a nonce, a clock)
         // would satisfy the discriminator above while sealing nothing.
         const registry = await counters()
-        const first = await preflightRun(registry, 0)
-        const second = await preflightRun(registry, 0)
+        const first = await applyRun(registry, 0)
+        const second = await applyRun(registry, 0)
 
         assert.equal(first.appliedBase, second.appliedBase)
         assert.equal(first.fingerprint, second.fingerprint)

@@ -4,10 +4,7 @@ import { readFile, writeFile } from "node:fs/promises"
 import { readFileSync } from "node:fs"
 import { productionFixture, observe, cold, toolPart, text } from "./cp054-production-fixture.js"
 import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/active-representation.js"
-import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
-import { projectOverflow } from "../lib/messages/overflow-protection.js"
-import { overflowSelectionFixture } from "./overflow-selection-fixture.js"
-import { flushPendingPersistence, getSessionFilePath, snapshotPersistedSessionState } from "../lib/state/persistence.js"
+import { getSessionFilePath, snapshotPersistedSessionState } from "../lib/state/persistence.js"
 import { PreserveApplicationError } from "../lib/state/staged-queue.js"
 import { classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
 import { messageGrantKey, regionGrantKey } from "../lib/messages/utils.js"
@@ -16,7 +13,10 @@ import { restoreFromPersistence } from "../lib/state/state.js"
 import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
 import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"
 
-for (const path of ["execute", "overflow"] as const) for (const prior of [false, true]) {
+// ICM 3.x: the "overflow" arm of the path-parameterized cases below drove v1's tier zero
+// (`applyQueueOnOverflowPreflight`), removed from this line; the explicit-execute arms stay.
+// The v2 floor's application, refusal/fallback and receipt proofs are host-v2-floor.test.ts.
+for (const path of ["execute"] as const) for (const prior of [false, true]) {
     test(`A-T1/2/6/13 U-T2/5: real compound preserve ${path}, ${prior ? "prior replacement" : "raw"}, cold/shared death`, async () => {
         const f = productionFixture()
         if (prior) {
@@ -30,15 +30,7 @@ for (const path of ["execute", "overflow"] as const) for (const prior of [false,
         assert.match(result, /2 message\(s\)/)
         assert.equal(f.state.stagedOps.length, 1)
         assert.equal(f.state.outputAuthority.records.length, 0, "staging is not apply")
-        if (path === "overflow") {
-            f.state.contextAwareness.lastTokenCount = 19_999
-            const projection = projectOverflow(f.state, f.config, f.raw, new Set())!
-            assert.ok(Number.isFinite(projection.triggerThreshold) && projection.projected > projection.triggerThreshold)
-            assert.ok(applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set()))
-            assert.equal(f.state.persistPending, true)
-            await flushPendingPersistence(f.state, f.logger, f.raw)
-            assert.equal(f.state.persistFailedOutstanding, false)
-        } else await f.execute()
+        await f.execute()
         assert.equal(f.state.stagedOps.length, 0)
         assert.equal(f.state.pendingDegradeWarnings, 0)
         const record = f.state.outputAuthority.records[0]
@@ -113,12 +105,8 @@ for (const tool of ["extract-distill", "prune"] as const) test(`A-T7: public ${t
     assert.match(dead.output("bodyBB")!, /RAW bodyBB/)
 })
 
-for (const path of ["execute", "unresolved-execute", "overflow"] as const) test(`A-T11/12 U-T20: public preserve staging then stale target through ${path}`, async () => {
+for (const path of ["execute", "unresolved-execute"] as const) test(`A-T11/12 U-T20: public preserve staging then stale target through ${path}`, async () => {
     const f = productionFixture()
-    if (path === "overflow") {
-        const body = f.raw.find((m) => m.info.id === "P")!.parts.find((p) => p.type === "tool" && p.callID === "bodyBB")!
-        if (body.type === "tool" && body.state.status === "completed") body.state.output = "RECOVERABLE RAW ".repeat(1000)
-    }
     const preservedRef = f.outputRef("keepAA")
     await f.compress([preservedRef])
     const queue = structuredClone(f.state.stagedOps)
@@ -127,13 +115,7 @@ for (const path of ["execute", "unresolved-execute", "overflow"] as const) test(
     const disk = await readFile(getSessionFilePath(f.state.sessionId!))
     f.raw.find((m) => m.info.id === "P")!.parts = f.raw.find((m) => m.info.id === "P")!.parts.filter((p) => p.type !== "tool" || p.callID !== "keepAA")
     const expected = `Cannot apply compress: preserve target ${preservedRef} no longer resolves to its containing message. Nothing applied; the queue is retained. \`icm-cmd queue-clear compress\` clears every queued compress operation; run it, then re-stage the compress work from current refs.`
-    if (path === "overflow") {
-        f.state.contextAwareness.lastTokenCount = 19_999
-        assert.equal(applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set()), null)
-        const failed = f.events.find((e) => e.message === "Overflow queue auto-apply failed — withholding instead; queue retained")
-        assert.ok(failed?.fields.error instanceof PreserveApplicationError)
-        assert.equal(failed.fields.error.message, expected)
-    } else await assert.rejects(f.execute(path === "execute"), (error: unknown) => {
+    await assert.rejects(f.execute(path === "execute"), (error: unknown) => {
         assert.ok(error instanceof PreserveApplicationError)
         assert.equal(error.message, expected)
         return true
@@ -146,15 +128,6 @@ for (const path of ["execute", "unresolved-execute", "overflow"] as const) test(
     assert.equal(f.state.contextAwareness.managementPhaseActive, true)
     assert.equal(f.state.persistPending, true)
     assert.equal(f.state.pendingDegradeWarnings, 0)
-    if (path === "overflow") {
-        // R47 retires the v1 request-writer tail, not queue atomicity or recoverability.
-        // Real Core fallback/queue retention is witnessed by host-v2-floor's T0-refusal case.
-        const recovery = overflowSelectionFixture(f.state, f.config, f.raw)
-        assert.ok(recovery.projection.projected > recovery.projection.triggerThreshold)
-        assert.ok(recovery.selected.length > 0)
-        assert.ok(recovery.projection.projected - recovery.netSaved <= recovery.projection.effectiveBoundary)
-        assert.deepEqual(f.state.stagedOps, queue)
-    }
 })
 
 type Hold = "configured" | "file" | "step" | "user" | "callback" | "callback-step" | "mixed"
@@ -318,18 +291,14 @@ for (const hold of ["file", "step", "callback-step"] as const) test(`A-T4 U-T3: 
 // every tool in P, compound preserve would select P, and message preserve freezes all its bodies.
 // The legal two-compress/disjoint-effects graph remains a separately labelled schema contract
 // in output-authority-p3-graph.test.ts, not an invented successful public producer history.
-for (const path of ["execute", "overflow"] as const) for (const second of ["compress-induced", "direct-prune"] as const) {
+for (const path of ["execute"] as const) for (const second of ["compress-induced", "direct-prune"] as const) {
     test(`A-T7/8 U-T10/21: public disjoint external-parent bodies ${second} through ${path}, cold/death`, async () => {
         const { f } = heldFixture("configured")
         await f.body("extract-distill", "keepAA") // S=0 permits body work although C keeps P.
         if (second === "direct-prune") await f.body("prune", "bodyBB")
         await f.compress(second === "direct-prune" ? [f.ref("P")] : [])
         assert.equal(f.state.stagedOps.length, second === "direct-prune" ? 3 : 2)
-        if (path === "overflow") {
-            f.state.contextAwareness.lastTokenCount = 19_999
-            assert.ok(applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set()))
-            await flushPendingPersistence(f.state, f.logger, f.raw)
-        } else await f.execute()
+        await f.execute()
         assert.equal(f.state.stagedOps.length, 0)
         assert.equal(f.state.pendingDegradeWarnings, 0)
         const record = f.state.outputAuthority.records[0]
@@ -391,7 +360,7 @@ for (const mixed of [false, true]) test(`A-T8/15: two public ranges share a mess
     }
 })
 
-for (const path of ["execute", "overflow"] as const) test(`A-T10/11/12 F7/CB3: ${path} topology-invalid refuses, missing authored key degrades`, async () => {
+for (const path of ["execute"] as const) test(`A-T10/11/12 F7/CB3: ${path} topology-invalid refuses, missing authored key degrades`, async () => {
     for (const fault of ["none", "missing-output", "missing-authored-key"] as const) {
         const f = productionFixture()
         await f.compress([f.outputRef("keepAA")])
@@ -404,11 +373,7 @@ for (const path of ["execute", "overflow"] as const) test(`A-T10/11/12 F7/CB3: $
         const queue = structuredClone(f.state.stagedOps)
         const before = structuredClone(f.state.outputAuthority)
         const disk = await readFile(getSessionFilePath(f.state.sessionId!))
-        if (path === "overflow") {
-            f.state.contextAwareness.lastTokenCount = 19_999
-            const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
-            assert.equal(applied !== null, fault !== "missing-output")
-        } else if (fault === "missing-output") await assert.rejects(f.execute(), /no longer resolves against current context: absent-output/)
+        if (fault === "missing-output") await assert.rejects(f.execute(), /no longer resolves against current context: absent-output/)
         else await f.execute()
         if (fault === "missing-output") {
             assert.deepEqual(f.state.outputAuthority, before)
@@ -461,7 +426,7 @@ async function twoPublicDrafts() {
     return f
 }
 
-for (const path of ["execute", "overflow"] as const) test(`U-T21 A-T8: real ${path} rejects corrupted sibling ownership/removal atomically`, async () => {
+for (const path of ["execute"] as const) test(`U-T21 A-T8: real ${path} rejects corrupted sibling ownership/removal atomically`, async () => {
     for (const fault of ["none", "duplicate-output", "removal-vs-survivor"] as const) {
         const f = await twoPublicDrafts()
         const [first, second] = f.state.stagedOps
@@ -475,11 +440,7 @@ for (const path of ["execute", "overflow"] as const) test(`U-T21 A-T8: real ${pa
         const authority = structuredClone(f.state.outputAuthority)
         const stats = structuredClone(f.state.stats)
         const disk = await readFile(getSessionFilePath(f.state.sessionId!))
-        if (path === "overflow") {
-            f.state.contextAwareness.lastTokenCount = 19_999
-            const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
-            assert.equal(applied !== null, fault === "none")
-        } else if (fault === "none") await f.execute()
+        if (fault === "none") await f.execute()
         else await assert.rejects(f.execute(), /same.commit|sibling|duplicate|overlap|ownership|surviving/i)
         if (fault === "none") {
             assert.equal(f.state.stagedOps.length, 0)
@@ -492,13 +453,6 @@ for (const path of ["execute", "overflow"] as const) test(`U-T21 A-T8: real ${pa
             assert.deepEqual(await readFile(getSessionFilePath(f.state.sessionId!)), disk)
             assert.equal(f.state.turnHasUnresolvedManagementRetry, true)
             assert.equal(f.state.persistPending, true)
-            if (path === "overflow") {
-                // Same R47 split: actual kernel selection, not an in-tree v1 notice writer.
-                const recovery = overflowSelectionFixture(f.state, f.config, f.raw)
-                assert.ok(recovery.projection.projected > recovery.projection.triggerThreshold)
-                assert.ok(recovery.selected.length > 0)
-                assert.deepEqual(f.state.stagedOps, queue)
-            }
         }
     }
 })

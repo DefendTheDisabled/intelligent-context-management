@@ -34,7 +34,6 @@ let buildOrdinaryCounterEpoch: any
 let LEGACY_STATS_EPOCH: string
 let LEGACY_STRUCTURE_REVISION: string
 let updateContextUsage: any
-let applyQueueOnOverflowPreflight: any
 let markPersistPending: any
 let flushPendingPersistence: any
 let applyManagement: any
@@ -136,7 +135,7 @@ before(async () => {
     }
     createSessionState = () => epochFixture.establishTestOrdinaryEpoch(createLegacySessionState())
     ;({ resetOnCompaction } = await import("../lib/state/utils.js"))
-    ;({ updateContextUsage, applyQueueOnOverflowPreflight } = await import("../lib/hooks.js"))
+    ;({ updateContextUsage } = await import("../lib/hooks.js"))
     ;({ stageOperation } = await import("../lib/state/staged-queue.js"))
     ;({ applyManagement } = await import("../lib/messages/index.js"))
     ;({ insertManagementContext } = await import("../lib/messages/inject.js"))
@@ -1922,89 +1921,11 @@ describe("save-side cadence integration (F5)", () => {
         assert.equal(r.contextAwareness.managementPhaseActive, false, "PT not restored (S38)")
     })
 
-    it("overflow queue preflight arms the flush; activated records survive restore", async () => {
-        const state = createSessionState()
-        state.sessionId = "overflow-queue-integration"
-        state.contextAwareness.activated = true
-        state.contextAwareness.managementPhaseActive = true
-        state.phaseReason = "capacity-threshold"
-        state.modelContextLimit = 50_000
-        state.modelInputLimit = 50_000
-        state.contextAwareness.usableCapacity = 50_000
-        state.contextAwareness.lastTokenCount = 49_000
-        state.contextAwareness.lastUsagePct = 98
-        stageOperation(state, {
-            tool: "prune",
-            callIDs: ["call-preflight"],
-            plannedDelta: 5_000,
-            origins: new Map(),
-        })
-        const messages = [
-            {
-                info: { id: "u1", sessionID: state.sessionId, role: "user", time: { created: 1 } },
-                parts: [{ type: "text", text: "user" }],
-            },
-            {
-                info: {
-                    id: "a1",
-                    sessionID: state.sessionId,
-                    role: "assistant",
-                    time: { created: 2 },
-                },
-                parts: [
-                    {
-                        type: "tool",
-                        callID: "call-preflight",
-                        tool: "read",
-                        state: {
-                            status: "completed",
-                            input: { path: "/tmp/file" },
-                            output: "overflow output ".repeat(500),
-                        },
-                    },
-                ],
-            },
-            {
-                info: {
-                    id: "a2",
-                    sessionID: state.sessionId,
-                    role: "assistant",
-                    time: { created: 3 },
-                    tokens: { input: 48_000, output: 1_000, cache: { read: 0, write: 0 } },
-                },
-                // CB-4 needs a provable ordered part sequence on the newest raw message, so
-                // this carries the step-finish part a real assistant message always has.
-                // Deliberately step-finish: `estimatePostReadingGrowthForOverflow` skips
-                // step-start/step-finish, so the fixture gains CB-4 provability without
-                // perturbing the projection that makes overflow trigger here.
-                parts: [{ type: "step-finish", id: "sf-a2" }],
-            },
-        ]
-        Object.assign(messages.at(-1)!.info, {
-            providerID: state.ordinaryReadingIdentity.providerId,
-            modelID: state.ordinaryReadingIdentity.modelId,
-        })
-        establishTestAcceptedReading(state, messages.at(-1)!)
-
-        const applied = applyQueueOnOverflowPreflight(
-            state,
-            makeConfig(),
-            noopLogger,
-            messages,
-            new Set<string>(),
-        )
-
-        assert.equal(applied?.opCount, 1)
-        assert.equal(state.outputAuthority.outputs.revisions["call-preflight"].revisions.at(-1).representation.kind, "prune")
-        assert.equal(state.persistPending, true, "preflight armed the flush")
-        assert.equal(state.persistPendingReason, "overflow-queue-apply")
-        await flushPendingPersistence(state, noopLogger, messages)
-
-        const r = createSessionState()
-        await restoreFromPersistence(r, "overflow-queue-integration", noopLogger, messages)
-        assert.equal(r.outputAuthority.outputs.revisions["call-preflight"].revisions.at(-1).representation.kind, "prune")
-        assert.equal(r.stagedOps.length, 0, "queue remains process-local after restore")
-    })
+    // "overflow queue preflight arms the flush; activated records survive restore" RETIRED with
+    // v1's tier zero (`applyQueueOnOverflowPreflight`), whose `markPersistPending` +
+    // coalesced-sidecar-flush durability it proved. The v2 floor's application is durable as
+    // Core's accepted commit, and its restart survival is host-v2-floor "C9 real
+    // stage/commit/install then floor install saves token anchors across growth and restart".
 
     it("init-management persists initManagementUsedThisEpoch on the IPC path (A2)", async () => {
         const state = createSessionState()

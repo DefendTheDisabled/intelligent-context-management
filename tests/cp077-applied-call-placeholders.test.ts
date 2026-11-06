@@ -18,10 +18,14 @@ import { applyManagement } from "../lib/messages/apply-management"
 import { saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence"
 import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation"
 import { resolveRemovedMassRepresentation, computeLiveRemoved } from "../lib/tools/compress"
-import { applyQueueOnOverflowPreflight, renderIcmSystemPrompt } from "../lib/hooks"
+import { renderIcmSystemPrompt } from "../lib/hooks"
+import { installStagedQueue, prepareDegradedCommitCandidate, prepareStagedQueue, valueQueueApplication } from "../lib/state/staged-queue"
+import { bindPreparedQueue, resolveRequestTailBoundary } from "../lib/state/bind"
+import { measureMessageTokensFor } from "../lib/tools/compress"
+import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting"
 import { resolveOverflowTokenCounter } from "../lib/token-utils"
 import { appliedCallCountingFor } from "../lib/messages/overflow-currency"
-import { resolveStepOverflowCounter } from "../lib/messages/overflow-protection"
+import { resolveQueueCurrencyIdentity, resolveStepOverflowCounter } from "../lib/messages/overflow-protection"
 import { projectionBindInputsFor, renderProjectionValuationViews } from "../lib/tools/projection-queue-valuation"
 import { callbackEnvelopePrefix, callbackEnvelopeSuffix, classifyAsyncCallbacks } from "../lib/messages/async-task-return"
 import { message, text } from "./cp054-production-fixture"
@@ -158,12 +162,25 @@ describe("CP077 E1 — application and presentation", () => {
         assert.deepEqual(input(render(f, f.raw), "distill-call"), input(f.raw, "distill-call"))
     })
 
-    it("T-5 overflow auto-apply binds a request-tail commit and gives the identical placeholder", async () => {
+    // ICM 3.x: v1's `applyQueueOnOverflowPreflight`, which T-5 drove, was removed from the line.
+    // The case runs the v2 floor's tier-zero bind (`host/v2/floor.ts` `projectQueue`: request-tail
+    // boundary, path "overflow-preflight") and installs through the shared `installStagedQueue`.
+    it("T-5 tier-zero application binds a request-tail commit and gives the identical placeholder", async () => {
         const f = fixture()
         await compress(f)
         f.state.contextAwareness.lastTokenCount = 19_999
-        const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
-        assert.ok(applied, "real overflow preflight applied the queued operation")
+        const prepared = prepareStagedQueue(f.state, f.raw, f.logger, measureMessageTokensFor(f.state, new Set()))
+        const commitBoundary = resolveRequestTailBoundary(f.raw)
+        assert.ok(commitBoundary, "PREMISE: the fixture resolves a request-tail boundary")
+        const valuation = { countSummaryTokens: (summary: string) => countBody(activeOrdinaryCounter(f.state), summary),
+            valueCertifiedSiblings: createCertifiedSiblingValuer(f.state, f.raw) }
+        const bound = bindPreparedQueue({ state: f.state, messages: f.raw, prepared,
+            currency: resolveQueueCurrencyIdentity(f.state, f.config, f.raw), commitBoundary, ...valuation,
+            path: "overflow-preflight", logger: f.logger })
+        assert.ok(bound, "PREMISE: the tier-zero bind produced an exact commit")
+        const ready = prepareDegradedCommitCandidate(f.state, prepared, bound)
+        const applied = installStagedQueue(f.state, ready, bound, valueQueueApplication(ready, bound, valuation, f.logger), f.logger)
+        assert.equal(applied.opCount, 1, "the queued operation was applied")
         assert.equal((f.state.outputAuthority.records[0] as any).commit.kind, "request-tail")
         assert.equal(input(render(f, f.raw)).content.summary, cp)
     })

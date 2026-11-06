@@ -448,7 +448,8 @@ describe("CP-ctx-058 L5a §5.3 step 3 — P stays fixed through the step", () =>
         //
         // CP-ctx-058 L5b-ii — MODELS BOTH HALVES OF WHAT PREFLIGHT DOES. The scalar write alone
         // was only half the producer: since the base separation, `applyQueueOnOverflowPreflight`
-        // also adjusts the bound transaction's base by the delta it applied, and the projection
+        // (v1's tier zero, since removed from the 3.x line; the profile-stability claim below
+        // holds for any mid-step write) also adjusted the bound transaction's base by the delta it applied, and the projection
         // reads THAT. Writing only the scalar here would assert against a shape production never
         // emits, and would have quietly converted this case into the opposite claim — that the
         // base ignores a real context change.
@@ -600,8 +601,8 @@ describe("CP-ctx-058 L5a T7 — every overflow ingress binds, or provably does n
             assistant(state, "a1", 100, 90_000),
         ]
         updateContextUsage(state, testConfig(), noopLogger, messages, new Set(), false)
-        // Called with NO counter argument — the standalone entry `applyQueueOnOverflowPreflight`
-        // uses. It must reach the same currency as the authoritative projection.
+        // Called with NO counter argument — as v1's standalone tier zero did (removed from the 3.x
+        // line; any counterless caller still resolves internally). It must reach the same currency as the authoritative projection.
         const standalone = projectOverflow(state, testConfig(), messages, new Set())
         assert.ok(standalone)
         assert.equal(standalone.components.baseTokens, 90_000)

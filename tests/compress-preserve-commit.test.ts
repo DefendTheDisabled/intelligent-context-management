@@ -32,8 +32,6 @@ import { createExecuteTool } from "../lib/tools/execute.js"
 import { createDistillTool } from "../lib/tools/distill.js"
 import { createPruneTool } from "../lib/tools/prune.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
-import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
-import { projectOverflow } from "../lib/messages/overflow-protection.js"
 import { PreserveApplicationError } from "../lib/state/staged-queue.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
@@ -874,76 +872,24 @@ describe("CP-ctx-061 T-5 — composition and topology from the real S=1/C=0 prod
         assert.equal(state.stagedOps.length, 2, "the disjoint compress is accepted")
     })
 
-    it("T-6: autonomous overflow applies the SAME queue and installs the SAME topology as explicit execute", async () => {
-        // Cells 3 and 10 of T-6 together. Both paths converge on `prepareStagedQueue`, so the
-        // interesting claim is not that each works but that neither installs a DIFFERENT result
-        // for the newly admitted population.
-        const install = async (viaOverflow: boolean) => {
-            const messages = conversationWithSkill()
-            const config = makeConfig()
-            const state = stateWithRealMap(messages, config)
-            await stageCompress(state, messages, config, [SKILL_REF])
-            if (viaOverflow) {
-                // THREE FIXTURE PREMISES, each asserted because each makes the preflight decline
-                // for its own legitimate reason — and a bare `null` cannot tell them apart from a
-                // product failure.
-                //
-                // (1) journal authority installed;
-                // (2) overflow protection enabled;
-                // (3) REAL transport pressure. Auto-apply is gated on
-                //     `projected > triggerThreshold`: it is a transport-safety tier, not a
-                //     convenience, so at ordinary utilization declining IS the correct behaviour.
-                //     The limits are narrowed here, after staging, so only this gate moves.
-                assert.equal(
-                    state.outputAuthority?.outputs?.outputRepresentationAuthority,
-                    "journal",
-                    "premise 1: journal authority installed",
-                )
-                config.contextAwareness.overflowProtection.enabled = true
-                state.modelContextLimit = 2_000
-                state.contextAwareness.usableCapacity = 1_600
-                state.contextAwareness.lastTokenCount = 1_900
-                acceptReading(state, messages, 1_900)
-                const projection = projectOverflow(state, config, messages, new Set<string>())
-                assert.ok(
-                    projection && projection.projected > projection.triggerThreshold,
-                    "premise 3: the fixture must create real overflow pressure, or the preflight " +
-                        "is right to decline and this test would assert nothing",
-                )
-                const applied = applyQueueOnOverflowPreflight(
-                    state,
-                    config,
-                    noopLogger,
-                    messages,
-                    new Set<string>(),
-                )
-                assert.ok(applied, "the autonomous path must APPLY the queue, not refuse it")
-            } else {
-                await runExecute(state, messages, config)
-            }
-            assert.equal(state.stagedOps.length, 0, "the queue was consumed either way")
-            const r = exactRecords(state)[0]
-            assert.ok(r, "an exact record was installed")
-            return {
-                retained: r.retainedMessageIds,
-                removable: r.removableMessageIds,
-                omitted: r.omittedMessageIds,
-                evidence: r.preserveEvidence,
-                effects: (r.outputEffects ?? [])
-                    .map((e: any) => `${e.callId}:${e.disposition}`)
-                    .sort(),
-                sib: revisionSources(state, SIB),
-                skill: revisionSources(state, SKILL),
-            }
-        }
-
-        const explicit = await install(false)
-        const overflow = await install(true)
-        assert.deepEqual(overflow, explicit, "the two application paths must not diverge")
-        // FIXTURE GUARD on the comparison itself: two empty results would also be "equal".
-        assert.deepEqual(explicit.retained, ["a1"], "the comparison exercised a real retention")
-        assert.deepEqual(explicit.sib, ["compress-induced"], "and a real CI-1 effect")
-        assert.equal(explicit.skill, undefined, "with the preserved output untouched")
+    it("T-6 (cell 3): explicit execute installs the preserved-skill topology", async () => {
+        // ICM 3.x: cell 10's autonomous half drove v1's overflow tier zero
+        // (`applyQueueOnOverflowPreflight`), removed from this line. The v2 floor runs the same
+        // prepare -> bind -> projectPostInstallState sequence (`host/v2/floor.ts`), and its
+        // public-path parity with explicit execute is `host-v2-floor.test.ts`
+        // "F2 public compress/execute ..." and "PUBLIC explicit execute ...". This cell keeps the
+        // explicit topology the comparison was guarding.
+        const messages = conversationWithSkill()
+        const config = makeConfig()
+        const state = stateWithRealMap(messages, config)
+        await stageCompress(state, messages, config, [SKILL_REF])
+        await runExecute(state, messages, config)
+        assert.equal(state.stagedOps.length, 0, "the queue was consumed")
+        const r = exactRecords(state)[0]
+        assert.ok(r, "an exact record was installed")
+        assert.deepEqual(r.retainedMessageIds, ["a1"], "a real retention")
+        assert.deepEqual(revisionSources(state, SIB), ["compress-induced"], "and a real CI-1 effect")
+        assert.equal(revisionSources(state, SKILL), undefined, "with the preserved output untouched")
     })
 
     /**
@@ -1291,68 +1237,6 @@ describe("CP-ctx-061 item 1 — a queued preserve whose parent leaves the VIEW f
             await runExecute(state, messages, config)
             assert.equal(state.stagedOps.length, 0, "the queue applied")
             assert.equal(exactRecords(state).length, 1, "and installed its record")
-        })
-
-        it(`${form} / OVERFLOW: declines, retains the queue, and falls back to withholding`, async () => {
-            const messages = conversationWithSkill()
-            const config = makeConfig()
-            const state = stateWithRealMap(messages, config)
-            await stageCompress(state, messages, config, [...preserve])
-
-            assert.equal(
-                state.outputAuthority?.outputs?.outputRepresentationAuthority,
-                "journal",
-                "premise: journal authority, or the preflight refuses for that reason instead",
-            )
-            config.contextAwareness.overflowProtection.enabled = true
-            state.modelContextLimit = 2_000
-            state.contextAwareness.usableCapacity = 1_600
-            state.contextAwareness.lastTokenCount = 1_900
-            acceptReading(state, messages, 1_900)
-            const projection = projectOverflow(state, config, messages, new Set<string>())
-            assert.ok(
-                projection && projection.projected > projection.triggerThreshold,
-                "premise: real overflow pressure, or declining is simply correct",
-            )
-            state.lastCompaction = COMPACT_PAST_PARENT
-
-            const warnings: any[] = []
-            const capturing: any = {
-                info() {},
-                debug() {},
-                error() {},
-                warn(message: string, fields?: any) {
-                    warnings.push({ message, fields })
-                },
-                forSession() {
-                    return capturing
-                },
-            }
-            let writes = 0
-            __setPhysicalWriteForTests(async () => {
-                writes++
-            })
-            const applied = applyQueueOnOverflowPreflight(
-                state,
-                config,
-                capturing,
-                messages,
-                new Set<string>(),
-            )
-            __setPhysicalWriteForTests(async () => {})
-
-            assert.equal(applied, null, "the autonomous route must decline, not apply")
-            assert.equal(exactRecords(state).length, 0, "no partial install")
-            assert.equal(writes, 0, "no persistence write")
-            assert.equal(state.stagedOps.length, 1, "queue retained for a later explicit execute")
-            const failure = warnings.find(
-                (w) => w.fields?.error instanceof PreserveApplicationError,
-            )
-            assert.ok(
-                failure,
-                `a PreserveApplicationError must be reported; saw: ${JSON.stringify(warnings.map((w) => w.message))}`,
-            )
-            assert.equal(failure.fields.error.message, applyStaleBody(target))
         })
     }
 })

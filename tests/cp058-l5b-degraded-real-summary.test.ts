@@ -2,7 +2,6 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
-import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import {
     applyStagedQueue,
     installStagedQueue,
@@ -39,7 +38,7 @@ import { observe, productionFixture } from "./cp054-production-fixture.js"
  * genuinely non-zero before asserting where it landed.
  *
  * Everything drives the real producers — the compress tool stages, `prepareStagedQueue` computes,
- * the execute tool and `applyQueueOnOverflowPreflight` apply (`context-management:1048`
+ * the execute tool applies (`context-management:1048`
  * technique 11). The one exception is the §5.4 failure case, which injects a throwing valuation
  * into a queue the real producer built, because no fixture lever makes a healthy counter fail.
  */
@@ -406,22 +405,11 @@ describe("CP-ctx-058 L5b(b1) — the degraded route is denominated in committed 
         await viaExecute.execute(true)
         assert.equal(executed(viaExecute)!.fields.legacyPath, "V3-bound-real", "explicit, bound")
 
-        const viaPreflight = seeded(registry)
-        await viaPreflight.compress()
-        assert.ok(
-            applyQueueOnOverflowPreflight(
-                viaPreflight.state,
-                viaPreflight.config,
-                viaPreflight.logger,
-                viaPreflight.raw,
-                new Set(),
-            ),
-        )
-        assert.equal(
-            executed(viaPreflight)!.fields.legacyPath,
-            "V3-bound-real",
-            "autonomous preflight, bound",
-        )
+        // ICM 3.x: the autonomous caller that logged one here was v1's
+        // `applyQueueOnOverflowPreflight`, removed from this line. The v2 floor logs
+        // "Overflow queue-execution applied" rather than "Queue executed" (`host-v2-floor.test.ts`
+        // "real v1 T0 + withholding: proved adoption ..."); its bound-real arm is asserted in
+        // `cp058-l5b-bound-real-preflight.test.ts` "both application paths ...".
 
         const viaDegraded = seeded(registry)
         await viaDegraded.compress()

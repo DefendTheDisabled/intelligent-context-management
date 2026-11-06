@@ -1247,11 +1247,11 @@ export interface SessionState {
      * original set-site string after a failure). Neither can answer "is a write failure
      * outstanding?", which is the only question the overflow health gate needs.
      *
-     * Read SYNCHRONOUSLY by `applyQueueOnOverflowPreflight` (§9 rule 7): a synchronous
-     * transform cannot persist-before-apply, so it declines to auto-apply while persistence
-     * is unhealthy and lets overflow withhold instead — its native, always transport-safe
-     * fallback. Transient by design: nothing is outstanding after a restart, so it is not
-     * persisted.
+     * Its one reader was v1's overflow tier zero, `applyQueueOnOverflowPreflight` (§9 rule 7),
+     * which declined to auto-apply while persistence was unhealthy; that orchestrator was
+     * removed from the 3.x line, so the field is currently written but not read (the v2 floor
+     * commits through Core instead). Transient by design: nothing is outstanding after a
+     * restart, so it is not persisted.
      */
     persistFailedOutstanding: boolean
     /** True for the first post-resume step: updateContextUsage reconstructs
@@ -2595,8 +2595,10 @@ export type PersistedPostManagementBaseline =
  *
  *   REMOVED — `capacityManagementOccurred`: not an accounting-mutated field. Since CP-036 it
  *     is reset-eligibility EVIDENCE recorded at the apply boundary — the persisted candidate
- *     in `tools/execute.ts`, and live in `hooks.ts`'s `applyQueueOnOverflowPreflight`. (It was
- *     exit-lifecycle state in `inject.ts` until CP-036 removed that assignment; R-3/R-4/R-15.)
+ *     in `tools/execute.ts`, and live at the v2 floor's tier-zero adoption (`host/v2/floor.ts`;
+ *     it was `hooks.ts`'s `applyQueueOnOverflowPreflight` until that v1 tier zero was removed
+ *     from the 3.x line). (It was exit-lifecycle state in `inject.ts` until CP-036 removed that
+ *     assignment; R-3/R-4/R-15.)
  *     The exclusion rests on applier-ownership ALONE: an applier owning it would clobber the
  *     evidence gating reset eligibility. Note the original premise — "zero occurrences in
  *     `hooks.ts`" — is no longer true and must not be used to re-derive this row.
@@ -2604,9 +2606,10 @@ export type PersistedPostManagementBaseline =
  *     armed at restore and consumed/cleared by the first-use validation in
  *     `post-management-baseline.ts:91`, as PA-3 specifies. Since CP-036 §6.3 a second writer
  *     exists — the first reset apply releases the held pre-reset baseline's validation flag
- *     on both apply paths, one of which (`applyQueueOnOverflowPreflight`) lives in
- *     `hooks.ts` — so the original premise, "never assigned in `hooks.ts`", is no longer true
- *     and must not be used to re-derive this row. Like the row above, the exclusion rests on
+ *     (v1's `applyQueueOnOverflowPreflight` in `hooks.ts` did so on its path until it was
+ *     removed from the 3.x line, and `hooks.ts`'s `applyCurrencyMetadataOnly` still clears the
+ *     flag) — so the original premise, "never assigned in `hooks.ts`", is still untrue and
+ *     must not be used to re-derive this row. Like the row above, the exclusion rests on
  *     applier-ownership ALONE.
  *   ADDED — `lastTokenCountProvenance`: written by `setContextCount` on both the baseline
  *     and clean paths, but absent from PA-2's `Pick`. PA-2 directs implementation to
