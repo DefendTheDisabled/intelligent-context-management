@@ -156,8 +156,9 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
             // can still drain (`request-driver.ts`), while this session's next tool call runs. The
             // two incrementers (`noteCommitDegraded` at CB-3, and inside `bindPreparedQueue`) run in
             // `prepare`'s synchronous section, so the difference across that section is exactly
-            // this attempt's notes: they move out at its end, return on an accepted commit, and are
-            // simply dropped on a refusal. Under the old premise the counter is the same at every
+            // this attempt's notes: they move out at its end, return on an accepted commit or any
+            // failure that is not a typed refusal, and are dropped only on a refusal (which proves Core
+            // wrote nothing). Under the old premise the counter is the same at every
             // point a drain could read it; without it, other writers' increments survive and an
             // unlanded degrade is never reported.
             let unlandedDegrades = 0
@@ -597,6 +598,11 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     withdrawUnlandedDegrade()
                     settleFailedManagementAttempt(state, logger, { stage: "persist", error })
                 } else {
+                    // D-11: only a typed refusal proves Core wrote nothing. Any other failure may follow an
+                    // accepted commit (the bridge throws after Core accepts when normalization is unsettled),
+                    // so the attempt's held degrades land, as the shared counter kept them before D-11.
+                    state.pendingDegradeWarnings += unlandedDegrades
+                    unlandedDegrades = 0
                     state.lastManagementSucceeded = false
                     state.turnHasUnresolvedManagementRetry = true
                     // F-79: Core accepted this queue's commit and the install threw, so its operations

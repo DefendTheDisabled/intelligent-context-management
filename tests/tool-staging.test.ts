@@ -1772,6 +1772,17 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
         assert.equal(state.pendingDegradeWarnings, 1, "the attempt's degrade is counted once, after Core accepted it")
     })
 
+    it("D-11: a commit Core accepted before the bridge threw keeps the attempt's degrade", async () => {
+        // The records bridge throws a plain Error after Core accepts when normalization is unsettled
+        // (host/v2/records/tool-bridge.ts); only a typed CorePreInstallRefusal proves nothing was written.
+        const state = makeState()
+        stagedPrune(state)
+        await assert.rejects(() => runExecuteCommitting(state, unidentifiableExecutePart(), async () => {
+            throw new Error("ICM application is durable but normalization is unsettled; live installation was withheld")
+        }), (error: unknown) => !(error instanceof CorePreInstallRefusal))
+        assert.equal(state.pendingDegradeWarnings, 1, "the accepted attempt's degrade is still reported")
+    })
+
     it("POSITIVE CONTROL: a resolvable authoring part binds and emits no degrade signature", async () => {
         // The same execute, differing only in whether the authoring part is uniquely
         // identifiable. Without this the two cases above could pass on a build where execute
