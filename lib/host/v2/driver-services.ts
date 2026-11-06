@@ -41,6 +41,7 @@ import { restoreRetirementFacts } from "./restoration-facts"
 import { createWithholdingRecovery, type SessionChanges } from "./withholding-recovery"
 import { storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
 import { applyPolicyHistory } from "./lifecycle"
+import { restoreAcceptedReadingBinding } from "../../state/reading-provenance"
 import { handoverBoundaryOf, readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
 
 export { IcmV2RestoreSelectionRefusal } from "./cold-selection"
@@ -493,6 +494,10 @@ export function createIcmV2DriverServices(options: {
                 // The existing property is writable and non-enumerable (state/state.ts).
                 // Bind the process capability without persisting or cloning the registry.
                 entry.policy.ordinaryCounters = options.ordinaryCounters
+                // R-92: v1's restore ingress for the saved binding and epoch (V state.ts restore), so
+                // the first reading after a restart continues the same model's epoch (CP-ctx-068 R1).
+                await restoreAcceptedReadingBinding(entry.policy, entry.ownerState.readingBinding?.binding,
+                    entry.ownerState.readingBinding?.epoch, id)
                 const read = await readPolicyView(context, id, entry, config, logger.forSession(id))
                 refreshAccountingFacts(entry, read.basis.view)
                 observeAccountingTemplate(entry.accounting!, read.basis.view.template, read.basis.revision, read.basis.view.state)

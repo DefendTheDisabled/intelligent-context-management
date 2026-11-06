@@ -20,7 +20,7 @@ import { CorePreInstallRefusal } from "./records/errors"
 import type { AppliedCallSelection, SelectAppliedCalls } from "./applied-call-policy"
 import type { ContextDomain, PreRenderFacts, View } from "./owner-contract"
 import type { IcmV2OwnerSession } from "./owner"
-import { observeReadingCurrency } from "../../state/reading-provenance"
+import { observeReadingCurrency, restoreAcceptedReadingBinding } from "../../state/reading-provenance"
 import { isAtOrBeforeAnchor } from "../../state/post-management-baseline"
 import { forkRegionCensus } from "./fork-regions"
 import { beginIcmApplication, type IcmV2Application } from "./state-commit"
@@ -77,6 +77,13 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     }
     if (loaded.resetOwed) resetCompactedPolicy(state)
     state.ordinaryCounters = options.ordinaryCounters
+    // R-92: a cold read-model restores the saved binding and epoch as the live entry does
+    // (driver-services reader.restore), so its currency cannot differ from the real owner's.
+    if (!warm?.policy) {
+        await restoreAcceptedReadingBinding(state, loaded.state.readingBinding?.binding,
+            loaded.state.readingBinding?.epoch, facts.sessionID)
+        current()
+    }
     state.agentName = facts.agent
     state.modelLimitsFor = { providerId: facts.model.providerID, modelId: facts.model.id, apiModelId: facts.apiModelID }
     state.replayedRequestModel = { providerID: facts.model.providerID, modelID: facts.model.id }

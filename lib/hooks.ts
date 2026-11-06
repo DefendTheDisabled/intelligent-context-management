@@ -337,6 +337,9 @@ export function updateContextUsage(
     isNewTurn: boolean,
     binding?: {
         selected: import("./messages/sync").ProviderReadingSelection | null
+        /** The reading's own transcript row for currency identity, when `selected.message` is a
+         * presented copy that no longer carries its step-finish part (v2 counting views). */
+        currencySelected?: import("./messages/sync").ProviderReadingSelection
         deferPhasePolicy?: boolean
         resumeUnestablished?: boolean
         positionGrowth?: boolean
@@ -386,7 +389,7 @@ export function updateContextUsage(
     // phase decision by itself; the enabled path below hands the same selected reading to the
     // pure reconciliation.
     const ordinary = binding ? { selected: binding.selected,
-        currency: binding.selected ? observeReadingCurrency(state, messages, binding.selected) : null } :
+        currency: binding.selected ? observeReadingCurrency(state, messages, binding.currencySelected ?? binding.selected) : null } :
         observeOrdinaryCurrency(state, messages)
     // B3: carry the accounting decision's freeze to the late capacity-entry seam.
     const freezeOrdinaryDecisions = ordinary.currency?.requestMismatch === true

@@ -3,7 +3,7 @@ import type { Logger } from "../../logger"
 import type { SessionState } from "../../state/types"
 import type { IcmV2OwnerSession } from "./owner"
 import type { ContextDomain } from "./owner-contract"
-import { decodeIcmV2State, createIcmV2State, type IcmV2State } from "./state"
+import { decodeIcmV2State, createIcmV2State, readingBindingFor, type IcmV2State, type IcmV2ReadingBinding } from "./state"
 import { commitIcmV2StateRebased } from "./state-commit"
 import { applyPolicyHistory } from "./lifecycle"
 import { observeStateOnlyAccountingCommit } from "./accounting-facts"
@@ -24,6 +24,14 @@ const history = (policy: SessionState) => ({
     initManagementUsedThisEpoch: policy.initManagementUsedThisEpoch,
     resetNoticeShown: policy.resetNoticeShown,
 })
+
+/** R-92. What restore's verdict depends on. v1 saves the binding with every write, at every new
+ * reading; application commits carry it here too (`readingBindingFor`), and this writer adds a write
+ * only when the epoch, identity, session or conflict mark changes. An older reading of the same
+ * identity restores the same continuity, since every reading after it shares that identity
+ * (`readingsBetweenAgree`), and it costs no Core commit per row. */
+const bindingKey = (value: IcmV2ReadingBinding | null) =>
+    value && JSON.stringify([value.epoch, value.binding.sessionId, value.binding.identity, value.binding.conflicted === true])
 
 /** One context-hook call site for C-9. The irreducible policy fields are a small
  * event patch; stats, import provenance, label high-water and the normalized
@@ -62,7 +70,9 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
         // diagnostic reason. Undefined means no event; null is the deferred anchor.
         const anchorEvent =
             accumulationAnchor !== undefined && accumulationAnchor !== before.accumulationAnchor
-        if (!changedFlags.length && !changedCounters.length && !anchorEvent) return current()
+        const binding = readingBindingFor(policy)
+        const bindingEvent = bindingKey(binding) !== bindingKey(before.readingBinding)
+        if (!changedFlags.length && !changedCounters.length && !anchorEvent && !bindingEvent) return current()
         const view = await core.view(sessionID, { presented: false, boundary: "latest" })
         if (!current()) return false
         const stored = view.state ? decodeIcmV2State(view.state) : createIcmV2State()
@@ -95,6 +105,8 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
                 state.compactionProcessedSeq === before.compactionProcessedSeq
             )
                 next.accumulationAnchor = accumulationAnchor
+            // Only this session's kernel derives its binding, so its current value wins.
+            if (bindingEvent) next.readingBinding = binding
             if (next.initControlRecord && next.initControlRecord.epoch !== next.checkpointEpoch)
                 next.initControlRecord = null
             return next

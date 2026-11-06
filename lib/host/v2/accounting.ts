@@ -9,7 +9,7 @@ import { overflowCounterForKind, type OverflowTokenCounter } from "../../token-u
 import { updateContextUsage } from "../../hooks"
 import { setContextCount } from "../../state/context-count"
 import { activeOrdinaryCounter, prepareOrdinaryDependencies, epochBodyDescriptor } from "../../state/ordinary-accounting"
-import { createReadingProvenanceHandler } from "../../state/reading-provenance"
+import { createReadingProvenanceHandler, restoreAcceptedReadingBinding } from "../../state/reading-provenance"
 import { GUARDED_STRUCTURE_REVISION, guardRemovalApplication, type RemovalAdjustment } from "../../accounting/removal-guard"
 import { armPostManagementBaseline, estimatePostAnchorGrowth, isAtOrBeforeAnchor } from "../../state/post-management-baseline"
 import { prepareApplicationBaseline } from "../../tools/guarded-queue-accounting"
@@ -43,7 +43,7 @@ import type { RecordApplicationValuation, RecordApplicationValued } from "./reco
 import type { SelectAppliedCalls } from "./applied-call-policy"
 import type { AppliedCallPlan } from "./applied-calls"
 import type { AppliedCallRestore } from "./applied-call-restorations"
-import { accumulationAnchorFor, type IcmV2State } from "./state"
+import { accumulationAnchorFor, readingBindingFor, type IcmV2State } from "./state"
 import type { ProviderReadingSelection } from "../../messages/sync"
 import { createIcmV2SessionState } from "./session-state"
 import { restorePolicyHistory } from "./lifecycle"
@@ -329,7 +329,9 @@ export function createIcmV2Accounting(options: {
             const limit = state.modelContextLimit
             state.modelContextLimit ??= Infinity
             try { updateContextUsage(state, { ...config, contextAwareness: { ...config.contextAwareness, enabled: true } }, logger,
-                view.messages, new Set(), false, { selected: { ...prep.selected, message }, deferPhasePolicy: true,
+                // The presented copy carries no step-finish part, so it cannot match the binding
+                // preRender accepted from this same reading row. Currency identity reads that row (R-92).
+                view.messages, new Set(), false, { selected: { ...prep.selected, message }, currencySelected: prep.selected, deferPhasePolicy: true,
                     positionGrowth: true, resumeUnestablished: state.accumulationNeedsDerive, journalReconciliation: noJournal }) }
             finally { state.modelContextLimit = limit }
         }
@@ -699,7 +701,9 @@ export function createIcmV2Accounting(options: {
         // estimate sits in the total and the counter is 0. Only the total trades the estimate for this
         // kernel's credit; correcting the counter too left max(0, credit - estimate) for the next fold.
         const state = { ...input.finished.state, accumulationAnchor: accumulationAnchorFor(policy(slot), savedCount), stats: { ...input.finished.state.stats,
-            totalManageTokens: Math.max(0, original.state.stats.totalManageTokens - original.effects.credit + credit) } }
+            totalManageTokens: Math.max(0, original.state.stats.totalManageTokens - original.effects.credit + credit) },
+            // R-92: v1 saves the accepted binding with every write; an application commit carries it.
+            readingBinding: readingBindingFor(policy(slot)) }
         const beforeIDs = new Map(input.beforeInputs.flatMap((record) => record.kind === "replace" && record.field === "tool.input" ? [[`${record.target.messageID}\0${record.target.callID}`, record]] : []))
         const afterIDs = new Map(input.afterInputs.flatMap((record) => record.kind === "replace" && record.field === "tool.input" ? [[`${record.target.messageID}\0${record.target.callID}`, record]] : []))
         const transitions = [...new Set([...beforeIDs.keys(), ...afterIDs.keys()])].flatMap((key) => {
@@ -927,6 +931,9 @@ export function createIcmV2Accounting(options: {
             slot.ownerState = saved
             slot.policy = warm?.policy ? cloneStateForValuation(warm.policy) : restorePolicyHistory(saved, facts.sessionID)
             if (options.ordinaryCounters) slot.policy.ordinaryCounters = options.ordinaryCounters
+            // R-92: the cold valuation restores the saved binding and epoch as the live entry does.
+            if (!warm?.policy) await restoreAcceptedReadingBinding(slot.policy, saved.readingBinding?.binding,
+                saved.readingBinding?.epoch, facts.sessionID)
             await prepare(facts, { slot, view: basis.view, operation })
             const counter = activeOrdinaryCounter(slot.policy)
             const overlays = basis.view.records.flatMap((entry) => !entry.retired && !entry.masked && entry.record &&

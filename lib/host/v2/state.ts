@@ -5,6 +5,28 @@ export const ICM_STATE_SCHEMA = "icm.v2.state/1" as const
 export const ICM_STATE_VERSION = 1
 const ordinal = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 const totals = z.object({ manageTokenCounter: ordinal, totalManageTokens: ordinal }).strict()
+const id = z.string().min(1)
+/** R-92: v1's saved `acceptedReadingBinding` with the `ordinaryCounterEpoch` it validates against
+ * (V state/persistence.ts saves both). Structure only: restore applies v1's own rules
+ * (`restoreAcceptedReadingBinding`), which also refuse a binding bound in another session. */
+const readingBinding = z
+    .object({
+        epoch: id,
+        binding: z
+            .object({
+                sessionId: id,
+                reading: z
+                    .object({ messageId: id, timeCreated: ordinal, stepFinishPartId: id.optional() })
+                    .strict(),
+                identity: z
+                    .object({ providerId: id, modelId: id, apiModelId: id.nullable() })
+                    .strict(),
+                conflicted: z.literal(true).optional(),
+            })
+            .strict(),
+    })
+    .strict()
+export type IcmV2ReadingBinding = z.infer<typeof readingBinding>
 const initControl = z
     .object({
         messageID: z.string().min(1),
@@ -56,6 +78,9 @@ export const IcmV2StateSchema = z
         /** R-70: the CAS base and identity of our last atomic template write. */
         labelTemplateBase: ordinal.nullable().default(null),
         labelTemplateHash: z.string().min(1).nullable().default(null),
+        /** R-92: the accepted reading's identity evidence, so a restart continues the same model's
+         * epoch (v1 CP-ctx-068 R1). `null`: nothing accepted, or it could not be bound. */
+        readingBinding: readingBinding.nullable().default(null),
         importProvenance: z
             .object({
                 icmVersion: z.string().min(1),
@@ -97,6 +122,7 @@ export function createIcmV2State(): IcmV2State {
         normalizationsAdoptedThrough: 0,
         labelTemplateBase: null,
         labelTemplateHash: null,
+        readingBinding: null,
         importedCompanions: [],
     }
 }
@@ -111,6 +137,18 @@ export function decodeIcmV2State(value: unknown): IcmV2State {
         .strict()
         .parse(value)
     return IcmV2StateSchema.parse(envelope.blob)
+}
+
+/** R-92: the K-8 `readingBinding` for the kernel's accepted binding and the epoch it was bound under.
+ * v1 saves both with every sidecar write (V state/persistence.ts); a binding cannot validate without its
+ * epoch, so neither is saved alone. Application commits and the policy-event writer both stamp it. */
+export function readingBindingFor(kernel: {
+    readonly acceptedReadingBinding: IcmV2ReadingBinding["binding"] | null
+    readonly ordinaryCounterEpoch: string | null
+}): IcmV2ReadingBinding | null {
+    return kernel.acceptedReadingBinding && kernel.ordinaryCounterEpoch
+        ? { epoch: kernel.ordinaryCounterEpoch, binding: structuredClone(kernel.acceptedReadingBinding) }
+        : null
 }
 
 /** The kernel fields a K-8 anchor is written from; a `SessionState` satisfies it structurally. */
