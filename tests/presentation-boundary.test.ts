@@ -85,7 +85,7 @@ const PRE_MATERIALIZATION = ["lib/messages/utils.ts#stripHallucinations"]
 const POLICY_VIEW = [
     "lib/host/v2/evidence.ts#mapRow",
     "lib/host/v2/evidence.ts#mapRows",
-    "lib/host/v2/policy-view.ts#cleanSources",
+    // Cost fix S1: cleanSources is copy-on-write and no longer writes a part; not allowlisted.
     "lib/host/v2/policy-view.ts#applyFrozen",
     // Q-AF's detached shadow keeps Core's empty checkpoint frame; no policy text is authored here.
     "lib/host/v2/policy-view.ts#blankSummaryFrame",
@@ -96,7 +96,7 @@ const POLICY_VIEW = [
  * separate runtime tests. Exact functions/counts, never a host/v2 file exemption. */
 const COUNTING_VALUATION = [
     "lib/host/v2/canonical-counting.ts#canonicalCountingView",
-    "lib/host/v2/application-accounting.ts#render",
+    // Cost fix S1: render builds its counting form copy-on-write; it no longer writes a part.
     "lib/host/v2/application-accounting.ts#applicationCountingView",
     // R5 (necessity): project's floor-only correlation clone, built lazily on first use; it strips
     // floor suffixes from its own structuredClone of the view's messages only.
@@ -288,14 +288,14 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
             "lib/host/v2/accounting.ts#revalue×1",
             "lib/host/v2/accounting.ts#value×1",
             "lib/host/v2/application-accounting.ts#applicationCountingView×1",
-            "lib/host/v2/application-accounting.ts#render×2",
             "lib/host/v2/canonical-counting.ts#canonicalCountingView×8",
             "lib/host/v2/evidence.ts#mapRows×2",
             "lib/host/v2/evidence.ts#mapRow×3",
             "lib/host/v2/floor.ts#replaceIn×2",
             "lib/host/v2/policy-view.ts#applyFrozen×3",
             "lib/host/v2/policy-view.ts#blankSummaryFrame×1",
-            "lib/host/v2/policy-view.ts#cleanSources×2",
+            // Cost fix S1: cleanSources and application-accounting's render are copy-on-write; they
+            // write no part in place, so they left this census (an in-place write there fails it).
             // --- canonical: the materializer builds the immutable canonical part ---
             "lib/messages/active-representation.ts#withOutput×1",
             // --- canonical: apply-management renders the managed representation ---

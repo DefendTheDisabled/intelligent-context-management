@@ -152,7 +152,7 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
         // M1b's actual renderer supplies the SAME pending suppression operand as the
         // ordinary selector, including already-warned/pending state on a warm read-model.
         applyManagement(state, logger, { ...config, tools: { ...config.tools,
-            settings: { ...config.tools.settings, appliedCallPlaceholders: false } } }, structuredClone(mapped.messages))
+            settings: { ...config.tools.settings, appliedCallPlaceholders: false } } }, [...mapped.messages]) // S1: no whole-session clone
     }
     current()
     return selection(state)

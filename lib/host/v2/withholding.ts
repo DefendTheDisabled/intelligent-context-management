@@ -85,7 +85,8 @@ export function planWithholdingRecovery(basis: PolicyBasis, finished: Pick<Finis
     // It does not mutate the accepted overlay or borrow a statistics counterfactual.
     local.overflowWithheldCallIds = new Set(); local.overflowWithheldOutputs = new Map()
     local.overflowWithheldRegionKeys = new Set(); local.overflowWithheldRegions = new Map()
-    const messages = structuredClone(basis.mapped.messages)
+    // S1: `applyManagement` rebuilds this array from its own copies and writes no input row.
+    const messages = [...basis.mapped.messages]
     const classifications = classifyAsyncCallbacks(basis.mapped.messages)
     const snapshot = applyManagement(local, logger, { ...config, tools: { ...config.tools,
         settings: { ...config.tools.settings, appliedCallPlaceholders: false } } }, messages)
