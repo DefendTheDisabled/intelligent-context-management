@@ -35,7 +35,7 @@ async function harness(rows: ReturnType<typeof row>[]) {
         calls.push([...(args[1] ?? [])])
         await readGate?.()
         return core.domain.bodies(...args)
-    } }, log as Logger, { pending: () => [], observed: (_id, rows) => publications.push(rows.map((row) => row.id)) })
+    } }, log as Logger, { pending: () => [], observed: (_id, rows) => publications.push(rows.map((row) => row.id)), present: () => {} })
     const view = await core.domain.view(SESSION, { presented: false, boundary: "latest" })
     return { core, entry, state: entry.policy, observation, reads, publications, view,
         setReadGate: (gate?: () => Promise<void>) => { readGate = gate } }
@@ -261,46 +261,53 @@ test("M2b observer: a cold seed in flight with a dropped policy publishes nothin
     }
 })
 
-test("M2b receipt metadata: reuse seeds and read once only for a newly observed own row, without first-sight credit", async () => {
+test("M2b receipt metadata: reuse seeds and record once only a newly observed own row, without first-sight credit", async () => {
     const h = await harness([row(1, "u", "user", { text: "goal" }), row(2, "n", "synthetic", { text: "notice", metadata: marker() }),
         row(3, "foreign", "synthetic", { text: "other", metadata: marker("sams") })])
     let pending: readonly string[] = [mid("n")]
     const seen: number[] = []
+    const present: string[][] = []
     let views = 0
+    // O1: the newly observed own row is recorded from the bodies this event already reads; no
+    // metadata view is read for it (request-driver.ts NoticeReceipt.rowSeen; revert reads presence).
     const observer = createIcmV2Observation({ ...h.core.domain, view: async (...args) => { views++; return h.core.domain.view(...args) } }, log, {
         pending: () => pending,
         observed: (_id, rows) => { const native = rows.find((row) => row.id === mid("n")); if (native) { seen.push(native.seq); pending = [] } },
+        present: (_id, rows) => { const ids = rows.map((row) => row.id).filter((id) => pending.includes(id)); present.push(ids); if (ids.length) pending = [] },
     })
     await observer.seed(SESSION, h.entry, { ...h.view, rows: h.view.rows.filter((row) => row.seq === 1) })
     await observer.observe(event([user("u"), user("foreign")]), h.entry)
-    assert.equal(views, 0, "another producer's row causes no receipt metadata read")
+    assert.deepEqual(present, [], "another producer's row causes no receipt record")
     pending = [mid("unstored")]
     await observer.observe(event([user("foreign"), user("unstored")]), h.entry)
-    assert.equal(views, 0, "a matching but unstored suffix is not a stored receipt")
+    assert.deepEqual(present, [], "a matching but unstored suffix is not a stored receipt")
     pending = [mid("n")]
     await observer.observe(event([user("u"), user("foreign"), user("n")]), h.entry)
-    assert.deepEqual(seen, [2])
-    assert.equal(views, 1)
+    assert.deepEqual(present, [[mid("n")]])
     await observer.observe(event([user("n")]), h.entry)
-    assert.equal(views, 1, "no per-step view after the receipt seq is known")
+    assert.deepEqual(present, [[mid("n")]], "no per-step record after the receipt row is known")
     pending = [mid("n")]
     await observer.seed(SESSION, h.entry, { ...h.view, population: { boundary: 3, skipped: [] } })
-    assert.deepEqual(seen, [2, 2], "raw seq evidence survives omission/population, independently of presentation")
-    assert.equal(views, 1, "lifecycle reuses its existing metadata read")
+    assert.deepEqual(seen, [2], "raw seq evidence survives omission/population, independently of presentation")
+    assert.equal(views, 0, "lifecycle reuses its existing metadata read; observation reads none")
     assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID ?? null, null)
 })
 
-test("M2b receipt metadata: failed optional seq lookup keeps the row usable and leaves conservative repair", async () => {
+test("M2b receipt metadata: failed optional receipt-row lookup keeps the row usable and leaves conservative repair", async () => {
     const h = await harness([row(1, "u", "user", { text: "goal" }), row(2, "n", "synthetic", { text: "notice", metadata: marker() })])
     let observed = false
     const warnings: string[] = []
     const logger: any = { ...log, forSession: () => logger, warn: (message: string) => warnings.push(message) }
-    const observer = createIcmV2Observation({ ...h.core.domain, view: async () => { throw new Error("metadata unavailable") } }, logger, {
-        pending: () => [mid("n")], observed: (_id, rows) => { observed ||= rows.some((row) => row.id === mid("n")) },
+    // O1: the optional read is now the other pending receipts' rows by id; this event's own bodies are mandatory.
+    const observer = createIcmV2Observation({ ...h.core.domain, bodies: async (...args) => {
+        if (args[1]?.includes(mid("other"))) throw new Error("rows unavailable")
+        return h.core.domain.bodies(...args)
+    } }, logger, {
+        pending: () => [mid("n"), mid("other")], observed: () => {}, present: (_id, rows) => { observed ||= rows.some((row) => row.id === mid("n")) },
     })
     await observer.seed(SESSION, h.entry, { ...h.view, rows: h.view.rows.filter((row) => row.seq === 1) })
     await assert.doesNotReject(observer.observe(event([user("u"), user("n")]), h.entry))
     assert.equal(observed, false)
     assert.equal(h.state.historyHoldsNotice, true)
-    assert.equal(warnings.filter((message) => message.includes("seq unavailable")).length, 1)
+    assert.equal(warnings.filter((message) => message.includes("receipt rows unavailable")).length, 1)
 })

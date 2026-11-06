@@ -31,7 +31,7 @@ import { recordsToolBridge } from "./records/tool-bridge"
 import type { IcmV2ContextEvent, IcmV2PolicyRender } from "./request-driver"
 import { accumulationAnchorFor, decodeIcmV2State } from "./state"
 import { settleIcmV2Normalization, beginIcmApplication, icmApplication, awaitIcmApplication, IcmV2ReadinessDeclined,
-    IcmV2CaptureDeferred, ICM_CAPTURE_WAIT_MS, type IcmV2Application } from "./state-commit"
+    IcmV2CaptureDeferred, ICM_CAPTURE_WAIT_MS, settleIcmReceiptDecision, type IcmV2Application } from "./state-commit"
 import { createIcmV2RestoreSelection } from "./cold-selection"
 import { RecordMeta } from "./records/meta"
 import { CoreRecordReadRefusal } from "./records/errors"
@@ -585,6 +585,9 @@ export function createIcmV2DriverServices(options: {
             if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy entry was replaced")
             // Driver owns new-assistant-ID admission. No reading or attempt is a response clock.
             const figure = await captureFigure(event)
+            // O1 F2: a revert's receipt decision begun across that await lands before the phase applier, with no await between.
+            const settling = settleIcmReceiptDecision(entry)
+            if (settling) await settling
             const policy = entry.policy!
             const boundary = getEffectiveInputBoundary(policy, { ...config, compactionAuto: false })
             // Strictly above the trigger, as v1's floor fires (V `lib/hooks.ts:430`, `projected <= trigger`

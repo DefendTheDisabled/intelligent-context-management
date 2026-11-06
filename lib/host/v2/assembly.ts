@@ -1,5 +1,6 @@
 import type { Context } from "@opencode-v2/plugin"
 import type { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
 import { createSessionState } from "../../state/state"
@@ -86,8 +87,9 @@ export async function assembleIcmV2Driver(
     const authority = { getSlot, active: () => !activation.closed }
     const services = options.services(getSlot, context)
     const observation = createIcmV2Observation(context, logger, {
-        pending: (id) => driver.receipts(id).filter((receipt) => receipt.seq === undefined).map((receipt) => receipt.id),
+        pending: (id) => driver.receipts(id).filter((receipt) => receipt.seq === undefined && !receipt.rowSeen).map((receipt) => receipt.id),
         observed: (id, rows) => driver.observeReceiptRows(id, rows),
+        present: (id, rows) => driver.observeReceiptPresence(id, rows),
     })
     const appliedCalls = createAppliedCallReconciler({
         core: context, config, select: services.select,
@@ -115,6 +117,7 @@ export async function assembleIcmV2Driver(
     const driver = createIcmV2RequestDriver({
         config, logger, getSlot, warn, captureWaitMs: options.captureWaitMs,
         prepareSkipped: (id) => owner.prepareSkipped(id),
+        storedRows: (id, ids) => context.bodies(id, ids as readonly SessionMessage.ID[], { presented: false }),
         active: authority.active,
         synthetic: (input) => ctx.session.synthetic(input),
         accounting: services.accounting,
@@ -160,13 +163,15 @@ export async function assembleIcmV2Driver(
         reconcileResetInvoker: async (event, entry, view) => {
             if (entry.policy) await services.resetDelivery?.lifecycle(event, view, entry.policy)
         },
-        observeLifecycle(event) {
+        observeLifecycle(event, waitMs) {
             const entry = getSlot(event.sessionID)
             services.invalidateSelection?.(event.sessionID)
             appliedCalls.invalidate(event.sessionID, event.type)
             if (event.type === "revert") {
-                if (entry) driver.revert(event)
-                else return () => driver.revert(event) // cold reaction first publishes normalized K-8
+                // O1: the owner awaits a warm revert's one read of receipt rows, within waitMs, before its reaction.
+                if (entry) return driver.revert(event, waitMs)
+                // Cold reaction first publishes normalized K-8; a fresh entry holds no receipt to read.
+                else return () => void driver.revert(event)
             }
             if (event.type === "fork") return driver.fork(event)
         },
