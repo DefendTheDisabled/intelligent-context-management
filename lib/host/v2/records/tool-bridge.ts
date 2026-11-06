@@ -247,7 +247,11 @@ export function recordsToolBridge(
                     operation.suspend()
                     throw new Error("ICM accepted application lost authority before live installation")
                 }
-            }, installed: operation.finish, effects: acceptedEffects ? { ...effects, ...acceptedEffects,
+            }, installed: operation.finish,
+            // F-79 on 3.x: an install that throws leaves this accepted application for the
+            // settle step to restore from Core, exactly as a dispatched failure does above.
+            abandon: () => { try { operation.suspend() } catch { operation.finish() } },
+            effects: acceptedEffects ? { ...effects, ...acceptedEffects,
                 perIntentSummaryAfter: new Map([...effects.perIntentSummaryAfter, ...acceptedEffects.perIntentSummaryAfter]),
                 perIntentSiblingDelta: effects.perIntentSiblingDelta } : effects }
         }),

@@ -7,6 +7,7 @@ import type { AppliedEffectsRecord, ApplyStagedQueueResult, SessionState, WithPa
 import type { CommitReadyQueueApplication, RealSummaryValuation } from "../state/staged-queue"
 import { createCertifiedSiblingValuer } from "../messages/certified-closure-valuation"
 import {
+    clearStagedOps,
     installStagedQueue,
     invocationCallId,
     logQueueExecuted,
@@ -22,7 +23,7 @@ import { bindPreparedQueue, noteCommitDegraded, toolCallBoundaryFromKey } from "
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import { measureMessageTokensFor } from "./compress"
 import { activeOrdinaryCounter, countBody } from "../state/ordinary-accounting"
-import { runDurableMutation } from "../state/mutation-lane"
+import { LaneInstallError, runDurableMutation } from "../state/mutation-lane"
 import { ensureEnrolledContextAwarenessPolicy } from "../config"
 import {
     capturePreApplyEvidence,
@@ -543,6 +544,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         accepted?.installed?.()
                         return { applied, approx, completedReset: completesReset }
                     },
+                    abandon: ({ accepted }: ExplicitQueueCandidate) => accepted?.abandon?.(),
                 }
                 const { applied, approx, completedReset } =
                     await runWithExplicitQueueApplicationFence(state, () =>
@@ -593,6 +595,10 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 } else {
                     state.lastManagementSucceeded = false
                     state.turnHasUnresolvedManagementRetry = true
+                    // F-79: Core accepted this queue's commit and the install threw, so its operations
+                    // ARE durably applied; kept, they would re-apply after the settle step reloads
+                    // from Core. v1 clears the queue with its sidecar reload (V hooks.ts:2684-2688).
+                    if (error instanceof LaneInstallError) clearStagedOps(state)
                 }
                 throw error
             }

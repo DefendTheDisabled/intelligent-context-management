@@ -1,6 +1,8 @@
 import { describe, it, beforeEach } from "node:test"
 import assert from "node:assert/strict"
 import {
+    clearLanePoison,
+    isLanePoisoned,
     runDurableMutation,
     runLocalMutation,
     LaneInstallError,
@@ -16,10 +18,9 @@ import {
  * the lane; `clearLanePoison` was left as a NAMED OBLIGATION with no caller. This pins the
  * contract that obligation rests on.
  *
- * 3.x: the RECOVERY half left the line. `clearLanePoison`, `isLanePoisoned` and v1's transform reload
- * were v1-host code (necessity recheck N4); nothing on 3.x clears a tombstone (see
- * `mutation-lane.ts`, `poisonedLanes`). The two recovery cases are retired below; the tombstone
- * cases observe the poison through the lane's own refusal instead of the removed probe.
+ * 3.x (fu1 F3): v1's verbatim lane cases. The production reload is the preparation's settle step,
+ * which restores live state from Core and clears the tombstone only on success; its native cases,
+ * including the queue clear and a released application, are `host-v2-lane-recovery.test.ts`.
  *
  * COVERAGE BOUNDARY (v1), stated rather than implied: these tests prove the lane-level cycle —
  * poison on install-throw, fail-closed while poisoned, mutability restored only by an
@@ -52,9 +53,9 @@ describe("CP-038 F-79 — poisoned-lane recovery", () => {
     }
 
     it("an install that throws AFTER a successful persist tombstones the lane", async () => {
-        assert.equal(await runLocalMutation(SESSION, async () => "clean"), "clean", "precondition: lane is clean")
+        assert.equal(isLanePoisoned(SESSION), false, "precondition: lane is clean")
         await poisonLane()
-        await assert.rejects(runLocalMutation(SESSION, async () => "x"), LanePoisonedError)
+        assert.equal(isLanePoisoned(SESSION), true)
     })
 
     it("a tombstoned lane fails every later mutation closed", async () => {
@@ -66,8 +67,17 @@ describe("CP-038 F-79 — poisoned-lane recovery", () => {
         )
     })
 
-    // RETIRED (v1-only): "clearing the tombstone restores mutability - the recovery F-79 specifies".
-    // `clearLanePoison` left with v1's transform reload; 3.x has no clear (necessity recheck N4).
+    it("clearing the tombstone restores mutability — the recovery F-79 specifies", async () => {
+        await poisonLane()
+        clearLanePoison(SESSION)
+
+        assert.equal(isLanePoisoned(SESSION), false)
+        assert.equal(
+            await runLocalMutation(SESSION, async () => "ran"),
+            "ran",
+            "after recovery the session mutates normally again",
+        )
+    })
 
     it("NOT clearing leaves the lane closed — recovery is the only exit", async () => {
         // The negative control for the test above: without this, that test could pass
@@ -76,6 +86,7 @@ describe("CP-038 F-79 — poisoned-lane recovery", () => {
         await assert.rejects(runLocalMutation(SESSION, async () => "x"), LanePoisonedError)
         // …and a second, unrelated attempt is still refused.
         await assert.rejects(runLocalMutation(SESSION, async () => "y"), LanePoisonedError)
+        assert.equal(isLanePoisoned(SESSION), true)
     })
 
     it("poison is per-session — one tombstoned session cannot block another", async () => {
@@ -84,9 +95,14 @@ describe("CP-038 F-79 — poisoned-lane recovery", () => {
             await runLocalMutation("ses_other", async () => "unaffected"),
             "unaffected",
         )
+        assert.equal(isLanePoisoned("ses_other"), false)
     })
 
-    // RETIRED (v1-only): "clearing a clean lane is a harmless no-op" - `clearLanePoison` (see above).
+    it("clearing a clean lane is a harmless no-op", async () => {
+        clearLanePoison("ses_never_poisoned")
+        assert.equal(isLanePoisoned("ses_never_poisoned"), false)
+        assert.equal(await runLocalMutation("ses_never_poisoned", async () => "ok"), "ok")
+    })
 
     it("a persist FAILURE does not poison — nothing was installed to diverge from", async () => {
         // The discrimination that matters: persist-failure and install-failure are different
@@ -104,10 +120,7 @@ describe("CP-038 F-79 — poisoned-lane recovery", () => {
                 },
             }),
         )
-        assert.equal(
-            await runLocalMutation(SESSION, async () => "still usable"),
-            "still usable",
-            "a failed persist must NOT tombstone",
-        )
+        assert.equal(isLanePoisoned(SESSION), false, "a failed persist must NOT tombstone")
+        assert.equal(await runLocalMutation(SESSION, async () => "still usable"), "still usable")
     })
 })

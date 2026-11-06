@@ -38,6 +38,7 @@ import { createIcmV2ResetDelivery } from "./reset-delivery"
 import { forkRegionCensus, retireForkRegions } from "./fork-regions"
 import { refreshAccountingFacts, observeAccountingTemplate } from "./accounting-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
+import { clearLanePoison, isLanePoisoned } from "../../state/mutation-lane"
 import { createWithholdingRecovery, type SessionChanges } from "./withholding-recovery"
 import { storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
 import { applyPolicyHistory } from "./lifecycle"
@@ -311,7 +312,10 @@ export function createIcmV2DriverServices(options: {
         const slot = options.getSlot(facts.sessionID)
         if (!slot) return // The existing cold-selection read owns unpublished restoration.
         const pending = icmApplication(slot)
-        if (pending && !pending.running) {
+        // F-79: a tombstoned lane also reloads here even when its application was already released,
+        // as v1's transform reloads from its sidecar (V `lib/hooks.ts:2663-2697`).
+        const poisoned = isLanePoisoned(facts.sessionID)
+        if ((pending && !pending.running) || (!pending && poisoned)) {
             const operation = beginIcmApplication(context, facts.sessionID, slot, true)
             const current = () => {
                 operation.check()
@@ -334,7 +338,13 @@ export function createIcmV2DriverServices(options: {
                 slot.policy!.contextAwareness.postManagementBaseline = null
                 slot.queueBasis = null
                 operation.finish()
+                if (poisoned) {
+                    clearLanePoison(facts.sessionID)
+                    logger.forSession(facts.sessionID).warn("Mutation lane recovered - live state reloaded from Core", { sessionID: facts.sessionID })
+                }
             } catch (error) {
+                if (poisoned) logger.forSession(facts.sessionID).error("Mutation lane recovery FAILED - lane remains tombstoned",
+                    { sessionID: facts.sessionID, error: String(error) })
                 if (options.getSlot(facts.sessionID) !== slot) operation.finish()
                 else operation.suspend()
                 throw error
