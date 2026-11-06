@@ -163,13 +163,13 @@ export async function assembleIcmV2Driver(
         reconcileResetInvoker: async (event, entry, view) => {
             if (entry.policy) await services.resetDelivery?.lifecycle(event, view, entry.policy)
         },
-        observeLifecycle(event) {
+        observeLifecycle(event, waitMs) {
             const entry = getSlot(event.sessionID)
             services.invalidateSelection?.(event.sessionID)
             appliedCalls.invalidate(event.sessionID, event.type)
             if (event.type === "revert") {
-                // O1: the owner awaits a warm revert's one read of receipt rows before its reaction.
-                if (entry) return driver.revert(event)
+                // O1: the owner awaits a warm revert's one read of receipt rows, within waitMs, before its reaction.
+                if (entry) return driver.revert(event, waitMs)
                 // Cold reaction first publishes normalized K-8; a fresh entry holds no receipt to read.
                 else return () => void driver.revert(event)
             }

@@ -24,7 +24,7 @@ import type { FloorFacts, FloorReceipt } from "./floor"
 import { buildOverflowWarnings } from "../../messages/overflow-protection"
 import { COMMIT_DEGRADED_USER_WARNING } from "../../state/bind"
 import { buildUnrenderableBlocksWarning } from "../../state/compress-journal"
-import { awaitIcmApplication, icmApplicationRunning, IcmV2ReadinessDeclined, IcmV2CaptureDeferred, ICM_CAPTURE_WAIT_MS, icmApplicationsBegun } from "./state-commit"
+import { awaitIcmApplication, icmApplicationRunning, IcmV2ReadinessDeclined, IcmV2CaptureDeferred, ICM_CAPTURE_WAIT_MS, icmApplicationsBegun, holdIcmReceiptDecision } from "./state-commit"
 
 export { ICM_CAPTURE_WAIT_MS }
 /** A row's observation witness, as of its context hook: the prepared row whose response its capture observes as
@@ -830,8 +830,11 @@ export function createIcmV2RequestDriver(options: {
          * receipts re-arm conservatively. Known waiting receipts use Q-AJ2, never a tail guess.
          * O1: a receipt whose row was seen without its seq is decided by one read of those rows,
          * now, after Core's deletion: absent is exactly `seq >= boundary` (NoticeReceipt.rowSeen).
-         * A failed read re-arms them, as an unread seq always has. Synchronous when none is owed. */
-        revert(event: Extract<LifecycleEvent, { type: "revert" }>): void | Promise<void> {
+         * A failed read re-arms them, as an unread seq always has; so does one still unread at `waitMs`,
+         * the owner hook's remaining wait share. Synchronous when none is owed. Until it settles, the
+         * entry holds a receipt decision every preparation hook and tool waits behind (review F1): no
+         * new row spends the notice cadence the decision may re-arm. */
+        revert(event: Extract<LifecycleEvent, { type: "revert" }>, waitMs = Infinity): void | Promise<void> {
             const dropped = Array.isArray(event.droppedSyntheticIDs) ? new Set<string>(event.droppedSyntheticIDs) : null
             if (dropped === null)
                 logger(event.sessionID).warn("ICM revert lacks droppedSyntheticIDs; re-arming unobserved notice receipts", { boundary: event.boundary })
@@ -863,18 +866,29 @@ export function createIcmV2RequestDriver(options: {
                 return settle()
             }
             const read = options.storedRows
+            const release = holdIcmReceiptDecision(entry) // before the first await
             return (async () => {
-                let present: Set<string> | null
                 try {
-                    present = new Set((await read(event.sessionID, seen.map(([, receipt]) => receipt.id)))
-                        .filter((row) => row.type === "synthetic").map((row) => row.id))
-                } catch (error) {
-                    logger(event.sessionID).warn("ICM notice receipt rows unavailable at revert; re-arming them conservatively", { error: String(error) })
-                    present = null
-                }
-                if (!current(event.sessionID, entry, policy)) return
-                for (const item of seen) if (present === null || !present.has(item[1].id)) removed.push(item)
-                settle()
+                    let present: Set<string> | null
+                    let timer: ReturnType<typeof setTimeout> | undefined
+                    try {
+                        const rows = Promise.resolve(read(event.sessionID, seen.map(([, receipt]) => receipt.id)))
+                        rows.catch(() => {}) // a read still pending at the bound may fail later, unobserved
+                        const expired = new Promise<never>((_, fail) => {
+                            if (waitMs !== Infinity) timer = setTimeout(fail, Math.max(0, waitMs), new Error(`unread after ${Math.max(0, Math.round(waitMs))} ms`))
+                        })
+                        present = new Set((await Promise.race([rows, expired]))
+                            .filter((row) => row.type === "synthetic").map((row) => row.id))
+                    } catch (error) {
+                        logger(event.sessionID).warn("ICM notice receipt rows unavailable at revert; re-arming them conservatively", { error: String(error) })
+                        present = null
+                    } finally {
+                        if (timer !== undefined) clearTimeout(timer)
+                    }
+                    if (!current(event.sessionID, entry, policy)) return
+                    for (const item of seen) if (present === null || !present.has(item[1].id)) removed.push(item)
+                    settle()
+                } finally { release() }
             })()
         },
         /** Capture bounded receipt/cadence metadata now, never the parent's draft or text;

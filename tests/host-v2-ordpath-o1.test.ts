@@ -11,6 +11,10 @@ import { createA3Fixture } from "./host-v2-a3-phaseb-fixture"
 // Core's own exported contract (C0 pin), not ICM's owner-contract mirror: the canary must see Core change.
 import type { LifecycleEvent } from "../.c0/packages/plugin/src/promise/acf-context"
 import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
+import { decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
+import { handleInitManagement } from "../lib/commands/init-management"
+import { assertIcmReady, awaitIcmApplication, holdIcmReceiptDecision, icmApplicationRunning } from "../lib/host/v2/state-commit"
 
 type Fixture = Awaited<ReturnType<typeof createA3Fixture>>
 const REQUESTS = 8
@@ -201,6 +205,150 @@ test("O1 premise canary: in Core's contract fake rows leave only by revert, as t
         assert.deepEqual(delivered[0]!.rows, before.filter((row) => row.seq < notice.seq).map((row) => `${row.seq}:${row.message.id}`),
             "the owner sees exactly the rows below the boundary")
     } finally { await h.close() }
+})
+
+/** Review F1 (Associate-GPT ses_e4d8836d8ffe50F80ud49JL7Bt, 2026-11-06T14-22 lane review; its reproducer,
+ * extended to three read schedules). Core delivers lifecycle from its own subscription and does not join an
+ * in-flight callback before the next preparation (acf/context/hooks.ts:60-84, prepare.ts:96-110), so a resumed
+ * preparation can overlap the warm revert's receipt read. Real producers: an earned optimize checkpoint, the
+ * actual init-management command, a staged compression whose author precedes the management notice, five
+ * ordinary steps toward the sunset. The seq reference decides synchronously from Core's metadata seq and holds
+ * the owner at the same pre-reaction point; it is the unchanged boundary rule, not a copy of presence. */
+type ReadSchedule = "held" | "during" | "fail"
+async function overlappingPreparation(variant: "presence" | "seq", survives: boolean, schedule: ReadSchedule = "held") {
+    const h = await createA3Fixture({ carrier: "refuse", initialTotal: 10000, budgets: { lifecycle: 1000 } })
+    let enter!: () => void, release!: () => void
+    const entered = new Promise<void>((done) => { enter = done }), wait = new Promise<void>((done) => { release = done })
+    const bodies = h.core.domain.bodies, revert = h.runtime.driver.revert
+    let work: Promise<void> | undefined
+    try {
+        await h.prepare("msg_warm")
+        await h.complete("msg_warm", 16000)
+        await h.prepare("msg_checkpoint")
+        assert.equal(h.state().assessmentCheckpointActive, true)
+        await h.complete("msg_checkpoint", 16000)
+        const commandID = "msg_review_init", created = (h.core.drive.snapshot().clock + 1) * 100
+        h.append({ id: commandID, type: "shell", command: "icm-cmd init-management", shellID: "sh_review123456",
+            status: "running", time: { created } })
+        const services = createIcmV2CommandServices({ context: h.context, config: h.config, logger: h.toolContext.logger,
+            getSlot: (sid) => h.runtime.owner.sessions.get(sid), activation: h.activation })
+        const authority = await services.authorize({ command: "init-management", args: [], sessionId: h.sid,
+            shellSource: "session", messageID: commandID } as any)
+        const messages = await services.readMessages(h.sid, authority.check)
+        const result = await handleInitManagement({ client: h.toolContext.client, state: h.state(), config: h.config,
+            logger: h.toolContext.logger, sessionId: h.sid, messages, invoker: authority.invoker, check: authority.beforeInstall,
+            persistCandidate: (candidate: any) => authority.persistCandidate("init-management", candidate) })
+        assert.equal(result.success, true, result.message)
+        const native = h.core.drive.snapshot().rows.find((row) => row.message.id === commandID)!
+        const size = Buffer.byteLength(result.message)
+        Object.assign(native.message, decodeRow({ id: commandID, type: "shell", command: "icm-cmd init-management",
+            shellID: "sh_review123456", status: "exited", exit: 0,
+            output: { output: result.message, cursor: size, size, truncated: false }, time: { created, completed: created + 1 } }))
+        await h.stage("Retained authored synthesis, whose author precedes the notice delivery.")
+        assert.equal(h.state().contextAwareness.managementPhaseActive, true)
+        assert.equal(h.state().stagedOps.length, 1)
+        for (let i = 0; h.state().stepsSinceManagement < 5; i++) {
+            assert.ok(i < 10, "real sunset clock must advance")
+            await h.prepare(`msg_ordinary_${i}`)
+            await h.complete(`msg_ordinary_${i}`, 16000, [{ type: "text", text: "ordinary" }])
+        }
+        const key = h.state().noticeDelivery.management!.key!
+        const id = h.inbox.get(key)!.id
+        const receipt = h.runtime.driver.receipts(h.sid).find((r) => r.id === id)!
+        assert.ok(receipt.rowSeen && receipt.seq === undefined)
+        const noticeSeq = h.core.drive.snapshot().rows.find((row) => row.message.id === id)!.seq
+        const seq = survives ? h.core.drive.snapshot().rows.at(-1)!.seq : noticeSeq
+        assert.equal(seq > noticeSeq, survives)
+        assert.ok(h.core.drive.snapshot().rows.find((row) => row.message.id === "msg_stage")!.seq < seq,
+            "the staged operation's actual author survives this revert")
+        if (variant === "seq") {
+            h.runtime.driver.observeReceiptRows(h.sid, (await h.core.domain.view(h.sid, { presented: false })).rows)
+            // Same pre-reaction delay; the seq verdict is already synchronous.
+            h.runtime.driver.revert = (event, waitMs) => { const out = revert(event, waitMs); assert.equal(out, undefined); enter(); return wait }
+            work = h.core.drive.revert(seq)
+            await entered
+        } else if (schedule === "fail") {
+            Object.assign(h.core.domain, { bodies: async (...args: Parameters<typeof bodies>) => {
+                if (args[1]?.includes(id as never)) throw new Error("planted receipt-row read failure")
+                return bodies(...args)
+            } })
+            work = h.core.drive.revert(seq)
+        } else {
+            let pause = true
+            Object.assign(h.core.domain, { bodies: async (...args: Parameters<typeof bodies>) => {
+                const result = await bodies(...args)
+                if (pause && args[1]?.includes(id as never)) { pause = false; enter(); await wait }
+                return result
+            } })
+            work = h.core.drive.revert(seq)
+            await entered
+        }
+        const before = { active: h.state().contextAwareness.managementPhaseActive, queued: h.state().stagedOps.length,
+            steps: h.state().stepsSinceManagement }
+        const started = performance.now()
+        const overlap = h.prepare("msg_overlap")
+        // "during": the read lands while the overlapping preparation waits (well inside every bound).
+        if (variant === "presence" && schedule === "during") { await new Promise((done) => setTimeout(done, 5)); release() }
+        await overlap
+        const after = { active: h.state().contextAwareness.managementPhaseActive, queued: h.state().stagedOps.length,
+            steps: h.state().stepsSinceManagement }
+        release()
+        await work
+        const waitMs = performance.now() - started
+        const settled = { active: h.state().contextAwareness.managementPhaseActive, queued: h.state().stagedOps.length }
+        assert.equal(h.core.drive.status().status, "active")
+        assert.equal(h.core.drive.warnings().some((warning) => warning.hook === "lifecycle"), false, "inside the lifecycle budget")
+        const unread = h.logs.filter((row) => row.message.includes("receipt rows unavailable at revert")).map((row) => String(row.data?.error))
+        return { before, after, settled, waitMs, unread,
+            phaseLogs: h.logs.filter((row) => row.message.includes("within-turn sunset") || row.message.includes("Queue discarded at phase close")).length }
+    } finally { release(); await work; h.runtime.driver.revert = revert; Object.assign(h.core.domain, { bodies }); await h.close() }
+}
+
+test("O1 F1: a preparation overlapping a warm revert's receipt read keeps the phase and staged queue as the seq decision does", async (t) => {
+    const seq = await overlappingPreparation("seq", false)
+    assert.deepEqual(seq.settled, { active: true, queued: 1 }, "reference: the deleted opener re-arms the cadence, no sunset")
+    for (const schedule of ["held", "during"] as const) {
+        const presence = await overlappingPreparation("presence", false, schedule)
+        t.diagnostic(JSON.stringify({ schedule, seq, presence }))
+        assert.deepEqual(presence.settled, seq.settled, `${schedule}: same phase and queue`)
+        assert.deepEqual(presence.after, { ...seq.after, steps: presence.after.steps }, `${schedule}: the overlap itself spent no old clock`)
+        assert.equal(presence.phaseLogs, 0)
+    }
+})
+
+test("O1 F1 negative: when the opener survives and its read lands inside the bound, both decisions permit the same sunset", async (t) => {
+    const seq = await overlappingPreparation("seq", true)
+    const presence = await overlappingPreparation("presence", true, "during")
+    t.diagnostic(JSON.stringify({ seq, presence }))
+    assert.deepEqual(seq.settled, { active: false, queued: 0 }, "a legitimate sunset discards the queue")
+    assert.deepEqual(presence.settled, seq.settled)
+    assert.deepEqual(presence.unread, [])
+})
+
+test("O1 F1: a receipt read still unread at the lifecycle hook's wait bound re-arms as a failed read does", async (t) => {
+    // The bound keeps the hook inside Core's lifecycle budget; past it the decision is conservative.
+    const held = await overlappingPreparation("presence", true, "held")
+    const failed = await overlappingPreparation("presence", true, "fail")
+    t.diagnostic(JSON.stringify({ held, failed }))
+    assert.deepEqual(held.settled, failed.settled)
+    assert.deepEqual(held.settled, { active: true, queued: 1 }, "conservative: re-armed cadence, no sunset")
+    assert.equal(held.unread.length, 1)
+    assert.match(held.unread[0]!, /unread after \d+ ms/)
+    assert.match(failed.unread[0]!, /planted receipt-row read failure/)
+})
+
+test("O1 F1: a held receipt decision is waited behind like a running application, and declines no commit", async () => {
+    const entry = {}, context = {}
+    assert.equal(icmApplicationRunning(context, "ses_hold", entry), false)
+    const release = holdIcmReceiptDecision(entry)
+    assert.equal(icmApplicationRunning(context, "ses_hold", entry), true)
+    assert.equal(icmApplicationRunning(context, "ses_hold", {}), false, "scoped to its own entry")
+    assert.doesNotThrow(() => assertIcmReady(context, "ses_hold", entry), "commit readiness does not see it")
+    assert.equal(await awaitIcmApplication(context, "ses_hold", entry, 5), false, "bounded waiters time out behind it")
+    const waited = awaitIcmApplication(context, "ses_hold", entry)
+    release()
+    assert.equal(await waited, true)
+    assert.equal(icmApplicationRunning(context, "ses_hold", entry), false)
 })
 
 /** Type canary: a new lifecycle kind from Core fails typecheck here, so O1's premise is reviewed for it. */

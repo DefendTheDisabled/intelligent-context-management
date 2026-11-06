@@ -42,7 +42,7 @@ export function createIcmV2Owner(
         observe?: (sessionID: Session.ID, entry: IcmV2OwnerSession, view: View) => Promise<void | (() => void)>
         reconcileResetInvoker?: (event: LifecycleEvent, entry: IcmV2OwnerSession, view: View) => Promise<void>
         /** A completion for the reaction to run after publication, or (O1) work awaited before the reaction. */
-    observeLifecycle?: (event: LifecycleEvent) => void | (() => void) | Promise<void>
+    observeLifecycle?: (event: LifecycleEvent, waitMs: number) => void | (() => void) | Promise<void>
         /** Drop activation-local work with the lifecycle-owned slot, never Core records. */
         forget?: (sessionID: Session.ID, entry: IcmV2OwnerSession | undefined) => void
         hooks: IcmV2RequestHooks
@@ -307,7 +307,9 @@ export function createIcmV2Owner(
             return timed("lifecycle", async () => {
                 ready()
                 if (icmApplicationRunning(context, event.sessionID, sessions.get(event.sessionID))) await settled("lifecycle", event.sessionID, started)
-                const observed = options.observeLifecycle?.(event)
+                // A warm revert's receipt read gets this hook's remaining wait share; the reaction keeps the rest.
+                const observed = options.observeLifecycle?.(event,
+                    ICM_HOOK_BUDGETS.lifecycle * ICM_HOOK_WAIT_SHARE - (performance.now() - started))
                 if (observed instanceof Promise) await observed
                 const complete = typeof observed === "function" ? observed : undefined
                 try { await controller.lifecycle(event, typeof complete === "function" ? complete : undefined) }
