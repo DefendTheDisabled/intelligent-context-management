@@ -56,6 +56,17 @@ const equal = (a: unknown, b: unknown) => stableCanonicalJson(a) === stableCanon
 const recordKey = (record: InputRecord) => `${record.target.messageID}\0${record.target.callID}`
 const isApplied = (entry: CoreRecordView): boolean =>
     !entry.retired && (entry.meta as any)?.kind === "applied-call"
+/** A call's whole input history, head and masked predecessors: retiring only a head would resurrect one. */
+const inputHistory = (present: readonly CoreRecordView[], key: string) =>
+    present
+        .filter(
+            (item) =>
+                item.record?.kind === "replace" &&
+                item.record.field === "tool.input" &&
+                recordKey(item.record) === key,
+        )
+        .map((item) => item.id)
+const isCharacter = (record: InputRecord) => (record.meta as IcmRecordMeta).basis === "character"
 const enabled = (config: PluginConfig) => config.tools.settings.appliedCallPlaceholders !== false
 const metadata = (entry: CoreRecordView): IcmRecordMeta => {
     try {
@@ -231,16 +242,7 @@ export function planAppliedCalls(
         if (entry.masked) continue
         if (!wanted) {
             // Retire the whole input history, not just its head: no masked fallback returns.
-            retire.push(
-                ...present
-                    .filter(
-                        (item) =>
-                            item.record?.kind === "replace" &&
-                            item.record.field === "tool.input" &&
-                            recordKey(item.record) === key,
-                    )
-                    .map((item) => item.id),
-            )
+            retire.push(...inputHistory(present, key))
         } else {
             if (!equal(wanted.value, entry.record.value) || !equal(wanted.meta, entry.meta)) {
                 add(wanted, entry.id)
@@ -493,38 +495,28 @@ export function createAppliedCallReconciler(options: {
         }
         return { ...result, batch }
     }
-    // A failed count may recover between the job and this preparation, before
-    // these new records have entered the outstanding fallback set. Never install
-    // an obsolete character decision; untried hides stay pending, not hidden.
-    const currentFallbacks = async (
+    // v1 never memoizes a failed count, so a character decision is retried at each preparation
+    // on the pair it was made from: the call's stored input and its placeholder. One ~10 ms
+    // slice (R-34); a time slice is not evidence of recovery, so untried items stay undecided.
+    const recountCharacter = async (
         id: Session.ID,
         records: readonly InputRecord[],
         counter: OverflowTokenCounter,
     ) => {
-        const pending = records.filter(
-            (record) => (record.meta as IcmRecordMeta).basis === "character",
-        )
-        if (!pending.length) return { records: [...records], waiting: 0 }
+        const decided = new Map<string, "token" | "restore" | "failed" | "missing" | "untried">()
+        if (!records.length) return decided
         const rows = await options.core.bodies(
             id,
-            [...new Set(pending.map((record) => record.target.messageID))],
+            [...new Set(records.map((record) => record.target.messageID))],
             { presented: false },
         )
         const byID = new Map(rows.map((row) => [row.id, row]))
-        const start = now(),
-            kept: InputRecord[] = []
-        let tried = 0,
-            waiting = 0
-        for (const record of records) {
-            if ((record.meta as IcmRecordMeta).basis !== "character") {
-                kept.push(record)
+        const start = now()
+        for (const [n, record] of records.entries()) {
+            if (n && now() - start >= 10) {
+                decided.set(record.id, "untried")
                 continue
             }
-            if (tried && now() - start >= 10) {
-                waiting++
-                continue
-            }
-            tried++
             const row = byID.get(record.target.messageID)
             const part =
                 row?.type === "assistant"
@@ -532,20 +524,39 @@ export function createAppliedCallReconciler(options: {
                           (part) => part.type === "tool" && part.id === record.target.callID,
                       )
                     : undefined
-            if (part?.type !== "tool") continue
+            if (part?.type !== "tool") {
+                decided.set(record.id, "missing")
+                continue
+            }
             try {
                 const before = counter.count(JSON.stringify(part.state.input)),
                     after = counter.count(JSON.stringify(record.value))
                 if (![before, after].every((n) => Number.isSafeInteger(n) && n >= 0))
                     throw new Error("Invalid input count")
-                if (after < before)
-                    kept.push({
-                        ...record,
-                        meta: { ...(record.meta as IcmRecordMeta), basis: "token" },
-                    })
+                decided.set(record.id, after < before ? "token" : "restore")
             } catch {
-                kept.push(record)
+                decided.set(record.id, "failed")
             }
+        }
+        return decided
+    }
+    // A failed count may recover between the job and this preparation, before these new
+    // records have entered the outstanding fallback set. Never install an obsolete character
+    // decision; untried hides stay pending, not hidden.
+    const currentFallbacks = async (
+        id: Session.ID,
+        records: readonly InputRecord[],
+        counter: OverflowTokenCounter,
+    ) => {
+        const decided = await recountCharacter(id, records.filter(isCharacter), counter)
+        const kept: InputRecord[] = []
+        let waiting = 0
+        for (const record of records) {
+            const decision = decided.get(record.id)
+            if (decision === undefined || decision === "failed") kept.push(record)
+            else if (decision === "token")
+                kept.push({ ...record, meta: { ...(record.meta as IcmRecordMeta), basis: "token" } })
+            else if (decision === "untried") waiting++
         }
         return { records: kept, waiting }
     }
@@ -918,111 +929,43 @@ export function createAppliedCallReconciler(options: {
                     if (!skipMandatory && state.fallback.size) {
                         if (
                             !(await restore(async () => {
-                                const full = await read(true),
-                                    present = full.records.filter(isApplied)
+                                const present = (await read(true)).records.filter(isApplied)
                                 const retry = present.filter(
                                     (entry) => !entry.masked && state.fallback.has(entry.id),
+                                )
+                                const decided = await recountCharacter(
+                                    id,
+                                    retry.map((entry) => entry.record as InputRecord),
+                                    counter,
+                                )
+                                // Once the count has recovered, an untried character decision is
+                                // obsolete: restore it in this load; the job re-hides what qualifies.
+                                const recovered = [...decided.values()].some(
+                                    (decision) => decision === "token" || decision === "restore",
                                 )
                                 const records: InputRecord[] = [],
                                     supersede: { by: string; ids: string[] }[] = []
                                 const retire = new Set<string>()
-                                const succeeded = new Set<string>()
-                                if (retry.length) {
-                                    const raw = await options.core.bodies(
-                                        id,
-                                        [
-                                            ...new Set(
-                                                retry.map(
-                                                    (entry) =>
-                                                        (entry.record as InputRecord).target
-                                                            .messageID,
-                                                ),
-                                            ),
-                                        ],
-                                        { presented: false },
+                                for (const entry of retry) {
+                                    const record = entry.record as InputRecord,
+                                        decision = decided.get(entry.id)
+                                    if (decision === "token") {
+                                        // Original qualification is durable evidence; only the basis changes.
+                                        const wanted: InputRecord = {
+                                            ...record,
+                                            id: `icm_applied_${randomUUID()}`,
+                                            meta: { ...(entry.meta as IcmRecordMeta), basis: "token" },
+                                        }
+                                        records.push(wanted)
+                                        supersede.push({ by: wanted.id, ids: [entry.id] })
+                                    } else if (
+                                        decision === "restore" ||
+                                        decision === "missing" ||
+                                        (decision === "untried" && recovered)
                                     )
-                                    const mapped = mapRows(
-                                        id,
-                                        raw as unknown as StoredRow[],
-                                        full.rows,
-                                    )
-                                    const start = now()
-                                    for (const [n, entry] of retry.entries()) {
-                                        if (now() - start >= 10 && n > 0) {
-                                            if (succeeded.size) {
-                                                for (const untried of retry.slice(n))
-                                                    retire.add(untried.id)
-                                            }
-                                            break
-                                        }
-                                        const record = present.find((item) => item.id === entry.id)!
-                                            .record as InputRecord
-                                        const message = mapped.messages.find(
-                                            (message) =>
-                                                message.info.id === record.target.messageID,
-                                        )
-                                        const part = message?.parts.find(
-                                            (part) =>
-                                                part.type === "tool" &&
-                                                part.callID === record.target.callID,
-                                        )
-                                        if (!message || part?.type !== "tool") {
-                                            retire.add(entry.id)
-                                            continue
-                                        }
-                                        // Original qualification is durable evidence. This retry asks only
-                                        // whether its formerly failing count has recovered, on the same pair.
-                                        let falls: boolean
-                                        try {
-                                            const before = counter.count(
-                                                JSON.stringify(part.state.input),
-                                            )
-                                            const after = counter.count(
-                                                JSON.stringify(record.value),
-                                            )
-                                            if (
-                                                ![before, after].every(
-                                                    (value) =>
-                                                        Number.isSafeInteger(value) && value >= 0,
-                                                )
-                                            )
-                                                continue
-                                            falls = after < before
-                                        } catch {
-                                            continue
-                                        }
-                                        succeeded.add(entry.id)
-                                        if (!falls) retire.add(entry.id)
-                                        else {
-                                            const wanted: InputRecord = {
-                                                ...record,
-                                                id: `icm_applied_${randomUUID()}`,
-                                                meta: {
-                                                    ...(entry.meta as IcmRecordMeta),
-                                                    basis: "token",
-                                                },
-                                            }
-                                            records.push(wanted)
-                                            supersede.push({ by: wanted.id, ids: [entry.id] })
-                                        }
-                                    }
+                                        for (const old of inputHistory(present, recordKey(record)))
+                                            retire.add(old)
                                 }
-                                // Retiring a head must also retire its masked predecessors.
-                                for (const entry of present)
-                                    if (
-                                        retire.has(entry.id) &&
-                                        entry.record?.kind === "replace" &&
-                                        entry.record.field === "tool.input"
-                                    ) {
-                                        const key = recordKey(entry.record)
-                                        for (const old of present)
-                                            if (
-                                                old.record?.kind === "replace" &&
-                                                old.record.field === "tool.input" &&
-                                                recordKey(old.record) === key
-                                            )
-                                                retire.add(old.id)
-                                    }
                                 return { records, supersede, retire: [...retire] }
                             }, "counter-recovery"))
                         )
