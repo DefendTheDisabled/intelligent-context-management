@@ -13,7 +13,6 @@ import {
     pruneAccountingFacts, refreshAccountingFacts,
 } from "../lib/host/v2/accounting-facts"
 import type { Reading } from "../lib/host/v2/owner-contract"
-import { resumeAccumulation } from "../lib/host/v2/state"
 import { readAppliedCallAccounting } from "../lib/host/v2/applied-call-restorations"
 
 const reading = (seq: number, input: number, revision?: number): Reading => ({
@@ -99,11 +98,10 @@ test("T-ACC corrections: correction replaces original, never earns a second cred
     assert.deepEqual(creditAfterReading(value.accounting, reading(10, 100, 1)), { total: 20, pre: 18, post: 2 })
     assert.equal(creditAfterReading(value.accounting, reading(10, 100, 2)).total, 0)
 })
-test("T-ACC restart: token anchor rebuild is not a row-sequence accumulation", () => {
-    assert.deepEqual(resumeAccumulation(75, 180), { counter: 105, anchor: 75 })
-    assert.deepEqual(resumeAccumulation(200, 180), { counter: 0, anchor: 200 })
-    assert.deepEqual(resumeAccumulation(null, 180), { counter: 0, anchor: 180 })
-})
+// "T-ACC restart: token anchor rebuild is not a row-sequence accumulation" retired with
+// resumeAccumulation (necessity N5: a production helper nothing called). The kernel's actual
+// restart rebuild is host-v2-floor "R81 lifecycle before preparation keeps effective-E work
+// coherent through context, growth and second restart".
 
 test("T-ACC own commit: a mismatched base cannot hide an intervening Core revision", () => {
     const value = slot()

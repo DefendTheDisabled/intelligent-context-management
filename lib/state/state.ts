@@ -7,7 +7,6 @@ import {
     loadSessionState,
     completeLoadedStatePublication,
     markPersistPending,
-    saveSessionState,
 } from "./persistence"
 import type {
     DecodedPersistedSessionState,
@@ -16,10 +15,6 @@ import type {
 } from "./persistence"
 import type { CandidateV7Envelope } from "./output-authority-transaction-candidate"
 import { PersistedStateError, REGION_STATE_VERSION, V4_CONVERSION_VERSION } from "./migration"
-import {
-    findLastCompactionTimestamp,
-    resetOnCompaction,
-} from "./utils"
 import { decideRestoredCompaction } from "./compaction-witness"
 import { getLastUserMessage } from "../shared-utils"
 import { createNoticeDeliveryState } from "./notice-delivery"
@@ -35,37 +30,6 @@ import { validateAcceptedReadingBinding } from "./reading-provenance"
 import type { OrdinaryCounterRegistry } from "../accounting/ordinary-body-counter"
 import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
 import { epochBodyDescriptor, resolveEpochBodyCounter } from "./ordinary-accounting"
-
-/**
- * Check session state for compaction events and update turn count.
- * Under the Map model, session-change detection is unnecessary — each
- * Map entry is session-specific. This function handles:
- * Compaction detection and state reset only. CP-ctx-051 §4.4 moves view-dependent step
- * chronology after raw-dependent migration and boundary-1 compression certification.
- */
-export const checkSession = async (
-    state: SessionState,
-    logger: Logger,
-    messages: WithParts[],
-): Promise<void> => {
-    const lastCompactionTimestamp = findLastCompactionTimestamp(messages)
-    if (lastCompactionTimestamp > state.lastCompaction) {
-        state.lastCompaction = lastCompactionTimestamp
-        resetOnCompaction(state, logger)
-        logger.info("Detected compaction - reset stale state", {
-            timestamp: lastCompactionTimestamp,
-        })
-        // Persist the reset state to prevent stale pre-compaction state from loading on restart.
-        // Awaited + checked (CP-038 §2.14 / DD-61 `required` half): `saveSessionState` never
-        // rejects, so the former `.catch()` was dead code and a failed write was lost. This
-        // runs inside the transform step, so the re-arm is retried by that step's own
-        // coalesced flush (hooks.ts) rather than diverging from disk permanently.
-        if (!(await saveSessionState(state, logger, messages))) {
-            logger.error("Failed to persist reset state", { sessionId: state.sessionId })
-            markPersistPending(state, "compaction-reset-save-failed")
-        }
-    }
-}
 
 export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = LEGACY_ONLY_REGISTRY): SessionState {
     // CP-ctx-058 R5 — THE CAST IS GONE, so the compiler requires every field structurally.
@@ -414,42 +378,11 @@ export function resetSessionState(state: SessionState): void {
 }
 
 /**
- * Ensure a session state is initialized with persisted data.
- * Under the Map model, this is called when creating a new Map entry.
- * Tool code also calls this as a safety net — it returns early
- * if the session is already initialized (sessionId matches).
- */
-export async function ensureSessionInitialized(
-    state: SessionState,
-    sessionId: string,
-    logger: Logger,
-    messages: WithParts[],
-): Promise<void> {
-    if (state.sessionId === sessionId) {
-        // §4.12 row 4: a session whose saved state was REFUSED must not be operated on from
-        // an empty restore. Tools reach this as their safety net, so refusing here is what
-        // makes them fail closed rather than manage a conversation ICM cannot account for.
-        if (state.persistedStateUnreadable) throw new Error(state.persistedStateUnreadable)
-        return
-    }
-
-    logger.info("session ID = " + sessionId)
-    logger.info("Initializing session state", { sessionId: sessionId })
-
-    resetSessionState(state)
-    state.sessionId = sessionId
-
-    // CP-ctx-068 R3 step 3 — no unconditional seed here. Seeding `lastCompaction` to the
-    // summary's time declared every saved entry processed, however old; `restoreFromPersistence`
-    // now seeds from what the saved state holds, and a restore with no saved state leaves 0, so
-    // the next `checkSession` decides as it always has.
-    await restoreFromPersistence(state, sessionId, logger, messages)
-    if (state.persistedStateUnreadable) throw new Error(state.persistedStateUnreadable)
-}
-
-/**
- * Restore session state from persisted data on disk.
- * Separated from ensureSessionInitialized for use in compaction-restart recovery.
+ * Restore session state from a v1 sidecar on disk.
+ *
+ * Not on the 3.x runtime path: v2 restores from Core (CP-ctx-074 S-31), and v1's tool-time
+ * `ensureSessionInitialized` wrapper is removed. Kept in `lib`, outside the server bundle, for
+ * the M3 v1 converter (§2.15, R-50/P-11 cite v1's restore baseline), which names or retires it.
  */
 export async function restoreFromPersistence(
     target: SessionState,
@@ -480,7 +413,8 @@ export async function restoreFromPersistence(
         // §4.12 row 4. The refusal happened before any field below was assigned, so live
         // state is untouched rather than half-built — and it must STAY that way: continuing
         // from an empty restore is the "silently initialize empty/raw" the row forbids.
-        // The transform and `ensureSessionInitialized` refuse while this is set.
+        // v1's transform and its tool-time initializer refused while this is set; the
+        // snapshot writer still does (`snapshotPersistedSessionState`).
         target.persistedStateUnreadable = error.message
         logger.error("Refusing to load persisted session state", {
             sessionId,

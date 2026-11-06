@@ -38,7 +38,6 @@ import { createA3Fixture, tool, texts } from "./host-v2-a3-phaseb-fixture"
 import { createPruneTool } from "../lib/tools/prune"
 import { readPolicyView } from "../lib/host/v2/policy-view"
 import { createSessionState } from "../lib/state/state.js"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { rm } from "node:fs/promises"
 import { tmpdir } from "os"
 import { join } from "node:path"
@@ -48,8 +47,6 @@ process.env.XDG_DATA_HOME = TEST_XDG
 after(async () => {
     await rm(TEST_XDG, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })
-__setPhysicalWriteForTests(async () => {})
-after(() => __setPhysicalWriteForTests(null))
 
 const SES = "ses_cp047_withheld"
 const PROVIDER = "provider-a"

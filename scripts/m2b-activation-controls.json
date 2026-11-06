@@ -182,17 +182,8 @@
     {
         "id": "activation-init-candidate-before-live",
         "file": "lib/commands/init-management.ts",
-        "from": "? await ctx.persistCandidate(candidate)",
-        "to": "? await ctx.persistCandidate((state.contextAwareness.managementPhaseActive = true, candidate))",
-        "tests": ["tests/host-v2-native-commands.test.ts"],
-        "pattern": "^native init: real handler",
-        "expect": "killed"
-    },
-    {
-        "id": "activation-init-core-not-legacy-only",
-        "file": "lib/commands/init-management.ts",
-        "from": "(ctx.persistCandidate\n            ? await ctx.persistCandidate(candidate)",
-        "to": "(false\n            ? await ctx.persistCandidate!(candidate)",
+        "from": "(await ctx.persistCandidate(candidate))",
+        "to": "(await ctx.persistCandidate((state.contextAwareness.managementPhaseActive = true, candidate)))",
         "tests": ["tests/host-v2-native-commands.test.ts"],
         "pattern": "^native init: real handler",
         "expect": "killed"
@@ -209,8 +200,8 @@
     {
         "id": "activation-reset-candidate-required",
         "file": "lib/commands/reset.ts",
-        "from": "if (ctx.persistCandidate) {",
-        "to": "if (false) {",
+        "from": "if (!(await ctx.persistCandidate(candidate)))",
+        "to": "if (false)",
         "tests": ["tests/host-v2-native-commands.test.ts"],
         "pattern": "^native reset: failed candidate",
         "expect": "killed"

@@ -6,10 +6,12 @@ import { tmpdir } from "os"
 import { join } from "node:path"
 import { pinnedV1 } from "./instruments/icm3-pinned-v1"
 import { createKernelStepFixture, fixtureRequestContext } from "./kernel-step-fixture"
-import { checkSession, createSessionState } from "../lib/state/state.js"
+import { createSessionState } from "../lib/state/state.js"
+import { resetCompactedPolicy } from "../lib/host/v2/lifecycle.js"
 import { observeTestReadingRequest } from "./ordinary-epoch-fixture.js"
-import { loadSessionState, saveSessionState } from "../lib/state/persistence.js"
+import { loadSessionState } from "../lib/state/persistence.js"
 import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 // STORAGE ISOLATION — this suite reaches ICM persistence, and before this block it wrote
 // `ses_bootstrap.json` into the operator's live deployed corpus on every run. Rationale and the
@@ -249,12 +251,11 @@ describe("CP-046 kernel accounting over current-facts limits", () => {
         compactionUser.parts = [{ id: "cmp-part", type: "compaction", auto: false }]
         summary.info.parentID = "cmp-user"
         const compacted = [compactionUser, summary, userMessage("provider-a", "model-a", "u2", 5)]
-        // The retained compaction reconciler is under assertion directly; this
-        // component fixture does not impersonate the retired v1 installing actor.
-        await checkSession(current, logger, compacted)
+        // The 3.x compaction reset (lifecycle.ts resetCompactedPolicy, which every lifecycle
+        // compaction reaction runs); v1's checkSession left with its sweep (necessity N3).
+        current.lastCompaction = 4
+        resetCompactedPolicy(current)
         await handler({}, { messages: compacted })
-        assert.equal(current.lastCompaction, 4, "real checkSession/reset path ran")
-        assert.ok(logger.entries.some((entry: any) => entry.message === "Detected compaction - reset stale state"))
         assert.equal(current.ordinaryRequestObservations.size, 0)
         assert.deepEqual(current.acceptedReadingBinding, accepted)
         assert.equal(current.ordinaryCounterEpoch, epoch)

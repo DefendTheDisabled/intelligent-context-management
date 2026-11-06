@@ -3,8 +3,7 @@ import assert from "node:assert/strict"
 
 import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
-import { createDistillTool } from "../lib/tools/distill.js"
-import { executePruneOperation } from "../lib/tools/prune-shared.js"
+import { createDistillTool, executePruneOperation } from "./kernel-tool-context.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import {
     authorityReject,

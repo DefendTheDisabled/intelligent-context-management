@@ -1,7 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
-import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
 import {
     projectOverflow,
     buildOverflowReplacementNotice,
@@ -672,41 +672,15 @@ describe("updateContextUsage — carry population + reasoning-exclusive D", () =
 // ============================================================================
 // §2.7 — preflightOverflowAccounting (contextAwareness.enabled = false) — additional-4
 // ============================================================================
-describe("§2.7 preflightOverflowAccounting carry (overflow-only mode)", () => {
-    it("additional-4: populates the carry from reasoning even when context-awareness is disabled", () => {
-        const state = makeState(0, 400_000)
-        state.modelInputLimit = 258_400
-        state.contextAwareness.usableCapacity = null
-        state.contextAwareness.lastTokenCount = null
-        const cfg = makeConfig()
-        cfg.contextAwareness.enabled = false
-        const msgs = [
-            userMessage(),
-            assistant("A1", 200, { input: 200_000, output: 1_000, reasoning: 15_000 }),
-        ]
-        preflightOverflowAccounting(state, cfg, noopLogger, msgs)
-        assert.equal(state.contextAwareness.lastTokenCount, 201_000, "D excludes reasoning")
-        assert.equal(
-            state.contextAwareness.overflowReasoningCarry,
-            15_000,
-            "overflow-only mode still carries reasoning",
-        )
-    })
-
-    it("additional-7: reasoning-only step selected in the overflow-only preflight too", () => {
-        const state = makeState(0, 400_000)
-        state.modelInputLimit = 258_400
-        state.contextAwareness.lastTokenCount = null
-        const cfg = makeConfig()
-        cfg.contextAwareness.enabled = false
-        preflightOverflowAccounting(state, cfg, noopLogger, [
-            userMessage(),
-            assistant("A1", 200, { input: 100_000, output: 0, reasoning: 8_000 }),
-        ])
-        assert.equal(state.contextAwareness.lastTokenCount, 100_000)
-        assert.equal(state.contextAwareness.overflowReasoningCarry, 8_000)
-    })
-})
+// RETIRED (v1-only): describe "2.7 preflightOverflowAccounting carry (overflow-only mode)", 2
+// cases ("additional-4: populates the carry from reasoning even when context-awareness is
+// disabled", "additional-7: reasoning-only step selected in the overflow-only preflight too").
+// v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
+// N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
+// `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
+// the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
+// (flagged in the removal ledger). Canonical v1 keeps these cases.
+// The enrolled binder's reasoning carry is the 2.1-2.6 cases above.
 
 // ============================================================================
 // §2.4 / R47 — replace the H-only inclusive-writeback assumption, keep M's

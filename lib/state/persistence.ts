@@ -55,7 +55,7 @@ import {
  *
  * STORE-vs-DERIVED note (audit F6): `manage.*` holds two classes of mutation.
  *   - Agent-directed tool ops (tools/prune-shared, tools/distill, tools/compress, commands/sweep)
- *     are durable DECISIONS — persisted; each tool handler calls saveSessionState.
+ *     are durable DECISIONS: persisted (on 3.x through Core's policy commit; v1 saved a sidecar).
  *   - Origin reconciliation (messages/sync) is DERIVED: it recomputes its manage.* mutations from
  *     the CURRENT message set on every transform (the hook runs it each step before applyManagement), so it
  *     re-derives on resume and is intentionally NOT flagged with markPersistPending. It was never
@@ -353,16 +353,12 @@ export const RESET_SEMANTICS_VERSION = 5
  *
  * Cost is one `join()` per persistence call, on a path that touches the filesystem anyway.
  *
- * ⚠ A TEST THAT SETS THIS ENV MUST NOT RESTORE IT, and the reason is structural rather than
- * stylistic — "restore what you changed" is the reflex, and here it re-opens the corpus.
- * `saveSessionState` awaits `ensureStorageDir()` and only THEN resolves `getSessionFilePath()`
- * (see both call sites below), and saves are fire-and-forget through the DD-6 write queue. So a
- * test that restores the env in an `after()` hook hands the live path back precisely during that
- * await: the temp tree gets created, the yield lets the hook run, and the write lands in the
- * operator's real corpus anyway. Measured, not theorised — the first form of this fix restored
- * the env and `ses_bootstrap.json` still appeared live, with the temp dir created and empty.
- * Each test file runs in its own child process under `node --test`, so there is nothing for a
- * restore to protect.
+ * A TEST THAT SETS THIS ENV MUST NOT RESTORE IT. A queued write resolves its path only after an
+ * await, so a test that restores the env in an `after()` hook can hand the live path back during
+ * that await and the write lands in the operator's real corpus. Measured on v1's sidecar save (the
+ * first form of this fix restored the env and `ses_bootstrap.json` still appeared live). Each test
+ * file runs in its own child process under `node --test`, so there is nothing for a restore to
+ * protect.
  */
 const storageBase = (): string =>
     join(
@@ -374,24 +370,6 @@ const storageBase = (): string =>
 const storageDir = (): string => join(storageBase(), "icm")
 // Migration fallback: legacy DCP storage directory for existing sessions
 const legacyStorageDir = (): string => join(storageBase(), "dcp")
-
-/**
- * CP-ctx-072 F1: ICM's own state folder is created owner-only. OpenCode's parent folders are
- * created with default modes (a recursive mkdir with a mode would apply it to them too); only
- * the `icm` leaf gets 0o700, which the umask can only narrow. An existing folder is left as it
- * is, mode included (F2: no chmod). Windows ignores the mode.
- */
-async function ensureStorageDir(): Promise<void> {
-    const dir = storageDir()
-    if (!existsSync(dir)) {
-        await fs.mkdir(dirname(dir), { recursive: true })
-        try {
-            await fs.mkdir(dir, { mode: 0o700 })
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
-        }
-    }
-}
 
 export function getSessionFilePath(sessionId: string): string {
     return join(storageDir(), `${sessionId}.json`)
@@ -426,17 +404,12 @@ export function withSessionPersistenceQueue<T>(
     return result
 }
 
-// Inert until a candidate transaction publishes. Old serialized saves queued during that
-// transaction must not overwrite it. Lane 6 replaces these writers, never removes the fence
-// to let old snapshots through. No production caller currently publishes a candidate.
+// Kept with the v1 loader publication for the M3 converter. It fenced v1's serialized saves
+// against a candidate publication; the 3.x line has no sidecar save (necessity N1/N3), so nothing
+// reads it now. The converter, which reads sidecars, disposes of it with the publication.
 const candidatePublishedSessions = new Set<string>()
 export function fenceV6WritesAfterCandidatePublication(sessionId: string): void {
     candidatePublishedSessions.add(sessionId)
-}
-function assertV6WriteAllowed(sessionId: string): void {
-    if (candidatePublishedSessions.has(sessionId)) {
-        throw new Error("Output-authority publication is unresolved; current saves are fenced")
-    }
 }
 
 // Process-local handoff from the decode boundary to live restore. Conversion is pure and the
@@ -449,51 +422,6 @@ export function consumeCompressionAuthorityConversion(
     const converted = compressionAuthorityConvertedOnLoad.has(state)
     if (converted) compressionAuthorityConvertedOnLoad.delete(state)
     return converted
-}
-
-// Physical temp-write+rename, extracted as an overridable seam so tests can deterministically
-// delay or fail the write to exercise the DD-6 per-session-queue ordering and atomic-rename
-// guarantees (audit F4). Production always uses the default; NOT public API.
-type PhysicalWriteFn = (tmpPath: string, filePath: string, content: string) => Promise<void>
-const defaultPhysicalWrite: PhysicalWriteFn = async (tmpPath, filePath, content) => {
-    await fs.writeFile(tmpPath, content, "utf-8")
-    await fs.rename(tmpPath, filePath)
-}
-let physicalWrite: PhysicalWriteFn = defaultPhysicalWrite
-/** Test-only seam (audit F4): install a wrapper around the physical temp-write+rename; null restores the default. */
-export function __setPhysicalWriteForTests(fn: PhysicalWriteFn | null): void {
-    physicalWrite = fn ?? defaultPhysicalWrite
-}
-
-/**
- * Atomic single write (DD-6): serialize to a UNIQUE temp path then rename. The unique
- * suffix (pid + uuid) prevents two writers clobbering each other's temp; rename is
- * atomic on the same filesystem, so a concurrent reader never sees a half-written JSON
- * (a torn file → JSON.parse → null → the ISSUE-6 triple-zero).
- */
-async function writeStateFile(
-    sessionId: string,
-    content: string,
-    logger: Logger,
-    byteLength: number,
-    extractDistillEntries: number,
-): Promise<void> {
-    if (JSON.parse(content).persistedVersion !== PERSISTED_VERSION) {
-        throw new Error("Current writer refuses non-v7 snapshots")
-    }
-    assertV6WriteAllowed(sessionId)
-    await ensureStorageDir()
-    const filePath = getSessionFilePath(sessionId)
-    const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
-    await physicalWrite(tmpPath, filePath, content)
-    // Sidecar signals (DD-6 / DD-2 GC residual): watch persisted-state growth and the
-    // extractDistillReplacements entry count empirically — informs the deferred-GC decision
-    // without adding per-step GC.
-    logger.info("Saved session state to disk", {
-        sessionId,
-        bytes: byteLength,
-        extractDistillEntries,
-    })
 }
 
 /**
@@ -692,107 +620,6 @@ export function snapshotPersistedSessionState(
         session: JSON.parse(JSON.stringify({ ...common, manage: currentManage })),
     }
     return current
-}
-
-export async function saveSessionState(
-    sessionState: SessionState,
-    logger: Logger,
-    raw: readonly WithParts[],
-    sessionName?: string,
-): Promise<boolean> {
-    if (!sessionState.sessionId) {
-        return false
-    }
-    const sessionId = sessionState.sessionId
-
-    // Snapshot the persisted shape SYNCHRONOUSLY at call time (DD-6 ordering): capture
-    // state-as-of-now BEFORE queuing, so the newest call writes the newest content and
-    // the per-session queue preserves submission order.
-    let content: string
-    let byteLength: number
-    let extractDistillEntries: number
-    try {
-        const state = snapshotPersistedSessionState(sessionState, sessionName, logger)
-        content = Buffer.from(serializeCandidateV7(state, raw)).toString("utf8")
-        byteLength = Buffer.byteLength(content, "utf-8")
-        extractDistillEntries = 0
-    } catch (error: any) {
-        logger.error("Failed to serialize session state", {
-            sessionId,
-            error: error?.message,
-        })
-        return false
-    }
-
-    return enqueueSerializedWrite(sessionId, content, byteLength, extractDistillEntries, logger)
-}
-
-/**
- * Queue an ALREADY-SERIALIZED snapshot for writing (DD-6 ordering), returning whether it
- * landed.
- *
- * Extracted so a caller with an explicit CANDIDATE literal — §4.12's persist-before-live-swap
- * for `init-management` — writes through the SAME per-session queue as the ordinary snapshot
- * path. All saved-state writes share that lane.
- * Candidate v7 publication also fences subsequent incumbent v6 snapshots: serialization
- * alone cannot prevent a pre-install snapshot queued later from overwriting new authority.
- *
- * Chains synchronously (no `await` before touching `saveQueues`), preserving the
- * snapshot-then-queue submission ordering the caller above documents.
- */
-function enqueueSerializedWrite(
-    sessionId: string,
-    content: string,
-    byteLength: number,
-    extractDistillEntries: number,
-    logger: Logger,
-): Promise<boolean> {
-    // Tolerate a prior write's failure so the chain never deadlocks, but always run THIS
-    // write after the previous one (submission order).
-    const thisWrite = withSessionPersistenceQueue(sessionId, () =>
-        writeStateFile(sessionId, content, logger, byteLength, extractDistillEntries),
-    )
-
-    return thisWrite.then(
-        () => true,
-        (error: any) => {
-            logger.error("Failed to save session state", {
-                sessionId,
-                error: error?.message,
-            })
-            return false
-        },
-    )
-}
-
-/**
- * §4.12 — write an explicit persisted CANDIDATE through the ordinary per-session queue.
- *
- * The one caller is `init-management`, whose candidate is "current state, plus the latch and
- * the `InitControlRecord` this command is about to install". Persisting it before the live
- * swap is what makes "did not persist ⇒ did not apply" true by construction (ML-3's
- * ordering) for the one branch control ICM keeps on disk.
- */
-export async function saveCandidateSessionState(
-    sessionId: string,
-    candidate: CandidateV7Envelope,
-    logger: Logger,
-    raw: readonly WithParts[],
-): Promise<boolean> {
-    let content: string
-    let byteLength: number
-    try {
-        content = Buffer.from(serializeCandidateV7(candidate, raw)).toString("utf8")
-        byteLength = Buffer.byteLength(content, "utf-8")
-    } catch (error: any) {
-        logger.error("Failed to serialize candidate session state", {
-            sessionId,
-            error: error?.message,
-        })
-        return false
-    }
-    const extractDistillEntries = 0
-    return enqueueSerializedWrite(sessionId, content, byteLength, extractDistillEntries, logger)
 }
 
 /**

@@ -68,10 +68,10 @@ it("live sweep uses fresh-bound canonical revisions and persists before install"
     assert.match("state.manage.toolIds.add(id)", flatWrite)
     assert.doesNotMatch("state.outputAuthority.outputs.revisions[id]", flatWrite)
     assert.doesNotMatch(source, flatWrite)
-    // The necessity slice split the v1 command into shared pieces (the native /icm sweep reuses
-    // selection and crediting), so the authority order is checked per function body: the v1
-    // command fetches, credits, persists and only then installs; crediting prepares the
-    // fresh-bound candidate, writes its revisions and validates the graph, in that order.
+    // The v1 command is gone from the 3.x line (necessity N3); the native /icm sweep reuses v1's
+    // selection and crediting, so the authority order is checked per function body: crediting
+    // prepares the fresh-bound candidate, writes its revisions and validates the graph, in that
+    // order, and the native sweep credits, persists through Core and only then installs.
     const body = (start: string, end: string) => {
         const from = source.indexOf(start), to = source.indexOf(end, from + 1)
         assert.ok(from >= 0 && to > from, `cannot isolate ${start}`)
@@ -85,8 +85,6 @@ it("live sweep uses fresh-bound canonical revisions and persists before install"
             previous = index
         }
     }
-    ordered(body("export async function handleSweepCommand(", "\nexport "), ["await client.session.messages(",
-        "creditSweepCandidate(", "await saveSessionState(", "Object.assign(ctx.state, state)"])
     ordered(body("export function creditSweepCandidate(", "\n}\n"), ["prepareSweepCandidateAtBoundary(",
         "state.outputAuthority.outputs.revisions[id]", "validateOutputAuthorityCandidateGraph("])
     // The native sweep persists through Core before it installs anything (CP-ctx-074 C-33).

@@ -43,15 +43,12 @@ import {
 import { buildTopologyBlock } from "../lib/messages/topology-adapter.js"
 import { buildManagementActiveView } from "../lib/messages/target-classification.js"
 import { assignMessageRefs } from "./message-refs-fixture.js"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 
 const TEST_XDG = join(tmpdir(), `icm-cp047-s5-${process.pid}-${Date.now()}`)
 process.env.XDG_DATA_HOME = TEST_XDG
 after(async () => {
     await rm(TEST_XDG, { recursive: true, force: true })
 })
-before(() => __setPhysicalWriteForTests(async () => {}))
-after(() => __setPhysicalWriteForTests(null))
 
 const SES = "ses_cp047_s5"
 const PROMPT_FIELDS = {

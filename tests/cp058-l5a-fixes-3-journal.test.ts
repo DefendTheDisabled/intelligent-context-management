@@ -7,9 +7,7 @@ import { computeJournalReconciliation } from "../lib/messages/journal-reconcilia
 import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
 import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/active-representation.js"
 import { updateContextUsage } from "../lib/hooks.js"
-import { createDistillTool } from "../lib/tools/distill.js"
-import { createPruneTool } from "../lib/tools/prune.js"
-import { createExecuteTool } from "../lib/tools/execute.js"
+import { createDistillTool, createPruneTool, createExecuteTool } from "./kernel-tool-context.js"
 import type { OverflowTokenCounter } from "../lib/token-utils.js"
 
 /**

@@ -22,7 +22,7 @@ let stateUtilsApi: typeof import("../lib/state/utils.js")
 let persistenceApi: typeof import("../lib/state/persistence.js")
 let hooksApi: typeof import("../lib/hooks.js")
 let injectApi: typeof import("../lib/messages/inject.js")
-let initManagementApi: typeof import("../lib/commands/init-management.js")
+let initManagementApi: typeof import("./kernel-tool-context.js")
 let enrollmentApi: typeof import("../lib/enrollment.js")
 let requestModeApi: typeof import("../lib/request-mode.js")
 let harness: typeof import("./host-v2-services-fixture")["harness"]
@@ -55,7 +55,7 @@ before(async () => {
     persistenceApi = await import("../lib/state/persistence.js")
     hooksApi = await import("../lib/hooks.js")
     injectApi = await import("../lib/messages/inject.js")
-    initManagementApi = await import("../lib/commands/init-management.js")
+    initManagementApi = await import("./kernel-tool-context.js")
     enrollmentApi = await import("../lib/enrollment.js")
     requestModeApi = await import("../lib/request-mode.js")
     // config.ts captures GLOBAL_CONFIG_DIR at evaluation. Native fixtures transitively

@@ -43,7 +43,8 @@
 
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { checkSession, createSessionState } from "../lib/state/state.js"
+import { createSessionState } from "../lib/state/state.js"
+import { resetCompactedPolicy } from "../lib/host/v2/lifecycle.js"
 import { analyzeTokens } from "../lib/commands/context.js"
 import { FIXED_TIER_CAUSES } from "../lib/messages/context-observation.js"
 import { MAX_ORDINARY_REQUEST_OBSERVATIONS } from "../lib/state/reading-provenance.js"
@@ -405,19 +406,6 @@ describe("CP-ctx-058 L10e §I — still process-only", () => {
 })
 
 describe("CP-ctx-058 L10e §J — compaction clears the slot with the store", () => {
-    /** OpenCode's native compaction, completed (CP-ctx-068 R3 step 1): the compaction user
-     *  message and the finished assistant summary `checkSession` detects. */
-    function compactionMarker(created: number): any[] {
-        return [
-            { info: { id: `cmp-${created}`, sessionID: "ses_t", role: "user", time: { created: created - 1 } },
-                parts: [{ id: `cmp-part-${created}`, type: "compaction", auto: false }] },
-            { info: { id: `sum-${created}`, sessionID: "ses_t", role: "assistant", summary: true, finish: "stop",
-                parentID: `cmp-${created}`, time: { created } }, parts: [] },
-        ]
-    }
-
-    const quietLogger: any = { debug() {}, info() {}, warn() {}, error() {}, forSession() { return quietLogger } }
-
     it("the REAL compaction path empties the store and the slot together", async () => {
         const { state, messages } = await opusSession()
         await observeTestReadingRequest(state, FIRST, INJECTED_OPUS_IDENTITY as any)
@@ -427,10 +415,10 @@ describe("CP-ctx-058 L10e §J — compaction clears the slot with the store", ()
             "premise: the slot must be populated before a clear can be shown to remove it",
         )
 
-        // Driven through `checkSession`, the production entry, rather than by calling
-        // `resetOnCompaction` directly — a direct call would prove the function clears the slot
-        // without proving compaction reaches that function.
-        await checkSession(state, quietLogger, [...messages, ...compactionMarker(9_000_000_000_000)])
+        // Driven through the 3.x production reset, `resetCompactedPolicy`, which every lifecycle
+        // compaction reaction runs (lifecycle.ts), rather than `resetOnCompaction` directly. v1's
+        // entry, `checkSession`, left the 3.x line with its sweep (necessity N3).
+        resetCompactedPolicy(state)
 
         assert.equal(
             state.ordinaryRequestObservations.size,
@@ -455,7 +443,7 @@ describe("CP-ctx-058 L10e §J — compaction clears the slot with the store", ()
             "premise: the tier must derive BEFORE compaction, or its silence after proves nothing",
         )
 
-        await checkSession(state, quietLogger, [...messages, ...compactionMarker(9_000_000_000_000)])
+        resetCompactedPolicy(state)
 
         // The discriminator. Without the clear the store is empty — so `!has(id)` is true — and
         // the slot answers unopposed, which is the measured defect: a figure derived from
@@ -473,7 +461,7 @@ describe("CP-ctx-058 L10e §J — compaction clears the slot with the store", ()
         // conversation gets its OWN memo rather than inheriting the pre-compaction one.
         const { state, messages } = await opusSession()
         await observeTestReadingRequest(state, FIRST, INJECTED_OPUS_IDENTITY as any)
-        await checkSession(state, quietLogger, [...messages, ...compactionMarker(9_000_000_000_000)])
+        resetCompactedPolicy(state)
         assert.equal(state.firstReadingIdentityMemo, null, "premise: cleared")
 
         await observeTestReadingRequest(state, "post-compaction-1", INJECTED_OPUS_IDENTITY as any)

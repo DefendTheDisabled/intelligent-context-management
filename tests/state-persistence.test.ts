@@ -39,6 +39,7 @@ let applyManagement: any
 let resetOnCompaction: any
 let insertManagementContext: any
 let handleInitManagement: any
+let writeV7Sidecar: any
 let stageOperation: any
 let setPhysicalWriteForTests: any
 let PERSISTED_VERSION: number
@@ -46,7 +47,6 @@ let PersistedStateError: any
 let COMPRESSION_OMISSION_AUTHORITY: string
 // CP-040 §5.6 — the compaction-retirement lane. Dynamic like everything else here, because
 // `state.js` pulls `persistence.js` transitively and STORAGE_BASE is module-eval'd from the env.
-let checkSession: any
 let asyncRegionKey: any
 let asyncRegionTargetFor: any
 // CP-ctx-056 R-2 / T-10 — the SURVIVAL surface. `regionGraphFixture`'s revision must not merely
@@ -100,17 +100,16 @@ function resumeState(anchor: number): any {
 before(async () => {
     process.env.XDG_DATA_HOME = TEST_XDG
     ;({
-        saveSessionState,
         loadSessionState,
         loadAllSessionStats,
         snapshotPersistedSessionState,
         markPersistPending,
         PERSISTED_VERSION,
-        __setPhysicalWriteForTests: setPhysicalWriteForTests,
     } = await import("../lib/state/persistence.js"))
+    // v1's sidecar save left the 3.x line (necessity N1/N3); the kept loader's suites seed through it.
+    ;({ saveSessionState, __setPhysicalWriteForTests: setPhysicalWriteForTests } = await import("./v1-sidecar-save.js"))
     const stateModule = await import("../lib/state/state.js")
     restoreFromPersistence = stateModule.restoreFromPersistence
-    checkSession = stateModule.checkSession
     ;({ asyncRegionKey, asyncRegionTargetFor } = await import(
         "../lib/messages/async-task-return.js"
     ))
@@ -137,7 +136,8 @@ before(async () => {
     ;({ stageOperation } = await import("../lib/state/staged-queue.js"))
     ;({ applyManagement } = await import("../lib/messages/index.js"))
     ;({ insertManagementContext } = await import("../lib/messages/inject.js"))
-    ;({ handleInitManagement } = await import("../lib/commands/init-management.js"))
+    ;({ handleInitManagement } = await import("./kernel-tool-context.js"))
+    ;({ writeV7Sidecar } = await import("./v7-sidecar-writer.js"))
     ;({ PersistedStateError } = await import("../lib/state/migration.js"))
     ;({ COMPRESSION_OMISSION_AUTHORITY } = await import(
         "../lib/state/compress-journal.js"
@@ -447,46 +447,8 @@ describe("staged queue non-persistence", () => {
 // ================================================================
 // DD-6 — atomic + ordered write
 // ================================================================
-describe("atomic + ordered write (DD-6)", () => {
-    it("produces a valid, parseable file and leaves no .tmp residue", async () => {
-        const s = createSessionState()
-        s.sessionId = "atomic"
-        s.contextAwareness.activated = true
-        s.checkpointEpoch = 11
-        assert.equal(await saveSessionState(s, noopLogger, []), true)
-
-        const r = createSessionState()
-        const persisted = await restoreFromPersistence(r, "atomic", noopLogger, [])
-        assert.notEqual(persisted, null, "file parsed (not a torn file → null)")
-        assert.equal(r.checkpointEpoch, 11)
-
-        const files = await fs.readdir(ICM_DIR)
-        assert.equal(
-            files.filter((f) => f.includes(".tmp")).length,
-            0,
-            "no temp residue after rename",
-        )
-        assert.equal(files.includes("atomic.json"), true)
-    })
-
-    it("per-session queue: of two overlapping saves the NEWER submission wins (no stale rollback)", async () => {
-        const s = createSessionState()
-        s.sessionId = "ordering"
-        s.contextAwareness.activated = true
-        // Snapshot is captured synchronously at call time, so p1 captures epoch=1.
-        s.checkpointEpoch = 1
-        const p1 = saveSessionState(s, noopLogger, [])
-        s.checkpointEpoch = 2
-        const p2 = saveSessionState(s, noopLogger, [])
-        const [r1, r2] = await Promise.all([p1, p2])
-        assert.equal(r1, true)
-        assert.equal(r2, true)
-
-        const r = createSessionState()
-        await restoreFromPersistence(r, "ordering", noopLogger, [])
-        assert.equal(r.checkpointEpoch, 2, "newest submission (epoch 2) lands last")
-    })
-})
+// RETIRED (v1-only, necessity N1/N3): "atomic + ordered write (DD-6)" (2 cases) tested v1's sidecar
+// save itself (temp-then-rename, newer-submission-wins). 3.x saves no sidecar; canonical v1 keeps them.
 
 // A1 (coalesced flush cadence: one flag, one flush, no-op when clean) RETIRED with its subject,
 // v1's `flushPendingPersistence`, removed from the 3.x line. The set-site duty stays asserted
@@ -721,54 +683,9 @@ describe("CP-040 §5.6 — compaction retires the async-region graph", () => {
         assert.deepEqual(s.outputAuthority.records, [], "control: the compression journal also clears")
     })
 
-    it("checkSession persists the RETIRED graph, and a restart does not re-arm over it", async () => {
-        const g = regionGraphFixture()
-
-        // CONTROL — with no compaction the graph round-trips intact and DOES re-arm
-        // reconciliation. Without this arm, "restored empty" below could not be told apart from
-        // region stores that never persist at all, and "pending false" could not be told apart
-        // from a flag that is never set.
-        const keep = createSessionState()
-        keep.sessionId = "region-retire-control"
-        keep.contextAwareness.activated = true
-        keep.manage.regionEvidence[g.key] = g.evidence
-        keep.manage.regionRevisions[g.key] = g.revisions
-        assert.equal(await saveSessionState(keep, noopLogger, []), true)
-
-        const kept = createSessionState()
-        await restoreFromPersistence(kept, "region-retire-control", noopLogger, [])
-        assert.equal(
-            Object.keys(kept.manage.regionEvidence).length,
-            1,
-            "control: the graph does persist and restore",
-        )
-        assert.equal(
-            kept.regionReconciliationPending,
-            true,
-            "control: a restored graph DOES arm reconciliation",
-        )
-
-        // COMPACTED — `checkSession` clears and then saves on the same path, so the sidecar must
-        // hold the retirement. This drives `checkSession` rather than composing the two calls by
-        // hand, because the ordering is the thing at issue: a save hoisted above the clear would
-        // still pass a composition test while persisting the stale graph.
-        const s = createSessionState()
-        s.sessionId = "region-retire-compacted"
-        s.contextAwareness.activated = true
-        s.manage.regionEvidence[g.key] = g.evidence
-        s.manage.regionRevisions[g.key] = g.revisions
-        await checkSession(s, noopLogger, compactionMarker(9_000_000_000_000))
-
-        const back = createSessionState()
-        await restoreFromPersistence(back, "region-retire-compacted", noopLogger, compactionMarker(9_000_000_000_000))
-        assert.deepEqual(back.manage.regionEvidence, {}, "the sidecar holds retired evidence")
-        assert.deepEqual(back.manage.regionRevisions, {}, "the sidecar holds a retired journal")
-        assert.equal(
-            back.regionReconciliationPending,
-            false,
-            "and the restart has nothing to reconcile",
-        )
-    })
+    // RETIRED (v1-only, necessity N3): "checkSession persists the RETIRED graph..." drove v1's
+    // compaction check and its sidecar save. 3.x resets through lifecycle.ts resetCompactedPolicy and
+    // commits through Core (host-v2-compaction); canonical v1 keeps it.
 })
 
 describe("extractDistillReplacements persistence (DD-2/B1)", () => {
@@ -1866,25 +1783,21 @@ describe("save-side cadence integration (F5)", () => {
         state.resolvedMode = "optimize"
         state.modelContextLimit = 1_000_000
 
-        // Deterministically await the fire-and-forget A2 save via the seam — WITHOUT adding our
-        // own write (so the test fails if handleInitManagement's save were removed).
-        let writeDone!: () => void
-        const done = new Promise<void>((res) => {
-            writeDone = res
+        // 3.x persists init's candidate through the native authority before installing (S-31;
+        // v1 awaited a fire-and-forget sidecar save through the physical-write seam). This writer stands in for that
+        // authority and writes ONLY the candidate the handler hands it, so the test still fails
+        // if handleInitManagement stopped persisting; the round trip runs through the kept loader.
+        let persisted = 0
+        const result = await handleInitManagement({
+            ...cmdCtx(state, makeConfig()),
+            persistCandidate: async (candidate: any) => {
+                persisted++
+                return writeV7Sidecar("im-integration", candidate, noopLogger, [])
+            },
         })
-        setPhysicalWriteForTests(async (tmp: string, file: string, content: string) => {
-            await fs.writeFile(tmp, content, "utf-8")
-            await fs.rename(tmp, file)
-            writeDone()
-        })
-        try {
-            const result = await handleInitManagement(cmdCtx(state, makeConfig()))
-            assert.equal(result.success, true)
-            assert.equal(state.initManagementUsedThisEpoch, true)
-            await done // the A2 save physically landed
-        } finally {
-            setPhysicalWriteForTests(null)
-        }
+        assert.equal(result.success, true)
+        assert.equal(state.initManagementUsedThisEpoch, true)
+        assert.equal(persisted, 1, "the A2 candidate was persisted")
 
         const r = createSessionState()
         await restoreFromPersistence(r, "im-integration", noopLogger, cmdCtx(state, makeConfig()).messages)

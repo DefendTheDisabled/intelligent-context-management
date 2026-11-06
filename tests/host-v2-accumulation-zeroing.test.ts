@@ -8,7 +8,7 @@
  * ordinary phase exit, a cancel or a manual init. Real producers are driven wherever a fixture
  * exists; each negative case sits beside a positive case that is confusable with it.
  */
-import { after, describe, it } from "node:test"
+import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { deepCloneConfig, defaultConfig, ensureEnrolledContextAwarenessPolicy } from "../lib/config"
 import { applyEnrollmentContextAwarenessPolicy } from "../lib/enrollment"
@@ -33,17 +33,16 @@ import { computeReconciliation } from "../lib/messages/sync"
 import { reconcileIcmV2Phases } from "../lib/host/v2/phases"
 import { projectOverflow, enterOverflowPhase } from "../lib/messages/overflow-protection"
 import { insertManagementContext } from "../lib/messages/inject"
-import { handleSweepCommand } from "../lib/commands/sweep"
-import { handleInitManagement } from "../lib/commands/init-management"
-import { createExecuteTool, projectPostInstallState } from "../lib/tools/execute"
+import { handleInitManagement, createExecuteTool } from "./kernel-tool-context"
+import { projectPostInstallState } from "../lib/tools/execute"
 import {
     prepareDegradedCommitCandidate,
     prepareStagedQueue,
     stageOperation,
     valueQueueApplication,
 } from "../lib/state/staged-queue"
-import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch"
-import { __setPhysicalWriteForTests, snapshotPersistedSessionState } from "../lib/state/persistence"
+import { snapshotPersistedSessionState } from "../lib/state/persistence"
+import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import type { PreApplyEvidenceCapture } from "../lib/state/reset-eligibility"
 import type { SessionState, WithParts } from "../lib/state/types"
 import {
@@ -63,14 +62,10 @@ import {
 import {
     createTestSessionState,
     establishTestAcceptedReading,
-    establishTestOrdinaryEpoch,
-    observeTestReadingRequest,
     TEST_ORDINARY_CURRENCY,
     TEST_ORDINARY_READING,
 } from "./ordinary-epoch-fixture.js"
-import { hostSessionClient } from "./host-session-fixture.js"
 
-after(() => __setPhysicalWriteForTests(null))
 
 const quiet: any = {
     info() {},
@@ -269,8 +264,9 @@ describe("R41 Phase A - reset settlement records on live state only", () => {
         cfg.contextAwareness.mode = "compact"
         const pending = Object.freeze({ serial: 3, cause: "checkpoint-fire" as const })
         state.accumulationZeroing = pending
-        __setPhysicalWriteForTests(async () => {})
-        try {
+        {
+            // The kernel context's default candidate writer accepts (3.x persists through the
+            // native authority, S-31; v1 stubbed the sidecar's physical write here).
             const result = await handleInitManagement({
                 state,
                 config: cfg,
@@ -295,8 +291,6 @@ describe("R41 Phase A - reset settlement records on live state only", () => {
             assert.equal(result.success, true, result.message)
             assert.equal(state.contextAwareness.managementPhaseActive, true, "premise: it entered")
             assert.equal(fact(state), pending)
-        } finally {
-            __setPhysicalWriteForTests(null)
         }
     })
 })
@@ -381,7 +375,7 @@ describe("R41 Phase A - the explicit execute: candidate and refusal record nothi
         } as any)
         return state
     }
-    const tool = (state: SessionState, raw: any[]) => {
+    const tool = (state: SessionState, raw: any[], commitPolicyGraph?: () => Promise<void>) => {
         const reading = raw.find((message) => message.info.id === "a1")
         reading.info.tokens.input =
             state.contextAwareness.lastTokenCount! - reading.info.tokens.output
@@ -395,6 +389,7 @@ describe("R41 Phase A - the explicit execute: candidate and refusal record nothi
             workingDirectory: "",
             logger: quiet,
             getState: () => state,
+            ...(commitPolicyGraph ? { commitPolicyGraph } : {}),
         } as any) as any
     }
 
@@ -424,34 +419,23 @@ describe("R41 Phase A - the explicit execute: candidate and refusal record nothi
 
     it("a refused write installs nothing and records nothing; an accepted write records one settlement", async () => {
         const refused = resetSession("ses_zero_refused")
-        __setPhysicalWriteForTests(async () => {
-            throw new Error("physical write failed")
-        })
-        try {
-            await assert.rejects(
-                tool(refused, transcript()).execute(
-                    {},
-                    { sessionID: "ses_zero_refused", messageID: "a1" },
-                ),
-                /Failed to persist the management queue candidate/,
-            )
-        } finally {
-            __setPhysicalWriteForTests(null)
-        }
+        // 3.x's persist is execute's Core commit; a refusal is the typed pre-install error
+        // (S-31; v1 failed the sidecar's physical write here).
+        await assert.rejects(
+            tool(refused, transcript(), async () => {
+                throw new CorePreInstallRefusal("physical write failed")
+            }).execute({}, { sessionID: "ses_zero_refused", messageID: "a1" }),
+            (error: unknown) => error instanceof CorePreInstallRefusal,
+        )
         assert.equal(refused.resetActive, true, "premise: the reset is still active")
         assert.equal(refused.resetCount, 0)
         assert.equal(fact(refused), undefined)
 
         const accepted = resetSession("ses_zero_accepted")
-        __setPhysicalWriteForTests(async () => {})
-        try {
-            await tool(accepted, transcript()).execute(
-                {},
-                { sessionID: "ses_zero_accepted", messageID: "a1" },
-            )
-        } finally {
-            __setPhysicalWriteForTests(null)
-        }
+        await tool(accepted, transcript()).execute(
+            {},
+            { sessionID: "ses_zero_accepted", messageID: "a1" },
+        )
         assert.equal(accepted.resetCount, 1, "premise: the live install completed the reset")
         assert.deepEqual(fact(accepted), zeroing(1, "reset-settlement"))
     })
@@ -805,111 +789,7 @@ describe("R41 Phase A - the v2 forwarder records each source event of its call o
     })
 })
 
-describe("R41 Phase A - sweep records its currency zeroing", () => {
-    const sweepConfig: any = {
-        commands: { protectedTools: [] },
-        protectedFilePatterns: [],
-        protectedUserMessages: false,
-        contextAwareness: { enabled: true, stepProtection: 0 },
-        stepProtection: { enabled: false, steps: 0 },
-        tools: { settings: { protectedTools: [] } },
-    }
-    const swept = (callID: string): any => ({
-        id: `part-${callID}`,
-        type: "tool",
-        callID,
-        tool: "read",
-        state: {
-            status: "completed",
-            input: { filePath: "x" },
-            output: "swept output ".repeat(200),
-        },
-    })
-    const transcript = (modelID: string): any[] => [
-        {
-            info: {
-                id: "u1",
-                role: "user",
-                time: { created: 100 },
-                model: { providerID: "anthropic", modelID },
-                agent: "build",
-            },
-            parts: [{ type: "text", text: "go" }],
-        },
-        {
-            info: {
-                id: "r1",
-                role: "assistant",
-                providerID: "anthropic",
-                modelID,
-                time: { created: 200 },
-                tokens: {
-                    input: 199_900,
-                    output: 100,
-                    reasoning: 13,
-                    cache: { read: 0, write: 0 },
-                },
-            },
-            parts: [swept("t1")],
-        },
-    ]
-    const sweep = (state: SessionState, raw: any[]) =>
-        handleSweepCommand({
-            client: hostSessionClient(raw),
-            state,
-            config: sweepConfig,
-            logger: quiet,
-            sessionId: state.sessionId!,
-            messages: raw,
-            args: ["1"],
-            workingDirectory: "",
-        } as any)
-    const modelA = { providerId: "anthropic", modelId: "alias-a", apiModelId: "claude-opus-5" }
-    const modelB = { providerId: "anthropic", modelId: "alias-b", apiModelId: "claude-sonnet-5" }
-
-    it("a transition sweep zeroes with a measured anchor and records once, at counter 0", async () => {
-        const state = createSessionState()
-        state.sessionId = "ses_zero_sweep_xition"
-        await observeTestReadingRequest(state, "r1", modelB)
-        establishTestOrdinaryEpoch(state, modelA)
-        Object.assign(state, { modelLimitsFor: modelB, modelContextLimit: 1_000_000 })
-        state.contextAwareness.usableCapacity = 1_000_000
-        state.contextAwareness.lastTokenCount = 200_000
-        await sweep(state, transcript("alias-b"))
-        assert.equal(state.ordinaryCounterEpoch, buildOrdinaryCounterEpoch(modelB), "premise")
-        assert.equal(state.accumulationAnchor, 200_000, "premise: the measured branch zeroed")
-        assert.deepEqual(fact(state), zeroing(1, "currency-transition"))
-    })
-
-    it("a sweep that preserves a legacy hold zeroes without an anchor and records once", async () => {
-        const state = createSessionState()
-        state.sessionId = "ses_zero_sweep_legacy"
-        await observeTestReadingRequest(state, "r1", modelA)
-        Object.assign(state, {
-            ordinaryCounterEpoch: null,
-            ordinaryReadingIdentity: null,
-            modelLimitsFor: modelA,
-            modelContextLimit: 1_000_000,
-        })
-        state.stats.counterEpoch = "legacy-unscoped"
-        state.contextAwareness.usableCapacity = 1_000_000
-        state.contextAwareness.lastTokenCount = 220_000
-        state.contextAwareness.lastTokenCountProvenance = "derived"
-        state.contextAwareness.postManagementBaseline = {
-            active: true,
-            baselineCount: 220_000,
-            baselineUsagePct: 22,
-            anchorMessageId: "r1",
-            anchorCreatedAt: 200,
-            overflowReasoningCarry: 17,
-        }
-        state.postManagementBaselineNeedsValidation = true
-        state.accumulationCounter = 999
-        state.accumulationAnchor = 180_000
-        state.accumulationNeedsDerive = true
-        await sweep(state, transcript("alias-a"))
-        assert.equal(state.accumulationAnchor, undefined, "premise: the legacy branch zeroed")
-        assert.equal(state.accumulationAnchorNeedsReset, true)
-        assert.deepEqual(fact(state), zeroing(1, "currency-transition"))
-    })
-})
+// RETIRED (necessity N3), v1-only, canonical v1 keeps it: "R41 Phase A - sweep records its
+// currency zeroing" (2 tests) drove handleSweepCommand's own reading-currency transition. On v2 the
+// accounting kernel's preparation owns currency transitions and their zeroing record (the R41
+// cases above); the native sweep re-binds nothing.

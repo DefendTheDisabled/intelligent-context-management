@@ -5,7 +5,6 @@ import { ensureEnrolledContextAwarenessPolicy } from "../lib/config.js"
 import { computeReconciliation, type ReconciliationInput } from "../lib/messages/sync.js"
 import {
     applyContextUsageTransition,
-    preflightOverflowAccounting,
     updateContextUsage,
 } from "../lib/hooks.js"
 import {
@@ -1334,48 +1333,12 @@ describe("CP-038 §9.1 C-4 — the step binds its counter identity", () => {
         )
     })
 
-    it("binds an identity on the OVERFLOW-ONLY path, where updateContextUsage returns early", () => {
-        // `contextAwareness.enabled=false` with overflow enabled is a SUPPORTED configuration,
-        // and it is precisely the branch the entry-clear left identity-less: updateContextUsage
-        // clears, then returns on its `enabled` guard, so the step reached applyManagement with
-        // no identity. F-17's charge then scanned the RAW array while the final projection
-        // scanned the MANAGED one — the same cross-currency defect C-4 forbids, on the branch
-        // the enabled-path fixture structurally could not see.
-        const state = makeState()
-        state.modelContextLimit = 1_000_000
-        state.modelInputLimit = 1_000_000
-        const disabled = cfg()
-        disabled.contextAwareness.enabled = false
-        disabled.contextAwareness.overflowProtection = {
-            enabled: true,
-            safetyMargin: 10_000,
-            operationalRoom: 20_000,
-        }
-        const all = raw()
-
-        // The transform's real order: the entry-clear runs, then the guard returns.
-        updateContextUsage(state, disabled, noopLogger, all, new Set<string>(), false)
-        assert.equal(state.overflowBoundEffects.counter, null, "cleared, then returned on the guard")
-
-        preflightOverflowAccounting(state, disabled, noopLogger, all)
-
-        const bound = state.overflowBoundEffects.counter
-        assert.ok(bound, "the overflow-only path binds its own identity")
-        const boundKind = resolveOverflowTokenCounter(bound).kind
-
-        // POSITIVE CONTROL, as on the enabled branch: without it this passes even when both
-        // currencies coincide.
-        assert.notEqual(
-            resolveOverflowCounter(disabled, managed(all)).kind,
-            boundKind,
-            "fixture precondition: a fresh managed-view scan WOULD differ",
-        )
-        assert.equal(
-            resolveStepOverflowCounter(state, disabled, managed(all)).kind,
-            boundKind,
-            "no supported config leaves a step identity-less while charges are computed",
-        )
-    })
+    // RETIRED (v1-only): "binds an identity on the OVERFLOW-ONLY path, where updateContextUsage returns early".
+    // v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
+    // N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
+    // `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
+    // the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
+    // (flagged in the removal ledger). Canonical v1 keeps these cases.
 
     it("clears a stale identity before ANY guard can return", () => {
         // Cleared at entry rather than per early-return path: this exercises the FIRST guard,

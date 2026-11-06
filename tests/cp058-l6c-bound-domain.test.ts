@@ -4,10 +4,11 @@ import { spawnSync } from "node:child_process"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import { observe, productionFixture } from "./cp054-production-fixture.js"
-import { getSessionFilePath, saveSessionState } from "../lib/state/persistence.js"
+import { getSessionFilePath } from "../lib/state/persistence.js"
 import { restoreFromPersistence } from "../lib/state/state.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { validateOutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 /**
  * CP-ctx-058 L6c — §5.6 population (e): the `BOUND_V6` → `BOUND_V7` DOMAIN HOP.

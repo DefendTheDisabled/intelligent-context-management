@@ -37,13 +37,21 @@ test("A-1 runtime validation rejects missing function exports and preserves the 
         )
         const script = `
             import assert from "node:assert/strict";
-            const { activateFoundation } = await import(${JSON.stringify(new URL("../lib/host/v2/capability.ts", import.meta.url).href)});
+            // Production registration (necessity N5 retired activateFoundation): owner.register
+            // imports the runtime after Core's handshake and disposes the handle when it fails.
+            const { createIcmV2Owner } = await import(${JSON.stringify(new URL("../lib/host/v2/owner.ts", import.meta.url).href)});
+            const { defaultConfig, deepCloneConfig } = await import(${JSON.stringify(new URL("../lib/config.ts", import.meta.url).href)});
             let disposed = 0;
             const context = { register: async () => ({ dispose: async () => {
                 disposed++;
                 if (${variant === "dispose-error"}) throw new Error("dispose sentinel must not replace runtime cause");
             } }) };
-            const pending = activateFoundation(context, async () => assert.fail("not an inactive capability"));
+            const owner = createIcmV2Owner({ context }, { config: deepCloneConfig(defaultConfig), reader: {},
+                isSubagent: async () => false, enrollmentReady: () => true,
+                hooks: { preRender: async () => {}, project: async () => ({ figure: 0, overTrigger: false }),
+                    floor: async () => ({}), prepared: async () => {} },
+                invalidatePlaceholders() {}, queueDropped() {}, log() {} });
+            const pending = owner.register();
             if (${variant === "valid"}) {
                 const registration = await pending;
                 assert.ok(registration);

@@ -4,7 +4,7 @@ import { productionFixture, observe, cold, message, toolPart } from "./cp054-pro
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { countedContributions } from "../lib/state/staged-queue.js"
-import { createDistillTool } from "../lib/tools/distill.js"
+import { createDistillTool } from "./kernel-tool-context.js"
 
 /**
  * Gate C re-audit 5 C5-B1 — the degraded writer must honor the SURVIVOR decision.

@@ -703,7 +703,10 @@ export function readRecordHistory(
     return decodeRecordFacts(view, mapped, highWater, view.records, "history", applicable).decoded
 }
 
-function certifyRecords(
+/** Decode, then the unchanged complete v1 validator. "population" is the policy read below;
+ * "strict" (no masked-history projection) is the tests' strict oracle,
+ * tests/host-v2-record-oracle.ts (necessity N5 moved its 3.x-unused wrapper there). */
+export function certifyRecords(
     view: CoreView,
     mapped: MappedRows,
     highWater: number,
@@ -717,16 +720,6 @@ function certifyRecords(
         throw new CoreRecordReadRefusal("graph", "graph", error)
     }
     return decoded
-}
-
-/** Strict ordinary-v1 graph read; malformed topology is never silently projected here. */
-export function readRecordGraph(
-    view: CoreView,
-    mapped: MappedRows,
-    highWater = 0,
-    entries: readonly CoreRecordView[] = view.records,
-): RecordGraph {
-    return certifyRecords(view, mapped, highWater, entries, "strict")
 }
 
 /** R-79 application view, then the unchanged complete v1 validator. Never persisted. */

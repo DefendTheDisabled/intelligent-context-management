@@ -15,24 +15,17 @@
  * import from `compress.ts`, `staged-queue.ts`, or `bind.ts`.
  */
 import type {
-    CommitBoundary,
     CompressOutputAuthorityCandidate,
     CompressOutputEffect,
-    CompressionRecordIntegrity,
-    ConsumedBlockEvidence,
     ExactCandidateTopology,
     ExactCandidateTopologyResult,
-    ExactCompressCommitRecordCandidate,
     PlanError,
     RawMessageIndex,
     StagedCompressOperation,
     SurvivingParentBasis,
 } from "./types"
 import { resolvePreserveParents } from "./preserve-parent-resolver"
-import {
-    CANONICAL_SURVIVING_PARENT_BASIS_ORDER,
-    validateExactCompressCommitRecordCandidateTopology,
-} from "./output-authority-candidate-validators"
+import { CANONICAL_SURVIVING_PARENT_BASIS_ORDER } from "./output-authority-candidate-validators"
 
 /**
  * Every input an exact compress's producer decision actually distinguishes. `evidence` is the
@@ -326,50 +319,4 @@ export function candidateTopologiesOverlap(
             .map((effect) => effect.parentMessageId),
     )
     return [...rightRemovable].some((messageId) => leftSurvivingParents.has(messageId))
-}
-
-/** The additional record-shell fields a real bind allocates — supplied directly by a test
- *  fixture here, since this construction path is differential/pure, not wired to bind.ts. */
-export interface ExactCandidateRecordShell {
-    authoredKey: ExactCompressCommitRecordCandidate["authoredKey"]
-    createdBlockId: number
-    anchorMessageId: string
-    storedSummary: string
-    consumedBlocks: ConsumedBlockEvidence[]
-    commit: CommitBoundary
-    integrity: CompressionRecordIntegrity
-    marginallyNewlyOmittedMessageIds?: readonly string[]
-}
-
-/**
- * Addendum §9.3 Lane 3 — "construct and validate an inert `ExactCompressCommitRecordCandidate`
- * ... through a pure/differential export used by tests." Merges a derived topology with a
- * test-supplied record shell into a full candidate, then runs it through the Lane-2 validator
- * before returning it. Never installed, persisted, or fingerprinted against the live
- * `fingerprints.ts` algorithm (deferred — see this module's file header and the Lane-3 report).
- */
-export function buildValidatedExactCandidateRecord(
-    topology: ExactCandidateTopology,
-    shell: ExactCandidateRecordShell,
-    raw?: RawMessageIndex,
-): ExactCompressCommitRecordCandidate {
-    const candidate: ExactCompressCommitRecordCandidate = {
-        kind: "exact-compress",
-        authoredKey: shell.authoredKey,
-        selectedSourceMessageIds: topology.selectedSourceMessageIds,
-        removableMessageIds: topology.removableMessageIds,
-        omittedMessageIds: topology.omittedMessageIds,
-        retainedMessageIds: topology.retainedMessageIds,
-        marginallyNewlyOmittedMessageIds: [...(shell.marginallyNewlyOmittedMessageIds ?? topology.omittedMessageIds)],
-        outputEffects: topology.outputEffects,
-        createdBlockId: shell.createdBlockId,
-        anchorMessageId: shell.anchorMessageId,
-        storedSummary: shell.storedSummary,
-        consumedBlocks: shell.consumedBlocks,
-        preserveEvidence: topology.preserveEvidence,
-        commit: shell.commit,
-        ...shell.integrity,
-    }
-    validateExactCompressCommitRecordCandidateTopology(candidate, raw)
-    return candidate
 }

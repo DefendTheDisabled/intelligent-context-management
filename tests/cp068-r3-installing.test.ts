@@ -5,11 +5,6 @@
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { checkSession, createSessionState, restoreFromPersistence } from "../lib/state/state.js"
-import { saveSessionState } from "../lib/state/persistence.js"
-import { handleSweepCommand } from "../lib/commands/sweep.js"
-import { deepCloneConfig, defaultConfig } from "../lib/config.js"
-import { establishExactAcceptedReading } from "./ordinary-epoch-fixture.js"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts } from "../.c0/packages/core/test/acf/context/suite"
 import { harness, id, row, model, request, usage, type ServicesFixture } from "./host-v2-services-fixture"
@@ -17,52 +12,6 @@ import { createIcmV2Owner } from "../lib/host/v2/owner"
 import { createIcmV2DriverServices } from "../lib/host/v2/driver-services"
 import { readPolicyView } from "../lib/host/v2/policy-view"
 import { createIcmV2State, decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
-import {
-    A, T, addRevision, assistantMessage, compactedTranscript, config, liveState, makeLogger, newSessionId,
-    observe, revisionCount, timedPruneRevision, userMessage,
-} from "./cp068-fixture.js"
-import type { SessionState, WithParts } from "../lib/state/types.js"
-
-const RESET = "Detected compaction - reset stale state"
-const resets = (logger: any): number => logger.events.filter((e: any) => e.message === RESET).length
-const IN_PROGRESS = "Nothing swept: a compaction is in progress; run /icm sweep again when it finishes."
-
-function fullConfig(): any {
-    const c: any = deepCloneConfig(defaultConfig)
-    c.manageNotification = "off"
-    c.compactionAuto = false
-    c.contextAwareness.disabledAgents = []
-    return c
-}
-
-function promptClient(raw: () => WithParts[]) {
-    const prompts: string[] = []
-    const client: any = {
-        prompts,
-        session: {
-            messages: async () => ({ data: raw() }),
-            prompt: async (request: any) => { prompts.push(request?.body?.parts?.[0]?.text ?? "") },
-            get: async () => ({ data: {} }),
-        },
-        tui: { showToast: async () => {} },
-    }
-    return client
-}
-
-function sweep(state: SessionState, logger: any, raw: WithParts[], args: string[] = []) {
-    const client = promptClient(() => raw)
-    return handleSweepCommand({ client, state, config, logger, sessionId: state.sessionId!, messages: raw, args,
-        workingDirectory: "" }).then(() => client.prompts as string[])
-}
-
-async function restoreFresh(sid: string, logger: any, raw: WithParts[]) {
-    const fresh = createSessionState()
-    fresh.sessionId = sid
-    assert.ok(await restoreFromPersistence(fresh, sid, logger, raw), "premise: a sidecar exists")
-    assert.equal(fresh.persistedStateUnreadable, null)
-    await checkSession(fresh, logger, raw)
-    return fresh
-}
 
 /** Same service/reader composition as host-v2-fork-unit-fixture, with a fresh owner per load. */
 async function nativeForkOwner(core: ReturnType<typeof createFake>, h: ServicesFixture) {
@@ -201,34 +150,12 @@ describe("CP-ctx-068 R3 — native fork policy and record retention (T13, T13b, 
     })
 })
 
-describe("CP-ctx-068 R3 — sweep processes a compaction first (T14)", () => {
-    const cases = [
-        { label: "with eligible outputs", bind: "a3", extra: "none", args: [] as string[], swept: true },
-        { label: "with none", bind: "a2", extra: "pre-only", args: [] as string[], swept: false },
-        { label: "refused", bind: "a3", extra: "user-after", args: ["5"], swept: false },
-    ] as const
-    for (const c of cases) {
-        it(`T14 ${c.label}: the given state processes the compaction; a restore does not resurrect it`, async () => {
-            const sid = newSessionId("t14")
-            const t = compactedTranscript(sid, { post: c.extra !== "pre-only" })
-            const raw = c.extra === "user-after" ? [...t.storage, userMessage(sid, "u4", 300)] : t.storage
-            const logger = makeLogger()
-            const state = liveState(sid)
-            establishExactAcceptedReading(state, c.bind === "a3" ? t.a3 : t.a2, A)
-            await observe(state, c.bind)
-            addRevision(state, "c-old", timedPruneRevision(t.a1, t.storage))
-            assert.equal(await saveSessionState(state, logger, raw), true, "premise: a pre-compaction sidecar")
-            assert.equal(state.lastCompaction, 0, "premise: unprocessed")
-            const prompts = await sweep(state, logger, raw, [...c.args])
-            assert.equal(state.lastCompaction, T, "processed on the state sweep was given")
-            assert.equal("c-old" in state.outputAuthority.outputs.revisions, false)
-            assert.equal("c-new" in state.outputAuthority.outputs.revisions, c.swept, prompts.join(" | "))
-            const fresh = await restoreFresh(sid, logger, raw)
-            assert.equal("c-old" in fresh.outputAuthority.outputs.revisions, false, "no resurrection")
-            assert.equal("c-new" in fresh.outputAuthority.outputs.revisions, c.swept, "the sweep's own marks survive")
-        })
-    }
-})
+// T14 and T14c retired (necessity N3), v1-only, canonical v1 keeps them: "sweep processes a
+// compaction first" and "sweep refuses during an unfinished compaction" drove handleSweepCommand's
+// own checkSession compaction processing and unfinished-summary refusal before its sidecar save.
+// On v2, Core owns compaction rows and settledness: the native sweep commits through Core with an
+// operator author bound to the newest settled row and leaves an unsettled row's outputs out
+// (host-v2-nec-sweep "a call in the running step" and "an unfinished row before a newer user row").
 
 // T14b retired. Its two v1 enrollment-installation controls (sidecar processed before install
 // and saved; no sidecar, no write) went with v1's chat.message enrollment handler. v2 restores on
@@ -237,73 +164,3 @@ describe("CP-ctx-068 R3 — sweep processes a compaction first (T14)", () => {
 // marker writes nothing, and an older/vanished boundary never regresses it". Its /icm control
 // (temporary sidecar restore before the command) went with v1's /icm sidecar restore: the native
 // /icm reads the live owner policy (host-v2-activation "/icm: ... match pinned v1").
-
-describe("CP-ctx-068 sweep refuses during an unfinished compaction (T14c)", () => {
-    /** U stored, S stored but unfinished (step-start only), S's request observed naming A. */
-    async function running(tag: string, s: { finish?: string | null; error?: unknown; observeS?: boolean; ignoredAfter?: boolean }) {
-        const sid = newSessionId(tag)
-        const t = compactedTranscript(sid, { post: false })
-        const S = assistantMessage(sid, "S", 150, { summary: true, parentID: "U", tokens: null, stepFinish: false,
-            finish: s.finish ?? null, ...(s.error !== undefined ? { error: s.error } : {}),
-            tools: [{ id: "S-start", type: "step-start" }] })
-        const raw: WithParts[] = [...t.storage.filter((m) => m.info.id !== "S"), S]
-        if (s.ignoredAfter) {
-            raw.push(userMessage(sid, "ign", 160, [{ id: "ign-text", type: "text", text: "Nothing swept", ignored: true }]))
-        }
-        const logger = makeLogger()
-        const state = liveState(sid)
-        establishExactAcceptedReading(state, t.a2, A)
-        state.outputAuthority.legacyCompressedMessageIds = ["a2"]
-        if (s.observeS !== false) await observe(state, "S")
-        assert.equal(await saveSessionState(state, logger, raw), true)
-        return { sid, raw, logger, state, S }
-    }
-    const savedFloor = async (sid: string, logger: any, raw: WithParts[]) => {
-        const s = createSessionState()
-        s.sessionId = sid
-        assert.ok(await restoreFromPersistence(s, sid, logger, raw))
-        return s
-    }
-
-    it("T14c: sweep refuses and saves nothing; after S finishes, a restart resets", async () => {
-        const { sid, raw, logger, state, S } = await running("t14c", {})
-        const prompts = await sweep(state, logger, raw, ["9"])
-        assert.deepEqual(prompts, [IN_PROGRESS])
-        assert.equal(revisionCount(state), 0)
-        assert.equal(revisionCount(await savedFloor(sid, logger, raw)), 0, "nothing saved")
-        ;(S.info as any).finish = "stop"
-        const before = resets(logger)
-        const fresh = await restoreFresh(sid, logger, raw)
-        assert.equal(resets(logger), before + 1, "no post vote exists, so the restore resets")
-        assert.deepEqual(fresh.outputAuthority.legacyCompressedMessageIds, [])
-    })
-
-    it("T14c control: an ignored line already after S is refused by the owner test", async () => {
-        const { raw, logger, state } = await running("t14ci", { ignoredAfter: true })
-        assert.deepEqual(await sweep(state, logger, raw, ["9"]), [IN_PROGRESS])
-        assert.equal(revisionCount(state), 0)
-    })
-
-    it("T14c control: S failed (error) is no compaction - swept, no reset", async () => {
-        const { sid, raw, logger, state } = await running("t14cf", { error: { name: "MessageAbortedError" } })
-        const prompts = await sweep(state, logger, raw, ["9"])
-        assert.notDeepEqual(prompts, [IN_PROGRESS])
-        assert.ok(revisionCount(state) > 0, prompts.join(" | "))
-        const fresh = await restoreFresh(sid, logger, raw)
-        assert.ok(revisionCount(fresh) > 0)
-    })
-
-    it("T14c control: owner record missing - the existing refusal", async () => {
-        const { raw, logger, state } = await running("t14cm", { observeS: false })
-        const prompts = await sweep(state, logger, raw, ["9"])
-        assert.match(prompts[0] ?? "", /no accepted provider reading/)
-    })
-
-    it("T14c control: S finished before the sweep - processed first, never refused as in progress", async () => {
-        const { raw, logger, state } = await running("t14cd", { finish: "stop" })
-        const prompts = await sweep(state, logger, raw, ["9"])
-        assert.notDeepEqual(prompts, [IN_PROGRESS])
-        assert.equal(state.lastCompaction, T)
-        assert.deepEqual(state.outputAuthority.legacyCompressedMessageIds, [])
-    })
-})

@@ -28,9 +28,9 @@ import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { icmLabelTemplate, commitLabelTemplate, sameLabelTemplate } from "../lib/host/v2/labels"
 import {
     createIcmV2Owner,
-    registerIcmV2Owner,
     type IcmV2OwnerSession,
 } from "../lib/host/v2/owner"
+import { INACTIVE_REPORT, inactiveRegistrationReport } from "../lib/host/v2/capability"
 import { createIcmV2State, encodeIcmV2State, decodeIcmV2State } from "../lib/host/v2/state"
 import { registerTextCompletion, type CompletedText } from "../lib/host/v2/text"
 import { IcmV2CommitRejected, restorePolicyHistory } from "../lib/host/v2/lifecycle"
@@ -609,7 +609,7 @@ test("C-5: first preRender changes the init-only template once, not on every rev
     assert.equal((await context.view(SESSION, { presented: false })).template?.emit, false)
 })
 
-test("C-5: per-plugin ctx identity, API failure, ordinary failure and absent capability", async () => {
+test("C-5: per-plugin ctx identity, API failure and ordinary failure", async () => {
     const h = harness()
     const wrong = harness(h.core, { context: h.core.asOwner("other-plugin") })
     // Part 2: Core binds the register caller to the declared owner identity, so offering the ICM owner
@@ -633,14 +633,10 @@ test("C-5: per-plugin ctx identity, API failure, ordinary failure and absent cap
         }),
         { ok: false, rejected: [{ code: "not-owner" }] },
     )
-    const reports: string[] = []
-    assert.equal(
-        await registerIcmV2Owner(undefined, async (message) => {
-            reports.push(message)
-        }),
-        undefined,
-    )
-    assert.equal(reports.length, 1)
+    // owner.register refuses; activation maps the refusal (necessity N5 retired registerIcmV2Owner;
+    // an absent subsystem is host-v2-activation's "absent/incompatible Core registers none").
+    const refusal = (owner: { register(): Promise<unknown> }) =>
+        owner.register().then(() => assert.fail("registration must be refused"), (cause: unknown) => cause)
     const errorContext: ContextDomain = {
         ...h.core.domain,
         register: async () => {
@@ -648,13 +644,7 @@ test("C-5: per-plugin ctx identity, API failure, ordinary failure and absent cap
         },
     }
     const incompatible = harness(h.core, { context: errorContext })
-    assert.equal(
-        await registerIcmV2Owner(incompatible.owner, async (message) => {
-            reports.push(message)
-        }),
-        undefined,
-    )
-    assert.equal(reports.length, 2)
+    assert.equal(inactiveRegistrationReport(await refusal(incompatible.owner)), INACTIVE_REPORT)
     const failing = harness(h.core, {
         context: {
             ...errorContext,
@@ -663,10 +653,9 @@ test("C-5: per-plugin ctx identity, API failure, ordinary failure and absent cap
             },
         },
     })
-    await assert.rejects(
-        registerIcmV2Owner(failing.owner, async () => {}),
-        /ordinary failure/,
-    )
+    const ordinary = await refusal(failing.owner)
+    assert.match(String(ordinary), /ordinary failure/)
+    assert.equal(inactiveRegistrationReport(ordinary), undefined, "an ordinary failure is a defect, not inactivity")
 })
 
 test("C-5: dispatch all four request hooks, first-process template sync, no ICM budget warning (Core's), and disposal", async () => {

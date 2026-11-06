@@ -3,14 +3,14 @@ import { test } from "node:test"
 import { readFile } from "node:fs/promises"
 import { productionFixture, message, text, toolPart, observe, cold } from "./cp054-production-fixture.js"
 import { handlePromote } from "../lib/commands/promote.js"
-import { createPruneTool } from "../lib/tools/prune.js"
-import { createCompressTool, computeLiveRemoved } from "../lib/tools/compress.js"
-import { createExecuteTool } from "../lib/tools/execute.js"
+import { createPruneTool, createCompressTool, createExecuteTool, SYNC_INPUT_CERTIFICATIONS } from "./kernel-tool-context.js"
+import { computeLiveRemoved } from "../lib/tools/compress.js"
 import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compression.js"
-import { getSessionFilePath, saveSessionState } from "../lib/state/persistence.js"
+import { getSessionFilePath } from "../lib/state/persistence.js"
 import { blockGrantKey } from "../lib/messages/utils.js"
 import { countTokens } from "../lib/token-utils.js"
 import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 async function created() {
     const f = productionFixture()
@@ -142,6 +142,6 @@ test("block-only promote and prune batches each derive one certifying view from 
     assert.equal(snapshots, 1, "one invocation-local certifying supplier, not one per block")
     snapshots = 0
     await prune(f, refs)
-    assert.equal(snapshots, 1, "prune reuses its pre-cache-sync view rather than replaying in the target loop")
+    assert.equal(snapshots, SYNC_INPUT_CERTIFICATIONS + 1, "prune reuses its pre-cache-sync view rather than replaying in the target loop")
     assert.equal("blocks" in f.state.stagedOps[0] && f.state.stagedOps[0].blocks.length, 12)
 })

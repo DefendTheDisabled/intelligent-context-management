@@ -26,7 +26,6 @@ import {
 } from "../lib/state/staged-queue.js"
 import { projectPostInstallState } from "../lib/tools/execute.js"
 import { runDurableMutation } from "../lib/state/mutation-lane.js"
-import { saveSessionState } from "../lib/state/persistence.js"
 import { composeCompressionJournal } from "../lib/state/compress-journal.js"
 import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 import type {
@@ -39,6 +38,7 @@ import type {
     UnboundComposedQueuePlan,
     WithParts,
 } from "../lib/state/types.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 const TEST_XDG = join(tmpdir(), `icm-cb3-floor-${process.pid}-${Date.now()}`)
 // Persistence resolves XDG per call. Do not restore this value: a queued save may still be

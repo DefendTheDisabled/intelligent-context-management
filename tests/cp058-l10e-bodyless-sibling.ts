@@ -37,7 +37,7 @@ import { productionFixture, toolPart } from "./cp054-production-fixture.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { deriveOutputAuthorityCandidate } from "../lib/state/exact-candidate-topology.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
-import { handleSweepCommand } from "../lib/commands/sweep.js"
+import { nativeSweep } from "./native-sweep-fixture.js"
 import { mintCallIdFragment } from "../lib/ref-grammar.js"
 
 /** The `edit` output whose body sweep removes AFTER the compress stages. */
@@ -102,12 +102,12 @@ export async function stageBodylessSiblingRefusal(
     const protectedTools = [...new Set(f.raw.flatMap((m: any) => m.parts)
         .filter((part: any) => part.type === "tool" && part.tool !== "edit")
         .map((part: any) => part.tool))] as string[]
-    await handleSweepCommand({
-        ...f.context,
+    // The native /icm sweep (necessity N3 retired v1's handler from the 3.x line).
+    await nativeSweep({
         state: f.state,
+        logger: f.logger,
         messages: f.raw,
         config: { ...f.config, commands: { ...f.config.commands, protectedTools } },
-        sessionId: f.state.sessionId!,
         args: ["999"],
     })
     assert.equal(f.state.stagedOps.length, 1, "fixture: sweep must not consume the pending compress")

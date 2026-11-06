@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createCompressTool } from "../lib/tools/compress.js"
+import { createCompressTool } from "./kernel-tool-context.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { createSessionState } from "../lib/state/state.js"
 import { compileQueue, prepareStagedQueue, installStagedQueue } from "../lib/state/staged-queue.js"
@@ -15,8 +15,6 @@ import type { ToolRevisionJournal, ToolRevision } from "../lib/state/types.js"
 import {
     getSessionFilePath,
     loadSessionState,
-    saveSessionState,
-    saveCandidateSessionState,
     snapshotPersistedSessionState,
     PERSISTED_VERSION,
 } from "../lib/state/persistence.js"
@@ -36,10 +34,8 @@ import {
     computeOrderedPartIdsFingerprint,
     computeStoredSummaryFingerprint,
 } from "../lib/state/fingerprints.js"
-import {
-    deriveExactCandidateTopology,
-    buildValidatedExactCandidateRecord,
-} from "../lib/state/exact-candidate-topology.js"
+import { deriveExactCandidateTopology } from "../lib/state/exact-candidate-topology.js"
+import { buildValidatedExactCandidateRecord } from "./exact-candidate-record-fixture.js"
 import { buildHistoricalV6AuthorityMigrationCandidate } from "../lib/state/output-authority-historical-migration-candidate.js"
 import {
     validateOutputAuthorityCandidateGraph,
@@ -579,7 +575,7 @@ describe("CP054 P4 candidate sidecar transaction", () => {
             assert.equal(decodeCandidateV7(io.disk(), []).persistedVersion, 7)
         })
     }
-    it("serial candidate races reject stale source; same-lane queued/current v6 writers cannot overwrite", async () => {
+    it("serial candidate races reject stale source", async () => {
         const state = createSessionState()
         state.sessionId = `ses_p4_${++transactionId}`
         const old = historicalV6Snapshot()
@@ -587,14 +583,12 @@ describe("CP054 P4 candidate sidecar transaction", () => {
         const io = memoryStorage(bytes)
         const a = new CandidateSidecarTransaction(bytes, [])
         const b = new CandidateSidecarTransaction(bytes, [])
-        // The fourth racer was v1's `savePersistedSessionState` (removed from the 3.x line); it is
-        // now the live explicit-candidate writer, queued in the same lane with a VALID candidate,
-        // so its refusal is the publication fence's doing, not a malformed payload.
+        // v1's same-lane sidecar writers (`saveCandidateSessionState`, then `saveSessionState`) also
+        // raced here and met the publication fence; both left the 3.x line with the sidecar save side
+        // (CP-ctx-074 S-31; necessity N1/N3), so only the two publications race.
         const results = await Promise.all([
             a.publish(state.sessionId, io.storage),
             b.publish(state.sessionId, io.storage),
-            saveSessionState(state, logger, []),
-            saveCandidateSessionState(state.sessionId, snapshotPersistedSessionState(state), logger, []),
         ])
         assert.equal(results[0].status, "published")
         assert.deepEqual(results[1], {
@@ -603,8 +597,6 @@ describe("CP054 P4 candidate sidecar transaction", () => {
             backup: "backup-2",
             installable: false,
         })
-        assert.deepEqual(results.slice(2), [false, false])
-        assert.equal(await saveSessionState(state, logger, []), false)
         assert.equal(b.snapshot().memory, undefined)
         assert.equal(decodeCandidateV7(io.disk(), []).persistedVersion, 7)
     })

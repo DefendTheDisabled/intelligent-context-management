@@ -1,8 +1,7 @@
 /** CP065 reset + stored delivery: actual peer handlers, one composer, one shared compaction test. */
 import assert from "node:assert/strict"
 import { beforeEach, describe, it } from "node:test"
-import { handleReset } from "../lib/commands/reset"
-import { handleInitManagement } from "../lib/commands/init-management"
+import { handleReset } from "./kernel-tool-context"
 import { deepCloneConfig, defaultConfig } from "../lib/config"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
 import { findLatestCompletedCompaction } from "../lib/state/compaction-timestamp"
@@ -17,7 +16,6 @@ import { __resetLanesForTests } from "../lib/state/mutation-lane"
 import type { NoticeStoreInput } from "../lib/request-context"
 import { createTestSessionState } from "./ordinary-epoch-fixture"
 import { withLegacyProtection } from "./legacy-protection-fixture"
-import { reconcileInitControlRecord } from "../lib/state/init-control"
 
 const SES = "ses_cp065_reset_delivery"
 const CALL = "call_reset_delivery"
@@ -123,8 +121,9 @@ function setup() {
     const prepare = async (responseID: string, messages: any[]) => {
         // Explicit retained peer-policy/composer case. No native lifecycle, floor or first-sight
         // ordering is inferred from this sequence; those use the native joined fixtures.
+        // The init-management row (QF-4) left the 3.x line (necessity recheck N4); the native
+        // lifecycle repairs that invoker. The reset row and first-presentation check remain.
         reconcileResetInvoker(state, logger, messages, undefined, "prompt")
-        reconcileInitControlRecord(state, messages, logger)
         checkResetFirstPresentation(state, config, logger, messages, "prompt")
         const before = writes.length
         await handler(
@@ -196,62 +195,15 @@ describe("CP065 merged reset disclosures through the stored composer", () => {
         assert.equal(state.noticeDelivery.management, null)
         assert.equal(state.resetActive, false)
     })
-    it("one undo removes init-management, reset and their notice: the real row order stores WORK plus the disclosure", async () => {
-        const { state, config, writes, prepare } = setup()
-        config.contextAwareness.thresholds.managementPhase = 95
-        const initPart: any = {
-            id: "p_init",
-            type: "tool",
-            tool: "bash",
-            callID: "call_init_delivery",
-            state: {
-                status: "completed",
-                input: { command: "icm-cmd init-management" },
-                output: "entered",
-                title: "init",
-                metadata: {},
-            },
-        }
-        const initial = [user(), assistant("a_init", [initPart])]
-        const result = await handleInitManagement({
-            client,
-            state,
-            config,
-            logger,
-            sessionId: SES,
-            messages: initial,
-            invoker: {
-                kind: "tool-call",
-                messageId: "a_init",
-                partId: "p_init",
-                callId: "call_init_delivery",
-            },
-        })
-        assert.equal(result.success, true, result.message)
-        const method = await start(state, config)
-        await prepare("r_retarg", [...initial, assistant("a_reset", [resetPart(method)])])
-        assert.ok(state.initControlRecord, "real init record")
-        assert.ok(
-            state.resetCarrier && !state.resetCarrier.presentationPending,
-            "real reset settled",
-        )
-        assert.ok(state.noticeDelivery.successfulKeys.management, "successful entry notice")
-        const before = writes.length
-        const notice = await prepare("r_both_undone", [
-            user("u_after_undo"),
-            assistant("a_reading"),
-        ])
-        assert.equal(writes.length, before + 1)
-        assert.ok(notice.text.includes("ICM · WORK PHASE"))
-        assert.ok(notice.text.includes(INVOKER_GONE))
-        assert.ok(!notice.text.includes("MANAGEMENT PHASE · cycle"))
-        assert.ok(!notice.text.includes("<context-topology>"))
-        assert.ok(!notice.text.includes(AVAILABLE))
-        assert.equal(state.contextAwareness.managementPhaseActive, false)
-        assert.equal(state.initControlRecord, null)
-        assert.equal(state.resetActive, false)
-        assert.equal(state.noticeDelivery.management, null)
-    })
+    // RETIRED (v1-only): "one undo removes init-management, reset and their notice: the real row
+    // order stores WORK plus the disclosure". It needs the init-control record to survive reset
+    // and QF-4's init-management row (`reconcileInitControlRecord`) to close the phase; 3.x reset
+    // retires that record when it persists its candidate (CP-ctx-074 S-31) and the row left with
+    // the v1 repair set. Native cover: host-v2-native-commands "native reset: real handler and
+    // Core writer retire the control and settle only earned cycle history", host-v2-m1c "T-LIFE:
+    // revert repairs only deleted invoker; records die with author, policy history stays"; the
+    // invoker-gone disclosure itself is the loop below.
+
     for (const cause of ["protocol-not-presented", "invoker-gone"] as const) {
         it(`${cause}: exact peer disclosure stores once, no E.12 beside it, then the ordinary later trigger remains available`, async () => {
             const { state, config, writes, prepare } = setup()

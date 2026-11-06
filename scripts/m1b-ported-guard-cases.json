@@ -176,29 +176,9 @@
         "expect": "killed"
     },
     {
-        "id": "I7-distill-prepared-resync",
-        "file": "lib/tools/distill.ts",
-        "from": "if (!policyView) syncToolCache",
-        "to": "syncToolCache",
-        "count": 1,
-        "tests": ["tests/host-v2-semantics.test.ts"],
-        "pattern": "^I7 body staging preserves prepared-clock cache steps",
-        "expect": "killed"
-    },
-    {
-        "id": "I7-prune-prepared-resync",
-        "file": "lib/tools/prune-shared.ts",
-        "from": "if (!policyView) syncToolCache",
-        "to": "syncToolCache",
-        "count": 1,
-        "tests": ["tests/host-v2-semantics.test.ts"],
-        "pattern": "^I7 body staging preserves prepared-clock cache steps",
-        "expect": "killed"
-    },
-    {
         "id": "G5-first-block-prune-basis",
         "file": "lib/tools/prune-shared.ts",
-        "from": "policyView?.retainQueueBasis?.()",
+        "from": "policyView.retainQueueBasis()",
         "to": "void policyView",
         "count": 2,
         "occurrence": 0,

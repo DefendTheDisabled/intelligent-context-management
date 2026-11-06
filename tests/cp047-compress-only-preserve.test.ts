@@ -34,10 +34,9 @@ import {
     establishTestOrdinaryEpoch,
     TEST_EXACT_READING,
 } from "./ordinary-epoch-fixture.js"
-import { createCompressTool } from "../lib/tools/compress.js"
+import { createCompressTool } from "./kernel-tool-context.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { assignMessageRefs } from "./message-refs-fixture.js"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { rm } from "node:fs/promises"
 import { tmpdir } from "os"
@@ -49,8 +48,6 @@ process.env.XDG_DATA_HOME = TEST_XDG
 after(async () => {
     await rm(TEST_XDG, { recursive: true, force: true })
 })
-before(() => __setPhysicalWriteForTests(async () => {}))
-after(() => __setPhysicalWriteForTests(null))
 
 const SES = "ses_cp047_compress_only"
 

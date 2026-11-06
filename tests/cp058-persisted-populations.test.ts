@@ -16,9 +16,9 @@ import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-cto
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import {
     getSessionFilePath,
-    saveCandidateSessionState,
     snapshotPersistedSessionState,
 } from "../lib/state/persistence.js"
+import { writeV7Sidecar } from "./v7-sidecar-writer.js"
 import {
     buildOrdinaryCounterEpoch,
     hasLegacyOrdinaryArithmetic,
@@ -271,7 +271,7 @@ async function writeSession(descriptor: OrdinaryBodyCounterDescriptor, registry:
         counterEpoch: epoch,
         epochTotals: { [epoch]: { manageTokenCounter: 11, totalManageTokens: 222 } },
     } as any
-    await saveCandidateSessionState(
+    await writeV7Sidecar(
         state.sessionId,
         snapshotPersistedSessionState(state),
         noopLogger, [])
@@ -374,12 +374,13 @@ function keyPaths(value: unknown, prefix = "", out: string[] = []): string[] {
  * Named so both sides of every comparison below are reached the same way: a writer is an argument,
  * never an ambient import on one side and a bundle on the other.
  */
-// `savePersistedSessionState` left the 3.x line with v1's save side; this build's runtime writer of an
-// explicit candidate is `saveCandidateSessionState` (same serializer, same per-session lane). The
-// old builds `loadWriterAt` returns still export the old name, so this build is adapted to it.
+// `savePersistedSessionState` and then `saveCandidateSessionState` left the 3.x line with v1's save
+// side (CP-ctx-074 S-31); this build's explicit-candidate writer is the `writeV7Sidecar` fixture (same
+// serializer, same per-session lane, same sidecar path). The old builds `loadWriterAt` returns still
+// export the old name, so this build is adapted to it.
 const THIS_BUILD_WRITER = {
     savePersistedSessionState: (sessionId: string, candidate: any, logger: any, options: { raw: readonly WithParts[] }) =>
-        saveCandidateSessionState(sessionId, candidate, logger, options.raw),
+        writeV7Sidecar(sessionId, candidate, logger, options.raw),
     snapshotPersistedSessionState,
 }
 

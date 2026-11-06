@@ -2,8 +2,7 @@ import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection.js"
 import { activeOutputFor, buildManagementActiveView } from "../lib/messages/target-classification.js"
-import { checkSession, createSessionState, ensureSessionInitialized } from "../lib/state/state.js"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
+import { createSessionState } from "../lib/state/state.js"
 import type { ActiveRepresentationTable, WithParts } from "../lib/state/types.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 
@@ -14,9 +13,8 @@ import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
  * SENTINEL branch that a happy-path caller never reaches, and that branch is the reason
  * the function exists. `resolveQueueCurrencyIdentity` must carry an empty reading identity
  * rather than scan; `activeOutputFor` must return `absent` rather than `undefined`; and
- * `ensureSessionInitialized` must THROW on a refused sidecar even on its early-return path,
- * because tools reach it as their safety net and that refusal is what makes them fail closed
- * rather than manage a conversation ICM cannot account for.
+ * `checkSession` must reset only on a newer compaction. (v1's tool-time initializer and its
+ * refused-sidecar throw left the 3.x line; see the note at the end of this file.)
  */
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
@@ -236,115 +234,12 @@ describe("buildManagementActiveView / activeOutputFor", () => {
     })
 })
 
-describe("checkSession", () => {
-    before(() => __setPhysicalWriteForTests(async () => {}))
-    after(() => __setPhysicalWriteForTests(undefined as any))
+// RETIRED (v1-only, necessity N3): describe "checkSession" tested v1's compaction check and its
+// sidecar save. 3.x resets through lifecycle.ts resetCompactedPolicy (host-v2-compaction,
+// cp058-l10e-producer-memo); canonical v1 keeps these cases.
 
-    function seededState() {
-        const state = createSessionState()
-        state.sessionId = "ses_test"
-        seedCurrentOutputRepresentation(state, { callId: "c-old" })
-        state.lastCompaction = 100
-        return state
-    }
-
-    it("resets on a compaction newer than the one already recorded", async () => {
-        const state = seededState()
-        await checkSession(state, noopLogger, [
-            assistantMessage("a1", 150),
-            ...compactionMessage("sum1", 500),
-        ])
-
-        assert.equal(state.lastCompaction, 500, "advances to the observed compaction")
-        assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 0, "stale management state was reset")
-    })
-
-    it("does not reset when the newest compaction is not newer than the recorded one", async () => {
-        // The negative control, and the one that matters: re-observing the SAME compaction on
-        // every subsequent step must not re-reset the session. A `>=` here would wipe live
-        // management state on every step for the rest of the session.
-        const state = seededState()
-        await checkSession(state, noopLogger, compactionMessage("sum1", 100))
-
-        assert.equal(state.lastCompaction, 100)
-        assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 1, "live state survives a re-observation")
-    })
-
-    it("leaves the step count untouched on both branches (CP-ctx-051 §4.4)", async () => {
-        // CP-ctx-051 §4.4: `checkSession` no longer computes `currentStep` — a view-dependent
-        // chronology cannot be derived here because compaction detection runs BEFORE required
-        // raw-dependent migration and boundary-1 compression certification. The count moved to
-        // the transform's pre-accounting snapshot stage (`state.currentStep = countSteps(...)`,
-        // pinned to run after `deriveCurrentCompressionSnapshot` by
-        // context-accounting-bootstrap.test.ts's "pins the full material transform order"
-        // test). `checkSession` keeps ONLY compaction detection and reset; neither that logic
-        // nor `resetOnCompaction` (lib/state/utils.ts) touches `currentStep`, on either branch.
-        const withStep = (id: string, created: number): WithParts =>
-            assistantMessage(id, created, [{ type: "step-start" }])
-
-        const noCompaction = seededState()
-        await checkSession(noCompaction, noopLogger, [withStep("a1", 150), withStep("a2", 160)])
-        assert.equal(noCompaction.currentStep, 0, "untouched without a compaction")
-
-        const withCompaction = seededState()
-        await checkSession(withCompaction, noopLogger, [
-            ...compactionMessage("sum1", 500),
-            withStep("a2", 600),
-        ])
-        assert.equal(withCompaction.lastCompaction, 500)
-        assert.equal(withCompaction.currentStep, 0, "untouched after a compaction reset too")
-    })
-})
-
-describe("ensureSessionInitialized", () => {
-    it("refuses an already-initialized session whose persisted state was rejected", async () => {
-        // §4.12 row 4, on the EARLY-RETURN path. Tools call this as their safety net, so this
-        // throw is what makes them fail closed rather than operate from an empty restore on a
-        // conversation ICM cannot account for. A guard placed only on the fresh-restore path
-        // would leave every tool call after the refusal silently unguarded.
-        const state = createSessionState()
-        state.sessionId = "ses_same"
-        state.persistedStateUnreadable = "sidecar failed validation"
-
-        await assert.rejects(
-            () => ensureSessionInitialized(state, "ses_same", noopLogger, []),
-            /sidecar failed validation/,
-        )
-    })
-
-    it("returns without re-initializing when the session already matches", async () => {
-        // The positive control for the case above: the same early-return path, differing only
-        // by the refusal flag, must be a cheap no-op that preserves live state.
-        const state = createSessionState()
-        state.sessionId = "ses_same"
-        seedCurrentOutputRepresentation(state, { callId: "c-live" })
-
-        await ensureSessionInitialized(state, "ses_same", noopLogger, [])
-
-        assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 1, "live state was not reset")
-        assert.equal(state.sessionId, "ses_same")
-    })
-
-    it("initializes a fresh session but leaves the step count untouched (CP-ctx-051 §4.4)", async () => {
-        // CP-ctx-051 §4.4: the second `currentStep` recompute this CP names explicitly —
-        // `ensureSessionInitialized` used to derive it at `state.ts:352`, BEFORE
-        // `restoreFromPersistence`, against post-reset/pre-restore state whose flat set was
-        // still empty. That was transient-but-wrong even before this CP; the required
-        // disposition is to stop deriving a chronology from the migration-only transient here.
-        // The site was deleted rather than moved: `resetSessionState` seeds `currentStep: 0`
-        // and nothing in this function re-derives it, supplied messages or not. The real,
-        // view-correct count is produced later by the transform's pre-accounting snapshot
-        // stage, pinned by context-accounting-bootstrap.test.ts (see the sibling `checkSession`
-        // test above for the exact pinned ordering).
-        const state = createSessionState()
-        seedCurrentOutputRepresentation(state, { callId: "c-stale-from-another-session" })
-
-        await ensureSessionInitialized(state, `ses_fresh_${Date.now()}`, noopLogger, [
-            assistantMessage("a1", 100, [{ type: "step-start" }]),
-        ])
-
-        assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 0, "prior session state was cleared")
-        assert.equal(state.currentStep, 0, "left at the reset default — not derived here")
-        assert.equal(state.persistedStateUnreadable, null, "a missing sidecar is not a refusal")
-    })
-})
+// CP-ctx-074 S-31 (necessity recheck N1): v1's tool-time `ensureSessionInitialized` is removed from the 3.x
+// line with the sidecar branches it served; its three cases stay in canonical v1. A v2 tool reads its
+// session through the records bridge, which fails closed: host-v2-tool-bridge "C-7 failed execute read
+// is pre-install refusal, keeps queue and settles retry protection", and region-persistence-v6's
+// CoreRecordReadRefusal cases. Session state is the owner's (host-v2-activation enrollment cases).

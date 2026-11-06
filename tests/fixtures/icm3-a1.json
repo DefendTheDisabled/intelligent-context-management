@@ -29201,6 +29201,11 @@
                 "labelTemplateHash": null,
                 "importedCompanions": []
               }
+            },
+            "delta": {
+              "total": 28,
+              "pre": 0,
+              "post": 28
             }
           }
         },

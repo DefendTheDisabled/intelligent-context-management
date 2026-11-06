@@ -8,7 +8,7 @@ import {
     insertManagementContext,
 } from "../lib/messages/inject.js"
 import { handleContextStatus } from "../lib/commands/context-status.js"
-import { handleInitManagement } from "../lib/commands/init-management.js"
+import { handleInitManagement } from "./kernel-tool-context.js"
 import { buildQueuedProjectionLines } from "../lib/tools/queue-result.js"
 import { enterCapacityPhaseOnFigure, updateContextUsage } from "../lib/hooks.js"
 import { createSessionState } from "../lib/state/state.js"

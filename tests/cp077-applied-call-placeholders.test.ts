@@ -15,7 +15,7 @@ import { appliedCallKey, deriveAppliedCallIndex, withAppliedCallPlaceholders, ap
 import { candidateCommitSurvival } from "../lib/state/output-authority-candidate-render"
 import { computeOrderedPartIdsFingerprint } from "../lib/state/fingerprints"
 import { applyManagement } from "../lib/messages/apply-management"
-import { saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence"
+import { snapshotPersistedSessionState } from "../lib/state/persistence"
 import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation"
 import { resolveRemovedMassRepresentation, computeLiveRemoved } from "../lib/tools/compress"
 import { renderIcmSystemPrompt } from "../lib/hooks"
@@ -32,14 +32,14 @@ import { renderSystemPrompt, processConditionals } from "../lib/prompts"
 import { MODE_OPTIMIZE } from "../lib/prompts/_codegen/mode-optimize.generated"
 import { ASSESSMENT_CHECKPOINT_PROTOCOL } from "../lib/prompts/_codegen/assessment-checkpoint-protocol.generated"
 import { validateCompressArgs, isAppliedCallPlaceholder } from "../lib/tools/compress-utils"
-import { createPruneTool } from "../lib/tools/prune"
-import { createCompressTool } from "../lib/tools/compress"
+import { createPruneTool, createCompressTool } from "./kernel-tool-context"
 import { handleQueueClear } from "../lib/commands/queue-clear"
 import { closeOrdinaryManagementPhase } from "../lib/state/phase-lifecycle"
 import { analyzeTokens } from "../lib/commands/context"
 import { createCertifiedSiblingPresenter, createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation"
 import { defaultConfig, deepCloneConfig, validateConfigTypes, hostAgentPermissions, getConfig } from "../lib/config"
 import { beforeCp077, CP077_INSERTION } from "./cp077-prompt-fences"
+import { saveSessionState } from "./v1-sidecar-save"
 
 const cp = appliedSummaryPlaceholder(1)
 const dp = APPLIED_DISTILLATION_PLACEHOLDER
@@ -478,7 +478,7 @@ describe("CP077 E1 — application and presentation", () => {
                 const args = { topic: "successor", content: { startId: "b1", endId: "b1",
                     summary: action === "carry" ? `Retained evidence (b1)\n` : SUMMARY },
                     ...(action === "replace" ? { replace: ["b1"] } : {}) }
-                const { createCompressTool } = await import("../lib/tools/compress")
+                const { createCompressTool } = await import("./kernel-tool-context")
                 const result: any = await createCompressTool(f.context).execute(args, f.callContext("compress-author", "compress-second"))
                 assert.ok(!result?.isError, JSON.stringify(result))
             }

@@ -6,12 +6,11 @@ import { deriveCurrentCompressionSnapshot } from "../lib/messages/apply-manageme
 import { analyzeTokens, handleContextCommand } from "../lib/commands/context.js"
 import { handleStatsCommand } from "../lib/commands/stats.js"
 import { handleHelpCommand } from "../lib/commands/help.js"
-import { buildUnrenderableBlocksWarning } from "../lib/state/compress-journal.js"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
-import { saveSessionState } from "../lib/state/persistence.js"
 import { seedCurrentLegacyBlocks, seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import { witnessNativeForkUnit } from "./host-v2-fork-unit-fixture.js"
+import { saveSessionState } from "./v1-sidecar-save.js"
 
 const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
 
@@ -194,13 +193,10 @@ describe("CP-ctx-051 lane E — truthful human surfaces", () => {
         )
     })
 
-    it("the unrenderable warning distinguishes exact restoration from legacy residual", () => {
-        const text = buildUnrenderableBlocksWarning([1, 4])
-        assert.match(text, /b1, b4/)
-        assert.match(text, /source messages return/)
-        assert.match(text, /may keep source messages omitted without its summary/)
-        assert.match(text, /Nothing is deleted/)
-    })
+    // RETIRED (v1-only): "the unrenderable warning distinguishes exact restoration from legacy
+    // residual". Its text builder, `buildUnrenderableBlocksWarning`, had no 3.x caller: v1's
+    // transform drained `pendingUnrenderableBlockIds` into that operator warning, and 3.x has no
+    // drain (necessity recheck N4; flagged for parity in the removal ledger). Canonical v1 keeps it.
 
     it("native forks carry or drop whole units, without a v1 reduced-carry/view-repair toast", async () => {
         // CP074 §2.13 retires v1 custody. Exercise the replacement guarantee in both directions;

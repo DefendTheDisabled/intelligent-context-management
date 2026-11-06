@@ -13,12 +13,12 @@ import { createSessionState } from "../lib/state/state.js"
 import { LEGACY_BODY_PROFILE_ID } from "../lib/state/ordinary-counter-epoch.js"
 import { epochBodyDescriptor } from "../lib/state/ordinary-accounting.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
-import { createExecuteTool } from "../lib/tools/execute.js"
+import { createExecuteTool } from "./kernel-tool-context.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import {
     A, B, accept, asEnrolled, assistantMessage, config, liveState, makeLogger, newSessionId, observe,
-    promptClient, relationOf, revisionCount, runSweep, saveAndRestore, toolPart, userMessage,
+    promptClient, relationOf, revisionCount, saveAndRestore, toolPart, userMessage,
 } from "./cp068-fixture.js"
 import type { SessionState, WithParts } from "../lib/state/types.js"
 
@@ -239,19 +239,10 @@ describe("CP-ctx-068 R1 - explicit execute after a resume (T7, T7b)", () => {
     })
 })
 
-describe("CP-ctx-068 Sweep - admission against the installed binding, and its count (T15)", () => {
-    for (const hold of [true, false]) {
-        it(`T15 cold sweep on a resumed reading ${hold ? "with" : "without"} a restored hold: applies and arms the hold`, async () => {
-            const old = await oldProcess("legacy", { hold })
-            const fresh = await resume(old)
-            assert.equal(fresh.contextAwareness.lastTokenCount !== null, hold, "premise: the hold restores the count")
-            const prompts = await runSweep(fresh, old.logger, old.resumed)
-            assert.ok("c-b1" in fresh.outputAuthority.outputs.revisions, `sweep applied: ${prompts.join(" | ")}`)
-            assert.equal(fresh.contextAwareness.postManagementBaseline?.active, true, "the post-sweep hold armed")
-            assert.equal(fresh.acceptedReadingBinding?.reading.messageId, "b1")
-            assert.equal(fresh.ordinaryCounterEpoch, old.epoch)
-        })
-    }
-})
+// RETIRED (necessity N3), v1-only, canonical v1 keeps it: "CP-ctx-068 Sweep - admission against
+// the installed binding, and its count (T15)" drove handleSweepCommand's v1 owner admission and
+// count seeding on a sidecar-resumed reading. On v2 a resumed session's sweep waits for this
+// process's first preparation (host-v2-activation "C-33 /icm: a managed session this process has
+// not prepared"), and the kernel's accepted reading prices it (host-v2-nec-sweep).
 
 export { createSessionState }

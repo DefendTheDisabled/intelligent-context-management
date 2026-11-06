@@ -19,7 +19,8 @@ import {
     commitFinishedGraph,
     type FinishedGraph,
 } from "../lib/host/v2/records/compile"
-import { authoredAt, readRecordGraph } from "../lib/host/v2/records/read"
+import { authoredAt } from "../lib/host/v2/records/read"
+import { readRecordGraph } from "./host-v2-record-oracle"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
 import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"

@@ -32,7 +32,7 @@ import { createSessionState } from "../lib/state/state.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
-import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
 import {
     buildOverflowReplacementNotice,
     projectOverflow,
@@ -539,41 +539,12 @@ describe("CP-ctx-058 L5a §5.3 step 3 — P stays fixed through the step", () =>
 // ================================================================================================
 
 describe("CP-ctx-058 L5a T7 — every overflow ingress binds, or provably does not", () => {
-    it("the overflow-only binder binds with contextAwareness.enabled=false", async () => {
-        const { registry: counters } = await registry()
-        const state = acceptedState(counters)
-        const messages = [assistant(state, "a1", 100, 120_000)]
-        // The enrolled binder must NOT run on this configuration — asserted, so the case cannot
-        // pass because the wrong ingress quietly did the work.
-        updateContextUsage(state, testConfig(false), noopLogger, messages, new Set(), false)
-        // Captured into a LOCAL before asserting. Asserting on the property directly narrows the
-        // property itself to `undefined`, and the compiler cannot see that the call below mutates
-        // it — so the later read types as `never` and the real assertions become unwritable.
-        const beforeOverflowBind = state.overflowBoundEffects.transaction
-        assert.equal(beforeOverflowBind, undefined)
-
-        preflightOverflowAccounting(state, testConfig(false), noopLogger, messages)
-        const tx = state.overflowBoundEffects.transaction
-        assert.ok(tx, "the overflow-only path binds its own transaction")
-        // P = Q here: the base this path writes is a raw provider measurement for the outgoing
-        // model, so the profile justified for the outgoing request is the one it belongs to.
-        assert.equal(tx.currency.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
-        assert.equal(tx.base, 120_000, "the raw-reading rewrite UPDATES the base")
-        assert.equal(state.contextAwareness.lastTokenCountProvenance, "measured")
-    })
-
-    it("the overflow-only binder binds BEFORE the reading scan, so a scanless step still projects", async () => {
-        const { registry: counters } = await registry()
-        const state = acceptedState(counters)
-        // No tokenized assistant at all: the scan installs no reading and returns.
-        const messages = [user(state, "u1", 50, { providerID: "anthropic", modelID: "opus-alias" })]
-        preflightOverflowAccounting(state, testConfig(false), noopLogger, messages)
-        const tx = state.overflowBoundEffects.transaction
-        assert.ok(tx, "a step that installs no reading still has a currency")
-        assert.equal(tx.currency.profile?.profileId, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId)
-        // The pre-scan base is retained, not overwritten by a scan that found nothing.
-        assert.equal(tx.base, 80_000)
-    })
+    // RETIRED (v1-only): "the overflow-only binder binds with contextAwareness.enabled=false" and "the overflow-only binder binds BEFORE the reading scan, so a scanless step still projects".
+    // v1's overflow-only binder, `preflightOverflowAccounting`, left the 3.x line (necessity recheck
+    // N2). 3.x has one binder: `host/v2/accounting.ts` runs `updateContextUsage` with
+    // `contextAwareness.enabled` forced true (phase policy deferred), so an awareness-off session takes
+    // the enrolled binder, whose cases stay. No native test drives awareness-off through the floor
+    // (flagged in the removal ledger). Canonical v1 keeps these cases.
 
     it("the enrolled binder is gated: disabled, no-limit and unenrolled each bind nothing", async () => {
         for (const guard of ["disabled", "no-limit"] as const) {

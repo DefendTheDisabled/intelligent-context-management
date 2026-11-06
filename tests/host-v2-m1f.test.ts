@@ -14,7 +14,6 @@ import { v1N1Oracle } from "./host-v2-m1f-v1"
 import { collectRemovedMass } from "../lib/tools/compress"
 import { isSummaryCompaction } from "../lib/host/v2/source"
 import { isProtectedUserMessage } from "../lib/messages/utils"
-import { isUnfinishedCompactionSummary } from "../lib/state/compaction-timestamp"
 import pin from "../c0-pin.json"
 
 const logger: any = { info() {}, debug() {}, warn() {}, error() {} }
@@ -220,7 +219,6 @@ test("R68 mapper: one unprotected finished As, Core ordinal once, no phantom mar
     assert.equal(summary.info.role, "assistant")
     assert.equal(isSummaryCompaction(summary), true)
     assert.equal(isProtectedUserMessage(summary), false)
-    assert.equal(isUnfinishedCompactionSummary(summary), false)
     assert.deepEqual(
         summary.parts.map((part) => part.type),
         ["text"],

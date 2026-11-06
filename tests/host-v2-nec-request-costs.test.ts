@@ -11,11 +11,12 @@ import type { Logger } from "../lib/logger"
 import { createIcmV2DriverServices } from "../lib/host/v2/driver-services"
 import { createIcmV2Owner } from "../lib/host/v2/owner"
 import { labelGrowthScope } from "../lib/host/v2/accounting"
+import { renderSystemPrompt } from "../lib/prompts"
 import { deriveCurrentCompressionSnapshot } from "../lib/state/current-compression"
 import { buildManagementActiveView } from "../lib/messages/target-classification"
 import type { ContextDomain } from "../lib/host/v2/owner-contract"
 import type { StagedOperation } from "../lib/state/types"
-import { setup, canonical } from "./instruments/icm3-accounting-fixture"
+import { setup, canonical, id, native, request, usage } from "./instruments/icm3-accounting-fixture"
 import { harness } from "./host-v2-services-fixture"
 
 test("R5: projection leaves the floor-only snapshot and correlation copy to the floor's first use", async () => {
@@ -81,6 +82,118 @@ test("R7: with no non-anchor label owed, the label walk visits only the reading'
     reads.length = 0
     assert.deepEqual(labelGrowthScope(anchored, "reading", false).map((m) => m.info.id), ["m1", "m2", "reading"])
     assert.deepEqual(reads, ["0", "1", "2"], "the owed-label case still walks the loaded prefix")
+})
+
+// Recheck finding (outer 8114d03): the helper test above passed with the kernel's call reverted.
+// This one goes through the real projection: with no non-anchor label owed, the kernel's label
+// walk makes no copy of the message prefix up to the reading.
+test("R7: the kernel's label walk copies no message prefix when no non-anchor label is owed", async () => {
+    const t = await setup()
+    const reading = t.reading.assistantMessageID
+    const slice = Array.prototype.slice
+    // A copy of the message list up to the reading, made by the kernel itself or by the label
+    // scope helper. Other prefix copies (the restoration partition's) are not the label walk.
+    let prefixCopies = 0, otherCopies = 0
+    Array.prototype.slice = function (this: any[], ...args: any[]) {
+        const [start, end] = args
+        if (start === 0 && typeof end === "number" && end > 0 && this[end - 1]?.info?.id === reading &&
+            Array.isArray(this[end - 1]?.parts)) {
+            const caller = new Error().stack?.split("\n")[2] ?? ""
+            if (/\bat (kernel|labelGrowthScope) /.test(caller)) prefixCopies++
+            else otherCopies++
+        }
+        return slice.apply(this, args as [number?, number?])
+    } as typeof slice
+    try {
+        // Calibrate the instrument on the owed-label path, which is such a copy.
+        labelGrowthScope({ messages: [{ info: { id: "m1" }, parts: [] }, { info: { id: reading }, parts: [] }] as any,
+            anchorIndex: 1 }, reading, false)
+        assert.equal(prefixCopies, 1, "the instrument sees a prefix copy")
+        prefixCopies = 0
+        await t.project([t.a, t.b, t.r])
+        const frame = t.accounting.getFrame(SESSION)!
+        assert.equal(frame.view.messages[frame.view.anchorIndex]?.info.id, reading,
+            "premise: the kernel's view anchors the reading, so its label walk runs")
+        assert.ok(otherCopies > 0, "negative control: the instrument separates another site's prefix copy")
+        assert.equal(prefixCopies, 0, "the kernel visits the anchored message only")
+    } finally {
+        Array.prototype.slice = slice
+    }
+})
+
+// Recheck §7.3 (outer 8114d03): the input-price cache is carried from preparation to preparation
+// and was never pruned, one key per reading and counter. The instrument finds it by its key shape,
+// JSON [assistantMessageID, revision, counter], since it lives inside the accounting closure.
+test("necw2: a long session's carried input-price cache keeps only the current cuts", async () => {
+    const t = await setup()
+    const caches = new Set<Map<unknown, unknown>>()
+    const set = Map.prototype.set
+    Map.prototype.set = function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
+        if (typeof key === "string" && key.startsWith('["msg_')) {
+            try {
+                const parsed = JSON.parse(key)
+                if (Array.isArray(parsed) && parsed.length === 3 && typeof parsed[2] === "string") caches.add(this)
+            } catch {}
+        }
+        return set.call(this, key, value)
+    } as typeof set
+    const steps = 12
+    try {
+        for (let n = 1; n <= steps; n++) {
+            const name = `step${n}`
+            const before = (await t.fake.domain.view(SESSION, { presented: false })).revision
+            await t.fake.drive.prepared({ sessionID: SESSION, assistantMessageID: id(name), attempt: 0,
+                revision: before, boundary: facts().model, request: request([]) })
+            t.fake.drive.append(native(t.fake.drive.snapshot().clock + 1, name, [{ type: "text", text: `step ${n}` }],
+                { tokens: usage(), time: { created: 300 + 2 * n, completed: 301 + 2 * n } }))
+            t.fake.drive.reading({ assistantMessageID: id(name), tokens: usage() })
+            const reading = (await t.fake.domain.readings(SESSION, {})).find((item) => item.assistantMessageID === id(name))!
+            const head = (await t.fake.domain.view(SESSION, { presented: false })).revision
+            const f = { ...facts(head), reading, capacity: { ...facts().capacity, auto: false } }
+            await t.accounting.preRender(f)
+            await t.accounting.preRender(f) // a retried attempt over the same reading
+            const current = canonical("assistant", id(name), [{ type: "text", text: `step ${n}` }])
+            const sources = new Map(t.sources).set(current, { row: id(name) })
+            await t.accounting.project({ ...f, assistantMessageID: id(`next${n}`), attempt: 0,
+                request: request([t.a, t.b, t.r, current]), sources })
+        }
+    } finally {
+        Map.prototype.set = set
+    }
+    assert.ok(caches.size > 0, "premise: the instrument found the price cache")
+    const largest = Math.max(...[...caches].map((cache) => cache.size))
+    // One counter here: the current reading's key, plus at most the prepared cut's.
+    assert.ok(largest <= 2, `the cache holds ${largest} keys after ${steps} readings`)
+    // The reasoning map is one number per assistant reading, the replay count canonical counting
+    // adds to an encrypted-reasoning message still in the request (v1 reads the same number from
+    // each stored message's step-finish usage). It grows with readings, never with attempts.
+    assert.equal(t.slot.accounting!.reasoning?.size, steps + 1, "one entry per reading (the fixture's own plus each step)")
+})
+
+// Recheck §7.7 (outer 8114d03): the system prompt was re-rendered on every context call (~0.17 ms
+// and a 23K-character string each, measured), though CP §2.4 says it is cached by flags.
+test("necw2: the system prompt renders once per distinct flag set", () => {
+    const flags = { prune: true, distill: false, compress: true, executeManagement: true, contextAwareness: true,
+        modeCompact: true, taskCompressAnchored: true }
+    const replace = String.prototype.replace
+    let calls = 0
+    String.prototype.replace = function (this: string, ...args: any[]) {
+        calls++
+        return (replace as any).apply(this, args)
+    } as typeof replace
+    let first: string, second: string, other: string, rendering: number, reuse: number, change: number
+    try {
+        first = renderSystemPrompt({ ...flags }); rendering = calls; calls = 0
+        second = renderSystemPrompt({ ...flags }); reuse = calls; calls = 0
+        other = renderSystemPrompt({ ...flags, compress: false }); change = calls
+    } finally {
+        String.prototype.replace = replace
+    }
+    assert.ok(rendering > 0, "calibration: a first render runs the conditional pass")
+    assert.equal(reuse, 0, "the same flags reuse the rendered prompt")
+    assert.equal(second, first)
+    assert.ok(change > 0, "a flag change renders again")
+    assert.notEqual(other, first)
 })
 
 test("R8: a fork child's R-83 check runs on its first warm load and after invalidation, not every step", async () => {

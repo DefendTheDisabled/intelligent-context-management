@@ -157,6 +157,13 @@ export function createIcmV2Accounting(options: {
     }
     const inputPriceKey = (cut: Cut | undefined, counter: OverflowTokenCounter) =>
         JSON.stringify([cut?.assistantMessageID, cut?.revision, counter.kind])
+    const retainPriceCuts = (prices: Preparation["inputPrices"], cuts: readonly (Cut | undefined)[]) => {
+        const kept = new Set(cuts.flatMap((cut) => cut ? [JSON.stringify([cut.assistantMessageID, cut.revision])] : []))
+        for (const key of prices.keys()) {
+            const [messageID, revision] = JSON.parse(key) as [string | null, number | null]
+            if (messageID !== null && !kept.has(JSON.stringify([messageID, revision]))) prices.delete(key)
+        }
+    }
     const inputProof = (facts: NonNullable<RecordsSession["accounting"]>, counter: OverflowTokenCounter) => [...accountingPriceIndex(facts, counter.kind)].flatMap(([revision, price]) => {
         return price.value.inputTransitions?.length ? [revision, price.revision, ...price.value.inputTransitions] : []
     }).join("\0")
@@ -212,6 +219,11 @@ export function createIcmV2Accounting(options: {
             servingModel: state.replayedRequestModel, requestOnly: facts.notices.requestOnly })
         const selected = await readAccountingReading(context, facts.sessionID, facts.reading)
         check(current); prep.facts = facts; prep.selected = selected
+        // Every price lookup is for this preparation's reading or prepared cut (or the cut-free
+        // withholding recovery). An older reading's key is never read again, and a cut that
+        // returns is a cache miss, priced again (necessity recheck: the carried cache grew one key
+        // per reading for the life of the session).
+        retainPriceCuts(prep.inputPrices, [facts.reading, prep.prepared])
         if (facts.reading) slot.accounting!.reasoning?.set(facts.reading.assistantMessageID, facts.reading.tokens.reasoning)
         await prepareOrdinaryDependencies(state, selected)
         check(current)

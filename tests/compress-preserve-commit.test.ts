@@ -27,16 +27,12 @@ import {
     observeTestReadingRequest,
     TEST_EXACT_READING,
 } from "./ordinary-epoch-fixture.js"
-import { createCompressTool } from "../lib/tools/compress.js"
-import { createExecuteTool } from "../lib/tools/execute.js"
-import { createDistillTool } from "../lib/tools/distill.js"
-import { createPruneTool } from "../lib/tools/prune.js"
+import { createCompressTool, createExecuteTool, createDistillTool, createPruneTool } from "./kernel-tool-context.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { PreserveApplicationError } from "../lib/state/staged-queue.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import {
-    __setPhysicalWriteForTests,
     snapshotPersistedSessionState,
 } from "../lib/state/persistence.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
@@ -52,8 +48,6 @@ process.env.XDG_DATA_HOME = TEST_XDG
 after(async () => {
     await rm(TEST_XDG, { recursive: true, force: true })
 })
-before(() => __setPhysicalWriteForTests(async () => {}))
-after(() => __setPhysicalWriteForTests(null))
 
 const SES = "ses_preserve_commit"
 
@@ -210,13 +204,14 @@ function makeClient(messages: any[]): any {
     }
 }
 
-function toolCtx(state: any, messages: any[], config: any): any {
+function toolCtx(state: any, messages: any[], config: any, extra: Record<string, unknown> = {}): any {
     return {
         client: makeClient(messages),
         config,
         workingDirectory: "",
         logger: noopLogger,
         getState: () => state,
+        ...extra,
     }
 }
 
@@ -234,9 +229,9 @@ async function stageCompress(state: any, messages: any[], config: any, preserve?
 }
 
 /** The explicit production caller; `messageID: "a3"` resolves CB-3 to the execute-management part. */
-async function runExecute(state: any, messages: any[], config: any): Promise<string> {
+async function runExecute(state: any, messages: any[], config: any, extra?: Record<string, unknown>): Promise<string> {
     await observeTestReadingRequest(state, "a3", TEST_EXACT_READING)
-    const tool = createExecuteTool(toolCtx(state, messages, config)) as any
+    const tool = createExecuteTool(toolCtx(state, messages, config, extra)) as any
     return tool.execute({}, { sessionID: SES as any, messageID: "a3", ask: async () => {} })
 }
 
@@ -1201,15 +1196,16 @@ describe("CP-ctx-061 item 1 — a queued preserve whose parent leaves the VIEW f
             assert.equal(buildRawMessageIndex(messages).messagesById.has("a1"), true)
             state.lastCompaction = COMPACT_PAST_PARENT
 
+            // 3.x persists through the policy commit (v1 wrote a sidecar; necessity N1/N3).
             let writes = 0
-            __setPhysicalWriteForTests(async () => {
-                writes++
-            })
-            const err = await runExecute(state, messages, config).then(
+            const err = await runExecute(state, messages, config, {
+                commitPolicyGraph: async () => {
+                    writes++
+                },
+            }).then(
                 () => null,
                 (e: any) => e,
             )
-            __setPhysicalWriteForTests(async () => {})
 
             assert.ok(
                 err instanceof PreserveApplicationError,

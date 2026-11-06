@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { preflightOverflowAccounting, updateContextUsage } from "../lib/hooks.js"
+import { updateContextUsage } from "../lib/hooks.js"
 import { resolveStepOverflowCounter } from "../lib/messages/overflow-protection.js"
 import { createOrdinaryCounterRegistry, DEFAULT_PROFILE_REGISTRATIONS } from "../lib/accounting/registry.js"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
@@ -164,7 +164,8 @@ async function stagedPhaseBFixture(
     assert.equal(f.state.stagedOps.length, 1, "fixture: exactly one queued operation")
     updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
     // TWO BINDERS, gated from opposite sides of the same flag, and exactly one binds.
-    if (!enabled) preflightOverflowAccounting(f.state, f.config, f.logger, f.raw)
+    // 3.x has one binder (host/v2/accounting.ts forces awareness on), and no caller passes
+    // enabled=false since v1's overflow-only arms retired (necessity recheck N2).
     const bound = f.state.overflowBoundEffects?.transaction
     assert.ok(bound, `fixture: the ${enabled ? "ENROLLED" : "OVERFLOW-ONLY"} binder bound a transaction`)
     f.state.contextAwareness.lastTokenCount = 19_999

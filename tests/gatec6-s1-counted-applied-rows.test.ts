@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { productionFixture, observe, message, toolPart } from "./cp054-production-fixture.js"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
-import { createPruneTool } from "../lib/tools/prune.js"
+import { createPruneTool } from "./kernel-tool-context.js"
 import { formatTokenCount } from "../lib/ui/utils.js"
 
 /**

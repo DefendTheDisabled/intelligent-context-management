@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { handleSweepCommand } from "../lib/commands/sweep.js"
+import { nativeSweep } from "./native-sweep-fixture.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { createSessionState } from "../lib/state/state.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
@@ -66,22 +66,6 @@ function makeState(suffix: string): any {
     return state
 }
 
-function captureClient(raw: any[]): { client: any; messages: string[] } {
-    const messages: string[] = []
-    return {
-        messages,
-        client: {
-            session: {
-                messages: async () => ({ data: raw }),
-                prompt: async ({ body }: any) => {
-                    messages.push(body.parts[0].text)
-                    return {}
-                },
-            },
-        },
-    }
-}
-
 async function sweep(input: {
     state: any
     config: any
@@ -90,7 +74,8 @@ async function sweep(input: {
 }): Promise<string> {
     // Owning-currency story (b), EXACT. These tests vary sweep protection, not provider
     // provenance, so make the actual last assistant a genuine accepted reading/owner through
-    // the shared CP-ctx-053 fixture path before invoking the production command.
+    // the shared CP-ctx-053 fixture path before invoking the production command: the native
+    // /icm sweep (necessity N3 retired the v1 handler), over a stand-in Core bridge.
     const owner = [...input.messages].reverse().find((entry) => entry.info.role === "assistant")
     if (owner) {
         owner.info.providerID = TEST_EXACT_READING.providerId
@@ -103,19 +88,15 @@ async function sweep(input: {
         }
         await establishExactOwningCurrency(input.state, [owner.info.id], TEST_EXACT_READING)
     }
-    const captured = captureClient(input.messages)
-    await handleSweepCommand({
-        client: captured.client,
+    const { report } = await nativeSweep({
         state: input.state,
         config: input.config,
         logger,
-        sessionId: input.state.sessionId,
         messages: input.messages,
         args: input.args ?? ["100"],
         workingDirectory: "C:/repo",
     })
-    assert.equal(captured.messages.length, 1)
-    return captured.messages[0]
+    return report
 }
 
 class SelectiveDropMap<K, V> extends Map<K, V> {
@@ -170,10 +151,13 @@ describe("CP-ctx-054 L5 sweep protection", () => {
         state.overflowWithheldCallIds.add("withheld")
         const pending = tool("pending")
         pending.state.status = "running"
+        // On v2 a pending tool cannot sit in a settled row: Core stores the step as running, and
+        // the native sweep reports its outputs as in the running step (R-40), not as inoperable.
         const report = await sweep({ state, config: makeConfig((config) => { config.commands.protectedTools = ["write"] }), messages: [
-            openingUser(), message("bodies", "assistant", 2, [tool("withheld"), pending, tool("unknown"), tool("ordinary")]),
+            openingUser(), message("bodies", "assistant", 2, [tool("withheld"), tool("unknown"), tool("ordinary")]),
+            message("running", "assistant", 3, [pending]),
         ] })
-        assert.match(report, /\(skipped: 2 inoperable, 1 unknown \(recent or uncached\)\)/)
+        assert.match(report, /\(skipped: 1 inoperable, 1 unknown \(recent or uncached\), 1 in the running step\)/)
         assert.match(report, /Inoperable outputs have no manageable body or are not terminal; sweep leaves them unchanged\./)
         assert.deepEqual(Object.keys(state.outputAuthority.outputs.revisions), ["ordinary"])
         assert.doesNotMatch(report, /promote/)

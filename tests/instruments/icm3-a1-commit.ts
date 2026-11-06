@@ -9,13 +9,12 @@ import { createIcmV2SessionState } from "../../lib/host/v2/session-state"
 import { defaultConfig } from "../../lib/config"
 import { readPolicyView, type RecordsSession } from "../../lib/host/v2/policy-view"
 import { recordsToolBridge } from "../../lib/host/v2/records/tool-bridge"
-import { commitFinishedGraph } from "../../lib/host/v2/records/compile"
 import { loadIcmV2State } from "../../lib/host/v2/loaded-state"
 import { restorePolicyHistory } from "../../lib/host/v2/lifecycle"
 import { commitLabelTemplate, icmLabelTemplate } from "../../lib/host/v2/labels"
 import { setHostToolBinding, V2_HOST_BINDING } from "../../lib/host/tool-binding"
 import { handlePromote } from "../../lib/commands/promote"
-import { handleSweepCommand } from "../../lib/commands/sweep"
+import { runNativeSweep } from "../../lib/host/v2/sweep"
 import { createCompressTool } from "../../lib/tools/compress"
 import { createPruneTool } from "../../lib/tools/prune"
 import { createDistillTool } from "../../lib/tools/distill"
@@ -290,54 +289,26 @@ export async function compileSpec(spec: CaseSpec, stableIDs = true): Promise<Com
                 })
                 assert.equal(result.success, true, `${label}: ${result.message}`)
             } else if (action.op === "sweep") {
-                const fresh = await prime()
-                const state = slot.policy!
-                // Retained sweep selects/validates/authors its REAL after-part graph.
-                // Its legacy save is isolated by the mandatory preload, never read as
-                // expected state. The Core compilation uses the original fresh basis.
-                await handleSweepCommand({
-                    client: {
-                        ...client,
-                        session: {
-                            ...client.session,
-                            messages: async () => ({ data: fresh.rawMessages }),
-                        },
-                    },
-                    state,
+                await prime()
+                const before = steps.length
+                // The production /icm sweep (lib/host/v2/sweep.ts): v1's selection and valuation,
+                // committed through the same records bridge as the tools, with an operator author.
+                const report = await runNativeSweep({
+                    sessionID,
+                    live: slot.policy!,
+                    args: action.args,
                     config,
                     logger,
-                    sessionId: sessionID,
-                    messages: fresh.rawMessages,
-                    args: action.args,
                     workingDirectory: "",
+                    bridge,
                 })
-                const before = steps.length
-                const finished = await commitFinishedGraph(
-                    core,
-                    sessionID,
-                    slot,
-                    fresh.basis,
-                    {
-                        graph: state.outputAuthority,
-                        regions: state.manage.regionRevisions,
-                        state: { ...slot.ownerState, stats: structuredClone(state.stats) },
-                    },
-                    { kind: "operator" },
-                    {
-                        revalue: async () => ({
-                            state: slot.ownerState,
-                            delta: { total: 0, pre: 0, post: 0 },
-                        }),
-                    },
-                )
-                assert.equal(
-                    finished.result.ok,
-                    true,
-                    `${label}: compiler refused the actual retained sweep`,
-                )
                 assert.ok(
                     steps.slice(before).some((step) => step.input.records.length > 0),
-                    `${label}: sweep produced no record effects`,
+                    `${label}: sweep produced no record effects: ${report}`,
+                )
+                assert.ok(
+                    steps.slice(before).every((step) => step.input.author?.kind === "operator"),
+                    `${label}: the sweep commit is operator-authored`,
                 )
             } else if (action.op === "append") {
                 const row = byID.get(action.row.message.id)

@@ -10,12 +10,9 @@ import type {
 import type { SupersededTarget } from "../state/staged-queue"
 import { blockGrantKey, isBlockRef, parseBlockRef } from "../messages/utils"
 import type { ManageToolContext } from "./types"
-import { syncToolCache } from "../state/tool-cache"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 import { PruneReason, sendPruneNotification } from "../ui/notification"
-import { ensureSessionInitialized } from "../state"
 import { getLastUserMessage } from "../shared-utils"
-import { markPersistPending, saveSessionState } from "../state/persistence"
 import { calculateToolTokenReductions, getCurrentParams } from "../token-utils"
 import { countBody, selectedBodyCounter } from "../state/ordinary-accounting"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
@@ -140,18 +137,16 @@ export async function executePruneOperation(
         )
     }
 
-    // Fetch messages to calculate tokens and find current agent
-    const policyView = await ctx.readPolicyView?.(sessionId)
-    const messagesResponse = policyView?.rawMessages ?? await client.session.messages({ path: { id: sessionId } })
-    const messages: WithParts[] = messagesResponse.data || messagesResponse
+    // Fetch messages to calculate tokens and find current agent: the records bridge's fresh
+    // policy view, which has already synced the tool cache over this population.
+    const policyView = await ctx.readPolicyView(sessionId)
+    const messages: WithParts[] = policyView.rawMessages
 
-    if (!policyView) await ensureSessionInitialized(state, sessionId, logger, messages)
     const compression = deriveCurrentCompressionSnapshot(state, messages)
     const compressionOmittedMessageIds = compression.view.omittedMessageIds
     // Cache valuation already covers the raw tool population. Share that same table with
     // body resolution instead of replaying/materializing the requested subset again.
     const activeView = buildManagementActiveView(state, messages, compression.raw.orderedToolCallIds, undefined, compression)
-    if (!policyView) syncToolCache(state, config, logger, messages, compressionOmittedMessageIds, activeView)
 
     // CP-033 §4.5 — the block domain has its own resolution, its own guards and its own result
     // line. It is NOT folded into the loop below: that loop resolves through `manageableIdMap`
@@ -160,7 +155,7 @@ export async function executePruneOperation(
     // is a fact about a tool output. Reusing it would mean disabling all of them.
     if (blockRefs.length > 0) {
         const result = await stageBlockPrune(ctx, toolCtx, blockRefs, toolName, messages, compression.view.activeBlocks, invokingCallId)
-        policyView?.retainQueueBasis?.()
+        policyView.retainQueueBasis()
         return result
     }
 
@@ -514,7 +509,7 @@ export async function executePruneOperation(
     // §5.3 row 1 — staging (and any supersession it performed) revises the plan. Recomposed ONCE
     // after both records are staged, never per record: the plan is a property of the whole
     // queue, and recomposing between them would price an intermediate state that never renders.
-    policyView?.retainQueueBasis?.()
+    policyView.retainQueueBasis()
     recomposeStagedPlan(state, messages, resolveQueueCurrencyIdentity(state, config, messages))
 
     // Skipped for a region-only call, and that is a determination rather than an omission —
@@ -570,18 +565,8 @@ export async function executePruneOperation(
         resultLines.push(`Skipped: ${s.message}`)
     }
 
-    const result = resultLines.join("\n")
-
-    // Persist the staging mutation directly; staged records themselves are process-local and not
-    // serialized. Awaited + checked (CP-038 §2.14 / DD-61 `required` half): `saveSessionState`
-    // never rejects, so the former `.catch()` was dead code. Staging already applied in memory,
-    // so a failed write must not fail the tool call — surface it and re-arm the coalesced flush.
-    if (!policyView && !(await saveSessionState(state, logger, messages))) {
-        logger.error("Failed to persist state", { sessionId: state.sessionId })
-        markPersistPending(state, "prune-stage-save-failed")
-    }
-
-    return result
+    // Staged records are process-local; v2 saves no sidecar (CP-ctx-074 S-31).
+    return resultLines.join("\n")
 }
 
 /**
@@ -600,7 +585,7 @@ function resolveRegionPruneTargets(
     state: SessionState,
     // AM-7: ONE context for the whole call, never a per-target rescan — and now shared with the
     // scale-mismatch branch above, so a mixed call builds it once. It is assembled from the
-    // array the caller obtained from `client.session.messages`, a storage read, which is what
+    // policy view's raw messages (Core's stored bodies), a storage read, which is what
     // makes the addressability gate inside it real rather than vacuous (see
     // `membershipFromPersistedMessages`).
     context: AsyncRegionContext,
@@ -888,13 +873,6 @@ async function stageBlockPrune(
         resultLines.push(`Skipped: ${entry.message}`)
     }
 
-    const result = resultLines.join("\n")
-
-    if (!ctx.readPolicyView && !(await saveSessionState(state, logger, messages))) {
-        logger.error("Failed to persist state", { sessionId: state.sessionId })
-        markPersistPending(state, "prune-stage-save-failed")
-    }
-
-    return result
+    return resultLines.join("\n")
 }
 import { configuredTool, semanticToolInList } from "../host/tool-binding"

@@ -1,10 +1,8 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { rawIndexFixture } from "./raw-index-fixtures.js"
-import {
-    buildValidatedExactCandidateRecord,
-    deriveExactCandidateTopology,
-} from "../lib/state/exact-candidate-topology.js"
+import { deriveExactCandidateTopology } from "../lib/state/exact-candidate-topology.js"
+import { buildValidatedExactCandidateRecord } from "./exact-candidate-record-fixture.js"
 import type { ExactCandidateTopologyInput } from "../lib/state/exact-candidate-topology.js"
 import { buildOutputAuthorityEvidence } from "../lib/state/output-authority-evidence.js"
 import { OutputAuthorityCandidateError } from "../lib/state/output-authority-candidate-validators.js"

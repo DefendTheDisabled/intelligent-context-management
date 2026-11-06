@@ -33,7 +33,7 @@ import { readFileSync, statSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import path from "node:path"
 import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
-import { createCompressTool } from "../lib/tools/compress.js"
+import { createCompressTool } from "./kernel-tool-context.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")

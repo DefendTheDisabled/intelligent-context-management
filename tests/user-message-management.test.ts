@@ -41,7 +41,8 @@ import assert from "node:assert/strict"
 import { TEST_ORDINARY_EPOCH, TEST_ORDINARY_READING, establishTestAcceptedReading } from "./ordinary-epoch-fixture.js"
 import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
 import { handlePromote } from "../lib/commands/promote.js"
-import { createCompressTool, measureMessageTokensFor } from "../lib/tools/compress.js"
+import { createCompressTool, createExecuteTool } from "./kernel-tool-context.js"
+import { measureMessageTokensFor } from "../lib/tools/compress.js"
 import { projectPostInstallState } from "../lib/tools/execute.js"
 import { bindPreparedQueue } from "../lib/state/bind.js"
 import {
@@ -53,7 +54,6 @@ import {
     deriveCurrentCompressionSnapshot,
 } from "../lib/messages/apply-management.js"
 import {
-    __setPhysicalWriteForTests,
     snapshotPersistedSessionState,
 } from "../lib/state/persistence.js"
 import {
@@ -77,7 +77,6 @@ import {
     stageOperation,
     valueQueueApplication,
 } from "../lib/state/staged-queue.js"
-import { createExecuteTool } from "../lib/tools/execute.js"
 import { getLastUserMessage } from "../lib/shared-utils.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { rm } from "node:fs/promises"
@@ -85,10 +84,8 @@ import { tmpdir } from "os"
 import { join } from "node:path"
 import { withLegacyProtection } from "./legacy-protection-fixture.js"
 
-// STORAGE ISOLATION — DEFENCE IN DEPTH here, not a repair. This file was already isolated by a
-// stronger mechanism: `__setPhysicalWriteForTests` stubs the writer itself (below), so nothing
-// reaches the filesystem at all. The env is set anyway so that a path which bypasses the injected
-// writer — a direct `deleteSessionState`, a directory creation, a read — cannot reach the
+// STORAGE ISOLATION. On 3.x nothing in this file saves a v1 sidecar (necessity N1/N3; v1 also
+// stubbed its writer). The env is set so that a path which reaches storage anyway — a direct `deleteSessionState`, a directory creation, a read — cannot reach the
 // operator's live deployed corpus either. Rationale and the per-call resolution that makes a
 // top-level assignment sufficient: `persistence.ts`, `storageBase()`.
 const TEST_XDG = join(tmpdir(), `icm-usermsg-${process.pid}-${Date.now()}`)
@@ -111,9 +108,6 @@ const noopLogger: any = {
         return noopLogger
     },
 }
-
-before(() => __setPhysicalWriteForTests(async () => {}))
-after(() => __setPhysicalWriteForTests(null))
 
 /**
  * DERIVED from `defaultConfig`, not mirrored by hand (see `cli-gating.test.ts` for the full
@@ -2421,30 +2415,34 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
     }
 
     /** The explicit caller. `messageID: "a2"` resolves CB-3 to the `execute-management` part. */
-    async function runExplicitCaller(state: any, msgs: any[], config: any): Promise<string> {
+    async function runExplicitCaller(state: any, msgs: any[], config: any, commitPolicyGraph?: (input: any) => Promise<void>): Promise<string> {
         const tool = createExecuteTool({
             client: makeClient(msgs),
             config,
             workingDirectory: "",
             logger: noopLogger,
             getState: () => state,
+            ...(commitPolicyGraph ? { commitPolicyGraph } : {}),
         } as any) as any
         return tool.execute({}, { sessionID: SES as any, messageID: "a2", ask: async () => {} })
     }
 
-    /** Captures the persist-BEFORE-install sidecar bytes the explicit caller writes. */
-    async function capturingPersist<T>(run: () => Promise<T>): Promise<{ out: T; persisted: any }> {
-        let captured: string | null = null
-        __setPhysicalWriteForTests(async (_tmp, _file, content) => {
-            captured = content
+    /**
+     * Captures the persist-BEFORE-install candidate the explicit caller commits. On 3.x that is the
+     * projection execute hands Core's commit (S-31); the records bridge persists its
+     * `outputAuthority` graph, region stores and stats. v1 captured the sidecar bytes of the same
+     * projection, which also carried its context-awareness baseline; the baseline assertions below
+     * read that projection, not a Core record.
+     */
+    async function capturingPersist<T>(
+        run: (commitPolicyGraph: (input: any) => Promise<void>) => Promise<T>,
+    ): Promise<{ out: T; persisted: any }> {
+        let captured: any = null
+        const out = await run(async (input: any) => {
+            captured = input.projected
         })
-        try {
-            const out = await run()
-            assert.ok(captured, "FIXTURE GUARD: the caller must have persisted a candidate")
-            return { out, persisted: JSON.parse(captured as unknown as string) }
-        } finally {
-            __setPhysicalWriteForTests(async () => {})
-        }
+        assert.ok(captured, "FIXTURE GUARD: the caller must have persisted a candidate")
+        return { out, persisted: captured }
     }
 
     const exactRecords = (journal: any[]): any[] =>
@@ -2456,7 +2454,7 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
         const state = callerState(msgs, config)
         stageCompress(state, msgs, ["u_A", "a1"], ["c1"])
 
-        const { persisted } = await capturingPersist(() => runExplicitCaller(state, msgs, config))
+        const { persisted } = await capturingPersist((commit) => runExplicitCaller(state, msgs, config, commit))
 
         const live = exactRecords(state.outputAuthority.records)
         assert.equal(live.length, 1, "FIXTURE GUARD: the caller must have bound an exact record")
@@ -2469,8 +2467,8 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
 
         // The persisted candidate is written BEFORE the live mutation, so a defect here survives
         // a restart even when live state is correct. Only the caller reaches this ordering.
-        const saved = exactRecords(persisted.graph.records)
-        assert.equal(saved.length, 1, "FIXTURE GUARD: the sidecar must carry the exact record")
+        const saved = exactRecords(persisted.outputAuthority.records)
+        assert.equal(saved.length, 1, "FIXTURE GUARD: the committed graph must carry the exact record")
         assert.equal(
             saved[0].omittedMessageIds.includes("u_A"),
             false,
@@ -2486,6 +2484,9 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
         // 3,880 (lower bound catches that). Asserting only topology would miss both.
         const baseline = state.contextAwareness.postManagementBaseline
         assert.equal(baseline?.active, true, "a real apply arms the baseline")
+        // Positive control for the all-excluded case's persisted-absence claim below: the same
+        // path on the committed projection IS armed after a real apply.
+        assert.equal(persisted.contextAwareness?.postManagementBaseline?.active, true)
         assert.ok(
             baseline.baselineCount < 200_000,
             "a reduction WAS claimed, so the caller supplied the measurer rather than taking the DD-5 rung",
@@ -2512,8 +2513,8 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
         // Only the message that is current, and no tool targets — nothing survives exclusion.
         stageCompress(state, msgs, ["u_A"], [])
 
-        const { out, persisted } = await capturingPersist(() =>
-            runExplicitCaller(state, msgs, config),
+        const { out, persisted } = await capturingPersist((commit) =>
+            runExplicitCaller(state, msgs, config, commit),
         )
 
         // BLOCK 27 — the count survives, in the measured-outcome line's own noun.

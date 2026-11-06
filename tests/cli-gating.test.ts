@@ -2,9 +2,7 @@ import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
-import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
-import { handleInitManagement } from "../lib/commands/init-management.js"
-import { handleReset } from "../lib/commands/reset.js"
+import { handleInitManagement, handleReset } from "./kernel-tool-context.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { handleQueueClear } from "../lib/commands/queue-clear.js"
 import {
@@ -44,8 +42,6 @@ const createSessionState = (): any => {
 // Paired with the sessionId above: exercise the real persist ORDERING without touching the
 // developer's actual state directory. Installed for the whole file because any handler here
 // may now write.
-before(() => __setPhysicalWriteForTests(async () => {}))
-after(() => __setPhysicalWriteForTests(null))
 
 /**
  * DERIVED from `defaultConfig`, not mirrored by hand. Returns a fresh object each call —
@@ -673,8 +669,16 @@ describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
 
         it("R-03: an active phase with a real prior apply settles exactly one, durably", async () => {
             const state = activePhase(true)
-
-            const result = await handleReset(cmdCtx(state, makeConfig()))
+            // 3.x persists the settled credit in reset's candidate through the native authority
+            // before installing (S-31); v1 marked the coalesced sidecar flush here instead.
+            let candidate: any = null
+            const result = await handleReset({
+                ...cmdCtx(state, makeConfig()),
+                persistCandidate: async (value: any) => {
+                    candidate = value
+                    return true
+                },
+            })
 
             assert.equal(result.success, true)
             assert.equal(
@@ -682,11 +686,10 @@ describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
                 4,
                 "exactly one credit — the retargeted phase's earned cycle, not two and not zero",
             )
-            assert.equal(state.persistPending, true, "the settled credit must survive a restart")
             assert.equal(
-                state.persistPendingReason,
-                "reset-entry-cycle-settlement",
-                "and it is THIS site that marked it — `handleReset` has no other persist mark",
+                candidate?.session.contextAwareness.managementCycleCount,
+                4,
+                "the settled credit must survive a restart: it is in the persisted candidate",
             )
         })
 
