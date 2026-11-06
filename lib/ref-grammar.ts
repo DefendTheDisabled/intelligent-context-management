@@ -328,6 +328,22 @@ const FRAGMENT_NOT_FOUND: CallIdFragmentResolution = { kind: "not-found" }
  * produces exactly that fragment for a stripped ID shorter than six characters ("it mints as
  * itself"); refusing it would publish a ref that can never reach the output that minted it. The
  * empty fragment names nothing.
+ *
+ * A RAW EXACT HIT CAN CAPTURE ANOTHER SIBLING'S MINT - the one exception to "first hit decides".
+ * The mint works on stripped forms, and exact-raw runs before prefix-stripped. So when one sibling's
+ * stripped form begins with a strippable prefix (`call_call_abcdef111`, minting `call_abcdef`
+ * beside `call_call_abcdeg222`) and another sibling's whole raw CallID is that fragment
+ * (`call_abcdef`), the fragment reads as both, and the raw reading used to win silently: the
+ * minted ref named the wrong output. When exact-raw decides and a stripped prefix also names a
+ * DIFFERENT sibling, the fragment is `ambiguous`, so every reading by identity refuses rather than
+ * picks.
+ * - This needs a doubly-prefixed CallID: if the raw winner had no strippable prefix, exact-stripped
+ *   would have found it first.
+ * - It refuses any fragment in that position, not only a published mint. A typed raw `call_abcdef`
+ *   beside `call_call_abcdef111` is two-readable too.
+ * - Promotion refuses it before reading the admission map, even for a ref the map holds. When one
+ *   sibling minted the fragment, it names the longer ref that reaches that output
+ *   (`unambiguousFragment`).
  */
 export function resolveCallIdFragmentDetailed(
     fragment: string,
@@ -346,9 +362,14 @@ export function resolveCallIdFragmentDetailed(
     }
     const exact = (projected: string): boolean => projected === fragment
     const prefix = (projected: string): boolean => projected.startsWith(fragment)
+    const uncaptured = (hit: CallIdFragmentResolution | undefined): CallIdFragmentResolution | undefined => {
+        if (hit?.kind !== "resolved" || !prefixesAllowed) return hit
+        const competing = siblingCallIDs.filter((id) => id !== hit.callID && prefix(stripCallIdPrefix(id)))
+        return competing.length === 0 ? hit : { kind: "ambiguous", candidateCount: competing.length + 1 }
+    }
     for (const run of [
         () => attempt(stripCallIdPrefix, exact),
-        () => attempt((id) => id, exact),
+        () => uncaptured(attempt((id) => id, exact)),
         ...(prefixesAllowed
             ? [() => attempt(stripCallIdPrefix, prefix), () => attempt((id) => id, prefix)]
             : []),
@@ -369,6 +390,23 @@ export function resolveCallIdFragment(
 ): string | null {
     const resolution = resolveCallIdFragmentDetailed(fragment, siblingCallIDs)
     return resolution.kind === "resolved" ? resolution.callID : null
+}
+
+/**
+ * The shortest fragment, at or past `callID`'s mint, that the resolver hands to `callID` alone; the
+ * whole raw CallID when no stripped prefix does; null when neither does.
+ * - A nonempty mint with a single minter fails the test only by an exact-raw capture, and this is
+ *   the longer ref a refusal of it can name.
+ * - Identical stripped twins, and an empty stripped ID, reach the raw-CallID step instead.
+ * It is a search with the one resolver as its oracle, not a second matching rule.
+ */
+export function unambiguousFragment(callID: string, siblingCallIDs: readonly string[]): string | null {
+    const stripped = stripCallIdPrefix(callID)
+    for (let length = mintCallIdFragment(callID, siblingCallIDs).length; length <= stripped.length; length++) {
+        const candidate = stripped.slice(0, length)
+        if (resolveCallIdFragment(candidate, siblingCallIDs) === callID) return candidate
+    }
+    return resolveCallIdFragment(callID, siblingCallIDs) === callID ? callID : null
 }
 
 /**

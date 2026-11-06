@@ -16,6 +16,7 @@ import {
     resolveCallIdFragment,
     resolveCallIdFragmentDetailed,
     stripCallIdPrefix,
+    unambiguousFragment,
     CALL_ID_FRAGMENT_MIN_LENGTH,
 } from "../lib/ref-grammar.js"
 import { EXPOSED_ASYNC_REGION_TAGS } from "../lib/messages/async-task-return.js"
@@ -647,12 +648,14 @@ describe("CP-040 §3.2.1 — message-ref width widens on crossing", () => {
 // ================================================================
 /**
  * THE CLAIM IS PER CLASS, NOT UNIVERSAL. Each row is a class of the mint's codomain that real or
- * fixture CallIDs reach. Two degenerate cases are known NOT to round-trip and are deliberately not
- * claimed here (reported, not fixed: fixing them means changing the mint): an empty stripped ID
- * (`toolu_` mints ``), and an exact-raw capture where one sibling's raw ID spells another's minted
- * prefix: in a message holding `call_call_abcdef111`, `call_abcdef` and `call_call_abcdeg222`, the
- * third forces the first to mint `call_abcdef`, which exact-raw resolution hands to the second. The
- * identical-stripped-forms case (`toolu_X` beside `call_X`) is ambiguous by construction and is
+ * fixture CallIDs reach. Two degenerate cases do NOT round-trip and are deliberately not claimed
+ * here. Neither is fixed by changing the mint.
+ * - An empty stripped ID (`toolu_` mints ``) is an accepted residual; no route is known to send one.
+ * - An exact-raw capture is REFUSED as ambiguous, no longer resolved to the wrong output (the
+ *   capture describe below). Example: in a message holding `call_call_abcdef111`, `call_abcdef` and
+ *   `call_call_abcdeg222`, the third forces the first to mint `call_abcdef`, which is also the
+ *   second's whole raw CallID.
+ * The identical-stripped-forms case (`toolu_X` beside `call_X`) is ambiguous by construction. It is
  * refused as ambiguous, below and in `host-v2-ref-round-trip.test.ts`.
  */
 describe("A6 §0.0 — each listed codomain class resolves to the output that minted it", () => {
@@ -734,5 +737,63 @@ describe("A6 §0.0 — each listed codomain class resolves to the output that mi
             "CallID-shaped, unclassifiable and message-scale misses are never region refs")
         // Identical stripped forms mint one fragment for two outputs: refused as ambiguous.
         assert.equal(bodyToolLane(resolverFor(["toolu_task_result", "call_task_result"]), "msg0001-task_result"), "ambiguous")
+    })
+
+    it("CAPTURE: a minted fragment that is another sibling's whole raw CallID is ambiguous, never the raw sibling", () => {
+        const collide = ["call_call_abcdef111", "call_abcdef", "call_call_abcdeg222"] as const
+        // PREMISES, from the mint itself: the first output's minted fragment IS the second's raw CallID.
+        assert.equal(mintCallIdFragment(collide[0], collide), "call_abcdef", "PREMISE: the doubly-prefixed ID mints call_abcdef")
+        assert.equal(mintCallIdFragment(collide[1], collide), "abcdef")
+        assert.equal(mintCallIdFragment(collide[2], collide), "call_abcdeg")
+        // The two readings disagree, so the fragment names neither: two candidates.
+        assert.deepEqual(resolveCallIdFragmentDetailed("call_abcdef", collide), { kind: "ambiguous", candidateCount: 2 })
+        assert.equal(resolveCallIdFragment("call_abcdef", collide), null, "the projection agrees: no wrong output")
+        // Every other ref in the message still names its own output, and one more character
+        // reaches the captured one.
+        assert.equal(resolveCallIdFragment("abcdef", collide), "call_abcdef")
+        assert.equal(resolveCallIdFragment("call_abcdeg", collide), "call_call_abcdeg222")
+        assert.equal(resolveCallIdFragment("call_abcdef1", collide), "call_call_abcdef111")
+        // The identity seam and the body tools' lane give the same verdict.
+        const resolver = resolverFor(collide)
+        assert.equal(resolver.resolveOutput((resolver.resolveParent("msg0001-call_abcdef") as any).target).kind, "output-ambiguous")
+        assert.equal(bodyToolLane(resolver, "msg0001-call_abcdef"), "ambiguous")
+        assert.equal(bodyToolLane(resolver, "msg0001-abcdef"), "output")
+        // The rule reads the fragment, not who minted it: in a doubly-prefixed set a TYPED raw
+        // CallID in the same position is two-readable too. Here A mints `call_a`, and the typed
+        // `call_abcdef` (B's raw CallID, and a prefix of A's stripped form) is refused.
+        const pair = ["call_call_abcdef111", "call_abcdef"]
+        assert.equal(mintCallIdFragment(pair[0], pair), "call_a", "PREMISE: without C, A mints a short fragment")
+        assert.deepEqual(resolveCallIdFragmentDetailed("call_abcdef", pair), { kind: "ambiguous", candidateCount: 2 })
+        assert.equal(resolveCallIdFragment("abcdef", pair), "call_abcdef", "B's own minted ref still names it")
+    })
+
+    it("POINTER: unambiguousFragment is the shortest fragment past the mint that names its output alone", () => {
+        const collide = ["call_call_abcdef111", "call_abcdef", "call_call_abcdeg222"]
+        assert.equal(unambiguousFragment(collide[0], collide), "call_abcdef1", "one character past the captured mint")
+        assert.equal(unambiguousFragment(collide[1], collide), "abcdef", "an uncaptured mint is its own answer")
+        assert.equal(unambiguousFragment(collide[2], collide), "call_abcdeg")
+        // Identical stripped twins: no stripped prefix separates them; each whole raw CallID does.
+        const twins = ["toolu_task_result", "call_task_result"]
+        assert.equal(unambiguousFragment(twins[0], twins), "toolu_task_result")
+        assert.equal(unambiguousFragment(twins[1], twins), "call_task_result")
+        // Ordinary and short IDs: the mint.
+        assert.equal(unambiguousFragment("toolu_01NFqKabcdefghij", ["toolu_01NFqKabcdefghij"]), "01NFqK")
+        assert.equal(unambiguousFragment("call_ab", ["call_ab", "call_abcdef"]), "ab")
+        for (const [callID, siblings] of [[collide[0], collide], [twins[1], twins]] as const) {
+            assert.equal(resolveCallIdFragment(unambiguousFragment(callID, siblings)!, siblings), callID, `round trip for ${callID}`)
+        }
+    })
+
+    it("CAPTURE NEGATIVES: a typed raw CallID still resolves when no stripped prefix names another output", () => {
+        // An exact raw hit with no competing stripped reading decides, as before.
+        assert.equal(resolveCallIdFragment("toolu_01NFqKabcdefghij", ["toolu_01NFqKabcdefghij", "toolu_01NFqKzzz"]), "toolu_01NFqKabcdefghij")
+        assert.equal(resolveCallIdFragment("call_abcdef", ["call_abcdef", "call_abcdeg"]), "call_abcdef")
+        // The raw winner's own stripped form never competes with it: it is shorter than the fragment.
+        assert.equal(resolveCallIdFragment("call_abcdef", ["call_abcdef"]), "call_abcdef")
+        // Below the floor no prefix reading exists, so an exact raw hit there is never captured.
+        assert.equal(resolveCallIdFragment("call_", ["call_", "call_call_x"]), "call_")
+        // Exact stripped still beats a longer stripped prefix: the mint's whole-ID fallback round-trips.
+        assert.equal(mintCallIdFragment("call_abcdef", ["call_abcdef", "call_abcdefgh"]), "abcdef")
+        assert.equal(resolveCallIdFragment("abcdef", ["call_abcdef", "call_abcdefgh"]), "call_abcdef")
     })
 })

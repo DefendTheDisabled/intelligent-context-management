@@ -38,6 +38,7 @@ import { setContextCount } from "../lib/state/context-count.js"
 import { deriveOutputAuthorityCandidate } from "../lib/state/exact-candidate-topology.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { nativeSweep } from "./native-sweep-fixture.js"
+import { mintCallIdFragment } from "../lib/ref-grammar.js"
 
 /** The `edit` output whose body sweep removes AFTER the compress stages. */
 export const BODYLESS_CALL_ID = "editCC"
@@ -61,8 +62,15 @@ export const OPERATOR_ONLY_DIAGNOSIS = "bodyless current form"
  *
  * Returns the production fixture with the compress staged and every premise asserted, so a
  * consumer that never reaches the refusal fails AS A FIXTURE rather than as its own subject.
+ *
+ * `ids` replaces the two CallIDs. `retaining` lists every output preserved by compound ref, so a
+ * caller can shape the parent's sibling set, e.g. an exact-raw capture around the bodyless output.
  */
-export async function stageBodylessSiblingRefusal() {
+export async function stageBodylessSiblingRefusal(
+    ids: { bodyless?: string; retaining?: readonly string[] } = {},
+) {
+    const bodyless = ids.bodyless ?? BODYLESS_CALL_ID
+    const retaining = ids.retaining ?? [RETAINING_CALL_ID]
     const f = productionFixture()
     setContextCount(f.state, {
         count: 100_000,
@@ -75,12 +83,18 @@ export async function stageBodylessSiblingRefusal() {
     const p: any = f.raw.find((m: any) => m.info.id === "P")
     assert.ok(p, "fixture: the production transcript holds the retained parent P")
     p.parts = [
-        toolPart(RETAINING_CALL_ID),
-        toolPart(BODYLESS_CALL_ID, "edit", "RAW EDIT OUTPUT ".repeat(20), { filePath: "x.ts" }),
+        ...retaining.map((callID) => toolPart(callID)),
+        toolPart(bodyless, "edit", "RAW EDIT OUTPUT ".repeat(20), { filePath: "x.ts" }),
     ]
 
     f.ready()
-    const staged: any = await f.compress([f.outputRef(RETAINING_CALL_ID)], "P", "P")
+    // Supplied ids are preserved under the refs the production mint publishes for them; the
+    // fixture's own `outputRef` takes six raw characters, which a shaped sibling set can make ambiguous.
+    const siblings = p.parts.map((part: any) => part.callID)
+    const preserve = ids.retaining
+        ? retaining.map((callID) => `${f.ref("P")}-${mintCallIdFragment(callID, siblings)}`)
+        : retaining.map((callID) => f.outputRef(callID))
+    const staged: any = await f.compress(preserve, "P", "P")
     assert.ok(!staged?.isError, `fixture: the compress stages (${JSON.stringify(staged)})`)
     const pendingSeq = f.state.stagedOps[0].seq
     // Sweep has its own durable application path, not the management queue. Protect every
@@ -108,7 +122,7 @@ export async function stageBodylessSiblingRefusal() {
         derived.topology.outputEffects
             .filter((e: any) => e.disposition === "surviving-revision")
             .map((e: any) => e.callId),
-        [BODYLESS_CALL_ID],
+        [bodyless],
         "fixture: the pruned edit output is the ONE certified sibling of a retained parent",
     )
 
