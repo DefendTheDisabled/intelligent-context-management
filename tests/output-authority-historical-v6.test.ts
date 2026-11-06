@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createCompressTool } from "../lib/tools/compress.js"
+import { createCompressTool } from "./kernel-tool-context.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { createSessionState } from "../lib/state/state.js"
 import { compileQueue, prepareStagedQueue, installStagedQueue } from "../lib/state/staged-queue.js"
@@ -16,7 +16,6 @@ import {
     getSessionFilePath,
     loadSessionState,
     saveSessionState,
-    saveCandidateSessionState,
     snapshotPersistedSessionState,
     PERSISTED_VERSION,
 } from "../lib/state/persistence.js"
@@ -587,14 +586,13 @@ describe("CP054 P4 candidate sidecar transaction", () => {
         const io = memoryStorage(bytes)
         const a = new CandidateSidecarTransaction(bytes, [])
         const b = new CandidateSidecarTransaction(bytes, [])
-        // The fourth racer was v1's `savePersistedSessionState` (removed from the 3.x line); it is
-        // now the live explicit-candidate writer, queued in the same lane with a VALID candidate,
-        // so its refusal is the publication fence's doing, not a malformed payload.
+        // A fourth racer was v1's explicit-candidate writer (`savePersistedSessionState`, then
+        // `saveCandidateSessionState`); both left the 3.x line with the sidecar save side
+        // (CP-ctx-074 S-31). The remaining same-lane writer still meets the publication fence.
         const results = await Promise.all([
             a.publish(state.sessionId, io.storage),
             b.publish(state.sessionId, io.storage),
             saveSessionState(state, logger, []),
-            saveCandidateSessionState(state.sessionId, snapshotPersistedSessionState(state), logger, []),
         ])
         assert.equal(results[0].status, "published")
         assert.deepEqual(results[1], {
@@ -603,7 +601,7 @@ describe("CP054 P4 candidate sidecar transaction", () => {
             backup: "backup-2",
             installable: false,
         })
-        assert.deepEqual(results.slice(2), [false, false])
+        assert.deepEqual(results.slice(2), [false])
         assert.equal(await saveSessionState(state, logger, []), false)
         assert.equal(b.snapshot().memory, undefined)
         assert.equal(decodeCandidateV7(io.disk(), []).persistedVersion, 7)

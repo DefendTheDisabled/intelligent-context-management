@@ -27,9 +27,7 @@ import { createKernelStepFixture as createChatMessageTransformHandler } from "./
 import { cancelUnappliedReset } from "../lib/state/phase-lifecycle.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { handleEnumerate } from "../lib/commands/enumerate.js"
-import { createPruneTool } from "../lib/tools/prune.js"
-import { createDistillTool } from "../lib/tools/distill.js"
-import { createCompressTool } from "../lib/tools/compress.js"
+import { createPruneTool, createDistillTool, createCompressTool } from "./kernel-tool-context.js"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
 
 const TEST_XDG = join(tmpdir(), `icm-cp066-step-hold-${process.pid}-${Date.now()}`)

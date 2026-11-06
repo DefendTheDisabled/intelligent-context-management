@@ -201,7 +201,7 @@ async function fixture(source = rows()) {
         async readPolicyView(session) {
             const view = await bridge.readPolicyView(session)
             // Bridge spreads the full read result; its public interface deliberately narrows it.
-            reads.push(view as Read)
+            reads.push(view as unknown as Read)
             return view
         },
     }

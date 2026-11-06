@@ -27,10 +27,7 @@ import {
     observeTestReadingRequest,
     TEST_EXACT_READING,
 } from "./ordinary-epoch-fixture.js"
-import { createCompressTool } from "../lib/tools/compress.js"
-import { createExecuteTool } from "../lib/tools/execute.js"
-import { createDistillTool } from "../lib/tools/distill.js"
-import { createPruneTool } from "../lib/tools/prune.js"
+import { createCompressTool, createExecuteTool, createDistillTool, createPruneTool } from "./kernel-tool-context.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { PreserveApplicationError } from "../lib/state/staged-queue.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"

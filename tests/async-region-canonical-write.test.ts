@@ -15,8 +15,7 @@ import {
     classifyAsyncCallbacks,
 } from "../lib/messages/async-task-return.js"
 import { buildOverflowRegionReplacementNotice } from "../lib/messages/overflow-protection.js"
-import { executePruneOperation } from "../lib/tools/prune-shared.js"
-import { createDistillTool } from "../lib/tools/distill.js"
+import { executePruneOperation, createDistillTool } from "./kernel-tool-context.js"
 import { installStagedQueue, isRegionPrune, prepareStagedQueue } from "../lib/state/staged-queue.js"
 import { bindPreparedQueue } from "../lib/state/bind.js"
 import { regionGrantKey } from "../lib/messages/utils.js"

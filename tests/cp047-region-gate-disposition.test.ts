@@ -40,7 +40,7 @@ import { dirname, join } from "node:path"
 
 import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
-import { createCompressTool } from "../lib/tools/compress.js"
+import { createCompressTool } from "./kernel-tool-context.js"
 import { buildAsyncRegionContext } from "../lib/messages/target-classification.js"
 import { classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
 import { stepChronology } from "../lib/state/utils.js"

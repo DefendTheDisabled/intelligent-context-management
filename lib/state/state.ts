@@ -414,42 +414,11 @@ export function resetSessionState(state: SessionState): void {
 }
 
 /**
- * Ensure a session state is initialized with persisted data.
- * Under the Map model, this is called when creating a new Map entry.
- * Tool code also calls this as a safety net — it returns early
- * if the session is already initialized (sessionId matches).
- */
-export async function ensureSessionInitialized(
-    state: SessionState,
-    sessionId: string,
-    logger: Logger,
-    messages: WithParts[],
-): Promise<void> {
-    if (state.sessionId === sessionId) {
-        // §4.12 row 4: a session whose saved state was REFUSED must not be operated on from
-        // an empty restore. Tools reach this as their safety net, so refusing here is what
-        // makes them fail closed rather than manage a conversation ICM cannot account for.
-        if (state.persistedStateUnreadable) throw new Error(state.persistedStateUnreadable)
-        return
-    }
-
-    logger.info("session ID = " + sessionId)
-    logger.info("Initializing session state", { sessionId: sessionId })
-
-    resetSessionState(state)
-    state.sessionId = sessionId
-
-    // CP-ctx-068 R3 step 3 — no unconditional seed here. Seeding `lastCompaction` to the
-    // summary's time declared every saved entry processed, however old; `restoreFromPersistence`
-    // now seeds from what the saved state holds, and a restore with no saved state leaves 0, so
-    // the next `checkSession` decides as it always has.
-    await restoreFromPersistence(state, sessionId, logger, messages)
-    if (state.persistedStateUnreadable) throw new Error(state.persistedStateUnreadable)
-}
-
-/**
- * Restore session state from persisted data on disk.
- * Separated from ensureSessionInitialized for use in compaction-restart recovery.
+ * Restore session state from a v1 sidecar on disk.
+ *
+ * Not on the 3.x runtime path: v2 restores from Core (CP-ctx-074 S-31), and v1's tool-time
+ * `ensureSessionInitialized` wrapper is removed. Kept in `lib`, outside the server bundle, for
+ * the M3 v1 converter (§2.15, R-50/P-11 cite v1's restore baseline), which names or retires it.
  */
 export async function restoreFromPersistence(
     target: SessionState,
@@ -480,7 +449,8 @@ export async function restoreFromPersistence(
         // §4.12 row 4. The refusal happened before any field below was assigned, so live
         // state is untouched rather than half-built — and it must STAY that way: continuing
         // from an empty restore is the "silently initialize empty/raw" the row forbids.
-        // The transform and `ensureSessionInitialized` refuse while this is set.
+        // v1's transform and its tool-time initializer refused while this is set; the
+        // snapshot writer still does (`snapshotPersistedSessionState`).
         target.persistedStateUnreadable = error.message
         logger.error("Refusing to load persisted session state", {
             sessionId,

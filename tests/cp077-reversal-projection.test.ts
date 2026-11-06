@@ -9,7 +9,7 @@ import { collectMessageContents, requiresFullCurrentViewProjection, observeAppli
     requiresAppliedCallFeatureOffCharge, resolveOverflowTokenCounter } from "../lib/token-utils"
 import { applyManagement, deriveCurrentCompressionSnapshot } from "../lib/messages/apply-management"
 import { computeJournalReconciliation } from "../lib/messages/journal-reconciliation"
-import { createCompressTool } from "../lib/tools/compress"
+import { createCompressTool } from "./kernel-tool-context"
 import type { WithParts } from "../lib/state/types"
 import { observeTestReadingRequest } from "./ordinary-epoch-fixture"
 import { selectedBodyCounter } from "../lib/state/ordinary-accounting"

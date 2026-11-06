@@ -21,15 +21,12 @@ import {
     stagedTotals,
     valueQueueApplication,
 } from "../lib/state/staged-queue.js"
-import { createExecuteTool, projectPostInstallState } from "../lib/tools/execute.js"
-import { createDistillTool } from "../lib/tools/distill.js"
+import { createExecuteTool, createDistillTool } from "./kernel-tool-context.js"
+import { projectPostInstallState } from "../lib/tools/execute.js"
 import { runDurableMutation, runLocalMutation } from "../lib/state/mutation-lane.js"
 import { completeAppliedReset } from "../lib/state/phase-lifecycle.js"
-import {
-    __setPhysicalWriteForTests,
-    saveSessionState,
-    snapshotPersistedSessionState,
-} from "../lib/state/persistence.js"
+import { saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence.js"
+import { CorePreInstallRefusal } from "../lib/host/v2/records/errors.js"
 import type { SessionState } from "../lib/state/types.js"
 import type { PreApplyEvidenceCapture } from "../lib/state/reset-eligibility.js"
 
@@ -390,13 +387,17 @@ describe("CP-ctx-052 BIR-1 — explicit queue-application fence", () => {
         const persistEntered = deferred()
         const releasePersist = deferred()
         let executePromise: Promise<unknown> | null = null
-        __setPhysicalWriteForTests(async () => {
-            persistEntered.resolve()
-            await releasePersist.promise
-        })
 
         try {
-            const ctx = manageToolContext(state, rawMessages)
+            // 3.x's persist window is execute's Core commit (S-31; v1 held the sidecar's
+            // physical write here). The gate holds that commit open.
+            const ctx = {
+                ...manageToolContext(state, rawMessages),
+                commitPolicyGraph: async () => {
+                    persistEntered.resolve()
+                    await releasePersist.promise
+                },
+            }
             const executeTool = createExecuteTool(ctx) as any
             const distillTool = createDistillTool(ctx) as any
             executePromise = executeTool.execute({}, { sessionID: sessionId, messageID: "a1" })
@@ -434,7 +435,6 @@ describe("CP-ctx-052 BIR-1 — explicit queue-application fence", () => {
             releasePersist.resolve()
             await executePromise
             executePromise = null
-            __setPhysicalWriteForTests(null)
 
             assert.equal(isExplicitQueueApplicationInFlight(state), false)
             assert.equal(buildManagementActiveView(state, rawMessages, ["c1"]).get("c1")?.kind, "journal-prune", "the pre-fence prune was applied")
@@ -463,7 +463,6 @@ describe("CP-ctx-052 BIR-1 — explicit queue-application fence", () => {
         } finally {
             releasePersist.resolve()
             if (executePromise) await executePromise.catch(() => undefined)
-            __setPhysicalWriteForTests(null)
         }
     })
 
@@ -471,16 +470,20 @@ describe("CP-ctx-052 BIR-1 — explicit queue-application fence", () => {
         const sessionId = "ses_bir1_real_failure"
         const state = seeded(sessionId)
         const rawMessages = messages()
-        const physicalFailure = new Error("physical write failed")
-        __setPhysicalWriteForTests(async () => {
-            throw physicalFailure
-        })
 
-        try {
-            const executeTool = createExecuteTool(manageToolContext(state, rawMessages)) as any
+        {
+            // 3.x's persist is execute's Core commit; its refusal is the typed pre-install error
+            // (S-31; v1 failed the sidecar's physical write and threw QueuePersistFailedError).
+            const executeTool = createExecuteTool({
+                ...manageToolContext(state, rawMessages),
+                commitPolicyGraph: async () => {
+                    throw new CorePreInstallRefusal("physical write failed")
+                },
+            }) as any
             await assert.rejects(
                 executeTool.execute({}, { sessionID: sessionId, messageID: "a1" }),
-                /Failed to persist the management queue candidate/,
+                (error: unknown) =>
+                    error instanceof CorePreInstallRefusal && error.detail === "physical write failed",
             )
             assert.equal(isExplicitQueueApplicationInFlight(state), false)
             assert.deepEqual(
@@ -504,8 +507,6 @@ describe("CP-ctx-052 BIR-1 — explicit queue-application fence", () => {
                 state.stagedOps.map((operation) => operation.seq),
                 [1, 2, 3],
             )
-        } finally {
-            __setPhysicalWriteForTests(null)
         }
     })
 

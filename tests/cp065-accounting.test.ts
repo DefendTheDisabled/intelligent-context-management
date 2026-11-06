@@ -45,9 +45,7 @@ import {
 } from "../lib/state/post-management-baseline.js"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
 import { deriveCurrentCompressionSnapshot } from "../lib/messages/apply-management.js"
-import { createExecuteTool } from "../lib/tools/execute.js"
-import { createPruneTool } from "../lib/tools/prune.js"
-import { createDistillTool } from "../lib/tools/distill.js"
+import { createExecuteTool, createPruneTool, createDistillTool } from "./kernel-tool-context.js"
 import { syncToolCache } from "../lib/state/tool-cache.js"
 import { stepChronology } from "../lib/state/utils.js"
 import {
@@ -825,14 +823,11 @@ describe("CP065 audit repairs — qualified basis, tail and continued correction
         assert.deepEqual(f.state.stagedOps, ops)
         assert.equal(f.state.contextAwareness.lastTokenCount, 10_000)
         assert.equal(f.state.contextAwareness.postManagementBaseline, null)
-        const saved = (await loadSessionState(f.state.sessionId!, f.logger, f.raw)) as any
-        assert.equal(saved?.session.contextAwareness.postManagementBaseline, undefined)
-        assert.deepEqual(
-            saved?.graph.records,
-            [],
-            "the initial accounting sidecar contains no installed application",
-        )
-        assert.equal(saved?.session.stats.totalManageTokens, 0)
+        // 3.x staging saves nothing (S-31) and execute failed before its commit, so the fixture's
+        // commit double persisted nothing at all. v1 read its staging-time sidecar here and
+        // asserted it held no baseline, no installed application and no manage tokens.
+        const saved = await loadSessionState(f.state.sessionId!, f.logger, f.raw)
+        assert.equal(saved ?? null, null, "no application was committed")
     })
     it("a rolled HOLD uses its baseline amount and advanced creation boundary, not the old reading or already-added growth", async () => {
         const f = await postGrowthFixture()

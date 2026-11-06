@@ -1,7 +1,7 @@
 import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
-import { handleInitManagement } from "../lib/commands/init-management.js"
+import { handleInitManagement } from "./kernel-tool-context.js"
 import {
     clearInitControlRecord,
     reconcileInitControlRecord,
@@ -101,17 +101,19 @@ describe("CP-038 §4.12 — init-management persists its candidate before the li
         // control-flow analysis cannot see, so a precise union narrows to `never` at the
         // assertions below.
         let observed: any = null
-        __setPhysicalWriteForTests(async (_tmp, _file, content) => {
-            // Observed from INSIDE the write: this is the ordering assertion. A
-            // mutate-then-save shape would show the live swap already applied here.
+        // The 3.x persist step is the native authority's candidate writer (S-31; v1 wrote a
+        // sidecar here). Observed from INSIDE that write: this is the ordering assertion. A
+        // mutate-then-save shape would show the live swap already applied here.
+        const persistCandidate = async (candidate: any) => {
             observed = {
-                written: JSON.parse(content),
+                written: JSON.parse(JSON.stringify(candidate)),
                 livePhaseActive: state.contextAwareness.managementPhaseActive,
                 liveLatch: state.initManagementUsedThisEpoch,
             }
-        })
+            return true
+        }
 
-        const result = await handleInitManagement(ctxFor(state))
+        const result = await handleInitManagement({ ...ctxFor(state), persistCandidate })
 
         assert.equal(result.success, true)
         assert.ok(observed, "the candidate write must have happened")
@@ -121,7 +123,7 @@ describe("CP-038 §4.12 — init-management persists its candidate before the li
             preCommandInitManagementUsedThisEpoch: false,
             checkpointEpoch: 0,
         })
-        assert.equal(seen.written.session.initManagementUsedThisEpoch, true, "latch projected on disk")
+        assert.equal(seen.written.session.initManagementUsedThisEpoch, true, "latch projected in the candidate")
         assert.equal(seen.livePhaseActive, false, "live phase must NOT be swapped yet")
         assert.equal(seen.liveLatch, false, "live latch must NOT be set yet")
 
@@ -133,11 +135,8 @@ describe("CP-038 §4.12 — init-management persists its candidate before the li
 
     it("a failed persist installs NOTHING and reports the command unsuccessful", async () => {
         const state = activatedState()
-        __setPhysicalWriteForTests(async () => {
-            throw new Error("disk full")
-        })
-
-        const result = await handleInitManagement(ctxFor(state))
+        // The native authority's candidate writer refuses (S-31; v1's sidecar write failed here).
+        const result = await handleInitManagement({ ...ctxFor(state), persistCandidate: async () => false })
 
         assert.equal(result.success, false)
         assert.match(result.message, /could not durably record/)

@@ -35,9 +35,9 @@ import {
 } from "../lib/messages/overflow-protection"
 import { buildPhaseIndicator, insertManagementContext } from "../lib/messages/inject"
 import { buildStarvationClearingLine } from "../lib/messages/starvation-footer"
-import { handleInitManagement } from "../lib/commands/init-management"
+import { handleInitManagement, createExecuteTool, createCompressTool } from "./kernel-tool-context"
 import { handleContextStatus } from "../lib/commands/context-status"
-import { reconcileInitControlRecord } from "../lib/state/init-control"
+import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import { evaluateExitCondition, type ExitEvaluationInput } from "../lib/state/phase-transitions"
 import { __setPhysicalWriteForTests, snapshotPersistedSessionState } from "../lib/state/persistence"
 import {
@@ -45,8 +45,6 @@ import {
     qualifiesForCapacityEvidence,
     qualifiesForResetCompletion,
 } from "../lib/state/reset-eligibility"
-import { createExecuteTool } from "../lib/tools/execute"
-import { createCompressTool } from "../lib/tools/compress"
 import { loadPrompt, renderSystemPrompt, type ToolFlags } from "../lib/prompts"
 import { MODE_OPTIMIZE } from "../lib/prompts/_codegen/mode-optimize.generated"
 import { MODE_CYCLIC } from "../lib/prompts/_codegen/mode-cyclic.generated"
@@ -788,16 +786,17 @@ describe("CP065 §5.3 — exact compact thresholds and inheritance", () => {
 })
 
 describe("CP065 §5.4/5.5 — manual entry and compact close", () => {
-    it("manual entry from inactive and a used interval sets activation in candidate AND live, then undo leaves activation on", async () => {
+    // CP-ctx-074 S-31 / necessity recheck N1, N4: the candidate is observed inside the native
+    // authority's writer (v1 observed its sidecar write). The v1 undo half — QF-4's
+    // `reconcileInitControlRecord` restoring the pre-command latch — left the 3.x line with that
+    // repair set and stays in canonical v1; native cover is host-v2-m1c "M-4/S-2: compact
+    // used:true orphan closes despite an unchanged latch and announces all queue loss" and
+    // "T-LIFE: revert repairs only deleted invoker; records die with author, policy history stays".
+    it("manual entry from inactive and a used interval sets activation in candidate AND live", async () => {
         const state = compactState()
         state.contextAwareness.activated = false
         state.initManagementUsedThisEpoch = true
         let observed: any
-        __setPhysicalWriteForTests(async (_tmp, _file, text) => {
-            observed = JSON.parse(text)
-            assert.equal(state.contextAwareness.activated, false)
-            assert.equal(state.contextAwareness.managementPhaseActive, false)
-        })
         const result = await handleInitManagement({
             state,
             config: config(),
@@ -805,22 +804,21 @@ describe("CP065 §5.4/5.5 — manual entry and compact close", () => {
             sessionId: state.sessionId,
             messages: invocation,
             invoker,
+            persistCandidate: async (candidate: any) => {
+                observed = JSON.parse(JSON.stringify(candidate))
+                assert.equal(state.contextAwareness.activated, false)
+                assert.equal(state.contextAwareness.managementPhaseActive, false)
+                return true
+            },
         } as any)
         assert.equal(result.success, true)
         assert.equal(observed.session.contextAwareness.activated, true)
         assert.equal(state.contextAwareness.activated, true)
         assert.equal(state.phaseReason, "optimization-checkpoint")
-        assert.equal(reconcileInitControlRecord(state, [], log), "restored-boundary-gone")
-        assert.equal(state.contextAwareness.managementPhaseActive, false)
-        assert.equal(state.contextAwareness.activated, true)
-        assert.equal(state.initManagementUsedThisEpoch, true, "undo restores pre-command used flag")
     })
     it("persistence failure installs no compact activation, phase or record", async () => {
         const state = compactState()
         state.contextAwareness.activated = false
-        __setPhysicalWriteForTests(async () => {
-            throw new Error("fault injection")
-        })
         const result = await handleInitManagement({
             state,
             config: config(),
@@ -828,12 +826,12 @@ describe("CP065 §5.4/5.5 — manual entry and compact close", () => {
             sessionId: state.sessionId,
             messages: invocation,
             invoker,
+            persistCandidate: async () => false,
         } as any)
         assert.equal(result.success, false)
         assert.equal(state.contextAwareness.activated, false)
         assert.equal(state.contextAwareness.managementPhaseActive, false)
         assert.equal(state.initControlRecord, null)
-        __setPhysicalWriteForTests(null)
     })
     it("ordinary init-management retains both refusals; compact retains already-in-management refusal", async () => {
         const state = compactState()
@@ -1165,9 +1163,11 @@ describe("CP065 §5.4/5.5 — manual entry and compact close", () => {
                             },
                         },
                     } as any)
+                    // 3.x reads the view inside the lane and reports a failed read as a
+                    // pre-install refusal carrying the cause (v1's pre-lane fetch threw it raw).
                     await assert.rejects(
                         execute.execute({}, { sessionID: state.sessionId, messageID: "a1" } as any),
-                        /nonempty execution control reached/,
+                        (error: any) => error instanceof CorePreInstallRefusal && /nonempty execution control reached/.test(error.detail),
                     )
                     assert.equal(reachedOrdinaryPath, true)
                     assert.equal(state.contextAwareness.managementPhaseActive, true)

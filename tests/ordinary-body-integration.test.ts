@@ -60,9 +60,9 @@ import { calculateToolTokenReductions } from "../lib/token-utils.js"
 import {
     loadAllSessionStats,
     getSessionFilePath,
-    saveCandidateSessionState,
     snapshotPersistedSessionState,
 } from "../lib/state/persistence.js"
+import { writeV7Sidecar } from "./v7-sidecar-writer.js"
 import { serializeCandidateV7 } from "../lib/state/output-authority-transaction-candidate.js"
 import { historicalV6Snapshot } from "./output-authority-fixtures.js"
 import { hostSessionClient } from "./host-session-fixture.js"
@@ -1250,7 +1250,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
 
         // The hold's anchor message is the honest raw view for the save and the restore.
         const anchorRaw = [assistant(state, "a1", 100, 80_000)]
-        assert.equal(await saveCandidateSessionState(state.sessionId!, raw, noopLogger, anchorRaw), true)
+        assert.equal(await writeV7Sidecar(state.sessionId!, raw, noopLogger, anchorRaw), true)
         const restored = createSessionState(counters)
         restored.sessionId = state.sessionId
         await restoreFromPersistence(restored, restored.sessionId!, noopLogger, anchorRaw)
@@ -1438,7 +1438,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         assert.equal(snapshot.session.accumulationAnchor, 70_000 - 6_789, "PREMISE: the modern anchor is written")
         assert.ok(snapshot.session.contextAwareness.postManagementBaseline, "PREMISE: the modern hold is written")
         assert.equal(
-            await saveCandidateSessionState(state.sessionId!, snapshot, noopLogger, [assistant(state, "a1", 100)]),
+            await writeV7Sidecar(state.sessionId!, snapshot, noopLogger, [assistant(state, "a1", 100)]),
             true,
         )
         const oldReader = await loadActualPreCReader()
@@ -1468,7 +1468,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         residue.sessionId = `ses_c_residue_${Math.random().toString(36).slice(2)}`
         residue.ordinaryCounterEpoch = STABLE
         residue.stats = { manageTokenCounter: 7, totalManageTokens: 123, counterEpoch: STABLE }
-        await saveCandidateSessionState(
+        await writeV7Sidecar(
             residue.sessionId,
             snapshotPersistedSessionState(residue) as any,
             noopLogger, [])
@@ -1483,7 +1483,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         })!
         state.ordinaryCounterEpoch = mine
         state.stats = { manageTokenCounter: 7, totalManageTokens: 123, counterEpoch: mine }
-        await saveCandidateSessionState(
+        await writeV7Sidecar(
             state.sessionId,
             snapshotPersistedSessionState(state) as any,
             noopLogger, [])
@@ -1538,7 +1538,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
             }, []),
             /epochTotals value/,
         )
-        await saveCandidateSessionState(state.sessionId, payload, noopLogger, [])
+        await writeV7Sidecar(state.sessionId, payload, noopLogger, [])
         const aggregated = await loadAllSessionStats(noopLogger, async () => [], selectedEpoch)
         // The epoch-scoped numeric total — this test's subject — is unchanged.
         assert.equal(aggregated.totalTokens, 123)
@@ -1555,7 +1555,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         // all-file partition, but contributes no selected-epoch numeric activity.
         const idle = createSessionState()
         idle.sessionId = `ses_c_stats_idle_${Math.random().toString(36).slice(2)}`
-        assert.equal(await saveCandidateSessionState(
+        assert.equal(await writeV7Sidecar(
             idle.sessionId,
             snapshotPersistedSessionState(idle),
             noopLogger, []), true)
@@ -1660,7 +1660,7 @@ async function lazyRegistry(opts: { failing?: boolean; routes?: Map<string, any>
         // about building the fixture.
         const { registry: eager } = await registry()
         const saved = acceptedState(eager)
-        await saveCandidateSessionState(
+        await writeV7Sidecar(
             saved.sessionId!,
             snapshotPersistedSessionState(saved),
             noopLogger, [])
@@ -1866,7 +1866,7 @@ async function lazyRegistry(opts: { failing?: boolean; routes?: Map<string, any>
     it("an ingress whose dependency FAILS degrades to the declared fallback and caches it", async () => {
         const { registry: eager } = await registry()
         const saved = acceptedState(eager)
-        await saveCandidateSessionState(
+        await writeV7Sidecar(
             saved.sessionId!,
             snapshotPersistedSessionState(saved),
             noopLogger, [])

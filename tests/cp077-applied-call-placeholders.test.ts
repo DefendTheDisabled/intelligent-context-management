@@ -32,8 +32,7 @@ import { renderSystemPrompt, processConditionals } from "../lib/prompts"
 import { MODE_OPTIMIZE } from "../lib/prompts/_codegen/mode-optimize.generated"
 import { ASSESSMENT_CHECKPOINT_PROTOCOL } from "../lib/prompts/_codegen/assessment-checkpoint-protocol.generated"
 import { validateCompressArgs, isAppliedCallPlaceholder } from "../lib/tools/compress-utils"
-import { createPruneTool } from "../lib/tools/prune"
-import { createCompressTool } from "../lib/tools/compress"
+import { createPruneTool, createCompressTool } from "./kernel-tool-context"
 import { handleQueueClear } from "../lib/commands/queue-clear"
 import { closeOrdinaryManagementPhase } from "../lib/state/phase-lifecycle"
 import { analyzeTokens } from "../lib/commands/context"
@@ -478,7 +477,7 @@ describe("CP077 E1 — application and presentation", () => {
                 const args = { topic: "successor", content: { startId: "b1", endId: "b1",
                     summary: action === "carry" ? `Retained evidence (b1)\n` : SUMMARY },
                     ...(action === "replace" ? { replace: ["b1"] } : {}) }
-                const { createCompressTool } = await import("../lib/tools/compress")
+                const { createCompressTool } = await import("./kernel-tool-context")
                 const result: any = await createCompressTool(f.context).execute(args, f.callContext("compress-author", "compress-second"))
                 assert.ok(!result?.isError, JSON.stringify(result))
             }

@@ -1,17 +1,18 @@
 /**
  * CP-ctx-068 R4 - return the `init-management` opportunity a restart cut short (§6 T16-T18, T20).
  *
- * The old process runs the real `handleInitManagement`, which saves its candidate (latch true,
- * the init-control record, `managementPhaseActive: true`) BEFORE it opens the phase. A restart is
- * a restore of that sidecar into a FRESH `createSessionState()` with empty in-process stores; the
- * one live-state case (T18, mutation-lane recovery) says so.
+ * The old process runs the real `handleInitManagement`, which persists its candidate (latch true,
+ * the init-control record, `managementPhaseActive: true`) BEFORE it opens the phase; the v7 sidecar
+ * fixture writes that candidate as v1's writer did. A restart is a restore of that sidecar, through
+ * the kept v1 restore (`restoreFromPersistence`, an M3 converter candidate), into a FRESH
+ * `createSessionState()` with empty in-process stores.
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence.js"
-import { handleInitManagement } from "../lib/commands/init-management.js"
-import { reconcileInitControlRecord } from "../lib/state/init-control.js"
+import { handleInitManagement } from "./kernel-tool-context.js"
+import { writeV7Sidecar } from "./v7-sidecar-writer.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
@@ -58,8 +59,12 @@ async function oldProcess(tag: string, options: { withInvoker?: boolean } = {}) 
     const state = liveState(sid)
     state.contextAwareness.activated = true
     state.checkpointEpoch = 3
+    // v1 saved this candidate as the sidecar the restart restores. The 3.x handler commits it through
+    // the native authority (S-31), so the old process's writer is the v7 sidecar fixture: the same
+    // serializer and path v1's explicit-candidate writer used.
     const result = await handleInitManagement({ client: promptClient(() => raw), state, config: fullConfig(), logger,
-        sessionId: sid, messages: raw, ...(options.withInvoker === false ? {} : { invoker: invoker() }) })
+        sessionId: sid, messages: raw, ...(options.withInvoker === false ? {} : { invoker: invoker() }),
+        persistCandidate: (candidate) => writeV7Sidecar(sid, candidate, logger, raw) })
     assert.equal(result.success, true, result.message)
     assert.equal(state.contextAwareness.managementPhaseActive, true, "premise: the phase opened")
     assert.equal(state.initManagementUsedThisEpoch, true, "premise: the latch is spent")
@@ -156,23 +161,11 @@ describe("CP-ctx-068 R4 - the init latch across a restart (T16, T17)", () => {
     })
 })
 
-describe("CP-ctx-068 R4 - live recovery (T18)", () => {
-    it("T18 control: mutation-lane recovery with the phase active and the invoker removed -> QF-4 closes it", async () => {
-        const old = await oldProcess("t18")
-        // Cleanup removes the Bash call that authored the record (the invoker's part is gone).
-        const cleaned = old.raw.map((m) => m.info.id === "a2" ? { ...m, parts: [] } : m) as WithParts[]
-        // Mutation-lane recovery reloads the sidecar into the LIVE state, whose phase is open.
-        assert.ok(await restoreFromPersistence(old.state, old.sid, old.logger, cleaned))
-        assert.equal(repairs(old.logger).length, 0, "R4 must not fire in live recovery")
-        assert.equal(old.state.contextAwareness.managementPhaseActive, true, "the live phase survives the reload")
-        assert.equal(old.state.initControlRecord?.invoker.callId, "bash-init", "the record survives for QF-4")
-        assert.equal(reconcileInitControlRecord(old.state, cleaned, old.logger), "restored-boundary-gone")
-        assert.equal(old.state.contextAwareness.managementPhaseActive, false, "QF-4 closed the orphaned phase")
-        assert.equal(old.state.initManagementUsedThisEpoch, false, "and restored the latch once")
-        assert.equal(old.state.initControlRecord, null, "the record is consumed by QF-4")
-        assert.equal(old.state.persistPendingReason, "init-control-boundary-gone")
-    })
-})
+// CP-ctx-074 S-31 / necessity recheck N1, N4: "T18 control: mutation-lane recovery with the phase
+// active and the invoker removed -> QF-4 closes it" is v1-only and stays in canonical v1: it reloads
+// a sidecar into LIVE state and runs QF-4's `reconcileInitControlRecord`, both off the 3.x line. The
+// native repair is `host/v2/lifecycle.ts` `repairInvoker`: host-v2-m1c "T-LIFE: revert repairs only
+// deleted invoker; records die with author, policy history stays".
 
 describe("CP-ctx-068 §5 transient - the near-limit notice (T20)", () => {
     it("T20 control: saved criticalActive true; after a restart the near-limit notice repeats once", async () => {

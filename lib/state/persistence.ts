@@ -694,6 +694,13 @@ export function snapshotPersistedSessionState(
     return current
 }
 
+/**
+ * v1 sidecar save. Not on the 3.x runtime path (CP-ctx-074 S-31): v2 commits through Core and
+ * no v2 tool, command or hook calls it. Its remaining importers are v1's `handleSweepCommand`
+ * (`commands/sweep.ts`) and `checkSession`, which only that handler calls; it leaves with them
+ * (necessity recheck N3), together with `enqueueSerializedWrite`, `writeStateFile` and the
+ * physical-write seam below.
+ */
 export async function saveSessionState(
     sessionState: SessionState,
     logger: Logger,
@@ -729,11 +736,8 @@ export async function saveSessionState(
 
 /**
  * Queue an ALREADY-SERIALIZED snapshot for writing (DD-6 ordering), returning whether it
- * landed.
- *
- * Extracted so a caller with an explicit CANDIDATE literal — §4.12's persist-before-live-swap
- * for `init-management` — writes through the SAME per-session queue as the ordinary snapshot
- * path. All saved-state writes share that lane.
+ * landed. Its one caller is `saveSessionState`; v1's explicit `init-management` candidate
+ * writer is removed from the 3.x line (the native authority commits through Core).
  * Candidate v7 publication also fences subsequent incumbent v6 snapshots: serialization
  * alone cannot prevent a pre-install snapshot queued later from overwriting new authority.
  *
@@ -763,36 +767,6 @@ function enqueueSerializedWrite(
             return false
         },
     )
-}
-
-/**
- * §4.12 — write an explicit persisted CANDIDATE through the ordinary per-session queue.
- *
- * The one caller is `init-management`, whose candidate is "current state, plus the latch and
- * the `InitControlRecord` this command is about to install". Persisting it before the live
- * swap is what makes "did not persist ⇒ did not apply" true by construction (ML-3's
- * ordering) for the one branch control ICM keeps on disk.
- */
-export async function saveCandidateSessionState(
-    sessionId: string,
-    candidate: CandidateV7Envelope,
-    logger: Logger,
-    raw: readonly WithParts[],
-): Promise<boolean> {
-    let content: string
-    let byteLength: number
-    try {
-        content = Buffer.from(serializeCandidateV7(candidate, raw)).toString("utf8")
-        byteLength = Buffer.byteLength(content, "utf-8")
-    } catch (error: any) {
-        logger.error("Failed to serialize candidate session state", {
-            sessionId,
-            error: error?.message,
-        })
-        return false
-    }
-    const extractDistillEntries = 0
-    return enqueueSerializedWrite(sessionId, content, byteLength, extractDistillEntries, logger)
 }
 
 /**

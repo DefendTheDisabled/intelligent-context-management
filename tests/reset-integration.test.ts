@@ -49,7 +49,7 @@ before(async () => {
     ;({ insertManagementContext } = await import(
         "../lib/messages/inject.js"
     ))
-    ;({ createExecuteTool } = await import("../lib/tools/execute.js"))
+    ;({ createExecuteTool } = await import("./kernel-tool-context.js"))
     // v1's derivation from the pinned oracle: the shipping copy retired with the v1 catalog block
     // (necessity R1); v2 takes Core's capacity ceiling as current facts. These kernel fixtures keep
     // the v1 geometry they were written against.

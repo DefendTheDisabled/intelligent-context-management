@@ -1292,9 +1292,10 @@ export interface SessionState {
      *
      * Non-null means ICM must not build a model request from this session: loading a refused
      * file as empty would resurrect every compressed message and every managed tool output,
-     * which is exactly the "silently initialize empty/raw" §4.12 forbids. The transform
-     * aborts on it, and `ensureSessionInitialized` refuses, so tools fail closed too.
-     * Process-local — a fixed or restored file clears it on the next start.
+     * which is exactly the "silently initialize empty/raw" §4.12 forbids. Written only by v1's
+     * sidecar restore (`restoreFromPersistence`, off the 3.x runtime path); the snapshot
+     * writer refuses while it is set. Process-local — a fixed or restored file clears it on
+     * the next start.
      */
     persistedStateUnreadable: string | null
     /** One-shot: the `persistedStateUnreadable` recovery message has been sent to the user. */

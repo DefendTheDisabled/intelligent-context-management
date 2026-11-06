@@ -43,7 +43,7 @@
             },
             {
                 "target": "lib/commands/init-management.ts",
-                "purpose": "Candidate before live phase and selection of the native Core callback rather than the legacy-only sidecar branch."
+                "purpose": "Candidate before live phase. The native Core callback is now the only persist path; the legacy-only sidecar branch left with S-31."
             },
             {
                 "target": "lib/commands/reset.ts",

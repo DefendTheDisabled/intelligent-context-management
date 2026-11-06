@@ -26,7 +26,7 @@ import {
     resolveAppliedCandidate,
 } from "../lib/state/staged-queue.js"
 import { measureMessageTokensFor } from "../lib/tools/compress.js"
-import { executePruneOperation } from "../lib/tools/prune-shared.js"
+import { executePruneOperation } from "./kernel-tool-context.js"
 import { blockGrantKey } from "../lib/messages/utils.js"
 import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js"
 import { projectOverflow } from "../lib/messages/overflow-protection.js"

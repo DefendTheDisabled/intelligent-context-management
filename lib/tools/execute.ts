@@ -22,7 +22,6 @@ import { bindPreparedQueue, noteCommitDegraded, toolCallBoundaryFromKey } from "
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import { measureMessageTokensFor } from "./compress"
 import { activeOrdinaryCounter, countBody } from "../state/ordinary-accounting"
-import { saveSessionState } from "../state/persistence"
 import { runDurableMutation } from "../state/mutation-lane"
 import { ensureEnrolledContextAwarenessPolicy } from "../config"
 import {
@@ -163,17 +162,12 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 state.pendingDegradeWarnings = degradeMark
             }
             try {
-                // F-10 — this raw snapshot is fetched BEFORE the lane is acquired, so bind's
-                // raw index and its CB-3 resolution are computed from a pre-exclusion fetch
-                // while `state` is read inside the section. Benign today (the host appends,
-                // and nothing ICM does between here and bind removes a message), but worth
-                // naming because §6.1 step (4) is "revalidate generation / RAW IDENTITY" and
-                // the raw half is therefore a snapshot taken before exclusion begins rather
-                // than a reading taken under it.
-                let policyView: Awaited<ReturnType<NonNullable<ManageToolContext["readPolicyView"]>>> | undefined
-                const messagesResponse = ctx.readPolicyView ? [] : await client.session.messages({ path: { id: sessionId } })
-                let messages: WithParts[] = messagesResponse.data || messagesResponse
-                let owner = messages.find((message) => message.info.id === toolCtx.messageID) ?? null
+                // The raw view is read INSIDE the lane (`prepare` below), through the records
+                // bridge's fresh policy view, so bind's raw index and its CB-3 resolution come
+                // from a reading taken under exclusion.
+                let policyView: Awaited<ReturnType<ManageToolContext["readPolicyView"]>> | undefined
+                let messages: WithParts[] = []
+                let owner: WithParts | null = null
                 const requireOwningCurrency = (): void => {
                     if (!owningRequestMatchesReading(state, toolCtx.messageID, owner)) {
                         throw new Error(
@@ -186,7 +180,6 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         )
                     }
                 }
-                if (!ctx.readPolicyView) requireOwningCurrency()
 
                 // CP-038 §2.14 / DD-61 `required` half — ML-3 COMPLETE: prepare → persist →
                 // install, all inside the session's exclusive critical section. CP-052 BIR-1
@@ -200,19 +193,17 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 //     write and the install and be erased after the agent was told it succeeded;
                 //   · atomic application — `prepareStagedQueue` computes the whole candidate
                 //     before any mutation, so a failure applies NOTHING (§4.7 obligation 3);
-                //   · ORDERING — the sidecar write happens BEFORE the live mutation, so
-                //     "did not persist ⇒ did not apply" is now TRUE.
+                //   · ORDERING — the Core commit (`commitPolicyGraph`) happens BEFORE the live
+                //     mutation, so "did not persist ⇒ did not apply" is TRUE.
                 //
-                // `saveSessionState` snapshots synchronously from the live object, so persisting
-                // "the state as it will be" needs a candidate to snapshot. That candidate is a
-                // PROJECTION used for the write (§6.1 `candidateState`) — deliberately NOT an
+                // Committing "the state as it will be" needs a candidate. That candidate is a
+                // PROJECTION used for the commit (§6.1 `candidateState`) — deliberately NOT an
                 // object swapped into the session map. §14's required-half spec names the
                 // whole-object reference swap as the HAZARD MODEL it is guarding against, not as
                 // the install mechanism; in-place mutation inside the exclusive section after a
                 // successful persist satisfies ML-3 exactly. A real swap would also be unsound
-                // here: `index.ts` holds `sessions: Map<string, SessionState>` and `getState`
-                // returns that reference, which callers — including this function, below — hold
-                // across the await.
+                // here: `getState` returns the owner's live policy reference, which callers —
+                // including this function, below — hold across the await.
                 // CP-036 §4.2 — capacity-evidence inputs, captured BEFORE any mutation and
                 // hoisted here deliberately: `prepare` and `install` are sibling callbacks that
                 // must reach the SAME verdict, and the persisted candidate is built from the
@@ -236,15 +227,13 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
 
                 const durableMutation = {
                     prepare: async (): Promise<ExplicitQueueCandidate> => {
-                        if (ctx.readPolicyView) {
-                            try { policyView = await ctx.readPolicyView(sessionId) }
-                            catch (error) {
-                                if (error instanceof CorePreInstallRefusal) throw error
-                                throw new CorePreInstallRefusal(`ICM policy read failed before execution: ${String(error)}`)
-                            }
-                            messages = policyView.rawMessages
-                            owner = messages.find((message) => message.info.id === toolCtx.messageID) ?? null
+                        try { policyView = await ctx.readPolicyView(sessionId) }
+                        catch (error) {
+                            if (error instanceof CorePreInstallRefusal) throw error
+                            throw new CorePreInstallRefusal(`ICM policy read failed before execution: ${String(error)}`)
                         }
+                        messages = policyView.rawMessages
+                        owner = messages.find((message) => message.info.id === toolCtx.messageID) ?? null
                         // The lane/fetch awaits may admit auxiliary hooks or a new reading. Recheck
                         // the SAME invocation's evidence before allocating/preparing any candidate.
                         requireOwningCurrency()
@@ -436,37 +425,14 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     },
                     persist: async (candidate: ExplicitQueueCandidate) => {
                         const { projected, effects, authorCallID } = candidate
-                        if (ctx.commitPolicyGraph) {
-                            const committed = await ctx.commitPolicyGraph({ sessionID: sessionId, projected, effects,
-                                authorMessageID: toolCtx.messageID, callID: authorCallID ?? "", basis: policyView?.basis })
-                            // The v2 accounting kernel valued the application Core ACCEPTED. `install` reads
-                            // `candidate.effects` after this returns, so the live state and the report carry
-                            // that valuation, not the prepared one. A void result (v1 mocks) leaves it alone.
-                            if (committed) { candidate.effects = committed.effects; candidate.accepted = committed }
-                            return
-                        }
-                        // `saveSessionState` never rejects, so its boolean IS the signal — but
-                        // that boolean is FALSE for two structurally different situations and
-                        // only one of them is a durable-persistence failure:
-                        //
-                        //   · `persistence.ts:353` — no `sessionId`, so no write is ATTEMPTED
-                        //     and no sidecar exists for this session. §14/QF-3: "local
-                        //     stage/grant succeeds without a sidecar write". "Did not persist ⇒
-                        //     did not apply" is vacuous when there is no file to diverge from,
-                        //     and treating it as failure would make ICM refuse management
-                        //     outright in any session without an id.
-                        //   · `persistence.ts:374` (serialize) / `:396` (write) — a real
-                        //     failure AFTER an attempt. This one must stop the install, or the
-                        //     ordering guarantee is decorative.
-                        //
-                        // The guard tests `projected.sessionId` because that is the field
-                        // `saveSessionState` itself tests, not the ambient `toolCtx.sessionID`.
-                        if (!projected.sessionId) {
-                            return
-                        }
-                        if (!(await saveSessionState(projected, logger, messages))) {
-                            throw new QueuePersistFailedError(sessionId)
-                        }
+                        // Core commits the projected graph before anything installs; a refusal
+                        // throws `CorePreInstallRefusal`, so nothing below it runs.
+                        const committed = await ctx.commitPolicyGraph({ sessionID: sessionId, projected, effects,
+                            authorMessageID: toolCtx.messageID, callID: authorCallID ?? "", basis: policyView?.basis })
+                        // The v2 accounting kernel valued the application Core ACCEPTED. `install` reads
+                        // `candidate.effects` after this returns, so the live state and the report carry
+                        // that valuation, not the prepared one. A void result leaves the prepared effects.
+                        if (committed) { candidate.effects = committed.effects; candidate.accepted = committed }
                     },
                     install: ({ prepared, bound, now, effects, accepted }: ExplicitQueueCandidate) => {
                         accepted?.beforeInstall?.()
@@ -600,8 +566,8 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
             } catch (error) {
                 // RULING 4 — a persist failure settles §4.7 obligation 3 in FULL, through the
                 // same single-homed transition every other failure site uses. It is a failed
-                // attempt like any other: ML-3 puts the sidecar write strictly BEFORE the
-                // install, so `QueuePersistFailedError` proves nothing was applied and the
+                // attempt like any other: ML-3 puts the Core commit strictly BEFORE the
+                // install, so `CorePreInstallRefusal` proves nothing was applied and the
                 // queue is retained whole. Left on the two-field subset it previously had,
                 // `cooldownPending`, `lastExitTier`, `stepsSinceManagement` and the turn
                 // boundary stayed unreset — and the phase could then close on Tier 2 or Tier 3
@@ -615,8 +581,8 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 // only the error whose type proves pre-install failure takes the full path;
                 // everything else keeps the prior behaviour until its own disposition is
                 // established.
-                if (error instanceof QueuePersistFailedError || error instanceof CorePreInstallRefusal) {
-                    if (error instanceof CorePreInstallRefusal) logger.warn("Management commit refused", { detail: error.detail, toldTheAgent: error.message })
+                if (error instanceof CorePreInstallRefusal) {
+                    logger.warn("Management commit refused", { detail: error.detail, toldTheAgent: error.message })
                     withdrawUnlandedDegrade()
                     settleFailedManagementAttempt(state, logger, { stage: "persist", error })
                 } else {
@@ -627,24 +593,6 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
             }
         },
     })
-}
-
-/**
- * The sidecar write failed, so nothing was installed.
- *
- * `saveSessionState` never rejects — every path returns a boolean — so the boolean IS the
- * failure signal and must become a throw here. Without this conversion
- * `runDurableMutation` would proceed to install and the ordering guarantee would be
- * decorative rather than real.
- */
-export class QueuePersistFailedError extends Error {
-    constructor(readonly sessionId: string) {
-        super(
-            `Failed to persist the management queue candidate for session ${sessionId}; ` +
-                `nothing was applied and the queue is retained whole.`,
-        )
-        this.name = "QueuePersistFailedError"
-    }
 }
 
 /**
@@ -712,9 +660,10 @@ export function withBoundEffects(
  * 1e-ii — this runs the SAME `installStagedQueue` the live path runs, over shallow-cloned
  * containers. A field added to install lands in the projection automatically.
  *
- * Only the PERSISTED subset must be faithful, because `saveSessionState` reads nothing
-    * else: the canonical `outputAuthority`, region `manage` stores, `stats`, and
- * `contextAwareness` (timestamp + baseline). `managementActivityGeneration`, `stagedOps`,
+ * Only the COMMITTED subset must be faithful. v1's sidecar save read the canonical
+ * `outputAuthority`, region `manage` stores, `stats`, and `contextAwareness` (timestamp +
+ * baseline); v2's records bridge commits the graph, the region stores and `stats`
+ * (`host/v2/records/tool-bridge.ts`). `managementActivityGeneration`, `stagedOps`,
  * `phaseHadManagementTool` and the retry flag are process-local (QF-3); they are cloned
  * only so this throwaway run cannot touch live state, not because they are persisted.
  *

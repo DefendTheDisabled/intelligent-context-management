@@ -29,12 +29,9 @@ import { createSessionState } from "../lib/state/state.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { __resetLanesForTests } from "../lib/state/mutation-lane.js"
 import { resolveEnrolledContextAwarenessPolicy } from "../lib/config.js"
-import { handleInitManagement } from "../lib/commands/init-management.js"
+import { handleInitManagement, createCompressTool, createPruneTool, createExecuteTool } from "./kernel-tool-context.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { analyzeTokens } from "../lib/commands/context.js"
-import { createCompressTool } from "../lib/tools/compress.js"
-import { createPruneTool } from "../lib/tools/prune.js"
-import { createExecuteTool } from "../lib/tools/execute.js"
 import { mintCallIdFragment } from "../lib/ref-grammar.js"
 import {
     buildAsyncRegionContext,

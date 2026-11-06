@@ -4,17 +4,16 @@ import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { syncToolCache } from "../lib/state/tool-cache.js"
 import { stepChronology } from "../lib/state/utils.js"
-import { createCompressTool } from "../lib/tools/compress.js"
-import { createExecuteTool } from "../lib/tools/execute.js"
-import { createDistillTool } from "../lib/tools/distill.js"
-import { createPruneTool } from "../lib/tools/prune.js"
+import { createCompressTool, createExecuteTool, createDistillTool, createPruneTool, type KernelToolContext } from "./kernel-tool-context.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import { buildManagementActiveView } from "../lib/messages/target-classification.js"
 import { buildRawMessageIndex, getCanonicalBody } from "../lib/messages/active-representation.js"
 import { validateOutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph.js"
 import type { OrdinaryCounterRegistry } from "../lib/accounting/ordinary-body-counter.js"
 import type { ManageToolContext } from "../lib/tools/types.js"
-import type { OrdinaryReadingIdentity, WithParts } from "../lib/state/types.js"
+import type { OrdinaryReadingIdentity, SessionState, WithParts } from "../lib/state/types.js"
+import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
+import { writeV7Sidecar } from "./v7-sidecar-writer.js"
 import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 import { assignMessageRefs } from "./message-refs-fixture.js"
 
@@ -115,7 +114,20 @@ export function productionFixture(options: {
         assert.equal(path.id, state.sessionId)
         return { data: raw }
     }, prompt: async () => {} }, tui: { showToast: async () => {} } }
-    const context = { client, config, logger, workingDirectory: "", getState: () => state } as ManageToolContext
+    // The durable commit, doubled. v2's records bridge commits execute's PROJECTED state to Core
+    // before the live install (`tools/execute.ts` persist step); this double receives that same
+    // projection through the same seam and writes it as a v7 sidecar, so `cold()` below can read it
+    // back through the kept v1 loader. What a cold leg therefore checks is that the committed
+    // projection equals the live install and replays the same deaths — not v2's Core durability,
+    // which the host-v2 cold suites own. Staging commits nothing, as on v2 (S-31).
+    const context: KernelToolContext = {
+        client, config, logger, workingDirectory: "", getState: () => state,
+        commitPolicyGraph: async ({ sessionID, projected }: { sessionID: string; projected: SessionState }) => {
+            if (!(await writeV7Sidecar(sessionID, snapshotPersistedSessionState(projected), logger, raw)))
+                // A plain error: the pinned v6 overlay serves this fixture without v2's error module.
+                throw new Error("test commit double: the projected state did not serialize")
+        },
+    }
     const callContext = (messageID: string, callID: string): any => ({
         sessionID: state.sessionId, messageID, callID, agent: "test", directory: "", worktree: "",
         abort: new AbortController().signal, metadata() {}, ask: async () => {},

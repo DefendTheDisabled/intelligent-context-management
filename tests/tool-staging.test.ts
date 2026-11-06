@@ -6,15 +6,13 @@ import {
     TEST_ORDINARY_READING,
     establishTestAcceptedReading,
 } from "./ordinary-epoch-fixture.js"
-import { executePruneOperation } from "../lib/tools/prune-shared.js"
-import { createPruneTool } from "../lib/tools/prune.js"
-import { createDistillTool } from "../lib/tools/distill.js"
-import { createCompressTool } from "../lib/tools/compress.js"
-import { continuityTokenCount, createExecuteTool } from "../lib/tools/execute.js"
+import { executePruneOperation, createPruneTool, createDistillTool, createCompressTool, createExecuteTool } from "./kernel-tool-context.js"
+import { continuityTokenCount } from "../lib/tools/execute.js"
 import { formatTokenCount } from "../lib/ui/utils.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"
+import { CorePreInstallRefusal } from "../lib/host/v2/records/errors.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import { countTokens } from "../lib/token-utils.js"
 import { blockGrantKey } from "../lib/messages/utils.js"
@@ -1462,32 +1460,12 @@ describe("CP-042 observable retry state", () => {
         assert.equal(state.turnHasUnresolvedManagementRetry, true)
     })
 
-    it("execute fetch failure marks retry without starting an application generation", async () => {
-        const state = makeState()
-        stageOperation(state, {
-            tool: "prune",
-            callIDs: ["call_read01aaaa"],
-            plannedDelta: 10,
-            origins: new Map(),
-        })
-        const client = {
-            session: {
-                messages: async () => {
-                    throw new Error("fetch failed")
-                },
-            },
-        }
-        const execute = createExecuteTool(context(state, client, makeConfig())) as any
-
-        await assert.rejects(
-            () => execute.execute({}, { sessionID: null as any, messageID: "execute-step" }),
-            /fetch failed/,
-        )
-        assert.equal(state.managementActivityGeneration, 1, "stage only; replay was never attempted")
-        assert.equal(state.turnHasUnresolvedManagementRetry, true)
-        assert.equal(state.lastManagementSucceeded, false)
-        assert.equal(state.stagedOps.length, 1)
-    })
+    // CP-ctx-074 S-31 (necessity recheck N1): "execute fetch failure marks retry without starting
+    // an application generation" is v1-only and stays in canonical v1. It pinned v1's PRE-LANE
+    // client.session.messages fetch, whose error escaped unwrapped. On 3.x execute reads its
+    // view inside the lane through the records bridge, and a failed read is a pre-install refusal
+    // that settles the attempt: host-v2-tool-bridge "C-7 failed execute read is pre-install
+    // refusal, keeps queue and settles retry protection".
 })
 
 describe("RULING 2 — bind-stage failures settle obligation 3 on the execute path", () => {
@@ -1545,12 +1523,12 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
         } as any)
     }
 
-    async function runExecuteFrom(state: any, messages: any[]) {
+    async function runExecuteFrom(state: any, messages: any[], commitPolicyGraph?: () => Promise<void>) {
         acceptExecutionReading(state, messages)
         // Persistence controls use a distinct test session; their fetched records belong to it.
         if (state.sessionId) for (const message of messages) message.info.sessionID = state.sessionId
         const client = makeClient(messages, { prompts: [] as string[] })
-        const execute = createExecuteTool(context(state, client, makeConfig())) as any
+        const execute = createExecuteTool({ ...context(state, client, makeConfig()), commitPolicyGraph }) as any
         // A messageID that RESOLVES — `resolveAuthoredKey` must find a unique
         // `execute-management` part or bind is skipped entirely and the degrade path runs
         // instead, which would make this fixture prove nothing.
@@ -1609,8 +1587,8 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
      * RULING 4 — a PERSIST failure settles the obligation in full, exactly as a bind-stage
      * failure does.
      *
-     * It is a failed attempt like any other: ML-3 puts the sidecar write strictly BEFORE the
-     * install, so `QueuePersistFailedError` proves nothing was applied. On the two-field
+     * It is a failed attempt like any other: ML-3 puts the Core commit strictly BEFORE the
+     * install, so `CorePreInstallRefusal` proves nothing was applied. On the two-field
      * subset it previously had, `cooldownPending`, `lastExitTier`, `stepsSinceManagement` and
      * the turn boundary stayed unreset — and the phase could then close on Tier 2 or Tier 3
      * over a still-staged queue, which is discarded whole at phase close.
@@ -1629,18 +1607,15 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
         state.stepsSinceManagement = 5
         state.turnBoundaryExit = true
 
-        __setPhysicalWriteForTests(async () => {
-            throw new Error("disk is full")
-        })
-        try {
-            await assert.rejects(
-                () => runExecuteFrom(state, executeAuthoringMessages()),
-                /Failed to persist the management queue candidate/,
-                "the persist failure surfaces as its own typed error",
-            )
-        } finally {
-            __setPhysicalWriteForTests(null)
-        }
+        // The 3.x persist step is the records bridge's Core commit; its refusal is the typed
+        // CorePreInstallRefusal (v1's was QueuePersistFailedError from a sidecar write).
+        await assert.rejects(
+            () => runExecuteFrom(state, executeAuthoringMessages(), async () => {
+                throw new CorePreInstallRefusal("disk is full")
+            }),
+            (error: unknown) => error instanceof CorePreInstallRefusal,
+            "the persist failure surfaces as its own typed error",
+        )
 
         assert.equal(state.stagedOps.length, 1, "nothing applied; the queue is retained whole")
         assert.deepEqual(state.outputAuthority.outputs.revisions, {}, "and live state was never touched")
@@ -2743,21 +2718,21 @@ async function runCp055ConcurrentExecuteFixture(): Promise<{
             300,
         ),
     ]
-    const bothFetched = cp055Deferred()
+    // CP-ctx-074 S-31 (necessity recheck N1): v1 fetched each invocation's messages BEFORE the
+    // mutation lane and persisted through the sidecar writer; this fixture held both fetches at a
+    // barrier and the first sidecar write at a gate. On 3.x each invocation reads its view inside
+    // the lane and persists through the Core commit, so the barrier would deadlock. Both
+    // invocations still pass the empty-queue guard before either awaits (the guard is synchronous
+    // at entry), and the first COMMIT is held until both are in flight; persistenceWrites
+    // counts commits. The assertions below are unchanged.
     for (const message of messages) message.info.sessionID = state.sessionId
     acceptExecutionReading(state, messages)
     const persistEntered = cp055Deferred()
     const releasePersist = cp055Deferred()
-    let fetchCount = 0
     let persistenceWrites = 0
     const client: any = {
         session: {
-            messages: async () => {
-                fetchCount++
-                if (fetchCount === 2) bothFetched.resolve()
-                await bothFetched.promise
-                return { data: messages }
-            },
+            messages: async () => ({ data: messages }),
             prompt: async () => {},
         },
         tui: { showToast: async () => {} },
@@ -2769,15 +2744,15 @@ async function runCp055ConcurrentExecuteFixture(): Promise<{
         workingDirectory: "",
         logger,
         getState: () => state,
+        commitPolicyGraph: async () => {
+            persistenceWrites++
+            if (persistenceWrites === 1) {
+                persistEntered.resolve()
+                await releasePersist.promise
+            }
+        },
     } as any) as any
 
-    __setPhysicalWriteForTests(async () => {
-        persistenceWrites++
-        if (persistenceWrites === 1) {
-            persistEntered.resolve()
-            await releasePersist.promise
-        }
-    })
     try {
         const first = execute.execute(
             {},
@@ -2795,14 +2770,11 @@ async function runCp055ConcurrentExecuteFixture(): Promise<{
                 callID: "call-execute-2",
             },
         )
-        await bothFetched.promise
         await persistEntered.promise
-        assert.equal(fetchCount, 2, "both invocations passed the empty-queue guard")
         releasePersist.resolve()
         await Promise.all([first, second])
     } finally {
         releasePersist.resolve()
-        __setPhysicalWriteForTests(null)
     }
 
     return { state, entries, persistenceWrites }

@@ -11,8 +11,6 @@ import type {
     WithParts,
 } from "../state"
 import type { PluginConfig } from "../config"
-import { ensureSessionInitialized } from "../state"
-import { markPersistPending, saveSessionState } from "../state/persistence"
 import { loadPrompt } from "../prompts"
 import { getCurrentParams } from "../token-utils"
 import { formatSignedTopologyTokens } from "../messages/topology-surface"
@@ -39,7 +37,7 @@ import {
 } from "../messages/apply-management"
 import { Logger } from "../logger"
 import type { MeasureMessageTokens } from "../state/staged-queue"
-import { isStepProtected, stepChronology } from "../state/utils"
+import { isStepProtected } from "../state/utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { activeOrdinaryCounter, countBody, selectedBodyCounter } from "../state/ordinary-accounting"
 import { isSummaryCompaction } from "../host/v2/source"
@@ -75,7 +73,6 @@ import { compressedBlocksProtected } from "../messages/body-protected"
 import {
     addCompressedBlockHeader,
     buildSearchContext,
-    fetchSessionMessages,
     injectBlockPlaceholders,
     parseBlockPlaceholders,
     resolveAnchorMessageId,
@@ -190,34 +187,24 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 const compressArgs = args as CompressToolArgs
                 validateCompressArgs(compressArgs)
 
-                // 2. Fetch raw messages
-                const policyView = await ctx.readPolicyView?.(sessionId)
-                const rawMessages = policyView?.rawMessages ?? await fetchSessionMessages(client, sessionId)
-
-                if (!policyView) await ensureSessionInitialized(state, sessionId, logger, rawMessages)
+                // 2. Read raw messages through the records bridge's fresh policy view
+                const policyView = await ctx.readPolicyView(sessionId)
+                const rawMessages = policyView.rawMessages
 
             // Core's policy view supplies refs. Standalone kernel fixtures seed their own
             // refs before invocation; compress never allocates or rebuilds host labels.
 
             // CP-ctx-054 §4.6 — delivery chronology is absolute over the full current raw
-            // transcript, before either range boundary narrows the operation. The CP-051
-            // journal-derived omission view is the same model-view authority `countSteps` and
-            // tool-cache use. `state.currentStep` remains the comparison clock: hooks derives it
-            // from the full transform transcript, and every body/list/promotion consumer reads
-            // that same value. A fresh tool-time fetch already contains the invoking assistant's
-            // `step-start`; treating its larger total as the clock here would release holds one
-            // step before those sibling consumers.
+            // transcript, before either range boundary narrows the operation. The policy view
+            // supplies it, walked over the prepared population (`host/v2/policy-view.ts`), and
+            // `state.currentStep` remains the comparison clock every body/list/promotion consumer
+            // reads.
             const compressionSnapshotForStage = deriveCurrentCompressionSnapshot(
                 state,
                 rawMessages,
             )
             const compressionOmittedMessageIds = compressionSnapshotForStage.view.omittedMessageIds
-            const absoluteChronology = policyView?.chronology ?? stepChronology(
-                state,
-                rawMessages,
-                compressionOmittedMessageIds,
-                { includeToolParts: true },
-            )
+            const absoluteChronology = policyView.chronology
             // Classify once against the same full raw snapshot. Callback delivery age is
             // message-granular by design; synchronous outputs use the chronology's distinct
             // mid-message part index below.
@@ -282,10 +269,10 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             const preserveMessageIds = new Set<string>()
             // R-68/Q-AF: As addresses the summary field, not the physical keeper.
             const coreKeptMessageIds = new Set(
-                policyView?.basis.view.rows.filter((row) => {
-                    const reference = policyView?.basis.mapped.bySeq.get(row.seq)
+                policyView.basis.view.rows.filter((row) => {
+                    const reference = policyView.basis.mapped.bySeq.get(row.seq)
                     return row.keepOnly && !(reference && isSummaryCompaction(reference))
-                }).map((row) => String(row.id)) ?? [],
+                }).map((row) => String(row.id)),
             )
             const preserveRefLabels: Array<{ ref: string; callID: string }> = []
             const preserveRefs = compressArgs.preserve
@@ -1065,7 +1052,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 throw new Error("Invalid ICM tool use; respect phase boundaries.")
             }
             const staged = stageOperation(state, stagedInput)
-            policyView?.retainQueueBasis?.()
+            policyView.retainQueueBasis()
             logger.debug("Operation staged", {
                 tool: "compress",
                 seq: staged.operation.seq,
@@ -1131,16 +1118,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 compressResult += `\n${compositionNotes.join("\n")}`
             }
 
-            // Persist the staging mutation directly; staged records themselves are process-local
-            // and not serialized. Awaited + checked (CP-038 §2.14 / DD-61 `required` half):
-            // `saveSessionState` never rejects, so the former `.catch()` was dead code. Staging
-            // already applied in memory, so a failed write must not fail the tool call — surface
-            // it and re-arm the coalesced flush instead of diverging from disk permanently.
-            if (!policyView && !(await saveSessionState(state, logger, rawMessages))) {
-                logger.error("Failed to persist state", { sessionId: state.sessionId })
-                markPersistPending(state, "compress-stage-save-failed")
-            }
-
+                // Staged records are process-local; v2 saves no sidecar (CP-ctx-074 S-31).
                 return compressResult
             } catch (error) {
                 state.lastManagementSucceeded = false

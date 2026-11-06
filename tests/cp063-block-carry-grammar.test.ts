@@ -43,7 +43,7 @@ import {
 } from "../lib/prompts/index"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
 import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
-import { createCompressTool } from "../lib/tools/compress.js"
+import { createCompressTool } from "./kernel-tool-context.js"
 import {
     parseBlockPlaceholders,
     validateSummaryPlaceholders,

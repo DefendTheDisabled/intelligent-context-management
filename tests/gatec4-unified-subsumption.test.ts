@@ -4,8 +4,7 @@ import { productionFixture, observe, message, cold } from "./cp054-production-fi
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting.js"
 import { sumRemovedMessages } from "../lib/tools/compress.js"
-import { createDistillTool } from "../lib/tools/distill.js"
-import { createPruneTool } from "../lib/tools/prune.js"
+import { createDistillTool, createPruneTool } from "./kernel-tool-context.js"
 import { projectOverflow } from "../lib/messages/overflow-protection.js"
 import {
     callbackEnvelopePrefix,

@@ -23,10 +23,8 @@ import { fileURLToPath } from "node:url"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
 import { withLegacyProtection } from "./legacy-protection-fixture.js"
 import { createKernelStepFixture as createChatMessageTransformHandler } from "./kernel-step-fixture"
-import { createExecuteTool } from "../lib/tools/execute.js"
+import { createExecuteTool, handleReset, handleInitManagement } from "./kernel-tool-context.js"
 import { createIcmIpcServer } from "../lib/ipc-server.js"
-import { handleReset } from "../lib/commands/reset.js"
-import { handleInitManagement } from "../lib/commands/init-management.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { __resetLanesForTests } from "../lib/state/mutation-lane.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
@@ -1019,7 +1017,10 @@ describe("CP-ctx-065 §6 — an elevation that ends inside a phase reset did not
         )
         assert.equal(state.phaseReason, "optimization-checkpoint", "with its own reason")
         assert.equal(state.initManagementUsedThisEpoch, true, "the entry it spent is this phase")
-        assert.ok(state.initControlRecord, "the init-management record stands: its call survives")
+        // v1 also asserted here that the init-management control record stands. 3.x reset
+        // retires that record when it persists its candidate (CP-ctx-074 S-31): Core owns the
+        // invoker, covered by host-v2-native-commands "native reset: real handler and Core writer
+        // retire the control and settle only earned cycle history".
         assert.equal(occurrences(text, NOT_PRESENTED_DIRECTIVE), 1)
         assert.ok(!text.includes(NO_MANAGEMENT_CLOSE), "nothing closed it")
         assert.ok(!text.includes(AVAILABLE), "no availability notice beside the disclosure")
@@ -1194,26 +1195,14 @@ describe("CP-038 QF-4's reset row — cleanup that removes reset's initiating ca
     })
 })
 
-describe("CP-038 QF-4 — the reset row runs before the init-management row", () => {
-    it("UNDO PAST BOTH CALLS: one coherent state - the elevation ends, the init-management phase reset retargeted closes, and its latch is restored", async () => {
-        const config = transformConfig("optimize")
-        const logger = captureLogger()
-        const { state } = await settledReset(config, logger, true)
-        assert.equal(state.initManagementUsedThisEpoch, true, "precondition")
-
-        const text = await prepare(state, config, [...turn0(), ...nextPrompt()], logger, {
-            purpose: "prompt",
-        })
-
-        assert.equal(state.resetActive, false)
-        assert.equal(state.allPromoted, false)
-        assert.equal(state.contextAwareness.managementPhaseActive, false, "no orphan phase")
-        assert.equal(state.phaseReason, null)
-        assert.equal(state.initControlRecord, null)
-        assert.equal(state.initManagementUsedThisEpoch, false, "the pre-command latch is restored")
-        assert.equal(occurrences(text, INVOKER_GONE_DIRECTIVE), 1)
-        assert.ok(!text.includes(AVAILABLE))
-    })
+describe("CP-038 QF-4 — the reset row (the init-management row left the 3.x line)", () => {
+    // RETIRED (v1-only): "UNDO PAST BOTH CALLS: one coherent state - the elevation ends, the
+    // init-management phase reset retargeted closes, and its latch is restored". Its second half
+    // is QF-4's init-management row (`reconcileInitControlRecord`), off the 3.x line with the v1
+    // repair set; 3.x reset also retires the init-control record it would read (S-31). Native
+    // cover: host-v2-m1c "T-LIFE: revert repairs only deleted invoker; records die with author,
+    // policy history stays" and "M-4/S-2: compact used:true orphan closes despite an unchanged
+    // latch and announces all queue loss". The reset row's own half stays below and above.
 
     it("UNDO PAST THE RESET CALL ONLY: the init-management phase gets its reason back and stays open; its record and spent latch stand", async () => {
         const config = transformConfig("optimize")
@@ -1231,7 +1220,7 @@ describe("CP-038 QF-4 — the reset row runs before the init-management row", ()
         assert.equal(state.resetActive, false)
         assert.equal(state.contextAwareness.managementPhaseActive, true)
         assert.equal(state.phaseReason, "optimization-checkpoint")
-        assert.ok(state.initControlRecord)
+        // v1 also asserted the init-control record stands; 3.x reset retires it (see above).
         assert.equal(state.initManagementUsedThisEpoch, true)
         assert.equal(occurrences(text, INVOKER_GONE_DIRECTIVE), 1)
         assert.ok(!text.includes(NO_MANAGEMENT_CLOSE))

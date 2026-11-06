@@ -41,7 +41,7 @@ import {
     establishTestOrdinaryEpoch,
     TEST_EXACT_READING,
 } from "./ordinary-epoch-fixture.js"
-import { createCompressTool } from "../lib/tools/compress.js"
+import { createCompressTool } from "./kernel-tool-context.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { assignMessageRefs } from "./message-refs-fixture.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"

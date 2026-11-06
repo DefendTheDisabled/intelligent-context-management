@@ -3,8 +3,7 @@ import assert from "node:assert/strict"
 import { productionFixture, observe, message, cold } from "./cp054-production-fixture.js"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
-import { createDistillTool } from "../lib/tools/distill.js"
-import { createPruneTool } from "../lib/tools/prune.js"
+import { createDistillTool, createPruneTool } from "./kernel-tool-context.js"
 import {
     callbackEnvelopePrefix,
     callbackEnvelopeSuffix,

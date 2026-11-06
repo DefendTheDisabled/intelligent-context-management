@@ -26,7 +26,7 @@ import {
     NO_USAGE_READING_MESSAGE,
 } from "./context-status"
 import { formatTopologyTokens } from "../messages/topology-surface"
-import { saveCandidateSessionState, snapshotPersistedSessionState } from "../state/persistence"
+import { snapshotPersistedSessionState } from "../state/persistence"
 
 export interface InitManagementContext {
     client: any
@@ -37,13 +37,12 @@ export interface InitManagementContext {
     messages: WithParts[]
     /**
      * §2.6 QF-2's resolved invoker boundary, threaded from the fence that already proved it
-     * exists. Optional in the TYPE because the in-process callers this module also serves
-     * cannot always supply one, and a required field they satisfy with `undefined` would be
-     * a guarantee the runtime does not hold; the handler warns rather than pretending.
+     * exists. Optional because the native authority's `invoker` is optional
+     * (`IcmNativeCommandAuthority`); without one the latch persists with no control record.
      */
     invoker?: ToolCallBoundary
-    /** Native entry supplies a candidate-first Core writer; absent keeps v1 persistence. */
-    persistCandidate?: (
+    /** The native IPC authority's candidate-first Core writer (`ipc-server.ts`). */
+    persistCandidate: (
         candidate: ReturnType<typeof snapshotPersistedSessionState>,
     ) => Promise<boolean>
     /** Last native lifetime/command-basis admission; the following installation has no await. */
@@ -148,8 +147,8 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     // the latch consumed in memory and absent on disk — the divergence a restart would
     // resolve by silently handing the epoch's opportunity back.
     //
-    // Written through the ordinary per-session save queue (DD-6), NOT a direct write: a
-    // concurrent hook save carrying pre-command state must not land after this candidate.
+    // Written through the native authority's Core commit (`ctx.persistCandidate`); v2 has no
+    // sidecar save queue (CP-ctx-074 S-31).
     //
     // The exclusive lane is already held by the caller (`ipc-server.ts` routes every
     // authority command through `runLocalMutation`), which is what makes the persist
@@ -162,16 +161,6 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
               checkpointEpoch: state.checkpointEpoch,
           }
         : null
-    if (!record && !ctx.persistCandidate) {
-        // Unreachable from the IPC path: QF-2's fence refuses an authority command whose
-        // invoker cannot be resolved, so production always supplies one. Warned rather than
-        // refused because the caller that can reach it is a direct in-process caller, and
-        // the honest consequence is narrow: the latch still persists, but QF-4 has no
-        // boundary to repair it against if cleanup later removes the command.
-        logger.warn("init-management has no invoker boundary — QF-4 cannot repair this latch", {
-            sessionId: state.sessionId,
-        })
-    }
 
     const sessionId = state.sessionId
     const candidate = snapshotPersistedSessionState(state)
@@ -191,11 +180,7 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
         ...(compact ? { activated: true } : {}),
     }
 
-    const persisted =
-        sessionId &&
-        (ctx.persistCandidate
-            ? await ctx.persistCandidate(candidate)
-            : await saveCandidateSessionState(sessionId, candidate, logger, ctx.messages))
+    const persisted = sessionId && (await ctx.persistCandidate(candidate))
     if (!persisted) {
         logger.error("init-management refused — control candidate could not be persisted", {
             sessionId,
