@@ -12,10 +12,3 @@ export function dropsReasoning(row: StoredRow): boolean {
             ))
     )
 }
-
-/** Stored native OpenAI Responses item, not v1's SDK providerOptions spelling. */
-export function encryptedPayload(part: any): string | undefined {
-    const value =
-        part.type === "reasoning" ? part.metadata?.native?.reasoningEncryptedContent : undefined
-    return typeof value === "string" && value !== "" ? value : undefined
-}

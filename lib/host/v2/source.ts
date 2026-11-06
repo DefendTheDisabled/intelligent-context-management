@@ -25,16 +25,3 @@ export const isSummaryCompaction = (message: WithParts): boolean =>
     !message.host.row.nativeWindow &&
     message.info.role === "assistant" &&
     message.info.summary === true
-export function operationalUser(message: WithParts): WithParts | null {
-    if (!message.host) return message
-    const request = message.host.request
-    if (message.info.role !== "user" || !request) return null
-    return {
-        ...message,
-        info: {
-            ...message.info,
-            agent: request.agent,
-            model: { providerID: request.model.providerID, modelID: request.model.id },
-        } as WithParts["info"],
-    }
-}
