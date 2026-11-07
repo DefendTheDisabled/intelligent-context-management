@@ -988,9 +988,16 @@ function keyWithin(key, since, until) {
     return true
 }
 
+/** A request's attempt as ICM writes it: a non-negative integer. */
+function isAttempt(value) {
+    return Number.isInteger(value) && value >= 0
+}
+
 /** @returns null when `value` is a well-formed capture record, else the reason. */
 function captureProblem(value) {
     if (!isObject(value.header)) return "header is not an object"
+    if (typeof value.header.assistantMessageID !== "string") return "header.assistantMessageID is not a string"
+    if (!isAttempt(value.header.attempt)) return `header.attempt is ${JSON.stringify(value.header.attempt) ?? "missing"}, not a non-negative integer`
     if (!isObject(value.request)) return "request is not an object"
     const sources = value.sources
     if (!isObject(sources) || typeof sources.available !== "boolean" || !Array.isArray(sources.rows)) {
@@ -1009,9 +1016,10 @@ function captureProblem(value) {
 /**
  * Classifies one file's bytes: `record` (a valid capture), `unrecognized`
  * (valid JSON of another shape), or `problem` (malformed JSON or an invalid
- * capture record). An invalid record whose header still names its request
- * also returns that `identity`, so a selector can name the file it would
- * have chosen; malformed JSON has no identity.
+ * capture record). An invalid record also returns what its header still
+ * says about its request, as `identity`: `message` when the message ID is a
+ * string and `attempt` when the attempt is a valid integer, each otherwise
+ * undefined (unknown). Malformed JSON has no identity.
  */
 function classifyCapture(content) {
     const text = content.toString("utf8")
@@ -1025,9 +1033,25 @@ function classifyCapture(content) {
     const problem = captureProblem(value)
     if (problem === null) return { record: value, text }
     const header = isObject(value.header) ? value.header : undefined
-    return typeof header?.assistantMessageID === "string"
-        ? { problem, identity: { message: header.assistantMessageID, attempt: header.attempt } }
-        : { problem }
+    return {
+        problem,
+        identity: {
+            message: typeof header?.assistantMessageID === "string" ? header.assistantMessageID : undefined,
+            attempt: isAttempt(header?.attempt) ? header.attempt : undefined,
+        },
+    }
+}
+
+/**
+ * Whether an invalid file could hold the capture a message selector asks
+ * for. Only a known different message, or a known different attempt of the
+ * same message, rules it out: an unknown message or attempt does not.
+ */
+function invalidCouldMatch(identity, selector) {
+    if (identity?.message === undefined) return true
+    if (identity.message !== selector.message) return false
+    if (selector.attempt === undefined || identity.attempt === undefined) return true
+    return identity.attempt === selector.attempt
 }
 
 /**
@@ -1186,43 +1210,49 @@ function parseSelector(value, flag) {
  * file and an archived copy of the same key with identical bytes are one
  * capture; the same key with differing bytes, or a message matching captures
  * at several keys (even with identical bytes), list the candidates and fail.
- * A message selection also fails, naming the file, when an invalid file holds
- * the requested identity or has no readable identity: it could be the
- * capture asked for, so choosing among the rest would be a guess.
+ * A message selection also fails, naming the file, when an invalid file
+ * could hold the requested capture (its message or attempt is unknown or
+ * matches), since choosing among the rest would be a guess; and when a
+ * selected key has any other copy, whatever that copy's header says: copies
+ * with identical bytes classify and match identically, so a copy that did not
+ * match differs from the one that did.
  */
 async function selectCapture(root, sessionId, selector, command) {
     const wanted = selector.key ?? `${selector.message}${selector.attempt === undefined ? "" : `/${selector.attempt}`}`
     const suspects = []
+    const others = new Map()
+    const unmatched = (file) => {
+        others.set(file.key, [...(others.get(file.key) ?? []), file.label])
+        return undefined
+    }
     const matches = await scanSession(root, sessionId, null, null, (file) => {
         if (selector.key !== undefined) {
             return file.key === selector.key ? { ...file } : undefined
         }
         const classified = classifyCapture(file.content)
         if (classified.problem !== undefined) {
-            const identity = classified.identity
-            const couldBe =
-                identity === undefined ||
-                (identity.message === selector.message && (selector.attempt === undefined || identity.attempt === selector.attempt))
-            if (couldBe) suspects.push(`  ${file.label}: ${classified.problem}`)
-            return undefined
+            if (invalidCouldMatch(classified.identity, selector)) suspects.push(`  ${file.label}: ${classified.problem}`)
+            return unmatched(file)
         }
         const header = classified.record?.header
-        if (!header || header.assistantMessageID !== selector.message) return undefined
-        if (selector.attempt !== undefined && header.attempt !== selector.attempt) return undefined
+        if (!header || header.assistantMessageID !== selector.message) return unmatched(file)
+        if (selector.attempt !== undefined && header.attempt !== selector.attempt) return unmatched(file)
         return { ...file, header }
     })
     if (suspects.length > 0) {
         throw new ArchiveError(`${command}: cannot select ${wanted} in session ${sessionId}; invalid file(s) that may hold it:\n${suspects.join("\n")}`)
     }
     const describe = (file) =>
-        file.header ? `${file.key} ${file.tier} ${file.header.assistantMessageID}/${file.header.attempt} rev:${file.header.revision}` : `${file.key} ${file.tier}`
+        file.header ? `${file.label} ${file.header.assistantMessageID}/${file.header.attempt} rev:${file.header.revision}` : file.label
     if (matches.length === 0) throw new ArchiveError(`${command}: no capture ${wanted} in session ${sessionId}`)
     const byKey = new Map()
     for (const file of matches) byKey.set(file.key, [...(byKey.get(file.key) ?? []), file])
     for (const [key, copies] of byKey) {
-        if (copies.some((copy) => !copy.content.equals(copies[0].content))) {
+        const divergent = others.get(key) ?? []
+        if (divergent.length > 0 || copies.some((copy) => !copy.content.equals(copies[0].content))) {
             throw new ArchiveError(
-                `${command}: key ${key} has copies with different bytes:\n` + copies.map((file) => `  ${describe(file)}`).join("\n"),
+                `${command}: key ${key} has copies with different bytes:\n` +
+                    [...copies.map((file) => `  ${describe(file)}`), ...divergent.map((label) => `  ${label}`)].join("\n"),
             )
         }
     }

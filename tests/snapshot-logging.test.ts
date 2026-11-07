@@ -1440,6 +1440,85 @@ describe("CP-044 step 7 — select, detach, verify, and publish without deletion
         assert.equal(archiveFailure.stdout, "")
         assert.ok(archiveFailure.stderr.includes(badArchive), archiveFailure.stderr)
     })
+
+    // CP-ctx-081 T-11, recheck regressions (2026-11-07T14-42 review, Recheck R1, R2): each case fails on the
+    // e1451897 reader and passes only with its fix; the controls keep the useful selections working.
+    it("CP-ctx-081 T-11 (recheck): an unknown attempt never rules a file out; any other copy of a selected key fails", async () => {
+        const { encodeSnapshot } = await import("../lib/host/v2/snapshot-record.js")
+        const message = { role: "assistant", content: [{ type: "text", text: "probe" }] }
+        const record = (id: string, attempt: number) =>
+            encodeSnapshot({
+                header: t11Header(id, attempt, 1),
+                facts: null,
+                sources: new Map([[message, { row: "msg_k" }]]),
+            }, { system: [], messages: [message], tools: [] })
+        const k = (n: number) => `2026-07-10T00-00-0${n}-000Z`
+        const setup = async (label: string, sessionId: string, archived: string) => {
+            const fixture = await requirePublished(await archiveFixture(label, sessionId, [[`${k(0)}.json`, Buffer.from(archived)]]))
+            await mkdir(fixture.sessionDirectory, { recursive: true })
+            const readerDirectory = join(fixture.root, "archive-reader")
+            await fixture.maintenance.syncArchiveReaderFiles(readerDirectory)
+            const reader = join(readerDirectory, "read-archive.mjs")
+            const run = (...args: string[]) => {
+                const result = spawnSync(process.execPath, [reader, ...args, "--root", fixture.contextDirectory], { encoding: "utf8" })
+                return { status: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" }
+            }
+            const put = (name: string, text: string) => writeFile(join(fixture.sessionDirectory, name), text)
+            return { fixture, run, put }
+        }
+
+        // R1: an invalid file naming the requested message with a missing, null, string, negative or fractional
+        // attempt could be that capture, with or without another problem, so the selection fails and names it.
+        const target = record("msg_target", 0)
+        const r1 = await setup("cp081-t11r1", "ses_t11r1", record("msg_unrelated", 0))
+        await r1.put(`${k(1)}.json`, target)
+        for (const [label, attempt] of [
+            ["missing", undefined],
+            ["null", null],
+            ["string", "0"],
+            ["negative", -1],
+            ["fraction", 0.5],
+        ] as const) {
+            for (const otherProblem of [false, true]) {
+                const bad = JSON.parse(record("msg_target", 0))
+                if (attempt === undefined) delete bad.header.attempt
+                else bad.header.attempt = attempt
+                if (otherProblem) bad.sources.rows.push(null)
+                await r1.put(`${k(2)}.json`, JSON.stringify(bad))
+                const selected = r1.run("cat", "--session", "ses_t11r1", "--message", "msg_target/0")
+                const what = `${label}${otherProblem ? " + wrong rows" : ""}`
+                assert.equal(selected.status, 1, `${what}: refused`)
+                assert.equal(selected.stdout, "", `${what}: nothing printed`)
+                assert.ok(selected.stderr.includes(`${k(2)}.json`), `${what}: ${selected.stderr}`)
+            }
+        }
+        // Control: an invalid file with a known, different attempt cannot be msg_target/0; the selection succeeds.
+        const otherAttempt = JSON.parse(record("msg_target", 1))
+        otherAttempt.sources.rows.push(null)
+        await r1.put(`${k(2)}.json`, JSON.stringify(otherAttempt))
+        const control = r1.run("cat", "--session", "ses_t11r1", "--message", "msg_target/0")
+        assert.equal(control.status, 0, control.stderr)
+        assert.equal(control.stdout, target)
+
+        // R2: a plain and an archived copy of one key whose headers differ (another message, or another attempt)
+        // are one key with divergent bytes: refused by message as by key, naming both copies.
+        for (const [label, archived] of [
+            ["message", record("msg_other", 0)],
+            ["attempt", record("msg_target", 1)],
+        ] as const) {
+            const sessionId = `ses_t11r2${label}`
+            const r2 = await setup(`cp081-t11r2-${label}`, sessionId, archived)
+            await r2.put(`${k(0)}.json`, target)
+            for (const selector of [["--message", "msg_target/0"], ["--key", k(0)]]) {
+                const selected = r2.run("cat", "--session", sessionId, ...selector)
+                assert.equal(selected.status, 1, `${label} ${selector[0]}: refused`)
+                assert.equal(selected.stdout, "", `${label} ${selector[0]}: nothing printed`)
+                assert.match(selected.stderr, /different bytes/, `${label} ${selector[0]}`)
+                assert.ok(selected.stderr.includes(join(sessionId, `${k(0)}.json`)), selected.stderr)
+                assert.ok(selected.stderr.includes(`.icmsnap:${k(0)}.json`), selected.stderr)
+            }
+        }
+    })
     it("T-66: cap selection takes oldest whole days to 75%, preserves two days, and stays disjoint", async () => {
         const maintenance = await import("../lib/log-maintenance.js")
         const sessionId = "ses_t66"

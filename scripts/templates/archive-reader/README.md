@@ -192,8 +192,10 @@ Prints the capture's bytes. A malformed, invalid or unrecognized file is refused
 with or without `--part`. `--message` takes an `assistantMessageID` with an optional `/attempt`;
 when it matches captures at several keys (attempts, revisions, or even byte-identical copies
 written at different times), the candidates are listed and you choose one by `--key`. If an
-invalid file may hold the requested message (its header names it, or it cannot be read at all),
-the selection fails and names that file. `--part header|request|sources` prints that member's
+invalid file may hold the requested capture (its header names that message with that attempt or
+an unreadable one, or it cannot be read at all), the selection fails and names that file. A key
+whose plain and archived copies differ, in any byte, is refused and both copies are named, by
+`--key` and `--message` alike. `--part header|request|sources` prints that member's
 exact bytes, only when the file is in canonical JSON form (as ICM writes it); an edited or
 re-encoded file is refused with exit `1`, and plain `cat` still prints it.
 
