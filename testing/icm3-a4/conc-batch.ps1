@@ -28,6 +28,9 @@ foreach ($step in $Steps) {
   'pw-noopctx' { @(@{ label="conc-$Tag-pw-noopctx"; arm='noopctx'; plan='p50-pw' }) }
     'burst-icm' { @(@{ label="conc-$Tag-burst-icm"; arm='icm'; plan='p50-burst-w2m' }) }
     'burst-noop' { @(@{ label="conc-$Tag-burst-noop"; arm='noop'; plan='p50-burst-w2m' }) }
+  # W4: closed-loop burst (a turn starts after the previous turn's end plus a think time; plan concurrent.closedLoop).
+  'burst-icm-cl' { @(@{ label="conc-$Tag-burst-icm-cl"; arm='icm'; plan='p50-burst-w2m-cl' }) }
+  'burst-noop-cl' { @(@{ label="conc-$Tag-burst-noop-cl"; arm='noop'; plan='p50-burst-w2m-cl' }) }
     'burst-icm-prof' { @(@{ label="conc-$Tag-burst-icm-prof"; arm='icm'; plan='p50-burst-w2m'; window='5:4,20:4,40:4' }) }
     'q4-icm'    { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-icm-$_"; arm='icm'; plan="p50-q$_-pw" } } }
     'q4-noop'   { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-noop-$_"; arm='noop'; plan="p50-q$_-pw" } } }

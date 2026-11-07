@@ -73,7 +73,7 @@ type Plan = {
   model: { id: string; context: number; output: number; setupContext?: number }
   sessions: SessionPlan[]
   scenario: "sequential" | "concurrent"
-  concurrent?: { seconds: number; warmup: number; interval: number; shape: "jitter" | "burst" }
+  concurrent?: { seconds: number; warmup: number; interval: number; shape: "jitter" | "burst"; closedLoop?: { thinkSeconds: number } }
   bodies: { userBytes: number; textBytes: number; toolBytes: number[] }
   storage?: "inline" | "split"
   setupMaxBytes?: number
@@ -775,10 +775,14 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
               .then((r) => ({ startS, durS, begunMs: begun, traces: r.stackTraces.traces })))
           }, startS * 1000)
         yield* Effect.forEach([...states.values()], (state) => Effect.gen(function* () {
+          // closedLoop (W4): a turn starts no earlier than its grid time, and no earlier than the previous
+          // turn's end plus a think time, as an agent that waits for its reply would; its due is that start.
+          let previousEnd: number | undefined
           for (let turn = 0; ; turn++) {
             const h = hash(state.index * 31 + turn)
             const phaseOffset = c.shape === "burst" ? (state.index / states.size) * 1000 : ((state.index * 0.61803398875) % 1) * interval * 3
-            const due = epoch0 + phaseOffset + turn * 3 * interval + (c.shape === "burst" ? 0 : (h - 0.5) * 1500)
+            const grid = epoch0 + phaseOffset + turn * 3 * interval + (c.shape === "burst" ? 0 : (h - 0.5) * 1500)
+            const due = c.closedLoop && previousEnd !== undefined ? Math.max(grid, previousEnd + c.closedLoop.thinkSeconds * 1000) : grid
             if (due >= runEnd) return
             yield* Effect.sleep(Math.max(0, due - now()))
             state.due = [0, 1, 2].map((step) => due + interval * step)
@@ -788,6 +792,7 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
             yield* sessions.prompt({ sessionID: state.id, text: payload(1120, `A4 user turn ${turn}`), resume: false })
             yield* runner.drain({ sessionID: state.id, force: false })
             tr.ended = now()
+            previousEnd = tr.ended
             state.turn++
           }
         }).pipe(Effect.withSpan("a4.session", { attributes: { "a4.session": state.id } })), { concurrency: "unbounded", discard: true }).pipe(
