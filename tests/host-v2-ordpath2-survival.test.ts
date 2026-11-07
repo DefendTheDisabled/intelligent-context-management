@@ -13,6 +13,7 @@ import type { RecordApplicationValuation } from "../lib/host/v2/records/tool-bri
 import { createReadingProvenanceHandler, restoreAcceptedReadingBinding } from "../lib/state/reading-provenance"
 import { createSessionState } from "../lib/state/state"
 import { getCapacityFigure } from "../lib/state/context-count"
+import { pendingRestorations } from "../lib/host/v2/restoration-facts"
 import { setup, logger, id, usage, request, canonical, native } from "./instruments/icm3-accounting-fixture"
 import { createA3Fixture } from "./host-v2-a3-phaseb-fixture"
 
@@ -343,6 +344,40 @@ test("survival: the floor's valuation of an unestablished preparation is a compl
     }
     assert.ok(after.reading !== undefined && after.reading > 0, JSON.stringify(after))
     assert.equal(after.dependencies, after.reading, "a published but unestablished selection must not anchor the floor's after-figure")
+})
+
+// R-88's rule for the complete view it counts: raw bytes already in the request owe no restoration debt. The fixture is
+// host-v2-accounting-kernel.test.ts's real omit/retire (R88 full-view quote), with an admitted current reading.
+test("survival: an unestablished preparation's quote owes no restoration debt; once established, the same reading owes it", async () => {
+    const t = await setup({}, "current raw evidence ".repeat(1600), { path: "source" }, [], "read", {})
+    const head = (await t.fake.domain.view(SESSION, { presented: false })).revision
+    const omitted = await t.fake.domain.commit(SESSION, { base: head, author: { kind: "operator" },
+        records: [{ id: "r88_omit", kind: "omit", intervals: [{ lo: 1, hi: 1 }] }] })
+    assert.ok(omitted.ok, JSON.stringify(omitted))
+    await t.fake.drive.retire(["r88_omit"])
+    const f = { ...t.f, revision: (await t.fake.domain.view(SESSION, { presented: false })).revision }
+    const h = hold()
+    const context: ContextDomain = { ...t.fake.domain, bodies: async (...args) => {
+        await h.pass(!!args[1]?.includes(t.f.reading!.assistantMessageID))
+        return t.fake.domain.bodies(...args)
+    } }
+    const accounting = createIcmV2Accounting({ context, getSlot: () => t.slot, config: t.config, logger })
+    const input = { ...f, assistantMessageID: id("next"), attempt: 0, request: request([t.a, t.b, t.r]), sources: t.sources }
+    h.arm()
+    const preparing = accounting.preRender(f)
+    await h.inside
+    past(input)
+    await accounting.project(input)
+    const unfinished = await accounting.quote(t.slot, accounting.getFrame(SESSION)!.counter, 10_000)
+    assert.ok(unfinished)
+    const owedUnfinished = unfinished.restoration(unfinished.view.messages)
+    h.release(); await preparing
+    await accounting.preRender(f); await accounting.project(input)
+    const frame = accounting.getFrame(SESSION)!, established = await accounting.quote(t.slot, frame.counter, 10_000)
+    assert.ok(established)
+    assert.equal(pendingRestorations(t.slot.accounting!, frame.reading).length, 1, "a genuine retirement is pending")
+    assert.ok(established.restoration(established.view.messages) > 0, "control: the established, admitted reading owes the exposed bytes")
+    assert.equal(owedUnfinished, 0)
 })
 
 test("survival native: the floor withholds during an unfinished preparation, and the next request credits that relief as an unheld run does", async () => {
