@@ -54,6 +54,8 @@ export function createIcmV2Owner(
         restoreAppliedCalls?: (facts: PreRenderFacts, cold: boolean) => Promise<void>
         /** An unresolved own application must settle before the first later writer. */
         beforeRestoreAppliedCalls?: (facts: PreRenderFacts) => Promise<void>
+        /** Cost fix D2: a process-wide slot for a cold restoration; the returned release frees it. */
+        admitCold?: (sessionID: Session.ID) => Promise<() => void>
         invalidatePlaceholders: (sessionID: Session.ID) => void
         queueDropped: (sessionID: Session.ID, count: number) => void
         log: LifecycleLog
@@ -164,6 +166,13 @@ export function createIcmV2Owner(
                 if (!await retryReaction(true)) return
                 await options.beforeRestoreAppliedCalls?.(facts)
                 if (!await retryReaction(false)) return
+                // Cost fix D2: a truly cold preparation (no entry yet, so the restorations follow) takes a process-wide
+                // first-come slot, held to the end of this preparation (cold-admission.ts). Waiting here breaks no
+                // budget: Core stops waiting for preRender after its budget without marking the owner failing, the
+                // context hook already waits for this preparation, and project/floor/prepared follow that hook.
+                const release = cold && !sessions.get(facts.sessionID) && options.admitCold ? await options.admitCold(facts.sessionID) : undefined
+                try {
+                if (release) { ready(); if (currentFacts.get(facts.sessionID) !== facts) return }
                 if (options.restoreAppliedCalls) {
                     await options.restoreAppliedCalls(facts, cold)
                 }
@@ -233,6 +242,7 @@ export function createIcmV2Owner(
                         })
                     else checkedTemplates.add(entry)
                 }
+                } finally { release?.() }
             }
             const call = timed("preRender", async () => {
                 ready()

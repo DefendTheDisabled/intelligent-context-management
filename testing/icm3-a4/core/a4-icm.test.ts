@@ -129,7 +129,9 @@ const plantWork = (sid: string | undefined) => {
 // active for its session, else "host". The harness's own connection is excluded.
 const dbStats = new Map<string, { n: number; ms: number; rows: number }>()
 const sqlOf = new WeakMap<object, { sql: string; db: unknown }>()
-let profileTraces: { timestamp: number; frames: { name: string; sourceURL?: string; line: number }[] }[] | undefined
+type ProfileTrace = { timestamp: number; frames: { name: string; sourceURL?: string; line: number }[] }
+let profileTraces: ProfileTrace[] | undefined
+const windowJobs: Promise<{ startS: number; durS: number; begunMs: number; traces: ProfileTrace[] }>[] = []
 let harnessDb: unknown
 {
   const probeDb = new NativeDatabase(":memory:")
@@ -764,6 +766,14 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
         const runStart = epoch0 + c.warmup * 1000
         const runEnd = runStart + c.seconds * 1000
         out.window = { start: runStart - wallStart, end: runEnd - wallStart, absStart: runStart, absEnd: runEnd }
+        // Short JSC profile windows (A4_PROFILE_WINDOW "<startS>:<durS>,..." from the schedule start): the
+        // sampler retains what it samples, so a whole 50-session run is not profiled (ordpath finding).
+        for (const [startS, durS] of (env.A4_PROFILE_WINDOW ?? "").split(",").filter(Boolean).map((w) => w.split(":").map(Number)))
+          setTimeout(() => {
+            const begun = now() - epoch0
+            windowJobs.push((profile(() => new Promise((done) => setTimeout(done, durS * 1000)), Number(env.A4_PROFILE_INTERVAL ?? 500)) as unknown as Promise<{ stackTraces: { traces: ProfileTrace[] } }>)
+              .then((r) => ({ startS, durS, begunMs: begun, traces: r.stackTraces.traces })))
+          }, startS * 1000)
         yield* Effect.forEach([...states.values()], (state) => Effect.gen(function* () {
           for (let turn = 0; ; turn++) {
             const h = hash(state.index * 31 + turn)
@@ -815,6 +825,29 @@ out.tools = toolLog
   out.memory = { peakRss: Math.max(0, ...memory.map((m) => m.rss)), final: process.memoryUsage(), heap: heapStats().heapSize, samples: memory.length }
   out.samples = all.map((s) => ({ ...s, wall: s.ready !== undefined ? s.ready - s.start : null, latency: s.ready !== undefined && s.due !== undefined ? s.ready - s.due : null }))
   out.turns = [...states.values()].map((s) => ({ id: s.id, turns: s.turns.map((t) => ({ due: t.due, ms: (t.ended ?? now()) - t.start })) }))
+  if (windowJobs.length) {
+    const interval = Number(env.A4_PROFILE_INTERVAL ?? 500) / 1000
+    const isIcm = (f: { sourceURL?: string }) => /a4[\\/]packet[\\/]/.test(f.sourceURL ?? "")
+    const fname = (f: { name: string; sourceURL?: string; line: number }) => `${f.name || "(anon)"}@${(f.sourceURL ?? "?").split(/[\\/]/).pop()}:${f.line}`
+    const topOf = (m: Map<string, number>, n: number) => [...m].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => [k, +v.toFixed(1)])
+    ;(out as Record<string, unknown>).profileWindows = (await Promise.all(windowJobs)).map(({ startS, durS, begunMs, traces }) => {
+      let total = 0, icm = 0
+      const incl = new Map<string, number>(), inner = new Map<string, number>(), self = new Map<string, number>(), coreIncl = new Map<string, number>()
+      for (const t of traces) {
+        if (!t.frames.length) continue
+        total += interval
+        const leaf = fname(t.frames[0]); self.set(leaf, (self.get(leaf) ?? 0) + interval)
+        const icmFrames = t.frames.filter(isIcm), seen = new Set<string>()
+        if (icmFrames.length) {
+          icm += interval
+          for (const f of icmFrames) { const k = fname(f); if (!seen.has(k)) { seen.add(k); incl.set(k, (incl.get(k) ?? 0) + interval) } }
+          const k = fname(icmFrames[0]); inner.set(k, (inner.get(k) ?? 0) + interval)
+        } else for (const f of t.frames.slice(0, 6)) { const k = fname(f); if (!seen.has(k)) { seen.add(k); coreIncl.set(k, (coreIncl.get(k) ?? 0) + interval) } }
+      }
+      return { startS, durS, begunMs, traces: traces.length, sampledMs: +total.toFixed(1), icmMs: +icm.toFixed(1),
+        icmInclusive: topOf(incl, 40), icmInnermost: topOf(inner, 30), selfAll: topOf(self, 20), nonIcmNearLeaf: topOf(coreIncl, 20) }
+    })
+  }
   if (profileTraces) {
     const interval = Number(env.A4_PROFILE_INTERVAL ?? 500) / 1000 // ms per sample
     const marks = (out as Record<string, unknown>).profileMarks as { start: number }[] | undefined

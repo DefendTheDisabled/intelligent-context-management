@@ -112,6 +112,8 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     rowIndex?: boolean
     rowIndexBudgetBytes?: number
     wrapChangesRevision?: (capture: SessionChangesRevision) => SessionChangesRevision
+    /** Cost fix D2: the owner's cold admission (assembly wires the process queue; tests supply their own). */
+    admitCold?: (sessionID: string) => Promise<() => void>
     sessionID?: typeof SESSION
 } = {}): Promise<ServicesFixture> {
     const sessionID = inputs.sessionID ?? SESSION
@@ -200,6 +202,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     owner = createIcmV2Owner({ context }, { config, reader: services.reader, isSubagent: async () => false,
         hooks: driver.hooks,
         beforeRestoreAppliedCalls: services.settle,
+        admitCold: inputs.admitCold ? async (sid) => { const release = await inputs.admitCold!(sid); return () => { services.dropColdRead(sid); release() } } : undefined,
         restoreAppliedCalls: (f, cold) => {
             const restore = applied.prepareRestore(f, () => owner.sessions.get(f.sessionID), cold, owner.sessions.get(f.sessionID))
             return (async () => { await services.prepareRestoreSelection(f); await restore() })()
