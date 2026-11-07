@@ -17,6 +17,9 @@ import { IcmV2LiveWriteViolation, plantStageBForTests, readPolicyView, takeLiveW
 import { IcmV2UnloadedBody, plantDemandGapForTests, plantLateReadForTests, unloadedLeaves } from "../lib/host/v2/row-index"
 import { firstPullStamps } from "../lib/host/v2/withholding-recovery"
 import { recordDegradation, recordDroppedCandidate } from "../lib/messages/overflow-currency"
+import { createA3Fixture, model as a3Model, usage as a3Usage } from "./host-v2-a3-phaseb-fixture"
+import { decodeIcmV2State } from "../lib/host/v2/state"
+import type { Snapshot } from "../.c0/packages/core/test/acf/context/fake"
 import { mapRows, type StoredRow } from "../lib/host/v2/evidence"
 import { harness, id, initialRows, row } from "./host-v2-services-fixture"
 import { WORK, close, compressed, fixture, managementRender, rows } from "./host-v2-costfix-s2-scene"
@@ -290,6 +293,50 @@ test("S2 recheck SH4 (R-87): the ordinary cold path reads two metadata heads; a 
     assert.ok(miss.view <= 4, `the director's bounded miss-path exception: at most four metadata heads (${miss.view})`)
 })
 
+test("S2 recheck 3 R1 (R-87): cold restart continuity takes its census from the attempt's head or the fresh index: two heads, four with a miss", async (t) => {
+    const change = (config: any) => { config.tools.settings.appliedCallPlaceholders = true }
+    const counts: Record<string, { views: number[]; fresh: number; fallbacks: number }> = {}
+    for (const arm of ["ordinary", "miss"] as const) {
+        // Before the restart: management records exist and the process saved its accepted binding (R1).
+        const first = await createA3Fixture({ rowIndex: true, change })
+        let snapshot!: Snapshot
+        try {
+            first.window(12000)
+            await first.stage()
+            await first.execute()
+            await first.prepare("msg_r1_before_restart")
+            snapshot = structuredClone(first.core.drive.snapshot())
+        } finally { await first.close() }
+        assert.ok(decodeIcmV2State(snapshot.state).readingBinding, "PREMISE: the saved binding (R1)")
+        // After it: a later same-model reading R2, never accepted by the old process, is selected cold.
+        const h = await createA3Fixture({ snapshot, rowIndex: true, change })
+        try {
+            assert.ok((await h.context.view(h.sid, { presented: false })).records.length > 0, "PREMISE: records, so the record branch runs")
+            const reading = (id: string, created: number) => h.append({ id, type: "assistant", agent: "build", model: a3Model,
+                content: [{ type: "text", text: "work" }], finish: "stop", tokens: a3Usage(9000), time: { created, completed: created + 1 } })
+            reading("msg_r1_between", 10_000)
+            reading("msg_r1_selected", 11_000)
+            h.core.drive.reading({ assistantMessageID: "msg_r1_selected" as any, tokens: a3Usage(9000) })
+            h.window(12000)
+            const rows = h.services.rowIndex!, fresh = rows.fresh.bind(rows)
+            let freshCalls = 0
+            ;(rows as { fresh: typeof fresh }).fresh = async (...args) => { freshCalls++; return fresh(...args) }
+            // A prefetch gap on a shown row the record branch renders (not the continuity guard's metadata).
+            if (arm === "miss") plantDemandGapForTests((ids) => ids.filter((value) => value !== "msg_r1_between"))
+            await h.prepare("msg_r1_after_restart")
+            counts[arm] = { views: [...h.selectionViews], fresh: freshCalls, fallbacks: rows.stats().fallbacks }
+        } finally { plantDemandGapForTests(undefined); await h.close() }
+    }
+    const { ordinary, miss } = counts
+    t.diagnostic(JSON.stringify(counts))
+    assert.ok(ordinary.fresh >= 1 && miss.fresh >= 1, `PREMISE: the continuity domain was read in both arms (${ordinary.fresh}, ${miss.fresh})`)
+    assert.equal(ordinary.fallbacks, 0)
+    assert.ok(miss.fallbacks >= 1, "PREMISE: the cold record branch missed")
+    assert.ok(ordinary.views[0] <= 2, `R-87: the cold selection reads at most two metadata heads (${JSON.stringify(ordinary.views)})`)
+    assert.ok(miss.views[0] <= 4, `the bounded miss-path exception: at most four (${JSON.stringify(miss.views)})`)
+    // This cold path holds a prepared head, which the retry and its continuity census reuse: three here.
+    assert.ok(miss.views[0] <= 3, `the retry's continuity census reuses its head (${JSON.stringify(miss.views)})`)
+})
 for (const mode of ["thrown-miss", "ordinary"] as const)
     test(`S2 F2 lifecycle restore consumer: ${mode === "thrown-miss" ? "a late miss re-runs the restoration once on a full read" : "an ordinary error with no miss propagates"}`, async () => {
         const h = await fixture(true)

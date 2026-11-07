@@ -127,6 +127,8 @@ export async function createA3Fixture(options: {
         { sessionID: sid, snapshot: options.snapshot,
             budgets: { preRender: 2000, project: 2000, prepared: 2000, floor: 2000, lifecycle: 2000, ...options.budgets } })
     const calls = { view: 0, bodies: 0, allBodies: 0, readings: 0, reconcile: 0, afterFloor: 0 }
+    /** Metadata heads (Core views) read inside each applied-call restore-selection preparation. */
+    const selectionViews: number[] = []
     const logs: Array<{ level: string; message: string; data: any }> = [], commits: any[] = []
     const logger: any = { forSession: () => logger, savePreparedRequest: async () => {},
         ...Object.fromEntries(["info", "debug", "warn", "error"].map((level) => [level,
@@ -186,6 +188,10 @@ export async function createA3Fixture(options: {
                     if (plan && revision !== undefined) runtime.appliedCalls.applied(session, plan, revision, restoration)
                 }, queueDropped: (_session, count) => logger.info("A3 queue dropped", { count }) })
             return { ...services,
+                prepareRestoreSelection: async (...args) => {
+                    const before = calls.view
+                    try { return await services.prepareRestoreSelection(...args) } finally { selectionViews.push(calls.view - before) }
+                },
                 reconcile: (...args) => { calls.reconcile++; return services.reconcile(...args) },
                 renderAfterFloor: (...args) => { calls.afterFloor++; return services.renderAfterFloor(...args) } }
         },
@@ -277,7 +283,7 @@ export async function createA3Fixture(options: {
         client: { session: { messages: async () => { throw new Error("A3 forbids the v1 SDK on the actual side") } },
             tui: { showToast: async () => {} } } as any,
         readPolicyView: services.toolBridge.readPolicyView, commitPolicyGraph: services.toolBridge.commitPolicyGraph }
-    return { core, context, faults, runtime, services, config, calls, commits, logs, writes, inbox, host, sid, state, entry, activation,
+    return { core, context, faults, runtime, services, config, calls, selectionViews, commits, logs, writes, inbox, host, sid, state, entry, activation,
         append, promote, reading, prepare, invocation, toolContext,
         carrier: (value: Carrier) => { carrier = value }, window: (value: number, input = value) => { inputLimit = input; usableCapacity = value },
         /** Diagnostic metadata only. Public Core facts are sampled independently of

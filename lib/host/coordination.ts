@@ -1,5 +1,6 @@
-/** Process-stable log coordination only. Core owns enrollment (CP-ctx-074 C-5).
- * No SessionLease or second presentation/persistence authority on the 3.x path. */
+/** Process-stable coordination: the log write chains and, since cost fix S2, the process-wide stored-row
+ * index budget. Core owns enrollment (CP-ctx-074 C-5). No SessionLease or second presentation/persistence
+ * authority on the 3.x path. */
 export interface CoordinationHolder {
     logs: {
         writeChains: Map<string, Promise<void>>

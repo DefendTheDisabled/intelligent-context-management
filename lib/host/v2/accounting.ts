@@ -124,15 +124,24 @@ export async function readAccountingReading(context: Pick<ContextDomain, "bodies
  * Unscoped, as v1's transcript is: native compaction and a handover leave earlier readings stored, and any row
  * beyond a narrower domain can only refuse the inference, never establish it. */
 export async function currencyEvidence(context: Pick<ContextDomain, "view" | "bodies">, sessionID: Session.ID,
-    state: Pick<SessionState, "ordinaryReadingIdentity" | "acceptedReadingBinding">, selected: ProviderReadingSelection, rows?: RowSource): Promise<WithParts[]> {
+    state: Pick<SessionState, "ordinaryReadingIdentity" | "acceptedReadingBinding">, selected: ProviderReadingSelection, rows?: RowSource,
+    census?: Pick<View, "rows">): Promise<WithParts[]> {
     const saved = state.acceptedReadingBinding
     if (state.ordinaryReadingIdentity !== null || !saved || saved.reading.messageId === selected.info.id) return [selected.message]
-    const ids = (await context.view(sessionID, { presented: false })).rows
-        .flatMap((row) => row.type === "assistant" && row.id !== selected.info.id ? [row.id as SessionMessage.ID] : [])
+    // S2 (recheck 3 R1): the domain's IDs come from a census this action already holds, never a third
+    // metadata head when one exists: the fresh stored-row index (refreshed through S14 now; it holds every
+    // stored row, unscoped, and an S14 removal resets it), or else the caller's own unscoped Core view
+    // read earlier in this action. A row stored after that view was created after it, so after the
+    // selected reading: outside the guard's domain, which ends at the selected reading by creation time.
+    const fresh = rows?.available(sessionID) ? await rows.fresh(sessionID) : undefined
+    const ids = fresh
+        ? [...fresh.values()].filter((entry) => entry.type === "assistant" && entry.id !== selected.info.id)
+            .sort((a, b) => a.seq - b.seq).map((entry) => entry.id as SessionMessage.ID)
+        : (census ?? await context.view(sessionID, { presented: false })).rows
+            .flatMap((row) => row.type === "assistant" && row.id !== selected.info.id ? [row.id as SessionMessage.ID] : [])
     // S2: the same v1 domain, served from the fresh (S14-refreshed) stored-row index. The guard is a
     // pure function of state and these messages, so one dry call proves which leaves its real call
     // reads; an unloaded one is a miss, and the domain is read in full as before.
-    const fresh = rows?.available(sessionID) ? await rows.fresh(sessionID) : undefined
     if (fresh && ids.every((id) => fresh.get(id)?.row)) {
         const ledger = createMissLedger()
         const evidence = [...ids.flatMap((id) => {

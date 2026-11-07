@@ -146,7 +146,11 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
         // The actual ordinary kernel, with M2a's defer/no-journal contract. Only the
         // unpublished read-model receives this transition; no live clock or grant changes.
         // F3: the restart-continuity guard reads the stored readings since the saved one (`currencyEvidence`).
-        const currency = observeReadingCurrency(state, await currencyEvidence(context, facts.sessionID, state, selected, options.rows), selected)
+        // Recheck 3 R1: its census is the fresh index, or this attempt's own unscoped head `latest` (derive's
+        // read, or the prepared view: prepare's own head, or normalization's or withholding's fresh Core view,
+        // never handover-scoped), so it spends no third metadata head.
+        const currency = observeReadingCurrency(state, await currencyEvidence(context, facts.sessionID, state, selected, options.rows,
+            latest), selected)
         current()
         if (!currency) throw new IcmV2RestoreSelectionRefusal("ICM restore selection's reading currency is unestablished")
         const limit = state.modelContextLimit
@@ -207,9 +211,10 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
             try { await recordBranch(hydrated.rows, ledger); missed = ledger.misses.length > 0 }
             catch (error) { if (!attemptMissed(ledger, error)) throw error; missed = true }
             if (missed) {
-                // Discard this whole read-model and re-run it exactly once on the full read (recheck SH4: not
-                // recursive). At most four metadata heads on this miss path only, the director's bounded
-                // exception to R-87; the ordinary path keeps two.
+                // Discard this whole read-model and re-enter derive exactly once, on the full read: one bounded
+                // recursive re-entry (recheck SH4), with index=false as its documented full-read guard. At most four
+                // metadata heads on this miss path only, the director's bounded exception to R-87; the ordinary path
+                // keeps two.
                 options.rows!.disable(facts.sessionID, "restore selection")
                 return derive(options, facts, warm, current, preparedView, recordsCurrent, false)
             }
