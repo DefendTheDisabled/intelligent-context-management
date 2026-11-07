@@ -17,7 +17,10 @@ param(
   [int]$Callbacks = 0,  # production-shaped guarded context callbacks per request (A4_CALLBACKS)
   [ValidatePattern('^((late|overlap|reject):[A-Za-z.]+:\d+)?$')][string]$OwnPlant = '',  # D3 timer calibration plant on ICM's own promise (A4_OWN_PLANT)
   [switch]$HeapProbe,  # D3 heap probe: GC + heap samples after ICM's context callback and at the provider (A4_HEAP_PROBE); never a timing run
-  [string]$ProfileWindow = ''  # short JSC profile windows "<startS>:<durS>[,...]" from the concurrent schedule start (A4_PROFILE_WINDOW); not a timing run
+  [ValidatePattern('^(busy:\d+:\d+)?$')][string]$MainPlant = '',  # 100-session: planted main-thread busy-wait <ms> every <periodMs> during the concurrent schedule (A4_MAIN_PLANT), calibrating the main-thread CPU sampler
+[int]$PoolBudgetMb = 0,  # 100-session limits override: ICM row-index pool budget in MiB (A4_POOL_BUDGET_MB; 0 = ICM's default)
+[int]$RetentionCeilingMb = 0,  # 100-session limits override: ICM recovery-retention ceiling in MiB (A4_RETENTION_CEILING_MB; 0 = default)
+[string]$ProfileWindow = ''  # short JSC profile windows "<startS>:<durS>[,...]" from the concurrent schedule start (A4_PROFILE_WINDOW); not a timing run
 )
 $ErrorActionPreference = 'Stop'
 $root = 'C:\ai-work\testing\_test-runs\icm3-a4-main'
@@ -81,6 +84,9 @@ if ($CpuProf) { $info.Environment['A4_PROFILE_MARKS'] = '1'; $info.Environment['
 if ($ProfileWindow) { $info.Environment['A4_PROFILE_WINDOW'] = $ProfileWindow }
 if ($OwnPlant) { $info.Environment['A4_OWN_PLANT'] = $OwnPlant }
 if ($HeapProbe) { $info.Environment['A4_HEAP_PROBE'] = '1' }
+if ($MainPlant) { $info.Environment['A4_MAIN_PLANT'] = $MainPlant }
+if ($PoolBudgetMb -gt 0) { $info.Environment['A4_POOL_BUDGET_MB'] = [string]$PoolBudgetMb }
+if ($RetentionCeilingMb -gt 0) { $info.Environment['A4_RETENTION_CEILING_MB'] = [string]$RetentionCeilingMb }
 $p = [Diagnostics.Process]::new(); $p.StartInfo = $info
 $started = Get-Date -Format 'yyyy-MM-ddTHH:mm:ss.fffzzz'
 [void]$p.Start()
@@ -89,7 +95,7 @@ $p.WaitForExit()
 $stem = "$out\$Label-$Phase-$Arm-$runid"
 [IO.File]::WriteAllText("$stem.stdout.log", $so.GetAwaiter().GetResult())
 [IO.File]::WriteAllText("$stem.stderr.log", $se.GetAwaiter().GetResult())
-$receipt = [ordered]@{ started=$started; ended=(Get-Date -Format 'yyyy-MM-ddTHH:mm:ss.fffzzz'); pid=$p.Id; exit=$p.ExitCode; runID=$runid; label=$Label; phase=$Phase; arm=$Arm; config=$Config; callbacks=$Callbacks; plant=$Plant; ownPlant=$OwnPlant; heapProbe=[bool]$HeapProbe; project=$Project; plan=$Plan; db=$Database; xdg=$Xdg; testSha256=$sourceHash; packetServerSha256=$packetHash }
+$receipt = [ordered]@{ started=$started; ended=(Get-Date -Format 'yyyy-MM-ddTHH:mm:ss.fffzzz'); pid=$p.Id; exit=$p.ExitCode; runID=$runid; label=$Label; phase=$Phase; arm=$Arm; config=$Config; callbacks=$Callbacks; plant=$Plant; ownPlant=$OwnPlant; heapProbe=[bool]$HeapProbe; mainPlant=$MainPlant; poolBudgetMb=$PoolBudgetMb; retentionCeilingMb=$RetentionCeilingMb; project=$Project; plan=$Plan; db=$Database; xdg=$Xdg; testSha256=$sourceHash; packetServerSha256=$packetHash }
 [IO.File]::WriteAllText("$stem.receipt.json", ($receipt | ConvertTo-Json))
 $receipt | ConvertTo-Json -Compress
 $se.GetAwaiter().GetResult().Split("`n") | Select-Object -Last 25

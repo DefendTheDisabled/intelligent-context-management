@@ -9,6 +9,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { Database as NativeDatabase } from "bun:sqlite"
 import { heapStats, profile } from "bun:jsc"
+import { dlopen, FFIType, ptr } from "bun:ffi"
 import { createHash } from "node:crypto"
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
@@ -73,7 +74,15 @@ type Plan = {
   model: { id: string; context: number; output: number; setupContext?: number }
   sessions: SessionPlan[]
   scenario: "sequential" | "concurrent"
-  concurrent?: { seconds: number; warmup: number; interval: number; shape: "jitter" | "burst"; closedLoop?: { thinkSeconds: number } }
+  concurrent?: { seconds: number; warmup: number; interval: number; shape: "jitter" | "burst"; closedLoop?: { thinkSeconds: number }
+    /** 100-session rate step: run these windows one after another in the same process (after any prewarm);
+     * each has its own interval (offered rate = sessions / interval requests a second). A window whose turns do
+     * not finish within `drainSeconds` of its end stops the sequence (saturated; higher rates are moot). */
+    steps?: { interval: number; warmup: number; seconds: number }[]; drainSeconds?: number
+    /** 100-session limits arms: a management mix. Sessions with index % managedModulo == 0 run every
+     * managedTurnEvery-th turn with a high usage reading (capacity phase open: management renders); of those,
+     * index % floorModulo == 0 runs one floor turn (a floorKB read with a near reading) on its first managed turn. */
+    mix?: { managedModulo: number; managedTurnEvery: number; floorModulo?: number; floorKB?: number } }
   bodies: { userBytes: number; textBytes: number; toolBytes: number[] }
   storage?: "inline" | "split"
   setupMaxBytes?: number
@@ -91,7 +100,9 @@ type Sample = {
 type State = {
   id: Session.ID; plan: SessionPlan; index: number; samples: Sample[]; active?: Sample; requested: number
   script: Array<(body: any) => unknown[]>; turn: number; due: number[]; waiting?: boolean; done?: boolean
-  turns: { due: number; start: number; ended?: number }[]
+  turns: { due: number; start: number; ended?: number; kind?: string; window?: number }[]
+  /** Mix: the next a4read's size (one floor read), then cleared; whether this session's floor turn ran. */
+  bigNext?: number; floored?: boolean
 }
 
 const plan: Plan = enabled ? JSON.parse(readFileSync(planFile, "utf8")) : ({ sessions: [] } as unknown as Plan)
@@ -127,6 +138,23 @@ const poolUsed = (): number => {
   for (const member of pool?.members ?? []) total += member.used()
   return total
 }
+const retainedBytes = (): number =>
+  (globalThis as Record<symbol, any>)[Symbol.for("icm.coordination")]?.holder?.recoveryRetention?.usedBytes ?? 0
+// 100-session (director 2026-11-07): the main thread's own CPU time. Bun's performance.eventLoopUtilization
+// is a stub (it returns zeros), so this reads GetThreadTimes for the calling thread on Windows; every call is
+// made from the main thread. It excludes GC helper, JIT compiler and SQLite/IO threads, which process.cpuUsage()
+// includes. Calibrated with A4_MAIN_PLANT (a planted busy-wait of known duty cycle).
+const mainThreadCpuMs: () => number | undefined = (() => {
+  if (process.platform !== "win32") return () => undefined
+  try {
+    const k = dlopen("kernel32.dll", { GetCurrentThread: { args: [], returns: FFIType.ptr },
+      GetThreadTimes: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 } })
+    const self = k.symbols.GetCurrentThread(), buf = new BigUint64Array(4)
+    return () => k.symbols.GetThreadTimes(self, ptr(buf), ptr(buf.subarray(1)), ptr(buf.subarray(2)), ptr(buf.subarray(3)))
+      ? Number(buf[2] + buf[3]) / 10_000 : undefined
+  } catch { return () => undefined }
+})()
+const processCpuMs = () => { const c = process.cpuUsage(); return (c.user + c.system) / 1000 }
 const settledPool = async () => {
   let last = poolUsed(), stable = 0
   for (let n = 0; n < 80 && stable < 2; n++) {
@@ -144,7 +172,10 @@ const heapSample = async () => {
 }
 const toolLog: { session: string; ms: number; tool: string; attrs?: Record<string, unknown> }[] = []
 const loop: { at: number; ms: number }[] = []
-const memory: { at: number; rss: number; heap: number }[] = []
+const memory: { at: number; rss: number; heap: number; main?: number; cpu?: number; pool?: number; retained?: number }[] = []
+const peaks = { pool: 0, poolAt: 0, retained: 0, retainedAt: 0 }
+let plantBusyMs = 0
+const retentionWatch: { peak: number; peakAt: number; reservations: number; ceilingBytes: number | null } = { peak: 0, peakAt: 0, reservations: 0, ceilingBytes: null }
 const counters = { requests: 0, serializations: 0, toolExecutions: 0, unexpected: 0 }
 const failures: string[] = []
 const sideRequests: string[] = []
@@ -404,7 +435,10 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
     const scripted = state.script.shift()
     let tools: { name: string; input: unknown }[] = []
     if (scripted) tools = scripted(parse()) as typeof tools
-    else if (state.requested % 3 !== 0) tools = [{ name: "a4read", input: { kb: state.plan.toolKB ?? 8 } }]
+    else if (state.requested % 3 !== 0) {
+      tools = [{ name: "a4read", input: { kb: state.bigNext ?? state.plan.toolKB ?? 8 } }]
+      state.bigNext = undefined
+    }
     if (env.A4_VERIFY === "1" && step === 0) {
       const labels = labelsOf(parse())
       s.note = `labels=${labels.size} system=${stringify(parse().system ?? "").length}`
@@ -447,7 +481,12 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
     probe = setTimeout(() => {
       const at = now()
       loop.push({ at, ms: Math.max(0, at - expected) })
-      if (loop.length % 25 === 0) memory.push({ at, rss: process.memoryUsage().rss, heap: process.memoryUsage().heapUsed })
+      // 100-session: the process row-index pool and recovery-retention totals, peaked at every tick.
+      const pool = poolUsed(), retained = retainedBytes()
+      if (pool > peaks.pool) { peaks.pool = pool; peaks.poolAt = at }
+      if (retained > peaks.retained) { peaks.retained = retained; peaks.retainedAt = at }
+      if (loop.length % 25 === 0) memory.push({ at, rss: process.memoryUsage().rss, heap: process.memoryUsage().heapUsed,
+        main: mainThreadCpuMs(), cpu: processCpuMs(), pool, retained })
       tick()
     }, 20)
   }
@@ -553,6 +592,36 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
       if (arm === "stock" && extras.length) yield* plugins.activate(extras)
       if (arm === "icm") {
         const packet = env.A4_PACKET!
+        // 100-session limits override (harness only): ICM's process pools live in the coordination holder,
+        // created on first use. Creating the envelope first with other budgets changes the limits without a lib
+        // hook. Its shape must match the packet's protocol 3, or ICM's coordinationHolder() refuses loudly.
+        // The envelope is always created here, so the recovery-retention total can be watched exactly: a held read
+        // lasts from a render to its prepared, often shorter than the 20 ms tick. Its budget object, ICM's own
+        // default (created by ICM through the setter) or the override, is wrapped so every reservation and release
+        // updates the peak. The pool is sampled per tick (indexes are long-lived).
+        const poolMb = Number(env.A4_POOL_BUDGET_MB ?? 0), ceilingMb = Number(env.A4_RETENTION_CEILING_MB ?? 0)
+        {
+          const slot = Symbol.for("icm.coordination"), g = globalThis as Record<symbol, any>
+          if (g[slot]) throw new Error("A4: the ICM coordination envelope already exists before activation")
+          const holder: Record<string, unknown> = { logs: { writeChains: new Map(), ensuredLogDirs: new Set(), sessionStartDates: new Map() } }
+          let budget: { ceilingBytes: number; usedBytes: number } | undefined
+          // In place: ICM keeps the object its `??=` assigned (the expression's value), so a copy would go unseen.
+          const instrument = (v: { ceilingBytes: number; usedBytes: number }) => {
+            let used = v.usedBytes
+            Object.defineProperty(v, "usedBytes", { enumerable: true, configurable: true, get: () => used, set: (n: number) => {
+              if (n > used) retentionWatch.reservations++
+              used = n
+              if (n > retentionWatch.peak) { retentionWatch.peak = n; retentionWatch.peakAt = now() } } })
+            return v
+          }
+          Object.defineProperty(holder, "recoveryRetention", { enumerable: true, configurable: true,
+            get: () => budget, set: (v) => { budget = v ? instrument(v) : v; retentionWatch.ceilingBytes = budget?.ceilingBytes ?? null } })
+          if (poolMb > 0) holder.rowIndexPool = { budgetBytes: poolMb * 1048576, members: new Set(), overheadBytes: 1048576 }
+          if (ceilingMb > 0) holder.recoveryRetention = { ceilingBytes: ceilingMb * 1048576, usedBytes: 0 }
+          g[slot] = { protocolVersion: 3, holder }
+          ;(out as Record<string, unknown>).limits = { poolBudgetMb: poolMb || null, retentionCeilingMb: ceilingMb || null }
+          ;(out as Record<string, unknown>).retention = retentionWatch
+        }
         const mod = yield* Effect.promise(() => import(pathToFileURL(path.join(packet, "server.js")).href))
         // D3 timer fix: Core times out preRender (and can stop waiting for others) while ICM's promise keeps
         // running on the same event loop. Time ICM's own promises to settlement, as `own.<hook>` and
@@ -853,7 +922,6 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
         }
       } else {
         const c = plan.concurrent!
-        const interval = c.interval * 1000
         // prewarm: one sequential cold turn per session before the schedule, so the window measures
         // steady state; its samples carry no due time and fall outside the concurrency window.
         if ((c as { prewarm?: boolean }).prewarm) {
@@ -865,41 +933,75 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
           ;(out as Record<string, unknown>).prewarmMs = now() - t0
           log(`prewarm done ${((now() - t0) / 1000).toFixed(1)}s`)
         }
-        const epoch0 = now()
-        const runStart = epoch0 + c.warmup * 1000
-        const runEnd = runStart + c.seconds * 1000
-        out.window = { start: runStart - wallStart, end: runEnd - wallStart, absStart: runStart, absEnd: runEnd }
-        // Short JSC profile windows (A4_PROFILE_WINDOW "<startS>:<durS>,..." from the schedule start): the
-        // sampler retains what it samples, so a whole 50-session run is not profiled (ordpath finding).
-        for (const [startS, durS] of (env.A4_PROFILE_WINDOW ?? "").split(",").filter(Boolean).map((w) => w.split(":").map(Number)))
-          setTimeout(() => {
-            const begun = now() - epoch0
-            windowJobs.push((profile(() => new Promise((done) => setTimeout(done, durS * 1000)), Number(env.A4_PROFILE_INTERVAL ?? 500)) as unknown as Promise<{ stackTraces: { traces: ProfileTrace[] } }>)
-              .then((r) => ({ startS, durS, begunMs: begun, traces: r.stackTraces.traces })))
-          }, startS * 1000)
-        yield* Effect.forEach([...states.values()], (state) => Effect.gen(function* () {
-          // closedLoop (W4): a turn starts no earlier than its grid time, and no earlier than the previous
-          // turn's end plus a think time, as an agent that waits for its reply would; its due is that start.
-          let previousEnd: number | undefined
-          for (let turn = 0; ; turn++) {
-            const h = hash(state.index * 31 + turn)
-            const phaseOffset = c.shape === "burst" ? (state.index / states.size) * 1000 : ((state.index * 0.61803398875) % 1) * interval * 3
-            const grid = epoch0 + phaseOffset + turn * 3 * interval + (c.shape === "burst" ? 0 : (h - 0.5) * 1500)
-            const due = c.closedLoop && previousEnd !== undefined ? Math.max(grid, previousEnd + c.closedLoop.thinkSeconds * 1000) : grid
-            if (due >= runEnd) return
-            yield* Effect.sleep(Math.max(0, due - now()))
-            state.due = [0, 1, 2].map((step) => due + interval * step)
-            state.requested = 0
-            const tr = { due, start: now() } as State["turns"][number]
-            state.turns.push(tr)
-            yield* sessions.prompt({ sessionID: state.id, text: payload(1120, `A4 user turn ${turn}`), resume: false })
-            yield* runner.drain({ sessionID: state.id, force: false })
-            tr.ended = now()
-            previousEnd = tr.ended
-            state.turn++
-          }
-        }).pipe(Effect.withSpan("a4.session", { attributes: { "a4.session": state.id } })), { concurrency: "unbounded", discard: true }).pipe(
-          Effect.timeoutOption((c.warmup + c.seconds) * 1000))
+        // 100-session: one window by default; a rate step runs several in sequence. Main-thread and process CPU
+        // are sampled at each window's start and end (the actual sampling times are recorded, since a saturated
+        // loop runs timers late). A planted busy-wait (A4_MAIN_PLANT "busy:<ms>:<periodMs>") calibrates them.
+        const steps = c.steps?.length ? c.steps : [{ interval: c.interval, warmup: c.warmup, seconds: c.seconds }]
+        const windows: Record<string, unknown>[] = []
+        ;(out as Record<string, unknown>).windows = windows
+        const [plantKind, plantMs, plantPeriod] = (env.A4_MAIN_PLANT ?? "").split(":")
+        const plantTimer = plantKind === "busy" ? setInterval(() => { const s = now(); while (now() - s < Number(plantMs)) {} plantBusyMs += now() - s }, Number(plantPeriod)) : undefined
+        ;(out as Record<string, unknown>).mainPlant = env.A4_MAIN_PLANT ?? null
+        for (const [w, st] of steps.entries()) {
+          const interval = st.interval * 1000
+          const epoch0 = now()
+          const runStart = epoch0 + st.warmup * 1000
+          const runEnd = runStart + st.seconds * 1000
+          const win: Record<string, unknown> = { window: w, interval: st.interval, sessions: states.size, offeredPerSecond: states.size / st.interval,
+            start: runStart - wallStart, end: runEnd - wallStart, absStart: runStart, absEnd: runEnd }
+          windows.push(win)
+          if (w === 0) out.window = { start: runStart - wallStart, end: runEnd - wallStart, absStart: runStart, absEnd: runEnd }
+          const sampleAt = (key: string, at: number) => setTimeout(() => { win[`${key}At`] = now(); win[`${key}Main`] = mainThreadCpuMs(); win[`${key}Cpu`] = processCpuMs(); win[`${key}Plant`] = plantBusyMs }, Math.max(0, at - now()))
+          const startTimer = sampleAt("start", runStart), endTimer = sampleAt("end", runEnd)
+          // Short JSC profile windows (A4_PROFILE_WINDOW "<startS>:<durS>,..." from the first window's start): the
+          // sampler retains what it samples, so a whole 50-session run is not profiled (ordpath finding).
+          if (w === 0) for (const [startS, durS] of (env.A4_PROFILE_WINDOW ?? "").split(",").filter(Boolean).map((x) => x.split(":").map(Number)))
+            setTimeout(() => {
+              const begun = now() - epoch0
+              windowJobs.push((profile(() => new Promise((done) => setTimeout(done, durS * 1000)), Number(env.A4_PROFILE_INTERVAL ?? 500)) as unknown as Promise<{ stackTraces: { traces: ProfileTrace[] } }>)
+                .then((r) => ({ startS, durS, begunMs: begun, traces: r.stackTraces.traces })))
+            }, startS * 1000)
+          const finished = yield* Effect.forEach([...states.values()], (state) => Effect.gen(function* () {
+            // closedLoop (W4): a turn starts no earlier than its grid time, and no earlier than the previous
+            // turn's end plus a think time, as an agent that waits for its reply would; its due is that start.
+            let previousEnd: number | undefined
+            for (let turn = 0; ; turn++) {
+              const h = hash(state.index * 31 + turn)
+              const phaseOffset = c.shape === "burst" ? (state.index / states.size) * 1000 : ((state.index * 0.61803398875) % 1) * interval * 3
+              const grid = epoch0 + phaseOffset + turn * 3 * interval + (c.shape === "burst" ? 0 : (h - 0.5) * 1500)
+              const due = c.closedLoop && previousEnd !== undefined ? Math.max(grid, previousEnd + c.closedLoop.thinkSeconds * 1000) : grid
+              if (due >= runEnd) return
+              yield* Effect.sleep(Math.max(0, due - now()))
+              state.due = [0, 1, 2].map((step) => due + interval * step)
+              state.requested = 0
+              // Mix: a managed turn reports a high reading (capacity phase open from its second request); a
+              // floor turn reports a near reading and returns one floorKB read, so its next request floors.
+              const m = c.mix
+              const managed = !!m && state.index % m.managedModulo === 0 && (turn + state.index) % m.managedTurnEvery === 0
+              const floor = managed && !!m?.floorModulo && state.index % m.floorModulo === 0 && !state.floored
+              state.plan.usageMode = managed ? (floor ? "near" : "high") : undefined
+              if (floor) { state.bigNext = m!.floorKB ?? 1600; state.floored = true }
+              const tr = { due, start: now(), kind: floor ? "floor" : managed ? "managed" : "ordinary", window: w } as State["turns"][number]
+              state.turns.push(tr)
+              yield* sessions.prompt({ sessionID: state.id, text: payload(1120, `A4 user turn ${turn}`), resume: false })
+              yield* runner.drain({ sessionID: state.id, force: false })
+              tr.ended = now()
+              previousEnd = tr.ended
+              state.turn++
+              state.plan.usageMode = undefined
+            }
+          }).pipe(Effect.withSpan("a4.session", { attributes: { "a4.session": state.id } })), { concurrency: "unbounded", discard: true }).pipe(
+            Effect.timeoutOption(c.steps?.length ? (st.warmup + st.seconds + (c.drainSeconds ?? 60)) * 1000 : (st.warmup + st.seconds) * 1000))
+          win.finishedAt = now()
+          win.drained = Option.isSome(finished)
+          // A window whose last turns ended before its end still ends at runEnd (the CPU figures are per window).
+          if (win.drained && now() < runEnd) yield* Effect.sleep(runEnd - now() + 5)
+          clearTimeout(startTimer); clearTimeout(endTimer)
+          if (win.startAt === undefined) { win.startAt = now(); win.startMain = mainThreadCpuMs(); win.startCpu = processCpuMs(); win.startPlant = plantBusyMs }
+          if (win.endAt === undefined) { win.endAt = now(); win.endMain = mainThreadCpuMs(); win.endCpu = processCpuMs(); win.endPlant = plantBusyMs }
+          if (c.steps?.length && !win.drained) { win.stopped = "turns did not finish within drainSeconds; later windows skipped"; break }
+        }
+        if (plantTimer) clearInterval(plantTimer)
       }
       if (env.A4_PROFILE_MARKS === "1") ((out as Record<string, unknown>).profileMarks as unknown[]).push(a4ProfileMarker())
       native.close()
@@ -947,9 +1049,13 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
 out.tools = toolLog
   out.hookErrors = hookErrors
   out.eventLoop = stats(loop.map((l) => l.ms))
-  out.memory = { peakRss: Math.max(0, ...memory.map((m) => m.rss)), final: process.memoryUsage(), heap: heapStats().heapSize, samples: memory.length }
+  // 100-session: the 20 ms drift series, so a window's stall can be read per rate step.
+  ;(out as Record<string, unknown>).loopSeries = loop.map((l) => [Math.round(l.at), Math.round(l.ms)])
+  out.memory = { peakRss: Math.max(0, ...memory.map((m) => m.rss)), final: process.memoryUsage(), heap: heapStats().heapSize, samples: memory.length,
+    // 100-session: peaks of the row-index pool and recovery retention (every 20 ms tick), and the 0.5 s series.
+    peaks, series: memory }
   out.samples = all.map((s) => ({ ...s, wall: s.ready !== undefined ? s.ready - s.start : null, latency: s.ready !== undefined && s.due !== undefined ? s.ready - s.due : null }))
-  out.turns = [...states.values()].map((s) => ({ id: s.id, turns: s.turns.map((t) => ({ due: t.due, ms: (t.ended ?? now()) - t.start })) }))
+  out.turns = [...states.values()].map((s) => ({ id: s.id, turns: s.turns.map((t) => ({ due: t.due, ms: (t.ended ?? now()) - t.start, kind: t.kind, window: t.window })) }))
   if (windowJobs.length) {
     const interval = Number(env.A4_PROFILE_INTERVAL ?? 500) / 1000
     const isIcm = (f: { sourceURL?: string }) => /a4[\\/]packet[\\/]/.test(f.sourceURL ?? "")

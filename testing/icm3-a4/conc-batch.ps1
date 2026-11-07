@@ -17,9 +17,7 @@ function Note($o) { Add-Content -LiteralPath $ledger -Value ($o | ConvertTo-Json
 foreach ($step in $Steps) {
   $t0 = Get-Date
   $db = "$root\db\run-conc-$Tag-$step.db"
-  Get-ChildItem -LiteralPath "$root\db" -Filter "run-conc-$Tag-$step.db*" -ErrorAction SilentlyContinue | Remove-Item -Force
-  Copy-Item -LiteralPath "$root\db\p50.db" -Destination $db -Force
-  foreach ($x in '-wal','-shm') { if (Test-Path -LiteralPath "$root\db\p50.db$x") { Copy-Item -LiteralPath "$root\db\p50.db$x" -Destination "$db$x" -Force } }
+
   $runs = switch ($step) {
     'pw-icm'    { @(@{ label="conc-$Tag-pw-icm"; arm='icm'; plan='p50-pw' }) }
     'pw-noop'   { @(@{ label="conc-$Tag-pw-noop"; arm='noop'; plan='p50-pw' }) }
@@ -42,9 +40,30 @@ foreach ($step in $Steps) {
   'cold-icm'  { @(@{ label="conc-$Tag-cold-icm"; arm='icm'; plan='p50-cold-w2m' }) }
   'cold-noop' { @(@{ label="conc-$Tag-cold-noop"; arm='noop'; plan='p50-cold-w2m' }) }
     'q4-lean'   { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-lean-$_"; arm='icm'; plan="p50-q$_-pw"; config='lean' } } }
+  # 100-session (director 2026-11-07): db\p100.db (p50 plus ses_a4_p100_50..99). Rate step 5/10/15/20 req/s in one
+  # process (plan concurrent.steps); a management mix at today's limits and with both limits raised; calibration of the
+  # main-thread CPU sampler with a planted busy-wait (5 p50 sessions).
+  'p100-noop' { @(@{ label="conc-$Tag-p100-noop"; arm='noop'; plan='p100-rate'; db='p100' }) }
+  'p100-icm'  { @(@{ label="conc-$Tag-p100-icm"; arm='icm'; plan='p100-rate'; db='p100' }) }
+  'p100-near-icm-mgmt' { @(@{ label="conc-$Tag-p100-near-icm-mgmt"; arm='icm'; plan='p100-near'; db='p100'; config='mgmt' }) }
+  'p100-near-icm' { @(@{ label="conc-$Tag-p100-near-icm"; arm='icm'; plan='p100-near'; db='p100' }) }
+  'p100-near-noop-prof' { @(@{ label="conc-$Tag-p100-near-noop-prof"; arm='noop'; plan='p100-near'; db='p100'; window='40:4,80:4' }) }
+  'p100-near-icm-prof' { @(@{ label="conc-$Tag-p100-near-icm-prof"; arm='icm'; plan='p100-near'; db='p100'; window='40:4,80:4' }) }
+  'p100mix-icm' { @(@{ label="conc-$Tag-p100mix-icm"; arm='icm'; plan='p100-mix'; db='p100' }) }
+  'p100mix-icm-raised' { @(@{ label="conc-$Tag-p100mix-icm-raised"; arm='icm'; plan='p100-mix'; db='p100'; pool=8192; ceiling=8192 }) }
+  'p100mix5-icm' { @(@{ label="conc-$Tag-p100mix5-icm"; arm='icm'; plan='p100-mix5'; db='p100' }) }
+  'p100mix5-icm-raised' { @(@{ label="conc-$Tag-p100mix5-icm-raised"; arm='icm'; plan='p100-mix5'; db='p100'; pool=8192; ceiling=8192 }) }
+  'p50-rate-noop' { @(@{ label="conc-$Tag-p50-rate-noop"; arm='noop'; plan='p50-rate' }) }
+  'p50-rate-icm' { @(@{ label="conc-$Tag-p50-rate-icm"; arm='icm'; plan='p50-rate' }) }
+  'cal-main0' { @(@{ label="conc-$Tag-cal-main0"; arm='noop'; plan='p50-cal' }) }
+  'cal-main30' { @(@{ label="conc-$Tag-cal-main30"; arm='noop'; plan='p50-cal'; plant='busy:30:100' }) }
   }
+  $src = if ($runs[0].db) { $runs[0].db } else { 'p50' }
+  Get-ChildItem -LiteralPath "$root\db" -Filter "run-conc-$Tag-$step.db*" -ErrorAction SilentlyContinue | Remove-Item -Force
+  Copy-Item -LiteralPath "$root\db\$src.db" -Destination $db -Force
+  foreach ($x in '-wal','-shm') { if (Test-Path -LiteralPath "$root\db\$src.db$x") { Copy-Item -LiteralPath "$root\db\$src.db$x" -Destination "$db$x" -Force } }
   $procs = foreach ($r in $runs) {
-    $cmd = "& '$here\run-a4.ps1' -Label $($r.label) -Phase measure -Arm $($r.arm) -Plan '$root\plans\$($r.plan).json' -Database '$db' -Config $(if ($r.config) { $r.config } else { 'prod' }) -Callbacks $(if ($r.callbacks) { $r.callbacks } else { 0 })$(if ($r.window) { " -ProfileWindow '$($r.window)'" } else { '' })"
+    $cmd = "& '$here\run-a4.ps1' -Label $($r.label) -Phase measure -Arm $($r.arm) -Plan '$root\plans\$($r.plan).json' -Database '$db' -Config $(if ($r.config) { $r.config } else { 'prod' }) -Callbacks $(if ($r.callbacks) { $r.callbacks } else { 0 })$(if ($r.window) { " -ProfileWindow '$($r.window)'" } else { '' })$(if ($r.plant) { " -MainPlant $($r.plant)" } else { '' })$(if ($r.pool) { " -PoolBudgetMb $($r.pool)" } else { '' })$(if ($r.ceiling) { " -RetentionCeilingMb $($r.ceiling)" } else { '' })"
     Start-Process pwsh -ArgumentList @('-NoProfile','-Command',$cmd) -RedirectStandardOutput "$root\results\launch-$($r.label).out" -RedirectStandardError "$root\results\launch-$($r.label).err" -WindowStyle Hidden -PassThru
   }
   $minFree = [int]::MaxValue; [long]$peakWS = 0; $stopped = $false
@@ -56,7 +75,7 @@ foreach ($step in $Steps) {
     $ws = ($bunProcs | ForEach-Object { (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).WorkingSet64 } | Measure-Object -Sum).Sum
     $peakWS = [Math]::Max([long]$peakWS, [long]$ws)
     if ($avail -lt $MinFreeMB) { $stopped = $true; $bunProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; break }
-    if (((Get-Date) - $t0).TotalMinutes -gt 20) { $stopped = $true; $bunProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; break }
+    if (((Get-Date) - $t0).TotalMinutes -gt 35) { $stopped = $true; $bunProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; break }
   }
   Start-Sleep -Seconds 2
   $results = foreach ($r in $runs) { (Get-ChildItem -LiteralPath $root -Filter "result-$($r.label)-measure-*.json" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1).FullName }
