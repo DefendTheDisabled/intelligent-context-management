@@ -387,6 +387,7 @@ persisted across restart.
 
 <!-- Author: Principal-Opus 2026-10-19 — CP-ctx-071 -->
 <!-- Edited by: Partner-GPT 2026-10-27T02:20-05:00 — CP-ctx-079: host-safe reporting and qualified registry/lock/retention claims. -->
+<!-- Edited by: Partner-Opus 2026-11-07T14:17-06:00 — CP-ctx-081: ICM 3.x snapshot record, redaction and reader commands. -->
 
 ICM writes two diagnostic streams under `<XDG_CONFIG_HOME>/opencode/logs/icm/`: per-step context
 snapshots in `context/` (`snapshots`, lifecycle `snapshotRetention`) and, while `debug` is on, one
@@ -410,6 +411,20 @@ missing folder, including an ancestor above `logs/icm`; existing folders and fil
 tightened. This does not protect the archive reader's extracted
 files in a user-chosen output folder, or OpenCode's own conversation database. Check those locations'
 permissions separately. Windows folder permissions are unchanged.
+
+**ICM 3.x snapshots** are one compact JSON record per captured model request,
+`{"icmSnapshot":1,"header":…,"request":…,"sources":…}`. The header identifies the request
+(`assistantMessageID`, attempt, revision) and records why it was captured and ICM's phase and figure
+for it; `sources` maps each message to its stored row. The request is redacted by an allowlist: the
+conversation, system prompt, tools and generation settings are exactly what OpenCode built, including
+any sensitive text they contain; the model is reduced to named values (provider, model, route kind,
+base URL as scheme, host and path, limits); HTTP settings and provider options keep only their names;
+any other field is written as `{"icm":"omitted"}`. A snapshot is therefore an observation, not a
+replayable request. `snapshots: "all"` (the default) serializes every request on the server's main
+thread after ICM's hook has returned; for sustained high-rate operation with many concurrent agents,
+use `"management"`, which captures management phases, assessment checkpoints, overflow and accepted
+floor batches only. The archive reader's `requests`, `cat --session` and `diff` commands list, print
+and compare these records across plain and archived snapshots; its `README.md` describes the format.
 
 ```jsonc
 "dailyLogRetention": {

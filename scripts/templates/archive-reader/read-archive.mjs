@@ -12,7 +12,7 @@
  * files and overwrites them when they change; put local notes in a sibling
  * NOTES.md, which ICM never reads, writes, or deletes.
  *
- * Commands: search | sessions | list | cat | extract | verify
+ * Commands: search | sessions | list | cat | extract | verify | requests | diff
  * Exit codes: 0 success · 1 failure or integrity problem · 2 usage error
  */
 
@@ -675,6 +675,8 @@ async function commandList(argv) {
 }
 
 async function commandCat(argv) {
+    // CP-ctx-081: `cat --session ...` selects an ICM 3.x capture; the archive form is unchanged.
+    if (argv.some((token) => token === "--session" || token.startsWith("--session="))) return commandCatCapture(argv)
     const { positional } = parseFlags(argv, {})
     if (positional.length !== 2) throw new UsageError("usage: cat <archive> <snapshot>")
     const archivePath = resolve(positional[0])
@@ -963,6 +965,544 @@ async function readQuarantine(archiveRoot) {
 }
 
 // ---------------------------------------------------------------------------
+// ICM 3.x captures (CP-ctx-081): requests | cat --session | diff
+//
+// An ICM 3.x capture is one compact JSON object, {"icmSnapshot":1,"header":…,
+// "request":…,"sources":…}. Its content fields (system, messages, tools, …)
+// are exactly what Core built; the model is a descriptor of named values, and
+// HTTP settings, provider options and other fields are redacted to names or an
+// "omitted" marker: every redacted field is an object with an "icm" property.
+// Files of any other shape (ICM 2.x arrays, earlier ICM 3.x test builds) are
+// reported as unrecognized. Each file is parsed whole; nothing is indexed.
+// ---------------------------------------------------------------------------
+
+const SESSION_ID_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/
+
+function isObject(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+function keyWithin(key, since, until) {
+    if (since !== null && key.slice(0, since.length) < since) return false
+    if (until !== null && key.slice(0, until.length) > until) return false
+    return true
+}
+
+/** A request's attempt as ICM writes it: a non-negative integer. */
+function isAttempt(value) {
+    return Number.isInteger(value) && value >= 0
+}
+
+/** @returns null when `value` is a well-formed capture record, else the reason. */
+function captureProblem(value) {
+    if (!isObject(value.header)) return "header is not an object"
+    if (typeof value.header.assistantMessageID !== "string") return "header.assistantMessageID is not a string"
+    if (!isAttempt(value.header.attempt)) return `header.attempt is ${JSON.stringify(value.header.attempt) ?? "missing"}, not a non-negative integer`
+    if (!isObject(value.request)) return "request is not an object"
+    const sources = value.sources
+    if (!isObject(sources) || typeof sources.available !== "boolean" || !Array.isArray(sources.rows)) {
+        return "sources is malformed"
+    }
+    const messages = Array.isArray(value.request.messages) ? value.request.messages.length : 0
+    if (sources.rows.length !== messages) {
+        return `sources.rows has ${sources.rows.length} entr${sources.rows.length === 1 ? "y" : "ies"} for ${messages} message(s)`
+    }
+    if (value.header.messages !== messages) {
+        return `header.messages is ${JSON.stringify(value.header.messages)} for ${messages} message(s)`
+    }
+    return null
+}
+
+/**
+ * Classifies one file's bytes: `record` (a valid capture), `unrecognized`
+ * (valid JSON of another shape), or `problem` (malformed JSON or an invalid
+ * capture record). An invalid record also returns what its header still
+ * says about its request, as `identity`: `message` when the message ID is a
+ * string and `attempt` when the attempt is a valid integer, each otherwise
+ * undefined (unknown). Malformed JSON has no identity.
+ */
+function classifyCapture(content) {
+    const text = content.toString("utf8")
+    let value
+    try {
+        value = JSON.parse(text)
+    } catch (error) {
+        return { problem: `malformed JSON (${error.message})` }
+    }
+    if (!isObject(value) || value.icmSnapshot !== 1) return { unrecognized: true }
+    const problem = captureProblem(value)
+    if (problem === null) return { record: value, text }
+    const header = isObject(value.header) ? value.header : undefined
+    return {
+        problem,
+        identity: {
+            message: typeof header?.assistantMessageID === "string" ? header.assistantMessageID : undefined,
+            attempt: isAttempt(header?.attempt) ? header.attempt : undefined,
+        },
+    }
+}
+
+/**
+ * Whether an invalid file could hold the capture a message selector asks
+ * for. Only a known different message, or a known different attempt of the
+ * same message, rules it out: an unknown message or attempt does not.
+ */
+function invalidCouldMatch(identity, selector) {
+    if (identity?.message === undefined) return true
+    if (identity.message !== selector.message) return false
+    if (selector.attempt === undefined || identity.attempt === undefined) return true
+    return identity.attempt === selector.attempt
+}
+
+/**
+ * Streams every capture of one session, from its plain directory and every
+ * archive generation named for it, calling `visit` once per file. Returns
+ * the visited entries' summaries in key order; content is kept only where
+ * `visit` returns something to keep.
+ */
+async function scanSession(root, sessionId, since, until, visit) {
+    if (!SESSION_ID_PATTERN.test(sessionId)) {
+        throw new UsageError(`--session expects a session ID, got ${JSON.stringify(sessionId)}`)
+    }
+    const seen = []
+    const plainDir = join(root, sessionId)
+    let entries = []
+    try {
+        entries = await readdir(plainDir, { withFileTypes: true })
+    } catch (error) {
+        if (error.code !== "ENOENT") throw error
+    }
+    let rootEntries
+    try {
+        rootEntries = await listArchives(root)
+    } catch (error) {
+        if (!(error instanceof UsageError)) throw error
+        rootEntries = []
+    }
+    const archives = rootEntries.filter((archive) => archive.sessionId === sessionId)
+    if (entries.length === 0 && archives.length === 0) {
+        throw new ArchiveError(`no plain directory or archive for session ${sessionId} under ${root}`)
+    }
+    // Only accepted snapshot names: `.part` (unpublished) and other files are never read.
+    for (const entry of entries) {
+        if (!entry.isFile()) continue
+        const key = snapshotKey(entry.name)
+        if (key === null || !keyWithin(key, since, until)) continue
+        const path = join(plainDir, entry.name)
+        const content = await readFile(path)
+        seen.push(visit({ key, name: entry.name, tier: "plain", label: path, content }))
+    }
+    for (const archive of archives) {
+        if (!withinRange(archive.firstKey, archive.lastKey, since, until)) continue
+        // A failure inside an archive names the archive (and the last frame read).
+        let last = null
+        try {
+            const { payloadOffset, repairs } = await readHeader(archive.path)
+            for (const repair of repairs) process.stderr.write(`note: ${archive.name}: ${repair}\n`)
+            for await (const frame of iterateFrames(archive.path, payloadOffset)) {
+                last = frame.name
+                const key = snapshotKey(frame.name)
+                if (key === null || !keyWithin(key, since, until)) continue
+                seen.push(
+                    visit({
+                        key,
+                        name: frame.name,
+                        tier: archive.name,
+                        label: `${archive.name}:${frame.name}`,
+                        content: frame.content,
+                    }),
+                )
+            }
+        } catch (error) {
+            if (error instanceof UsageError) throw error
+            const where = last === null ? archive.name : `${archive.name} (after frame ${last})`
+            throw new ArchiveError(`${where}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+    }
+    return seen
+        .filter((item) => item !== undefined)
+        .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.tier < b.tier ? -1 : a.tier > b.tier ? 1 : 0))
+}
+
+function describePhase(phase) {
+    if (!isObject(phase)) return "phase:unavailable"
+    const flags = ["management", "entered", "checkpoint", "checkpointClosing", "overflow"].filter(
+        (flag) => phase[flag] === true,
+    )
+    const at = phase.sampledAt === "prepared" ? "@prepared" : "@row"
+    return `${phase.mode ?? "?"}:${flags.length ? flags.join("+") : "work"}${at}`
+}
+
+function describeFigure(figure) {
+    if (!isObject(figure)) return "figure:?"
+    if (figure.state !== "done") return `figure:${figure.state}`
+    return `figure:${figure.projected ?? "?"}${figure.overTrigger === true ? ":over" : ""}`
+}
+
+function describeCapture(item) {
+    const header = item.header
+    const reasons = Array.isArray(header.capture?.reasons) && header.capture.reasons.length
+        ? header.capture.reasons.join("+")
+        : header.capture?.mode ?? "?"
+    const cycle = isObject(header.phase) && header.phase.cycle !== null ? `cycle:${header.phase.cycle}` : "cycle:-"
+    return (
+        `${item.key}  ${item.tier}  ${header.assistantMessageID}/${header.attempt}  rev:${header.revision}  ` +
+        `${reasons}  ${describePhase(header.phase)}  ${cycle}  ${describeFigure(header.figure)}  ` +
+        `msgs:${header.messages}  ${formatBytes(item.bytes)}`
+    )
+}
+
+async function commandRequests(argv) {
+    const { flags, positional } = parseFlags(argv, {
+        session: "value",
+        root: "value",
+        since: "value",
+        until: "value",
+    })
+    if (positional.length !== 0 || flags.session === undefined) {
+        throw new UsageError("usage: requests --session <id> [--since D] [--until D] [--root <dir>]")
+    }
+    const root = resolveArchiveRoot(flags.root)
+    const since = flags.since === undefined ? null : normalizeBound(flags.since, "since")
+    const until = flags.until === undefined ? null : normalizeBound(flags.until, "until")
+    const items = await scanSession(root, flags.session, since, until, (file) => {
+        const classified = classifyCapture(file.content)
+        return {
+            key: file.key,
+            tier: file.tier,
+            label: file.label,
+            bytes: file.content.length,
+            header: classified.record?.header,
+            unrecognized: classified.unrecognized === true,
+            problem: classified.problem,
+        }
+    })
+    // No partial listing: an invalid file (malformed JSON or a bad record) is
+    // named on stderr and nothing is printed. Unrecognized files are listed.
+    const problems = items.filter((item) => item.problem !== undefined)
+    if (problems.length > 0) {
+        for (const item of problems) process.stderr.write(`requests: ${item.label}: ${item.problem}\n`)
+        return 1
+    }
+    process.stdout.write(`# session ${flags.session}: ${items.length} file(s)\n`)
+    for (const item of items) {
+        if (item.unrecognized) {
+            process.stdout.write(`${item.key}  ${item.tier}  unrecognized  ${formatBytes(item.bytes)}\n`)
+        } else {
+            process.stdout.write(`${describeCapture(item)}\n`)
+        }
+    }
+    return 0
+}
+
+/** `<key>` or `<assistantMessageID>[/<attempt>]`. */
+function parseSelector(value, flag) {
+    if (KEY_PATTERN.test(value)) return { key: value }
+    const slash = value.lastIndexOf("/")
+    if (slash === -1) return { message: value }
+    const attempt = value.slice(slash + 1)
+    if (!/^\d+$/.test(attempt)) throw new UsageError(`${flag}: attempt must be a non-negative integer, got ${JSON.stringify(attempt)}`)
+    return { message: value.slice(0, slash), attempt: Number(attempt) }
+}
+
+/**
+ * Selects exactly one capture. A capture is identified by its key: a plain
+ * file and an archived copy of the same key with identical bytes are one
+ * capture; the same key with differing bytes, or a message matching captures
+ * at several keys (even with identical bytes), list the candidates and fail.
+ * A message selection also fails, naming the file, when an invalid file
+ * could hold the requested capture (its message or attempt is unknown or
+ * matches), since choosing among the rest would be a guess; and when a
+ * selected key has any other copy, whatever that copy's header says: copies
+ * with identical bytes classify and match identically, so a copy that did not
+ * match differs from the one that did.
+ */
+async function selectCapture(root, sessionId, selector, command) {
+    const wanted = selector.key ?? `${selector.message}${selector.attempt === undefined ? "" : `/${selector.attempt}`}`
+    const suspects = []
+    const others = new Map()
+    const unmatched = (file) => {
+        others.set(file.key, [...(others.get(file.key) ?? []), file.label])
+        return undefined
+    }
+    const matches = await scanSession(root, sessionId, null, null, (file) => {
+        if (selector.key !== undefined) {
+            return file.key === selector.key ? { ...file } : undefined
+        }
+        const classified = classifyCapture(file.content)
+        if (classified.problem !== undefined) {
+            if (invalidCouldMatch(classified.identity, selector)) suspects.push(`  ${file.label}: ${classified.problem}`)
+            return unmatched(file)
+        }
+        const header = classified.record?.header
+        if (!header || header.assistantMessageID !== selector.message) return unmatched(file)
+        if (selector.attempt !== undefined && header.attempt !== selector.attempt) return unmatched(file)
+        return { ...file, header }
+    })
+    if (suspects.length > 0) {
+        throw new ArchiveError(`${command}: cannot select ${wanted} in session ${sessionId}; invalid file(s) that may hold it:\n${suspects.join("\n")}`)
+    }
+    const describe = (file) =>
+        file.header ? `${file.label} ${file.header.assistantMessageID}/${file.header.attempt} rev:${file.header.revision}` : file.label
+    if (matches.length === 0) throw new ArchiveError(`${command}: no capture ${wanted} in session ${sessionId}`)
+    const byKey = new Map()
+    for (const file of matches) byKey.set(file.key, [...(byKey.get(file.key) ?? []), file])
+    for (const [key, copies] of byKey) {
+        const divergent = others.get(key) ?? []
+        if (divergent.length > 0 || copies.some((copy) => !copy.content.equals(copies[0].content))) {
+            throw new ArchiveError(
+                `${command}: key ${key} has copies with different bytes:\n` +
+                    [...copies.map((file) => `  ${describe(file)}`), ...divergent.map((label) => `  ${label}`)].join("\n"),
+            )
+        }
+    }
+    const captures = [...byKey.values()].map((copies) => copies[0])
+    if (captures.length > 1) {
+        throw new ArchiveError(
+            `${command}: ${wanted} matches ${captures.length} captures; select one by --key:\n` +
+                captures.map((file) => `  ${describe(file)}`).join("\n"),
+        )
+    }
+    return captures[0]
+}
+
+/** The checks `cat` and `diff` need before reading a capture's members. */
+function requireCapture(file, command) {
+    const classified = classifyCapture(file.content)
+    if (classified.unrecognized) throw new ArchiveError(`${command}: ${file.label} is not an ICM 3.x capture (unrecognized)`)
+    if (classified.problem !== undefined) throw new ArchiveError(`${command}: ${file.label}: ${classified.problem}`)
+    return classified
+}
+
+async function commandCatCapture(argv) {
+    const { flags, positional } = parseFlags(argv, {
+        session: "value",
+        key: "value",
+        message: "value",
+        part: "value",
+        root: "value",
+    })
+    const usage = "usage: cat --session <id> (--key <key> | --message <assistantMessageID>[/<attempt>]) [--part header|request|sources] [--root <dir>]"
+    if (positional.length !== 0 || (flags.key === undefined) === (flags.message === undefined)) throw new UsageError(usage)
+    if (flags.key !== undefined && !KEY_PATTERN.test(flags.key)) {
+        throw new UsageError(`--key expects a snapshot key (YYYY-MM-DDTHH-mm-ss-SSSZ), got ${JSON.stringify(flags.key)}`)
+    }
+    if (flags.part !== undefined && !["header", "request", "sources"].includes(flags.part)) throw new UsageError(usage)
+    const selector = flags.key !== undefined ? { key: flags.key } : parseSelector(flags.message, "--message")
+    if (selector.key !== undefined && flags.message !== undefined) throw new UsageError(usage)
+    const root = resolveArchiveRoot(flags.root)
+    const file = await selectCapture(root, flags.session, selector, "cat")
+    // Validated before either output: a malformed or unrecognized file is
+    // refused, not printed. Raw output keeps a valid file's bytes as written.
+    const { record, text } = requireCapture(file, "cat")
+    if (flags.part === undefined) {
+        process.stdout.write(file.content)
+        return 0
+    }
+    // A member's exact bytes are its serialization only when the whole file is
+    // in canonical form: what JSON.stringify produced and parsing then
+    // serializing leaves unchanged. ICM always writes that form; an edited or
+    // differently encoded file (for example "\u0061" for "a") is refused.
+    if (JSON.stringify(record) !== text) {
+        throw new ArchiveError(
+            `cat: ${file.label} is not in canonical JSON form, so --part cannot print a member's exact bytes; use cat without --part`,
+        )
+    }
+    process.stdout.write(JSON.stringify(record[flags.part]))
+    return 0
+}
+
+function sha256Hex(text) {
+    return createHash("sha256").update(text, "utf8").digest("hex")
+}
+
+/** Indices of a longest increasing subsequence of `values`. */
+function longestIncreasing(values) {
+    const tails = []
+    const previous = new Array(values.length).fill(-1)
+    for (let index = 0; index < values.length; index += 1) {
+        let lo = 0
+        let hi = tails.length
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1
+            if (values[tails[mid]] < values[index]) lo = mid + 1
+            else hi = mid
+        }
+        if (lo > 0) previous[index] = tails[lo - 1]
+        tails[lo] = index
+    }
+    const kept = new Set()
+    for (let index = tails.length ? tails[tails.length - 1] : -1; index !== -1; index = previous[index]) kept.add(index)
+    return kept
+}
+
+/**
+ * Message identities for matching. With sources, a sourced message is
+ * (row, item, n), n counting earlier occurrences of the same (row, item); a
+ * row alone is never the identity. Unsourced messages get (content SHA-256, n)
+ * and are labelled "matched by content", which is never a claim of the same row.
+ */
+function messageIdentities(record) {
+    const messages = Array.isArray(record.request.messages) ? record.request.messages : []
+    const counts = new Map()
+    return messages.map((message, index) => {
+        const json = JSON.stringify(message)
+        const source = record.sources.available ? record.sources.rows[index] : null
+        const base = Array.isArray(source)
+            ? `row:${JSON.stringify([source[0], source.length > 1 ? source[1] : null])}`
+            : `content:${sha256Hex(json)}`
+        const n = counts.get(base) ?? 0
+        counts.set(base, n + 1)
+        return { index, id: `${base}#${n}`, byContent: !Array.isArray(source), message, json }
+    })
+}
+
+function excerpt(text, at, width = 80) {
+    const start = Math.max(0, at - 20)
+    const slice = text.slice(start, start + width).replace(/\s+/g, " ")
+    return `${start > 0 ? "…" : ""}${slice}${start + width < text.length ? "…" : ""}`
+}
+
+function firstDifference(a, b) {
+    const limit = Math.min(a.length, b.length)
+    let index = 0
+    while (index < limit && a[index] === b[index]) index += 1
+    return index
+}
+
+function role(message) {
+    return isObject(message) && typeof message.role === "string" ? message.role : "?"
+}
+
+function diffRecords(a, b, write) {
+    let changes = 0
+    write("header:\n")
+    for (const field of new Set([...Object.keys(a.header), ...Object.keys(b.header)])) {
+        const left = JSON.stringify(a.header[field])
+        const right = JSON.stringify(b.header[field])
+        if (left !== right) {
+            changes += 1
+            write(`  ${field}: ${left ?? "(absent)"} -> ${right ?? "(absent)"}\n`)
+        }
+    }
+    write("request fields:\n")
+    for (const field of new Set([...Object.keys(a.request), ...Object.keys(b.request)])) {
+        if (field === "messages") continue
+        const left = a.request[field]
+        const right = b.request[field]
+        const leftJson = JSON.stringify(left)
+        const rightJson = JSON.stringify(right)
+        if (leftJson === rightJson) continue
+        changes += 1
+        if (isObject(left) && isObject(right) && left.icm === "descriptor" && right.icm === "descriptor") {
+            for (const name of new Set([...Object.keys(left), ...Object.keys(right)])) {
+                const l = JSON.stringify(left[name])
+                const r = JSON.stringify(right[name])
+                if (l !== r) write(`  ${field}.${name}: ${l ?? "(absent)"} -> ${r ?? "(absent)"}\n`)
+            }
+        } else if (left === undefined || right === undefined) {
+            write(`  ${field}: ${left === undefined ? "added" : "removed"}\n`)
+        } else {
+            write(`  ${field}: changed, ${formatBytes(Buffer.byteLength(leftJson ?? ""))} -> ${formatBytes(Buffer.byteLength(rightJson ?? ""))}\n`)
+        }
+    }
+    const left = messageIdentities(a)
+    const right = messageIdentities(b)
+    write(`messages: ${left.length} -> ${right.length}\n`)
+    const pairs = []
+    const unmatchedRight = new Map()
+    for (const item of right) unmatchedRight.set(item.id, item)
+    const unmatchedLeft = []
+    for (const item of left) {
+        const match = unmatchedRight.get(item.id)
+        if (match) {
+            unmatchedRight.delete(item.id)
+            pairs.push({ a: item, b: match, byContent: item.byContent })
+        } else unmatchedLeft.push(item)
+    }
+    // A sourced message on one side and an unsourced one on the other can still
+    // be equal content: pair those by content, labelled, never as the same row.
+    // Two messages that both have a known source are never paired by content:
+    // different (row, item) identities stay removed and added, so a changed
+    // source is reported even when the bytes are equal.
+    const restRight = [...unmatchedRight.values()]
+    const byHash = new Map()
+    for (const item of restRight) {
+        const hash = sha256Hex(item.json)
+        byHash.set(hash, [...(byHash.get(hash) ?? []), item])
+    }
+    const removed = []
+    for (const item of unmatchedLeft) {
+        const queue = byHash.get(sha256Hex(item.json))
+        const at = queue ? queue.findIndex((candidate) => item.byContent || candidate.byContent) : -1
+        const match = at === -1 ? undefined : queue.splice(at, 1)[0]
+        if (match) {
+            unmatchedRight.delete(match.id)
+            pairs.push({ a: item, b: match, byContent: true })
+        } else removed.push(item)
+    }
+    const added = [...unmatchedRight.values()]
+    pairs.sort((x, y) => x.a.index - y.a.index)
+    const stable = longestIncreasing(pairs.map((pair) => pair.b.index))
+    const label = (pair) => (pair.byContent ? "  (matched by content)" : "")
+    const lines = []
+    for (const item of removed) {
+        lines.push([item.index, `  removed  #${item.index} ${role(item.message)} ${formatBytes(Buffer.byteLength(item.json))}  ${excerpt(item.json, 0)}\n`])
+    }
+    pairs.forEach((pair, position) => {
+        const moved = !stable.has(position)
+        if (pair.a.json === pair.b.json) {
+            if (moved) lines.push([pair.a.index, `  moved    #${pair.a.index} -> #${pair.b.index} ${role(pair.a.message)}${label(pair)}\n`])
+            return
+        }
+        const at = firstDifference(pair.a.json, pair.b.json)
+        lines.push([
+            pair.a.index,
+            `  changed  #${pair.a.index} -> #${pair.b.index}${moved ? " (moved)" : ""} ${role(pair.a.message)} ` +
+                `${formatBytes(Buffer.byteLength(pair.a.json))} -> ${formatBytes(Buffer.byteLength(pair.b.json))}${label(pair)}\n` +
+                `    - ${excerpt(pair.a.json, at)}\n    + ${excerpt(pair.b.json, at)}\n`,
+        ])
+    })
+    lines.sort((x, y) => x[0] - y[0])
+    for (const [, line] of lines) write(line)
+    for (const item of added) {
+        write(`  added    #${item.index} ${role(item.message)} ${formatBytes(Buffer.byteLength(item.json))}  ${excerpt(item.json, 0)}\n`)
+    }
+    const unsourced = left.filter((item) => item.byContent).length + right.filter((item) => item.byContent).length
+    if (unsourced > 0) write(`# ${unsourced} unsourced message occurrence(s) were matched by content only\n`)
+    return changes + lines.length + added.length
+}
+
+async function commandDiff(argv) {
+    const { flags, positional } = parseFlags(argv, {
+        session: "value",
+        files: "value",
+        root: "value",
+    })
+    const usage = "usage: diff --session <id> <a> <b> [--root <dir>]  |  diff --files <fileA> <fileB>"
+    let files
+    if (flags.files !== undefined) {
+        if (flags.session !== undefined || positional.length !== 1) throw new UsageError(usage)
+        files = []
+        for (const path of [flags.files, positional[0]]) {
+            files.push({ label: resolve(path), key: basename(path), tier: "file", content: await readFile(resolve(path)) })
+        }
+    } else {
+        if (flags.session === undefined || positional.length !== 2) throw new UsageError(usage)
+        const root = resolveArchiveRoot(flags.root)
+        files = []
+        for (const value of positional) {
+            files.push(await selectCapture(root, flags.session, parseSelector(value, "diff"), "diff"))
+        }
+    }
+    const [a, b] = files.map((file) => requireCapture(file, "diff").record)
+    process.stdout.write(`# diff ${files[0].key} (${files[0].tier}) -> ${files[1].key} (${files[1].tier})\n`)
+    const differences = diffRecords(a, b, (text) => process.stdout.write(text))
+    if (differences === 0) process.stdout.write("# no differences\n")
+    return 0
+}
+
+// ---------------------------------------------------------------------------
 // Argument and path plumbing
 // ---------------------------------------------------------------------------
 
@@ -1061,6 +1601,24 @@ const HELP = `ICM archive reader — reads .icmsnap archives of ICM debug contex
   verify <archive>           Walk the framing, check every declared length and sha256,
                              and regenerate the header to compare against the stored one.
 
+ICM 3.x captures (one header-format record per model request; plain and archived alike):
+  requests --session <id> [--since D] [--until D] [--root <dir>]
+                             One line per capture in key order: key, tier (plain or archive),
+                             assistantMessageID/attempt, revision, capture reasons, phase,
+                             cycle, ICM's figure, message count, size. Other shapes are listed
+                             as unrecognized.
+  cat --session <id> (--key <key> | --message <assistantMessageID>[/<attempt>])
+      [--part header|request|sources] [--root <dir>]
+                             One capture's bytes; with --part, that member's exact bytes.
+  diff --session <id> <a> <b> [--root <dir>]   (a, b: a key or <assistantMessageID>[/<attempt>])
+  diff --files <fileA> <fileB>
+                             Header and request-field differences, then messages removed,
+                             added, changed or moved. Messages are matched by Core's source
+                             row and item; unsourced ones by content, and labelled so.
+A capture is a redacted observation: the conversation, system prompt and tools are exact;
+the model, HTTP settings, provider options and other fields are reduced to named values,
+names or an "omitted" marker (each such field is an object with an "icm" property).
+
 Dates are YYYY-MM-DD or a full snapshot key (YYYY-MM-DDTHH-mm-ss-SSSZ).
 --root defaults to the sibling context/ directory beside this reader.
 
@@ -1069,6 +1627,8 @@ Exit codes: 0 success, 1 failure or integrity problem, 2 usage error.
 `
 
 const COMMANDS = {
+    requests: commandRequests,
+    diff: commandDiff,
     search: commandSearch,
     sessions: commandSessions,
     list: commandList,
@@ -1117,7 +1677,9 @@ if (invokedDirectly) {
 export {
     ARCHIVE_SUFFIX,
     ArchiveError,
+    classifyCapture,
     computeManifestSha256,
+    diffRecords,
     iterateFrames,
     KEY_LENGTH,
     MAGIC,
