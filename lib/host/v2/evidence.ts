@@ -3,6 +3,7 @@ import type { WithParts } from "../../state/types"
 import type { CoreViewRow } from "./records/types"
 import { shellResultSpan, USER_SHELL_PREFIX, type ShellResultSpan } from "./shell-rows"
 import { dropsReasoning } from "./replay"
+import { lazyLeaf, markUnloaded, unloadedLeaves, type MissLedger } from "./row-index"
 
 /** Decoded raw-row vocabulary. No selection, replay, storage or stock fallback here. */
 export interface StoredRow {
@@ -82,8 +83,63 @@ const info = (sessionID: string, row: StoredRow): UserMessage => ({
     model: { providerID: "", modelID: "" },
 })
 
-function tool(sessionID: string, row: StoredRow, item: any, index: number): ToolPart {
+/** Cost fix S2: an index skeleton's tool part. Each unloaded leaf of the mapped state is a lazy
+ * accessor (`row-index.ts`), so mapping reads no body, and a later read of an unloaded leaf is a
+ * recorded miss. Key order and every loaded value are exactly `tool`'s below. */
+function skeletonTool(sessionID: string, row: StoredRow, item: any, index: number, missing: readonly string[],
+    ledger?: MissLedger): ToolPart {
     const state = item.state
+    const unloaded = new Set(missing)
+    const time = {
+        start: millis(item.time?.ran ?? item.time?.created ?? row.time!.created),
+        end: millis(item.time?.completed ?? row.time!.completed ?? row.time!.created),
+    }
+    const field = (name: string) => `content.${index}.state.${name}`
+    const lazy = (target: Record<string, unknown>, key: string, leaf: string, placeholder: () => unknown) =>
+        lazyLeaf(target, key, row.id, field(leaf), placeholder, ledger)
+    const fields: string[] = []
+    let mapped: Record<string, unknown>
+    if (state.status === "pending") {
+        mapped = { status: "pending", input: {}, raw: "" }
+        if (unloaded.has("input")) { lazy(mapped, "raw", "input", () => ""); fields.push("state.raw") }
+    } else {
+        mapped = { input: undefined, metadata: undefined, time }
+        if (unloaded.has("input")) { lazy(mapped, "input", "input", () => ({})); fields.push("state.input") }
+        else mapped.input = {}
+        const metadataLoaded = !unloaded.has("metadata") && (state.status !== "error" || !unloaded.has("content"))
+        if (state.status === "completed") {
+            Object.assign(mapped, { status: "completed", output: "", title: "", attachments: [] })
+            if (unloaded.has("content")) {
+                lazy(mapped, "output", "content", () => "")
+                lazy(mapped, "attachments", "content", () => [])
+                fields.push("state.output", "state.attachments")
+            }
+        } else if (state.status === "error") {
+            Object.assign(mapped, { status: "error", error: state.error.message })
+        } else Object.assign(mapped, { status: "running", time: { start: time.start } })
+        if (metadataLoaded) mapped.metadata = state.status === "error"
+            ? { ...(state.error.type === "tool.interrupted" ? { interrupted: true } : {}), icmErrorContent: "", icmErrorAttachments: [] }
+            : {}
+        else { lazy(mapped, "metadata", unloaded.has("metadata") ? "metadata" : "content", () => ({})); fields.push("state.metadata") }
+    }
+    const part = {
+        ...base(sessionID, row),
+        id: `${row.id}#${index}`,
+        type: "tool",
+        callID: item.id,
+        tool: item.name,
+        state: mapped,
+        ...(item.executed === true ? { metadata: { providerExecuted: true } } : {}),
+    }
+    markUnloaded(part, fields)
+    markUnloaded(mapped, fields)
+    return part as unknown as ToolPart
+}
+
+function tool(sessionID: string, row: StoredRow, item: any, index: number, ledger?: MissLedger): ToolPart {
+    const state = item.state
+    const missing = unloadedLeaves(state)
+    if (missing?.length) return skeletonTool(sessionID, row, item, index, missing, ledger)
     const content: any[] = state.content ?? []
     const output = content
         .filter((part) => part.type === "text")
@@ -145,6 +201,7 @@ export function mapRow(
     sessionID: string,
     row: StoredRow,
     shell?: ShellResultSpan,
+    ledger?: MissLedger,
 ): WithParts | undefined {
     const user = (parts: Part[]): WithParts => ({ info: info(sessionID, row), parts })
     switch (row.type) {
@@ -229,15 +286,34 @@ export function mapRow(
                 { ...base(sessionID, row), id: `${row.id}#step-start`, type: "step-start" },
             ]
             for (const [n, item] of (row.content as any[]).entries()) {
-                if (item.type === "tool") parts.push(tool(sessionID, row, item, n))
-                else if (item.type === "text" || item.type === "reasoning")
-                    parts.push({
-                        ...base(sessionID, row),
-                        id: `${row.id}#${n}`,
-                        type: item.type,
-                        text: item.text,
-                        ...(item.native !== undefined ? { metadata: { native: item.native } } : {}),
-                    } as Part)
+                if (item.type === "tool") parts.push(tool(sessionID, row, item, n, ledger))
+                else if (item.type === "text" || item.type === "reasoning") {
+                    const missing = unloadedLeaves(item)
+                    if (!missing?.length) {
+                        parts.push({
+                            ...base(sessionID, row),
+                            id: `${row.id}#${n}`,
+                            type: item.type,
+                            text: item.text,
+                            ...(item.native !== undefined ? { metadata: { native: item.native } } : {}),
+                        } as Part)
+                        continue
+                    }
+                    // S2 skeleton: same keys and order; unloaded leaves are lazy accessors.
+                    const part: Record<string, unknown> = { ...base(sessionID, row), id: `${row.id}#${n}`, type: item.type, text: undefined,
+                        ...(missing.includes("native") ? { metadata: undefined } : {}) }
+                    const fields: string[] = []
+                    if (missing.includes("text")) {
+                        lazyLeaf(part, "text", row.id, `content.${n}.text`, () => "", ledger)
+                        fields.push("text")
+                    }
+                    if (missing.includes("native")) {
+                        lazyLeaf(part, "metadata", row.id, `content.${n}.native`, () => ({}), ledger)
+                        fields.push("metadata")
+                    }
+                    markUnloaded(part, fields)
+                    parts.push(part as unknown as Part)
+                }
             }
             if (row.time!.completed !== undefined)
                 parts.push({
@@ -317,8 +393,8 @@ export function mapRow(
 }
 
 /** Native row metadata for policy observation; never a canonical-request rewrite. */
-export function mapSourceRow(sessionID: string, row: StoredRow, shell?: ShellResultSpan) {
-    const mapped = mapRow(sessionID, row, shell)
+export function mapSourceRow(sessionID: string, row: StoredRow, shell?: ShellResultSpan, ledger?: MissLedger) {
+    const mapped = mapRow(sessionID, row, shell, ledger)
     if (mapped) mapped.host = {
         row: {
             id: row.id,
@@ -349,6 +425,11 @@ export function sealRawRows(messages: readonly WithParts[]): void {
     const freeze = (value: unknown) => {
         if (value && typeof value === "object") Object.freeze(value)
     }
+    // S2: a skeleton's unloaded leaves are accessors; sealing reads data properties only.
+    const data = (target: object, key: string): unknown => {
+        const descriptor = Object.getOwnPropertyDescriptor(target, key)
+        return descriptor && "value" in descriptor ? descriptor.value : undefined
+    }
     for (const message of messages) {
         if (Object.isFrozen(message)) continue
         const info = message.info as unknown as Record<string, unknown>
@@ -358,11 +439,12 @@ export function sealRawRows(messages: readonly WithParts[]): void {
         for (const part of message.parts) {
             const state = (part as { state?: Record<string, unknown> }).state
             if (state) {
-                freeze(state.time)
-                if (Array.isArray(state.attachments)) { state.attachments.forEach(freeze); freeze(state.attachments) }
+                freeze(data(state, "time"))
+                const attachments = data(state, "attachments")
+                if (Array.isArray(attachments)) { attachments.forEach(freeze); freeze(attachments) }
                 freeze(state)
             }
-            freeze((part as { metadata?: unknown }).metadata)
+            freeze(data(part, "metadata"))
             freeze(part)
         }
         freeze(message.parts)
@@ -375,7 +457,8 @@ export function mapRows(
     rows: readonly StoredRow[],
     metadata: readonly CoreViewRow[],
     importedCompanions: readonly number[] = [],
-    options: { readonly seal?: boolean } = {},
+    /** S2: ledger receives every read of an index skeleton's unloaded leaf (ow-index.ts). */
+    options: { readonly seal?: boolean; readonly ledger?: MissLedger } = {},
 ): MappedRows {
     const rowByID = new Map(metadata.map((row) => [row.id, row]))
     const metadataBySeq = new Map(metadata.map((row) => [row.seq, row]))
@@ -399,7 +482,7 @@ export function mapRows(
             row.text.startsWith(USER_SHELL_PREFIX)
         )
             unparsedShells.push(row.id)
-        const mapped = mapSourceRow(sessionID, row, span)
+        const mapped = mapSourceRow(sessionID, row, span, options.ledger)
         if (!mapped) continue
         if (skippedCompanions.has(rowMeta.seq)) {
             const previous = metadataBySeq.get(rowMeta.seq - 1)

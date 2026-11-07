@@ -23,6 +23,7 @@ import { forkRegionCensus } from "./fork-regions"
 import { deriveCurrentCompressionSnapshot } from "../../state/current-compression"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../../messages/async-task-return"
 import { storedWithholdingRegion } from "./withholding"
+import { unloadedLeaves } from "./row-index"
 
 /** Real v1 presentation on invocation-local clones; CP-077 overlays are the
  * bridge's ACTUAL beforeInputs/afterInputs, never a speculative qualification. */
@@ -71,6 +72,8 @@ export function renderApplicationViews(
             if (kept !== message.parts) parts = kept
             kept.forEach((part, index) => {
                 let next: typeof part | undefined
+                // S2: an index skeleton's unloaded part is in a row this view does not present.
+                if (unloadedLeaves(part)?.length) return
                 if (part.type === "reasoning" && (part as any).metadata?.native)
                     next = { ...part, metadata: { ...(part as any).metadata, openai: (part as any).metadata.native } } as typeof part
                 else if (strip && part.type === "text") {

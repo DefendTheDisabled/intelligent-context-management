@@ -290,7 +290,8 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
             "lib/host/v2/application-accounting.ts#applicationCountingView×1",
             "lib/host/v2/canonical-counting.ts#canonicalCountingView×8",
             "lib/host/v2/evidence.ts#mapRows×2",
-            "lib/host/v2/evidence.ts#mapRow×3",
+            // Cost fix S2: a skeleton text/reasoning part is pushed by its own arm (lazy leaves).
+            "lib/host/v2/evidence.ts#mapRow×4",
             "lib/host/v2/floor.ts#replaceIn×2",
             "lib/host/v2/policy-view.ts#applyFrozen×3",
             "lib/host/v2/policy-view.ts#blankSummaryFrame×1",

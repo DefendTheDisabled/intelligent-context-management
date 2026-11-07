@@ -16,7 +16,7 @@ import { decodeIcmV2State } from "./state"
 import { buildToolIdList, generateStableId, stripIcmMessageIdTags } from "../../messages/utils"
 import { formatMessageRef } from "../../ref-grammar"
 import { isNativelyCompacted } from "../../shared-utils"
-import { mapRows, sealRawRows, type StoredRow } from "./evidence"
+import { mapRows, rawFreezeActive, sealRawRows, type StoredRow } from "./evidence"
 import {
     readRecordHistory,
     readPolicyRecordGraph,
@@ -26,6 +26,7 @@ import {
     type RecordGraph,
 } from "./records/read"
 import type { CoreView, RecordCore, CoreRecordView } from "./records/types"
+import type { View } from "./owner-contract"
 import type { IcmV2SessionState, IcmV2Boundary, IcmV2PreparedPopulation } from "./session-state"
 import type { ShellResultSpan } from "./shell-rows"
 import { CorePreInstallRefusal, CoreRecordReadRefusal } from "./records/errors"
@@ -34,6 +35,7 @@ import { applyPolicyHistory } from "./lifecycle"
 import { isSummaryCompaction } from "./source"
 import { assertIcmReady, IcmV2ReadinessDeclined, type IcmV2Application } from "./state-commit"
 import { forkRegionCensus } from "./fork-regions"
+import { attemptMissed, createMissLedger, missedError, unloadedLeaves, type MissLedger, type RowSource } from "./row-index"
 
 const reportedReadRefusals = new Set<string>()
 
@@ -46,6 +48,9 @@ export interface PolicyBasis {
     readonly mapped: ReturnType<typeof mapRows>
     readonly history: DecodedRecordHistory
     readonly policyGraph: RecordGraph
+    /** S2: present when `mapped` holds index skeletons. A consumer that keeps this basis (the
+     * queue basis, the floor) checks `missed()` before publishing anything built from it. */
+    readonly indexed?: { readonly missed: () => boolean; readonly disable: (reason: string) => void }
 }
 export type RecordsSession = IcmV2SessionState<PolicyBasis, ShellResultSpan>
 
@@ -87,6 +92,9 @@ export function cleanSources(messages: readonly WithParts[], enabled: boolean): 
         let parts: WithParts["parts"] | undefined
         message.parts.forEach((part, index) => {
             let next: typeof part | undefined
+            // S2: an index skeleton's unloaded part belongs to a row the policy does not present;
+            // its cleaned copy would be dropped, so it is left unread rather than counted a miss.
+            if (unloadedLeaves(part)?.length) return
             if (part.type === "text" && sourceText) {
                 const text = stripIcmMessageIdTags(part.text)
                 if (text !== part.text) next = { ...part, text }
@@ -190,7 +198,198 @@ export function placeCoreCarriers(messages: WithParts[], view: CoreView,
     messages.splice(0, messages.length, ...ordered)
 }
 
-/** One fresh pair of raw reads per action. No cross-request cache of history or eligibility. */
+/** The read's result. `lateMiss` reports whether a consumer of these rows has since read an
+ * unloaded leaf (S2): such a consumer discards its outputs and re-runs on the full read. */
+export interface PolicyRead {
+    readonly basis: PolicyBasis
+    readonly rawMessages: WithParts[]
+    readonly messages: WithParts[]
+    readonly active: ReturnType<typeof buildManagementActiveView>
+    readonly snapshot: ReturnType<typeof deriveCurrentCompressionSnapshot>
+    readonly chronology: ReturnType<typeof stepChronology>
+    readonly classifications: ReturnType<typeof classifyAsyncCallbacks>
+    readonly indexed: boolean
+    readonly lateMiss: () => boolean
+}
+type Policy = NonNullable<RecordsSession["policy"]>
+type SlotWrites = Partial<Pick<RecordsSession, "ownerState" | "forkRegionLaunches" | "latestViewRevision" | "population" |
+    "boundary" | "shellResultSpans" | "queueBasis" | "lastPolicyReadMs">>
+
+/** Cost fix S2 (design section 11.10; review F1): an indexed attempt computes on a detached working
+ * state. Every container the live policy holds (Map, Set, array, plain object), and each container
+ * directly inside one, is copied, so no in-place write reaches the live state before the attempt's one
+ * synchronous publication. Publication then writes each copy back into its own original, so every
+ * holder keeps its identity; a field the attempt REPLACED is assigned, as on the full read. Not
+ * copied: the output-authority graph (immutable and only ever replaced, cost fix D4), the shared
+ * counter registry, and the message-ref maps, which the read replaces before any use. */
+const NOT_COPIED: ReadonlySet<PropertyKey> = new Set(["outputAuthority", "ordinaryCounters", "messageRefs"])
+const plainObject = (value: object) => {
+    const proto = Object.getPrototypeOf(value)
+    return proto === Object.prototype || proto === null
+}
+type Originals = WeakMap<object, object>
+function copyContainer(value: unknown, originals: Originals, depth: number): unknown {
+    if (depth <= 0 || value === null || typeof value !== "object" || Object.isFrozen(value)) return value
+    let copy: object
+    if (value instanceof Map) copy = new Map([...value].map(([key, item]) => [key, copyContainer(item, originals, depth - 1)]))
+    else if (value instanceof Set) copy = new Set(value)
+    else if (Array.isArray(value)) copy = value.map((item) => copyContainer(item, originals, depth - 1))
+    else if (plainObject(value)) {
+        const descriptors = Object.getOwnPropertyDescriptors(value)
+        for (const descriptor of Object.values(descriptors))
+            if ("value" in descriptor) descriptor.value = copyContainer(descriptor.value, originals, depth - 1)
+        copy = Object.create(Object.getPrototypeOf(value), descriptors)
+    } else return value
+    originals.set(copy, value)
+    return copy
+}
+/** Write a copy back into its original, recursively; returns the value the holder keeps. */
+function writeBack(value: unknown, originals: Originals): unknown {
+    if (value === null || typeof value !== "object") return value
+    const original = originals.get(value)
+    if (!original) return value
+    if (original instanceof Map && value instanceof Map) {
+        for (const key of [...original.keys()]) if (!value.has(key)) original.delete(key)
+        for (const [key, item] of value) original.set(key, writeBack(item, originals))
+    } else if (original instanceof Set && value instanceof Set) {
+        original.clear()
+        for (const item of value) original.add(item)
+    } else if (Array.isArray(original) && Array.isArray(value)) {
+        original.splice(0, original.length, ...value.map((item) => writeBack(item, originals)))
+    } else {
+        const target = original as Record<string, unknown>, source = value as Record<string, unknown>
+        for (const key of Object.keys(target)) if (!Object.hasOwn(source, key)) delete target[key]
+        for (const key of Object.keys(source)) {
+            const descriptor = Object.getOwnPropertyDescriptor(source, key)!
+            if ("value" in descriptor) target[key] = writeBack(descriptor.value, originals)
+        }
+    }
+    return original
+}
+function detachPolicy(live: Policy): { working: Policy; originals: Originals } {
+    const originals: Originals = new WeakMap()
+    const descriptors = Object.getOwnPropertyDescriptors(live) as Record<PropertyKey, PropertyDescriptor>
+    for (const key of Reflect.ownKeys(descriptors)) {
+        const descriptor = descriptors[key]
+        if ("value" in descriptor && !NOT_COPIED.has(key)) descriptor.value = copyContainer(descriptor.value, originals, 2)
+    }
+    // Recheck SH1: the overflow transaction's degradation packet sits one level below that copy, and
+    // recordDegradation/recordDroppedCandidate append to its arrays in place. Own it and its arrays.
+    const transaction = (descriptors.overflowBoundEffects?.value as { transaction?: { degradation?: unknown } | null } | undefined)?.transaction
+    if (transaction && originals.has(transaction) && transaction.degradation)
+        transaction.degradation = copyContainer(transaction.degradation, originals, 2)
+    // Created, not assigned (CP-046 forbids replacing contextAwareness); its copy is written back.
+    return { working: Object.create(Object.getPrototypeOf(live), descriptors) as Policy, originals }
+}
+/** Synchronous, after admission: copies go back into their originals; replaced fields are assigned. */
+function publishPolicy(live: Policy, working: Policy, originals: Originals) {
+    for (const key of Reflect.ownKeys(working)) {
+        const descriptor = Object.getOwnPropertyDescriptor(working, key)!
+        if (!("value" in descriptor)) continue
+        const next = descriptor.value, previous = (live as unknown as Record<PropertyKey, unknown>)[key]
+        const original = next !== null && typeof next === "object" ? originals.get(next) : undefined
+        if (original !== undefined && original === previous) { writeBack(next, originals); continue }
+        if (next !== previous) (live as unknown as Record<PropertyKey, unknown>)[key] = next
+    }
+}
+
+/** A detached attempt wrote live state (test guard only). Never a miss: it always surfaces. */
+export class IcmV2LiveWriteViolation extends Error {
+    constructor(readonly path: string) {
+        super(`ICM row index attempt wrote live policy state before publication (test guard): ${path}`)
+        this.name = "IcmV2LiveWriteViolation"
+    }
+}
+const liveWriteViolations: string[] = []
+let stageBPlant: ((live: Policy, working: Policy) => void) | undefined
+/** Test-only: run at the start of an indexed attempt's detached computation (a deliberate live write
+ * here is what the guard must catch, miss or no miss). */
+export function plantStageBForTests(plant?: (live: Policy, working: Policy) => void): void {
+    if (!rawFreezeActive()) throw new Error("plantStageBForTests is test-only")
+    stageBPlant = plant
+}
+/** Test-only: violations recorded since the last call, including any a caller swallowed. */
+export function takeLiveWriteViolationsForTests(): string[] { return liveWriteViolations.splice(0) }
+/** One detached attempt over `live`, for a consumer of an indexed read (render). `publish` writes
+ * the attempt's state into `live`; `discard` drops it. Both run the test guard. */
+export function detachedAttempt(live: Policy, root: object = live) {
+    const before = rawFreezeActive() ? liveFingerprint(root) : undefined
+    const { working, originals } = detachPolicy(live)
+    const guard = () => {
+        if (before === undefined) return
+        const changed = firstDifference(before, liveFingerprint(root))
+        if (changed) { liveWriteViolations.push(changed); throw new IcmV2LiveWriteViolation(changed) }
+    }
+    let published = false
+    return {
+        working,
+        publish() { guard(); publishPolicy(live, working, originals); published = true },
+        /** Drop the attempt. After a publication there is nothing left to discard. */
+        discard() { if (!published) guard() },
+    }
+}
+/** Test-only witness that a detached attempt wrote nothing live. Accessors are not invoked. */
+function liveFingerprint(root: unknown): unknown {
+    const seen = new Map<object, number>()
+    const walk = (value: unknown): unknown => {
+        if (typeof value === "function") return "[fn]"
+        if (typeof value === "bigint") return `${value}n`
+        if (value === null || typeof value !== "object") return value
+        if (seen.has(value)) return `[ref ${seen.get(value)}]`
+        seen.set(value, seen.size)
+        if (value instanceof Map) return ["Map", [...value].map(([key, item]) => [walk(key), walk(item)])]
+        if (value instanceof Set) return ["Set", [...value].map(walk)]
+        if (Array.isArray(value)) return value.map(walk)
+        const out: Record<string, unknown> = {}
+        for (const key of Object.keys(value)) {
+            const descriptor = Object.getOwnPropertyDescriptor(value, key)!
+            out[key] = "value" in descriptor ? walk(descriptor.value) : "[accessor]"
+        }
+        return out
+    }
+    return walk(root)
+}
+/** The first path at which two fingerprints differ, for the test guard's message. */
+function firstDifference(a: unknown, b: unknown, path = ""): string | undefined {
+    if (JSON.stringify(a) === JSON.stringify(b)) return undefined
+    if (a && b && typeof a === "object" && typeof b === "object") {
+        for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+            const found = firstDifference((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key], `${path}.${key}`)
+            if (found) return found
+        }
+    }
+    return path || "(root)"
+}
+function stagedBlockIds(policy: Policy): ReadonlySet<number> | undefined {
+    if (!policy.stagedOps.length) return undefined
+    const ids = new Set<number>()
+    for (const op of policy.stagedOps) {
+        if ("blocks" in op && Array.isArray(op.blocks)) for (const block of op.blocks) ids.add(block.blockId)
+        if ("consumedBlockIds" in op && Array.isArray(op.consumedBlockIds)) for (const id of op.consumedBlockIds) ids.add(id)
+    }
+    return ids
+}
+const sameIds = (a: ReadonlySet<number> | undefined, b: ReadonlySet<number> | undefined) =>
+    (a?.size ?? 0) === (b?.size ?? 0) && [...(a ?? [])].every((id) => b!.has(id))
+/** The detached attempt of one indexed read, so its exceptional exits run the test guard. */
+interface AttemptHolder { attempt?: ReturnType<typeof detachedAttempt> }
+const MISSED = Symbol("icm-row-index-miss")
+/** observeBlockHighWater's own predicate: whether reading this view would raise the high-water. */
+const raisesHighWater = (state: { readonly blockLabelHighWater: number }, view: Pick<CoreView, "records">) =>
+    view.records.some((record) => {
+        const meta = record.meta as { blockId?: unknown } | undefined
+        return !!meta && typeof meta === "object" && typeof meta.blockId === "number" &&
+            Number.isSafeInteger(meta.blockId) && meta.blockId > state.blockLabelHighWater
+    })
+
+/** One fresh pair of raw reads per action. No cross-request cache of history or eligibility.
+ *
+ * Cost fix S2: with `rows` (the session's stored-row index, `row-index.ts`), the read first runs as
+ * one detached ATTEMPT that fetches only the bodies its policy can read. Nothing live is written
+ * across an await; after the last await, admission, the computation on a detached working state,
+ * the miss-ledger check and the publication run in one synchronous section. A miss, or an
+ * `IcmV2UnloadedBody`, discards the attempt (there is nothing to restore) and the read runs again
+ * on today's full read, which also serves every decline. */
 export async function readPolicyView(
     core: RecordCore,
     sessionID: Session.ID,
@@ -204,7 +403,50 @@ export async function readPolicyView(
     /** D3: a row capture or management tool reads past a SUSPENDED own application, as v1 staged and
      * transformed under a tombstoned lane; any writer still refuses until settle. */
     admitSuspended = false,
-) {
+    rows?: RowSource,
+): Promise<PolicyRead> {
+    if (rows?.available(sessionID)) {
+        const ledger = createMissLedger()
+        const holder: AttemptHolder = {}
+        let read: PolicyRead | typeof MISSED | undefined
+        try {
+            read = await readOnce(core, sessionID, slot, config, logger, boundary, current, operation, pricing, admitSuspended, { rows, ledger, holder })
+        } catch (error) {
+            // F1: the test guard runs on every exit of a detached attempt, and its violation is
+            // never mistaken for a miss, even when the attempt also missed.
+            if (error instanceof IcmV2LiveWriteViolation) throw error
+            holder.attempt?.discard()
+            if (!attemptMissed(ledger, error)) throw error
+            read = MISSED
+            logger.debug("ICM row index attempt discarded", { attempt: "discarded", cause: String(error),
+                misses: ledger.misses.slice(0, 4) })
+        }
+        if (read !== MISSED && read) {
+            // F2: from here on a consumer's read of an unloaded leaf throws as well as recording.
+            ledger.strict = true
+            return read
+        }
+        if (read === MISSED) {
+            const first = ledger.misses[0]
+            rows.disable(sessionID, first ? `${first.rowID} ${first.field}` : "IcmV2UnloadedBody")
+        }
+    }
+    return (await readOnce(core, sessionID, slot, config, logger, boundary, current, operation, pricing, admitSuspended)) as PolicyRead
+}
+
+async function readOnce(
+    core: RecordCore,
+    sessionID: Session.ID,
+    slot: RecordsSession,
+    config: PluginConfig,
+    logger: Logger,
+    boundary: IcmV2Boundary | undefined,
+    current: (() => boolean) | undefined,
+    operation: IcmV2Application | undefined,
+    pricing: boolean,
+    admitSuspended: boolean,
+    index?: { readonly rows: RowSource; readonly ledger: MissLedger; readonly holder: AttemptHolder },
+): Promise<PolicyRead | typeof MISSED | undefined> {
     const policy = slot.policy
     const ready = () => {
         if (operation) operation.check()
@@ -216,16 +458,38 @@ export async function readPolicyView(
     if (!policy) throw new Error("ICM policy state must be initialized by the session owner")
     const refuse = captureHandoverRefusal(core, sessionID)
     const started = performance.now()
-    const raw = await core.bodies(sessionID, undefined, { presented: false })
-    const bodies = raw as unknown as readonly StoredRow[]
+    let bodies: readonly StoredRow[]
+    let unscoped: CoreView
+    let selectedBoundary: IcmV2Boundary
+    // The demand's policy inputs; admission below declines this indexed attempt if they moved.
+    const demandedPrepared = slot.preparedPopulation, demandedStaged = index ? stagedBlockIds(policy) : undefined
+    if (index) {
+        const hydrated = await index.rows.hydrate({
+            sessionID,
+            view: async (selected) => (await core.view(sessionID, { presented: false, boundary: selected, bodies: true })) as unknown as View,
+            select: (newest) => selectPolicyBoundary(slot.boundary, newest?.model as IcmV2Boundary | undefined, boundary),
+            demand: { prepared: demandedPrepared?.intervals, stagedBlockIds: demandedStaged },
+            check: () => {
+                ready()
+                if (current && !current()) throw new Error("ICM policy preparation was superseded")
+            },
+        })
+        if (!hydrated) return undefined
+        bodies = hydrated.rows
+        unscoped = hydrated.view as unknown as CoreView
+        selectedBoundary = hydrated.boundary
+    } else {
+        const raw = await core.bodies(sessionID, undefined, { presented: false })
+        bodies = raw as unknown as readonly StoredRow[]
+        selectedBoundary = selectPolicyBoundary(slot.boundary,
+            bodies.findLast((row) => row.type === "assistant")?.model as IcmV2Boundary | undefined, boundary)
+        unscoped = await core.view(sessionID, {
+            presented: false,
+            boundary: selectedBoundary,
+            bodies: true,
+        })
+    }
     const newestAssistant = bodies.findLast((row) => row.type === "assistant")
-    const selectedBoundary = selectPolicyBoundary(slot.boundary,
-        newestAssistant?.model as IcmV2Boundary | undefined, boundary)
-    const unscoped = await core.view(sessionID, {
-        presented: false,
-        boundary: selectedBoundary,
-        bodies: true,
-    })
     const handover = handoverBoundaryOf(unscoped, bodies)
     rejectHandedOver(unscoped, handover, refuse)
     const view = scopeToHandover(unscoped, handover)
@@ -248,19 +512,14 @@ export async function readPolicyView(
               ).state
             : stored?.writerSessionID === sessionID
               ? stored
-              : slot.ownerState
+              // S2/R3: a copy when the high-water below would raise it, so the live owner state is never
+              // written across the runtime load's await; the copy is installed only at publication.
+              : raisesHighWater(slot.ownerState, unscoped) ? { ...slot.ownerState } : slot.ownerState
     ready()
     observeBlockHighWater(ownerState, unscoped)
     const mapped = mapRows(sessionID, scopeHandoverBodies(unscoped, bodies, handover), view.rows,
-        ownerState.importedCompanions.filter((seq) => handover === null || seq >= handover), { seal: false })
-    for (const seq of mapped.skippedCompanions)
-        logger.warn("ICM imported companion skipped; its current row shape does not prove a pair", {
-            seq,
-        })
-    for (const rowID of mapped.unparsedShells)
-        logger.warn("ICM user shell result stays message-scale; its body span is not exact", {
-            rowID,
-        })
+        ownerState.importedCompanions.filter((seq) => handover === null || seq >= handover),
+        { seal: false, ledger: index?.ledger })
     const model =
         typeof selectedBoundary === "object" ? selectedBoundary : (newestAssistant?.model as any)
     for (const message of mapped.messages) {
@@ -292,6 +551,8 @@ export async function readPolicyView(
             "ICM policy read was overtaken by a newer context change; retry the action",
         )
     if (current && !current()) throw new Error("ICM policy preparation was superseded")
+    // From here to the return there is no await: admission, computation, the ledger check and the
+    // publication form one synchronous section (S2/R3).
     let history: DecodedRecordHistory, policyGraph: RecordGraph
     try {
         history = readRecordHistory(readable, mapped, ownerState.blockLabelHighWater,
@@ -303,7 +564,7 @@ export async function readPolicyView(
             projectedRecords.filter((entry) => !forkRegions.orphaned.has(entry.id)),
         )
     } catch (error) {
-        if (error instanceof CoreRecordReadRefusal) {
+        if (error instanceof CoreRecordReadRefusal && !(index && attemptMissed(index.ledger, error))) {
             const key = `${sessionID}\0${error.recordID}`
             if (!reportedReadRefusals.has(key)) {
                 reportedReadRefusals.add(key)
@@ -344,41 +605,56 @@ export async function readPolicyView(
     }
     if (current && !current()) throw new Error("ICM policy preparation was superseded")
     ready()
-    applyPolicyHistory(policy, ownerState, slot.ownerState)
-    slot.ownerState = ownerState
-    slot.forkRegionLaunches = forkRegions.launches
+    // F2: the demand was computed before the awaits. If another action has since staged or unstaged a
+    // plan, or a new preparation moved the prepared intervals, the prefetched set may not cover what
+    // this policy reads: decline this indexed attempt (a full read, the index stays enabled).
+    if (index && (slot.preparedPopulation !== demandedPrepared || !sameIds(demandedStaged, stagedBlockIds(policy)))) {
+        logger.debug("ICM row index attempt declined; the staged plan or prepared population moved during hydration")
+        return undefined
+    }
+    // Admitted. An indexed attempt computes on a detached working state and a local record of the
+    // slot fields; the full read keeps today's in-place writes.
+    const live = policy
+    const attempt = index ? detachedAttempt(live, { policy: live, slot }) : undefined
+    if (index) index.holder.attempt = attempt
+    const target = attempt ? attempt.working : live
+    if (attempt) stageBPlant?.(live, target)
+    const writes: SlotWrites = {}
+    applyPolicyHistory(target, ownerState, slot.ownerState)
+    writes.ownerState = ownerState
     // Durable reconstruction must not reuse a label allocated by a warm writer
     // but not yet saved in K-8. Keep the live high-water when replacing the graph.
     policyGraph.graph.nextCompressBlockId = Math.max(
         policyGraph.graph.nextCompressBlockId,
-        policy.outputAuthority.nextCompressBlockId,
+        target.outputAuthority.nextCompressBlockId,
     )
-    policy.outputAuthority = policyGraph.graph
-    policy.manage.regionRevisions = policyGraph.regions
-    policy.manage.regionEvidence = policyGraph.evidence
-    policy.overflowWithheldCallIds = withheldCalls
-    policy.overflowWithheldRegionKeys = withheldRegions
+    target.outputAuthority = policyGraph.graph
+    target.manage.regionRevisions = policyGraph.regions
+    target.manage.regionEvidence = policyGraph.evidence
+    target.overflowWithheldCallIds = withheldCalls
+    target.overflowWithheldRegionKeys = withheldRegions
     const seqs = new Map(view.rows.map((row) => [row.id as string, row.seq]))
-    policy.icmPopulation = {
+    target.icmPopulation = {
         boundary: view.population.boundary,
         skipped: new Set(view.population.skipped),
         seqByMessageId: seqs,
     }
-    slot.latestViewRevision = view.revision
-    slot.population = view.population
-    if (boundary !== undefined) slot.boundary = boundary
-    slot.shellResultSpans = new Map(
+    writes.forkRegionLaunches = forkRegions.launches
+    writes.latestViewRevision = view.revision
+    writes.population = view.population
+    if (boundary !== undefined) writes.boundary = boundary
+    writes.shellResultSpans = new Map(
         [...mapped.shells].map(([id, span]) => [id as SessionMessage.ID, span]),
     )
-    policy.messageRefs = { byRawId: new Map(), byRef: new Map(), nextRef: 0 }
+    target.messageRefs = { byRawId: new Map(), byRef: new Map(), nextRef: 0 }
     for (const row of view.rows)
         if (row.ordinal !== undefined) {
             const ref = formatMessageRef(row.ordinal)
-            policy.messageRefs.byRawId.set(row.id, ref)
-            policy.messageRefs.byRef.set(ref, row.id)
-            policy.messageRefs.nextRef = Math.max(policy.messageRefs.nextRef, row.ordinal + 1)
+            target.messageRefs.byRawId.set(row.id, ref)
+            target.messageRefs.byRef.set(ref, row.id)
+            target.messageRefs.nextRef = Math.max(target.messageRefs.nextRef, row.ordinal + 1)
         }
-    const snapshot = deriveCurrentCompressionSnapshot(policy, mapped.messages)
+    const snapshot = deriveCurrentCompressionSnapshot(target, mapped.messages)
     const prepared = slot.preparedPopulation
     const clockPopulation = prepared?.population ?? view.population
     const max = prepared ? Math.max(-1, ...prepared.intervals.map((interval) => interval.hi)) : -1
@@ -397,7 +673,7 @@ export async function readPolicyView(
         : snapshot.view.omittedMessageIds
     const chronology = stepChronology(
         {
-            ...policy,
+            ...target,
             icmPopulation: {
                 boundary: clockPopulation.boundary,
                 skipped: new Set(clockPopulation.skipped),
@@ -408,18 +684,18 @@ export async function readPolicyView(
         omitted,
         { includeToolParts: true },
     )
-    policy.currentStep = prepared
+    target.currentStep = prepared
         ? (chronology.stepAtMessage.get(prepared.assistantMessageID) ?? chronology.total)
         : chronology.total
     const active = buildManagementActiveView(
-        policy,
+        target,
         mapped.messages,
         snapshot.raw.orderedToolCallIds,
         undefined,
         snapshot,
     )
     syncToolCache(
-        policy,
+        target,
         config,
         logger,
         mapped.messages,
@@ -427,9 +703,9 @@ export async function readPolicyView(
         active,
         chronology,
     )
-    buildToolIdList(policy, mapped.messages, logger, snapshot.view.omittedMessageIds)
-    if (policy.contextAwareness.managementPhaseActive)
-        growManageableIdMap(policy, config, logger, mapped.messages, active)
+    buildToolIdList(target, mapped.messages, logger, snapshot.view.omittedMessageIds)
+    if (target.contextAwareness.managementPhaseActive)
+        growManageableIdMap(target, config, logger, mapped.messages, active)
     // S1: no whole-session clone. Only stripping copies, and only what it changes.
     const messages = cleanSources(mapped.messages, view.template !== null)
     const renderConfig = {
@@ -439,7 +715,7 @@ export async function readPolicyView(
             settings: { ...config.tools.settings, appliedCallPlaceholders: false },
         },
     }
-    applyManagement(policy, logger, renderConfig, messages, {
+    applyManagement(target, logger, renderConfig, messages, {
         preManagementClassifications: classifications,
     })
     // Q-AF omits As logically, never the physical checkpoint frame. Restore only its
@@ -448,7 +724,7 @@ export async function readPolicyView(
         (message) =>
             isSummaryCompaction(message) &&
             snapshot.view.omittedMessageIds.has(message.info.id) &&
-            !isNativelyCompacted(policy, message),
+            !isNativelyCompacted(target, message),
     )
     placeCoreCarriers(messages, view, snapshot.view.activeBlocks, policyGraph.carriers, emptySummaries)
     const extra = [
@@ -469,7 +745,7 @@ export async function readPolicyView(
     )
     const presented = messages.filter(
         (message) =>
-            !isNativelyCompacted(policy, message) &&
+            !isNativelyCompacted(target, message) &&
             !(
                 view.template?.emit !== true &&
                 droppedParents.has(message.info.id) &&
@@ -486,9 +762,26 @@ export async function readPolicyView(
         mapped,
         history,
         policyGraph,
+        ...(index ? { indexed: { missed: () => index.ledger.misses.length > 0,
+            disable: (reason: string) => index.rows.disable(sessionID, reason) } } : {}),
     }
-    slot.queueBasis = policy.stagedOps.length ? basis : null
-    slot.lastPolicyReadMs = performance.now() - started
+    writes.queueBasis = target.stagedOps.length ? basis : null
+    if (attempt) {
+        // The ledger check: an attempt that read any unloaded leaf publishes nothing.
+        if (index!.ledger.misses.length) { attempt.discard(); return MISSED }
+        attempt.publish()
+    }
+    for (const seq of mapped.skippedCompanions)
+        logger.warn("ICM imported companion skipped; its current row shape does not prove a pair", {
+            seq,
+        })
+    for (const rowID of mapped.unparsedShells)
+        logger.warn("ICM user shell result stays message-scale; its body span is not exact", {
+            rowID,
+        })
+    writes.lastPolicyReadMs = performance.now() - started
+    Object.assign(slot, writes)
+    const ledger = index?.ledger
     return {
         basis,
         rawMessages: mapped.messages,
@@ -497,5 +790,7 @@ export async function readPolicyView(
         snapshot,
         chronology,
         classifications,
+        indexed: !!index,
+        lateMiss: () => !!ledger?.misses.length,
     }
 }

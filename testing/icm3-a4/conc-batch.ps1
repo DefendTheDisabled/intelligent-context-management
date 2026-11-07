@@ -23,6 +23,8 @@ foreach ($step in $Steps) {
   $runs = switch ($step) {
     'pw-icm'    { @(@{ label="conc-$Tag-pw-icm"; arm='icm'; plan='p50-pw' }) }
     'pw-noop'   { @(@{ label="conc-$Tag-pw-noop"; arm='noop'; plan='p50-pw' }) }
+    'pw-icm5'   { @(@{ label="conc-$Tag-pw-icm5"; arm='icm'; plan='p50-pw'; callbacks=5 }) }
+    'pw-noop5'  { @(@{ label="conc-$Tag-pw-noop5"; arm='noop'; plan='p50-pw'; callbacks=5 }) }
   'pw-noopctx' { @(@{ label="conc-$Tag-pw-noopctx"; arm='noopctx'; plan='p50-pw' }) }
     'burst-icm' { @(@{ label="conc-$Tag-burst-icm"; arm='icm'; plan='p50-burst-w2m' }) }
     'q4-icm'    { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-icm-$_"; arm='icm'; plan="p50-q$_-pw" } } }
@@ -33,7 +35,7 @@ foreach ($step in $Steps) {
     'q4-lean'   { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-lean-$_"; arm='icm'; plan="p50-q$_-pw"; config='lean' } } }
   }
   $procs = foreach ($r in $runs) {
-    $cmd = "& '$here\run-a4.ps1' -Label $($r.label) -Phase measure -Arm $($r.arm) -Plan '$root\plans\$($r.plan).json' -Database '$db' -Config $(if ($r.config) { $r.config } else { 'prod' })"
+    $cmd = "& '$here\run-a4.ps1' -Label $($r.label) -Phase measure -Arm $($r.arm) -Plan '$root\plans\$($r.plan).json' -Database '$db' -Config $(if ($r.config) { $r.config } else { 'prod' }) -Callbacks $(if ($r.callbacks) { $r.callbacks } else { 0 })"
     Start-Process pwsh -ArgumentList @('-NoProfile','-Command',$cmd) -RedirectStandardOutput "$root\results\launch-$($r.label).out" -RedirectStandardError "$root\results\launch-$($r.label).err" -WindowStyle Hidden -PassThru
   }
   $minFree = [int]::MaxValue; [long]$peakWS = 0; $stopped = $false

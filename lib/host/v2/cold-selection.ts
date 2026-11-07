@@ -25,6 +25,7 @@ import { isAtOrBeforeAnchor } from "../../state/post-management-baseline"
 import { forkRegionCensus } from "./fork-regions"
 import { beginIcmApplication, type IcmV2Application } from "./state-commit"
 import { readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
+import { attemptMissed, createMissLedger, type MissLedger, type RowSource } from "./row-index"
 
 /** Controlled missing/obsolete preparation evidence, never a successful empty selection. */
 export class IcmV2RestoreSelectionRefusal extends CorePreInstallRefusal {
@@ -43,6 +44,8 @@ type Options = {
     /** settled: a fork child's R-83 census found nothing left to retire or establish. */
     prepareRecords?: (facts: PreRenderFacts, view: View, current: () => void, operation: IcmV2Application) =>
         Promise<{ view: View; settled: boolean }>
+    /** Cost fix S2: the stored-row index; the record branch hydrates only the rows it can read. */
+    rows?: RowSource
 }
 const unconfirmed = (launches: ReadonlyMap<string, unknown>) => {
     for (const launch of launches.values()) if (launch === null) return true
@@ -50,6 +53,17 @@ const unconfirmed = (launches: ReadonlyMap<string, unknown>) => {
 }
 const tuple = (facts: PreRenderFacts) => JSON.stringify([facts.agent, facts.model.providerID, facts.model.id, facts.apiModelID])
 const RECORDS_CURRENT = Symbol("records-current")
+/** S2 demand: blocks a staged operation removes or supersedes. */
+function stagedBlocks(slot: IcmV2OwnerSession | undefined): ReadonlySet<number> | undefined {
+    const ops = slot?.policy?.stagedOps
+    if (!ops?.length) return undefined
+    const ids = new Set<number>()
+    for (const op of ops) {
+        if ("blocks" in op && Array.isArray(op.blocks)) for (const block of op.blocks) ids.add(block.blockId)
+        if ("consumedBlockIds" in op && Array.isArray(op.consumedBlockIds)) for (const id of op.consumedBlockIds) ids.add(id)
+    }
+    return ids
+}
 const noJournal = () => ({ changes: [], postReadingOutputGrowth: 0, postReadingRegionGrowth: 0,
     compressionUndoGrowth: 0, restoredOutputGrowth: 0 })
 
@@ -64,7 +78,7 @@ function selection(state: NonNullable<IcmV2OwnerSession["policy"]>): AppliedCall
 /** No owner, publication, getter alias, writer, phase clock or retained raw material. The
  * local state is a read-model for the SAME public M1b and v1 kernels the real owner uses. */
 async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerSession | undefined,
-    current: () => void, preparedView?: View, recordsCurrent = false): Promise<AppliedCallSelection> {
+    current: () => void, preparedView?: View, recordsCurrent = false, index = true): Promise<AppliedCallSelection> {
     const { context, config, logger } = options
     const latest = preparedView ?? await context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
     current()
@@ -97,7 +111,24 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     const policy = ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness,
         (message, detail) => logger.warn(message, detail))
     if (!policy) throw new IcmV2RestoreSelectionRefusal("ICM restore selection has no enrolled counting policy")
-    let view = await context.view(facts.sessionID, { presented: false, boundary: facts.model, bodies: true })
+    // S2: when the record branch below will run, its serving view comes from the stored-row index's
+    // action read (a cold build captures S14 first, then this view is its census).
+    const recordsKnown = recordsCurrent && !!warm?.policy && !loaded.resetOwed && latest.revision === facts.revision
+    // F6 (R-87): a declined index action reuses the serving view the index already read for it (every
+    // view it reads here is at `facts.model`), so a decline spends no third metadata head.
+    let indexView: View | undefined
+    // Recheck SH4: `index` is false on the one full-fresh retry after a miss, so the retry never hydrates.
+    const hydrated = index && latest.records.length && !recordsKnown && options.rows?.available(facts.sessionID)
+        ? await options.rows.hydrate({ sessionID: facts.sessionID,
+            view: async (boundary) => context.view(facts.sessionID, { presented: false, boundary: boundary as PreRenderFacts["model"], bodies: true }),
+            select: () => facts.model, demand: { prepared: warm?.preparedPopulation?.intervals, stagedBlockIds: stagedBlocks(warm) },
+            check: current, onView: (seen) => { indexView = seen } })
+        : undefined
+    let view = hydrated?.view ?? indexView ?? await context.view(facts.sessionID, { presented: false, boundary: facts.model, bodies: true })
+    // One full, unscoped raw read per attempt, taken lazily: the continuity domain and the full record branch share
+    // it, and it is never read before the selected reading is fixed.
+    let fullBodies: Promise<readonly unknown[]> | undefined
+    const fullRead = () => fullBodies ??= context.bodies(facts.sessionID, undefined, { presented: false }).then((bodies) => { current(); return bodies })
     current()
     if (view.revision !== latest.revision || view.enrolledSeq !== latest.enrolledSeq)
         throw new IcmV2RestoreSelectionRefusal("ICM restore selection's Core revision/enrollment moved during its read")
@@ -119,9 +150,13 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
         // The actual ordinary kernel, with M2a's defer/no-journal contract. Only the
         // unpublished read-model receives this transition; no live clock or grant changes.
         // F3: the restart-continuity guard reads the stored readings since the saved one (`currencyEvidence`).
-        const currency = observeReadingCurrency(state, await currencyEvidence(context, facts.sessionID, state, selected), selected)
+        // Its domain is the fresh index, or this attempt's one full raw read, taken now (after the selected
+        // reading was fixed) and shared with the record branch below (recheck 3 R1 and D1).
+        const currency = observeReadingCurrency(state, await currencyEvidence(context, facts.sessionID, state, selected, options.rows,
+            fullRead), selected)
         current()
         if (!currency) throw new IcmV2RestoreSelectionRefusal("ICM restore selection's reading currency is unestablished")
+        logger.debug("ICM restore selection reading currency", { apiModelId: currency.identity.apiModelId, epoch: currency.epoch, indexed: !!hydrated })
         const limit = state.modelContextLimit
         state.modelContextLimit ??= Infinity
         try {
@@ -143,12 +178,10 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     // identity must be re-established, the warm graph and its suppression are current. The record
     // branch below would rebuild the same suppression from full history (O(stored) per request,
     // twice after a re-enrollment), so it is skipped. A reset owed by the load still rebuilds.
-    const recordsKnown = recordsCurrent && !!warm?.policy && !loaded.resetOwed && latest.revision === facts.revision
-    if (view.records.length && !recordsKnown) {
-        const bodies = await context.bodies(facts.sessionID, undefined, { presented: false })
-        current()
-        const mapped = mapRows(facts.sessionID, scopeHandoverBodies(view, bodies, handover) as unknown as readonly StoredRow[], view.rows,
-            loaded.state.importedCompanions.filter((seq) => handover === null || seq >= handover))
+    // The record branch is one detached attempt on the indexed rows; a miss re-runs it on the full read.
+    const recordBranch = async (bodies: readonly unknown[], ledger?: MissLedger) => {
+        const mapped = mapRows(facts.sessionID, scopeHandoverBodies(view, bodies as readonly StoredRow[], handover) as unknown as readonly StoredRow[], view.rows,
+            loaded.state.importedCompanions.filter((seq) => handover === null || seq >= handover), { ledger })
         const foreign = forkRegionCensus(view, warm?.forkRegionLaunches, mapped).orphaned
         const readable = foreign.size ? { ...view, records: view.records.filter((entry) => !foreign.has(entry.id)) } : view
         // Historical decoding and the population projection remain M1b's; no new codec. The history
@@ -162,12 +195,30 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
         state.outputAuthority = graph.graph
         state.manage.regionRevisions = graph.regions
         state.manage.regionEvidence = graph.evidence
-        state.icmPopulation = { boundary: view.population.boundary, skipped: new Set(view.population.skipped),
+        state.icmPopulation = { boundary: view.population!.boundary, skipped: new Set(view.population!.skipped),
             seqByMessageId: new Map(view.rows.map((row) => [String(row.id), row.seq])) }
         // M1b's actual renderer supplies the SAME pending suppression operand as the
         // ordinary selector, including already-warned/pending state on a warm read-model.
         applyManagement(state, logger, { ...config, tools: { ...config.tools,
             settings: { ...config.tools.settings, appliedCallPlaceholders: false } } }, [...mapped.messages]) // S1: no whole-session clone
+    }
+    if (view.records.length && !recordsKnown) {
+        const full = async () => { await recordBranch(await fullRead()) }
+        if (!hydrated) await full()
+        else {
+            const ledger = createMissLedger()
+            let missed: boolean
+            try { await recordBranch(hydrated.rows, ledger); missed = ledger.misses.length > 0 }
+            catch (error) { if (!attemptMissed(ledger, error)) throw error; missed = true }
+            if (missed) {
+                // Discard this whole read-model and re-enter derive exactly once, on the full read: one bounded
+                // recursive re-entry (recheck SH4), with index=false as its documented full-read guard. At most four
+                // metadata heads on this miss path only, the director's bounded exception to R-87; the ordinary path
+                // keeps two.
+                options.rows!.disable(facts.sessionID, "restore selection")
+                return derive(options, facts, warm, current, preparedView, recordsCurrent, false)
+            }
+        }
     }
     current()
     return selection(state)

@@ -10,6 +10,7 @@ import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { Activation } from "../lib/host/v2/activation"
 import { assembleIcmV2Driver } from "../lib/host/v2/assembly"
 import { createIcmV2DriverServices } from "../lib/host/v2/driver-services"
+import { takeLiveWriteViolationsForTests } from "../lib/host/v2/policy-view"
 import type { IcmV2ContextEvent } from "../lib/host/v2/request-driver"
 import type { ContextDomain, PreRenderFacts, Reading } from "../lib/host/v2/owner-contract"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
@@ -22,6 +23,7 @@ import { createExecuteTool } from "../lib/tools/execute"
 import type { ManageToolContext } from "../lib/tools/types"
 import { loadA3HostConversion } from "./host-v2-a3-phaseb-host"
 import { createS14Fixture } from "./instruments/icm3-s14-fixture"
+import { createS14Log, rowIndexByDefault } from "./instruments/icm3-s14-log"
 
 export type Mode = "optimize" | "cyclic" | "compact"
 export type Carrier = "allow" | "refuse"
@@ -98,6 +100,8 @@ export async function createA3Fixture(options: {
      * inside that floor budget; production stops at ICM_FLOOR_REPROJECTION_MS of Core's 100 ms). */
     budgets?: Partial<Record<"preRender" | "project" | "prepared" | "floor" | "lifecycle", number>>
     floorReprojectionMs?: number
+    /** Cost fix S2: run the stored-row index (default: ICM_TEST_ROW_INDEX=1). */
+    rowIndex?: boolean
 } = {}) {
     const model = options.model ?? facts().model
     const config = deepCloneConfig(defaultConfig), sid = options.sessionID ?? SESSION
@@ -123,6 +127,8 @@ export async function createA3Fixture(options: {
         { sessionID: sid, snapshot: options.snapshot,
             budgets: { preRender: 2000, project: 2000, prepared: 2000, floor: 2000, lifecycle: 2000, ...options.budgets } })
     const calls = { view: 0, bodies: 0, allBodies: 0, readings: 0, reconcile: 0, afterFloor: 0 }
+    /** Metadata heads (Core views) read inside each applied-call restore-selection preparation. */
+    const selectionViews: number[] = []
     const logs: Array<{ level: string; message: string; data: any }> = [], commits: any[] = []
     const logger: any = { forSession: () => logger, savePreparedRequest: async () => {},
         ...Object.fromEntries(["info", "debug", "warn", "error"].map((level) => [level,
@@ -174,11 +180,18 @@ export async function createA3Fixture(options: {
         services: (getSlot) => {
             services = createIcmV2DriverServices({ context, getSlot, config, logger, ordinaryCounters,
                 floorReprojectionMs: options.floorReprojectionMs ?? 1500,
-                changes: createS14Fixture(() => core.drive.snapshot().rows),
+                // Cost fix S2: the stored-row index over a multi-cursor S14 log (default: ICM_TEST_ROW_INDEX=1).
+                ...((options.rowIndex ?? rowIndexByDefault()) ? (() => { const log = createS14Log(() => core.drive.snapshot().rows)
+                    return { changes: log.changes, changesRevision: log.changesRevision } })()
+                    : { changes: createS14Fixture(() => core.drive.snapshot().rows) }),
                 applied: (session, plan, revision, restoration) => {
                     if (plan && revision !== undefined) runtime.appliedCalls.applied(session, plan, revision, restoration)
                 }, queueDropped: (_session, count) => logger.info("A3 queue dropped", { count }) })
             return { ...services,
+                prepareRestoreSelection: async (...args) => {
+                    const before = calls.view
+                    try { return await services.prepareRestoreSelection(...args) } finally { selectionViews.push(calls.view - before) }
+                },
                 reconcile: (...args) => { calls.reconcile++; return services.reconcile(...args) },
                 renderAfterFloor: (...args) => { calls.afterFloor++; return services.renderAfterFloor(...args) } }
         },
@@ -270,7 +283,7 @@ export async function createA3Fixture(options: {
         client: { session: { messages: async () => { throw new Error("A3 forbids the v1 SDK on the actual side") } },
             tui: { showToast: async () => {} } } as any,
         readPolicyView: services.toolBridge.readPolicyView, commitPolicyGraph: services.toolBridge.commitPolicyGraph }
-    return { core, context, faults, runtime, services, config, calls, commits, logs, writes, inbox, host, sid, state, entry, activation,
+    return { core, context, faults, runtime, services, config, calls, selectionViews, commits, logs, writes, inbox, host, sid, state, entry, activation,
         append, promote, reading, prepare, invocation, toolContext,
         carrier: (value: Carrier) => { carrier = value }, window: (value: number, input = value) => { inputLimit = input; usableCapacity = value },
         /** Diagnostic metadata only. Public Core facts are sampled independently of
@@ -332,7 +345,8 @@ export async function createA3Fixture(options: {
                 tailSeq: core.drive.snapshot().rows.at(-1)!.seq,
                 ...(mode === "late" ? { mode, target: step.projection.figure, rejected: { message: "fixture provider rejection" } } : { mode }) })
         },
-        close: async () => { try { await runtime.dispose() } finally { restoreBinding() } },
+        close: async () => { try { await runtime.dispose() } finally { restoreBinding() }
+            assert.deepEqual(takeLiveWriteViolationsForTests(), [], "no indexed attempt wrote live policy state before publication") },
     }
 }
 

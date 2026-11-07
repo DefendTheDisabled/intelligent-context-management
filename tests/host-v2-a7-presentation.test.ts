@@ -35,7 +35,8 @@ import type { ManageToolContext } from "../lib/tools/types"
 import { loadA3HostConversion } from "./host-v2-a3-phaseb-host"
 import { observeTestReadingRequest } from "./ordinary-epoch-fixture"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
-import { createWithholdingRecovery } from "../lib/host/v2/withholding-recovery"
+import { createWithholdingRecovery, plantPublicationFenceForTests } from "../lib/host/v2/withholding-recovery"
+import { IcmV2UnloadedBody, plantLateReadForTests, unloadedLeaves } from "../lib/host/v2/row-index"
 import { createS14Fixture } from "./instruments/icm3-s14-fixture"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-task-return"
 import { buildRawMessageIndex } from "../lib/messages/active-representation"
@@ -44,6 +45,7 @@ import { validateOutputAuthorityCandidateGraph } from "../lib/state/output-autho
 import { isSummaryCompaction } from "../lib/host/v2/source"
 import { isForkRegionRestoration } from "../lib/host/v2/fork-regions"
 import { holdFakeFloorWindow } from "./host-v2-floor-window-fixture"
+import { observeManagementTools } from "../lib/host/v2/management-capabilities"
 
 const tool = (call: string, name: string, input: object = {}) => ({ type: "tool", id: call, name,
     state: { status: "completed", input, content: [{ type: "text", text: "completed" }] },
@@ -284,7 +286,7 @@ test(`F2 real pre-load writer retires every restored WH sibling: ${event}, overf
         const writes = h.commits.length
         h.clearCalls(); await h.prepare(reading)
         assert.equal(h.commits.length, writes, "reading an unchanged surviving sibling never emits cleanup")
-        assert.equal(h.calls.allBodies, 0, "quiet live-WH steps do not scan raw history")
+        assert.equal(h.policyReads(), 0, "quiet live-WH steps do not scan raw history")
         assert.equal(h.calls.changes, 1, "one awaited S14 delta qualifies the quiet path")
     } finally { await h.close() }
 })
@@ -482,7 +484,7 @@ test(`R89 no-WH ordinary region fork: ${immutable ? "immutable coordinate" : "co
         assert.equal(repairs.length, 1)
         assert.deepEqual(new Set(repairs[0].retire), new Set([...older, first, head]), "R83 still retires masked predecessors and the head together")
         assert.equal(h.calls.changes, 0, "the normal same-row S14 feed is available but no live WH warrants a pull")
-        if (!immutable) assert.ok(h.calls.allBodies > 0, "legacy provenance is still reconstructed from the exceptional real raw read")
+        if (!immutable) assert.ok(h.historyReads() > 0, "legacy provenance is still reconstructed from the exceptional real raw read")
         const shown = await h.core.domain.bodies(sessionID, undefined, { presented: true, boundary: "latest" })
         assert.ok(shown.some((row: any) => row.type === "synthetic" && row.text === originalCallback),
             "restoration presents the actual original callback, not either managed predecessor")
@@ -648,7 +650,7 @@ test(`F2 old M2 producer no-digest fork recovery (${unnormalized ? "two forks be
             const writes = h.commits.length
             h.clearCalls(); await h.prepare()
             assert.equal(h.commits.length, writes)
-            assert.equal(h.calls.allBodies, 0)
+            assert.equal(h.policyReads(), 0)
             parent = h.core
         } finally { await h.close() }
     }
@@ -780,7 +782,7 @@ test("F2 valid region survives cold load, unrelated S14 changes, and an unchange
         h.clearCalls()
         h.core.drive.append(later(20))
         await h.prepare(t.reading)
-        assert.equal(h.calls.allBodies, 0); assert.equal(h.calls.changes, 1)
+        assert.equal(h.policyReads(), 0); assert.equal(h.calls.changes, 1)
         const before = await h.core.domain.view(SESSION, { presented: false })
         const launch = h.core.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
         launch.content[0].state.metadata.sessionID = "ses_other_child"
@@ -791,30 +793,42 @@ test("F2 valid region survives cold load, unrelated S14 changes, and an unchange
     } finally { await h.close() }
 })
 
-test("F2 S14 dependency fence rejects an obsolete clear before Core; recovery is not stranded", async () => {
+for (const rowIndex of [false, true])
+for (const at of ["fence", "pre-decision"] as const)
+test(`F2 S14 dependency fence: a correlation restored ${at === "fence" ? "at the pre-retirement fence rejects the obsolete clear before Core" : "before the plan is absorbed, with no retirement"} (index ${rowIndex ? "on" : "off"})`, async () => {
     const { t } = await regionWithholding()
     const source = t.fake.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
     source.content[0].state.metadata.sessionID = "ses_wrong_at_first_read"
-    let polls = 0
-    const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading,
-        wrapChanges: (next) => async (input) => {
-            if (++polls === 2) {
-                const launch = h.core.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
-                launch.content[0].state.metadata.sessionID = "ses_a7_native_child"
-            }
-            return next(input)
-        },
+    let restored = false, armed = at === "pre-decision"
+    const restore = () => {
+        const launch = h.core.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
+        launch.content[0].state.metadata.sessionID = "ses_a7_native_child"
+        restored = true
+    }
+    // Pre-decision: R-89's first observation (its capture, or the stock host's whole-history pull) has
+    // happened; the correlation is restored before its read, so the plan never sees the invalid state.
+    const afterFirstObservation = () => { if (armed) { armed = false; restore() } }
+    const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex,
+        wrapChanges: (next) => async (input) => { const value = await next(input); if (!rowIndex && input.after === undefined) afterFirstObservation(); return value },
+        wrapChangesRevision: (next) => async (input) => { const value = await next(input); afterFirstObservation(); return value },
     })
     try {
-        await assert.rejects(h.prepare(t.reading), /dependencies changed/)
-        assert.equal(h.commits.length, 0)
-        assert.equal(h.owner.sessions.size, 0)
-        await h.prepare(t.reading)
-        assert.equal(h.commits.some((batch) => batch.retire?.includes("region-wh")), false)
+        if (at === "fence") {
+            // The boundary R-89's fence protects: the invalid-state retirement plan exists and is about to dispatch.
+            plantPublicationFenceForTests(restore)
+            await assert.rejects(h.prepare(t.reading), /dependencies changed/)
+            assert.equal(restored, true)
+            assert.equal(h.commits.length, 0, "the obsolete clear never reaches Core")
+            assert.equal(h.owner.sessions.size, 0)
+            await h.prepare(t.reading)
+        } else {
+            await assert.doesNotReject(h.prepare(t.reading), "a change observed before planning is absorbed, never refused")
+            assert.equal(restored, true)
+        }
+        assert.equal(h.commits.some((batch) => batch.retire?.includes("region-wh")), false, "the region stays withheld")
         assert.ok(h.owner.sessions.get(SESSION))
-    } finally { await h.close() }
+    } finally { plantPublicationFenceForTests(undefined); await h.close() }
 })
-
 test("R89 dispatch boundary: final publication fence follows AP evidence with no intervening await", () => {
     const source = readFileSync(new URL("../lib/host/v2/records/compile.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n")
     const valid = (text: string) => {
@@ -1109,12 +1123,12 @@ test("R89 S14 reset rebuilds the live-WH metadata baseline once, then returns to
         h.clearCalls(); reset = true
         await h.prepare(t.reading)
         assert.equal(h.calls.changes, 1, "a reset does not open a second per-preparation delta poll")
-        assert.ok(h.calls.allBodies > 0, "the real S14 fixture's reset replaces, rather than trusts, the prior metadata baseline")
+        assert.ok(h.policyReads() > 0, "the real S14 fixture's reset replaces, rather than trusts, the prior metadata baseline")
         assert.equal(h.commits.length, writes)
         assert.equal((await h.core.domain.view(SESSION, { presented: false })).revision, head)
         h.clearCalls(); await h.prepare(t.reading)
         assert.equal(h.calls.changes, 1)
-        assert.equal(h.calls.allBodies, 0, "the rebuilt cursor/dependencies qualify the next unchanged preparation")
+        assert.equal(h.policyReads(), 0, "the rebuilt cursor/dependencies qualify the next unchanged preparation")
         assert.equal(h.commits.length, writes)
     } finally { await h.close() }
 })
@@ -1142,8 +1156,231 @@ test("F2 real cold forks remap parent recovery coordinates, retain the subagent 
             assert.equal(h.commits.filter((batch) => batch.records.some((record) => (record.meta as any)?.kind === "withholding")).length, 1)
             const writes = h.commits.length
             h.clearCalls(); await h.prepare()
-            assert.equal(h.commits.length, writes); assert.equal(h.calls.allBodies, 0); assert.equal(h.calls.changes, 1)
+            assert.equal(h.commits.length, writes); assert.equal(h.policyReads(), 0); assert.equal(h.calls.changes, 1)
             parent = h.core
         } finally { await h.close() }
     }
+})
+
+// ---- Cost fix S2: R-89's capture-first first pull (R-93 fold; recheck 2 item 5) ----
+/** Counts R-89/S2 pulls: whole-history baselines (no cursor) versus cursor deltas. */
+function pullCounter() {
+    const seen = { full: 0, cursor: 0 }
+    return { seen, wrap: (next: (input: { sessionID: any; after?: string }) => Promise<any>) => async (input: { sessionID: any; after?: string }) => {
+        if (input.after === undefined) seen.full++; else seen.cursor++
+        return next(input)
+    } }
+}
+test("S2 R89 first pull: Core's capture seam replaces the whole-history baseline; a stock host keeps the full pull", async () => {
+    for (const rowIndex of [true, false]) {
+        const { t } = await regionWithholding()
+        const pulls = pullCounter()
+        const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex, wrapChanges: pulls.wrap as any })
+        try {
+            await h.prepare(t.reading)
+            if (rowIndex) {
+                assert.equal(pulls.seen.full, 0, "no pull without a cursor: the first baseline reads no history")
+                assert.ok(h.s14.captures >= 1, "the capture-only revision took its place")
+            } else assert.equal(pulls.seen.full, 1, "stock host (no changesRevision): the old full first pull")
+            const full = pulls.seen.full
+            h.clearCalls()
+            await h.prepare(t.reading)
+            assert.equal(h.policyReads(), 0, "the captured qualification keeps the next unchanged preparation quiet")
+            assert.equal(pulls.seen.full, full)
+        } finally { await h.close() }
+    }
+})
+
+for (const change of ["dependency update", "affecting insert", "unrelated insert"] as const)
+    test(`S2 R89 first pull: a ${change} between the capture and the dependency read is redelivered by the captured cursor`, async () => {
+        const { t } = await regionWithholding()
+        let captures = 0
+        const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex: true,
+            wrapChangesRevision: (next) => async (input) => {
+                const value = await next(input)
+                // The first capture is R-89's own (withholding runs before the restore selection); the
+                // second is the index build inside R-89's read, before its census: so the change lands
+                // between R-89's capture and its dependency read.
+                if (++captures === 2) {
+                    if (change === "dependency update") {
+                        const callback = h.core.drive.snapshot().rows.find((row) => row.message.id === id("callback"))!.message as any
+                        callback.description = "native work, revised"
+                    } else h.core.drive.append({ seq: h.core.drive.snapshot().clock + 1, message: decodeRow(change === "affecting insert"
+                        ? { id: id("callback_more"), type: "synthetic", time: { created: 900 }, text: envelope("more"), description: "native work",
+                            metadata: { source: "subagent", childID: "ses_a7_native_child", state: "completed" } }
+                        : { id: id("unrelated"), type: "user", time: { created: 900 }, text: "an unrelated prompt" }) })
+                }
+                return value
+            } })
+        try {
+            // A dependency changed after the capture is in the fence's delta even though the read saw it:
+            // the fence refuses (retry from fresh evidence), as the old full first pull's fence did.
+            const first = await h.prepare(t.reading).then(() => "ok", (error) => String(error))
+            if (change === "dependency update") assert.ok(first === "ok" || /dependencies changed/.test(first), first)
+            else assert.equal(first, "ok")
+            assert.equal(captures, 2, "R-89 captured its own revision")
+            h.clearCalls()
+            await h.prepare(t.reading)
+            if (change === "unrelated insert") assert.equal(h.calls.view, 0, "an unrelated row leaves the qualification quiet")
+            else assert.ok(h.calls.view > 0, "the captured cursor redelivered the change, and R-89 requalified")
+            h.clearCalls()
+            await h.prepare(t.reading)
+            assert.equal(h.calls.view, 0, "requalified once, then quiet")
+        } finally { await h.close() }
+    })
+
+test("S2 R89 first pull: a lagging index (an old omitted row gained a task launch before R-89's capture) serves R-89 the fresh row; R-89 decides as the full read does", async () => {
+    const binding = setHostToolBinding(V2_HOST_BINDING)
+    const outcomes: unknown[] = []
+    try {
+        for (const rowIndex of [true, false]) {
+            const { t, original } = await regionWithholding()
+            const body = t.fake.drive.snapshot().rows.find((row) => row.message.id === id("body"))!
+            // No live withholding yet, so the index is built by an earlier management render, not by R-89.
+            await commit(t.fake, [], ["region-wh"])
+            // The old row is omitted, so a stale skeleton would be served unless the index catches up.
+            await commit(t.fake, [{ id: "s2-old-omit", kind: "omit", intervals: [{ lo: body.seq, hi: body.seq }], meta: { v: 2, kind: "floor" } } as CoreRecord])
+            const demanded: string[][] = []
+            let mutated = false
+            const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex,
+                wrapBodies: (next) => async (...args) => { if (args[1] && mutated) demanded.push([...args[1]]); return next(...args) } })
+            try {
+                const f = await h.prepare(t.reading), entry = h.owner.sessions.get(f.sessionID)!
+                entry.policy!.contextAwareness.managementPhaseActive = true
+                const event = h.event("s2_render")
+                observeManagementTools(event, entry.policy!, h.config)
+                await h.services.reconcile(event, f, entry, { isNewTurn: false })
+                entry.policy!.contextAwareness.managementPhaseActive = false
+                if (rowIndex) assert.equal(h.services.rowIndex!.entries(SESSION)!.get(id("body"))!.toolDemand, false, "the index exists, built before the change")
+                // Lagging index: the old omitted row gains a native task launch after the index's last refresh.
+                const old = h.core.drive.snapshot().rows.find((row) => row.message.id === id("body"))!.message as any
+                const launch = tool("call_s2_late_launch", "subagent")
+                ;(launch.state as any).metadata = { status: "running", sessionID: "ses_a7_native_child" }
+                old.content.push(launch)
+                mutated = true
+                // Withholding becomes live: the next preparation is R-89's first pull (no cursor).
+                const before = h.commits.length
+                await commit(h.core, [{ id: "region-wh2", kind: "replace", target: { messageID: id("callback") }, field: "text", recoverable: true,
+                    value: envelope(buildOverflowRegionReplacementNotice(original)), meta: { v: 2, kind: "withholding", tier: "storage-only",
+                        withheldTokens: original.estimatedTokens, counter: activeOrdinaryCounter(t.slot.policy!).profileId,
+                        withholdingLocator: withholdingLocatorDigest(original) } }])
+                await h.prepare(t.reading)
+                if (rowIndex) {
+                    assert.ok(h.s14.captures >= 2, "R-89's first pull captured instead of reading the whole history")
+                    assert.ok(demanded.some((list) => list.includes(id("body"))), "the changed old row's fresh body reached R-89's read")
+                    assert.equal(h.services.rowIndex!.entries(SESSION)!.get(id("body"))!.toolDemand, true, "the index caught up before serving R-89")
+                    assert.equal(h.services.rowIndex!.stats().fallbacks, 0)
+                }
+                h.clearCalls()
+                await h.prepare(t.reading)
+                outcomes.push({ commits: h.commits.slice(before).map((batch) => ({ records: batch.records.map((record) => record.id), retire: batch.retire ?? [] })),
+                    quietAfter: h.policyReads() })
+            } finally { await h.close() }
+        }
+        assert.deepEqual(outcomes[0], outcomes[1], "R-89's decisions with the lagging index equal the full read's")
+    } finally { binding() }
+})
+
+test("S2 R89 first pull: launch rows outside the dependencies are stamped, so the publication fence keeps its cursor", async () => {
+    const binding = setHostToolBinding(V2_HOST_BINDING)
+    const { t } = await regionWithholding()
+    // The region's own launch is invalid at the read, so recovery retires the region (a raw publication).
+    const source = t.fake.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any
+    source.content[0].state.metadata.sessionID = "ses_wrong_at_first_read"
+    // An unrelated live launch elsewhere: in the launch set, never in the region's dependencies.
+    const reading = t.fake.drive.snapshot().rows.find((row) => row.message.id === id("reading"))!.message as any
+    const other = tool("call_other_launch", "subagent")
+    ;(other.state as any).metadata = { status: "running", sessionID: "ses_other_child", notificationID: id("other_callback") }
+    reading.content.push(other)
+    const pulls = pullCounter()
+    const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex: true, wrapChanges: pulls.wrap as any })
+    try {
+        await h.prepare(t.reading)
+        assert.ok(h.commits.some((batch) => batch.retire?.includes("region-wh")), "the obsolete region was retired")
+        assert.equal(pulls.seen.full, 0, "the fence pulled from the captured cursor: no reset for the unrelated launch")
+    } finally { await h.close(); binding() }
+})
+
+for (const mode of ["thrown-miss", "ordinary", "none"] as const)
+    test(`S2 F2 withholding consumer: ${mode === "thrown-miss" ? "a late miss before the no-retirement qualification discards it and re-runs once on a full read" : mode === "ordinary" ? "an ordinary error with no miss propagates" : "no miss, no retry"}`, async () => {
+        const { t } = await regionWithholding()
+        const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex: true })
+        let armed = mode !== "none", reached = false
+        plantLateReadForTests((consumer) => {
+            if (consumer !== "withholding" || !armed) return
+            armed = false; reached = true
+            if (mode === "ordinary") throw new Error("ordinary withholding failure")
+            throw new IcmV2UnloadedBody(id("callback"), "text") // a strict consumer read of an unloaded leaf
+        })
+        try {
+            if (mode === "ordinary") {
+                await assert.rejects(h.prepare(t.reading), /ordinary withholding failure/)
+                assert.equal(h.services.rowIndex!.stats().fallbacks, 0, "no miss: not converted into a fallback")
+                return
+            }
+            await assert.doesNotReject(h.prepare(t.reading))
+            assert.equal(reached, mode === "thrown-miss")
+            assert.equal(h.services.rowIndex!.stats().fallbacks, mode === "thrown-miss" ? 1 : 0)
+            assert.equal(h.commits.some((batch) => batch.retire?.includes("region-wh")), false, "the valid region stays withheld")
+            h.clearCalls()
+            await h.prepare(t.reading)
+            assert.equal(h.calls.view, 0, "the qualification the full-read re-run installed keeps the next preparation quiet")
+        } finally { plantLateReadForTests(undefined); await h.close() }
+    })
+test("S2 recheck B1: F5's physical-baseline fallback takes a full policy read, so a late miss there can never reach the caller", async () => {
+    // A held but unmapped dependency: a control row named by a competing launch for the region's child. The
+    // classifier's operand closure connects it (async.ts callbackOperandClosure), so R-89's capture-first stamps
+    // cannot prove it and the run falls back to the physical S14 baseline (RecoveryNeedsBaseline).
+    const binding = setHostToolBinding(V2_HOST_BINDING)
+    const outcomes = new Map<string, unknown>()
+    try {
+        for (const mode of ["none", "thrown-miss", "swallowed-miss", "ordinary"] as const) {
+            const { t } = await regionWithholding()
+            const seq = t.fake.drive.snapshot().clock + 1
+            t.fake.drive.append({ seq, message: decodeRow({ id: id("sys_note"), type: "system", text: "a control row that maps to no message", time: { created: seq * 100 } }) })
+            const reading = t.fake.drive.snapshot().rows.find((row) => row.message.id === id("reading"))!.message as any
+            const competing = tool("call_competing_launch", "subagent")
+            ;(competing.state as any).metadata = { status: "running", sessionID: "ses_a7_native_child", notificationID: id("sys_note") }
+            reading.content.push(competing)
+            const pulls = pullCounter()
+            let failFull = mode === "ordinary", reached = false
+            const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex: true, wrapChanges: pulls.wrap as any,
+                wrapBodies: (next) => async (...args) => {
+                    if (failFull && args[1] === undefined) { failFull = false; throw new Error("ordinary full read failure") }
+                    return next(...args)
+                } })
+            // A late consumer read on any INDEXED withholding read of this preparation.
+            plantLateReadForTests((consumer, messages) => {
+                if (consumer !== "withholding" || mode === "none" || mode === "ordinary") return
+                reached = true
+                if (mode === "thrown-miss") throw new IcmV2UnloadedBody(id("callback"), "text")
+                for (const message of messages as { parts: Record<string, any>[] }[]) for (const part of message.parts) {
+                    const leaf = unloadedLeaves(part.state ?? {})?.[0] ?? unloadedLeaves(part)?.[0]
+                    if (!leaf) continue
+                    try { void (unloadedLeaves(part.state ?? {})?.length ? part.state[leaf] : part[leaf]) } catch { /* swallowed */ }
+                    return
+                }
+            })
+            try {
+                h.clearCalls()
+                if (mode === "ordinary") {
+                    await assert.rejects(h.prepare(t.reading), /ordinary full read failure/, "an error in the full fallback propagates unchanged")
+                    assert.equal(h.services.rowIndex!.stats().fallbacks, 0, "no miss: not converted into a fallback")
+                    continue
+                }
+                await assert.doesNotReject(h.prepare(t.reading), "no miss-caused error reaches the caller")
+                assert.equal(reached, false, "the fallback has no indexed read that could miss")
+                assert.ok(h.s14.captures >= 1, "test premise: R-89 first captured (the capture-first attempt ran)")
+                assert.equal(pulls.seen.full, 1, "then exactly one physical S14 baseline")
+                assert.equal(h.calls.allBodies, 1, "and exactly one full policy read: the fallback's")
+                assert.equal(h.services.rowIndex!.stats().fallbacks, 0)
+                const commits = h.commits.map((batch) => ({ records: batch.records.map((record) => record.id), retire: batch.retire ?? [] }))
+                h.clearCalls()
+                await h.prepare(t.reading)
+                outcomes.set(mode, { commits, next: { view: h.calls.view, policyReads: h.policyReads(), full: pulls.seen.full } })
+            } finally { plantLateReadForTests(undefined); await h.close() }
+        }
+        assert.deepEqual(outcomes.get("thrown-miss"), outcomes.get("none"), "same outcome as the same dependency with no miss")
+        assert.deepEqual(outcomes.get("swallowed-miss"), outcomes.get("none"))
+    } finally { binding() }
 })

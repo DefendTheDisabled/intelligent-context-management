@@ -479,11 +479,26 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
 
       // ---- arm activation ----
       const activateStart = now()
+      // Production-shaped callback count (director 2026-11-06): A4_CALLBACKS is the total number of
+      // guarded session context callbacks a request carries, as with Sean's plugin set (ICM 1, ISC 1,
+      // SAMS 2, Claude OAuth 1 = 5). The arm's own callback counts (ICM 1, noopctx 1, empty owner 0);
+      // stock stands for that set with ICM removed (target - 1). The rest are empty extra plugins.
+      const callbackTarget = env.A4_CALLBACKS ? Number(env.A4_CALLBACKS) : 0
+      const own = arm === "icm" || arm === "noopctx" ? 1 : 0
+      const extraCount = callbackTarget ? Math.max(0, (arm === "stock" ? callbackTarget - 1 : callbackTarget) - own) : 0
+      const extras = Array.from({ length: extraCount }, (_, n) => {
+        const definition = PluginPromise.fromPromise({ id: `a4-extra-${n + 1}`, async setup(ctx: { session?: { hook(name: string, cb: (event: unknown) => unknown): Promise<unknown> } }) {
+          await ctx.session!.hook("context", () => {})
+        } } as never)
+        return { id: definition.id, revision: "a4-extra", effect: definition.effect }
+      })
+      out.callbacks = { target: callbackTarget, own, extra: extraCount }
+      if (arm === "stock" && extras.length) yield* plugins.activate(extras)
       if (arm === "icm") {
         const packet = env.A4_PACKET!
         const mod = yield* Effect.promise(() => import(pathToFileURL(path.join(packet, "server.js")).href))
         const definition = PluginPromise.fromPromise(mod.default)
-        yield* plugins.activate([{ id: definition.id, revision: "a4", effect: definition.effect }])
+        yield* plugins.activate([{ id: definition.id, revision: "a4", effect: definition.effect }, ...extras])
       } else if (arm === "noop" || arm === "noopctx") {
         // noopctx: the same empty owner plus an empty session context hook, so Core's refusal barrier
         // (session/refusal.ts guard, model-request.ts agentHook) runs under refuse without any ICM work.
@@ -494,7 +509,7 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
             preRender: async () => {}, project: async () => ({ figure: 1000, overTrigger: false }), floor: async () => ({}),
             prepared: async () => {}, lifecycle: async () => {} } })
         } } as never)
-        yield* plugins.activate([{ id: definition.id, revision: `a4-${arm}`, effect: definition.effect }])
+        yield* plugins.activate([{ id: definition.id, revision: `a4-${arm}`, effect: definition.effect }, ...extras])
       }
       out.activationMs = now() - activateStart
       const listed = yield* plugins.list()
