@@ -8,7 +8,7 @@ import { createExecuteTool } from "../lib/tools/execute"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
 import { observeManagementTools } from "../lib/host/v2/management-capabilities"
 import { formatMessageRef } from "../lib/ref-grammar"
-import { plantDemandGapForTests, plantLateReadForTests } from "../lib/host/v2/row-index"
+import { plantDemandGapForTests, plantLateReadForTests, plantSeedFaultForTests } from "../lib/host/v2/row-index"
 import type { ManageToolContext } from "../lib/tools/types"
 import type { ContextDomain } from "../lib/host/v2/owner-contract"
 import { V1_HOST_BINDING, V2_HOST_BINDING, setHostToolBinding } from "../lib/host/tool-binding"
@@ -25,11 +25,14 @@ export function rows() {
     const reading = row(3 + WORK, "reading", "assistant", { content: [{ type: "text", text: "findings" }], tokens: usage() })
     return [goal, body, ...work, reading]
 }
-export type Wrap = { bodies?: (next: ContextDomain["bodies"]) => ContextDomain["bodies"]; view?: (next: ContextDomain["view"]) => ContextDomain["view"] }
+type HarnessInputs = NonNullable<Parameters<typeof harness>[1]>
+export type Wrap = { bodies?: (next: ContextDomain["bodies"]) => ContextDomain["bodies"]; view?: (next: ContextDomain["view"]) => ContextDomain["view"]
+    changes?: HarnessInputs["wrapChanges"]; changesRevision?: HarnessInputs["wrapChangesRevision"] }
 export async function fixture(rowIndex: boolean, wrap: Wrap = {}) {
     setHostToolBinding(V2_HOST_BINDING)
     return harness((config) => { config.tools.settings.appliedCallPlaceholders = false }, {
         rows: rows(), produceReadingAfterEnrollment: true, rowIndex, wrapBodies: wrap.bodies, wrapView: wrap.view,
+        wrapChanges: wrap.changes, wrapChangesRevision: wrap.changesRevision,
     })
 }
 export function tools(h: ServicesFixture) {
@@ -81,9 +84,9 @@ export async function managementRender(h: ServicesFixture, name: string) {
     entry.policy!.contextAwareness.managementPhaseActive = true
     observeManagementTools(e, entry.policy!, h.config)
     const rendered = await h.services.reconcile(e, f, entry, { isNewTurn: false })
-    // Cold fix: a management render with no index queues the lazy background build; wait for it, so the
-    // scene's next action deterministically finds the index the render asked for.
+    // Cost fix C2: a management render with no index seeds it from its own full read; wait for the seed's
+    // short finish (its S14 delta and publication), so the scene's next action deterministically finds it.
     await h.services.rowIndex?.pending(f.sessionID)
     return { f, entry, e, rendered }
 }
-export const close = async (h: ServicesFixture) => { plantDemandGapForTests(undefined); plantLateReadForTests(undefined); await h.close(); setHostToolBinding(V1_HOST_BINDING) }
+export const close = async (h: ServicesFixture) => { plantDemandGapForTests(undefined); plantLateReadForTests(undefined); plantSeedFaultForTests(undefined); await h.close(); setHostToolBinding(V1_HOST_BINDING) }

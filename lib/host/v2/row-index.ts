@@ -216,6 +216,8 @@ export interface RowIndexStats {
     builds: number
     /** Seeds started from an action's full read, and seeds that declined or were superseded unpublished. */
     seeds: number
+    /** Seeds abandoned by a failed capture or construction (C2 review F1); the action kept its full read. */
+    seedFailures: number
     unbuilt: number
     buildDeclines: number
     oversized: number
@@ -313,6 +315,13 @@ export function plantDemandGapForTests(plant?: (ids: string[]) => string[]): voi
     if (!TEST_FREEZE) throw new Error("ICM row index demand plants exist only under the test preload")
     demandPlant = plant
 }
+/** Test-only: run at the start of a seed's synchronous entry construction (C2 review F1), so a test can
+ * make construction throw on ordinary rows. */
+let seedPlant: (() => void) | undefined
+export function plantSeedFaultForTests(plant?: () => void): void {
+    if (!TEST_FREEZE) throw new Error("plantSeedFaultForTests is test-only")
+    seedPlant = plant
+}
 const MiB = 1024 * 1024
 export const ROW_INDEX_DEFAULTS = {
     budgetBytes: 256 * MiB,
@@ -359,7 +368,7 @@ export function createRowIndex(options: {
     const now = options.now ?? Date.now
     const sessions = new Map<string, SessionIndex>()
     const counters: Omit<RowIndexStats, "retainedBytes" | "sessions"> = {
-        builds: 0, seeds: 0, unbuilt: 0, buildDeclines: 0, oversized: 0, evictions: 0, thrashHolds: 0, resets: 0, refreshes: 0,
+        builds: 0, seeds: 0, seedFailures: 0, unbuilt: 0, buildDeclines: 0, oversized: 0, evictions: 0, thrashHolds: 0, resets: 0, refreshes: 0,
         fences: 0, hydrations: 0, fallbacks: 0, misses: 0, hydratedRows: 0, skeletonRows: 0, maxSeedMs: 0,
     }
     let closed = false
@@ -498,6 +507,18 @@ export function createRowIndex(options: {
         if (!entry || !ticket || ticket !== offered) return
         entry.ticket = undefined
         if (closed || entry.disabled || held(entry) || entry.published || entry.building || ticket.generation !== entry.generation) return
+        // C2 review F1: seeding is an optimization riding on an action that already holds its full read.
+        // Nothing here may fail that action; a construction failure declines, holding no reservation.
+        try { construct(sessionID, entry, ticket, raw, view) }
+        catch (error) {
+            counters.seedFailures++
+            entry.reserved = 0
+            debug(sessionID, "ICM row index seed failed; actions keep the full read", { error: String(error) })
+        }
+    }
+
+    function construct(sessionID: string, entry: SessionIndex, ticket: RowIndexSeedTicket, raw: readonly unknown[], view: View): void {
+        seedPlant?.()
         const generation = entry.generation, started = performance.now()
         const estimate = raw.length * ROW_INDEX_DEFAULTS.perRowEstimate
         if (estimate > perIndexLimit) { counters.oversized++; entry.heldUntil = Infinity; decline(sessionID, "oversized", { rows: raw.length }); return }
@@ -596,8 +617,15 @@ export function createRowIndex(options: {
                     // one is reused, never replaced; the caller may seed only with the ticket it saw here.
                     if (entry.ticket?.generation !== entry.generation) {
                         const generation = entry.generation
-                        const captured = (await changesRevision({ sessionID })).revision
-                        if (!closed && entry.generation === generation && !entry.published && !entry.building
+                        // C2 review F1: the capture is the index's own read. Its failure declines seeding;
+                        // the action's full read (and its own readiness checks) proceed unaffected.
+                        let captured: string | undefined
+                        try { captured = (await changesRevision({ sessionID })).revision }
+                        catch (error) {
+                            counters.seedFailures++
+                            debug(sessionID, "ICM row index capture failed; this action takes the full read", { error: String(error) })
+                        }
+                        if (captured !== undefined && !closed && entry.generation === generation && !entry.published && !entry.building
                             && entry.ticket?.generation !== generation)
                             entry.ticket = { generation, captured }
                     }

@@ -9,9 +9,9 @@ export interface CoordinationHolder {
     }
     /** Cost fix S2 (recheck SH2): the process-wide stored-row index budget, shared by every ICM
      * activation in the process (one per Location). Created on first use; additive, so a packet
-     * without a row index never touches it. A change to its member shape bumps the protocol. The
-     * optional `builds` member (cold fix) is the process-wide FIFO that admits background index
-     * builds; a packet that predates it neither reads nor writes it. */
+     * without a row index never touches it. A change to its member shape bumps the protocol. A pool
+     * created by the C1 packet also carries an unused `builds` field (its removed background-build
+     * queue); seeding (C2) neither reads nor writes it. */
     rowIndexPool?: { readonly budgetBytes: number; readonly members: Set<unknown> }
 }
 

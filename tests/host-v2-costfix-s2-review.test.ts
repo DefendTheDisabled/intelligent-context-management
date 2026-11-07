@@ -14,7 +14,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
 import { IcmV2LiveWriteViolation, plantStageBForTests, readPolicyView, takeLiveWriteViolationsForTests } from "../lib/host/v2/policy-view"
-import { IcmV2UnloadedBody, plantDemandGapForTests, plantLateReadForTests, unloadedLeaves } from "../lib/host/v2/row-index"
+import { IcmV2UnloadedBody, plantDemandGapForTests, plantLateReadForTests, plantSeedFaultForTests, unloadedLeaves } from "../lib/host/v2/row-index"
 import { firstPullStamps } from "../lib/host/v2/withholding-recovery"
 import { recordDegradation, recordDroppedCandidate } from "../lib/messages/overflow-currency"
 import { createA3Fixture, model as a3Model, usage as a3Usage } from "./host-v2-a3-phaseb-fixture"
@@ -414,3 +414,54 @@ test("cold fix: a cold first request and a cold lifecycle restore seed no index;
         assert.equal(rows.stats().seeds, 1, "no second seed")
     } finally { await close(h) }
 })
+for (const arm of ["none", "capture", "construct", "delta", "full-read", "readiness"] as const)
+    test(`C2 review F1: ${arm === "none" ? "positive control, the first management render seeds" : arm === "full-read" || arm === "readiness" ? `a genuine ${arm} error still propagates` : `a failed seed ${arm} declines seeding; the action completes its own full read`}`, async () => {
+        let armed = false
+        const h = await fixture(true, {
+            changesRevision: (next) => async (input) => {
+                if (armed && (arm === "capture" || arm === "readiness")) throw new Error("probe capture")
+                return next(input)
+            },
+            changes: (next) => (async (input: any) => {
+                if (armed && arm === "delta") throw new Error("probe delta")
+                return next(input)
+            }) as typeof next,
+            bodies: (next) => async (...args) => {
+                if (armed && arm === "full-read" && args[1] === undefined) throw new Error("probe full-read")
+                return next(...args)
+            },
+        })
+        try {
+            const sid = await compressed(h)
+            const rows = h.services.rowIndex!
+            if (arm === "construct") plantSeedFaultForTests(() => { throw new Error("probe construct") })
+            armed = true
+            h.clearCalls()
+            if (arm === "full-read") {
+                await assert.rejects(managementRender(h, "first"), /probe full-read/)
+                assert.equal(rows.published(sid), false)
+                return
+            }
+            if (arm === "readiness") {
+                // The capture fails AND the action is no longer current: the readiness refusal is not swallowed.
+                const entry = h.owner.sessions.get(sid as never)!
+                await assert.rejects(readPolicyView(h.context as never, sid as never, entry as never, h.config, h.logger, undefined,
+                    () => { throw new Error("probe readiness") }, undefined, false, true, rows), /probe readiness/)
+                assert.equal(rows.published(sid), false)
+                return
+            }
+            const { rendered } = await managementRender(h, "first")
+            assert.ok(rendered.messages.length > 0, "the action completed")
+            assert.equal(h.calls.allBodies, 1, "with its own single full read")
+            const stats = rows.stats()
+            if (arm === "none") {
+                assert.equal(rows.published(sid), true, "positive control: the seed published")
+                assert.equal(stats.seedFailures, 0)
+            } else {
+                assert.equal(rows.published(sid), false, "no index from a failed seed")
+                assert.equal(stats.retainedBytes, 0, "and no bytes held")
+                if (arm !== "delta") assert.equal(stats.seedFailures, 1, "counted as a seed failure")
+                else assert.ok(stats.unbuilt >= 1, "the finish failed after construction: unbuilt")
+            }
+        } finally { plantSeedFaultForTests(undefined); await close(h) }
+    })
