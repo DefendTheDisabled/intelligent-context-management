@@ -119,44 +119,51 @@ export async function readAccountingReading(context: Pick<ContextDomain, "bodies
  * binding's reading and the selected one, inclusively, and every undated one, to carry the saved model; v1 hands
  * it the whole transcript. The kernel accounts one reading row, so while a restored binding can still be inferred
  * to continue (nothing accepted since the restart, and not that same reading), the guard is given v1's domain:
- * every stored assistant row, read once (F3). Creation time, not row position, bounds it, and no Core metadata
- * carries time, so a narrower read could not establish that domain (F7). Otherwise only the selected reading.
+ * every stored assistant row (F3). Creation time, not row position, bounds it, and no Core metadata carries time,
+ * so a narrower read could not establish that domain (F7). Otherwise only the selected reading.
  * Unscoped, as v1's transcript is: native compaction and a handover leave earlier readings stored, and any row
- * beyond a narrower domain can only refuse the inference, never establish it. */
+ * beyond a narrower domain can only refuse the inference, never establish it.
+ *
+ * Where the domain comes from (S2, recheck 3 R1 and its delta addendum D1). Storage order does not bound creation
+ * time: Core stamps an assistant row with its request-dispatch time and can rewrite the selected row's time on
+ * reopening, so a row stored after any earlier census can still fall inside the window. The domain is therefore
+ * read AFTER the selected reading was fixed, and complete:
+ *  - the fresh stored-row index, refreshed through S14 at this call (it holds every stored row, unscoped, and an
+ *    S14 removal resets it); or
+ *  - one full, unscoped raw read: the caller's own (`fullRead`, read lazily, so after the selected reading; derive
+ *    shares it with the record branch that owes it anyway), else one here. Never a view read before the selected
+ *    reading was fixed. */
 export async function currencyEvidence(context: Pick<ContextDomain, "view" | "bodies">, sessionID: Session.ID,
     state: Pick<SessionState, "ordinaryReadingIdentity" | "acceptedReadingBinding">, selected: ProviderReadingSelection, rows?: RowSource,
-    census?: Pick<View, "rows">): Promise<WithParts[]> {
+    fullRead?: () => Promise<readonly unknown[]>): Promise<WithParts[]> {
     const saved = state.acceptedReadingBinding
     if (state.ordinaryReadingIdentity !== null || !saved || saved.reading.messageId === selected.info.id) return [selected.message]
-    // S2 (recheck 3 R1): the domain's IDs come from a census this action already holds, never a third
-    // metadata head when one exists: the fresh stored-row index (refreshed through S14 now; it holds every
-    // stored row, unscoped, and an S14 removal resets it), or else the caller's own unscoped Core view
-    // read earlier in this action. A row stored after that view was created after it, so after the
-    // selected reading: outside the guard's domain, which ends at the selected reading by creation time.
     const fresh = rows?.available(sessionID) ? await rows.fresh(sessionID) : undefined
-    const ids = fresh
-        ? [...fresh.values()].filter((entry) => entry.type === "assistant" && entry.id !== selected.info.id)
-            .sort((a, b) => a.seq - b.seq).map((entry) => entry.id as SessionMessage.ID)
-        : (census ?? await context.view(sessionID, { presented: false })).rows
-            .flatMap((row) => row.type === "assistant" && row.id !== selected.info.id ? [row.id as SessionMessage.ID] : [])
-    // S2: the same v1 domain, served from the fresh (S14-refreshed) stored-row index. The guard is a
-    // pure function of state and these messages, so one dry call proves which leaves its real call
-    // reads; an unloaded one is a miss, and the domain is read in full as before.
-    if (fresh && ids.every((id) => fresh.get(id)?.row)) {
-        const ledger = createMissLedger()
-        const evidence = [...ids.flatMap((id) => {
-            const mapped = mapRow(sessionID, fresh.get(id)!.row!, undefined, ledger)
-            return mapped ? [mapped] : []
-        }), selected.message]
-        let proved = true
-        try { observeReadingCurrency(state as SessionState, evidence, selected) } catch { proved = false }
-        if (proved && !ledger.misses.length) return evidence
-        if (ledger.misses.length) rows!.disable(sessionID, "currency evidence")
+    if (fresh) {
+        // The same v1 domain from the fresh index. The guard is a pure function of state and these messages, so
+        // one dry call proves which leaves its real call reads; an unloaded one is a miss, and the domain is then
+        // read in full.
+        const ids = [...fresh.values()].filter((entry) => entry.type === "assistant" && entry.id !== selected.info.id)
+            .sort((a, b) => a.seq - b.seq).map((entry) => entry.id)
+        if (ids.every((id) => fresh.get(id)?.row)) {
+            const ledger = createMissLedger()
+            const evidence = [...ids.flatMap((id) => {
+                const mapped = mapRow(sessionID, fresh.get(id)!.row!, undefined, ledger)
+                return mapped ? [mapped] : []
+            }), selected.message]
+            let proved = true
+            try { observeReadingCurrency(state as SessionState, evidence, selected) } catch { proved = false }
+            if (proved && !ledger.misses.length) return evidence
+            if (ledger.misses.length) rows!.disable(sessionID, "currency evidence")
+        }
     }
-    const stored = ids.length ? (await context.bodies(sessionID, ids, { presented: false })).flatMap((row) => {
-        const mapped = mapRow(sessionID, row as StoredRow)
+    const all = fullRead ? await fullRead() : await context.bodies(sessionID, undefined, { presented: false })
+    const stored = all.flatMap((row) => {
+        const raw = row as StoredRow
+        if (raw.type !== "assistant" || raw.id === selected.info.id) return []
+        const mapped = mapRow(sessionID, raw)
         return mapped ? [mapped] : []
-    }) : []
+    })
     return [...stored, selected.message]
 }
 

@@ -293,11 +293,11 @@ test("S2 recheck SH4 (R-87): the ordinary cold path reads two metadata heads; a 
     assert.ok(miss.view <= 4, `the director's bounded miss-path exception: at most four metadata heads (${miss.view})`)
 })
 
-test("S2 recheck 3 R1 (R-87): cold restart continuity takes its census from the attempt's head or the fresh index: two heads, four with a miss", async (t) => {
+test("S2 recheck 3 R1 (R-87): cold restart continuity reads its domain from the fresh index or the attempt's full read: two metadata heads, at most four with a miss", async (t) => {
     const change = (config: any) => { config.tools.settings.appliedCallPlaceholders = true }
     const counts: Record<string, { views: number[]; fresh: number; fallbacks: number }> = {}
     for (const arm of ["ordinary", "miss"] as const) {
-        // Before the restart: management records exist and the process saved its accepted binding (R1).
+        // A restart simulation: two fixture lifetimes in ONE test process (not two OS processes). In the first,
         const first = await createA3Fixture({ rowIndex: true, change })
         let snapshot!: Snapshot
         try {
@@ -308,7 +308,7 @@ test("S2 recheck 3 R1 (R-87): cold restart continuity takes its census from the 
             snapshot = structuredClone(first.core.drive.snapshot())
         } finally { await first.close() }
         assert.ok(decodeIcmV2State(snapshot.state).readingBinding, "PREMISE: the saved binding (R1)")
-        // After it: a later same-model reading R2, never accepted by the old process, is selected cold.
+        // In the second, a later same-model reading R2, never accepted by the first lifetime, is selected cold.
         const h = await createA3Fixture({ snapshot, rowIndex: true, change })
         try {
             assert.ok((await h.context.view(h.sid, { presented: false })).records.length > 0, "PREMISE: records, so the record branch runs")
@@ -334,8 +334,8 @@ test("S2 recheck 3 R1 (R-87): cold restart continuity takes its census from the 
     assert.ok(miss.fallbacks >= 1, "PREMISE: the cold record branch missed")
     assert.ok(ordinary.views[0] <= 2, `R-87: the cold selection reads at most two metadata heads (${JSON.stringify(ordinary.views)})`)
     assert.ok(miss.views[0] <= 4, `the bounded miss-path exception: at most four (${JSON.stringify(miss.views)})`)
-    // This cold path holds a prepared head, which the retry and its continuity census reuse: three here.
-    assert.ok(miss.views[0] <= 3, `the retry's continuity census reuses its head (${JSON.stringify(miss.views)})`)
+    // This cold path holds a prepared head, which the retry reuses; its continuity domain is the full raw read the
+    assert.ok(miss.views[0] <= 3, `the retry reuses its head and reads no extra one (${JSON.stringify(miss.views)})`)
 })
 for (const mode of ["thrown-miss", "ordinary"] as const)
     test(`S2 F2 lifecycle restore consumer: ${mode === "thrown-miss" ? "a late miss re-runs the restoration once on a full read" : "an ordinary error with no miss propagates"}`, async () => {

@@ -19,6 +19,8 @@ import { setup as accountingSetup, id, request, logger } from "./instruments/icm
 import { decodeIcmV2State, encodeIcmV2State, type IcmV2State } from "../lib/host/v2/state"
 import type { Snapshot } from "../.c0/packages/core/test/acf/context/fake"
 import { decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { DateTime } from "effect"
+import { plantDemandGapForTests } from "../lib/host/v2/row-index"
 
 // v1's refusal (V `lib/tools/execute.ts:132,182`), then ruling 5's way out.
 const V1_STALE = "Queued management was staged under a different ordinary counter epoch; queue retained."
@@ -467,5 +469,100 @@ test(`epoch R-92 F7: a reading of ${name} stored before the saved one, in its mi
             "PREMISE: pinned v1 continues the saved API model only when that reading agrees")
         assert.equal(h.state().ordinaryReadingIdentity?.apiModelId ?? null, v1.apiModelId)
         assert.equal(h.state().ordinaryCounterEpoch, v1.epoch)
+    } finally { await h.close() }
+})
+
+// S2 recheck 3 R1, delta addendum D1. Core stamps an assistant row with its request-dispatch time and can rewrite
+// the selected row's creation time when reopening it, so storage order does not bound creation time: a reading
+// stored AFTER the cold restore selection's earlier census can still fall inside v1's inclusive continuity window.
+// The selection's domain must be the complete stored domain read after the selected reading was fixed (the fresh
+// index, or one full raw read). Each arm runs two fixture lifetimes in ONE test process (a restart simulation, not
+// two OS processes): the first saves its accepted binding R1 with management records; the second selects R2 cold,
+// and a late reading is stored right after the selection's first metadata head. Pinned v1's guard over the final
+// stored readings is the oracle.
+async function lateArrival(mode: "index" | "off" | "miss", scenario: "late-A" | "late-B" | "reopen") {
+    const change = (config: any) => { config.tools.settings.appliedCallPlaceholders = true }
+    const first = await createA3Fixture({ rowIndex: mode !== "off", change })
+    let snapshot!: Snapshot
+    try {
+        first.window(12000)
+        await first.stage()
+        await first.execute()
+        await first.prepare("msg_d1_before_restart")
+        snapshot = structuredClone(first.core.drive.snapshot())
+    } finally { await first.close() }
+    const saved = decodeIcmV2State(snapshot.state).readingBinding
+    assert.ok(saved, "PREMISE: the saved binding (R1)")
+    const h = await createA3Fixture({ snapshot, rowIndex: mode !== "off", change })
+    const assistant = (id: string, modelID: string, created: number) => ({ id, type: "assistant", agent: "build",
+        model: { providerID: model.providerID, id: modelID }, content: [{ type: "text", text: "work" }], finish: "stop",
+        tokens: usage(9000), time: { created, completed: created + 1 } })
+    const selected = assistant("msg_d1_selected", model.id, 11_000)
+    h.append(selected)
+    h.core.drive.reading({ assistantMessageID: "msg_d1_selected" as any, tokens: usage(9000) })
+    h.window(12000)
+    let armed = true, censusHadLate: boolean | undefined
+    h.faults.view = async (...args) => {
+        const value = await h.core.domain.view(...args)
+        if (armed) {
+            armed = false
+            censusHadLate = value.rows.some((row) => row.id === "msg_d1_late")
+            if (scenario === "late-A") h.append(assistant("msg_d1_late", model.id, 10_500))
+            else if (scenario === "late-B") h.append(assistant("msg_d1_late", "another-model", 10_500))
+            else {
+                // Reopen: the selected row's creation time moves later, and a foreign reading dispatched between
+                // its old and new time is stored after the census.
+                h.append(assistant("msg_d1_late", "another-model", 11_500))
+                const row = h.core.drive.snapshot().rows.find((item) => item.message.id === "msg_d1_selected")!
+                Object.assign(row.message, decodeRow(assistant("msg_d1_selected", model.id, 12_000) as any))
+            }
+        }
+        return value
+    }
+    // The cold record branch misses on a shown row it renders (the guard reads metadata only).
+    if (mode === "miss") plantDemandGapForTests((ids) => ids.filter((value) => value !== "msg_reading"))
+    try { await h.prepare("msg_d1_after_restart") } finally { plantDemandGapForTests(undefined) }
+    assert.equal(censusHadLate, false, "PREMISE: the late reading was stored after the selection's census")
+    const derived = h.logs.filter((entry) => entry.message === "ICM restore selection reading currency")
+    // Pinned v1: its restore of the same saved evidence, then its guard over every stored assistant reading.
+    const v1 = await pinnedV1(["lib/state/reading-provenance.ts", "lib/messages/sync.ts", "lib/state/ordinary-counter-epoch.ts"])
+    const oracle = (excluding?: string) => {
+        const state = v1.createSessionState(h.state().ordinaryCounters)
+        state.sessionId = h.sid
+        const binding = v1.validateAcceptedReadingBinding(saved.binding, saved.epoch, h.sid)
+        const counter = binding ? v1.resolveEpochBodyCounter(state, saved.epoch) : null
+        state.acceptedReadingBinding = binding
+        state.ordinaryCounterEpoch = binding && counter && v1.buildOrdinaryCounterEpoch(binding.identity, counter,
+            v1.parseOrdinaryCounterEpoch(saved.epoch)?.structureRevision) === saved.epoch ? saved.epoch : null
+        state.modelLimitsFor = { providerId: model.providerID, modelId: model.id, apiModelId: model.id }
+        const messages = h.core.drive.snapshot().rows.filter((row) => row.message.type === "assistant" && row.message.id !== excluding)
+            .map((row) => { const m = row.message as any; return { info: { id: m.id, sessionID: h.sid, role: "assistant",
+                providerID: m.model.providerID, modelID: m.model.id, time: { created: DateTime.toEpochMillis(m.time.created) },
+                ...(m.tokens ? { tokens: m.tokens } : {}) }, parts: [{ type: "step-finish", id: `${m.id}#step-finish` }] } })
+        const chosen = messages.find((m: any) => m.info.id === "msg_d1_selected")!
+        const observed = v1.observeReadingCurrency(state, messages.filter((m: any) => m !== chosen).concat([chosen]), v1.selectProviderReading([chosen])!)
+        assert.ok(observed, "v1 derives a currency for the selected reading")
+        return { apiModelId: observed.identity.apiModelId, epoch: observed.epoch }
+    }
+    return { h, derived, complete: oracle(), withoutLate: oracle("msg_d1_late") }
+}
+
+for (const scenario of ["late-A", "late-B", "reopen"] as const)
+for (const mode of ["index", "off", "miss"] as const)
+test(`S2 recheck 3 D1: a reading stored after the restore selection's census (${scenario}), ${mode === "index" ? "index on" : mode === "off" ? "index off" : "on the miss retry"}, decides continuity as v1`, async (t) => {
+    const { h, derived, complete, withoutLate } = await lateArrival(mode, scenario)
+    t.diagnostic(JSON.stringify({ selectionViews: h.selectionViews, derived: derived.map((entry) => entry.data), complete, withoutLate }))
+    try {
+        if (scenario === "late-A") assert.deepEqual(withoutLate, complete, "CONTROL: a same-model late reading changes nothing in v1")
+        else assert.notDeepEqual(withoutLate, complete, "PREMISE: the late reading changes v1's decision")
+        assert.ok(derived.length >= 1, "PREMISE: the cold selection took the continuity branch")
+        const last = derived.at(-1)!.data
+        if (mode === "index") assert.equal(last.indexed, true, "PREMISE: served from the fresh index")
+        if (mode === "off") assert.equal(last.indexed, false)
+        if (mode === "miss") {
+            assert.ok(derived.length >= 2 && derived[0].data.indexed === true && last.indexed === false, "PREMISE: an indexed attempt, then the full retry")
+            assert.ok(h.services.rowIndex!.stats().fallbacks >= 1, "PREMISE: the record branch missed")
+        }
+        assert.deepEqual({ apiModelId: last.apiModelId, epoch: last.epoch }, complete, "the selection decides continuity as v1 over the complete stored domain")
     } finally { await h.close() }
 })

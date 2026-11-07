@@ -125,6 +125,10 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
             check: current, onView: (seen) => { indexView = seen } })
         : undefined
     let view = hydrated?.view ?? indexView ?? await context.view(facts.sessionID, { presented: false, boundary: facts.model, bodies: true })
+    // One full, unscoped raw read per attempt, taken lazily: the continuity domain and the full record branch share
+    // it, and it is never read before the selected reading is fixed.
+    let fullBodies: Promise<readonly unknown[]> | undefined
+    const fullRead = () => fullBodies ??= context.bodies(facts.sessionID, undefined, { presented: false }).then((bodies) => { current(); return bodies })
     current()
     if (view.revision !== latest.revision || view.enrolledSeq !== latest.enrolledSeq)
         throw new IcmV2RestoreSelectionRefusal("ICM restore selection's Core revision/enrollment moved during its read")
@@ -146,13 +150,13 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
         // The actual ordinary kernel, with M2a's defer/no-journal contract. Only the
         // unpublished read-model receives this transition; no live clock or grant changes.
         // F3: the restart-continuity guard reads the stored readings since the saved one (`currencyEvidence`).
-        // Recheck 3 R1: its census is the fresh index, or this attempt's own unscoped head `latest` (derive's
-        // read, or the prepared view: prepare's own head, or normalization's or withholding's fresh Core view,
-        // never handover-scoped), so it spends no third metadata head.
+        // Its domain is the fresh index, or this attempt's one full raw read, taken now (after the selected
+        // reading was fixed) and shared with the record branch below (recheck 3 R1 and D1).
         const currency = observeReadingCurrency(state, await currencyEvidence(context, facts.sessionID, state, selected, options.rows,
-            latest), selected)
+            fullRead), selected)
         current()
         if (!currency) throw new IcmV2RestoreSelectionRefusal("ICM restore selection's reading currency is unestablished")
+        logger.debug("ICM restore selection reading currency", { apiModelId: currency.identity.apiModelId, epoch: currency.epoch, indexed: !!hydrated })
         const limit = state.modelContextLimit
         state.modelContextLimit ??= Infinity
         try {
@@ -199,11 +203,7 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
             settings: { ...config.tools.settings, appliedCallPlaceholders: false } } }, [...mapped.messages]) // S1: no whole-session clone
     }
     if (view.records.length && !recordsKnown) {
-        const full = async () => {
-            const bodies = await context.bodies(facts.sessionID, undefined, { presented: false })
-            current()
-            await recordBranch(bodies)
-        }
+        const full = async () => { await recordBranch(await fullRead()) }
         if (!hydrated) await full()
         else {
             const ledger = createMissLedger()
