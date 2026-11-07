@@ -1,0 +1,236 @@
+
+## cold: windows=1 wall=4749 sampled=4367 icm=2777
+inclusive:
+     1119   25.6%  readOnce:46689 [lib/host/v2/policy-view.ts] async function readOnce(core, sessionID, slot, config, logger, boundary, current, operatio
+     1119   25.6%  readPolicyView:46687 [lib/host/v2/policy-view.ts] return await readOnce(core, sessionID, slot, config, logger, boundary, current, operation,
+     1119   25.6%  readPolicyView:46654 [lib/host/v2/policy-view.ts] async function readPolicyView(core, sessionID, slot, config, logger, boundary, current, op
+     1119   25.6%  restore:54868 [lib/host/v2/driver-services.ts] const read = await readPolicyView(context, id, entry, config, logger.forSession(id), undef
+     1118   25.6%  readOnce:46729 [lib/host/v2/policy-view.ts] const raw = await core.bodies(sessionID, undefined, { presented: false });
+      248    5.7%  tagged:16799 [lib/state/fingerprints.ts] return createHash3("sha256").update(`${tag}\x00${stableCanonicalJson(payload)}`, "utf8").d
+      246    5.6%  readRecordHistory:46323 [lib/host/v2/records/read.ts] return decodeRecordFacts(view, mapped, highWater, view.records, "history", applicable).dec
+      220    5.0%  encode:16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+      212    4.9%  (anon):16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+      206    4.7%  readOnce:46876 [lib/host/v2/policy-view.ts] syncToolCache(target, config, logger, mapped.messages, snapshot.view.omittedMessageIds, ac
+      188    4.3%  syncToolCache:45820 [lib/state/tool-cache.ts] const valued = valueOutput(decision, form, undefined);
+      184    4.2%  countBody:20068 [lib/state/ordinary-accounting.ts] const count = typeof text === "string" ? counter.count(text) : counter.countBatch(text);
+      184    4.2%  countInformational:31056 [lib/messages/informational-basis.ts] return countBody(decision.counter, text);
+      184    4.2%  revalueCachedAmount:31083 [lib/messages/informational-basis.ts] const tokens = countInformational(decision, texts);
+      183    4.2%  countLegacyBody:18940 [lib/accounting/legacy-body-counter.ts] return (legacyTokenizer ??= getTokenizer()).encode(text.normalize("NFKC"), "all").length;
+      183    4.2%  (anon):53563 [lib/host/v2/cold-selection.ts] await recordBranch(await fullRead());
+      182    4.2%  recordBranch:53540 [lib/host/v2/cold-selection.ts] const recordBranch = async (bodies, ledger) => {
+      163    3.7%  certifyRecords:46326 [lib/host/v2/records/read.ts] const { decoded, raw } = decodeRecordFacts(view, mapped, highWater, entries, destination);
+      156    3.6%  encode:16780 [lib/state/fingerprints.ts] encoded.push(encode(node[i], `${path}[${i}]`));
+      142    3.2%  (anon):53546 [lib/host/v2/cold-selection.ts] const graph = readPolicyRecordGraph(readable, mapped, loaded.state.blockLabelHighWater, po
+      135    3.1%  (anon):53545 [lib/host/v2/cold-selection.ts] readRecordHistory(readable, mapped, loaded.state.blockLabelHighWater);
+      134    3.1%  readOnce:46780 [lib/host/v2/policy-view.ts] policyGraph = readPolicyRecordGraph(readable, mapped, ownerState.blockLabelHighWater, proj
+innermost:
+     1118   25.6%  readOnce:46729 [lib/host/v2/policy-view.ts] const raw = await core.bodies(sessionID, undefined, { presented: false });
+      114    2.6%  encode@tiktoken_bg.cjs:231
+       60    1.4%  (anon):53655 [lib/host/v2/cold-selection.ts] prepared = await options.context.view(facts.sessionID, { presented: false, boundary: "late
+       60    1.4%  Tiktoken@tiktoken_bg.cjs:182
+       59    1.4%  withOutput:17653 [lib/messages/active-representation.ts] const next = cloneToolPart(part);
+       58    1.3%  encode:16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+       50    1.1%  (anon):16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+       49    1.1%  derive:53485 [lib/host/v2/cold-selection.ts] let view = hydrated?.view ?? indexView ?? await context.view(facts.sessionID, { presented:
+       48    1.1%  readOnce:46732 [lib/host/v2/policy-view.ts] unscoped = await core.view(sessionID, {
+       46    1.1%  (anon):48983 [lib/host/v2/applied-calls.ts] const view = await options.core.view(id, { presented: false, bodies: true });
+       43    1.0%  (anon):45266 [lib/host/v2/lifecycle.ts] const head = await context.view(sessionID, { presented: false, boundary: "latest" });
+       42    1.0%  (anon):48697 [lib/host/v2/applied-calls.ts] view = await options.core.view(id, {
+       42    1.0%  (anon):45535 [lib/host/v2/owner.ts] const view = await context.view(facts.sessionID, {
+       42    1.0%  (anon):47784 [lib/host/v2/policy-event.ts] const view = await core.view(sessionID, { presented: false, boundary: "latest" });
+       34    0.8%  stripIcmMessageIdTags:454 [lib/messages/utils.ts] var STABLE_ID_HASH_LENGTH = 16, ICM_MESSAGE_ID_TAG_REGEX, stripIcmMessageIdTags = (text) =
+       33    0.8%  buildRawMessageIndexFresh:17514 [lib/messages/active-representation.ts] indexedParts.ids.add(part.id);
+       33    0.8%  encode:16780 [lib/state/fingerprints.ts] encoded.push(encode(node[i], `${path}[${i}]`));
+       31    0.7%  encode:16777 [lib/state/fingerprints.ts] if (!Object.prototype.hasOwnProperty.call(node, i)) {
+       28    0.6%  tagged:16799 [lib/state/fingerprints.ts] return createHash3("sha256").update(`${tag}\x00${stableCanonicalJson(payload)}`, "utf8").d
+       25    0.6%  (anon):4294967295 [lib/host/v2/activation-services.ts] 
+       21    0.5%  buildRawMessageIndexFresh:17516 [lib/messages/active-representation.ts] indexedParts.toolPairs.add(JSON.stringify([part.id, part.callID]));
+       19    0.4%  encode:16789 [lib/state/fingerprints.ts] const keys = Object.keys(record).sort();
+non-ICM near leaf:
+      768   17.6%  runLoop@effect.js:476
+      737   16.9%  evaluate@effect.js:425
+      711   16.3%  runInAsyncScope@node:async_hooks:207
+      684   15.7%  (anon)@a4-icm.test.ts:151
+      647   14.8%  (anon)@sqlite.bun.ts:49
+      647   14.8%  values@?:4294967295
+      542   12.4%  map@?:1
+      494   11.3%  parse@?:4294967295
+      482   11.0%  forEach@?:1
+      482   11.0%  mapResultRow@drizzle-utils.ts:92
+
+## phase: windows=6 wall=7336 sampled=6603 icm=5534
+inclusive:
+     1334   20.2%  readOnce:46689 [lib/host/v2/policy-view.ts] async function readOnce(core, sessionID, slot, config, logger, boundary, current, operatio
+     1147   17.4%  readOnce:46729 [lib/host/v2/policy-view.ts] const raw = await core.bodies(sessionID, undefined, { presented: false });
+     1147   17.4%  readPolicyView:46687 [lib/host/v2/policy-view.ts] return await readOnce(core, sessionID, slot, config, logger, boundary, current, operation,
+      716   10.8%  readOnce:46780 [lib/host/v2/policy-view.ts] policyGraph = readPolicyRecordGraph(readable, mapped, ownerState.blockLabelHighWater, proj
+      680   10.3%  tagged:16799 [lib/state/fingerprints.ts] return createHash3("sha256").update(`${tag}\x00${stableCanonicalJson(payload)}`, "utf8").d
+      621    9.4%  readRecordHistory:46323 [lib/host/v2/records/read.ts] return decodeRecordFacts(view, mapped, highWater, view.records, "history", applicable).dec
+      621    9.4%  readOnce:46779 [lib/host/v2/policy-view.ts] history = readRecordHistory(readable, mapped, ownerState.blockLabelHighWater, projectedRec
+      589    8.9%  encode:16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+      566    8.6%  (anon):16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+      485    7.3%  readOnce:46888 [lib/host/v2/policy-view.ts] applyManagement(target, logger, renderConfig, messages, {
+      436    6.6%  certifyRecords:46326 [lib/host/v2/records/read.ts] const { decoded, raw } = decodeRecordFacts(view, mapped, highWater, entries, destination);
+      405    6.1%  encode:16780 [lib/state/fingerprints.ts] encoded.push(encode(node[i], `${path}[${i}]`));
+      317    4.8%  hydrate:43387 [lib/host/v2/row-index.ts] for (const row of await bodies(sessionID, wanted))
+      294    4.5%  fromRead:54770 [lib/host/v2/driver-services.ts] const topology = buildTopologyView({
+      288    4.4%  readOnce:46751 [lib/host/v2/policy-view.ts] const mapped = mapRows(sessionID, scopeHandoverBodies(unscoped, bodies, handover), view.ro
+      285    4.3%  decodeRecordFacts:46179 [lib/host/v2/records/read.ts] originBoundFingerprint: computeCandidateRecordIntegrity(exact)
+      284    4.3%  countBody:20068 [lib/state/ordinary-accounting.ts] const count = typeof text === "string" ? counter.count(text) : counter.countBatch(text);
+      281    4.2%  (anon):39580 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      280    4.2%  certifyRecords:46328 [lib/host/v2/records/read.ts] validateOutputAuthorityCandidateGraph(decoded.graph, raw);
+      259    3.9%  materializeCandidateActiveTable:19806 [lib/state/output-authority-candidate-render.ts] table.set(callID, materializeWithSelection({
+      257    3.9%  decodeRecordFacts:46181 [lib/host/v2/records/read.ts] exact.recordIntegrityFingerprint = computeCandidateRecordIntegrity(exact);
+      250    3.8%  buildTopologyView:49661 [lib/messages/topology-adapter.ts] const observation = buildTopologyObservation({
+innermost:
+     1147   17.4%  readOnce:46729 [lib/host/v2/policy-view.ts] const raw = await core.bodies(sessionID, undefined, { presented: false });
+      281    4.2%  (anon):39580 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      238    3.6%  hydrate:43387 [lib/host/v2/row-index.ts] for (const row of await bodies(sessionID, wanted))
+      185    2.8%  (anon):46711 [lib/host/v2/policy-view.ts] view: async (selected) => await core.view(sessionID, { presented: false, boundary: selecte
+      182    2.7%  withOutput:17653 [lib/messages/active-representation.ts] const next = cloneToolPart(part);
+      156    2.4%  (anon):46865 [lib/host/v2/policy-view.ts] const omitted = prepared ? new Set(view.rows.filter((row) => row.seq <= max && !prepared.i
+      138    2.1%  (anon):16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+      122    1.8%  encode:16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+      107    1.6%  buildRawMessageIndexFresh:17514 [lib/messages/active-representation.ts] indexedParts.ids.add(part.id);
+      106    1.6%  (anon):4294967295 [lib/host/v2/activation-services.ts] 
+      101    1.5%  encode:16780 [lib/state/fingerprints.ts] encoded.push(encode(node[i], `${path}[${i}]`));
+       90    1.4%  resolveTargetIdentity:17562 [lib/messages/active-representation.ts] const located = raw.toolsByCallId.get(callID);
+       89    1.3%  tagged:16799 [lib/state/fingerprints.ts] return createHash3("sha256").update(`${tag}\x00${stableCanonicalJson(payload)}`, "utf8").d
+       84    1.3%  encode:16777 [lib/state/fingerprints.ts] if (!Object.prototype.hasOwnProperty.call(node, i)) {
+       84    1.3%  demand:43506 [lib/host/v2/row-index.ts] if (row.type !== "assistant" || !indexed?.row || indexed.toolDemand || indexed.unsettled |
+       79    1.2%  (anon):54481 [lib/host/v2/driver-services.ts] bodies: options.rowIndexIO?.bodies ?? ((id, ids) => context.bodies(id, ids, { presented: f
+       55    0.8%  rowIndexEntry:43001 [lib/host/v2/row-index.ts] const bytes = 2 * JSON.stringify(skeleton).length + 64 * (2 + 2 * plain.length);
+       55    0.8%  encode:16789 [lib/state/fingerprints.ts] const keys = Object.keys(record).sort();
+       51    0.8%  readOnce:46732 [lib/host/v2/policy-view.ts] unscoped = await core.view(sessionID, {
+       49    0.7%  buildRawMessageIndexFresh:17516 [lib/messages/active-representation.ts] indexedParts.toolPairs.add(JSON.stringify([part.id, part.callID]));
+       49    0.7%  stripIcmMessageIdTags:454 [lib/messages/utils.ts] var STABLE_ID_HASH_LENGTH = 16, ICM_MESSAGE_ID_TAG_REGEX, stripIcmMessageIdTags = (text) =
+       48    0.7%  encode:16782 [lib/state/fingerprints.ts] return `[${encoded.join(",")}]`;
+non-ICM near leaf:
+      393    6.0%  runLoop@effect.js:476
+      340    5.1%  evaluate@effect.js:425
+      308    4.7%  map@?:1
+      290    4.4%  generatorResume@?:1
+      280    4.2%  runInAsyncScope@node:async_hooks:207
+      260    3.9%  next@?:1
+      239    3.6%  (anon)@a4-icm.test.ts:151
+      204    3.1%  (anon)@SchemaAST.js:2093
+      200    3.0%  (anon)@sqlite.bun.ts:33
+      198    3.0%  all@?:4294967295
+
+## floor: windows=1 wall=5072 sampled=4523 icm=4160
+inclusive:
+      696   15.4%  (anon):39580 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      517   11.4%  readRecordHistory:46323 [lib/host/v2/records/read.ts] return decodeRecordFacts(view, mapped, highWater, view.records, "history", applicable).dec
+      479   10.6%  tagged:16799 [lib/state/fingerprints.ts] return createHash3("sha256").update(`${tag}\x00${stableCanonicalJson(payload)}`, "utf8").d
+      461   10.2%  (anon):52829 [lib/host/v2/floor.ts] let commit = build(!!compiled);
+      454   10.0%  tryCountBatch:23273 [lib/messages/overflow-currency.ts] const value = counter.countBatch(texts);
+      428    9.5%  encode:16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+      414    9.1%  (anon):16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+      404    8.9%  readOnce:46780 [lib/host/v2/policy-view.ts] policyGraph = readPolicyRecordGraph(readable, mapped, ownerState.blockLabelHighWater, proj
+      382    8.4%  hydrate:43387 [lib/host/v2/row-index.ts] for (const row of await bodies(sessionID, wanted))
+      379    8.4%  readOnce:46888 [lib/host/v2/policy-view.ts] applyManagement(target, logger, renderConfig, messages, {
+      368    8.1%  readOnce:46779 [lib/host/v2/policy-view.ts] history = readRecordHistory(readable, mapped, ownerState.blockLabelHighWater, projectedRec
+      314    6.9%  encode:16780 [lib/state/fingerprints.ts] encoded.push(encode(node[i], `${path}[${i}]`));
+      306    6.8%  certifyRecords:46326 [lib/host/v2/records/read.ts] const { decoded, raw } = decodeRecordFacts(view, mapped, highWater, entries, destination);
+      278    6.1%  materializeCandidateActiveTable:19806 [lib/state/output-authority-candidate-render.ts] table.set(callID, materializeWithSelection({
+      267    5.9%  applicationPrice:50468 [lib/host/v2/application-accounting.ts] const detail = priceDetailedProjectionView(state, messages, counter, partition, "after", u
+      264    5.8%  derive:53571 [lib/host/v2/cold-selection.ts] await recordBranch(hydrated.rows, ledger);
+      263    5.8%  recordBranch:53540 [lib/host/v2/cold-selection.ts] const recordBranch = async (bodies, ledger) => {
+      251    5.5%  priceInP:49758 [lib/tools/projection-queue-valuation.ts] const attempt = tryCountBatch(counter, [...texts]);
+      251    5.5%  priceDetailedProjectionView:49839 [lib/tools/projection-queue-valuation.ts] const tokens = priceInP(counter, contribution.texts, `a part of the ${view}-view`) + contr
+      248    5.5%  (anon):54481 [lib/host/v2/driver-services.ts] bodies: options.rowIndexIO?.bodies ?? ((id, ids) => context.bodies(id, ids, { presented: f
+      245    5.4%  materializeWithSelection:19784 [lib/state/output-authority-candidate-render.ts] const active = renderActiveOutputForTarget(target, address, () => {
+      219    4.8%  composition:52488 [lib/host/v2/floor.ts] const priced = priceApplicationChange(state, before.view.messages, after.messages, before.
+innermost:
+      696   15.4%  (anon):39580 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      248    5.5%  (anon):54481 [lib/host/v2/driver-services.ts] bodies: options.rowIndexIO?.bodies ?? ((id, ids) => context.bodies(id, ids, { presented: f
+      202    4.5%  withOutput:17653 [lib/messages/active-representation.ts] const next = cloneToolPart(part);
+      151    3.3%  (anon):46711 [lib/host/v2/policy-view.ts] view: async (selected) => await core.view(sessionID, { presented: false, boundary: selecte
+      134    3.0%  hydrate:43387 [lib/host/v2/row-index.ts] for (const row of await bodies(sessionID, wanted))
+      118    2.6%  (anon):16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+      115    2.5%  buildRawMessageIndexFresh:17514 [lib/messages/active-representation.ts] indexedParts.ids.add(part.id);
+       90    2.0%  encode:16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+       77    1.7%  demand:43506 [lib/host/v2/row-index.ts] if (row.type !== "assistant" || !indexed?.row || indexed.toolDemand || indexed.unsettled |
+       77    1.7%  resolveTargetIdentity:17562 [lib/messages/active-representation.ts] const located = raw.toolsByCallId.get(callID);
+       64    1.4%  (anon):4294967295 [lib/host/v2/activation-services.ts] 
+       59    1.3%  encode:16780 [lib/state/fingerprints.ts] encoded.push(encode(node[i], `${path}[${i}]`));
+       58    1.3%  ensureAccountingFacts:44397 [lib/host/v2/accounting-facts.ts] const view = await core.view(facts.sessionID, {
+       56    1.2%  encode:16777 [lib/state/fingerprints.ts] if (!Object.prototype.hasOwnProperty.call(node, i)) {
+       55    1.2%  derive:53439 [lib/host/v2/cold-selection.ts] const latest = preparedView ?? await context.view(facts.sessionID, { presented: false, bou
+       52    1.1%  (anon):46865 [lib/host/v2/policy-view.ts] const omitted = prepared ? new Set(view.rows.filter((row) => row.seq <= max && !prepared.i
+       52    1.1%  view:53477 [lib/host/v2/cold-selection.ts] view: async (boundary) => context.view(facts.sessionID, { presented: false, boundary, bodi
+       51    1.1%  tagged:16799 [lib/state/fingerprints.ts] return createHash3("sha256").update(`${tag}\x00${stableCanonicalJson(payload)}`, "utf8").d
+       48    1.1%  buildRawMessageIndexFresh:17516 [lib/messages/active-representation.ts] indexedParts.toolPairs.add(JSON.stringify([part.id, part.callID]));
+       46    1.0%  (anon):52965 [lib/host/v2/floor.ts] const view = cached && cached.revision >= Math.max(revision, known) ? cached : await optio
+       41    0.9%  encode:16789 [lib/state/fingerprints.ts] const keys = Object.keys(record).sort();
+       38    0.8%  lazyLeaf:42939 [lib/host/v2/row-index.ts] Object.defineProperty(target, key, {
+non-ICM near leaf:
+      164    3.6%  runLoop@effect.js:476
+      148    3.3%  evaluate@effect.js:425
+      128    2.8%  runInAsyncScope@node:async_hooks:207
+      116    2.6%  (anon)@a4-icm.test.ts:151
+      110    2.4%  map@?:1
+      101    2.2%  generatorResume@?:1
+       96    2.1%  (anon)@sqlite.bun.ts:33
+       94    2.1%  all@?:4294967295
+       92    2.0%  next@?:1
+       76    1.7%  ~effect/Effect/successCont@effect.js:1003
+
+## manage: windows=4 wall=12008 sampled=10890 icm=9735
+inclusive:
+     2643   24.3%  readOnce:46689 [lib/host/v2/policy-view.ts] async function readOnce(core, sessionID, slot, config, logger, boundary, current, operatio
+     2643   24.3%  readPolicyView:46654 [lib/host/v2/policy-view.ts] async function readPolicyView(core, sessionID, slot, config, logger, boundary, current, op
+     2446   22.5%  readOnce:46729 [lib/host/v2/policy-view.ts] const raw = await core.bodies(sessionID, undefined, { presented: false });
+     2446   22.5%  readPolicyView:46687 [lib/host/v2/policy-view.ts] return await readOnce(core, sessionID, slot, config, logger, boundary, current, operation,
+     2446   22.5%  readPolicyView:53277 [lib/host/v2/records/tool-bridge.ts] const view = await readPolicyView(core, sessionID, slot, config, logger, undefined, undefi
+     2446   22.5%  readPolicyView:53275 [lib/host/v2/records/tool-bridge.ts] async readPolicyView(sessionID) {
+     1224   11.2%  (anon):30403 [lib/tools/execute.ts] policyView = await ctx.readPolicyView(sessionId);
+     1224   11.2%  prepare:30401 [lib/tools/execute.ts] prepare: async () => {
+     1224   11.2%  (anon):29939 [lib/state/mutation-lane.ts] const candidate = await mutation.prepare();
+     1224   11.2%  (anon):29938 [lib/state/mutation-lane.ts] return runExclusive(sessionId, async () => {
+     1223   11.2%  execute:28981 [lib/tools/compress.ts] async execute(args, toolCtx) {
+     1222   11.2%  execute:28993 [lib/tools/compress.ts] const policyView = await ctx.readPolicyView(sessionId);
+      938    8.6%  tagged:16799 [lib/state/fingerprints.ts] return createHash3("sha256").update(`${tag}\x00${stableCanonicalJson(payload)}`, "utf8").d
+      848    7.8%  encode:16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+      847    7.8%  readOnce:46888 [lib/host/v2/policy-view.ts] applyManagement(target, logger, renderConfig, messages, {
+      830    7.6%  readOnce:46780 [lib/host/v2/policy-view.ts] policyGraph = readPolicyRecordGraph(readable, mapped, ownerState.blockLabelHighWater, proj
+      827    7.6%  (anon):16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+      799    7.3%  readRecordHistory:46323 [lib/host/v2/records/read.ts] return decodeRecordFacts(view, mapped, highWater, view.records, "history", applicable).dec
+      742    6.8%  materializeCandidateActiveTable:19806 [lib/state/output-authority-candidate-render.ts] table.set(callID, materializeWithSelection({
+      696    6.4%  readOnce:46779 [lib/host/v2/policy-view.ts] history = readRecordHistory(readable, mapped, ownerState.blockLabelHighWater, projectedRec
+      620    5.7%  materializeWithSelection:19784 [lib/state/output-authority-candidate-render.ts] const active = renderActiveOutputForTarget(target, address, () => {
+      600    5.5%  encode:16780 [lib/state/fingerprints.ts] encoded.push(encode(node[i], `${path}[${i}]`));
+innermost:
+     2446   22.5%  readOnce:46729 [lib/host/v2/policy-view.ts] const raw = await core.bodies(sessionID, undefined, { presented: false });
+      545    5.0%  withOutput:17653 [lib/messages/active-representation.ts] const next = cloneToolPart(part);
+      433    4.0%  (anon):39580 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      258    2.4%  (anon):54481 [lib/host/v2/driver-services.ts] bodies: options.rowIndexIO?.bodies ?? ((id, ids) => context.bodies(id, ids, { presented: f
+      227    2.1%  (anon):16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+      197    1.8%  (anon):46711 [lib/host/v2/policy-view.ts] view: async (selected) => await core.view(sessionID, { presented: false, boundary: selecte
+      184    1.7%  buildRawMessageIndexFresh:17514 [lib/messages/active-representation.ts] indexedParts.ids.add(part.id);
+      166    1.5%  hydrate:43387 [lib/host/v2/row-index.ts] for (const row of await bodies(sessionID, wanted))
+      157    1.4%  stripIcmMessageIdTags:454 [lib/messages/utils.ts] var STABLE_ID_HASH_LENGTH = 16, ICM_MESSAGE_ID_TAG_REGEX, stripIcmMessageIdTags = (text) =
+      156    1.4%  encode:16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+      136    1.2%  (anon):46865 [lib/host/v2/policy-view.ts] const omitted = prepared ? new Set(view.rows.filter((row) => row.seq <= max && !prepared.i
+      131    1.2%  (anon):4294967295 [lib/host/v2/activation-services.ts] 
+      128    1.2%  encode:16780 [lib/state/fingerprints.ts] encoded.push(encode(node[i], `${path}[${i}]`));
+      124    1.1%  resolveTargetIdentity:17582 [lib/messages/active-representation.ts] tool: rawPart.tool,
+      122    1.1%  encode:16777 [lib/state/fingerprints.ts] if (!Object.prototype.hasOwnProperty.call(node, i)) {
+      112    1.0%  materializeCandidateActiveTable:19806 [lib/state/output-authority-candidate-render.ts] table.set(callID, materializeWithSelection({
+      104    1.0%  readOnce:46732 [lib/host/v2/policy-view.ts] unscoped = await core.view(sessionID, {
+       98    0.9%  encode:16789 [lib/state/fingerprints.ts] const keys = Object.keys(record).sort();
+       92    0.8%  tagged:16799 [lib/state/fingerprints.ts] return createHash3("sha256").update(`${tag}\x00${stableCanonicalJson(payload)}`, "utf8").d
+       88    0.8%  buildRawMessageIndexFresh:17516 [lib/messages/active-representation.ts] indexedParts.toolPairs.add(JSON.stringify([part.id, part.callID]));
+       84    0.8%  (anon):47784 [lib/host/v2/policy-event.ts] const view = await core.view(sessionID, { presented: false, boundary: "latest" });
+       83    0.8%  resolveTargetIdentity:17562 [lib/messages/active-representation.ts] const located = raw.toolsByCallId.get(callID);
+non-ICM near leaf:
+      439    4.0%  runLoop@effect.js:476
+      366    3.4%  evaluate@effect.js:425
+      306    2.8%  runInAsyncScope@node:async_hooks:207
+      297    2.7%  (anon)@SchemaAST.js:2093
+      267    2.5%  generatorResume@?:1
+      267    2.4%  map@?:1
+      252    2.3%  (anon)@SchemaAST.js:1679
+      246    2.3%  next@?:1
+      233    2.1%  (anon)@a4-icm.test.ts:151
+      183    1.7%  (anon)@sqlite.bun.ts:33
