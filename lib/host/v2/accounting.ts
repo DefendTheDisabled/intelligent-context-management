@@ -322,10 +322,14 @@ export function createIcmV2Accounting(options: {
     const restoration = (slot: RecordsSession, prep: Preparation, view: CountingView, counter: OverflowTokenCounter, cut: Cut | undefined = prep.facts.reading) => {
         if (prep.fullViewRequired) return () => 0
         const facts = slot.accounting!
+        const due = pending(slot, cut, counter), inputs = prep.inputPrices.get(inputPriceKey(cut, counter))?.values
+        // ordpath2 4a: with no pending restoration and no priced applied-call input, every term of the pricer
+        // iterates an empty set, so it charges 0 for any messages and counts nothing; the view is not partitioned.
+        if (!due.length && !inputs?.length) return () => 0
         const partition = applicationPartition(view.messages, cut)
-        return restorationPricer({ pending: pending(slot, cut, counter), facts, counter,
+        return restorationPricer({ pending: due, facts, counter,
             strict: strictQuotes.has(counter),
-            inputs: prep.inputPrices.get(inputPriceKey(cut, counter))?.values, reading: cut as Reading | undefined,
+            inputs, reading: cut as Reading | undefined,
             anchorMessageID: partition.anchorMessageId, covered: view.anchorIndex < 0 ? null : partition.preAnchorMessageIds })
     }
     const counterBody = (slot: RecordsSession, counter: OverflowTokenCounter): OrdinaryBodyCounterDescriptor | null => {

@@ -106,6 +106,45 @@ test("1a instrument calibration: the same comparison reports a counted form whos
     assert.ok(lines.some((line) => line.startsWith(".contextAwareness.lastTokenCount:")), lines.join("\n"))
 })
 
+// ordpath2 4a: with no pending restoration and no priced applied-call input, the restoration charge is 0 and
+// the view is not partitioned. First, the premise, on the unchanged pricer.
+test("4a premise: the restoration pricer charges exactly 0, and counts nothing, with nothing pending and no priced input", async () => {
+    const { t, sent, sources } = await shellAfterAnchor(null, "RAW ".repeat(50))
+    await t.accounting.project({ ...t.f, assistantMessageID: id("next"), attempt: 0, request: sent, sources })
+    const view = t.accounting.getFrame(SESSION)!.view
+    const { restorationPricer } = await import("../lib/host/v2/restoration-pricing")
+    const throwing = { kind: "throwing", count: () => { throw new Error("counted") }, countBatch: () => { throw new Error("counted") } } as any
+    const strictly = { kind: "strict", count: () => { throw new Error("counted") }, countBatch: () => { throw new Error("counted") } } as any
+    const views = [view.messages, view.messages.slice(0, view.anchorIndex + 1), []]
+    for (const messages of views) for (const inputs of [undefined, []]) for (const covered of [null, new Set(messages.map((m) => m.info.id))])
+        for (const [counter, strict] of [[throwing, false], [strictly, true]] as const) {
+            const charge = restorationPricer({ pending: [], inputs, facts: t.slot.accounting!, counter, strict, covered,
+                reading: t.f.reading, anchorMessageID: t.f.reading?.assistantMessageID ?? null })
+            assert.equal(charge(messages), 0)
+        }
+    // Not vacuous: one pending row target, or one priced input that grew, is charged.
+    const chars = { kind: "chars", count: (text: string) => text.length, countBatch: (texts: string[]) => texts.reduce((n, s) => n + s.length, 0) } as any
+    const row = view.messages[view.anchorIndex]
+    assert.ok(restorationPricer({ pending: [{ revision: 9, targets: [{ messageID: row.info.id, field: "row" }], carriers: [] }],
+        facts: t.slot.accounting!, counter: chars, covered: null, anchorMessageID: null })(view.messages) > 0)
+    const call = view.messages.flatMap((m) => m.parts.flatMap((p: any) => p.type === "tool" ? [{ messageID: m.info.id, callID: p.callID }] : []))[0]
+    assert.ok(call, "the view carries a tool call")
+    assert.ok(restorationPricer({ pending: [], inputs: [{ ...call, assumed: 0 }], facts: t.slot.accounting!, counter: chars,
+        covered: null, anchorMessageID: null })(view.messages) > 0)
+})
+
+test("4a: an ordinary projection's restoration charge is 0 without partitioning or reading the view", async () => {
+    const t = await setup()
+    const tail = canonical("user", id("tail"), [{ type: "text", text: "ordinary user text after the reading" }])
+    await t.project([t.a, t.b, t.r, tail])
+    const frame = t.accounting.getFrame(SESSION)!
+    assert.equal((t.slot.accounting!.restorations ?? []).length, 0)
+    let touched = false
+    const probe = new Proxy(frame.view.messages, { get(target, key, receiver) { touched = true; return Reflect.get(target, key, receiver) } })
+    assert.equal(frame.restoration(probe), 0)
+    assert.equal(touched, false, "nothing to restore: the charge does not walk the view")
+})
+
 /** Records the request's view each time the projection reads `config.contextAwareness` (bind, kernel). */
 function probeViews(t: Awaited<ReturnType<typeof setup>>) {
     const seen: (CountingView | undefined)[] = [], original = t.config.contextAwareness
