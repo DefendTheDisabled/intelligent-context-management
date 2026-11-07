@@ -85,6 +85,8 @@ type Sample = {
   core: Record<string, number>; serializationCalls: number; note?: string
   /** S4: each timed hook call and selected Core span in this request, as [name, start offset ms, duration ms]. */
   timeline?: [string, number, number][]
+  /** D3 timer fix: ICM's own hook promises, from call to settlement (Core may stop waiting earlier). */
+  own?: Record<string, number>
 }
 type State = {
   id: Session.ID; plan: SessionPlan; index: number; samples: Sample[]; active?: Sample; requested: number
@@ -99,6 +101,8 @@ const names = new Map<string, { n: number; ms: number }>()
 const hookLog: { at: number; session: string; hook: string; ms: number }[] = []
 const hookErrors: { at: number; session: string; hook: string; ms: number; name?: string; message: string; stack: string }[] = []
 const ownsLog: { at: number; session: string; ms: number; answer?: unknown }[] = []
+// D3 timer fix: ICM's own hook promises timed to settlement, wrapped where ICM hands them to the plugin context.
+const ownLog: { at: number; session: string; hook: string; ms: number }[] = []
 const toolLog: { session: string; ms: number; tool: string; attrs?: Record<string, unknown> }[] = []
 const loop: { at: number; ms: number }[] = []
 const memory: { at: number; rss: number; heap: number }[] = []
@@ -503,7 +507,38 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
       if (arm === "icm") {
         const packet = env.A4_PACKET!
         const mod = yield* Effect.promise(() => import(pathToFileURL(path.join(packet, "server.js")).href))
-        const definition = PluginPromise.fromPromise(mod.default)
+        // D3 timer fix: Core times out preRender (and can stop waiting for others) while ICM's promise keeps
+        // running on the same event loop. Time ICM's own promises to settlement, as `own.<hook>` and
+        // `own.session.<event>`, beside the Core-waited `owner.<hook>` timers. Session ID from the first argument.
+        const ownTimed = (name: string, fn: (...a: unknown[]) => unknown) => (...args: unknown[]) => {
+          const sid = (args[0] as { sessionID?: string } | undefined)?.sessionID
+          const s = sid ? states.get(sid)?.active : undefined, start = now()
+          const settle = () => {
+            const ms = now() - start
+            ownLog.push({ at: start, session: sid ?? "?", hook: name, ms })
+            if (s) { (s.own ??= {})[name] = (s.own[name] ?? 0) + ms; (s.timeline ??= []).push([`own.${name}`, Math.round(start - s.start), Math.round(ms)]) }
+          }
+          let result: unknown
+          try { result = fn(...args) } catch (error) { settle(); throw error }
+          return Promise.resolve(result).finally(settle)
+        }
+        const wrapContext = (context: Record<string, unknown>) => new Proxy(context, { get(target, key, receiver) {
+          if (key !== "register") return Reflect.get(target, key, receiver)
+          return (input: { hooks?: Record<string, unknown> }) => (target.register as Function).call(target, { ...input,
+            hooks: Object.fromEntries(Object.entries(input.hooks ?? {}).map(([n, f]) => [n, typeof f === "function" ? ownTimed(n, f as never) : f])) })
+        } })
+        const wrapSession = (session: Record<string, unknown>) => new Proxy(session, { get(target, key, receiver) {
+          if (key !== "hook") return Reflect.get(target, key, receiver)
+          return (name: string, cb: (...a: unknown[]) => unknown) => (target.hook as Function).call(target, name, ownTimed(`session.${name}`, cb))
+        } })
+        const wrapCtx = (ctx: Record<string, unknown>) => new Proxy(ctx, { get(target, key, receiver) {
+          const value = Reflect.get(target, key, receiver)
+          if (key === "context" && value && typeof value === "object") return wrapContext(value as Record<string, unknown>)
+          if (key === "session" && value && typeof value === "object") return wrapSession(value as Record<string, unknown>)
+          return value
+        } })
+        const icmDefinition = mod.default as { setup(ctx: unknown): unknown }
+        const definition = PluginPromise.fromPromise({ ...icmDefinition, setup: (ctx: unknown) => icmDefinition.setup(wrapCtx(ctx as Record<string, unknown>)) } as never)
         yield* plugins.activate([{ id: definition.id, revision: "a4", effect: definition.effect }, ...extras])
       } else if (arm === "noop" || arm === "noopctx") {
         // noopctx: the same empty owner plus an empty session context hook, so Core's refusal barrier
@@ -827,6 +862,8 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
   out.db = Object.fromEntries([...dbStats].sort((a, b) => b[1].ms - a[1].ms))
   out.spans = Object.fromEntries([...names].sort((a, b) => b[1].ms - a[1].ms))
   out.hooks = Object.fromEntries([...new Set(hookLog.map((h) => h.hook))].map((h) => [h, stats(hookLog.filter((x) => x.hook === h).map((x) => x.ms))]))
+  ;(out as Record<string, unknown>).ownHooks = Object.fromEntries([...new Set(ownLog.map((h) => h.hook))].map((h) => [h, stats(ownLog.filter((x) => x.hook === h).map((x) => x.ms))]))
+  ;(out as Record<string, unknown>).ownLog = ownLog
   out.owns = { stats: stats(ownsLog.map((o) => o.ms)), over50: ownsLog.filter((o) => o.ms > 50).length, n: ownsLog.length, answers: ownsLog.slice(0, 5), log: ownsLog }
 out.tools = toolLog
   out.hookErrors = hookErrors

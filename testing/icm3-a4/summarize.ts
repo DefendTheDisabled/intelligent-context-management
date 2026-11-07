@@ -31,6 +31,14 @@ const v2Rows = (file: string, j: any): Row[] => {
     for (const [k, v] of Object.entries(s.counts ?? {})) if (k.startsWith("db") ) m[`n.${k}`] = v as number
     m.bytes = s.bytes ?? NaN
     m.coreNonIcm = m.wall - m.icmHooks
+    // D3 timer fix: ICM's own promises to settlement (present on results from harness a27d1f26+1 on).
+    // icmOwn sums the owner hooks and ICM's own context callback; continuation is ICM work in an owner
+    // hook that ran on after Core stopped waiting for it.
+    if (s.own) {
+      for (const [k, v] of Object.entries(s.own)) m[`own.${k}`] = v as number
+      m.icmOwn = ["preRender", "project", "floor", "prepared", "session.context"].reduce((a, k) => a + ((s.own as any)[k] ?? 0), 0)
+      m.continuation = ["preRender", "project", "floor", "prepared"].reduce((a, k) => a + Math.max(0, ((s.own as any)[k] ?? 0) - (icm[`owner.${k}`] ?? 0)), 0)
+    }
     const kind = String(s.kind ?? "")
     const state = i === 0 ? "cold" : icm["owner.floor"] ? "floor" : kind.endsWith(":withhold") ? "live" : kind.endsWith(":postlive") ? "postlive" : kind.endsWith(":manage") ? "manage" : kind.endsWith(":phase") ? "phase" : "ordinary"
     rows.push({ state, metrics: m, run: j.runID ?? file })
@@ -87,7 +95,7 @@ for (const [label, rows] of Object.entries(groups)) {
 }
 if (jsonOut) writeFileSync(jsonOut, JSON.stringify({ meta, out, variance }, null, 1))
 const f = (x: number | null) => (x === null ? "-" : x >= 100 ? x.toFixed(0) : x.toFixed(1))
-const show = ["icmHooks", "icm", "transform", "owner.preRender", "plugin.icm.context", "owner.project", "owner.floor", "owner.prepared", "wall", "loadInclusive", "presentation", "coreConversion", "preparationInclusive", "serialization", "settleStaleTools", "bytes", "tool.compress", "tool.execute-management"]
+const show = ["icmHooks", "icmOwn", "continuation", "own.preRender", "icm", "transform", "owner.preRender", "plugin.icm.context", "owner.project", "owner.floor", "owner.prepared", "wall", "loadInclusive", "presentation", "coreConversion", "preparationInclusive", "serialization", "settleStaleTools", "bytes", "tool.compress", "tool.execute-management"]
 for (const [label, states] of Object.entries(out)) {
   console.log(`\n### ${label}`)
   for (const [state, ms] of Object.entries(states)) {
