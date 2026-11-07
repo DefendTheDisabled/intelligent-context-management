@@ -265,9 +265,11 @@ export function createIcmV2Floor(options: Accounting & {
     reprojectionMs?: number
     /** Cost fix D3 P1: called by observe, just before `applied`, for an accepted own commit that is withholding
      * only (see withholdingOnly), with the receipt view, the commit's own created and retired record IDs and its records (the
-     * receipt view carries no record bodies; these are the bodies Core accepted for exactly those IDs). */
+     * receipt view carries no record bodies; these are the bodies Core accepted for exactly those IDs). `offer` is the
+     * matched offer's request: Core's preparation identity (assistant row and attempt) its frame was built for. */
     ownWithholding?: (sessionID: string, revision: number, view: View,
-        own: { readonly created: ReadonlySet<string>; readonly retired: ReadonlySet<string>; readonly records: readonly CoreRecord[] }) => void
+        own: { readonly created: ReadonlySet<string>; readonly retired: ReadonlySet<string>; readonly records: readonly CoreRecord[] },
+        offer: { readonly assistantMessageID: string; readonly attempt: number }) => void
 }): IcmV2Floor {
     const { config, logger, getSlot } = options, clock = options.now ?? (() => performance.now())
     const state = options.state ?? ((slot: RecordsSession) => slot.floor ??= { offers: [] })
@@ -687,7 +689,8 @@ export function createIcmV2Floor(options: Accounting & {
             // this commit's own; `applied` then keeps that proof for this revision alone.
             if (options.ownWithholding && floorBatchWithholdingOnly(batch, commit, view))
                 options.ownWithholding(sessionID, commit.revision, view, { created: new Set(batch.batch.records.map((record) => record.id)),
-                    retired: new Set(batch.batch.retire ?? []), records: batch.batch.records })
+                    retired: new Set(batch.batch.retire ?? []), records: batch.batch.records },
+                    { assistantMessageID: offer.assistantMessageID, attempt: offer.attempt })
             options.applied(sessionID as any, batch.plan, commit.revision)
             options.adoptFloor(sessionID, installable ? actual?.effects.acceptedInstallation ?? batch.installation : undefined, actual?.delta ?? commit.delta, commit.revision)
             if (batch.products) {

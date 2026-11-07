@@ -10,6 +10,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { createWithholdingRecovery, setOwnRecoveryQualificationForTests } from "../lib/host/v2/withholding-recovery"
+import { plantSettleForTests } from "../lib/host/v2/driver-services"
 import { processRetentionBudget, retainedReadEstimate, setRecoveryRetainCapForTests } from "../lib/host/v2/recovery-retention"
 import { ICM_RECORD_META_VERSION } from "../lib/host/v2/records/meta"
 import { IcmV2UnloadedBody, plantLateReadForTests } from "../lib/host/v2/row-index"
@@ -44,7 +45,12 @@ async function session(fixture: Parameters<typeof createA3Fixture>[0] = {}, seed
 
 /** A management-phase request whose new large output needs the floor, with no staged queue: the floor commits
  * withholding only. Returns what the re-preparation (the request Core prepares again) read and published. */
-async function floorRequest(h: Fixture, tag: string, hooks: { beforeRender?: (h: Fixture) => Promise<void> | void; beforeFloor?: (h: Fixture) => Promise<void> | void } = {}) {
+type Step = Awaited<ReturnType<Fixture["prepare"]>>
+async function floorRequest(h: Fixture, tag: string, hooks: { beforeRender?: (h: Fixture) => Promise<void> | void; beforeFloor?: (h: Fixture) => Promise<void> | void
+    /** The step whose projection the floor runs on (default: the request's own preparation). */
+    step?: (h: Fixture, before: Step) => Promise<Step>
+    /** The preparation Core runs again after the floor (default: this request's row, attempt 0). */
+    again?: { row: string; attempt: number } } = {}) {
     await h.complete(`msg_${tag}_large`, undefined, [tool(`call_${tag}`, "recoverable output ".repeat(40000))])
     h.window(40000)
     h.state().contextAwareness.managementPhaseActive = true
@@ -59,7 +65,7 @@ async function floorRequest(h: Fixture, tag: string, hooks: { beforeRender?: (h:
     assert.equal(before.projection.overTrigger, true)
     const held = h.services.heldRecoveryCandidate(h.sid)
     await hooks.beforeFloor?.(h)
-    const outcome = await h.floor(before)
+    const outcome = await h.floor(hooks.step ? await hooks.step(h, before) : before)
     assert.equal(outcome.floor.accepted, "commit", `the floor committed: ${JSON.stringify(outcome)}`)
     assert.equal(h.state().stagedOps.length, 0, "no staged queue: the commit is withholding only")
     let reads = 0
@@ -69,7 +75,7 @@ async function floorRequest(h: Fixture, tag: string, hooks: { beforeRender?: (h:
         try { return await preRender(...args) } finally { reads += historyReads(h) - start }
     }
     const logsBefore = h.logs.length
-    try { await h.prepare(`msg_${tag}_floor`, 0, { promote: false, finish: false }) } finally { accounting.preRender = preRender }
+    try { await h.prepare(hooks.again?.row ?? `msg_${tag}_floor`, hooks.again?.attempt ?? 0, { promote: false, finish: false }) } finally { accounting.preRender = preRender }
     const logs = h.logs.slice(logsBefore)
     assert.ok(h.state().overflowWithheldCallIds.has(`call_${tag}`), "the floor withheld the large output")
     return { held, reads, qualified: logs.some((log) => log.message === QUALIFIED),
@@ -405,11 +411,11 @@ test("D3 review S2: recovery that owes a retirement (the own target's parent abs
         getSlot: () => slot, value: (async () => { throw new Error("unused") }) as any, changed() {} })
     const earlier = { revision: 8, owner: "icm", enrolledSeq: 1, fork: null, rows: [], commits: [] }
     // The retained read maps no message: the own withholding's parent is absent, so the recovery plan retires it.
-    const candidate: any = { slot, captured: "log:1", model: { providerID: "p", id: "m" },
+    const candidate: any = { slot, captured: "log:1", model: { providerID: "p", id: "m" }, origin: { assistantMessageID: "msg_req", attempt: 0 },
         read: { lateMiss: () => false, basis: { revision: 8, handoverBoundary: null, view: { ...earlier, records: [] },
             mapped: { messages: [], rowByID: new Map(), bySeq: new Map(), shells: new Map() }, policyGraph: { graph: slot.policy.outputAuthority, regions: slot.policy.manage.regionRevisions } } } }
     recovery.qualifyOwn("ses_p2_owed" as any, 9, { ...earlier, revision: 9, records: [own] } as any,
-        { created: new Set(["icm_wh_own"]), retired: new Set(), records: [own.record as any] }, candidate)
+        { created: new Set(["icm_wh_own"]), retired: new Set(), records: [own.record as any] }, candidate, { assistantMessageID: "msg_req", attempt: 0 })
     assert.equal(logs.find((log) => log.message === DECLINED)?.data?.reason, "recovery owed")
     assert.equal(logs.some((log) => log.message === QUALIFIED), false)
     assert.equal(recovery.qualification("ses_p2_owed"), undefined, "nothing published")
@@ -427,16 +433,121 @@ test("D3 P2: the census declines an earlier live callback-region withholding tha
     const recovery = createWithholdingRecovery({ context: {} as any, config: deepCloneConfig(defaultConfig), logger,
         getSlot: () => slot, value: (async () => { throw new Error("unused") }) as any, changed() {} })
     const earlier = { revision: 8, owner: "icm", enrolledSeq: 1, fork: null, rows: [], commits: [] }
-    const candidate: any = { slot, captured: "log:1", model: { providerID: "p", id: "m" },
+    const candidate: any = { slot, captured: "log:1", model: { providerID: "p", id: "m" }, origin: { assistantMessageID: "msg_req", attempt: 0 },
         read: { lateMiss: () => false, basis: { revision: 8, handoverBoundary: null, view: { ...earlier, records: [] },
             mapped: { messages: [], rowByID: new Map(), bySeq: new Map(), shells: new Map() }, policyGraph: { graph: {}, regions: {} } } } }
     const reason = (records: object[]) => {
         logs.length = 0
         recovery.qualifyOwn("ses_p2_unit" as any, 9, { ...earlier, revision: 9, records } as any,
-            { created: new Set(["icm_wh_own"]), retired: new Set(), records: [ownRecord.record as any] }, candidate)
+            { created: new Set(["icm_wh_own"]), retired: new Set(), records: [ownRecord.record as any] }, candidate, { assistantMessageID: "msg_req", attempt: 0 })
         return logs.find((log) => log.message === DECLINED)?.data?.reason
     }
     assert.equal(reason([callback, ownRecord]), "earlier live withholding")
     assert.notEqual(reason([ownRecord]), "earlier live withholding", "control: the own record alone passes the census")
     assert.equal(reason([{ ...callback, meta: undefined, record: { ...callback.record, meta: undefined } }, ownRecord]), "unproved record kind")
+})
+
+/** Captures the real render's arguments (the services' reconcile) for replays, and optionally replays it right after
+ * the first render under another request's assistant row, as a deferred tool capture outside the context queue can. */
+function captureRender(h: Fixture, replayAs?: string) {
+    const services = h.services as any, reconcile = services.reconcile
+    let args: any[] | undefined
+    services.reconcile = async (...call: any[]) => {
+        const first = args === undefined
+        args ??= call
+        const result = await reconcile(...call)
+        if (first && replayAs) await reconcile({ ...call[0], assistantMessageID: replayAs }, ...call.slice(1))
+        return result
+    }
+    return {
+        replay: (assistantMessageID: string) => reconcile({ ...args![0], assistantMessageID }, ...args!.slice(1)),
+        restore: () => { services.reconcile = reconcile },
+    }
+}
+
+test("D3 recheck R3: another request's retained read never qualifies this request's floor receipt (both orders)", async () => {
+    const budget = processRetentionBudget()
+    for (const order of ["before-project", "after-project"] as const) {
+        assert.equal(budget.usedBytes, 0, `${order}: nothing charged at start`)
+        const h = await session()
+        // B's render (another assistant row of the same session, model and record revision) replaces A's read
+        // either before A's project binds it, or after (before A's floor).
+        const render = captureRender(h, order === "before-project" ? "msg_r3_other" : undefined)
+        try {
+            const logsBefore = h.logs.length
+            const r = await floorRequest(h, "r3", { beforeFloor: order === "after-project" ? () => render.replay("msg_r3_other") : undefined })
+            const retained = h.logs.slice(logsBefore).filter((log) => log.message === "ICM recovery candidate retained")
+            assert.equal(retained.length, 2, `${order}: premise: both A's and B's renders retained a read`)
+            assert.equal(r.held, true)
+            assert.equal(r.qualified, false, `${order}: B's read with A's receipt does not qualify`)
+            assert.equal(r.declined, "foreign request")
+            assert.ok(r.reads > 0, `${order}: recovery reads for itself (the ordinary path)`)
+            assert.ok(r.qualification, `${order}: and still qualifies the coordinator`)
+            assert.equal(r.heldAfter, false, `${order}: adoption consumed (and released) the foreign read`)
+        } finally { render.restore(); await h.close() }
+        assert.equal(budget.usedBytes, 0, `${order}: every reservation returned`)
+    }
+})
+
+test("D3 recheck R3: a held read bound to one preparation never qualifies another attempt's or a later row's floor", async () => {
+    const budget = processRetentionBudget()
+    const frame = (assistantMessageID: string, attempt: number) => async (h: Fixture, before: Step): Promise<Step> => {
+        // Core prepares this request again (another attempt) or a later round (a new assistant row) without a new
+        // render, so the held read is still the first preparation's, bound to (msg_r3a_floor, 0) at its project.
+        const projection = await h.core.drive.project({ ...before.f, revision: h.core.drive.snapshot().revision,
+            assistantMessageID: assistantMessageID as any, attempt, request: before.request, sources: before.sources })
+        assert.ok(projection, "the other preparation projected")
+        return { ...before, projection }
+    }
+    for (const arm of ["other-attempt", "new-row"] as const) {
+        const h = await session()
+        try {
+            const r = await floorRequest(h, "r3a", arm === "other-attempt"
+                ? { step: frame("msg_r3a_floor", 1), again: { row: "msg_r3a_floor", attempt: 1 } }
+                : { step: frame("msg_r3a_next", 0), again: { row: "msg_r3a_next", attempt: 0 } })
+            assert.equal(r.held, true, `${arm}: premise: the first preparation's read is held`)
+            assert.equal(r.qualified, false, `${arm}: a read bound to another preparation does not qualify`)
+            assert.equal(r.declined, "foreign request")
+            assert.ok(r.reads > 0 && r.qualification, `${arm}: the ordinary path qualifies instead`)
+            assert.equal(r.heldAfter, false)
+        } finally { await h.close() }
+        assert.equal(budget.usedBytes, 0, `${arm}: every reservation returned`)
+    }
+})
+test("D3 recheck R1: settlement releases only the read it saw: a newer read published during settlement stays held; a failed settlement releases its own", async () => {
+    const budget = processRetentionBudget()
+    assert.equal(budget.usedBytes, 0)
+    for (const arm of ["newer", "throws"] as const) {
+        const h = await session()
+        const render = captureRender(h)
+        let entered!: () => void, resume!: () => void
+        const reached = new Promise<void>((done) => { entered = done }), gate = new Promise<void>((done) => { resume = done })
+        try {
+            h.state().contextAwareness.managementPhaseActive = true
+            const a = await h.prepare("msg_r1_a", 0, { finish: false })
+            assert.equal(h.services.heldRecoveryCandidate(h.sid), true, `${arm}: premise: A's read is held`)
+            const heldA = budget.usedBytes
+            plantSettleForTests(async () => { entered(); if (arm === "throws") throw new Error("planted settlement failure"); await gate })
+            const settling = h.services.settle!(a.f)
+            await reached
+            if (arm === "throws") {
+                await assert.rejects(settling, /planted settlement failure/)
+                assert.equal(h.services.heldRecoveryCandidate(h.sid), false, "a failed settlement releases the read it saw")
+                assert.equal(budget.usedBytes, 0)
+                continue
+            }
+            // While settlement is suspended, a newer render of this session publishes B (releasing A).
+            const logsBefore = h.logs.length
+            await render.replay("msg_r1_b")
+            const retainedB = h.logs.slice(logsBefore).find((log) => log.message === "ICM recovery candidate retained")
+            assert.ok(retainedB, "premise: B's render retained its read")
+            const estimateB = (retainedB.data as { estimate: number }).estimate
+            assert.ok(heldA > 0 && budget.usedBytes === estimateB, "A's bytes were returned and B's are charged")
+            resume()
+            await settling
+            assert.equal(h.services.heldRecoveryCandidate(h.sid), true, "settlement did not release B, a read it never saw")
+            assert.equal(budget.usedBytes, estimateB, "and B stays charged")
+        } finally { plantSettleForTests(undefined); resume(); render.restore(); await h.close() }
+        assert.equal(budget.usedBytes, 0, `${arm}: disposal returned every reservation`)
+    }
 })

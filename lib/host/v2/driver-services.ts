@@ -207,6 +207,14 @@ async function operationsSurvive(
     return operations.map(survives)
 }
 
+let settlePlant: ((sessionID: string) => Promise<void> | void) | undefined
+/** Test-only (recheck R3/R1): run at the start of a preparation's settlement, after it notes the read it may
+ * release, so a test can suspend or fail settlement at a known point without an application held. */
+export function plantSettleForTests(plant?: (sessionID: string) => Promise<void> | void): void {
+    if (!testFreezeActive()) throw new Error("plantSettleForTests is test-only")
+    settlePlant = plant
+}
+
 /** Real-service composition only. No owner registration, request cache, second accounting
  * arithmetic, policy-clock proxy, independently authored Core write or notice producer.
  *
@@ -400,12 +408,13 @@ export function createIcmV2DriverServices(options: {
     }
     const floor = createIcmV2Floor({ ...kernel, context, getSlot, config, logger, select, applied,
         publicationFence: withholding.publicationFence, reprojectionMs: options.floorReprojectionMs,
-        ownWithholding(id, revision, view, own) {
+        ownWithholding(id, revision, view, own, offer) {
             advancedOwn.delete(id)
             if (restoreSelection.advanceOwn(id as Session.ID, revision, view, own)) advancedOwn.set(id, revision)
             // D3 P2: qualify recovery from the render's retained read; consumed here whether or not it qualifies.
+            // Recheck R3: only the matched offer's own request's read qualifies (qualifyOwn compares origins).
             const candidate = dropCandidate(id)
-            if (candidate) withholding.qualifyOwn(id as Session.ID, revision, view, own, candidate)
+            if (candidate) withholding.qualifyOwn(id as Session.ID, revision, view, own, candidate, offer)
         } })
     const floorCensusAt = (sessionID: string, revision: number, assistantMessageID?: string) => floor.facts(sessionID)?.acceptedReceipts
         .filter((receipt) => receipt.revision <= revision &&
@@ -418,7 +427,7 @@ export function createIcmV2DriverServices(options: {
         // Recheck R1: the identity witness is the reservation's release function, not the candidate, so the
         // read itself is not kept reachable across the await after another release point has dropped it.
         const stale = recoveryCandidates.get(facts.sessionID)?.release
-        try { await settleOnce(facts) } finally {
+        try { await settlePlant?.(facts.sessionID); await settleOnce(facts) } finally {
             if (stale && recoveryCandidates.get(facts.sessionID)?.release === stale) dropCandidate(facts.sessionID)
         }
     }
@@ -494,6 +503,12 @@ export function createIcmV2DriverServices(options: {
         await kernel.prepared(input)
     }
     const project: OwnerHooks["project"] = async (input) => {
+        // Recheck R3: bind the held read's attempt here, once. `project` is the first hook after the render that
+        // carries Core's preparation identity (assistant row and attempt); a read taken by another request's render
+        // (a different row) is never bound, and a bound one never changes, so it matches only its own floor offer.
+        const held = recoveryCandidates.get(input.sessionID)
+        if (held && held.origin.attempt === undefined && held.origin.assistantMessageID === input.assistantMessageID)
+            recoveryCandidates.set(input.sessionID, { ...held, origin: { assistantMessageID: held.origin.assistantMessageID, attempt: input.attempt } })
         const result = await kernel.project(input)
         const frame = kernel.getFrame(input.sessionID)
         if (frame?.request === input.request && frame.projection) {
@@ -565,7 +580,10 @@ export function createIcmV2DriverServices(options: {
             // `prepared` would raise peak heap outside the index budget (heap probe: about 205 MB at g5k).
             dropCandidate(event.sessionID)
             let captured: string | undefined
-            if (!refreshFigure && options.changes && options.changesRevision && !entry.accounting?.withholdingIDs?.size &&
+            // Recheck R3: the read's origin is this event's assistant row; without one it cannot be bound to a
+            // floor offer, so nothing is captured or held.
+            const origin = event.assistantMessageID
+            if (!refreshFigure && origin !== undefined && options.changes && options.changesRevision && !entry.accounting?.withholdingIDs?.size &&
                 rows?.published(event.sessionID)) {
                 try { captured = (await options.changesRevision({ sessionID: event.sessionID })).revision }
                 catch (error) { log.debug("ICM recovery capture unavailable; a floor in this request recovers by its own read", { error: String(error) }) }
@@ -651,7 +669,7 @@ export function createIcmV2DriverServices(options: {
                 if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy render was superseded")
                 fromRead(view, policy)
             }
-            if (captured !== undefined && view.indexed && getSlot(event.sessionID) === entry) {
+            if (captured !== undefined && origin !== undefined && view.indexed && getSlot(event.sessionID) === entry) {
                 // Review S3 and the director's ruling: an indexed read is not a partial one. Its estimated heap
                 // (fetched bodies plus a mapped skeleton a row) must be under the per-read cap, and reserving it
                 // must keep the process total under the shared ceiling; otherwise the floor recovers by its own read.
@@ -663,7 +681,7 @@ export function createIcmV2DriverServices(options: {
                 dropCandidate(event.sessionID)
                 const release = estimate <= cap ? reserveRetention(retention, estimate) : undefined
                 if (release) {
-                    recoveryCandidates.set(event.sessionID, { slot: entry, captured, read: view, model: facts.model, release })
+                    recoveryCandidates.set(event.sessionID, { slot: entry, captured, read: view, model: facts.model, origin: { assistantMessageID: origin }, release })
                     log.debug("ICM recovery candidate retained", { hydratedBytes, rows, estimate, processRetained: retention.usedBytes })
                 } else if (estimate > cap)
                     log.debug("ICM recovery candidate not retained; its read is over the per-read cap", { hydratedBytes, rows, estimate, cap })

@@ -58,6 +58,15 @@ export interface RecoveryCandidate {
     readonly captured: string
     readonly read: PolicyRead
     readonly model: PreRenderFacts["model"]
+    /** Recheck R3: the request whose render took this read, by Core's own preparation identity (the assistant row
+     * and attempt it gives project, floor and prepared). The render knows the row; the attempt is bound once, at
+     * that request's own `project`. A read whose origin is not the floor offer's exact request never qualifies. */
+    readonly origin: RecoveryOrigin
+}
+export interface RecoveryOrigin {
+    readonly assistantMessageID: string
+    /** Undefined until this request's `project` binds it; an unbound origin matches no floor offer. */
+    readonly attempt?: number
 }
 const modelKey = (facts: Pick<PreRenderFacts, "model">) => JSON.stringify([facts.model.providerID, facts.model.id])
 const scopeChanges = (change: Awaited<ReturnType<SessionChanges>>, boundary: number | null | undefined) =>
@@ -241,7 +250,7 @@ export function createWithholdingRecovery(options: {
          * Never throws: a declined optimization is never a failed floor outcome. */
         qualifyOwn(id: Session.ID, revision: number, receipt: View,
             own: { readonly created: ReadonlySet<string>; readonly retired: ReadonlySet<string>; readonly records: readonly CoreRecord[] },
-            candidate: RecoveryCandidate): boolean {
+            candidate: RecoveryCandidate, offer: { readonly assistantMessageID: string; readonly attempt: number }): boolean {
             const decline = (reason: string) => {
                 logger.forSession(id).debug("ICM withholding recovery not qualified from the floor's own commit; the next preparation reads", { reason, revision })
                 return false
@@ -250,6 +259,10 @@ export function createWithholdingRecovery(options: {
             try {
                 const slot = options.getSlot(id), basis = candidate.read.basis, earlier = basis.view
                 if (slot !== candidate.slot) return decline("lifetime")
+                // Recheck R3: the retained read must be the matched floor offer's own request (same assistant row,
+                // same bound attempt). Another request's read, or one whose attempt was never bound, declines.
+                if (candidate.origin.attempt === undefined || candidate.origin.assistantMessageID !== offer.assistantMessageID ||
+                    candidate.origin.attempt !== offer.attempt) return decline("foreign request")
                 if (qualified.has(id)) return decline("qualified") // an expected predecessor of none
                 if (own.retired.size || !own.created.size) return decline("not a first withholding")
                 if (candidate.read.lateMiss()) return decline("indexed miss")
