@@ -115,6 +115,33 @@ let ownSeq = 0, programEnd: number | undefined
 const ownPlant = (() => { const [kind, hook, value] = (env.A4_OWN_PLANT ?? "").split(":")
   return kind ? { kind, hook, value: Number(value) } : undefined })()
 let ownPlantCalls = 0
+// D3 heap probe (A4_HEAP_PROBE=1, probe runs only, never timing runs): a full GC and heap sample after ICM's own
+// context callback returns (a management render's retained read, P2, is then held) and when the request reaches
+// the fake provider (prepared has released it). Each sample first waits until the process row-index pool's
+// accounted bytes are stable (a finishing seed has published or been dropped), so a seed in flight is not
+// counted as either state. The harness itself keeps no reference to rows, requests or Core results.
+const heapProbe = env.A4_HEAP_PROBE === "1"
+const poolUsed = (): number => {
+  const pool = (globalThis as Record<symbol, any>)[Symbol.for("icm.coordination")]?.holder?.rowIndexPool // the coordination envelope
+  let total = 0
+  for (const member of pool?.members ?? []) total += member.used()
+  return total
+}
+const settledPool = async () => {
+  let last = poolUsed(), stable = 0
+  for (let n = 0; n < 80 && stable < 2; n++) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    const used = poolUsed()
+    stable = used === last ? stable + 1 : 0
+    last = used
+  }
+  return { poolUsed: last, settled: stable >= 2 }
+}
+const heapSample = async () => {
+  const pool = await settledPool()
+  Bun.gc(true)
+  return { ...pool, heap: heapStats().heapSize, heapUsed: process.memoryUsage().heapUsed, rss: process.memoryUsage().rss }
+}
 const toolLog: { session: string; ms: number; tool: string; attrs?: Record<string, unknown> }[] = []
 const loop: { at: number; ms: number }[] = []
 const memory: { at: number; rss: number; heap: number }[] = []
@@ -360,6 +387,7 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
     }
     if (request.body._tag !== "Uint8Array") return yield* Effect.die(new Error(`Unserialized ${request.body._tag}`))
     const s = state.active
+    if (heapProbe) ((s as any).heap ??= {}).ready = yield* Effect.promise(heapSample)
     s.ready = now()
     s.bytes = request.body.body.byteLength
     counters.requests++
@@ -496,7 +524,14 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
           const sid = current()?.id
           return timeEffect(sid, `dispatch.${name}`, (triggerGuarded as Function)(domain, name, event,
             (ownerInfo: { id: string } | undefined, run: Function) =>
-              guard(ownerInfo, (ev: unknown) => timeEffect(sid, `plugin.${ownerInfo?.id ?? "?"}.${name}`, run(ev) as Effect.Effect<void>))) as Effect.Effect<unknown>)
+              guard(ownerInfo, (ev: unknown) => {
+                const timedRun = timeEffect(sid, `plugin.${ownerInfo?.id ?? "?"}.${name}`, run(ev) as Effect.Effect<void>)
+                // D3 heap probe: outside every Core-budgeted owner hook (the plugin context hook is awaited).
+                return heapProbe && name === "context" && ownerInfo?.id === "icm" ? timedRun.pipe(Effect.tap(() => Effect.promise(async () => {
+                  const s = sample(sid ? states.get(sid) : undefined)
+                  if (s) ((s as any).heap ??= {}).context = await heapSample()
+                }))) : timedRun
+              })) as Effect.Effect<unknown>)
         })) as typeof hooks.triggerGuarded
 
       // ---- arm activation ----
