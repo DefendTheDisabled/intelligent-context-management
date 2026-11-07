@@ -8,6 +8,8 @@
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import v8 from "node:v8"
+import vm from "node:vm"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { createWithholdingRecovery, setOwnRecoveryQualificationForTests } from "../lib/host/v2/withholding-recovery"
 import { plantSettleForTests } from "../lib/host/v2/driver-services"
@@ -605,4 +607,97 @@ test("D3 recheck R1: settlement releases only the read it saw: a newer read publ
         } finally { plantSettleForTests(undefined); resume(); render.restore(); await h.close() }
         assert.equal(budget.usedBytes, 0, `${arm}: disposal returned every reservation`)
     }
+})
+
+/** A collectable-or-not witness: `--expose-gc` set at runtime, gc reached through a fresh context. */
+function collector() {
+    v8.setFlagsFromString("--expose-gc")
+    return vm.runInNewContext("gc") as () => void
+}
+test("D3 recheck R4: the current-hook marker holds no event: a large event stays collectable; prepared ends the hook; an unowned session stores nothing", async () => {
+    const gc = collector()
+    // deref() keeps its target for the current job, so collect across jobs without dereferencing.
+    const collect = async () => { for (let i = 0; i < 3; i++) { await new Promise((done) => setTimeout(done, 10)); gc() } }
+    const h = await session()
+    try {
+        // A large event, referenced only by the hook marker once this function returns.
+        const begin = (assistantMessageID: string, sessionID: string = h.sid) => {
+            const event = { sessionID, assistantMessageID, agent: "build", model: undefined, notices: { requestOnly: "allow", source: "user" },
+                tools: {}, system: [], tail: [], messages: [{ role: "user", content: [{ type: "text", text: "large preimage ".repeat(250_000) }] }] }
+            h.services.beginContext(event as any)
+            return new WeakRef(event)
+        }
+        const large = begin("msg_r4_large")
+        assert.equal(typeof h.services.currentContextHook(h.sid), "number", "premise: the hook began and is current")
+        await collect()
+        assert.equal(large.deref(), undefined, "the current hook's event (and its messages) is not retained")
+        assert.equal(typeof h.services.currentContextHook(h.sid), "number", "while the body-free marker stays current")
+        // A real request: its hook begins and its `prepared` ends it.
+        await h.prepare("msg_r4_open", 0, { finish: false })
+        assert.equal(typeof h.services.currentContextHook(h.sid), "number", "an unprepared request's hook is current")
+        await h.complete("msg_r4_open", 10800)
+        await h.prepare("msg_r4_done")
+        assert.equal(h.services.currentContextHook(h.sid), undefined, "prepared ended the hook")
+        // A session ICM does not own keeps nothing.
+        const native = begin("msg_r4_native", "ses_r4_native")
+        assert.equal(h.services.currentContextHook("ses_r4_native" as typeof h.sid), undefined, "no marker for a session without an ICM entry")
+        await collect()
+        assert.equal(native.deref(), undefined)
+    } finally { await h.close() }
+})
+test("D3 recheck 4 SH1: a stale render never releases the read a newer hook's render holds", async () => {
+    const budget = processRetentionBudget()
+    const h = await session()
+    const render = captureRender(h)
+    try {
+        h.state().contextAwareness.managementPhaseActive = true
+        await h.prepare("msg_sh1_warm", 0, { finish: false }); await h.complete("msg_sh1_warm", 10700)
+        const old = render.event("msg_sh1_old"), newer = render.event("msg_sh1_new")
+        h.services.beginContext(old)
+        h.services.beginContext(newer)
+        await render.render(newer)
+        assert.equal(h.services.heldRecoveryOrigin(h.sid), "msg_sh1_new", "premise: the newer hook's render holds its read")
+        const charged = budget.usedBytes, logsBefore = h.logs.length
+        // The older hook's render reaches its read entry only now, after B holds its read.
+        await render.render(old)
+        assert.equal(h.services.heldRecoveryOrigin(h.sid), "msg_sh1_new", "the stale render left the newer read in place")
+        assert.equal(budget.usedBytes, charged, "and its reservation charged")
+        assert.ok(h.logs.slice(logsBefore).some((log) => log.message === "ICM recovery candidate not retained" &&
+            (log.data as { reason?: string })?.reason === "stale context hook"), "the stale render published nothing, with its reason")
+    } finally { render.restore(); await h.close() }
+    assert.equal(budget.usedBytes, 0)
+})
+test("D3 recheck 4 SH2: every release and decline names its reason", async () => {
+    const h = await session()
+    try {
+        const r = await floorRequest(h, "sh2", { beforeFloor: (h) => {
+            // A newer hook of this session begins between the render and the floor's adoption.
+            h.services.beginContext({ sessionID: h.sid, assistantMessageID: "msg_sh2_hook" } as any)
+        } })
+        assert.equal(r.held, true, "premise: the floor request's render held its read")
+        const released = h.logs.filter((log) => log.message === "ICM recovery candidate released").map((log) => (log.data as { reason: string }).reason)
+        assert.ok(released.includes("released-by-hook-entry"), `the hook entry's release is named: ${released}`)
+        assert.equal(r.qualified, false)
+        assert.equal(r.declined, "no retained read", "the floor's commit found no read, and says so")
+        assert.ok(r.reads > 0 && r.qualification, "recovery took the ordinary path")
+    } finally { await h.close() }
+})
+test("D3 recheck R4: a render whose hook never began, after the last hook ended at prepared, publishes nothing", async () => {
+    const budget = processRetentionBudget()
+    const h = await session()
+    const render = captureRender(h)
+    try {
+        h.state().contextAwareness.managementPhaseActive = true
+        await h.prepare("msg_r4b_warm", 0, { finish: false }); await h.complete("msg_r4b_warm", 10700)
+        await h.prepare("msg_r4b_done"); await h.complete("msg_r4b_done", 10800)
+        assert.equal(h.services.currentContextHook(h.sid), undefined, "premise: prepared ended the last hook")
+        h.state().contextAwareness.managementPhaseActive = true
+        const never = render.event("msg_r4b_never")
+        await render.render(never) // no hook began for it: two missing markers are not an admitted hook
+        assert.equal(h.services.heldRecoveryCandidate(h.sid), false, "a render without a current hook publishes nothing")
+        h.services.beginContext(never)
+        await render.render(never)
+        assert.equal(h.services.heldRecoveryCandidate(h.sid), true, "control: the same render once its hook began holds its read")
+    } finally { render.restore(); await h.close() }
+    assert.equal(budget.usedBytes, 0)
 })
