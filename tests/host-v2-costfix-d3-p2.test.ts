@@ -312,12 +312,28 @@ test("D3 P2 ceiling: a second session's read is refused at the process retention
         assert.equal(a.services.heldRecoveryCandidate(a.sid), true, "premise: session A holds its read")
         const held = budget.usedBytes
         assert.ok(held > 0, "A's estimate is reserved in the process budget")
-        // The ceiling admits A's read with half as much again: B's read (same geometry) would take the total over it.
-        budget.ceilingBytes = Math.round(held * 1.5)
+        // Recheck MINOR: B's own estimate, from an identical calibration session under the default ceiling, so the
+        // ceiling can admit B alone and still refuse A's held read plus B's (cumulative pressure, not one oversized read).
+        const c = await session()
+        let estimateC: number
+        try {
+            const before = c.logs.length
+            const calibration = await floorRequest(c, "p2ceil")
+            assert.equal(calibration.held, true, "calibration: B's geometry alone is retained under the default ceiling")
+            estimateC = (c.logs.slice(before).find((log) => log.message === "ICM recovery candidate retained")!.data as { estimate: number }).estimate
+            await c.prepare("msg_p2ceil_floor", 0, { promote: false })
+        } finally { await c.close() }
+        assert.equal(budget.usedBytes, held, "the calibration session returned its bytes")
+        budget.ceilingBytes = held + estimateC - 1
         const logsBefore = b.logs.length
         const r = await floorRequest(b, "p2ceil")
         assert.equal(r.held, false, "B's read is refused at the ceiling")
-        assert.ok(b.logs.slice(logsBefore).some((log) => log.message === "ICM recovery candidate not retained; the process retention ceiling is reached"))
+        const refused = b.logs.slice(logsBefore).find((log) => log.message === "ICM recovery candidate not retained; the process retention ceiling is reached")
+        assert.ok(refused)
+        // Recheck MINOR: the refusal is cumulative pressure, not an individually oversized read. B alone fits.
+        const { estimate: estimateB } = refused.data as { estimate: number }
+        assert.ok(estimateB <= budget.ceilingBytes, "premise: B's read alone fits the ceiling")
+        assert.ok(held + estimateB > budget.ceilingBytes, "premise: A's held read plus B's exceeds it")
         assert.equal(r.qualified, false)
         assert.ok(r.reads > 0, "B's floor recovers by its own read (the ordinary path)")
         assert.ok(r.qualification, "and still qualifies")
@@ -331,6 +347,37 @@ test("D3 P2 ceiling: a second session's read is refused at the process retention
         assert.ok(budget.usedBytes > 0)
     } finally { budget.ceilingBytes = ceiling; await b.close(); await a.close() }
     assert.equal(budget.usedBytes, 0, "disposal returned every held read's bytes")
+})
+
+test("D3 recheck R0: overlapping renders of one session never orphan a reservation", async () => {
+    const budget = processRetentionBudget()
+    assert.equal(budget.usedBytes, 0, "every earlier test's held reads were returned to the process budget")
+    const h = await session()
+    try {
+        h.state().contextAwareness.managementPhaseActive = true
+        // Two renders of the same session overlap, as a deferred tool capture replaying outside the context queue
+        // can: both start (each drops the then-held candidate, none) before either publishes.
+        const services = h.services as any, reconcile = services.reconcile
+        let overlapped = false
+        services.reconcile = async (...args: any[]) => {
+            services.reconcile = reconcile
+            overlapped = true
+            const [first] = await Promise.all([reconcile(...args), reconcile(...args)])
+            return first
+        }
+        const logsBefore = h.logs.length
+        try { await h.prepare("msg_p2_r0", 0, { finish: false }) } finally { services.reconcile = reconcile }
+        assert.equal(overlapped, true)
+        const retained = h.logs.slice(logsBefore).filter((log) => log.message === "ICM recovery candidate retained")
+        assert.equal(retained.length, 2, "premise: both overlapping renders reserved and published a read")
+        assert.equal(h.services.heldRecoveryCandidate(h.sid), true)
+        assert.equal(budget.usedBytes, (retained.at(-1)!.data as { estimate: number }).estimate,
+            "only the read that is held stays charged: the replaced one returned its bytes")
+        h.services.invalidateSelection(h.sid)
+        assert.equal(h.services.heldRecoveryCandidate(h.sid), false)
+        assert.equal(budget.usedBytes, 0, "after every candidate is dropped, nothing stays charged")
+    } finally { await h.close() }
+    assert.equal(budget.usedBytes, 0)
 })
 
 test("D3 P2 measure: the retained-read estimate tracks the A4 heap probe within 15%", () => {

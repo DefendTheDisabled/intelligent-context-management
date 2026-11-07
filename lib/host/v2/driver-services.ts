@@ -415,9 +415,11 @@ export function createIcmV2DriverServices(options: {
         // (an error, an interruption) never reaches it. This session's next preparation releases the
         // candidate an earlier render left, once the floor adoption below (its only consumer: the
         // floor request's own re-preparation) has run. Identity-guarded, so it never drops a newer one.
-        const stale = recoveryCandidates.get(facts.sessionID)
+        // Recheck R1: the identity witness is the reservation's release function, not the candidate, so the
+        // read itself is not kept reachable across the await after another release point has dropped it.
+        const stale = recoveryCandidates.get(facts.sessionID)?.release
         try { await settleOnce(facts) } finally {
-            if (stale && recoveryCandidates.get(facts.sessionID) === stale) dropCandidate(facts.sessionID)
+            if (stale && recoveryCandidates.get(facts.sessionID)?.release === stale) dropCandidate(facts.sessionID)
         }
     }
     const settleOnce = async (facts: PreRenderFacts) => {
@@ -655,6 +657,10 @@ export function createIcmV2DriverServices(options: {
                 // must keep the process total under the shared ceiling; otherwise the floor recovers by its own read.
                 const hydratedBytes = view.hydratedBytes ?? Infinity, rows = view.rawMessages.length
                 const estimate = retainedReadEstimate(hydratedBytes, rows), cap = recoveryRetainCap()
+                // Recheck R0: another render of this session (a deferred tool capture replays outside the context
+                // queue) may have published since this render's start. This publication replaces it, so release it
+                // first; otherwise its reservation would be orphaned when the map entry is overwritten.
+                dropCandidate(event.sessionID)
                 const release = estimate <= cap ? reserveRetention(retention, estimate) : undefined
                 if (release) {
                     recoveryCandidates.set(event.sessionID, { slot: entry, captured, read: view, model: facts.model, release })

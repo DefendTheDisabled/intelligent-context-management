@@ -8,7 +8,10 @@
  * total over the ceiling; its floor then recovers by its own read, as before P2.
  *
  * The ceiling is held in the process coordination holder, so every ICM activation (one per Location)
- * shares it. It is separate from the index pool: retention never evicts an index. */
+ * shares it. It is separate from the index pool: retention never evicts an index. It binds among budget-aware
+ * builds: coordination protocol 3 also admits the pre-ceiling P2 test packets, which retain without charging it
+ * (recheck R2; none ships). Any later change to this member's shape or meaning bumps the coordination protocol,
+ * as for the index pool. The limits are provisional admission limits on ESTIMATED retention, not heap bounds. */
 import { coordinationHolder } from "../coordination"
 
 const MiB = 1024 * 1024
@@ -19,7 +22,7 @@ const MiB = 1024 * 1024
  * approxRowBytes' two bytes a character; the row term is the mapped skeleton of every row. */
 export const RETAINED_BODY_FACTOR = 0.4
 export const RETAINED_BYTES_PER_ROW = 5400
-/** The largest read kept: 1.3 times the largest measured (A4 g20k, about 143 MB), and below a
+/** The largest read kept: about 1.4 times the largest measured (A4 g20k, 142.6 MB; 192 MiB is 201.3 MB), and below a
  * never-compressed 20K session's read, which fetches every stored body. */
 export const RECOVERY_RETAIN_MAX_BYTES = 192 * MiB
 /** The process total: about three 20K reads or eight 5K reads at once, beside the 256 MiB index pool. */
