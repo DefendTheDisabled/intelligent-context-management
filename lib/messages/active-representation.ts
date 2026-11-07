@@ -302,8 +302,10 @@ export class MalformedJournalError extends Error {
 /** Cost fix S3a: a 3.x policy read's mapped messages are immutable once sealed (S1's ownership rule;
  * the raw-freeze tests pin it), yet several consumers of one read each built their own raw index of
  * them (the history and population record decodes, compile, the tools). A sealed array's index is
- * built once and shared. Under the test preload every reuse is re-derived and compared, so a writer
- * to the array, its messages or the shared index fails loudly. Unsealed arrays build fresh, as before. */
+ * built once and shared. Under the test preload every reuse is re-derived and compared, so a writer that
+ * changes the index's structure (its message or tool order, membership or lookups) fails loudly; a
+ * payload-only write inside a message is not detected by this guard (the raw-freeze tests cover those).
+ * Unsealed arrays build fresh, as before. */
 const sealedArrays = new WeakSet<readonly WithParts[]>()
 const sealedIndexes = new WeakMap<readonly WithParts[], RawMessageIndex>()
 const VERIFY_SEALED_INDEX = process.env.ICM_TEST_RAW_FREEZE === "1"

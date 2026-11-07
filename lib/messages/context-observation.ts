@@ -80,7 +80,7 @@ import type { ActiveOutput, ActiveRepresentationTable, WithParts } from "../stat
 import type { SessionState } from "../state/types"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
-import { bodyCounterId, countBody, memoBodyCount, resolveEpochBodyCounter } from "../state/ordinary-accounting"
+import { bodyCounterId, memoBodyCount, resolveEpochBodyCounter } from "../state/ordinary-accounting"
 import { matchCallbackEnvelope } from "./async-task-return"
 import { generateStableId, isIcmGeneratedMessage } from "./utils"
 import { historyHoldsNotice, isNoticeMessage } from "./notice"

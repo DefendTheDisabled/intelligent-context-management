@@ -8,7 +8,7 @@ import { SessionState, WithParts } from "./state"
 import { AssistantMessage, UserMessage } from "@opencode-ai/sdk/v2"
 import { Logger } from "./logger"
 import { countLegacyBody } from "./accounting/legacy-body-counter"
-import { countBody, memoBodyCount, selectedBodyCounter } from "./state/ordinary-accounting"
+import { memoBodyCount, selectedBodyCounter } from "./state/ordinary-accounting"
 import { spliceShellBody } from "./host/v2/shell-rows"
 // CP-ICM-reasoning-token-overflow-accounting §8: o200k (GPT-4o/4.1/5.x + codex) tokenizer, used
 // ONLY on the overflow path (never in the shared countTokens/estimateTokensBatch). Static subpath

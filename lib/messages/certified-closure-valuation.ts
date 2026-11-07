@@ -11,7 +11,7 @@ import { materializeCandidateActiveTable } from "../state/output-authority-candi
 import { certifiedCurrentCompressionSnapshot, type CurrentCompressionSnapshot } from "../state/current-compression"
 import { buildCompressInducedRevisionCandidates } from "../state/output-authority-graded-revisions"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
-import { countBody, memoBodyCount, selectedBodyCounter } from "../state/ordinary-accounting"
+import { memoBodyCount, selectedBodyCounter } from "../state/ordinary-accounting"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 import { isNativelyCompacted } from "../shared-utils"
 import { extractOverflowPresentedToolContent } from "./overflow-protection"
