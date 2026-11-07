@@ -48,7 +48,7 @@ import { accumulationAnchorFor, readingBindingFor, type IcmV2State } from "./sta
 import type { ProviderReadingSelection } from "../../messages/sync"
 import { createIcmV2SessionState } from "./session-state"
 import { restorePolicyHistory, restoreSavedCurrency } from "./lifecycle"
-import { assertIcmReady, icmApplication, IcmV2ReadinessDeclined, type IcmV2Application } from "./state-commit"
+import { assertIcmReady, icmApplication, IcmV2ReadinessDeclined, icmHookWaitRemaining, settledWithin, type IcmV2Application } from "./state-commit"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { WithholdingPlan } from "./withholding"
 import { readHandoverBoundary, scopeToHandover } from "./handover"
@@ -69,6 +69,9 @@ interface Preparation {
     fullViewRequired?: boolean
     /** A projection ICM's own application declined keeps this request's own input, for a late floor (F1). */
     declined?: Parameters<OwnerHooks["project"]>[0]
+    /** Pending while this preparation's work runs; cleared when it ends, however it ends. Core stops waiting
+     * for preRender at its budget and calls project, which must not count a request it has not read yet. */
+    settling?: Promise<void>
 }
 type PricingPreparation = Pick<Preparation, "selected" | "inputPrices" | "request" | "inputReadMs" | "installation"> & {
     facts: Pick<PreRenderFacts, "sessionID" | "reading">
@@ -265,54 +268,60 @@ export function createIcmV2Accounting(options: {
         else assertIcmReady(context, facts.sessionID, slot)
         const prep: Preparation = { facts, selected: null, prepared: previous?.prepared, heldThrough: previous?.heldThrough, absorbed: previous?.absorbed, inputReadMs: previous?.inputReadMs, inputPrices: previous?.inputPrices ?? new Map() }
         preparations.set(slot, prep); state.nextRequestEstimate = null
-        const current = () => { subject?.operation?.check(); return preparations.get(slot) === prep && (subject !== undefined || ownReady(facts.sessionID, slot)) }
-        const refreshed = subject ? (await repair(slot, subject.view, facts.reading, current), subject.view) :
-            await ensureAccountingFacts(context, slot, facts, (message, detail) => logger.debug(message, detail), current)
-        check(current)
-        const boundary = slot.boundary, same = typeof boundary === "object" && boundary !== null &&
-            boundary.providerID === facts.model.providerID && boundary.id === facts.model.id
-        const population = refreshed?.population ?? (same ? slot.population : null) ??
-            (await context.view(facts.sessionID, { presented: false, boundary: facts.model })).population
-        check(current); slot.population = population ?? null; slot.boundary = facts.model
-        prep.fullViewRequired = !enrollmentReading(slot.accounting!, facts.reading)
-        facts = { ...facts, reading: usableReading(slot, facts.reading) }
-        bindCapacity(state, facts.capacity)
-        state.agentName = facts.agent
-        state.modelLimitsFor = { providerId: facts.model.providerID, modelId: facts.model.id, apiModelId: facts.apiModelID }
-        state.replayedRequestModel = { providerID: facts.model.providerID, modelID: facts.model.id }
-        Object.assign(state.requestContext, { sessionID: facts.sessionID,
-            servingModel: state.replayedRequestModel, requestOnly: facts.notices.requestOnly })
-        const selected = await readAccountingReading(context, facts.sessionID, facts.reading)
-        check(current); prep.facts = facts; prep.selected = selected
-        // Every price lookup is for this preparation's reading or prepared cut (or the cut-free
-        // withholding recovery). An older reading's key is never read again, and a cut that
-        // returns is a cache miss, priced again (necessity recheck: the carried cache grew one key
-        // per reading for the life of the session).
-        retainPriceCuts(prep.inputPrices, [facts.reading, prep.prepared])
-        if (facts.reading) slot.accounting!.reasoning?.set(facts.reading.assistantMessageID, facts.reading.tokens.reasoning)
-        await prepareOrdinaryDependencies(state, selected)
-        check(current)
-        if (!selected) {
-            setContextCount(state, { count: null, usagePct: null, provenance: null, basis: { kind: "carry" } })
-            state.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 0, projectionRefused: true }
-        } else if (!state.contextAwareness.postManagementBaseline?.active || !isAtOrBeforeAnchor(selected.info.id,
-            selected.info.time?.created ?? 0, state.contextAwareness.postManagementBaseline.anchorMessageId,
-            state.contextAwareness.postManagementBaseline.anchorCreatedAt)) {
-            const currencyMessages = await currencyEvidence(context, facts.sessionID, state, selected, options.rows)
+        // Settles when this preparation ends, however it ends (ordpath2 survival): Core stops waiting for
+        // preRender at its budget and calls project, which waits on this before it counts the request.
+        let settle!: () => void
+        prep.settling = new Promise<void>((resolve) => { settle = resolve })
+        try {
+            const current = () => { subject?.operation?.check(); return preparations.get(slot) === prep && (subject !== undefined || ownReady(facts.sessionID, slot)) }
+            const refreshed = subject ? (await repair(slot, subject.view, facts.reading, current), subject.view) :
+                await ensureAccountingFacts(context, slot, facts, (message, detail) => logger.debug(message, detail), current)
             check(current)
-            const limit = state.modelContextLimit
-            // Infinity is a local binding sentinel, not a learned host limit.
-            state.modelContextLimit ??= Infinity
-            try { updateContextUsage(state, { ...config, contextAwareness: { ...config.contextAwareness, enabled: true } },
-                logger, [selected.message], new Set(), false, { selected, currencyMessages, deferPhasePolicy: true,
-                    resumeUnestablished: state.accumulationNeedsDerive, accumulate: config.contextAwareness.enabled,
-                    journalReconciliation: noJournal }) }
-            finally { state.modelContextLimit = limit }
-        }
-        if (slot.accounting) pruneAccountingFacts(slot.accounting, facts.reading)
-        // A prepared floor re-render may call preRender twice on the same row.
-        // This function never writes a correction or any other Core commit.
-        return prep
+            const boundary = slot.boundary, same = typeof boundary === "object" && boundary !== null &&
+                boundary.providerID === facts.model.providerID && boundary.id === facts.model.id
+            const population = refreshed?.population ?? (same ? slot.population : null) ??
+                (await context.view(facts.sessionID, { presented: false, boundary: facts.model })).population
+            check(current); slot.population = population ?? null; slot.boundary = facts.model
+            prep.fullViewRequired = !enrollmentReading(slot.accounting!, facts.reading)
+            facts = { ...facts, reading: usableReading(slot, facts.reading) }
+            bindCapacity(state, facts.capacity)
+            state.agentName = facts.agent
+            state.modelLimitsFor = { providerId: facts.model.providerID, modelId: facts.model.id, apiModelId: facts.apiModelID }
+            state.replayedRequestModel = { providerID: facts.model.providerID, modelID: facts.model.id }
+            Object.assign(state.requestContext, { sessionID: facts.sessionID,
+                servingModel: state.replayedRequestModel, requestOnly: facts.notices.requestOnly })
+            const selected = await readAccountingReading(context, facts.sessionID, facts.reading)
+            check(current); prep.facts = facts; prep.selected = selected
+            // Every price lookup is for this preparation's reading or prepared cut (or the cut-free
+            // withholding recovery). An older reading's key is never read again, and a cut that
+            // returns is a cache miss, priced again (necessity recheck: the carried cache grew one key
+            // per reading for the life of the session).
+            retainPriceCuts(prep.inputPrices, [facts.reading, prep.prepared])
+            if (facts.reading) slot.accounting!.reasoning?.set(facts.reading.assistantMessageID, facts.reading.tokens.reasoning)
+            await prepareOrdinaryDependencies(state, selected)
+            check(current)
+            if (!selected) {
+                setContextCount(state, { count: null, usagePct: null, provenance: null, basis: { kind: "carry" } })
+                state.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 0, projectionRefused: true }
+            } else if (!state.contextAwareness.postManagementBaseline?.active || !isAtOrBeforeAnchor(selected.info.id,
+                selected.info.time?.created ?? 0, state.contextAwareness.postManagementBaseline.anchorMessageId,
+                state.contextAwareness.postManagementBaseline.anchorCreatedAt)) {
+                const currencyMessages = await currencyEvidence(context, facts.sessionID, state, selected, options.rows)
+                check(current)
+                const limit = state.modelContextLimit
+                // Infinity is a local binding sentinel, not a learned host limit.
+                state.modelContextLimit ??= Infinity
+                try { updateContextUsage(state, { ...config, contextAwareness: { ...config.contextAwareness, enabled: true } },
+                    logger, [selected.message], new Set(), false, { selected, currencyMessages, deferPhasePolicy: true,
+                        resumeUnestablished: state.accumulationNeedsDerive, accumulate: config.contextAwareness.enabled,
+                        journalReconciliation: noJournal }) }
+                finally { state.modelContextLimit = limit }
+            }
+            if (slot.accounting) pruneAccountingFacts(slot.accounting, facts.reading)
+            // A prepared floor re-render may call preRender twice on the same row.
+            // This function never writes a correction or any other Core commit.
+            return prep
+        } finally { prep.settling = undefined; settle() }
     }
     const preRender: OwnerHooks["preRender"] = async (facts) => { await prepare(facts) }
     const pending = (slot: RecordsSession, cut: Cut | undefined, counter: OverflowTokenCounter) => {
@@ -414,16 +423,18 @@ export function createIcmV2Accounting(options: {
     const kernel = async (slot: RecordsSession, prep: Preparation, view: CountingView, current?: () => boolean, counter = bind(slot, prep, view),
         change?: ApplicationCountingObservation & { state: SessionState; installedBase?: number }, request = prep.request?.request) => {
         const state = policy(slot)
-        const forecast = (valuation: SessionState) => projectOverflow(valuation, { ...config, compactionAuto: false,
+        const forecast = (valuation: SessionState, fullView = prep.fullViewRequired, anchorIndex = view.anchorIndex) => projectOverflow(valuation, { ...config, compactionAuto: false,
             contextAwareness: { ...config.contextAwareness, overflowProtection: { ...config.contextAwareness.overflowProtection, enabled: true } } },
-            view.messages, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex: view.anchorIndex,
-                prefixTexts: prep.fullViewRequired && request ? [
+            view.messages, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex,
+                prefixTexts: fullView && request ? [
                     ...request.system.flatMap((part) => part.type === "text" ? [part.text] : []),
                     ...(request.tools.length ? [JSON.stringify(request.tools)] : []),
                 ] : [] })
         if (!prep.selected || !prep.facts.reading) {
             const charge = () => 0
-            if (!prep.fullViewRequired) return { counter, restoration: charge, figure: 0, projection: null }
+            // A preparation still running has not read its reading (survival, `project`): count the request as
+            // sent, as with no admitted reading, never a 0 that hides overflow.
+            if (!prep.fullViewRequired && !prep.settling) return { counter, restoration: charge, figure: 0, projection: null }
             // R88: no provider base is admitted. Reuse R54's complete-view walk
             // with an empty local additive base, not a fabricated usage reading.
             // The live D/HOLD/statistics are untouched; raw bytes already in this
@@ -435,7 +446,9 @@ export function createIcmV2Accounting(options: {
             valuation.contextAwareness.overflowReasoningCarry = 0
             valuation.lastCompaction = 0; valuation.icmPopulation = undefined
             valuation.modelInputLimit ??= Infinity; valuation.modelContextLimit ??= Infinity
-            const projection = forecast(valuation)
+            // The complete view: no admitted reading leaves this view unanchored anyway; an unfinished
+            // preparation's raw reading must not narrow the walk to its suffix.
+            const projection = forecast(valuation, true, -1)
             return { counter, restoration: charge, figure: projection?.projected ?? 0, projection }
         }
         if (!change) { await inputs(slot, prep, [prep.facts.reading], [counter], undefined, current)
@@ -560,6 +573,10 @@ export function createIcmV2Accounting(options: {
         assertIcmReady(context, input.sessionID, slot)
         if (!prep) throw new Error("ICM project requires preRender")
         prep.declined = undefined
+        // Survival (context-management:2552). Core stops waiting for preRender at its 50 ms budget and then calls
+        // project, so this request's preparation may still be reading its reading. Wait for it within this hook's
+        // waiting share; past that, the kernel counts the whole request as sent instead of answering 0.
+        if (prep.settling) await settledWithin(prep.settling, icmHookWaitRemaining("project", input))
         try { return await projectRequest(slot, prep, input) }
         catch (error) {
             // F2: an own application that began across one of this projection's awaits declines it alike.

@@ -22,7 +22,7 @@ import type { PolicyBasis } from "./policy-view"
 import type { ShellResultSpan } from "./shell-rows"
 import { createIcmV2Lifecycle, type IcmV2LifecycleReader, type LifecycleLog } from "./lifecycle"
 import { accountingRefreshNeeded, ensureAccountingFacts } from "./accounting-facts"
-import { awaitIcmApplication, icmApplication, icmApplicationRunning, IcmV2ReadinessDeclined, ICM_HOOK_WAIT_SHARE } from "./state-commit"
+import { awaitIcmApplication, icmApplication, icmApplicationRunning, IcmV2ReadinessDeclined, ICM_HOOK_WAIT_SHARE, markIcmHookStart } from "./state-commit"
 
 export type IcmV2OwnerSession = IcmV2SessionState<PolicyBasis, ShellResultSpan>
 export type IcmV2RequestHooks = Omit<OwnerHooks, "lifecycle">
@@ -280,6 +280,8 @@ export function createIcmV2Owner(
         // preparation. The floor waits inside its own 100 ms clock, which its planning shares.
         project: (input) => {
             const started = performance.now()
+            // Accounting's wait on this request's unfinished preparation shares this clock (ordpath2 survival).
+            markIcmHookStart(input, started)
             return timed("project", async () => {
                 ready()
                 if (icmApplicationRunning(context, input.sessionID, sessions.get(input.sessionID))) await settled("project", input.sessionID, started)
