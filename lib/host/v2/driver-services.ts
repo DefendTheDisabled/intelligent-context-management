@@ -370,13 +370,23 @@ export function createIcmV2DriverServices(options: {
     })
     const select: SelectAppliedCalls = (id, input) => input.kind === "preparation"
         ? restoreSelection.select(id, input) : kernel.select(id, input)
+    // Cost fix D3 P1: the revision of the floor's own withholding-only commit its adoption just advanced the restore
+    // selection's warm proof to (floor `ownWithholding`, below); the same adoption's `applied` keeps that proof
+    // instead of dropping it. Any other `applied`, or a later one, invalidates as before.
+    const advancedOwn = new Map<string, number>()
     const applied: IcmV2Accounting["applied"] = (...args) => {
         kernel.applied(...args)
-        restoreSelection.invalidate(args[0])
+        const kept = advancedOwn.get(args[0]) === args[2]
+        advancedOwn.delete(args[0])
+        if (!kept) restoreSelection.invalidate(args[0])
         options.applied(...args)
     }
     const floor = createIcmV2Floor({ ...kernel, context, getSlot, config, logger, select, applied,
-        publicationFence: withholding.publicationFence, reprojectionMs: options.floorReprojectionMs })
+        publicationFence: withholding.publicationFence, reprojectionMs: options.floorReprojectionMs,
+        ownWithholding(id, revision, view, own) {
+            advancedOwn.delete(id)
+            if (restoreSelection.advanceOwn(id as Session.ID, revision, view, own)) advancedOwn.set(id, revision)
+        } })
     const floorCensusAt = (sessionID: string, revision: number, assistantMessageID?: string) => floor.facts(sessionID)?.acceptedReceipts
         .filter((receipt) => receipt.revision <= revision &&
             (receipt.mode === "late" || receipt.assistantMessageID === assistantMessageID)).at(-1)?.census
@@ -606,11 +616,13 @@ export function createIcmV2DriverServices(options: {
         publicationFence: withholding.publicationFence,
         prepareRestoreSelection: restoreSelection.prepare,
         invalidateSelection(id: Session.ID) {
+            advancedOwn.delete(id)
             restoreSelection.invalidate(id)
             // S2: every lifecycle event drops the session's stored-row index (design section 11.3).
             rows?.drop(id, "lifecycle")
         },
         forget(id) {
+            advancedOwn.delete(id)
             coldReads.delete(id)
             restoreSelection.forget(id)
             withholding.forget(id)

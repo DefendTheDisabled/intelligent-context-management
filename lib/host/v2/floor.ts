@@ -246,6 +246,10 @@ export function createIcmV2Floor(options: Accounting & {
     reproject?: IcmV2Accounting["reproject"]
     /** Test seam: where reprojection stops (default ICM_FLOOR_REPROJECTION_MS), as a fake's budget differs. */
     reprojectionMs?: number
+    /** Cost fix D3 P1: called by observe, just before `applied`, for an accepted own commit that is withholding
+     * only (see withholdingOnly), with the receipt view and the commit's own created and retired record IDs. */
+    ownWithholding?: (sessionID: string, revision: number, view: View,
+        own: { readonly created: ReadonlySet<string>; readonly retired: ReadonlySet<string> }) => void
 }): IcmV2Floor {
     const { config, logger, getSlot } = options, clock = options.now ?? (() => performance.now())
     const state = options.state ?? ((slot: RecordsSession) => slot.floor ??= { offers: [] })
@@ -322,6 +326,11 @@ export function createIcmV2Floor(options: Accounting & {
         // under another ordinary counter epoch is retained whole and withholding recovers. It is never
         // bound, so its compile-invalid result cannot become a degraded application.
         const staleEpoch = ops.length > 0 && hasStaleOrdinaryEpochOperation(live)
+        // Cost fix D3 B4: tier zero only from this frame's own established preparation with its reading
+        // selected (the frame's `queueQualified`). Otherwise the queue is retained and the floor withholds,
+        // with no wait: an install on an unqualified frame has no removal-guard baseline and would overstate
+        // the next figure, and mixing that frame's basis with a later one's is not allowed.
+        const unqualified = ops.length > 0 && !staleEpoch && data?.queueQualified === false
         const scope = failureScope(live)
         const phase = () => [live.checkpointEpoch, live.phaseReason, live.contextAwareness.managementPhaseActive,
             live.contextAwareness.managementCycleCount, live.resetCount, live.resetActive,
@@ -363,6 +372,8 @@ export function createIcmV2Floor(options: Accounting & {
         let publication: (() => Promise<unknown>) | undefined
         if (staleEpoch) logger.warn("Overflow queue auto-apply skipped — stale ordinary counter epoch; withholding instead", {
             disposition: "retained-and-withheld", opCount: ops.length, ordinaryCounterEpoch: live.ordinaryCounterEpoch })
+        else if (unqualified) logger.debug("Overflow queue auto-apply deferred - this request's preparation has no qualified reading; withholding instead", {
+            disposition: "retained-and-withheld", opCount: ops.length, assistantMessageID: data?.assistantMessageID })
         // S2 (review F2): a retained queue basis can come from an indexed render. The tier-zero attempt
         // built from it publishes nothing (no proposal, no failure) when any of its reads missed; it is
         // discarded and the queue is valued once more on a fresh full-read basis.
@@ -569,6 +580,31 @@ export function createIcmV2Floor(options: Accounting & {
         logger.debug("ICM floor planned", { elapsedMs: clock() - start, tier0: !!compiled, hides: plan?.records.length ?? 0 })
         return { ...(commit ? { commit: commit.batch } : {}), ...(fallback ? { fallback: fallback.batch } : {}) }
     }
+    /** The receipt proof observe adopts on: Core commits in `view` that are exactly a pending offer's own batch
+     * (own author/tail/delta, its records born at that revision and nothing else, its fresh retirements stamped
+     * there by the owner and no other owner retirement). */
+    const ownMatches = (pending: readonly Offer[], view: View, revision: number) =>
+        pending.flatMap((offer) => offer.batches.flatMap((batch) => view.commits.flatMap((commit) => {
+            if (commit.revision <= offer.base || commit.revision > revision || commit.authorKind !== "preparation" || commit.authorSeq !== offer.tail || !equal(commit.delta, batch.batch.delta)) return []
+            const born = view.records.filter((r) => r.createdSeq === commit.revision), ids = new Set(batch.batch.records.map((r) => r.id))
+            if (born.length !== ids.size || born.some((r) => !ids.has(r.id))) return []
+            if (batch.freshRetire.some((id) => { const stamp = view.records.find((r) => r.id === id)?.retired; return stamp?.reason !== "owner" || stamp.rev !== commit.revision })) return []
+            if (!ids.size && !batch.freshRetire.length) return []
+            if (view.records.some((r) => r.retired?.reason === "owner" && r.retired.rev === commit.revision && !batch.batch.retire?.includes(r.id))) return []
+            return [{ offer, batch, commit }]
+        })))
+    /** Cost fix D3 P1: an accepted own batch whose whole effect is withholding (review ff3edd5f section 4): no
+     * queue products, no Core normalization, no supersession, and every new record and every retirement target a
+     * withholding record. Anything else is not proved harmless to the restore selection. */
+    const withholdingKind = (entry: { readonly meta?: unknown; readonly record?: { readonly meta?: unknown } } | undefined) =>
+        ((entry?.meta ?? entry?.record?.meta) as { kind?: unknown } | undefined)?.kind === "withholding"
+    const withholdingOnly = (batch: Offer["batches"][number], commit: View["commits"][number], view: View) => {
+        const retire = batch.batch.retire ?? []
+        if (batch.products || commit.normalized?.length || batch.batch.supersede?.length) return false
+        if (!batch.batch.records.length && !retire.length) return false
+        const byID = new Map(view.records.map((entry) => [entry.id, entry]))
+        return batch.batch.records.every((record) => withholdingKind(record)) && retire.every((id) => withholdingKind(byID.get(id)))
+    }
     const observe = async (sessionID: string, revision: number) => {
         const slot = getSlot(sessionID), s = state(slot), offers = s.offers
         assertIcmReady(options.context, sessionID, slot)
@@ -600,15 +636,7 @@ export function createIcmV2Floor(options: Accounting & {
         const cached = options.metadata?.(slot)
         const view = cached && cached.revision >= Math.max(revision, known) ? cached : await options.context.view(sessionID as any, { presented: false, since: Math.min(...pending.map((o) => o.base)) })
         if (!guard(known)() || view.revision < known) return
-        const matches = pending.flatMap((offer) => offer.batches.flatMap((batch) => view.commits.flatMap((commit) => {
-            if (commit.revision <= offer.base || commit.revision > revision || commit.authorKind !== "preparation" || commit.authorSeq !== offer.tail || !equal(commit.delta, batch.batch.delta)) return []
-            const born = view.records.filter((r) => r.createdSeq === commit.revision), ids = new Set(batch.batch.records.map((r) => r.id))
-            if (born.length !== ids.size || born.some((r) => !ids.has(r.id))) return []
-            if (batch.freshRetire.some((id) => { const stamp = view.records.find((r) => r.id === id)?.retired; return stamp?.reason !== "owner" || stamp.rev !== commit.revision })) return []
-            if (!ids.size && !batch.freshRetire.length) return []
-            if (view.records.some((r) => r.retired?.reason === "owner" && r.retired.rev === commit.revision && !batch.batch.retire?.includes(r.id))) return []
-            return [{ offer, batch, commit }]
-        })))
+        const matches = ownMatches(pending, view, revision)
         for (const match of matches.sort((a, b) => a.commit.revision - b.commit.revision)) {
             if (matches.filter((other) => other.commit.revision === match.commit.revision).length !== 1) continue
             const { offer, batch, commit } = match, live = policy(slot)
@@ -648,6 +676,12 @@ export function createIcmV2Floor(options: Accounting & {
                 } else if (installable) { live.outputAuthority = batch.products.graph; live.manage.regionRevisions = batch.products.regions
                     for (const [key, delta] of Object.entries(batch.stats)) (live.stats as any)[key] = Math.max(0, (live.stats as any)[key] + delta) }
             }
+            // Cost fix D3 P1: the floor's actual acceptance, under the current-entry guard checked after the receipt
+            // read. The receiver advances the restore selection only when every record change since its proof is
+            // this commit's own; `applied` then keeps that proof for this revision alone.
+            if (options.ownWithholding && withholdingOnly(batch, commit, view))
+                options.ownWithholding(sessionID, commit.revision, view, { created: new Set(batch.batch.records.map((record) => record.id)),
+                    retired: new Set(batch.batch.retire ?? []) })
             options.applied(sessionID as any, batch.plan, commit.revision)
             options.adoptFloor(sessionID, installable ? actual?.effects.acceptedInstallation ?? batch.installation : undefined, actual?.delta ?? commit.delta, commit.revision)
             if (batch.products) {

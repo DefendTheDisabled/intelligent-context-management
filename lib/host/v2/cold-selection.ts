@@ -347,6 +347,24 @@ export function createIcmV2RestoreSelection(options: Options) {
             if (view.records.some((record) => record.createdSeq > proved || (record.retired && record.retired.rev > proved))) return
             warm.set(slot, { ...known, presentation: revision })
         },
+        /** Cost fix D3 P1: the floor's own accepted withholding-only commit at `revision` keeps a warm slot current.
+         * Withholding records do not enter what the selection derives (its counter, and block suppression from the
+         * output graph, raw population and warning state; review ff3edd5f section 4). `view` is the floor's receipt
+         * view: every record created or retired after the warm proof must be this commit's own (born at `revision`,
+         * or retired at `revision` among its own targets), so a foreign change before the base or after acceptance
+         * still misses. No proof, a different slot, or any other stamp: the selection derives as before. */
+        advanceOwn(id: Session.ID, revision: number, view: Pick<View, "records">,
+            own: { readonly created: ReadonlySet<string>; readonly retired: ReadonlySet<string> }) {
+            const slot = options.getSlot(id), known = slot && warm.get(slot)
+            if (!slot || !known || known.presentation === undefined || known.presentation >= revision) return false
+            const proved = known.presentation
+            for (const record of view.records) {
+                if (record.createdSeq > proved && !(record.createdSeq === revision && own.created.has(record.id))) return false
+                if (record.retired && record.retired.rev > proved && !(record.retired.rev === revision && own.retired.has(record.id))) return false
+            }
+            warm.set(slot, { ...known, presentation: revision })
+            return true
+        },
         invalidate,
         forget: invalidate,
         dispose() { closed = true; for (const item of pending.values()) item.operation?.finish(); pending.clear(); warm = new WeakMap(); forkSettled = new WeakSet() },

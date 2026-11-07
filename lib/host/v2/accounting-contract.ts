@@ -25,6 +25,10 @@ export interface AccountingRequestData {
     readonly figure?: number
     readonly projection?: OverflowProjection | null
     readonly canWithhold: (partID: string) => boolean
+    /** Cost fix D3 B4: whether this frame's own preparation was established with its reading selected, so
+     * a staged queue applied on it (tier zero) installs against this request's accounting basis. Accounting
+     * always sets it; only fixtures that predate B4 leave it absent. */
+    readonly queueQualified?: boolean
 }
 export interface AccountingRequest extends AccountingRequestData {
     readonly counter: OverflowTokenCounter
