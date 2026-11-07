@@ -1,0 +1,30 @@
+{
+  "model": {
+    "id": "claude-opus-5-5",
+    "context": 1000000,
+    "setupContext": 4000000000,
+    "output": 64000
+  },
+  "bodies": {
+    "userBytes": 1100,
+    "textBytes": 300,
+    "toolBytes": [
+      8704
+    ]
+  },
+  "scenario": "sequential",
+  "sessions": [
+    {
+      "id": "ses_a4_p50_1",
+      "index": 0,
+      "kind": "p4k",
+      "size": 4400,
+      "chunks": 4,
+      "intervals": 250,
+      "spread": 900,
+      "newest": 100,
+      "rawNewest": 25,
+      "turns": 2
+    }
+  ]
+}

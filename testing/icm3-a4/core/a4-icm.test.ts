@@ -102,7 +102,19 @@ const hookLog: { at: number; session: string; hook: string; ms: number }[] = []
 const hookErrors: { at: number; session: string; hook: string; ms: number; name?: string; message: string; stack: string }[] = []
 const ownsLog: { at: number; session: string; ms: number; answer?: unknown }[] = []
 // D3 timer fix: ICM's own hook promises timed to settlement, wrapped where ICM hands them to the plugin context.
-const ownLog: { at: number; session: string; hook: string; ms: number }[] = []
+const ownLog: { at: number; session: string; hook: string; ms: number; rejected?: true; overlap?: number; afterReady?: true; afterEnd?: true; phantom?: true }[] = []
+// D3 timer drain (recheck ff3edd5f section 5): own promises still in flight, so the run can report what was
+// outstanding when the measured program ended, what the plugin teardown drained, and anything forced.
+const pendingOwn = new Map<number, { hook: string; session: string; start: number; done: Promise<unknown> }>()
+let ownSeq = 0, programEnd: number | undefined
+// Timer calibration plants (A4_OWN_PLANT), applied to ICM's own promise at the plugin boundary:
+//   late:<hook>:<ms>     the hook's promise settles <ms> after ICM's own result (completion after ready);
+//   reject:<hook>:<n>    the n-th call of the hook rejects after ICM's own result (a rejection);
+//   overlap:<hook>:<ms>  each call also starts a phantom entry of the same hook and session, settling after <ms>
+//                        (overlapping callbacks, recorded as distinct samples).
+const ownPlant = (() => { const [kind, hook, value] = (env.A4_OWN_PLANT ?? "").split(":")
+  return kind ? { kind, hook, value: Number(value) } : undefined })()
+let ownPlantCalls = 0
 const toolLog: { session: string; ms: number; tool: string; attrs?: Record<string, unknown> }[] = []
 const loop: { at: number; ms: number }[] = []
 const memory: { at: number; rss: number; heap: number }[] = []
@@ -512,15 +524,32 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
         // `own.session.<event>`, beside the Core-waited `owner.<hook>` timers. Session ID from the first argument.
         const ownTimed = (name: string, fn: (...a: unknown[]) => unknown) => (...args: unknown[]) => {
           const sid = (args[0] as { sessionID?: string } | undefined)?.sessionID
-          const s = sid ? states.get(sid)?.active : undefined, start = now()
-          const settle = () => {
+          const s = sid ? states.get(sid)?.active : undefined, start = now(), key = ++ownSeq
+          const overlap = [...pendingOwn.values()].filter((p) => p.hook === name && p.session === (sid ?? "?")).length
+          const settle = (rejected: boolean, phantom = false) => {
             const ms = now() - start
-            ownLog.push({ at: start, session: sid ?? "?", hook: name, ms })
+            ownLog.push({ at: start, session: sid ?? "?", hook: name, ms, ...(rejected ? { rejected: true as const } : {}),
+              ...(overlap ? { overlap } : {}), ...(s?.ready !== undefined ? { afterReady: true as const } : {}),
+              ...(programEnd !== undefined ? { afterEnd: true as const } : {}), ...(phantom ? { phantom: true as const } : {}) })
             if (s) { (s.own ??= {})[name] = (s.own[name] ?? 0) + ms; (s.timeline ??= []).push([`own.${name}`, Math.round(start - s.start), Math.round(ms)]) }
           }
+          const plantFor = ownPlant && ownPlant.hook === name ? ownPlant : undefined
+          if (plantFor?.kind === "overlap") {
+            // A phantom same-hook, same-session entry in flight beside the real call: two distinct samples.
+            const phantomKey = ++ownSeq
+            const done = new Promise((resolve) => setTimeout(resolve, plantFor.value)).finally(() => { pendingOwn.delete(phantomKey); settle(false, true) })
+            pendingOwn.set(phantomKey, { hook: name, session: sid ?? "?", start, done })
+          }
           let result: unknown
-          try { result = fn(...args) } catch (error) { settle(); throw error }
-          return Promise.resolve(result).finally(settle)
+          try { result = fn(...args) } catch (error) { settle(true); throw error }
+          let call = Promise.resolve(result)
+          if (plantFor?.kind === "late") call = call.then((value) => new Promise((resolve) => setTimeout(() => resolve(value), plantFor.value)))
+          if (plantFor?.kind === "reject" && ++ownPlantCalls === plantFor.value)
+            call = call.then(() => new Promise((_resolve, reject) => setTimeout(() => reject(new Error("A4 own-timer rejection plant")), 10)))
+          const done = call.then((value) => { pendingOwn.delete(key); settle(false); return value },
+            (error) => { pendingOwn.delete(key); settle(true); throw error })
+          pendingOwn.set(key, { hook: name, session: sid ?? "?", start, done })
+          return done
         }
         const wrapContext = (context: Record<string, unknown>) => new Proxy(context, { get(target, key, receiver) {
           if (key !== "register") return Reflect.get(target, key, receiver)
@@ -841,6 +870,10 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
       native.close()
       const cpu = process.cpuUsage(startCPU)
       out.wallMs = now() - wallStart
+      // D3 timer drain: the measured program ends here; the scope's close then runs the plugin teardown,
+      // which drains ICM's own work. What is still in flight now is reported, not silently dropped.
+      programEnd = now()
+      ;(out as Record<string, unknown>).ownAtEnd = [...pendingOwn.values()].map((p) => ({ hook: p.hook, session: p.session, ageMs: Math.round(programEnd! - p.start) }))
       out.cpu = { userMs: cpu.user / 1000, systemMs: cpu.system / 1000, perSecond: (cpu.user + cpu.system) / 1000 / (now() - wallStart) }
     }).pipe(Effect.scoped, Effect.provide(graph), Effect.withTracer(tracer), Effect.runPromise)
     // Profile runs are separate from timing runs: JSC's sampler adds overhead. Traces are aggregated
@@ -849,6 +882,17 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
       const r = (await profile(program, Number(env.A4_PROFILE_INTERVAL ?? 500))) as unknown as { stackTraces: { traces: { timestamp: number; frames: { name: string; sourceURL?: string; line: number }[] }[] } }
       profileTraces = r.stackTraces.traces
     } else await program()
+    // D3 timer drain: the teardown has run (Effect.scoped closed the plugin layer). Anything ICM still had in
+    // flight is waited for a bounded 30 s; what remains after that is reported as forced, not as completed.
+    if (programEnd !== undefined) {
+      const teardownMs = now() - programEnd, afterTeardown = [...pendingOwn.values()]
+      const drainStart = now()
+      const drained = await Promise.race([Promise.allSettled(afterTeardown.map((p) => p.done)).then(() => true), new Promise<false>((r) => setTimeout(() => r(false), 30_000))])
+      ;(out as Record<string, unknown>).ownDrain = { outstandingAtEnd: ((out as Record<string, unknown>).ownAtEnd as unknown[]).length, teardownMs: Math.round(teardownMs),
+        outstandingAfterTeardown: afterTeardown.length, drainedAfterTeardownMs: Math.round(now() - drainStart), forced: drained ? 0 : pendingOwn.size,
+        normal: drained && pendingOwn.size === 0 }
+    }
+    ;(out as Record<string, unknown>).ownPlant = env.A4_OWN_PLANT ?? null
   } finally {
     if (probe) clearTimeout(probe)
     conversion.mockRestore()

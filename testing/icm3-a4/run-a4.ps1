@@ -15,6 +15,7 @@ param(
   [switch]$Verify,
   [switch]$CpuProf,
   [int]$Callbacks = 0,  # production-shaped guarded context callbacks per request (A4_CALLBACKS)
+  [ValidatePattern('^((late|overlap|reject):[A-Za-z.]+:\d+)?$')][string]$OwnPlant = '',  # D3 timer calibration plant on ICM's own promise (A4_OWN_PLANT)
   [string]$ProfileWindow = ''  # short JSC profile windows "<startS>:<durS>[,...]" from the concurrent schedule start (A4_PROFILE_WINDOW); not a timing run
 )
 $ErrorActionPreference = 'Stop'
@@ -77,6 +78,7 @@ if ($Plant) { $info.Environment['A4_PLANT'] = $Plant }
 if ($Callbacks) { $info.Environment['A4_CALLBACKS'] = "$Callbacks" }
 if ($CpuProf) { $info.Environment['A4_PROFILE_MARKS'] = '1'; $info.Environment['A4_PROFILE'] = '1' }
 if ($ProfileWindow) { $info.Environment['A4_PROFILE_WINDOW'] = $ProfileWindow }
+if ($OwnPlant) { $info.Environment['A4_OWN_PLANT'] = $OwnPlant }
 $p = [Diagnostics.Process]::new(); $p.StartInfo = $info
 $started = Get-Date -Format 'yyyy-MM-ddTHH:mm:ss.fffzzz'
 [void]$p.Start()
@@ -85,7 +87,7 @@ $p.WaitForExit()
 $stem = "$out\$Label-$Phase-$Arm-$runid"
 [IO.File]::WriteAllText("$stem.stdout.log", $so.GetAwaiter().GetResult())
 [IO.File]::WriteAllText("$stem.stderr.log", $se.GetAwaiter().GetResult())
-$receipt = [ordered]@{ started=$started; ended=(Get-Date -Format 'yyyy-MM-ddTHH:mm:ss.fffzzz'); pid=$p.Id; exit=$p.ExitCode; runID=$runid; label=$Label; phase=$Phase; arm=$Arm; config=$Config; callbacks=$Callbacks; plant=$Plant; project=$Project; plan=$Plan; db=$Database; xdg=$Xdg; testSha256=$sourceHash; packetServerSha256=$packetHash }
+$receipt = [ordered]@{ started=$started; ended=(Get-Date -Format 'yyyy-MM-ddTHH:mm:ss.fffzzz'); pid=$p.Id; exit=$p.ExitCode; runID=$runid; label=$Label; phase=$Phase; arm=$Arm; config=$Config; callbacks=$Callbacks; plant=$Plant; ownPlant=$OwnPlant; project=$Project; plan=$Plan; db=$Database; xdg=$Xdg; testSha256=$sourceHash; packetServerSha256=$packetHash }
 [IO.File]::WriteAllText("$stem.receipt.json", ($receipt | ConvertTo-Json))
 $receipt | ConvertTo-Json -Compress
 $se.GetAwaiter().GetResult().Split("`n") | Select-Object -Last 25
