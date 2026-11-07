@@ -1009,7 +1009,9 @@ function captureProblem(value) {
 /**
  * Classifies one file's bytes: `record` (a valid capture), `unrecognized`
  * (valid JSON of another shape), or `problem` (malformed JSON or an invalid
- * capture record).
+ * capture record). An invalid record whose header still names its request
+ * also returns that `identity`, so a selector can name the file it would
+ * have chosen; malformed JSON has no identity.
  */
 function classifyCapture(content) {
     const text = content.toString("utf8")
@@ -1021,7 +1023,11 @@ function classifyCapture(content) {
     }
     if (!isObject(value) || value.icmSnapshot !== 1) return { unrecognized: true }
     const problem = captureProblem(value)
-    return problem === null ? { record: value, text } : { problem }
+    if (problem === null) return { record: value, text }
+    const header = isObject(value.header) ? value.header : undefined
+    return typeof header?.assistantMessageID === "string"
+        ? { problem, identity: { message: header.assistantMessageID, attempt: header.attempt } }
+        : { problem }
 }
 
 /**
@@ -1064,20 +1070,29 @@ async function scanSession(root, sessionId, since, until, visit) {
     }
     for (const archive of archives) {
         if (!withinRange(archive.firstKey, archive.lastKey, since, until)) continue
-        const { payloadOffset, repairs } = await readHeader(archive.path)
-        for (const repair of repairs) process.stderr.write(`note: ${archive.name}: ${repair}\n`)
-        for await (const frame of iterateFrames(archive.path, payloadOffset)) {
-            const key = snapshotKey(frame.name)
-            if (key === null || !keyWithin(key, since, until)) continue
-            seen.push(
-                visit({
-                    key,
-                    name: frame.name,
-                    tier: archive.name,
-                    label: `${archive.name}:${frame.name}`,
-                    content: frame.content,
-                }),
-            )
+        // A failure inside an archive names the archive (and the last frame read).
+        let last = null
+        try {
+            const { payloadOffset, repairs } = await readHeader(archive.path)
+            for (const repair of repairs) process.stderr.write(`note: ${archive.name}: ${repair}\n`)
+            for await (const frame of iterateFrames(archive.path, payloadOffset)) {
+                last = frame.name
+                const key = snapshotKey(frame.name)
+                if (key === null || !keyWithin(key, since, until)) continue
+                seen.push(
+                    visit({
+                        key,
+                        name: frame.name,
+                        tier: archive.name,
+                        label: `${archive.name}:${frame.name}`,
+                        content: frame.content,
+                    }),
+                )
+            }
+        } catch (error) {
+            if (error instanceof UsageError) throw error
+            const where = last === null ? archive.name : `${archive.name} (after frame ${last})`
+            throw new ArchiveError(`${where}: ${error instanceof Error ? error.message : String(error)}`)
         }
     }
     return seen
@@ -1138,20 +1153,22 @@ async function commandRequests(argv) {
             problem: classified.problem,
         }
     })
-    let problems = 0
+    // No partial listing: an invalid file (malformed JSON or a bad record) is
+    // named on stderr and nothing is printed. Unrecognized files are listed.
+    const problems = items.filter((item) => item.problem !== undefined)
+    if (problems.length > 0) {
+        for (const item of problems) process.stderr.write(`requests: ${item.label}: ${item.problem}\n`)
+        return 1
+    }
     process.stdout.write(`# session ${flags.session}: ${items.length} file(s)\n`)
     for (const item of items) {
-        if (item.problem !== undefined) {
-            problems += 1
-            process.stdout.write(`${item.key}  ${item.tier}  INVALID  ${formatBytes(item.bytes)}\n`)
-            process.stderr.write(`requests: ${item.label}: ${item.problem}\n`)
-        } else if (item.unrecognized) {
+        if (item.unrecognized) {
             process.stdout.write(`${item.key}  ${item.tier}  unrecognized  ${formatBytes(item.bytes)}\n`)
         } else {
             process.stdout.write(`${describeCapture(item)}\n`)
         }
     }
-    return problems > 0 ? 1 : 0
+    return 0
 }
 
 /** `<key>` or `<assistantMessageID>[/<attempt>]`. */
@@ -1165,35 +1182,58 @@ function parseSelector(value, flag) {
 }
 
 /**
- * Selects exactly one capture. A key may match a plain file and an archived
- * copy with identical bytes (one capture); differing bytes, or a message
- * matching several captures, list the candidates and fail.
+ * Selects exactly one capture. A capture is identified by its key: a plain
+ * file and an archived copy of the same key with identical bytes are one
+ * capture; the same key with differing bytes, or a message matching captures
+ * at several keys (even with identical bytes), list the candidates and fail.
+ * A message selection also fails, naming the file, when an invalid file holds
+ * the requested identity or has no readable identity: it could be the
+ * capture asked for, so choosing among the rest would be a guess.
  */
 async function selectCapture(root, sessionId, selector, command) {
+    const wanted = selector.key ?? `${selector.message}${selector.attempt === undefined ? "" : `/${selector.attempt}`}`
+    const suspects = []
     const matches = await scanSession(root, sessionId, null, null, (file) => {
         if (selector.key !== undefined) {
             return file.key === selector.key ? { ...file } : undefined
         }
         const classified = classifyCapture(file.content)
+        if (classified.problem !== undefined) {
+            const identity = classified.identity
+            const couldBe =
+                identity === undefined ||
+                (identity.message === selector.message && (selector.attempt === undefined || identity.attempt === selector.attempt))
+            if (couldBe) suspects.push(`  ${file.label}: ${classified.problem}`)
+            return undefined
+        }
         const header = classified.record?.header
         if (!header || header.assistantMessageID !== selector.message) return undefined
         if (selector.attempt !== undefined && header.attempt !== selector.attempt) return undefined
         return { ...file, header }
     })
+    if (suspects.length > 0) {
+        throw new ArchiveError(`${command}: cannot select ${wanted} in session ${sessionId}; invalid file(s) that may hold it:\n${suspects.join("\n")}`)
+    }
     const describe = (file) =>
         file.header ? `${file.key} ${file.tier} ${file.header.assistantMessageID}/${file.header.attempt} rev:${file.header.revision}` : `${file.key} ${file.tier}`
-    const wanted = selector.key ?? `${selector.message}${selector.attempt === undefined ? "" : `/${selector.attempt}`}`
     if (matches.length === 0) throw new ArchiveError(`${command}: no capture ${wanted} in session ${sessionId}`)
-    const distinct = matches.filter(
-        (file, index) => matches.findIndex((other) => other.content.equals(file.content)) === index,
-    )
-    if (distinct.length > 1) {
+    const byKey = new Map()
+    for (const file of matches) byKey.set(file.key, [...(byKey.get(file.key) ?? []), file])
+    for (const [key, copies] of byKey) {
+        if (copies.some((copy) => !copy.content.equals(copies[0].content))) {
+            throw new ArchiveError(
+                `${command}: key ${key} has copies with different bytes:\n` + copies.map((file) => `  ${describe(file)}`).join("\n"),
+            )
+        }
+    }
+    const captures = [...byKey.values()].map((copies) => copies[0])
+    if (captures.length > 1) {
         throw new ArchiveError(
-            `${command}: ${wanted} matches ${distinct.length} captures; select one by --key:\n` +
-                distinct.map((file) => `  ${describe(file)}`).join("\n"),
+            `${command}: ${wanted} matches ${captures.length} captures; select one by --key:\n` +
+                captures.map((file) => `  ${describe(file)}`).join("\n"),
         )
     }
-    return distinct[0]
+    return captures[0]
 }
 
 /** The checks `cat` and `diff` need before reading a capture's members. */
@@ -1222,11 +1262,13 @@ async function commandCatCapture(argv) {
     if (selector.key !== undefined && flags.message !== undefined) throw new UsageError(usage)
     const root = resolveArchiveRoot(flags.root)
     const file = await selectCapture(root, flags.session, selector, "cat")
+    // Validated before either output: a malformed or unrecognized file is
+    // refused, not printed. Raw output keeps a valid file's bytes as written.
+    const { record, text } = requireCapture(file, "cat")
     if (flags.part === undefined) {
         process.stdout.write(file.content)
         return 0
     }
-    const { record, text } = requireCapture(file, "cat")
     // A member's exact bytes are its serialization only when the whole file is
     // in canonical form: what JSON.stringify produced and parsing then
     // serializing leaves unchanged. ICM always writes that form; an edited or
@@ -1350,6 +1392,9 @@ function diffRecords(a, b, write) {
     }
     // A sourced message on one side and an unsourced one on the other can still
     // be equal content: pair those by content, labelled, never as the same row.
+    // Two messages that both have a known source are never paired by content:
+    // different (row, item) identities stay removed and added, so a changed
+    // source is reported even when the bytes are equal.
     const restRight = [...unmatchedRight.values()]
     const byHash = new Map()
     for (const item of restRight) {
@@ -1359,7 +1404,8 @@ function diffRecords(a, b, write) {
     const removed = []
     for (const item of unmatchedLeft) {
         const queue = byHash.get(sha256Hex(item.json))
-        const match = queue?.shift()
+        const at = queue ? queue.findIndex((candidate) => item.byContent || candidate.byContent) : -1
+        const match = at === -1 ? undefined : queue.splice(at, 1)[0]
         if (match) {
             unmatchedRight.delete(match.id)
             pairs.push({ a: item, b: match, byContent: true })

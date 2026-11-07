@@ -185,7 +185,9 @@ export function describeHttp(http: unknown) {
  * skips `undefined` values as it does. Kept fields hold Core's value by reference; nothing else is ever iterated.
  */
 export function projectRequest(request: unknown, facts: SnapshotFacts | null): Record<string, unknown> {
-    const out: Record<string, unknown> = {}
+    // Null prototype: every member is an own data property, so a request field named `__proto__` keeps its
+    // treatment marker instead of invoking the inherited prototype setter. JSON.stringify output is unchanged.
+    const out: Record<string, unknown> = Object.create(null)
     for (const key of names(request)) {
         const value = read(request, key)
         if (value === undefined) continue

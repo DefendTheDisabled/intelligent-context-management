@@ -1319,6 +1319,127 @@ describe("CP-044 step 7 — select, detach, verify, and publish without deletion
         assert.equal(run("requests").status, 2)
         assert.equal(run("requests", "--session", "../escape").status, 2)
     })
+
+    // CP-ctx-081 T-11, implementation-review regressions (2026-11-07T14-42 review, F1, F2, F4): each case fails
+    // on the reviewed reader and passes only with its fix. stdout and stderr are asserted separately.
+    it("CP-ctx-081 T-11 (review): diff keeps known sources apart; failures print nothing and name the file; captures are selected by key", async () => {
+        const { encodeSnapshot } = await import("../lib/host/v2/snapshot-record.js")
+        const msg = (role: string, text: string) => ({ role, content: [{ type: "text", text }] })
+        const record = (id: string, messages: object[], rows: readonly (readonly (string | number)[] | null)[] | null) =>
+            encodeSnapshot({
+                header: t11Header(id, 0, messages.length),
+                facts: null,
+                sources: rows === null ? undefined : new Map(messages.map((message, index) => [message, rows[index]] as const)
+                    .filter(([, row]) => row !== null)
+                    .map(([message, row]) => [message, { row: row![0] as string, ...(row!.length > 1 ? { item: row![1] as number } : {}) }])),
+            }, { system: [], messages, tools: [] })
+        const same = msg("assistant", "same bytes")
+        const k = (n: number) => `2026-07-09T00-00-0${n}-000Z`
+        const archived = record("msg_arch", [same], [["msg_k"]])
+        const fixture = await requirePublished(await archiveFixture("cp081-t11r", "ses_t11r", [[`${k(0)}.json`, Buffer.from(archived)]]))
+        await mkdir(fixture.sessionDirectory, { recursive: true })
+        const readerDirectory = join(fixture.root, "archive-reader")
+        await fixture.maintenance.syncArchiveReaderFiles(readerDirectory)
+        const reader = join(readerDirectory, "read-archive.mjs")
+        const exec = (...args: string[]) => {
+            const result = spawnSync(process.execPath, [reader, ...args], { encoding: "utf8" })
+            return { status: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" }
+        }
+        const run = (...args: string[]) => exec(...args, "--root", fixture.contextDirectory)
+        const put = (name: string, text: string) => writeFile(join(fixture.sessionDirectory, name), text)
+
+        // F1: two messages with known, different sources are never paired by content, even with equal bytes.
+        const pairs = join(fixture.root, "pairs")
+        await mkdir(pairs, { recursive: true })
+        const diffOf = async (label: string, a: string, b: string) => {
+            await writeFile(join(pairs, `${label}-a.json`), a)
+            await writeFile(join(pairs, `${label}-b.json`), b)
+            return exec("diff", "--files", join(pairs, `${label}-a.json`), join(pairs, `${label}-b.json`))
+        }
+        for (const [label, left, right] of [
+            ["item", [["msg_a", 1]], [["msg_a", 2]]],
+            ["row", [["msg_a"]], [["msg_b"]]],
+        ] as const) {
+            const changed = await diffOf(label, record("msg_d", [same], left), record("msg_d", [same], right))
+            assert.equal(changed.status, 0, changed.stderr)
+            assert.match(changed.stdout, /removed {2}#0 assistant/, `${label}: the old source is reported`)
+            assert.match(changed.stdout, /added {4}#0 assistant/, `${label}: the new source is reported`)
+            assert.doesNotMatch(changed.stdout, /no differences|matched by content/, `${label}: not hidden as a content match`)
+        }
+        // Repeated identical (row, item): identity counts occurrences, so equal requests diff clean and a swap is
+        // two changes, never a content re-pairing.
+        const x = msg("user", "x"), y = msg("user", "y")
+        const twice = [["msg_t", 1], ["msg_t", 1]] as const
+        const repeated = await diffOf("repeat", record("msg_d", [x, y], [...twice]), record("msg_d", [x, y], [...twice]))
+        assert.equal(repeated.status, 0, repeated.stderr)
+        assert.match(repeated.stdout, /# no differences/)
+        const swapped = await diffOf("swap", record("msg_d", [x, y], [...twice]), record("msg_d", [y, x], [...twice]))
+        assert.match(swapped.stdout, /changed {2}#0 -> #0 user/)
+        assert.match(swapped.stdout, /changed {2}#1 -> #1 user/)
+        // Mixed control: a sourced message and an unsourced one with equal bytes still pair, labelled by content.
+        const mixed = await diffOf("mixed", record("msg_d", [same], [["msg_k"]]), record("msg_d", [same], null))
+        assert.equal(mixed.status, 0, mixed.stderr)
+        assert.doesNotMatch(mixed.stdout, /removed|added/)
+        assert.match(mixed.stdout, /matched by content/)
+
+        // F4: a capture is identified by its key. Byte-identical records at two keys are two candidates; a plain and
+        // an archived copy of one key with equal bytes are one capture.
+        const twin = record("msg_probe", [same], [["msg_k"]])
+        await put(`${k(1)}.json`, twin)
+        await put(`${k(2)}.json`, twin)
+        const twins = run("cat", "--session", "ses_t11r", "--message", "msg_probe/0")
+        assert.equal(twins.status, 1)
+        assert.equal(twins.stdout, "")
+        assert.match(twins.stderr, /matches 2 captures/)
+        assert.ok(twins.stderr.includes(k(1)) && twins.stderr.includes(k(2)), twins.stderr)
+        await put(`${k(0)}.json`, archived)
+        const copies = run("cat", "--session", "ses_t11r", "--message", "msg_arch")
+        assert.equal(copies.status, 0, copies.stderr)
+        assert.equal(copies.stdout, archived)
+
+        // F2: raw cat validates before printing; nothing reaches stdout.
+        await put(`${k(3)}.json`, "{bad-json")
+        await put(`${k(4)}.json`, "[]")
+        const wrong = JSON.parse(record("msg_bad", [same], [["msg_k"]]))
+        wrong.sources.rows.push(null)
+        await put(`${k(5)}.json`, JSON.stringify(wrong))
+        for (const [key, pattern] of [
+            [k(3), new RegExp(`${k(3)}\\.json: malformed JSON`)],
+            [k(4), /not an ICM 3\.x capture/],
+            [k(5), new RegExp(`${k(5)}\\.json: sources\\.rows has 2 entries for 1 message`)],
+        ] as const) {
+            const raw = run("cat", "--session", "ses_t11r", "--key", key)
+            assert.equal(raw.status, 1, `${key}: refused`)
+            assert.equal(raw.stdout, "", `${key}: no bytes printed`)
+            assert.match(raw.stderr, pattern)
+        }
+        // A message selection that an invalid file may answer fails and names that file: by its header's identity,
+        // or because it cannot be read at all. An invalid file naming another message is not a candidate.
+        const byIdentity = run("cat", "--session", "ses_t11r", "--message", "msg_bad/0")
+        assert.equal(byIdentity.status, 1)
+        assert.equal(byIdentity.stdout, "")
+        assert.ok(byIdentity.stderr.includes(`${k(5)}.json`) && byIdentity.stderr.includes("sources.rows"), byIdentity.stderr)
+        const unreadable = run("cat", "--session", "ses_t11r", "--message", "msg_arch")
+        assert.equal(unreadable.status, 1)
+        assert.equal(unreadable.stdout, "")
+        assert.ok(unreadable.stderr.includes(`${k(3)}.json`), unreadable.stderr)
+        assert.ok(!unreadable.stderr.includes(`${k(5)}.json`), unreadable.stderr)
+        // requests: no partial listing; every invalid file named; an unrecognized file is not a failure.
+        const listing = run("requests", "--session", "ses_t11r")
+        assert.equal(listing.status, 1)
+        assert.equal(listing.stdout, "")
+        assert.ok(listing.stderr.includes(`${k(3)}.json`) && listing.stderr.includes(`${k(5)}.json`), listing.stderr)
+        assert.ok(!listing.stderr.includes(`${k(4)}.json`), listing.stderr)
+        // An unreadable archive is named.
+        await rm(join(fixture.sessionDirectory, `${k(3)}.json`))
+        await rm(join(fixture.sessionDirectory, `${k(5)}.json`))
+        const badArchive = `ses_t11r.${k(8)}__${k(9)}.icmsnap`
+        await writeFile(join(fixture.contextDirectory, badArchive), Buffer.from("BAD!this is not an archive"))
+        const archiveFailure = run("requests", "--session", "ses_t11r")
+        assert.equal(archiveFailure.status, 1)
+        assert.equal(archiveFailure.stdout, "")
+        assert.ok(archiveFailure.stderr.includes(badArchive), archiveFailure.stderr)
+    })
     it("T-66: cap selection takes oldest whole days to 75%, preserves two days, and stays disjoint", async () => {
         const maintenance = await import("../lib/log-maintenance.js")
         const sessionId = "ses_t66"

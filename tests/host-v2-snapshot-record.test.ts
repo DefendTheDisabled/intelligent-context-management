@@ -256,6 +256,17 @@ test("T-4: sources are per ordered occurrence from Core's map, never inferred fr
     assert.deepEqual(buildSources(undefined, map), { available: true, rows: [] })
 })
 
+test("T-1 (review F5): an own `__proto__` request field keeps its omission marker and never its value", () => {
+    const request = JSON.parse(`{"messages":[],"__proto__":{"secret":"${MARKER}"}}`)
+    assert.ok(Object.prototype.hasOwnProperty.call(request, "__proto__"), "the fixture has an own __proto__ field")
+    const projected = projectRequest(request, null)
+    assert.ok(Object.prototype.hasOwnProperty.call(projected, "__proto__"), "the field is kept as an own member")
+    const bytes = encodeSnapshot({ header: header(0), facts: null, sources: undefined }, request)
+    assert.ok(!bytes.includes(MARKER), "its value is not written")
+    assert.deepEqual(Object.keys(JSON.parse(bytes).request), ["messages", "__proto__"])
+    assert.ok(bytes.includes(`"request":{"messages":[],"__proto__":{"icm":"omitted"}}`), bytes)
+})
+
 test("T-8 (publication): a preexisting final name leaves it untouched; a failed .part removal after a successful link keeps the valid final file", async () => {
     const dir = await mkdtemp(join(tmpdir(), "icm-snap081-t8-"))
     const errors: string[] = []
