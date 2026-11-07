@@ -1,0 +1,1 @@
+const fs=require("fs");const j=JSON.parse(fs.readFileSync(process.argv[2],"utf8"));for(const st of ["floorGap","manageGap","phaseGap","coldGap"]){const p=j.profile[st];if(!p)continue;console.log(`## ${st} windows=${p.windows} wall=${p.wallMs} icm=${p.icmMs}`);for(const [k,v] of p.icmOutermost.slice(0,14))console.log(String(v).padStart(7),k)}

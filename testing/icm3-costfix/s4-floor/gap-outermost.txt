@@ -1,0 +1,54 @@
+## floorGap windows=7 wall=1730 icm=1224.5
+  156.5 recordBranch@server.js:53748 <- derive@server.js:53779
+  136.5 readRecordHistory@server.js:46416 <- readOnce@server.js:46872
+   90.5 planWithholdingRecovery@server.js:50420 <- runOnce@server.js:54471
+   74.5 (anon)@server.js:54689 <- hydrate@server.js:43521
+     64 certifyRecords@server.js:46419 <- readOnce@server.js:46873
+   59.5 certifyRecords@server.js:46419 <- (anon)@server.js:53754
+     56 mapRows@server.js:44044 <- readOnce@server.js:46844
+   42.5 readPolicyView@server.js:46747 <- runOnce@server.js:54437
+     42 certifyRecords@server.js:46421 <- readOnce@server.js:46873
+     41 certifyRecords@server.js:46421 <- (anon)@server.js:53754
+   39.5 materializeCandidateActiveTable@server.js:19806 <- readOnce@server.js:46968
+     39 applyManagement@server.js:28729 <- (anon)@server.js:53764
+     39 applyManagement@server.js:28726 <- readOnce@server.js:46981
+     39 applyManagement@server.js:28729 <- readOnce@server.js:46981
+## manageGap windows=20 wall=7357.2 icm=5821
+   2164 readOnce@server.js:46822
+  401.5 renderApplicationViews@server.js:50578 <- (anon)@server.js:51481
+  293.5 readRecordHistory@server.js:46416 <- readOnce@server.js:46872
+    200 certifyRecords@server.js:46419 <- readOnce@server.js:46873
+  158.5 recordBranch@server.js:53748 <- derive@server.js:53779
+  157.5 priceApplicationChange@server.js:50626 <- (anon)@server.js:51519
+  156.5 persist@server.js:30508 <- (anon)@server.js:29968
+  140.5 priceApplicationChange@server.js:50627 <- (anon)@server.js:51519
+    134 certifyRecords@server.js:46421 <- readOnce@server.js:46873
+    116 applyManagement@server.js:28729 <- readOnce@server.js:46981
+    114 materializeCandidateActiveTable@server.js:19806 <- readOnce@server.js:46968
+    108 applyManagement@server.js:28726 <- readOnce@server.js:46981
+     91 readOnce@server.js:46825
+     86 planWithholdingRecovery@server.js:50420 <- runOnce@server.js:54471
+## phaseGap windows=25 wall=1015 icm=49
+   37.5 (anon)@server.js:3930
+    3.5 projectRequest@server.js:51276 <- (anon)@server.js:51266
+    2.5 saveSnapshot@server.js:3951
+    2.5 ensureLogFileDir@server.js:3696
+    1.5 readAccountingReading@server.js:50747 <- (anon)@server.js:50910
+    0.5 activeOrdinaryCounter@server.js:20185 <- (anon)@server.js:53827
+    0.5 appendRecreatingFolder@server.js:3722 <- appendRecreatingFolder@server.js:3720
+    0.5 (anon)@server.js:45795 <- timed@server.js:45625
+## coldGap windows=5 wall=293 icm=13.5
+    5.5 (anon)@server.js:3930
+      1 compileVerifiedModule@server.js:39764 <- buildEngineAsync@server.js:39794
+    0.5 timed@server.js:45625 <- preRender@server.js:45757
+    0.5 parseAndValidateManifest@server.js:39730 <- buildEngineAsync@server.js:39786
+    0.5 verifyAssetIntegrity@server.js:4294967295 <- buildEngineAsync@server.js:39793
+    0.5 buildEngineAsync@server.js:39797
+    0.5 resultFor@server.js:4294967295
+    0.5 observeReadingCurrency@server.js:30311 <- derive@server.js:53716
+    0.5 computeReconciliation@server.js:41568 <- derive@server.js:53724
+    0.5 applyContextUsageTransition@server.js:42641 <- derive@server.js:53743
+    0.5 appendRecreatingFolder@server.js:3722 <- appendRecreatingFolder@server.js:3720
+    0.5 (anon)@server.js:45795 <- timed@server.js:45625
+    0.5 (anon)@server.js:45818 <- timed@server.js:45625
+    0.5 saveSnapshot@server.js:3944 <- saveSnapshot@server.js:3938

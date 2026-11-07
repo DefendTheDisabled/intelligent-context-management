@@ -1,0 +1,225 @@
+
+## floor: windows=1 wall=4592 sampled=4161 icm=3805
+inclusive:
+      621   14.9%  (anon):39680 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      463   11.1%  readRecordHistory:46416 [lib/host/v2/records/read.ts] return decodeRecordFacts(view, mapped, highWater, view.records, "history", applicable).dec
+      437   10.5%  tagged:16799 [lib/state/fingerprints.ts] return createHash3("sha256").update(`${tag}\x00${stableCanonicalJson(payload)}`, "utf8").d
+      399    9.6%  encode:16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+      394    9.5%  (anon):16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+      386    9.3%  tryCountBatch:23293 [lib/messages/overflow-currency.ts] const value = counter.countBatch(texts);
+      385    9.2%  materializeCandidateActiveTable:19806 [lib/state/output-authority-candidate-render.ts] table.set(callID, materializeCandidateTarget(snapshot, callID, fingerprintOrderedPartIds, 
+      383    9.2%  (anon):53037 [lib/host/v2/floor.ts] let commit = build(!!compiled);
+      373    9.0%  readOnce:46873 [lib/host/v2/policy-view.ts] policyGraph = readPolicyRecordGraph(readable, mapped, ownerState.blockLabelHighWater, proj
+      364    8.7%  readOnce:46981 [lib/host/v2/policy-view.ts] applyManagement(target, logger, renderConfig, messages, {
+      358    8.6%  readOnce:46872 [lib/host/v2/policy-view.ts] history = readRecordHistory(readable, mapped, ownerState.blockLabelHighWater, projectedRec
+      315    7.6%  hydrate:43521 [lib/host/v2/row-index.ts] for (const row of await bodies(sessionID, wanted))
+      293    7.0%  encode:16780 [lib/state/fingerprints.ts] encoded.push(encode(node[i], `${path}[${i}]`));
+      285    6.8%  certifyRecords:46419 [lib/host/v2/records/read.ts] const { decoded, raw } = decodeRecordFacts(view, mapped, highWater, entries, destination);
+      235    5.6%  (anon):54689 [lib/host/v2/driver-services.ts] bodies: options.rowIndexIO?.bodies ?? ((id, ids) => context.bodies(id, ids, { presented: f
+      226    5.4%  materializeWithSelection:19784 [lib/state/output-authority-candidate-render.ts] const active = renderActiveOutputForTarget(target, address, () => {
+      205    4.9%  materializeCandidateTarget:19811 [lib/state/output-authority-candidate-render.ts] return materializeWithSelection({
+      200    4.8%  applicationPrice:50598 [lib/host/v2/application-accounting.ts] const detail = priceDetailedProjectionView(state, messages, counter, partition, "after", u
+      196    4.7%  applyManagement:28729 [lib/messages/apply-management.ts] const active = unwithheld && state.overflowWithheldCallIds.size === 0 ? unwithheld : mater
+      195    4.7%  certifyRecords:46421 [lib/host/v2/records/read.ts] validateOutputAuthorityCandidateGraph(decoded.graph, raw);
+      195    4.7%  withOutput:17653 [lib/messages/active-representation.ts] const next = cloneToolPart(part);
+      195    4.7%  renderActiveOutputForTarget:17783 [lib/messages/active-representation.ts] const canonicalPart = pruneRepr.kind === "ordinary-stub" ? withOutput(target.rawPart, REMO
+      191    4.6%  hydrate:43502 [lib/host/v2/row-index.ts] view = await input.view(boundary);
+      191    4.6%  hydrate:43469 [lib/host/v2/row-index.ts] async hydrate(input) {
+      185    4.4%  readOnce:46844 [lib/host/v2/policy-view.ts] const mapped = mapRows(sessionID, scopeHandoverBodies(unscoped, bodies, handover), view.ro
+      185    4.4%  mapRows:44044 [lib/host/v2/evidence.ts] const mapped = mapSourceRow(sessionID, row, span, options.ledger);
+      183    4.4%  priceDetailedProjectionView:49969 [lib/tools/projection-queue-valuation.ts] const tokens = priceInP(counter, contribution.texts, `a part of the ${view}-view`) + contr
+      183    4.4%  priceInP:49888 [lib/tools/projection-queue-valuation.ts] const attempt = tryCountBatch(counter, [...texts]);
+      180    4.3%  mapSourceRow:43965 [lib/host/v2/evidence.ts] const mapped = mapRow(sessionID, row, shell, ledger);
+      173    4.2%  decodeRecordFacts:46274 [lib/host/v2/records/read.ts] exact.recordIntegrityFingerprint = computeCandidateRecordIntegrity(exact);
+      171    4.1%  decodeRecordFacts:46272 [lib/host/v2/records/read.ts] originBoundFingerprint: computeCandidateRecordIntegrity(exact)
+      168    4.0%  (anon):55048 [lib/host/v2/driver-services.ts] fromRead(view, attempt.working);
+      165    4.0%  fromRead:55021 [lib/host/v2/driver-services.ts] const topology = buildTopologyView({
+      164    3.9%  recordBranch:53748 [lib/host/v2/cold-selection.ts] const recordBranch = async (bodies, ledger) => {
+      164    3.9%  derive:53779 [lib/host/v2/cold-selection.ts] await recordBranch(hydrated.rows, ledger);
+      151    3.6%  applyManagement:28683 [lib/messages/apply-management.ts] const replaySnapshot = deriveCurrentCompressionSnapshot(state, messages, speculative ? "no
+      150    3.6%  projectOverflow:23619 [lib/messages/overflow-protection.ts] const components = estimateCurrentProjection(state, messages, compressionOmittedMessageIds
+      150    3.6%  (anon):51191 [lib/host/v2/accounting.ts] const projection = forecastView(valuation, view, counter, request, prep.fullViewRequired, 
+      150    3.6%  buildTopologyView:49790 [lib/messages/topology-adapter.ts] const observation = buildTopologyObservation({
+      150    3.6%  estimatePostReadingGrowthForOverflow:23740 [lib/messages/overflow-protection.ts] const counted = tryCountBatch(counter, contents);
+      150    3.6%  estimateCurrentProjection:23680 [lib/messages/overflow-protection.ts] } = estimatePostReadingGrowthForOverflow(state, messages, compressionOmittedMessageIds, an
+      150    3.6%  buildTopologyObservation:49448 [lib/messages/topology-observation.ts] value = valueObservedUnit(unit, decision);
+      149    3.6%  build:52986 [lib/host/v2/floor.ts] const composed = counters.map((counter) => composition(local, quotes.get(counter.kind), sc
+      149    3.6%  composition:52695 [lib/host/v2/floor.ts] const priced = priceApplicationChange(state, before.view.messages, after.messages, pricer,
+      148    3.5%  valueObservedUnit:30759 [lib/messages/context-observation.ts] const value = memoBodyCount(decision.counter, unit.text);
+      145    3.5%  countBody:20088 [lib/state/ordinary-accounting.ts] const count = typeof text === "string" ? counter.count(text) : counter.countBatch(text);
+      144    3.5%  count:18921 [lib/accounting/ordinary-body-counter.ts] return countPrimitive(text);
+      144    3.5%  count:20159 [lib/state/ordinary-accounting.ts] return counter.count(text);
+      142    3.4%  (anon):46804 [lib/host/v2/policy-view.ts] view: async (selected) => await core.view(sessionID, { presented: false, boundary: selecte
+      142    3.4%  view:46804 [lib/host/v2/policy-view.ts] view: async (selected) => await core.view(sessionID, { presented: false, boundary: selecte
+      142    3.4%  readOnce:46802 [lib/host/v2/policy-view.ts] const hydrated = await index.rows.hydrate({
+      142    3.4%  readOnce:46782 [lib/host/v2/policy-view.ts] async function readOnce(core, sessionID, slot, config, logger, boundary, current, operatio
+      142    3.4%  readPolicyView:46754 [lib/host/v2/policy-view.ts] read = await readOnce(core, sessionID, slot, config, logger, boundary, current, operation,
+      142    3.4%  readPolicyView:46747 [lib/host/v2/policy-view.ts] async function readPolicyView(core, sessionID, slot, config, logger, boundary, current, op
+      142    3.4%  hydrate:43517 [lib/host/v2/row-index.ts] const computed = demand(view, published.entries, input.demand, changed);
+      141    3.4%  deriveCurrentCompressionSnapshot:19983 [lib/state/current-compression.ts] const raw = Array.isArray(messages) ? buildRawMessageIndex(messages) : messages;
+      137    3.3%  readOnce:46968 [lib/host/v2/policy-view.ts] const active = buildManagementActiveView(target, mapped.messages, snapshot.raw.orderedTool
+      136    3.3%  demand:43640 [lib/host/v2/row-index.ts] if (row.type !== "assistant" || !indexed?.row || indexed.toolDemand || indexed.unsettled |
+      136    3.3%  priceApplicationChange:50626 [lib/host/v2/application-accounting.ts] before = price(beforeMessages);
+      131    3.1%  buildRawMessageIndex:17484 [lib/messages/active-representation.ts] const built = buildRawMessageIndexFresh(messages);
+      131    3.1%  decodeRecordFacts:46097 [lib/host/v2/records/read.ts] const raw = buildRawMessageIndex(mapped.messages);
+      131    3.1%  runOnce:54471 [lib/host/v2/withholding-recovery.ts] const plan = planWithholdingRecovery(basis, { graph: basis.policyGraph.graph, regions: bas
+      124    3.0%  priced:52683 [lib/host/v2/floor.ts] return known ?? keep(key, count());
+      124    3.0%  materializeCandidateTarget:19812 [lib/state/output-authority-candidate-render.ts] identity: resolveTargetIdentity(snapshot.raw, callID),
+      111    2.7%  build:52962 [lib/host/v2/floor.ts] const candidates = collectCandidates(local, config, view.messages, new Set, active, () => 
+      111    2.7%  build:52963 [lib/host/v2/floor.ts] const replacements = candidates.flatMap((candidate) => {
+      110    2.6%  (anon):52968 [lib/host/v2/floor.ts] return [replacement(candidate, view, recovery, local)];
+      109    2.6%  mapRow:43863 [lib/host/v2/evidence.ts] parts.push(tool2(sessionID, row, item, n, ledger));
+      108    2.6%  (anon):53754 [lib/host/v2/cold-selection.ts] const graph = readPolicyRecordGraph(readable, mapped, loaded.state.blockLabelHighWater, po
+      105    2.5%  (anon):53753 [lib/host/v2/cold-selection.ts] readRecordHistory(readable, mapped, loaded.state.blockLabelHighWater);
+      100    2.4%  planWithholdingRecovery:50420 [lib/host/v2/withholding.ts] const snapshot = applyManagement(local, logger, { ...config, tools: {
+       98    2.3%  (anon):54982 [lib/host/v2/driver-services.ts] view = await read();
+       97    2.3%  validateOutputAuthorityCandidateGraph:21829 [lib/state/output-authority-candidate-graph.ts] if (record.recordIntegrityFingerprint !== candidateIntegrity(outer))
+       93    2.2%  (anon):53764 [lib/host/v2/cold-selection.ts] applyManagement(state, logger, { ...config, tools: {
+       90    2.2%  buildRawMessageIndexFresh:17514 [lib/messages/active-representation.ts] indexedParts.ids.add(part.id);
+       83    2.0%  readOnce:46958 [lib/host/v2/policy-view.ts] const omitted = prepared ? new Set(view.rows.filter((row) => row.seq <= max && !prepared.i
+       81    1.9%  resolveTargetIdentity:17562 [lib/messages/active-representation.ts] const located = raw.toolsByCallId.get(callID);
+       79    1.9%  (anon):46958 [lib/host/v2/policy-view.ts] const omitted = prepared ? new Set(view.rows.filter((row) => row.seq <= max && !prepared.i
+       76    1.8%  applyManagement:28726 [lib/messages/apply-management.ts] let unwithheld = !speculative && state.overflowWithheldCallIds.size > 0 ? materializeUnwit
+       66    1.6%  encode:16777 [lib/state/fingerprints.ts] if (!Object.prototype.hasOwnProperty.call(node, i)) {
+       64    1.5%  applyManagement:28748 [lib/messages/apply-management.ts] filterCompressedRanges(state, logger, messages, compressionView, declare);
+       59    1.4%  (anon):53749 [lib/host/v2/cold-selection.ts] const mapped = mapRows(facts.sessionID, scopeHandoverBodies(view, bodies, handover), view.
+       58    1.4%  (anon):5467 [node_modules/zod/v4/core/index.js] const result = schema._zod.run({ value, issues: [] }, ctx);
+       58    1.4%  decodeRecordFacts:46074 [lib/host/v2/records/read.ts] const parsed = new Map(live.map((entry) => {
+       57    1.4%  render:54958 [lib/host/v2/driver-services.ts] const render = async (event, facts, entry, checkpointOpened, refreshFigure = false, curren
+       57    1.4%  (anon):46080 [lib/host/v2/records/read.ts] (entry.kind === "carrier" ? CarrierMeta : RecordMeta).parse(entry.meta)
+       56    1.3%  replacement:52630 [lib/host/v2/floor.ts] const netSaved = mass(one) - mass(changed);
+       55    1.3%  mass:52627 [lib/host/v2/floor.ts] const p = applicationPrice(state, view.messages, counter, applicationPartition(view.messag
+       55    1.3%  (anon):7109 [node_modules/zod/v4/core/index.js] payload = fastpass(payload, ctx);
+       54    1.3%  estimateMessageTokensForReach:23952 [lib/messages/overflow-protection.ts] const counted = tryCountBatch(counter, contents);
+       54    1.3%  findReachFloorIndex:23922 [lib/messages/overflow-protection.ts] accumulated += estimateMessageTokensForReach(msg, counter, state.overflowBoundEffects?.tra
+       54    1.3%  collectCandidates:23780 [lib/messages/overflow-protection.ts] const floorIdx = findReachFloorIndex(state, overflowConfig, messages, compressionOmittedMe
+       54    1.3%  replacement:52619 [lib/host/v2/floor.ts] candidate = { ...candidate, outputTokens: counter.count(body) };
+       53    1.3%  memoBodyCount:20082 [lib/state/ordinary-accounting.ts] const value = countBody(counter, text);
+       53    1.3%  tryCount:23282 [lib/messages/overflow-currency.ts] const value = counter.count(text);
+       53    1.3%  collectCandidates:23808 [lib/messages/overflow-protection.ts] const outputAttempt = tryCount(counter, p.state.output);
+       52    1.2%  reconcile:55196 [lib/host/v2/driver-services.ts] return { ...await render(event, facts, entry, !wasCheckpoint && policy.assessmentCheckpoin
+       52    1.2%  timed:45625 [lib/host/v2/owner.ts] const call = callback();
+       51    1.2%  ensureAccountingFacts:44531 [lib/host/v2/accounting-facts.ts] const view = await core.view(facts.sessionID, {
+       51    1.2%  ensureAccountingFacts:44527 [lib/host/v2/accounting-facts.ts] async function ensureAccountingFacts(core, slot, facts, debug, current) {
+       51    1.2%  (anon):45653 [lib/host/v2/owner.ts] const view = await ensureAccountingFacts(context, existing, facts, options.log, () => !clo
+       51    1.2%  prepare:45650 [lib/host/v2/owner.ts] const prepare = async () => {
+       51    1.2%  (anon):45776 [lib/host/v2/owner.ts] await prepare();
+       51    1.2%  (anon):45757 [lib/host/v2/owner.ts] const call = timed("preRender", async () => {
+       51    1.2%  preRender:45757 [lib/host/v2/owner.ts] const call = timed("preRender", async () => {
+       50    1.2%  (anon):15441 [node_modules/zod/v4/locales/index.js] inst.parse = (data, params) => parse5(inst, data, params, { callee: inst.parse });
+       50    1.2%  (anon):4294967295 [lib/host/v2/activation-services.ts] 
+       50    1.2%  derive:53647 [lib/host/v2/cold-selection.ts] const latest = preparedView ?? await context.view(facts.sessionID, { presented: false, bou
+       50    1.2%  derive:53645 [lib/host/v2/cold-selection.ts] async function derive(options, facts, warm, current, preparedView, recordsCurrent = false,
+       50    1.2%  (anon):53875 [lib/host/v2/cold-selection.ts] const value = quick !== undefined && quick !== RECORDS_CURRENT ? quick : await derive(opti
+       49    1.2%  buildRawMessageIndexFresh:17516 [lib/messages/active-representation.ts] indexedParts.toolPairs.add(JSON.stringify([part.id, part.callID]));
+       49    1.2%  view:53685 [lib/host/v2/cold-selection.ts] view: async (boundary) => context.view(facts.sessionID, { presented: false, boundary, bodi
+       49    1.2%  derive:53683 [lib/host/v2/cold-selection.ts] const hydrated = index && latest.records.length && !recordsKnown && options.rows?.publishe
+       48    1.2%  filterCompressedRanges:28911 [lib/messages/apply-management.ts] const alreadyInjected = messages.some((m) => m.info.id === syntheticId);
+       45    1.1%  runOnce:54437 [lib/host/v2/withholding-recovery.ts] const read = await readPolicyView(context, facts.sessionID, slot, config, logger, facts.mo
+       44    1.1%  skeletonTool:43684 [lib/host/v2/evidence.ts] const unloaded = new Set(missing);
+       43    1.0%  (anon):6915 [node_modules/zod/v4/core/index.js] const result = def.element._zod.run({
+       43    1.0%  encode:16789 [lib/state/fingerprints.ts] const keys = Object.keys(record).sort();
+       42    1.0%  buildRawMessageIndexFresh:17509 [lib/messages/active-representation.ts] partsByMessageId.set(id, indexedParts);
+       42    1.0%  (anon):53173 [lib/host/v2/floor.ts] const view = cached && cached.revision >= Math.max(revision, known) ? cached : await optio
+       42    1.0%  observe:53141 [lib/host/v2/floor.ts] const observe = async (sessionID, revision) => {
+       42    1.0%  (anon):53304 [lib/host/v2/floor.ts] await observe(facts.sessionID, facts.revision);
+       42    1.0%  preRender:53303 [lib/host/v2/floor.ts] const preRender = async (facts) => {
+       42    1.0%  (anon):54898 [lib/host/v2/driver-services.ts] await floor.preRender(facts);
+       42    1.0%  settle:54855 [lib/host/v2/driver-services.ts] const settle = async (facts) => {
+       42    1.0%  (anon):45675 [lib/host/v2/owner.ts] await options.beforeRestoreAppliedCalls?.(facts);
+       41    1.0%  (anon):28911 [lib/messages/apply-management.ts] const alreadyInjected = messages.some((m) => m.info.id === syntheticId);
+       41    1.0%  applyManagement:28749 [lib/messages/apply-management.ts] const canonical = projectCandidateModelView(messages, active, compressionView.omittedMessa
+       36    0.9%  lazyLeaf:43039 [lib/host/v2/row-index.ts] Object.defineProperty(target, key, {
+       35    0.8%  validateOutputAuthorityCandidateGraph:21850 [lib/state/output-authority-candidate-graph.ts] validateExactCompressCommitRecordCandidateTopology(complete, raw, options.rawMode ?? "hist
+       30    0.7%  classifyAsyncCallbacks:18645 [lib/messages/async-task-return.ts] for (const [id, outcome] of classifyV2Callbacks(messages, undefined, operands))
+       30    0.7%  isNativelyCompacted:138 [lib/shared-utils.ts] const seq = population.seqByMessageId.get(msg.info.id);
+       28    0.7%  buildRawMessageIndexFresh:17524 [lib/messages/active-representation.ts] toolRankByCallId.set(callID, orderedToolCallIds.length);
+       27    0.6%  decodeRecordFacts:46277 [lib/host/v2/records/read.ts] validateExactCompressCommitRecordCandidateTopology(exact, raw, "historical");
+       25    0.6%  encode:16782 [lib/state/fingerprints.ts] return `[${encoded.join(",")}]`;
+       25    0.6%  deriveCompressionSnapshot:17240 [lib/state/compress-journal.ts] const view = deriveCompressionView({
+       25    0.6%  deriveCurrentCompressionSnapshot:19986 [lib/state/current-compression.ts] const snapshot = deriveCompressionSnapshot({
+       25    0.6%  projectCandidateModelView:19920 [lib/state/output-authority-candidate-render.ts] nextParts.push(structuredClone(disposition.canonicalPart));
+       25    0.6%  mapRows:44034 [lib/host/v2/evidence.ts] if (!settledAnchor(row))
+       24    0.6%  (anon):43633 [lib/host/v2/row-index.ts] const inside = (intervals, seq) => intervals.some((interval) => seq >= interval.lo && seq 
+       24    0.6%  inside:43633 [lib/host/v2/row-index.ts] const inside = (intervals, seq) => intervals.some((interval) => seq >= interval.lo && seq 
+       23    0.6%  lazy:43690 [lib/host/v2/evidence.ts] const lazy = (target, key, leaf, placeholder) => lazyLeaf(target, key, row.id, field(leaf)
+       23    0.5%  readOnce:46888 [lib/host/v2/policy-view.ts] const classifications = classifyAsyncCallbacks(mapped.messages);
+       22    0.5%  assertStableStringIdArray:17890 [lib/state/output-authority-candidate-validators.ts] const set = new Set(value);
+       22    0.5%  isMessageOutsideModelView:140 [lib/shared-utils.ts] }, isMessageOutsideModelView = (state, msg, compressionOmittedMessageIds) => isNativelyCom
+       21    0.5%  (anon):46476 [lib/host/v2/policy-view.ts] message.parts.forEach((part, index) => {
+       21    0.5%  readOnce:46973 [lib/host/v2/policy-view.ts] const messages = cleanSources(mapped.messages, view.template !== null);
+       21    0.5%  runOnce:54447 [lib/host/v2/withholding-recovery.ts] const basis = read.basis, deps = dependencies(basis, facts.sessionID);
+       21    0.5%  planWithholdingRecovery:50412 [lib/host/v2/withholding.ts] local.outputAuthority = structuredClone(finished.graph);
+       20    0.5%  classifyV2Callbacks:18339 [lib/host/v2/async.ts] const launch = asyncLaunchOf({
+innermost:
+      621   14.9%  (anon):39680 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      235    5.6%  (anon):54689 [lib/host/v2/driver-services.ts] bodies: options.rowIndexIO?.bodies ?? ((id, ids) => context.bodies(id, ids, { presented: f
+      195    4.7%  withOutput:17653 [lib/messages/active-representation.ts] const next = cloneToolPart(part);
+      142    3.4%  (anon):46804 [lib/host/v2/policy-view.ts] view: async (selected) => await core.view(sessionID, { presented: false, boundary: selecte
+       93    2.2%  (anon):16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+       90    2.2%  buildRawMessageIndexFresh:17514 [lib/messages/active-representation.ts] indexedParts.ids.add(part.id);
+       88    2.1%  demand:43640 [lib/host/v2/row-index.ts] if (row.type !== "assistant" || !indexed?.row || indexed.toolDemand || indexed.unsettled |
+       81    1.9%  resolveTargetIdentity:17562 [lib/messages/active-representation.ts] const located = raw.toolsByCallId.get(callID);
+       81    1.9%  hydrate:43521 [lib/host/v2/row-index.ts] for (const row of await bodies(sessionID, wanted))
+       74    1.8%  encode:16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+       69    1.7%  encode:16780 [lib/state/fingerprints.ts] encoded.push(encode(node[i], `${path}[${i}]`));
+       66    1.6%  encode:16777 [lib/state/fingerprints.ts] if (!Object.prototype.hasOwnProperty.call(node, i)) {
+       51    1.2%  ensureAccountingFacts:44531 [lib/host/v2/accounting-facts.ts] const view = await core.view(facts.sessionID, {
+       50    1.2%  (anon):4294967295 [lib/host/v2/activation-services.ts] 
+       50    1.2%  derive:53647 [lib/host/v2/cold-selection.ts] const latest = preparedView ?? await context.view(facts.sessionID, { presented: false, bou
+       49    1.2%  buildRawMessageIndexFresh:17516 [lib/messages/active-representation.ts] indexedParts.toolPairs.add(JSON.stringify([part.id, part.callID]));
+       49    1.2%  view:53685 [lib/host/v2/cold-selection.ts] view: async (boundary) => context.view(facts.sessionID, { presented: false, boundary, bodi
+       47    1.1%  (anon):46958 [lib/host/v2/policy-view.ts] const omitted = prepared ? new Set(view.rows.filter((row) => row.seq <= max && !prepared.i
+       44    1.1%  skeletonTool:43684 [lib/host/v2/evidence.ts] const unloaded = new Set(missing);
+       43    1.0%  encode:16789 [lib/state/fingerprints.ts] const keys = Object.keys(record).sort();
+       42    1.0%  buildRawMessageIndexFresh:17509 [lib/messages/active-representation.ts] partsByMessageId.set(id, indexedParts);
+       42    1.0%  (anon):53173 [lib/host/v2/floor.ts] const view = cached && cached.revision >= Math.max(revision, known) ? cached : await optio
+       41    1.0%  (anon):28911 [lib/messages/apply-management.ts] const alreadyInjected = messages.some((m) => m.info.id === syntheticId);
+       38    0.9%  tagged:16799 [lib/state/fingerprints.ts] return createHash3("sha256").update(`${tag}\x00${stableCanonicalJson(payload)}`, "utf8").d
+       36    0.9%  lazyLeaf:43039 [lib/host/v2/row-index.ts] Object.defineProperty(target, key, {
+       30    0.7%  isNativelyCompacted:138 [lib/shared-utils.ts] const seq = population.seqByMessageId.get(msg.info.id);
+       28    0.7%  buildRawMessageIndexFresh:17524 [lib/messages/active-representation.ts] toolRankByCallId.set(callID, orderedToolCallIds.length);
+       25    0.6%  encode:16782 [lib/state/fingerprints.ts] return `[${encoded.join(",")}]`;
+       25    0.6%  projectCandidateModelView:19920 [lib/state/output-authority-candidate-render.ts] nextParts.push(structuredClone(disposition.canonicalPart));
+       25    0.6%  materializeCandidateActiveTable:19806 [lib/state/output-authority-candidate-render.ts] table.set(callID, materializeCandidateTarget(snapshot, callID, fingerprintOrderedPartIds, 
+       24    0.6%  (anon):43633 [lib/host/v2/row-index.ts] const inside = (intervals, seq) => intervals.some((interval) => seq >= interval.lo && seq 
+       22    0.5%  assertStableStringIdArray:17890 [lib/state/output-authority-candidate-validators.ts] const set = new Set(value);
+       21    0.5%  inside:43633 [lib/host/v2/row-index.ts] const inside = (intervals, seq) => intervals.some((interval) => seq >= interval.lo && seq 
+       21    0.5%  planWithholdingRecovery:50412 [lib/host/v2/withholding.ts] local.outputAuthority = structuredClone(finished.graph);
+       19    0.5%  (anon):46130 [lib/host/v2/records/read.ts] const orderedIDs = (ids) => [...new Set(ids)].sort((a, b) => (raw.messageIndexById.get(a) 
+       19    0.4%  (anon):7109 [node_modules/zod/v4/core/index.js] payload = fastpass(payload, ctx);
+       19    0.4%  buildRawMessageIndexFresh:17506 [lib/messages/active-representation.ts] messageIndexById.set(id, messageIndex);
+       18    0.4%  classifyV2Callbacks:18339 [lib/host/v2/async.ts] const launch = asyncLaunchOf({
+       18    0.4%  replayCompressionJournal:17190 [lib/state/compress-journal.ts] omittedMessageIds.add(messageId);
+       18    0.4%  resolveTargetIdentity:17591 [lib/messages/active-representation.ts] target: {
+       17    0.4%  readAccountingReading:50750 [lib/host/v2/accounting.ts] const row = (await context.bodies(sessionID, [reading.assistantMessageID], { presented: fa
+       17    0.4%  orderedIDs:46130 [lib/host/v2/records/read.ts] const orderedIDs = (ids) => [...new Set(ids)].sort((a, b) => (raw.messageIndexById.get(a) 
+       16    0.4%  encode:16772 [lib/state/fingerprints.ts] seen.add(obj);
+       16    0.4%  buildRawMessageIndexFresh:17526 [lib/messages/active-representation.ts] toolsByCallId.set(callID, {
+       15    0.4%  skeletonTool:43708 [lib/host/v2/evidence.ts] Object.assign(mapped, { status: "completed", output: "", title: "", attachments: [] });
+       15    0.3%  validateOutputAuthorityCandidateGraph:21857 [lib/state/output-authority-candidate-graph.ts] const key = keyFor(effect.callId, record.commit);
+       14    0.3%  (anon):46252 [lib/host/v2/records/read.ts] ...effect.disposition === "surviving-revision" ? { parentBases: effect.parentBases ?? [] }
+       14    0.3%  deriveCompressedParentCallIds:17271 [lib/state/compress-journal.ts] compressedParentCallIds.add(callID);
+       14    0.3%  validateExactCompressCommitRecordCandidateTopology:18083 [lib/state/output-authority-candidate-validators.ts] const located = raw.toolsByCallId.get(effect.callId);
+       13    0.3%  buildRawMessageIndexFresh:17505 [lib/messages/active-representation.ts] messagesById.set(id, msg);
+       13    0.3%  decodeRecordFacts:46146 [lib/host/v2/records/read.ts] logicalAnchors.set(row.id, nextLogical ?? row.id);
+       13    0.3%  decodeRecordFacts:46162 [lib/host/v2/records/read.ts] for (const entry of ordered) {
+       13    0.3%  decodeRecordFacts:46139 [lib/host/v2/records/read.ts] const rowIndexBySeq = new Map(view.rows.map((row, index) => [row.seq, index]));
+       13    0.3%  copyContainer:46576 [lib/host/v2/policy-view.ts] copy = new Map([...value].map(([key, item]) => [key, copyContainer(item, originals, depth 
+       13    0.3%  decodeRecordFacts:46143 [lib/host/v2/records/read.ts] const row = view.rows[index], message = mapped.bySeq.get(row.seq);
+       12    0.3%  mapRow:43897 [lib/host/v2/evidence.ts] parts.push({
+       12    0.3%  rowID:4294967295 [lib/host/v2/activation-services.ts] 
+       12    0.3%  stripIcmMessageIdTags:454 [lib/messages/utils.ts] var STABLE_ID_HASH_LENGTH = 16, ICM_MESSAGE_ID_TAG_REGEX, stripIcmMessageIdTags = (text) =
+       12    0.3%  isSummaryCompaction:4294967295 [lib/host/v2/activation-services.ts] 
+       12    0.3%  projectCandidateModelView:19912 [lib/state/output-authority-candidate-render.ts] nextParts.push(structuredClone(part));
+non-ICM near leaf:
+      159    3.8%  runLoop@effect.js:476
+      141    3.4%  evaluate@effect.js:425
+      130    3.1%  runInAsyncScope@node:async_hooks:207
+      106    2.5%  (anon)@a4-icm.test.ts:155
+      105    2.5%  map@?:1
+       97    2.3%  generatorResume@?:1
+       89    2.1%  next@?:1
+       82    2.0%  all@?:4294967295
+       82    2.0%  (anon)@sqlite.bun.ts:33
+       68    1.6%  parse@?:4294967295

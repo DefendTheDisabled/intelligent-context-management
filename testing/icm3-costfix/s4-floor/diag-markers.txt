@@ -1,0 +1,66 @@
+floor sample start 29506.3 ready 33415.0 wall 3909
+TL      0      1 SessionRunner.prepareContext
+TL      5      3 owner.preRender
+TL      8    140 SessionContext.load
+TL    125     22 ContextLoad.render
+TL    159    892 dispatch.context
+TL    159   1370 SessionModelRequest.prepare
+TL    165    882 plugin.icm.context
+TL   1057     74 owner.project
+TL   1131    398 ContextFloor.run
+TL   1132    375 owner.floor
+TL   1508     20 ContextCommit.prepare
+TL   1531    326 owner.preRender
+TL   1858   1195 SessionContext.load
+TL   3029     23 ContextLoad.render
+TL   3059    781 dispatch.context
+TL   3059    792 SessionModelRequest.prepare
+TL   3065    771 plugin.icm.context
+TL   3844      6 owner.project
+TL   3851      0 owner.prepared
+TL   3914      0 dispatch.text.completed
+DIAG owner.preRender.start +5
+   at <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:45758:93)
+   at timed (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:45625:26)
+   at preRender (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:45757:25)
+   at <anonymous> @acf-context-adapter.ts:17
+   at <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:792:3)
+   at ~effect/Effect/evaluate (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:827:38)
+   at runLoop (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:476:88)
+   at evaluate (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:425:23)
+   at forkUnsafe (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:2435:11)
+   at <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:1155:21)
+DIAG owner.preRender.start +1531
+   at <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:45758:93)
+   at timed (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:45625:26)
+   at preRender (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:45757:25)
+   at <anonymous> @acf-context-adapter.ts:17
+   at <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:792:3)
+   at ~effect/Effect/evaluate (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:827:38)
+   at runLoop (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:476:88)
+   at evaluate (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:425:23)
+   at forkUnsafe (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:2435:11)
+   at <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:1155:21)
+DIAG derive.recordBranch +1869
+   at derive (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:53779:91)
+   at async <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:53877:96)
+   at async <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:49261:49)
+   at async <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:49209:23)
+DIAG withholding.runOnce.read +2231
+   at runOnce (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:54439:96)
+   at async run (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:54372:29)
+   at async <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:54913:28)
+   at async preRender (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:47492:43)
+   at async <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:45728:40)
+   at async <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:45777:24)
+DIAG owner.preRender.start +3923
+   at <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:45758:93)
+   at timed (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:45625:26)
+   at preRender (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\a4\packet\server.js:45757:25)
+   at <anonymous> @acf-context-adapter.ts:17
+   at <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:792:3)
+   at ~effect/Effect/evaluate (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:827:38)
+   at runLoop (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:476:88)
+   at evaluate (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:425:23)
+   at forkUnsafe (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:2435:11)
+   at <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\node_modules\.bun\effect@4.0.6\node_modules\effect\dist\internal\effect.js:1155:21)

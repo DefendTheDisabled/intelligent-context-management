@@ -83,6 +83,8 @@ type Sample = {
   session: string; index: number; step: number; turn: number; kind: string; start: number; due?: number; ready?: number
   bytes?: number; phases: Record<string, number>; counts: Record<string, number>; icm: Record<string, number>
   core: Record<string, number>; serializationCalls: number; note?: string
+  /** S4: each timed hook call and selected Core span in this request, as [name, start offset ms, duration ms]. */
+  timeline?: [string, number, number][]
 }
 type State = {
   id: Session.ID; plan: SessionPlan; index: number; samples: Sample[]; active?: Sample; requested: number
@@ -229,6 +231,8 @@ const tracer = Tracer.make({
       const s = sample(owner)
       if (s) s.counts[span.name] = (s.counts[span.name] ?? 0) + 1
       if (span.name === "SessionContext.load") add(state, "loadInclusive", elapsed)
+      if (s && /^(SessionContext\.load|ContextLoad\.render|SessionModelRequest\.prepare|ContextFloor\.run|ContextCommit\.prepare|SessionRunner\.settleStaleTools|SessionRunner\.prepareContext)$/.test(span.name))
+        (s.timeline ??= []).push([span.name, Math.round(data.start - s.start), Math.round(elapsed)])
       if (span.name === "ContextLoad.render") add(state, "presentation", elapsed)
       if (span.name === "SessionModelRequest.prepare") add(state, "preparationInclusive", elapsed)
       if (span.name === "SessionRunner.settleStaleTools") add(state, "settleStaleTools", elapsed)
@@ -439,7 +443,7 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
             hookLog.push({ at: start, session: key, hook, ms })
             const st = states.get(key)
             const s = st?.active
-            if (s) s.icm[hook] = (s.icm[hook] ?? 0) + ms
+            if (s) { s.icm[hook] = (s.icm[hook] ?? 0) + ms; (s.timeline ??= []).push([hook, Math.round(start - s.start), Math.round(ms)]) }
           })))
         })
       const register = owners.register
@@ -837,7 +841,7 @@ out.tools = toolLog
     const topOf = (m: Map<string, number>, n: number) => [...m].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => [k, +v.toFixed(1)])
     ;(out as Record<string, unknown>).profileWindows = (await Promise.all(windowJobs)).map(({ startS, durS, begunMs, traces }) => {
       let total = 0, icm = 0
-      const incl = new Map<string, number>(), inner = new Map<string, number>(), self = new Map<string, number>(), coreIncl = new Map<string, number>()
+      const incl = new Map<string, number>(), inner = new Map<string, number>(), outer = new Map<string, number>(), self = new Map<string, number>(), coreIncl = new Map<string, number>()
       for (const t of traces) {
         if (!t.frames.length) continue
         total += interval
@@ -847,10 +851,12 @@ out.tools = toolLog
           icm += interval
           for (const f of icmFrames) { const k = fname(f); if (!seen.has(k)) { seen.add(k); incl.set(k, (incl.get(k) ?? 0) + interval) } }
           const k = fname(icmFrames[0]); inner.set(k, (inner.get(k) ?? 0) + interval)
+          // The outermost two ICM frames name the entry point the work runs under (a hook, a job).
+          const o = icmFrames.slice(-2).map(fname).join(" <- "); outer.set(o, (outer.get(o) ?? 0) + interval)
         } else for (const f of t.frames.slice(0, 6)) { const k = fname(f); if (!seen.has(k)) { seen.add(k); coreIncl.set(k, (coreIncl.get(k) ?? 0) + interval) } }
       }
       return { startS, durS, begunMs, traces: traces.length, sampledMs: +total.toFixed(1), icmMs: +icm.toFixed(1),
-        icmInclusive: topOf(incl, 40), icmInnermost: topOf(inner, 30), selfAll: topOf(self, 20), nonIcmNearLeaf: topOf(coreIncl, 20) }
+        icmInclusive: topOf(incl, 150), icmInnermost: topOf(inner, 60), icmOutermost: topOf(outer, 30), selfAll: topOf(self, 20), nonIcmNearLeaf: topOf(coreIncl, 20) }
     })
   }
   if (profileTraces) {
@@ -861,20 +867,33 @@ out.tools = toolLog
     const alignErr = marks && marks.length > 1 && markTs.length ? (markTs.at(-1)! - offset) * 1000 - marks[1].start : NaN
     const isIcm = (f: { sourceURL?: string }) => /a4[\\/]packet[\\/]/.test(f.sourceURL ?? "")
     const fname = (f: { name: string; sourceURL?: string; line: number }) => `${f.name || "(anon)"}@${(f.sourceURL ?? "?").split(/[\\/]/).pop()}:${f.line}`
-    const windows: Record<string, [number, number][]> = { cold: [], ordinary: [], phase: [], floor: [], live: [], postlive: [], manage: [] }
+    const windows: Record<string, [number, number][]> = { cold: [], ordinary: [], phase: [], floor: [], live: [], postlive: [], manage: [],
+      floorGap: [], manageGap: [], phaseGap: [], coldGap: [] }
+    // S4: the parts of a request where no ICM hook is running (from the sample's timeline), so ICM
+    // work that runs outside every hook timer (background jobs, after-hook continuations) is visible.
+    const gapsOf = (s: Sample, end: number): [number, number][] => {
+      const hooks = (s.timeline ?? []).filter(([name]) => /^(owner|plugin|dispatch)\./.test(name))
+        .map(([, at, ms]) => [s.start + at, s.start + at + ms] as [number, number]).sort((a, b) => a[0] - b[0])
+      const gaps: [number, number][] = []
+      let cursor = s.start
+      for (const [a, b] of hooks) { if (a > cursor) gaps.push([cursor, a]); cursor = Math.max(cursor, b) }
+      if (end > cursor) gaps.push([cursor, end])
+      return gaps
+    }
     for (const st of states.values()) st.samples.forEach((s, i) => {
       if (s.ready === undefined) return
       const kind = String(s.kind)
       const state = i === 0 ? "cold" : s.icm["owner.floor"] ? "floor" : kind.endsWith(":withhold") ? "live" : kind.endsWith(":postlive") ? "postlive" : kind.endsWith(":manage") ? "manage" : kind.endsWith(":phase") ? "phase" : "ordinary"
       const end = state === "manage" && st.samples[i + 1] ? st.samples[i + 1].start : s.ready
       windows[state].push([s.start / 1000 + offset, end / 1000 + offset])
+      if (windows[`${state}Gap`]) for (const [a, b] of gapsOf(s, end)) windows[`${state}Gap`].push([a / 1000 + offset, b / 1000 + offset])
     })
     const summary: Record<string, unknown> = { interval, traces: profileTraces.length, alignErrMs: alignErr }
     for (const [state, w] of Object.entries(windows)) {
       if (!w.length) continue
       w.sort((a, b) => a[0] - b[0])
       let total = 0, icm = 0
-      const incl = new Map<string, number>(), inner = new Map<string, number>(), self = new Map<string, number>(), coreIncl = new Map<string, number>()
+      const incl = new Map<string, number>(), inner = new Map<string, number>(), outer = new Map<string, number>(), self = new Map<string, number>(), coreIncl = new Map<string, number>()
       for (const t of profileTraces) {
         if (!w.some(([a, b]) => t.timestamp >= a && t.timestamp <= b)) continue
         if (!t.frames.length) continue
@@ -887,11 +906,13 @@ out.tools = toolLog
           icm += interval
           for (const f of icmFrames) { const k = fname(f); if (!seen.has(k)) { seen.add(k); incl.set(k, (incl.get(k) ?? 0) + interval) } }
           const k = fname(icmFrames[0]); inner.set(k, (inner.get(k) ?? 0) + interval)
+          // The outermost two ICM frames name the entry point the work runs under (a hook, a job).
+          const o = icmFrames.slice(-2).map(fname).join(" <- "); outer.set(o, (outer.get(o) ?? 0) + interval)
         } else for (const f of t.frames.slice(0, 6)) { const k = fname(f); if (!seen.has(k)) { seen.add(k); coreIncl.set(k, (coreIncl.get(k) ?? 0) + interval) } }
       }
       const topOf = (m: Map<string, number>, n: number) => [...m].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => [k, +v.toFixed(1)])
       summary[state] = { windows: w.length, wallMs: +w.reduce((a, [x, y]) => a + (y - x) * 1000, 0).toFixed(1), sampledMs: +total.toFixed(1), icmMs: +icm.toFixed(1),
-        icmInclusive: topOf(incl, 40), icmInnermost: topOf(inner, 30), selfAll: topOf(self, 20), nonIcmNearLeaf: topOf(coreIncl, 20) }
+        icmInclusive: topOf(incl, 150), icmInnermost: topOf(inner, 60), icmOutermost: topOf(outer, 30), selfAll: topOf(self, 20), nonIcmNearLeaf: topOf(coreIncl, 20) }
     }
     ;(out as Record<string, unknown>).profile = summary
   }
