@@ -27,6 +27,8 @@ foreach ($step in $Steps) {
     'pw-noop5'  { @(@{ label="conc-$Tag-pw-noop5"; arm='noop'; plan='p50-pw'; callbacks=5 }) }
   'pw-noopctx' { @(@{ label="conc-$Tag-pw-noopctx"; arm='noopctx'; plan='p50-pw' }) }
     'burst-icm' { @(@{ label="conc-$Tag-burst-icm"; arm='icm'; plan='p50-burst-w2m' }) }
+    'burst-noop' { @(@{ label="conc-$Tag-burst-noop"; arm='noop'; plan='p50-burst-w2m' }) }
+    'burst-icm-prof' { @(@{ label="conc-$Tag-burst-icm-prof"; arm='icm'; plan='p50-burst-w2m'; window='5:4,20:4,40:4' }) }
     'q4-icm'    { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-icm-$_"; arm='icm'; plan="p50-q$_-pw" } } }
     'q4-noop'   { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-noop-$_"; arm='noop'; plan="p50-q$_-pw" } } }
     'pw-lean'   { @(@{ label="conc-$Tag-pw-lean"; arm='icm'; plan='p50-pw'; config='lean' }) }
@@ -35,7 +37,7 @@ foreach ($step in $Steps) {
     'q4-lean'   { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-lean-$_"; arm='icm'; plan="p50-q$_-pw"; config='lean' } } }
   }
   $procs = foreach ($r in $runs) {
-    $cmd = "& '$here\run-a4.ps1' -Label $($r.label) -Phase measure -Arm $($r.arm) -Plan '$root\plans\$($r.plan).json' -Database '$db' -Config $(if ($r.config) { $r.config } else { 'prod' }) -Callbacks $(if ($r.callbacks) { $r.callbacks } else { 0 })"
+    $cmd = "& '$here\run-a4.ps1' -Label $($r.label) -Phase measure -Arm $($r.arm) -Plan '$root\plans\$($r.plan).json' -Database '$db' -Config $(if ($r.config) { $r.config } else { 'prod' }) -Callbacks $(if ($r.callbacks) { $r.callbacks } else { 0 })$(if ($r.window) { " -ProfileWindow '$($r.window)'" } else { '' })"
     Start-Process pwsh -ArgumentList @('-NoProfile','-Command',$cmd) -RedirectStandardOutput "$root\results\launch-$($r.label).out" -RedirectStandardError "$root\results\launch-$($r.label).err" -WindowStyle Hidden -PassThru
   }
   $minFree = [int]::MaxValue; [long]$peakWS = 0; $stopped = $false

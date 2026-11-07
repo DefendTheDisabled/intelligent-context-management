@@ -14,7 +14,8 @@ param(
   [string]$Project = '',
   [switch]$Verify,
   [switch]$CpuProf,
-  [int]$Callbacks = 0   # production-shaped guarded context callbacks per request (A4_CALLBACKS)
+  [int]$Callbacks = 0,  # production-shaped guarded context callbacks per request (A4_CALLBACKS)
+  [string]$ProfileWindow = ''  # short JSC profile windows "<startS>:<durS>[,...]" from the concurrent schedule start (A4_PROFILE_WINDOW); not a timing run
 )
 $ErrorActionPreference = 'Stop'
 $root = 'C:\ai-work\testing\_test-runs\icm3-a4-main'
@@ -75,6 +76,7 @@ if ($Verify) { $info.Environment['A4_VERIFY'] = '1' }
 if ($Plant) { $info.Environment['A4_PLANT'] = $Plant }
 if ($Callbacks) { $info.Environment['A4_CALLBACKS'] = "$Callbacks" }
 if ($CpuProf) { $info.Environment['A4_PROFILE_MARKS'] = '1'; $info.Environment['A4_PROFILE'] = '1' }
+if ($ProfileWindow) { $info.Environment['A4_PROFILE_WINDOW'] = $ProfileWindow }
 $p = [Diagnostics.Process]::new(); $p.StartInfo = $info
 $started = Get-Date -Format 'yyyy-MM-ddTHH:mm:ss.fffzzz'
 [void]$p.Start()

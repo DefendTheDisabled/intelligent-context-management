@@ -405,6 +405,9 @@ export async function readPolicyView(
      * transformed under a tombstoned lane; any writer still refuses until settle. */
     admitSuspended = false,
     rows?: RowSource,
+    /** Cost fix D2: a cold session's lifecycle restore reuses the raw rows its restore selection already read,
+     * brought current through S14 (driver-services). Undefined (or an undefined result) reads in full. */
+    fullRaw?: () => Promise<readonly unknown[] | undefined>,
 ): Promise<PolicyRead> {
     let seedTicket: RowIndexSeedTicket | undefined
     if (rows?.available(sessionID)) {
@@ -438,7 +441,7 @@ export async function readPolicyView(
     // after that capture, seeds the index from the rows it reads anyway (row-index.ts header).
     const ticket = seedTicket
     const seed = rows && ticket ? (raw: readonly unknown[], view: CoreView) => rows.seed(sessionID, raw, view as unknown as View, ticket) : undefined
-    return (await readOnce(core, sessionID, slot, config, logger, boundary, current, operation, pricing, admitSuspended, undefined, seed)) as PolicyRead
+    return (await readOnce(core, sessionID, slot, config, logger, boundary, current, operation, pricing, admitSuspended, undefined, seed, fullRaw)) as PolicyRead
 }
 
 async function readOnce(
@@ -454,6 +457,7 @@ async function readOnce(
     admitSuspended: boolean,
     index?: { readonly rows: RowSource; readonly ledger: MissLedger; readonly holder: AttemptHolder },
     seed?: (raw: readonly unknown[], view: CoreView) => void,
+    fullRaw?: () => Promise<readonly unknown[] | undefined>,
 ): Promise<PolicyRead | typeof MISSED | undefined> {
     const policy = slot.policy
     const ready = () => {
@@ -488,7 +492,7 @@ async function readOnce(
         unscoped = hydrated.view as unknown as CoreView
         selectedBoundary = hydrated.boundary
     } else {
-        const raw = await core.bodies(sessionID, undefined, { presented: false })
+        const raw = (await fullRaw?.()) ?? await core.bodies(sessionID, undefined, { presented: false })
         bodies = raw as unknown as readonly StoredRow[]
         selectedBoundary = selectPolicyBoundary(slot.boundary,
             bodies.findLast((row) => row.type === "assistant")?.model as IcmV2Boundary | undefined, boundary)

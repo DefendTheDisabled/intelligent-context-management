@@ -23,6 +23,7 @@ import { createAppliedCallReconciler, type AppliedCallRestore } from "./applied-
 import type { SelectAppliedCalls } from "./applied-call-policy"
 import { registerCompactDeliveryDefault } from "./model-defaults"
 import type { loadContextRuntime } from "./capability"
+import { admitCold, processColdAdmission } from "./cold-admission"
 import type { FloorFacts } from "./floor"
 import { ICM_NOT_MANAGING, observeHandoverContext, captureHandoverRefusal, readHandoverBoundary, isHandedOver } from "./handover"
 
@@ -54,6 +55,8 @@ export interface IcmV2DriverServices {
         lifecycle: (event: LifecycleEvent, view: View, state: SessionState) => Promise<unknown>
     }
     forget?: (sessionID: Session.ID) => void
+    /** Cost fix D2: drop a cold session's unconsumed shared read (driver-services) when its cold preparation ends. */
+    dropColdRead?: (sessionID: Session.ID) => void
     dispose?: () => void
 }
 
@@ -144,6 +147,12 @@ export async function assembleIcmV2Driver(
         config, reader: services.reader, isSubagent: options.isSubagent,
         hooks: driver.hooks, observeFacts: driver.observeFacts,
         beforeRestoreAppliedCalls: services.settle,
+        // Cost fix D2: one process-wide first-come queue for cold restorations; the release also drops any
+        // shared cold read the lifecycle restore did not take.
+        admitCold: async (sessionID) => {
+            const release = await admitCold(processColdAdmission())
+            return () => { services.dropColdRead?.(sessionID); release() }
+        },
         restoreAppliedCalls: (facts, cold) => {
             // Capture the measurement/lifetime before the CP-077 lane can wait.
             // The getter is resolved only for a successful watermark publication.
