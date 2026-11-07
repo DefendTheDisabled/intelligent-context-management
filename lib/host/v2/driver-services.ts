@@ -539,10 +539,13 @@ export function createIcmV2DriverServices(options: {
             const read = (full = false) => readPolicyView(context, event.sessionID, entry, config, log, undefined, undefined, undefined, false, true,
                 full ? undefined : rows)
             // D3 P2: while no withholding is live, capture S14's revision (no rows) BEFORE this read's first source
-            // observation, so the floor's own first withholding commit can qualify recovery from this read.
+            // observation, so the floor's own first withholding commit can qualify recovery from this read. Only an
+            // INDEXED read is retained: a full read (a seeding render) is the whole stored history, and holding it to
+            // `prepared` would raise peak heap outside the index budget (heap probe: about 205 MB at g5k).
             recoveryCandidates.delete(event.sessionID)
             let captured: string | undefined
-            if (!refreshFigure && options.changes && options.changesRevision && !entry.accounting?.withholdingIDs?.size) {
+            if (!refreshFigure && options.changes && options.changesRevision && !entry.accounting?.withholdingIDs?.size &&
+                rows?.published(event.sessionID)) {
                 try { captured = (await options.changesRevision({ sessionID: event.sessionID })).revision }
                 catch (error) { log.debug("ICM recovery capture unavailable; a floor in this request recovers by its own read", { error: String(error) }) }
             }
@@ -627,7 +630,7 @@ export function createIcmV2DriverServices(options: {
                 if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy render was superseded")
                 fromRead(view, policy)
             }
-            if (captured !== undefined && getSlot(event.sessionID) === entry)
+            if (captured !== undefined && view.indexed && getSlot(event.sessionID) === entry)
                 recoveryCandidates.set(event.sessionID, { slot: entry, captured, read: view, model: facts.model })
         }        capturePresentationCoordinate(policy, messages)
         // D, after every owned await, governs accumulation. N/P governs capacity only.

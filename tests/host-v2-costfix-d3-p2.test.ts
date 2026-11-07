@@ -11,6 +11,7 @@ import { test } from "node:test"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { createWithholdingRecovery, setOwnRecoveryQualificationForTests } from "../lib/host/v2/withholding-recovery"
 import { ICM_RECORD_META_VERSION } from "../lib/host/v2/records/meta"
+import { IcmV2UnloadedBody, plantLateReadForTests } from "../lib/host/v2/row-index"
 import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
 
 type Fixture = Awaited<ReturnType<typeof createA3Fixture>>
@@ -21,11 +22,13 @@ const DECLINED = "ICM withholding recovery not qualified from the floor's own co
 const historyReads = (h: Fixture) => h.calls.allBodies + (h.services.rowIndex?.stats().hydrations ?? 0)
 const withoutCursor = (q: ReturnType<Fixture["services"]["recoveryQualification"]>) => q && { ...q, cursor: undefined }
 
-/** A session with real management records, settled, and the stored-row index seam (changesRevision) present. */
-async function session(fixture: Parameters<typeof createA3Fixture>[0] = {}) {
+/** A session with real management records, settled, the stored-row index seam (changesRevision) present and,
+ * unless `seed` is false, its index published, so its next management render reads through the index (P2 retains
+ * only an indexed read; a seeding render's full read is never held). */
+async function session(fixture: Parameters<typeof createA3Fixture>[0] = {}, seed = true) {
     const h = await createA3Fixture({ carrier: "allow", rowIndex: true,
         change: (config) => { config.tools.settings.appliedCallPlaceholders = true }, ...fixture })
-    if (fixture.snapshot) { await h.prepare("msg_p2_restart"); await h.complete("msg_p2_restart", 10600); return h }
+    if (fixture.snapshot) { await h.prepare("msg_p2_restart"); await h.complete("msg_p2_restart", 10600); if (seed) await h.primeIndex(); return h }
     await h.prepare("msg_p2_warm"); await h.complete("msg_p2_warm", 10100)
     const state = h.state()
     state.contextAwareness.managementPhaseActive = true
@@ -33,6 +36,7 @@ async function session(fixture: Parameters<typeof createA3Fixture>[0] = {}) {
     assert.match(String(await h.execute()), /^Executed: 1 op/)
     state.contextAwareness.managementPhaseActive = false
     await h.prepare("msg_p2_settle"); await h.complete("msg_p2_settle", 10300)
+    if (seed) await h.primeIndex()
     return h
 }
 
@@ -86,6 +90,32 @@ function updateLarge(h: Fixture, tag: string) {
     ;(target as any).message = { ...target.message, content }
 }
 
+test("D3 P2: a seeding (full-read) render never retains its read; its floor takes the ordinary recovery path", async () => {
+    const h = await session()
+    try {
+        h.services.invalidateSelection(h.sid as any) // a lifecycle drop: the next management render seeds by a full read
+        assert.equal(h.services.rowIndex!.published(h.sid as any), false, "premise: no published index, so the render seeds by a full read")
+        const r = await floorRequest(h, "p2")
+        assert.equal(r.held, false, "a full read is never held to prepared")
+        assert.equal(r.qualified, false)
+        assert.ok(r.reads > 0, "recovery read for itself (the ordinary path)")
+        assert.ok(r.qualification, "and still qualified the coordinator")
+    } finally { await h.close() }
+})
+
+test("D3 P2: an indexed render that misses and re-reads in full retains nothing", async () => {
+    const h = await session()
+    let armed = true
+    plantLateReadForTests((consumer) => { if (consumer === "render" && armed) { armed = false; throw new IcmV2UnloadedBody("msg_p2_planted", "text") } })
+    try {
+        assert.equal(h.services.rowIndex!.published(h.sid as any), true, "premise: the render starts indexed")
+        const r = await floorRequest(h, "p2")
+        assert.equal(armed, false, "the planted miss fired in the render")
+        assert.equal(r.held, false, "the late-miss full re-read is not held")
+        assert.equal(r.qualified, false)
+    } finally { plantLateReadForTests(undefined); await h.close() }
+})
+
 test("D3 P2: the floor's own first withholding qualifies recovery from the render's read, equal to the ordinary path", async () => {
     const h = await session()
     try {
@@ -116,7 +146,6 @@ test("D3 P2: a dependency row updated after the capture is redelivered, so the n
 test("D3 P2: the capture precedes the render's read: a row updated inside that read is redelivered to recovery", async () => {
     const h = await session()
     try {
-        await h.primeIndex()
         const context = h.context as any, bodies = h.context.bodies, services = h.services as any, reconcile = services.reconcile
         let armed = false, done = false
         services.reconcile = async (...args: any[]) => { armed = true; try { return await reconcile(...args) } finally { armed = false } }
@@ -182,6 +211,7 @@ test("D3 P2: an earlier live withholding declines on the durable census even whe
         // ... and with process memory forced to miss them (qualification forgotten, in-memory withholding IDs cleared
         // after the preparation refreshed them), the durable census itself declines.
         h.services.forget(h.sid as any)
+        await h.primeIndex() // forget dropped the index too; publish it again so the render reads through it
         const third = await floorRequest(h, "p2c", { beforeRender: () => { h.entry().accounting!.withholdingIDs = new Set() } })
         assert.equal(third.held, true, "the render captured: process memory showed no withholding")
         assert.equal(third.qualified, false)
