@@ -42,7 +42,8 @@ import { forkRegionCensus, retireForkRegions } from "./fork-regions"
 import { refreshAccountingFacts, observeAccountingTemplate } from "./accounting-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
 import { clearLanePoison, isLanePoisoned } from "../../state/mutation-lane"
-import { createWithholdingRecovery, type SessionChanges } from "./withholding-recovery"
+import { createWithholdingRecovery, type RecoveryCandidate, type SessionChanges } from "./withholding-recovery"
+import { processRetentionBudget, recoveryRetainCap, reserveRetention, retainedReadEstimate, type RetentionBudget } from "./recovery-retention"
 import { createRowIndex, lateReadPoint, missedError, type RowIndexChanges, type RowSource, type SessionChangesRevision } from "./row-index"
 import { testFreezeActive } from "../../state/test-freeze"
 
@@ -68,6 +69,15 @@ export interface IcmV2ComposedDriverServices extends IcmV2DriverServices {
     rowIndex?: RowSource
     /** Cost fix D2: drop a cold session's unconsumed shared read when its cold preparation ends. */
     dropColdRead(id: Session.ID): void
+    /** Recheck R3.1: a context hook began for this event (the request driver calls it first, in every hook). */
+    beginContext(event: IcmV2ContextEvent): void
+    /** Test-only: whether D3 P2 still holds this session's render read. */
+    heldRecoveryCandidate(id: string): boolean
+    /** Test-only: the assistant row of the held read, and the session's current context-hook token. */
+    heldRecoveryOrigin(id: string): string | undefined
+    currentContextHook(id: string): number | undefined
+    /** Test-only: the withholding recovery qualification, for D3 P2's oracle. */
+    recoveryQualification(id: string): ReturnType<ReturnType<typeof createWithholdingRecovery>["qualification"]>
     getState(sessionID: string): NonNullable<IcmV2OwnerSession["policy"]>
     /** Context checks are installed here; parent supplies the typed lifecycle/raw-view call. */
     resetDelivery: ReturnType<typeof createIcmV2ResetDelivery>
@@ -202,6 +212,14 @@ async function operationsSurvive(
     return operations.map(survives)
 }
 
+let settlePlant: ((sessionID: string) => Promise<void> | void) | undefined
+/** Test-only (recheck R3/R1): run at the start of a preparation's settlement, after it notes the read it may
+ * release, so a test can suspend or fail settlement at a known point without an application held. */
+export function plantSettleForTests(plant?: (sessionID: string) => Promise<void> | void): void {
+    if (!testFreezeActive()) throw new Error("plantSettleForTests is test-only")
+    settlePlant = plant
+}
+
 /** Real-service composition only. No owner registration, request cache, second accounting
  * arithmetic, policy-clock proxy, independently authored Core write or notice producer.
  *
@@ -220,6 +238,8 @@ export function createIcmV2DriverServices(options: {
     changesRevision?: SessionChangesRevision
     /** Test seam: the row index's process budget. */
     rowIndexBudgetBytes?: number
+    /** D3 P2's process-wide retention budget; tests pass a private one (default: the coordination holder's). */
+    retentionBudget?: RetentionBudget
     /** Test seam: the row index's own S14 and body reads, so I/O tests can tell them from other consumers'.
      * Production leaves it unset: the index uses `changes` and Core's decoded `bodies`. */
     rowIndexIO?: { readonly changes?: RowIndexChanges; readonly bodies?: (id: Session.ID, ids: readonly SessionMessage.ID[]) => Promise<readonly unknown[]> }
@@ -370,17 +390,84 @@ export function createIcmV2DriverServices(options: {
     })
     const select: SelectAppliedCalls = (id, input) => input.kind === "preparation"
         ? restoreSelection.select(id, input) : kernel.select(id, input)
+    // Cost fix D3 P1: the revision of the floor's own withholding-only commit its adoption just advanced the restore
+    // selection's warm proof to (floor `ownWithholding`, below); the same adoption's `applied` keeps that proof
+    // instead of dropping it. Any other `applied`, or a later one, invalidates as before.
+    const advancedOwn = new Map<string, number>()
+    // Cost fix D3 P2: a management render's read and its earlier S14 capture, held only until this request is
+    // prepared (or its floor's own first withholding commit is observed), then released (recheck SH2).
+    const recoveryCandidates = new Map<string, RecoveryCandidate & { readonly release: () => void }>()
+    const retention: RetentionBudget = options.retentionBudget ?? processRetentionBudget()
+    /** Every release point returns the read's bytes to the process budget (director 2026-11-07). */
+    /** Recheck 4 SH2: a release with a `reason` logs it, so the re-measure can count why P2 did not qualify. */
+    const dropCandidate = (id: string, reason?: string) => {
+        const held = recoveryCandidates.get(id)
+        if (held) {
+            recoveryCandidates.delete(id); held.release()
+            if (reason) logger.forSession(id).debug("ICM recovery candidate released", { reason })
+        }
+        return held
+    }
+    // Recheck R3.1: the session's current context hook. Core runs each load's context hook and then, in the same
+    // request preparation, its project, which carries that load's attempt (model-request.ts prepare: the hook, then
+    // ContextPrepare.observe -> project). Every hook entry releases the held read, and a render publishes only while
+    // its own hook is still the current one, so the read a project finds is always its own load's render.
+    // Recheck R4: the current hook is a body-free token, never the event: `hookTokens` is keyed weakly by the event,
+    // and `currentHook` holds only numbers. A session ICM does not own keeps no token, and `prepared` ends the hook.
+    const hookTokens = new WeakMap<IcmV2ContextEvent, number>()
+    const currentHook = new Map<string, number>()
+    let hookCounter = 0
+    const beginContext = (event: IcmV2ContextEvent) => {
+        const token = hookTokens.get(event)
+        if (token !== undefined && currentHook.get(event.sessionID) === token) return
+        dropCandidate(event.sessionID, "released-by-hook-entry")
+        // The assembly calls this before its no-entry and cold returns; the driver calls it again once the entry
+        // exists (after the cold wait), which then establishes the token.
+        if (!options.getSlot(event.sessionID)?.policy) { currentHook.delete(event.sessionID); return }
+        const next = token ?? ++hookCounter
+        hookTokens.set(event, next)
+        currentHook.set(event.sessionID, next)
+    }
+    /** Whether `event` is its session's current hook; an event that never began (no token) never is. */
+    const isCurrentHook = (event: IcmV2ContextEvent) => {
+        const token = hookTokens.get(event)
+        return token !== undefined && currentHook.get(event.sessionID) === token
+    }
     const applied: IcmV2Accounting["applied"] = (...args) => {
         kernel.applied(...args)
-        restoreSelection.invalidate(args[0])
+        const kept = advancedOwn.get(args[0]) === args[2]
+        advancedOwn.delete(args[0])
+        if (!kept) restoreSelection.invalidate(args[0])
         options.applied(...args)
     }
     const floor = createIcmV2Floor({ ...kernel, context, getSlot, config, logger, select, applied,
-        publicationFence: withholding.publicationFence, reprojectionMs: options.floorReprojectionMs })
+        publicationFence: withholding.publicationFence, reprojectionMs: options.floorReprojectionMs,
+        ownWithholding(id, revision, view, own, offer) {
+            advancedOwn.delete(id)
+            if (restoreSelection.advanceOwn(id as Session.ID, revision, view, own)) advancedOwn.set(id, revision)
+            // D3 P2: qualify recovery from the render's retained read; consumed here whether or not it qualifies.
+            // Recheck R3: only the matched offer's own request's read qualifies (qualifyOwn compares origins).
+            const candidate = dropCandidate(id)
+            if (candidate) withholding.qualifyOwn(id as Session.ID, revision, view, own, candidate, offer)
+            else logger.forSession(id).debug("ICM withholding recovery not qualified from the floor's own commit; the next preparation reads",
+                { reason: "no retained read" })
+        } })
     const floorCensusAt = (sessionID: string, revision: number, assistantMessageID?: string) => floor.facts(sessionID)?.acceptedReceipts
         .filter((receipt) => receipt.revision <= revision &&
             (receipt.mode === "late" || receipt.assistantMessageID === assistantMessageID)).at(-1)?.census
     const settle = async (facts: PreRenderFacts) => {
+        // D3 review S1: `prepared` is not a finally callback, so a request that ends after its render
+        // (an error, an interruption) never reaches it. This session's next preparation releases the
+        // candidate an earlier render left, once the floor adoption below (its only consumer: the
+        // floor request's own re-preparation) has run. Identity-guarded, so it never drops a newer one.
+        // Recheck R1: the identity witness is the reservation's release function, not the candidate, so the
+        // read itself is not kept reachable across the await after another release point has dropped it.
+        const stale = recoveryCandidates.get(facts.sessionID)?.release
+        try { if (settlePlant) await settlePlant(facts.sessionID); await settleOnce(facts) } finally {
+            if (stale && recoveryCandidates.get(facts.sessionID)?.release === stale) dropCandidate(facts.sessionID, "released-at-next-preparation")
+        }
+    }
+    const settleOnce = async (facts: PreRenderFacts) => {
         const slot = options.getSlot(facts.sessionID)
         if (!slot) return // The existing cold-selection read owns unpublished restoration.
         const pending = icmApplication(slot)
@@ -445,10 +532,21 @@ export function createIcmV2DriverServices(options: {
         restoreSelection.observedWarm(facts)
     }
     const prepared: OwnerHooks["prepared"] = async (input) => {
+        // D3 P2 (recheck SH2): the request-prepared boundary releases a render's retained read that no floor
+        // used, so an idle session never keeps one. A later (late) floor then takes the ordinary recovery path.
+        dropCandidate(input.sessionID, "released-at-prepared")
+        // Recheck R4: the request is prepared, so its hook has ended; no render of it publishes after this.
+        currentHook.delete(input.sessionID)
         await floor.prepared(input)
         await kernel.prepared(input)
     }
     const project: OwnerHooks["project"] = async (input) => {
+        // Recheck R3: bind the held read's attempt here, once. `project` is the first hook after the render that
+        // carries Core's preparation identity (assistant row and attempt); a read taken by another request's render
+        // (a different row) is never bound, and a bound one never changes, so it matches only its own floor offer.
+        const held = recoveryCandidates.get(input.sessionID)
+        if (held && held.origin.attempt === undefined && held.origin.assistantMessageID === input.assistantMessageID)
+            recoveryCandidates.set(input.sessionID, { ...held, origin: { assistantMessageID: held.origin.assistantMessageID, attempt: input.attempt } })
         const result = await kernel.project(input)
         const frame = kernel.getFrame(input.sessionID)
         if (frame?.request === input.request && frame.projection) {
@@ -514,6 +612,25 @@ export function createIcmV2DriverServices(options: {
             // S2: through the stored-row index when available; `full` is the late-miss re-run.
             const read = (full = false) => readPolicyView(context, event.sessionID, entry, config, log, undefined, undefined, undefined, false, true,
                 full ? undefined : rows)
+            // D3 P2: while no withholding is live, capture S14's revision (no rows) BEFORE this read's first source
+            // observation, so the floor's own first withholding commit can qualify recovery from this read. Only an
+            // INDEXED read is retained: a full read (a seeding render) is the whole stored history, and holding it to
+            // `prepared` would raise peak heap outside the index budget (heap probe: about 205 MB at g5k).
+            // Recheck 4 SH1: only a render of the current hook replaces the session's read. A stale render (a newer
+            // hook has begun) touches nothing: the newer hook already released what was held before it, and a read
+            // held now is the newer hook's own.
+            if (isCurrentHook(event)) dropCandidate(event.sessionID, "replaced-by-render")
+            let captured: string | undefined
+            // Recheck R3: the read's origin is this event's assistant row; without one it cannot be bound to a
+            // floor offer, so nothing is captured or held.
+            const origin = event.assistantMessageID
+            const skip = refreshFigure ? "figure refresh" : origin === undefined ? "no assistant row"
+                : !(options.changes && options.changesRevision) ? "no change feed" : entry.accounting?.withholdingIDs?.size ? "withholding live"
+                : !rows?.published(event.sessionID) ? "index not published" : undefined
+            if (skip === undefined) {
+                try { captured = (await options.changesRevision!({ sessionID: event.sessionID })).revision }
+                catch (error) { log.debug("ICM recovery capture unavailable; a floor in this request recovers by its own read", { error: String(error) }) }
+            } else log.debug("ICM recovery candidate not retained", { reason: skip })
             let view: Awaited<ReturnType<typeof read>>
             try { view = await read() } catch (error) {
                 // F4 (b): an own application that began during this read declines it after the row's policy was
@@ -595,6 +712,31 @@ export function createIcmV2DriverServices(options: {
                 if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy render was superseded")
                 fromRead(view, policy)
             }
+            // Recheck R3.1: only while this render's hook is still the session's current one (a newer hook has released
+            // whatever this session held; an abandoned or late render must not publish past it).
+            const current = isCurrentHook(event)
+            if (captured !== undefined && !current) log.debug("ICM recovery candidate not retained", { reason: "stale context hook" })
+            else if (captured !== undefined && !view.indexed) log.debug("ICM recovery candidate not retained", { reason: "not indexed" })
+            if (captured !== undefined && origin !== undefined && current && view.indexed && getSlot(event.sessionID) === entry) {
+                // Review S3 and the director's ruling: an indexed read is not a partial one. Its estimated heap
+                // (fetched bodies plus a mapped skeleton a row) must be under the per-read cap, and reserving it
+                // must keep the process total under the shared ceiling; otherwise the floor recovers by its own read.
+                const hydratedBytes = view.hydratedBytes ?? Infinity, rows = view.rawMessages.length
+                const estimate = retainedReadEstimate(hydratedBytes, rows), cap = recoveryRetainCap()
+                // Recheck R0: another render of this session (a deferred tool capture replays outside the context
+                // queue) may have published since this render's start. This publication replaces it, so release it
+                // first; otherwise its reservation would be orphaned when the map entry is overwritten. Reached only
+                // by a render of the current hook (above), so it never replaces a newer hook's read (recheck 4 SH1).
+                dropCandidate(event.sessionID, "replaced-by-render")
+                const release = estimate <= cap ? reserveRetention(retention, estimate) : undefined
+                if (release) {
+                    recoveryCandidates.set(event.sessionID, { slot: entry, captured, read: view, model: facts.model, origin: { assistantMessageID: origin }, release })
+                    log.debug("ICM recovery candidate retained", { hydratedBytes, rows, estimate, processRetained: retention.usedBytes })
+                } else if (estimate > cap)
+                    log.debug("ICM recovery candidate not retained; its read is over the per-read cap", { hydratedBytes, rows, estimate, cap })
+                else log.debug("ICM recovery candidate not retained; the process retention ceiling is reached",
+                    { estimate, processRetained: retention.usedBytes, ceiling: retention.ceilingBytes })
+            }
         }        capturePresentationCoordinate(policy, messages)
         // D, after every owned await, governs accumulation. N/P governs capacity only.
         result.accumulationAnchor = accumulationAnchorFor(policy, policy.contextAwareness.lastTokenCount)
@@ -606,11 +748,17 @@ export function createIcmV2DriverServices(options: {
         publicationFence: withholding.publicationFence,
         prepareRestoreSelection: restoreSelection.prepare,
         invalidateSelection(id: Session.ID) {
+            advancedOwn.delete(id)
+            dropCandidate(id, "lifecycle")
             restoreSelection.invalidate(id)
             // S2: every lifecycle event drops the session's stored-row index (design section 11.3).
             rows?.drop(id, "lifecycle")
         },
+        beginContext,
         forget(id) {
+            advancedOwn.delete(id)
+            dropCandidate(id, "forget")
+            currentHook.delete(id)
             coldReads.delete(id)
             restoreSelection.forget(id)
             withholding.forget(id)
@@ -619,7 +767,12 @@ export function createIcmV2DriverServices(options: {
             if (policy) resetDelivery.forget(policy)
         },
         dropColdRead(id: Session.ID) { coldReads.delete(id) },
-        dispose() { coldReads.clear(); restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
+        /** Test-only views of D3 P2's retained read and the recovery qualification. */
+        heldRecoveryCandidate: (id: string) => recoveryCandidates.has(id),
+        heldRecoveryOrigin: (id: string) => recoveryCandidates.get(id)?.origin.assistantMessageID,
+        currentContextHook: (id: string) => currentHook.get(id),
+        recoveryQualification: (id: string) => withholding.qualification(id),
+        dispose() { coldReads.clear(); currentHook.clear(); for (const id of [...recoveryCandidates.keys()]) dropCandidate(id, "dispose"); restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
         rowIndex: rows,
         reader: {
             async restore(id, entry) {

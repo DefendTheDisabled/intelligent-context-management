@@ -1,0 +1,1 @@
+const fs=require("fs");for(const f of process.argv.slice(2)){const j=JSON.parse(fs.readFileSync(f,"utf8"));const s=j.samples.find(s=>s.icm&&s.icm["owner.floor"]!==undefined);console.log("==",f.split("\\").pop(),"wall",Math.round(s.wall));for(const [n,a,ms] of (s.timeline??[]).sort((x,y)=>x[1]-y[1]))console.log(String(a).padStart(6),String(ms).padStart(6),n)}

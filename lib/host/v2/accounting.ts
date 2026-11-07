@@ -18,7 +18,7 @@ import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
 import { projectOverflow, resolveStepOverflowCounter, enterOverflowPhase } from "../../messages/overflow-protection"
 import { tryCount } from "../../messages/overflow-currency"
 import { classifyAsyncCallbacks } from "../../messages/async-task-return"
-import { buildManagementActiveView } from "../../messages/target-classification"
+import { buildManagementActiveView, resolveManagementActiveOutputs } from "../../messages/target-classification"
 import { deriveCurrentCompressionSnapshot } from "../../state/current-compression"
 import { bindCapacity, creditAfterReading, ensureAccountingFacts, knownWindow, observeAccountingCommit,
     pruneAccountingFacts, readingCount, refreshAccountingFacts, type AccountingDelta } from "./accounting-facts"
@@ -632,6 +632,8 @@ export function createIcmV2Accounting(options: {
             request: input.request, sources: input.sources,
             reading: established ? prep.facts.reading : slot.accounting ? usableReading(slot, input.reading) : undefined,
             view: undefined as CountingView | undefined, counter: undefined as OverflowTokenCounter | undefined,
+            // B4: decided below from this preparation once its frame is complete; until then no queue applies on it.
+            queueQualified: false,
             canWithhold: (id: string) => {
                 const address = data.view?.addresses.get(id)
                 return sameAccountingPresentation(slot.accounting, data.revision) && address?.addressable === true &&
@@ -687,6 +689,10 @@ export function createIcmV2Accounting(options: {
             }
             return correlation
         }
+        // B4: the floor applies a staged queue on this frame only when its own preparation was established with
+        // the reading selected; installation() and the removal guard need both, and an unestablished figure
+        // ignores the reading, so installing on it would overstate the next request's figure.
+        data.queueQualified = established && !!prep.selected && !!prep.facts.reading
         prep.frame = { ...data, ...result,
             view,
             classify: async () => {
@@ -730,6 +736,9 @@ export function createIcmV2Accounting(options: {
                 return outcomes
             },
             resolveActive: () => buildManagementActiveView(state, view.messages,
+                (snapshot ??= deriveCurrentCompressionSnapshot(state, view.messages)).raw.orderedToolCallIds),
+            // Cost fix D3 (F1): the same view for the floor, materialized only for the calls it reads.
+            activeOutputs: () => resolveManagementActiveOutputs(state, view.messages,
                 (snapshot ??= deriveCurrentCompressionSnapshot(state, view.messages)).raw.orderedToolCallIds),
             canWithhold: data.canWithhold }
         // An unestablished projection bound no transaction: the live one is not this request's.

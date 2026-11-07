@@ -164,6 +164,8 @@ export function createIcmV2RequestDriver(options: {
     captureWaitMs?: number
     /** The owner's preparation this request skipped behind a running own application, if any is owed. */
     prepareSkipped?: (sessionID: Session.ID) => Promise<void> | undefined
+    /** Recheck R3.1: called first in every context hook, before any early return. */
+    beginContext?: (event: IcmV2ContextEvent) => void
     /** O1: the stored rows with these ids (Core's `bodies`, unpresented), for revert's receipt presence. */
     storedRows?: (sessionID: Session.ID, ids: readonly string[]) => Promise<readonly { readonly id: string; readonly type: string }[]>
 }) {
@@ -462,6 +464,7 @@ export function createIcmV2RequestDriver(options: {
         return true
     }
     const context = async (event: IcmV2ContextEvent) => {
+        options.beginContext?.(event)
         const entry = entryFor(event.sessionID)
         if (!entry) return
         const id = event.assistantMessageID

@@ -37,7 +37,9 @@ import type {
     WithParts,
 } from "./types"
 import {
+    admitRepresentationForTarget,
     buildRawMessageIndex,
+    externalBodylessReason,
     getCanonicalBody,
     renderActiveOutputForTarget,
     resolveTargetIdentity,
@@ -348,17 +350,81 @@ export function materializeCandidateActiveTable(
     const table = new Map<string, ActiveOutput>()
     for (const callID of snapshot.targetCallIds) {
         if (table.has(callID)) continue
-        table.set(
-            callID,
-            materializeWithSelection({
-                identity: resolveTargetIdentity(snapshot.raw, callID),
-                stream: snapshot.state.revisions[callID],
-                snapshot,
-                fingerprintOrderedPartIds,
-            }, () => selectValidatedCandidateRevision(snapshot.state.revisions[callID], survives)),
-        )
+        table.set(callID, materializeCandidateTarget(snapshot, callID, fingerprintOrderedPartIds, survives))
     }
     return table
+}
+
+function materializeCandidateTarget(snapshot: CandidateMaterializationSnapshot, callID: string,
+    fingerprintOrderedPartIds: (partIds: readonly string[]) => string, survives: ReturnType<typeof candidateCommitSurvival>): ActiveOutput {
+    return materializeWithSelection({
+        identity: resolveTargetIdentity(snapshot.raw, callID),
+        stream: snapshot.state.revisions[callID],
+        snapshot,
+        fingerprintOrderedPartIds,
+    }, () => selectValidatedCandidateRevision(snapshot.state.revisions[callID], survives))
+}
+
+/** A reader of the active table by call ID only. */
+export interface ActiveOutputResolver {
+    get(callID: string): ActiveOutput | undefined
+}
+
+/**
+ * Cost fix D3 review B1: every refusal the eager table's per-target materialization raises, raised
+ * here for all targets before any lazy answer, without building a canonical part. A target can be
+ * refused only by its selected representation disagreeing with its current raw form
+ * (`admitRepresentationForTarget`): a target with no stream renders raw, and a bodyless or
+ * nonterminal target never reaches its representation. This walk takes the renderer's own steps
+ * in the same order (identity, bodyless, nonterminal, surviving revision) and the targets in the
+ * eager table's order, so the first refusal is the one the eager table would raise. The canonical
+ * part copy it skips is a structured clone of decoded plain data, which does not throw.
+ */
+function admitCandidateTargets(snapshot: CandidateMaterializationSnapshot, survives: ReturnType<typeof candidateCommitSurvival>): void {
+    const seen = new Set<string>()
+    for (const callID of snapshot.targetCallIds) {
+        if (seen.has(callID)) continue
+        seen.add(callID)
+        const stream = snapshot.state.revisions[callID]
+        if (!stream) continue
+        const identity = resolveTargetIdentity(snapshot.raw, callID)
+        if (identity.kind === "absent") continue
+        const target = identity.target
+        if (externalBodylessReason(target, snapshot) || target.kind === "nonterminal") continue
+        const selection = selectValidatedCandidateRevision(stream, survives)
+        if (selection.kind === "representation") admitRepresentationForTarget(target, selection.representation)
+    }
+}
+
+/**
+ * Cost fix D3 (F1): the table `materializeCandidateActiveTable` builds, materialized one call at
+ * a time on first `get`. Before any value is returned it refuses every snapshot the eager table
+ * refuses: the whole state and the raw identities are validated exactly as the eager table does,
+ * and every target's representation is admitted against its raw form (review B1), so a malformed
+ * stream or a form conflict on a target no caller asks for still refuses the whole snapshot.
+ * `get` answers only `targetCallIds`, each target from the same immutable snapshot and survival
+ * closure, so every answer equals the eager table's.
+ * For a reader that looks targets up by ID and never iterates (the floor's candidate walk).
+ */
+export function createCandidateActiveResolver(
+    snapshot: CandidateMaterializationSnapshot,
+    fingerprintOrderedPartIds: (partIds: readonly string[]) => string,
+    survives = candidateCommitSurvival(snapshot.raw, fingerprintOrderedPartIds),
+): ActiveOutputResolver {
+    validateOutputRepresentationCandidate(snapshot.state)
+    if (snapshot.raw.duplicateToolCallIds.size || snapshot.raw.duplicateMessageIds.size) {
+        throw new Error("ambiguous raw identity in candidate materialization")
+    }
+    admitCandidateTargets(snapshot, survives)
+    const targets = new Set(snapshot.targetCallIds), table = new Map<string, ActiveOutput>()
+    return {
+        get(callID) {
+            if (!targets.has(callID)) return undefined
+            let active = table.get(callID)
+            if (!active) table.set(callID, active = materializeCandidateTarget(snapshot, callID, fingerprintOrderedPartIds, survives))
+            return active
+        },
+    }
 }
 
 // ============================================================================

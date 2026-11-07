@@ -5,6 +5,7 @@ import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
 import type { SessionState, StagedOperation, WithParts } from "../../state/types"
 import type { OverflowTokenCounter } from "../../token-utils"
+import { testFreezeActive } from "../../state/test-freeze"
 import { activeOrdinaryCounter, memoBodyCount } from "../../state/ordinary-accounting"
 import { hasStaleOrdinaryEpochOperation } from "../../state/ordinary-counter-epoch"
 import { resolveRequestTailBoundary, bindPreparedQueue } from "../../state/bind"
@@ -18,7 +19,7 @@ import { completeAppliedReset } from "../../state/phase-lifecycle"
 import { markPersistPending } from "../../state/persistence"
 import { collectCandidates, selectCandidates, buildOverflowReplacementNotice, resolveQueueCurrencyIdentity, enterOverflowPhase, type OverflowCandidate } from "../../messages/overflow-protection"
 import { classifyAsyncCallbacks } from "../../messages/async-task-return"
-import { buildManagementActiveView } from "../../messages/target-classification"
+import { resolveManagementActiveOutputs } from "../../messages/target-classification"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import { restComposedPlan, storeComposedPlan } from "../../state/composed-plan"
 import type { IcmV2Accounting } from "./accounting"
@@ -179,10 +180,45 @@ function replaceIn(view: CountingView, replacements: readonly Pick<Replacement, 
     }
     return after
 }
+/** Cost fix D3 (F2): within one floor invocation a counter prices each counted form once. Every
+ * build prices the whole before view and an after view that shares all its unchanged parts, so
+ * the same batches repeat exactly. The key is the exact batch, element boundaries included, in
+ * the same counter: the same arithmetic, never a joined or summed stand-in. Only a successful,
+ * valid count is kept; a throw or an invalid count is asked again, so a failed price is never 0.
+ * The memo lives for one floor call; nothing crosses requests. */
+export function floorLocalPricing(counter: OverflowTokenCounter): OverflowTokenCounter {
+    if (!floorLocalPricingOn) return counter
+    const memo = new Map<string, number>(), stats = testFreezeActive() ? pricingStats : undefined
+    const keep = (key: string, value: number) => { if (Number.isSafeInteger(value) && value >= 0) memo.set(key, value); return value }
+    const priced = (key: string, count: () => number) => {
+        const known = memo.get(key)
+        if (stats) { if (known === undefined) { stats.misses++; stats.keys.add(`${counter.kind}:${key}`) } else stats.hits++ }
+        return known ?? keep(key, count())
+    }
+    return { kind: counter.kind,
+        count: (text) => priced(`c${text.length}:${text}`, () => counter.count(text)),
+        countBatch: (texts) => priced(`b${texts.length}:${texts.map((text) => text.length).join(",")}:${texts.join("\u0000")}`,
+            () => counter.countBatch(texts)) }
+}
+let floorLocalPricingOn = true
+const pricingStats = { hits: 0, misses: 0, keys: new Set<string>() }
+/** Test-only: the floor's local pricing memo since the last reset (misses, hits, distinct counted forms). */
+export function floorPricingStatsForTests(reset = false) {
+    if (!testFreezeActive()) throw new Error("floorPricingStatsForTests is test-only")
+    const value = { hits: pricingStats.hits, misses: pricingStats.misses, distinct: pricingStats.keys.size }
+    if (reset) { pricingStats.hits = 0; pricingStats.misses = 0; pricingStats.keys.clear() }
+    return value
+}
+/** Test-only: price without the floor's local memo (the differential's reference arm). */
+export function setFloorLocalPricingForTests(on: boolean): void {
+    if (!testFreezeActive()) throw new Error("setFloorLocalPricingForTests is test-only")
+    floorLocalPricingOn = on
+}
 function composition(state: SessionState, before: Quote, valued: Quote, after: CountingView,
-    reading: Reading | undefined, base: number | null, initial: AccountingDelta | undefined, retryUnchanged: () => boolean) {
+    reading: Reading | undefined, base: number | null, initial: AccountingDelta | undefined, retryUnchanged: () => boolean,
+    pricer: OverflowTokenCounter = before.counter) {
     const first = initial ?? before.delta
-    const priced = priceApplicationChange(state, before.view.messages, after.messages, before.counter,
+    const priced = priceApplicationChange(state, before.view.messages, after.messages, pricer,
         applicationPartition(before.view.messages, reading, after.messages), valued.restoration, base,
         { restorationBefore: before.restoration(before.view.messages), retryUnchanged })
     const pre = reading?.revision === undefined ? Math.min(0, priced.delta.pre) : priced.delta.pre
@@ -201,6 +237,23 @@ function unavailable(records: readonly CoreRecord[], basis: PolicyBasis | null, 
     })
 }
 
+/** Cost fix D3 P1: an accepted own batch whose whole effect is withholding (review ff3edd5f section 4): no
+ * queue products, no Core normalization, no supersession, and every new record and every retirement target a
+ * withholding record. Anything else is not proved harmless to the restore selection. Exported for its isolating
+ * test (D3 recheck 74e59741 SH1). */
+const withholdingKind = (entry: { readonly meta?: unknown; readonly record?: { readonly meta?: unknown } } | undefined) =>
+    ((entry?.meta ?? entry?.record?.meta) as { kind?: unknown } | undefined)?.kind === "withholding"
+export function floorBatchWithholdingOnly(
+    batch: { readonly products?: unknown; readonly batch: { readonly records: readonly { readonly meta?: unknown }[]; readonly retire?: readonly string[]; readonly supersede?: readonly unknown[] } },
+    commit: { readonly normalized?: readonly unknown[] },
+    view: { readonly records: readonly { readonly id: string; readonly meta?: unknown; readonly record?: { readonly meta?: unknown } }[] },
+): boolean {
+    const retire = batch.batch.retire ?? []
+    if (batch.products || commit.normalized?.length || batch.batch.supersede?.length) return false
+    if (!batch.batch.records.length && !retire.length) return false
+    const byID = new Map(view.records.map((entry) => [entry.id, entry]))
+    return batch.batch.records.every((record) => withholdingKind(record)) && retire.every((id) => withholdingKind(byID.get(id)))
+}
 /** Core authors record batches. A zero-result attempt may settle its owned state directly. */
 export function createIcmV2Floor(options: Accounting & {
     context: ContextDomain; getSlot: (id: string) => RecordsSession; config: PluginConfig; logger: Logger
@@ -210,6 +263,13 @@ export function createIcmV2Floor(options: Accounting & {
     reproject?: IcmV2Accounting["reproject"]
     /** Test seam: where reprojection stops (default ICM_FLOOR_REPROJECTION_MS), as a fake's budget differs. */
     reprojectionMs?: number
+    /** Cost fix D3 P1: called by observe, just before `applied`, for an accepted own commit that is withholding
+     * only (see withholdingOnly), with the receipt view, the commit's own created and retired record IDs and its records (the
+     * receipt view carries no record bodies; these are the bodies Core accepted for exactly those IDs). `offer` is the
+     * matched offer's request: Core's preparation identity (assistant row and attempt) its frame was built for. */
+    ownWithholding?: (sessionID: string, revision: number, view: View,
+        own: { readonly created: ReadonlySet<string>; readonly retired: ReadonlySet<string>; readonly records: readonly CoreRecord[] },
+        offer: { readonly assistantMessageID: string; readonly attempt: number }) => void
 }): IcmV2Floor {
     const { config, logger, getSlot } = options, clock = options.now ?? (() => performance.now())
     const state = options.state ?? ((slot: RecordsSession) => slot.floor ??= { offers: [] })
@@ -286,6 +346,11 @@ export function createIcmV2Floor(options: Accounting & {
         // under another ordinary counter epoch is retained whole and withholding recovers. It is never
         // bound, so its compile-invalid result cannot become a degraded application.
         const staleEpoch = ops.length > 0 && hasStaleOrdinaryEpochOperation(live)
+        // Cost fix D3 B4: tier zero only from this frame's own established preparation with its reading
+        // selected (the frame's `queueQualified`). Otherwise the queue is retained and the floor withholds,
+        // with no wait: an install on an unqualified frame has no removal-guard baseline and would overstate
+        // the next figure, and mixing that frame's basis with a later one's is not allowed.
+        const unqualified = ops.length > 0 && !staleEpoch && data?.queueQualified === false
         const scope = failureScope(live)
         const phase = () => [live.checkpointEpoch, live.phaseReason, live.contextAwareness.managementPhaseActive,
             live.contextAwareness.managementCycleCount, live.resetCount, live.resetActive,
@@ -310,6 +375,8 @@ export function createIcmV2Floor(options: Accounting & {
             count: (text) => memoBodyCount(ordinary, text), countBatch: (texts) => memoBodyCount(ordinary, texts) }
         const counters = [...new Map([ordinaryQuote, ...(data.counter ? [data.counter] : []), recovery].map((c) => [c.kind, c])).values()]
         const quotes = new Map<string, Quote>()
+        // F2: one local memo per counter, shared by the tier-zero and fallback builds.
+        const pricing = new Map(counters.map((counter) => [counter.kind, floorLocalPricing(counter)] as const))
         for (const counter of counters) {
             const q = counter === token?.counter ? { view: token.view, restoration: token.restoration, delta: { total: 0, pre: 0, post: 0, counter: counter.kind } } : await options.quote(slot, counter, remaining(), current)
             if (!q) return {}
@@ -325,6 +392,8 @@ export function createIcmV2Floor(options: Accounting & {
         let publication: (() => Promise<unknown>) | undefined
         if (staleEpoch) logger.warn("Overflow queue auto-apply skipped — stale ordinary counter epoch; withholding instead", {
             disposition: "retained-and-withheld", opCount: ops.length, ordinaryCounterEpoch: live.ordinaryCounterEpoch })
+        else if (unqualified) logger.debug("Overflow queue auto-apply deferred - this request's preparation has no qualified reading; withholding instead", {
+            disposition: "retained-and-withheld", opCount: ops.length, assistantMessageID: data?.assistantMessageID })
         // S2 (review F2): a retained queue basis can come from an indexed render. The tier-zero attempt
         // built from it publishes nothing (no proposal, no failure) when any of its reads missed; it is
         // discarded and the queue is valued once more on a fresh full-read basis.
@@ -388,8 +457,9 @@ export function createIcmV2Floor(options: Accounting & {
         const build = (tier0: boolean): OfferedBatch | undefined => {
             const scopes = tier0 ? afterQuotes : quotes, view = scopes.get(recovery.kind)!.view
             const local = tier0 ? projected : live, entries = tier0 ? compiled!.records : []
-            let activeView: ReturnType<typeof buildManagementActiveView> | undefined
-            const active = () => activeView ??= matching ? frame.resolveActive() : buildManagementActiveView(local, view.messages,
+            // Cost fix D3 (F1): the candidate walk reads the active view by call ID; materialize only those.
+            let activeView: ReturnType<typeof resolveManagementActiveOutputs> | undefined
+            const active = () => activeView ??= matching ? frame.activeOutputs() : resolveManagementActiveOutputs(local, view.messages,
                 view.messages.flatMap((m) => m.parts.flatMap((p) => p.type === "tool" ? [p.callID] : [])), new Set())
             const candidates = collectCandidates(local, config, view.messages, new Set(), active, () => classifications, recovery)
             const replacements = candidates.flatMap((candidate) => {
@@ -412,7 +482,8 @@ export function createIcmV2Floor(options: Accounting & {
             if (!tier0 && !chosen.length) return
             const composed = counters.map((counter) => composition(local, quotes.get(counter.kind)!, scopes.get(counter.kind)!, after,
                 data.reading, data.reading ? readingCount(data.reading) - creditAfterReading(slot.accounting!, data.reading, counter.kind).pre : null,
-                tier0 ? decodeAccountingDelta(valued!.delta, counter.kind)! : undefined, () => 100 - (clock() - start) > 0))
+                tier0 ? decodeAccountingDelta(valued!.delta, counter.kind)! : undefined, () => 100 - (clock() - start) > 0,
+                pricing.get(counter.kind)))
             const deltas = composed.map((value) => value.delta)
             const primary = deltas[0], delta: AccountingDelta = { ...primary, currencies: deltas.slice(1) }
             const own = options.finishFloor(slot, after, local, primary, counters[0], tier0 ? finished!.state : slot.ownerState,
@@ -529,6 +600,19 @@ export function createIcmV2Floor(options: Accounting & {
         logger.debug("ICM floor planned", { elapsedMs: clock() - start, tier0: !!compiled, hides: plan?.records.length ?? 0 })
         return { ...(commit ? { commit: commit.batch } : {}), ...(fallback ? { fallback: fallback.batch } : {}) }
     }
+    /** The receipt proof observe adopts on: Core commits in `view` that are exactly a pending offer's own batch
+     * (own author/tail/delta, its records born at that revision and nothing else, its fresh retirements stamped
+     * there by the owner and no other owner retirement). */
+    const ownMatches = (pending: readonly Offer[], view: View, revision: number) =>
+        pending.flatMap((offer) => offer.batches.flatMap((batch) => view.commits.flatMap((commit) => {
+            if (commit.revision <= offer.base || commit.revision > revision || commit.authorKind !== "preparation" || commit.authorSeq !== offer.tail || !equal(commit.delta, batch.batch.delta)) return []
+            const born = view.records.filter((r) => r.createdSeq === commit.revision), ids = new Set(batch.batch.records.map((r) => r.id))
+            if (born.length !== ids.size || born.some((r) => !ids.has(r.id))) return []
+            if (batch.freshRetire.some((id) => { const stamp = view.records.find((r) => r.id === id)?.retired; return stamp?.reason !== "owner" || stamp.rev !== commit.revision })) return []
+            if (!ids.size && !batch.freshRetire.length) return []
+            if (view.records.some((r) => r.retired?.reason === "owner" && r.retired.rev === commit.revision && !batch.batch.retire?.includes(r.id))) return []
+            return [{ offer, batch, commit }]
+        })))
     const observe = async (sessionID: string, revision: number) => {
         const slot = getSlot(sessionID), s = state(slot), offers = s.offers
         assertIcmReady(options.context, sessionID, slot)
@@ -560,15 +644,7 @@ export function createIcmV2Floor(options: Accounting & {
         const cached = options.metadata?.(slot)
         const view = cached && cached.revision >= Math.max(revision, known) ? cached : await options.context.view(sessionID as any, { presented: false, since: Math.min(...pending.map((o) => o.base)) })
         if (!guard(known)() || view.revision < known) return
-        const matches = pending.flatMap((offer) => offer.batches.flatMap((batch) => view.commits.flatMap((commit) => {
-            if (commit.revision <= offer.base || commit.revision > revision || commit.authorKind !== "preparation" || commit.authorSeq !== offer.tail || !equal(commit.delta, batch.batch.delta)) return []
-            const born = view.records.filter((r) => r.createdSeq === commit.revision), ids = new Set(batch.batch.records.map((r) => r.id))
-            if (born.length !== ids.size || born.some((r) => !ids.has(r.id))) return []
-            if (batch.freshRetire.some((id) => { const stamp = view.records.find((r) => r.id === id)?.retired; return stamp?.reason !== "owner" || stamp.rev !== commit.revision })) return []
-            if (!ids.size && !batch.freshRetire.length) return []
-            if (view.records.some((r) => r.retired?.reason === "owner" && r.retired.rev === commit.revision && !batch.batch.retire?.includes(r.id))) return []
-            return [{ offer, batch, commit }]
-        })))
+        const matches = ownMatches(pending, view, revision)
         for (const match of matches.sort((a, b) => a.commit.revision - b.commit.revision)) {
             if (matches.filter((other) => other.commit.revision === match.commit.revision).length !== 1) continue
             const { offer, batch, commit } = match, live = policy(slot)
@@ -608,6 +684,13 @@ export function createIcmV2Floor(options: Accounting & {
                 } else if (installable) { live.outputAuthority = batch.products.graph; live.manage.regionRevisions = batch.products.regions
                     for (const [key, delta] of Object.entries(batch.stats)) (live.stats as any)[key] = Math.max(0, (live.stats as any)[key] + delta) }
             }
+            // Cost fix D3 P1: the floor's actual acceptance, under the current-entry guard checked after the receipt
+            // read. The receiver advances the restore selection only when every record change since its proof is
+            // this commit's own; `applied` then keeps that proof for this revision alone.
+            if (options.ownWithholding && floorBatchWithholdingOnly(batch, commit, view))
+                options.ownWithholding(sessionID, commit.revision, view, { created: new Set(batch.batch.records.map((record) => record.id)),
+                    retired: new Set(batch.batch.retire ?? []), records: batch.batch.records },
+                    { assistantMessageID: offer.assistantMessageID, attempt: offer.attempt })
             options.applied(sessionID as any, batch.plan, commit.revision)
             options.adoptFloor(sessionID, installable ? actual?.effects.acceptedInstallation ?? batch.installation : undefined, actual?.delta ?? commit.delta, commit.revision)
             if (batch.products) {

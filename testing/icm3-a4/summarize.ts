@@ -30,7 +30,27 @@ const v2Rows = (file: string, j: any): Row[] => {
     for (const [k, v] of Object.entries(s.phases ?? {})) m[k] = v as number
     for (const [k, v] of Object.entries(s.counts ?? {})) if (k.startsWith("db") ) m[`n.${k}`] = v as number
     m.bytes = s.bytes ?? NaN
-    m.coreNonIcm = m.wall - m.icmHooks
+    // D3 timer fix: ICM's own promises to settlement (harness a27d1f26+1 on). These are INCLUSIVE ELAPSED times,
+    // not exclusive CPU, and they can overlap (a continuation runs beside Core's later work and ICM's next hook),
+    // so they are never summed (D3 recheck 74e59741 section 4). The combined figure, icmOwnSpan, is the UNION of
+    // the request's own-promise intervals from its timeline: the elapsed time during which any ICM own promise was
+    // pending. cont.<hook> is the same call's own time past Core's wait (an elapsed difference, not CPU).
+    if (s.own) {
+      for (const [k, v] of Object.entries(s.own)) m[`own.${k}`] = v as number
+      for (const k of ["preRender", "project", "floor", "prepared"]) m[`cont.${k}`] = Math.max(0, ((s.own as any)[k] ?? 0) - (icm[`owner.${k}`] ?? 0))
+      const intervals = ((s.timeline ?? []) as [string, number, number][]).filter(([name]) => String(name).startsWith("own."))
+        .map(([, at, ms]) => [at, at + ms] as const).sort((a, b) => a[0] - b[0])
+      let span = 0, end = -Infinity
+      for (const [from, to] of intervals) { if (from > end) { span += to - from; end = to } else if (to > end) { span += to - end; end = to } }
+      m.icmOwnSpan = intervals.length ? span : NaN
+    }
+    // D3 heap probe (A4_HEAP_PROBE): heap after a full GC when ICM's context callback returned (a management
+    // render's retained read held) and at the provider (released by prepared), and the pool's accounted bytes.
+    if (s.heap?.context && s.heap?.ready) {
+      m["heap.context"] = s.heap.context.heap; m["heap.ready"] = s.heap.ready.heap
+      m["heap.heldMinusReleased"] = s.heap.context.heap - s.heap.ready.heap
+      m["pool.context"] = s.heap.context.poolUsed; m["pool.ready"] = s.heap.ready.poolUsed
+    }
     const kind = String(s.kind ?? "")
     const state = i === 0 ? "cold" : icm["owner.floor"] ? "floor" : kind.endsWith(":withhold") ? "live" : kind.endsWith(":postlive") ? "postlive" : kind.endsWith(":manage") ? "manage" : kind.endsWith(":phase") ? "phase" : "ordinary"
     rows.push({ state, metrics: m, run: j.runID ?? file })
@@ -49,6 +69,22 @@ const v1Rows = (file: string, j: any): Row[] => {
   })
 }
 
+/** D3 timer completeness (recheck 74e59741 section 4): own-promise totals are complete only when the run drained
+ * normally (nothing ICM started was still pending after the teardown drain) and did not time out or stop early.
+ * Otherwise they are INCOMPLETE and reported as such, never as completed work. v1 results have no own timer. */
+function ownCompleteness(j: any): { complete: boolean; reasons: string[] } | null {
+  if (j.samples?.[0]?.ms || j.samples?.[0]?.phase) return null
+  const reasons: string[] = []
+  const drain = j.ownDrain
+  if (!drain) reasons.push("no drain record (pre-timer harness or the run ended before its teardown)")
+  else {
+    if (!drain.normal) reasons.push(`drain not completed: ${drain.forced} own promise(s) still pending ${drain.drainedAfterTeardownMs} ms after teardown`)
+    if (drain.forced > 0 && drain.normal) reasons.push(`${drain.forced} forced`)
+  }
+  for (const f of j.failures ?? []) if (/time(d)?[ -]?out|timeout/i.test(String(f))) { reasons.push(`timeout: ${String(f).slice(0, 120)}`); break }
+  if (j.stopped) reasons.push(`stopped early: ${j.stopped}`)
+  return { complete: reasons.length === 0, reasons }
+}
 const args = process.argv.slice(2)
 const jsonOut = args.includes("--json") ? args[args.indexOf("--json") + 1] : undefined
 const groups: Record<string, Row[]> = {}
@@ -62,7 +98,8 @@ for (const arg of args) {
     const rows = j.samples?.[0]?.ms || j.samples?.[0]?.phase ? v1Rows(file, j) : v2Rows(file, j)
     groups[label].push(...rows)
     ;(meta[label] ??= []) as unknown[]
-    ;(meta[label] as unknown[]).push({ file, runID: j.runID, failures: (j.failures ?? []).length, warnings: j.warnings ?? null, cpu: j.cpu ?? null, wallMs: j.wallMs })
+    ;(meta[label] as unknown[]).push({ file, runID: j.runID, failures: (j.failures ?? []).length, warnings: j.warnings ?? null, cpu: j.cpu ?? null, wallMs: j.wallMs,
+      ownComplete: ownCompleteness(j) })
   }
 }
 const out: Record<string, Record<string, Record<string, Stat>>> = {}
@@ -87,9 +124,13 @@ for (const [label, rows] of Object.entries(groups)) {
 }
 if (jsonOut) writeFileSync(jsonOut, JSON.stringify({ meta, out, variance }, null, 1))
 const f = (x: number | null) => (x === null ? "-" : x >= 100 ? x.toFixed(0) : x.toFixed(1))
-const show = ["icmHooks", "icm", "transform", "owner.preRender", "plugin.icm.context", "owner.project", "owner.floor", "owner.prepared", "wall", "loadInclusive", "presentation", "coreConversion", "preparationInclusive", "serialization", "settleStaleTools", "bytes", "tool.compress", "tool.execute-management"]
+const show = ["icmHooks", "icmOwnSpan", "cont.preRender", "own.preRender", "icm", "transform", "owner.preRender", "plugin.icm.context", "owner.project", "owner.floor", "owner.prepared", "wall", "loadInclusive", "presentation", "coreConversion", "preparationInclusive", "serialization", "settleStaleTools", "bytes", "tool.compress", "tool.execute-management", "heap.heldMinusReleased", "pool.context"]
 for (const [label, states] of Object.entries(out)) {
   console.log(`\n### ${label}`)
+  const own = (meta[label] as any[]).map((m) => m.ownComplete).filter(Boolean)
+  const bad = own.filter((o) => !o.complete)
+  if (own.length) console.log(bad.length ? `own-promise totals: INCOMPLETE in ${bad.length} of ${own.length} run(s): ${bad.flatMap((o) => o.reasons).join("; ")} (icmOwnSpan, own.* and cont.* for this label are lower bounds)`
+    : `own-promise totals: complete (${own.length} run(s) drained normally)`)
   for (const [state, ms] of Object.entries(states)) {
     const cells = show.filter((k) => ms[k] && (ms[k].max ?? 0) > 0).map((k) => `${k}=${f(ms[k].p50)}/${f(ms[k].p95)}${k === "bytes" ? "" : ""}`)
     console.log(`${state} n=${Object.values(ms)[0]?.n}: ${cells.join("  ")}`)

@@ -18,6 +18,8 @@ import type {
     OperationClassification,
     RawMessageIndex,
     ResolvedTargetIdentity,
+    ResolvedTerminalTarget,
+    ExternalBodylessReason,
     TargetAddress,
     TargetIdentityResolution,
     TerminalToolForm,
@@ -708,23 +710,8 @@ export function renderActiveOutputForTarget(
     resolveRepresentation: () => ToolRepresentation | null,
     snapshot: Pick<MaterializationSnapshot, "compressionView" | "withholdingView" | "nativeCompactionView">,
 ): ActiveOutput {
-    const { compressionView, withholdingView, nativeCompactionView } = snapshot
-
-    if (
-        compressionView.omittedMessageIds.has(target.parentMessageId) ||
-        compressionView.compressedParentCallIds.has(target.callID)
-    ) {
-        return { kind: "external-bodyless", address, reason: "compressed-parent" }
-    }
-    if (withholdingView.withheldCallIds.has(target.callID)) {
-        return { kind: "external-bodyless", address, reason: "overflow-withheld" }
-    }
-    if (withholdingView.storageOnlyCallIds.has(target.callID)) {
-        return { kind: "external-bodyless", address, reason: "storage-only" }
-    }
-    if (nativeCompactionView.compactedCallIds.has(target.callID)) {
-        return { kind: "external-bodyless", address, reason: "native-compacted" }
-    }
+    const bodyless = externalBodylessReason(target, snapshot)
+    if (bodyless) return { kind: "external-bodyless", address, reason: bodyless }
 
     if (target.kind === "nonterminal") {
         return { kind: "nonterminal", address, status: target.status }
@@ -746,34 +733,10 @@ export function renderActiveOutputForTarget(
     }
 
     const repr = representation
+    admitRepresentationForTarget(target, repr)
 
     if (repr.kind === "legacy-opaque") {
-        // §16 creates a legacy-opaque baseline ONLY for a v3 replacement that was genuinely
-        // visible, which required `status === "completed"` and a matching tool family. A
-        // revision whose form disagrees with the live target is malformed persisted state,
-        // and only this layer can see both the revision and fresh host form/status — loader
-        // schema validation cannot cross-check them (§2.9).
-        const expectedForm =
-            repr.form === "question"
-                ? "question-completed"
-                : repr.form === "edit"
-                  ? "edit-completed"
-                  : "write-completed"
-        if (target.form !== expectedForm) {
-            throw new MalformedJournalError(
-                `legacy-opaque{form:"${repr.form}"} revision on target form "${target.form}"; ` +
-                    `§16 creates it only on "${expectedForm}"`,
-                target.callID,
-            )
-        }
         if (repr.form === "question") {
-            if (repr.questionInput !== "raw" && repr.questionInput !== "scrubbed") {
-                throw new MalformedJournalError(
-                    `legacy-opaque question carries questionInput "${String(repr.questionInput)}"; ` +
-                        `§2.3 permits only "raw" or "scrubbed"`,
-                    target.callID,
-                )
-            }
             const canonicalPart =
                 repr.questionInput === "scrubbed"
                     ? withOutput(withScrubbedQuestions(target.rawPart), repr.text)
@@ -797,12 +760,6 @@ export function renderActiveOutputForTarget(
     }
 
     if (repr.kind === "extract-distill") {
-        if (target.form !== "ordinary-completed") {
-            throw new MalformedJournalError(
-                `extract-distill revision on form "${target.form}"; §2.11 permits it only on ordinary-completed`,
-                target.callID,
-            )
-        }
         return {
             kind: "journal-body",
             source: "extract-distill",
@@ -835,6 +792,68 @@ export function renderActiveOutputForTarget(
               : withScrubbedErrorInputs(target.rawPart)
 
     return { kind: "journal-prune", source: "prune", address, representation: pruneRepr, canonicalPart }
+}
+
+/** The precedence step of `renderActiveOutputForTarget` that answers bodyless: compression first,
+ * then withholding, storage-only and native compaction. Exported so the candidate resolver's
+ * whole-snapshot admission takes the same step (cost fix D3, review B1). */
+export function externalBodylessReason(
+    target: ResolvedTargetIdentity,
+    snapshot: Pick<MaterializationSnapshot, "compressionView" | "withholdingView" | "nativeCompactionView">,
+): ExternalBodylessReason | undefined {
+    const { compressionView, withholdingView, nativeCompactionView } = snapshot
+    if (
+        compressionView.omittedMessageIds.has(target.parentMessageId) ||
+        compressionView.compressedParentCallIds.has(target.callID)
+    ) return "compressed-parent"
+    if (withholdingView.withheldCallIds.has(target.callID)) return "overflow-withheld"
+    if (withholdingView.storageOnlyCallIds.has(target.callID)) return "storage-only"
+    if (nativeCompactionView.compactedCallIds.has(target.callID)) return "native-compacted"
+    return undefined
+}
+
+/**
+ * The checks a selected representation must pass against its target's CURRENT raw form, before
+ * any canonical part is built. They throw `MalformedJournalError` exactly where the renderer
+ * does, because the renderer calls this function; the candidate resolver's whole-snapshot
+ * admission calls it too, so a snapshot the eager table refuses is refused before any lazy
+ * answer (cost fix D3, review B1).
+ */
+export function admitRepresentationForTarget(target: ResolvedTerminalTarget, repr: ToolRepresentation): void {
+    if (repr.kind === "legacy-opaque") {
+        // §16 creates a legacy-opaque baseline ONLY for a v3 replacement that was genuinely
+        // visible, which required `status === "completed"` and a matching tool family. A
+        // revision whose form disagrees with the live target is malformed persisted state,
+        // and only this layer can see both the revision and fresh host form/status — loader
+        // schema validation cannot cross-check them (§2.9).
+        const expectedForm =
+            repr.form === "question"
+                ? "question-completed"
+                : repr.form === "edit"
+                  ? "edit-completed"
+                  : "write-completed"
+        if (target.form !== expectedForm) {
+            throw new MalformedJournalError(
+                `legacy-opaque{form:"${repr.form}"} revision on target form "${target.form}"; ` +
+                    `§16 creates it only on "${expectedForm}"`,
+                target.callID,
+            )
+        }
+        if (repr.form === "question" && repr.questionInput !== "raw" && repr.questionInput !== "scrubbed") {
+            throw new MalformedJournalError(
+                `legacy-opaque question carries questionInput "${String(repr.questionInput)}"; ` +
+                    `§2.3 permits only "raw" or "scrubbed"`,
+                target.callID,
+            )
+        }
+        return
+    }
+    if (repr.kind === "extract-distill" && target.form !== "ordinary-completed") {
+        throw new MalformedJournalError(
+            `extract-distill revision on form "${target.form}"; §2.11 permits it only on ordinary-completed`,
+            target.callID,
+        )
+    }
 }
 
 /** Selective affected closure (AM-7): materialize only the targeted calls. */

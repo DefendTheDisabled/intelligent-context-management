@@ -33,13 +33,15 @@ foreach ($n in $Sizes) {
       $cbs = if ($step -match '^(icm|noop|noopctx|stock)5$') { 5 } else { 0 }
       $step = $step -replace '^(icm|noop|noopctx|stock)5$', '$1'
       switch -Regex ($step) {
-        '^(icm|lean|noop|noopctx|prof|plant-.+)$' {
+        '^(icm|lean|noop|noopctx|prof|heap|plant-.+|own-.+)$' {
           $db = "$root\db\run-$label.db"; Fresh "$root\db\$n.db" $db
           $arm = if ($step -in 'noop','noopctx') { $step } else { 'icm' }
           $planFile = if ($step -in 'noop','noopctx') { "$root\plans\$n-noop.json" } else { "$root\plans\$n$PlanSuffix.json" }
           $cfg = if ($step -eq 'lean') { 'lean' } else { 'prod' }
           $plant = if ($step -like 'plant-*') { $step.Substring(6) } else { '' }
-          $r = & "$here\run-a4.ps1" -Label $label -Phase measure -Arm $arm -Plan $planFile -Database $db -Config $cfg -Plant $plant -CpuProf:($step -eq 'prof') -Callbacks $cbs 2>&1 | Out-String
+          # own-<kind>-<hook>-<value>: a D3 timer calibration plant on ICM's own promise (run-a4.ps1 -OwnPlant).
+          $ownPlant = if ($step -like 'own-*') { $p3 = $step.Substring(4) -split '-', 3; $hookName = @{ prerender = 'preRender'; project = 'project'; prepared = 'prepared'; floor = 'floor'; context = 'session.context' }[$p3[1]]; "$($p3[0]):${hookName}:$($p3[2])" } else { '' }
+          $r = & "$here\run-a4.ps1" -Label $label -Phase measure -Arm $arm -Plan $planFile -Database $db -Config $cfg -Plant $plant -OwnPlant $ownPlant -CpuProf:($step -eq 'prof') -HeapProbe:($step -eq 'heap') -Callbacks $cbs 2>&1 | Out-String
         }
         '^stock$' {
           $db = "$root\db\run-$label.db"; Fresh "$root\db\$n-stock.db" $db

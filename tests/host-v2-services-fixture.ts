@@ -192,6 +192,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
         reconcileAfterFloor: services.renderAfterFloor, floorFacts: services.floorFacts,
         appliedCalls: { preRender: applied.afterRestore, observePrepared: applied.observePrepared },
         synthetic: inputs.synthetic ?? (async () => { throw new Error("The default allow-only service harness must not store a notice") }),
+        beginContext: services.beginContext, // mirrors assembly (recheck R3.1)
         warn: async (text) => { logs.push(text) },
         reconcile: async (event, f, entry) => {
             reconciles++

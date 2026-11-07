@@ -57,6 +57,8 @@ export interface IcmV2DriverServices {
     forget?: (sessionID: Session.ID) => void
     /** Cost fix D2: drop a cold session's unconsumed shared read (driver-services) when its cold preparation ends. */
     dropColdRead?: (sessionID: Session.ID) => void
+    /** Recheck R3.1: a context hook began for this event (driver-services releases the held recovery read). */
+    beginContext?: (event: IcmV2ContextEvent) => void
     dispose?: () => void
 }
 
@@ -120,6 +122,7 @@ export async function assembleIcmV2Driver(
     const driver = createIcmV2RequestDriver({
         config, logger, getSlot, warn, captureWaitMs: options.captureWaitMs,
         prepareSkipped: (id) => owner.prepareSkipped(id),
+        beginContext: (event) => services.beginContext?.(event),
         storedRows: (id, ids) => context.bodies(id, ids as readonly SessionMessage.ID[], { presented: false }),
         active: authority.active,
         synthetic: (input) => ctx.session.synthetic(input),
@@ -226,6 +229,8 @@ export async function assembleIcmV2Driver(
             // RPC. Preserve this session's policy order; no lifecycle/state-writer mutex.
             const previous = contexts.get(event.sessionID) ?? Promise.resolve()
             const job = previous.catch(() => {}).then(async () => {
+                // Recheck R3.1: every hook releases the session's held recovery read first, on every path below.
+                services.beginContext?.(event)
                 if (!paired) {
                     const entry = getSlot(event.sessionID), policy = entry?.policy
                     if (!entry || !policy) return // never owned, or already parked

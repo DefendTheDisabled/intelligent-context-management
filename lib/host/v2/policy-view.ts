@@ -210,6 +210,9 @@ export interface PolicyRead {
     readonly chronology: ReturnType<typeof stepChronology>
     readonly classifications: ReturnType<typeof classifyAsyncCallbacks>
     readonly indexed: boolean
+    /** For an indexed read, the approximate decoded size of the bodies it fetched (row-index
+     * `approxRowBytes`); undefined for a full read. A caller retaining the read holds these (D3 review S3). */
+    readonly hydratedBytes?: number
     readonly lateMiss: () => boolean
 }
 type Policy = NonNullable<RecordsSession["policy"]>
@@ -473,6 +476,7 @@ async function readOnce(
     let bodies: readonly StoredRow[]
     let unscoped: CoreView
     let selectedBoundary: IcmV2Boundary
+    let hydratedBytes: number | undefined
     // The demand's policy inputs; admission below declines this indexed attempt if they moved.
     const demandedPrepared = slot.preparedPopulation, demandedStaged = index ? stagedBlockIds(policy) : undefined
     if (index) {
@@ -489,6 +493,7 @@ async function readOnce(
         })
         if (!hydrated) return undefined
         bodies = hydrated.rows
+        hydratedBytes = hydrated.hydratedBytes
         unscoped = hydrated.view as unknown as CoreView
         selectedBoundary = hydrated.boundary
     } else {
@@ -806,6 +811,7 @@ async function readOnce(
         chronology,
         classifications,
         indexed: !!index,
+        hydratedBytes,
         lateMiss: () => !!ledger?.misses.length,
     }
 }
