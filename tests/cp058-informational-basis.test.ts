@@ -31,7 +31,7 @@ import {
     type OrdinaryBodyCounterDescriptor,
     type OrdinaryCounterRegistry,
 } from "../lib/accounting/ordinary-body-counter.js"
-import { syncToolCache } from "../lib/state/tool-cache.js"
+import { refreshToolEntryAmount, syncToolCache } from "../lib/state/tool-cache.js"
 import { analyzeTokens } from "../lib/commands/context.js"
 import { buildManagementActiveView } from "../lib/messages/target-classification.js"
 import { COUNTER_CAUSES, type CounterDecision } from "../lib/messages/context-observation.js"
@@ -308,13 +308,22 @@ describe("CP-058 L4 — tool cache, through the real producer", () => {
         )
         const active = buildManagementActiveView(state, messages, callIds)
         syncToolCache(state, cfg, noopLogger(), messages, new Set<string>(), active)
-        return { state, cfg, active, messages }
+        const afterSync = i.calls()
+        // Cost fix D2b: the sync caches outputs unvalued; the amount is valued on demand, by the
+        // shared rule, when a consumer (promote) shows it. `value` is that consumer's step.
+        const value = () => {
+            const decision = resolveInformationalBasis(state)
+            for (const [callID, entry] of state.toolParameters) refreshToolEntryAmount(entry, decision, active.get(callID))
+        }
+        value()
+        return { state, cfg, active, messages, value, afterSync }
     }
 
     it("values each cached output and records BOTH identities beside the amount", () => {
         const i = instrument("p1")
-        const { state } = drive(i, [toolMessage("m1", "c1", "some output here", 1000)])
+        const { state, afterSync } = drive(i, [toolMessage("m1", "c1", "some output here", 1000)])
 
+        assert.equal(afterSync, 0, "D2b: the sync itself counts nothing")
         const entry = state.toolParameters.get("c1")!
         assert.ok(entry, "the producer cached the output")
         assert.notEqual(entry.tokenCount, undefined, "and valued it")
@@ -324,14 +333,14 @@ describe("CP-058 L4 — tool cache, through the real producer", () => {
 
     it("NEGATIVE CONTROL: re-valuing an unchanged table does not re-tokenize", () => {
         const i = instrument("p1")
-        const { state, cfg, active, messages } = drive(i, [toolMessage("m1", "c1", "some output here", 1000)])
+        const { state, cfg, active, messages, value } = drive(i, [toolMessage("m1", "c1", "some output here", 1000)])
         const afterSync = i.calls()
-        assert.ok(afterSync >= 1, "premise: the first pass actually counted")
+        assert.ok(afterSync >= 1, "premise: the first valuation actually counted")
 
-        // v1 re-valued through its renderer's `refreshToolCacheValuation`, which left the 3.x line
-        // (necessity recheck N4). The policy view's next `syncToolCache` re-values every cached
-        // entry through the same shared rule (`valueOutput`), so it is the re-valuation here.
+        // Cost fix D2b: the next sync keeps the entry, and the next on-demand valuation goes
+        // through the same shared rule (`valueOutput`), so it is the re-valuation here.
         syncToolCache(state, cfg, noopLogger(), messages, new Set<string>(), active)
+        value()
         assert.equal(
             i.calls(),
             afterSync,

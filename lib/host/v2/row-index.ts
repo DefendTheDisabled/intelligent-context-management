@@ -127,14 +127,36 @@ export interface RowIndexEntry {
     readonly unsettled: boolean
 }
 
-function throwingLeaves(target: Record<string, unknown>, leaves: readonly string[], rowID: string, prefix: string) {
+/**
+ * Cost fix D4 trim: the stored entry's unloaded leaves are still own, enumerable, throwing
+ * accessors (so a direct read, a spread, JSON or structuredClone of an unloaded leaf is a miss),
+ * but every accessor shares ONE getter per leaf name, which reads its row ID and item index from
+ * two symbol slots on the object, and the unloaded-leaf list is one shared frozen array per leaf
+ * set. Per-entry closures were about 40% of the index's real heap (D4 measurement).
+ */
+const ROW_ID = Symbol("icm.v2.row-index.row-id")
+const ITEM_N = Symbol("icm.v2.row-index.item")
+const leafGetters = new Map<string, (this: Record<symbol, unknown>) => never>()
+const leafGetter = (field: string) => {
+    let get = leafGetters.get(field)
+    if (!get) {
+        get = function (this: Record<symbol, unknown>): never {
+            throw new IcmV2UnloadedBody(String(this[ROW_ID]), `content.${String(this[ITEM_N])}.${field}`)
+        }
+        leafGetters.set(field, get)
+    }
+    return get
+}
+const leafSets = new Map<string, readonly string[]>()
+function throwingLeaves(target: Record<string, unknown>, leaves: readonly string[], rowID: string, item: number, state: boolean) {
+    Object.defineProperty(target, ROW_ID, { value: rowID })
+    Object.defineProperty(target, ITEM_N, { value: item })
     for (const leaf of leaves)
-        Object.defineProperty(target, leaf, {
-            enumerable: true,
-            configurable: false,
-            get() { throw new IcmV2UnloadedBody(rowID, `${prefix}${leaf}`) },
-        })
-    markUnloaded(target, leaves)
+        Object.defineProperty(target, leaf, { enumerable: true, configurable: false, get: leafGetter(state ? `state.${leaf}` : leaf) })
+    const key = leaves.join("\u0000")
+    let shared = leafSets.get(key)
+    if (!shared) { shared = Object.freeze([...leaves]); leafSets.set(key, shared) }
+    markUnloaded(target, shared)
 }
 const TEXT_LEAVES = ["text", "native"] as const
 const STATE_LEAVES = ["input", "metadata", "content"] as const
@@ -164,13 +186,16 @@ export function rowIndexEntry(raw: unknown, seq: number): RowIndexEntry {
         } else { plain.push(item); leavesOf.push({ leaves: [], state: false }) }
     }
     const skeleton = { ...row, content: plain } as Record<string | symbol, unknown>
-    // A size estimate of what is retained: UTF-16 JSON plus a per-object allowance.
-    const bytes = 2 * JSON.stringify(skeleton).length + 64 * (2 + 2 * plain.length)
+    // A size estimate of what is retained, calibrated to the measured heap (cost fix D4,
+    // testing/icm3-costfix/body-trace/real-index-heap.ts: within about 5% on A4's 4.4K and 20K
+    // sessions): mostly 8-bit strings at 1.5 bytes per JSON character, a per-object allowance, and
+    // the two symbol slots of each item that holds unloaded leaves.
+    const bytes = Math.round(1.5 * JSON.stringify(skeleton).length) + 64 * (2 + 2 * plain.length) + 32
     plain.forEach((item, n) => {
         const { leaves, state } = leavesOf[n]
         if (!leaves.length) return
         const target = (state ? (item as { state: Record<string, unknown> }).state : item) as Record<string, unknown>
-        throwingLeaves(target, leaves, row.id, state ? `content.${n}.state.` : `content.${n}.`)
+        throwingLeaves(target, leaves, row.id, n, state)
     })
     Object.defineProperty(skeleton, SKELETON, { value: true, enumerable: false })
     return { id: row.id, type: row.type, seq, bytes, row: skeleton as unknown as StoredRow, toolDemand, unsettled }

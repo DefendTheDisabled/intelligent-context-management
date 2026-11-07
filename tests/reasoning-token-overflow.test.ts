@@ -21,7 +21,8 @@ import {
     usage as v2Usage,
 } from "./host-v2-a3-phaseb-fixture.js"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
-import { syncToolCache } from "../lib/state/tool-cache.js"
+import { refreshToolEntryAmount, syncToolCache } from "../lib/state/tool-cache.js"
+import { resolveInformationalBasis } from "../lib/messages/informational-basis.js"
 import { stageOperation, applyStagedQueue } from "../lib/state/staged-queue.js"
 import {
     resolveOverflowTokenCounter,
@@ -841,6 +842,10 @@ describe("§8 provider-accurate overflow projection", () => {
             ]
             updateContextUsage(state, makeConfig(), noopLogger, msgs, new Set<string>(), false)
             syncToolCache(state, makeConfig(), noopLogger, msgs, new Set<string>())
+            // Cost fix D2b: the amount is valued on demand (promote's size), through the shared rule.
+            const active = buildManagementActiveView(state, msgs, [...state.toolParameters.keys()])
+            const decision = resolveInformationalBasis(state)
+            for (const [callID, entry] of state.toolParameters) refreshToolEntryAmount(entry, decision, active.get(callID))
             return { state, msgs }
         }
         const gpt = build("gpt-5.6")

@@ -509,3 +509,45 @@ describe("CP-ctx-060 DD-3 — the other three promote sites render the K form ab
     // closed above at `:585` across all three surfaces. Carried in the implementation report's
     // residual list with this reason.
 })
+
+describe("Cost fix D2b - promote values a cached output's amount on demand", () => {
+    it("an entry the sync left unvalued gets its size when promote shows it, valued under the command's basis", async () => {
+        const { state, messages, ref } = convergenceFixture(0)
+        const entry = state.toolParameters.get(CONV_CALL)
+        delete entry.tokenCount // unvalued, as `syncToolCache` now leaves every cached output
+        assert.equal(entry.tokenBasisId, undefined, "premise: no valuation has run")
+        const promoted = await handlePromote({
+            client: {},
+            state,
+            config: withLegacyProtection(deepCloneConfig(defaultConfig)),
+            logger: noopLogger,
+            sessionId: SESSION,
+            messages,
+            args: [ref],
+        } as any)
+        assert.equal(promoted.success, true, promoted.message)
+        assert.match(promoted.message, new RegExp(`^Promoted for management:\\n${ref}  task return  ~\\d+$`), "the size is shown")
+        assert.equal(typeof entry.tokenCount, "number", "valued on demand")
+        assert.ok(entry.tokenBasisId && entry.tokenFormId, "with both identities, so a later promote reuses it")
+
+        // Review C1 (f4712b5): the command level also follows the rule's identities. Promote the same
+        // output again (grant cleared) with its text unchanged: same form, same amount. Then with a
+        // longer output: a new presented form, recounted, never the cached amount.
+        const first = { tokens: entry.tokenCount, basis: entry.tokenBasisId, form: entry.tokenFormId }
+        const again = async () => {
+            state.promotedCallIds.delete(CONV_CALL)
+            for (const [key, value] of [...state.manageableIdMap]) if (value === CONV_CALL) state.manageableIdMap.delete(key)
+            return handlePromote({ client: {}, state, config: withLegacyProtection(deepCloneConfig(defaultConfig)),
+                logger: noopLogger, sessionId: SESSION, messages, args: [ref] } as any)
+        }
+        assert.equal((await again()).success, true)
+        assert.deepEqual({ tokens: entry.tokenCount, basis: entry.tokenBasisId, form: entry.tokenFormId }, first, "unchanged form: the cached amount stands")
+        const part = messages[1].parts.find((p: any) => p.type === "tool")
+        part.state = { ...part.state, output: `${part.state.output} ${"and much more body text ".repeat(40)}` }
+        const grown = await again()
+        assert.equal(grown.success, true, grown.message)
+        assert.notEqual(entry.tokenFormId, first.form, "a changed output is a new presented form")
+        assert.ok((entry.tokenCount ?? 0) > (first.tokens ?? 0), "and is recounted, not served from the cache")
+        assert.equal(entry.tokenBasisId, first.basis, "under the same basis")
+    })
+})
