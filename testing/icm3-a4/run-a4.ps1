@@ -8,7 +8,7 @@ param(
   [ValidateSet('icm','noop','noopctx','stock')][string]$Arm = 'icm',
   [Parameter(Mandatory)][string]$Plan,
   [Parameter(Mandatory)][string]$Database,
-  [ValidateSet('prod','lean')][string]$Config = 'prod',
+  [ValidateSet('prod','lean','mgmt')][string]$Config = 'prod',
   [string]$Xdg = '',
   [ValidateSet('','noop','delay20','scan')][string]$Plant = '',
   [string]$Project = '',

@@ -35,6 +35,10 @@ foreach ($step in $Steps) {
     'q4-icm'    { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-icm-$_"; arm='icm'; plan="p50-q$_-pw" } } }
     'q4-noop'   { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-noop-$_"; arm='noop'; plan="p50-q$_-pw" } } }
     'pw-lean'   { @(@{ label="conc-$Tag-pw-lean"; arm='icm'; plan='p50-pw'; config='lean' }) }
+  # snapshots "management" (icm.mgmt.jsonc; debug unchanged) beside production "all" for Sean's scale-default decision.
+  'pw-icm-mgmt' { @(@{ label="conc-$Tag-pw-icm-mgmt"; arm='icm'; plan='p50-pw'; config='mgmt' }) }
+  'burst-icm-mgmt' { @(@{ label="conc-$Tag-burst-icm-mgmt"; arm='icm'; plan='p50-burst-w2m'; config='mgmt' }) }
+  'burst-icm-cl-mgmt' { @(@{ label="conc-$Tag-burst-icm-cl-mgmt"; arm='icm'; plan='p50-burst-w2m-cl'; config='mgmt' }) }
   'cold-icm'  { @(@{ label="conc-$Tag-cold-icm"; arm='icm'; plan='p50-cold-w2m' }) }
   'cold-noop' { @(@{ label="conc-$Tag-cold-noop"; arm='noop'; plan='p50-cold-w2m' }) }
     'q4-lean'   { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-lean-$_"; arm='icm'; plan="p50-q$_-pw"; config='lean' } } }
