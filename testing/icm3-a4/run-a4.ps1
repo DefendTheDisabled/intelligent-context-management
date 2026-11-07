@@ -13,7 +13,8 @@ param(
   [ValidateSet('','noop','delay20','scan')][string]$Plant = '',
   [string]$Project = '',
   [switch]$Verify,
-  [switch]$CpuProf
+  [switch]$CpuProf,
+  [int]$Callbacks = 0   # production-shaped guarded context callbacks per request (A4_CALLBACKS)
 )
 $ErrorActionPreference = 'Stop'
 $root = 'C:\ai-work\testing\_test-runs\icm3-a4-main'
@@ -72,6 +73,7 @@ if (-not $Project) { $Project = "$root\project" }
 $info.Environment['A4_PROJECT'] = $Project
 if ($Verify) { $info.Environment['A4_VERIFY'] = '1' }
 if ($Plant) { $info.Environment['A4_PLANT'] = $Plant }
+if ($Callbacks) { $info.Environment['A4_CALLBACKS'] = "$Callbacks" }
 if ($CpuProf) { $info.Environment['A4_PROFILE_MARKS'] = '1'; $info.Environment['A4_PROFILE'] = '1' }
 $p = [Diagnostics.Process]::new(); $p.StartInfo = $info
 $started = Get-Date -Format 'yyyy-MM-ddTHH:mm:ss.fffzzz'
@@ -81,7 +83,7 @@ $p.WaitForExit()
 $stem = "$out\$Label-$Phase-$Arm-$runid"
 [IO.File]::WriteAllText("$stem.stdout.log", $so.GetAwaiter().GetResult())
 [IO.File]::WriteAllText("$stem.stderr.log", $se.GetAwaiter().GetResult())
-$receipt = [ordered]@{ started=$started; ended=(Get-Date -Format 'yyyy-MM-ddTHH:mm:ss.fffzzz'); pid=$p.Id; exit=$p.ExitCode; runID=$runid; label=$Label; phase=$Phase; arm=$Arm; config=$Config; plant=$Plant; project=$Project; plan=$Plan; db=$Database; xdg=$Xdg; testSha256=$sourceHash; packetServerSha256=$packetHash }
+$receipt = [ordered]@{ started=$started; ended=(Get-Date -Format 'yyyy-MM-ddTHH:mm:ss.fffzzz'); pid=$p.Id; exit=$p.ExitCode; runID=$runid; label=$Label; phase=$Phase; arm=$Arm; config=$Config; callbacks=$Callbacks; plant=$Plant; project=$Project; plan=$Plan; db=$Database; xdg=$Xdg; testSha256=$sourceHash; packetServerSha256=$packetHash }
 [IO.File]::WriteAllText("$stem.receipt.json", ($receipt | ConvertTo-Json))
 $receipt | ConvertTo-Json -Compress
 $se.GetAwaiter().GetResult().Split("`n") | Select-Object -Last 25

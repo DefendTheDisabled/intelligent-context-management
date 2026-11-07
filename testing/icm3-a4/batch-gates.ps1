@@ -29,6 +29,9 @@ foreach ($n in $Sizes) {
     $free = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
     $label = "$n-$Tag-$step$i"
     try {
+      # A trailing 5 (icm5, noop5, stock5): production-shaped five guarded context callbacks per request.
+      $cbs = if ($step -match '^(icm|noop|noopctx|stock)5$') { 5 } else { 0 }
+      $step = $step -replace '^(icm|noop|noopctx|stock)5$', '$1'
       switch -Regex ($step) {
         '^(icm|lean|noop|noopctx|prof|plant-.+)$' {
           $db = "$root\db\run-$label.db"; Fresh "$root\db\$n.db" $db
@@ -36,11 +39,11 @@ foreach ($n in $Sizes) {
           $planFile = if ($step -in 'noop','noopctx') { "$root\plans\$n-noop.json" } else { "$root\plans\$n$PlanSuffix.json" }
           $cfg = if ($step -eq 'lean') { 'lean' } else { 'prod' }
           $plant = if ($step -like 'plant-*') { $step.Substring(6) } else { '' }
-          $r = & "$here\run-a4.ps1" -Label $label -Phase measure -Arm $arm -Plan $planFile -Database $db -Config $cfg -Plant $plant -CpuProf:($step -eq 'prof') 2>&1 | Out-String
+          $r = & "$here\run-a4.ps1" -Label $label -Phase measure -Arm $arm -Plan $planFile -Database $db -Config $cfg -Plant $plant -CpuProf:($step -eq 'prof') -Callbacks $cbs 2>&1 | Out-String
         }
         '^stock$' {
           $db = "$root\db\run-$label.db"; Fresh "$root\db\$n-stock.db" $db
-          $r = & "$here\run-a4.ps1" -Label $label -Phase measure -Arm stock -Plan "$root\plans\$n-stock.json" -Database $db 2>&1 | Out-String
+          $r = & "$here\run-a4.ps1" -Label $label -Phase measure -Arm stock -Plan "$root\plans\$n-stock.json" -Database $db -Callbacks $cbs 2>&1 | Out-String
         }
         '^v1$' {
           $r = & "$here\run-a4v1.ps1" -Label $n -Plan "$root\plans\$n$PlanSuffix.json" -Source "$root\db\$n.db" -Stage measure -FlushMs 3000 2>&1 | Out-String
