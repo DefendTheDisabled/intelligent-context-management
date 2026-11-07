@@ -8,7 +8,7 @@ import type { OrdinaryCounterRegistry, OrdinaryBodyCounterDescriptor } from "../
 import { overflowCounterForKind, type OverflowTokenCounter } from "../../token-utils"
 import { updateContextUsage } from "../../hooks"
 import { setContextCount } from "../../state/context-count"
-import { activeOrdinaryCounter, prepareOrdinaryDependencies, epochBodyDescriptor } from "../../state/ordinary-accounting"
+import { activeOrdinaryCounter, prepareOrdinaryDependencies, epochBodyDescriptor, memoBodyCount } from "../../state/ordinary-accounting"
 import { createReadingProvenanceHandler, observeReadingCurrency } from "../../state/reading-provenance"
 import { createMissLedger, type RowSource } from "./row-index"
 import { GUARDED_STRUCTURE_REVISION, guardRemovalApplication, type RemovalAdjustment } from "../../accounting/removal-guard"
@@ -875,7 +875,8 @@ export function createIcmV2Accounting(options: {
             if (p && !overflowCounterForKind(p.kind)) candidates.push(p)
             try { const ordinary = activeOrdinaryCounter(policy(slot))
                 if (ordinary.profileId !== LEGACY_BODY_PROFILE_ID) candidates.push({ kind: ordinary.profileId,
-                    count: (text) => ordinary.count(text), countBatch: (texts) => ordinary.countBatch(texts) })
+                    // S3c: the count memo (accounting/count-memo.ts) answers this quote's repeated large texts.
+                    count: (text) => memoBodyCount(ordinary, text), countBatch: (texts) => memoBodyCount(ordinary, texts) })
             } catch { /* No usable ordinary profile; the explicit generic quote remains available. */ }
             candidates.push(overflowCounterForKind("claude2")!)
             for (const source of new Map(candidates.map((counter) => [counter.kind, counter])).values()) {

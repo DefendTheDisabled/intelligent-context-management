@@ -5,7 +5,7 @@ import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
 import type { SessionState, StagedOperation, WithParts } from "../../state/types"
 import type { OverflowTokenCounter } from "../../token-utils"
-import { activeOrdinaryCounter } from "../../state/ordinary-accounting"
+import { activeOrdinaryCounter, memoBodyCount } from "../../state/ordinary-accounting"
 import { hasStaleOrdinaryEpochOperation } from "../../state/ordinary-counter-epoch"
 import { resolveRequestTailBoundary, bindPreparedQueue } from "../../state/bind"
 import { prepareStagedQueue, prepareDegradedCommitCandidate, valueQueueApplication, rebuildStagedPrimaryTargets, settleFailedManagementAttempt } from "../../state/staged-queue"
@@ -306,7 +306,8 @@ export function createIcmV2Floor(options: Accounting & {
         const recovery = token?.counter ?? data.counter
         if (!recovery || (unknown && !token) || !current()) return {}
         const ordinary = activeOrdinaryCounter(live), ordinaryQuote: OverflowTokenCounter = { kind: ordinary.profileId,
-            count: (text) => ordinary.count(text), countBatch: (texts) => ordinary.countBatch(texts) }
+            // S3c: the floor values one large new output several times; the count memo answers repeats.
+            count: (text) => memoBodyCount(ordinary, text), countBatch: (texts) => memoBodyCount(ordinary, texts) }
         const counters = [...new Map([ordinaryQuote, ...(data.counter ? [data.counter] : []), recovery].map((c) => [c.kind, c])).values()]
         const quotes = new Map<string, Quote>()
         for (const counter of counters) {

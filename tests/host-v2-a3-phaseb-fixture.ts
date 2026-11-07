@@ -23,7 +23,7 @@ import { createExecuteTool } from "../lib/tools/execute"
 import type { ManageToolContext } from "../lib/tools/types"
 import { loadA3HostConversion } from "./host-v2-a3-phaseb-host"
 import { createS14Fixture } from "./instruments/icm3-s14-fixture"
-import { createS14Log, rowIndexByDefault } from "./instruments/icm3-s14-log"
+import { createS14Log, primeRowIndex, rowIndexByDefault } from "./instruments/icm3-s14-log"
 
 export type Mode = "optimize" | "cyclic" | "compact"
 export type Carrier = "allow" | "refuse"
@@ -283,7 +283,10 @@ export async function createA3Fixture(options: {
         client: { session: { messages: async () => { throw new Error("A3 forbids the v1 SDK on the actual side") } },
             tui: { showToast: async () => {} } } as any,
         readPolicyView: services.toolBridge.readPolicyView, commitPolicyGraph: services.toolBridge.commitPolicyGraph }
-    return { core, context, faults, runtime, services, config, calls, selectionViews, commits, logs, writes, inbox, host, sid, state, entry, activation,
+    /** Cold fix: publish the lazily built stored-row index through its production path. */
+    const primeIndex = () => primeRowIndex(services.rowIndex, sid, (boundary) => core.domain.view(sid, { presented: false, boundary: boundary as never, bodies: true }),
+        () => core.domain.bodies(sid, undefined, { presented: false }))
+    return { core, context, faults, runtime, services, config, calls, selectionViews, commits, logs, writes, inbox, host, sid, state, entry, activation, primeIndex,
         append, promote, reading, prepare, invocation, toolContext,
         carrier: (value: Carrier) => { carrier = value }, window: (value: number, input = value) => { inputLimit = input; usableCapacity = value },
         /** Diagnostic metadata only. Public Core facts are sampled independently of
