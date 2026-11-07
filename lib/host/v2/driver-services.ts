@@ -69,6 +69,8 @@ export interface IcmV2ComposedDriverServices extends IcmV2DriverServices {
     rowIndex?: RowSource
     /** Cost fix D2: drop a cold session's unconsumed shared read when its cold preparation ends. */
     dropColdRead(id: Session.ID): void
+    /** Recheck R3.1: a context hook began for this event (the request driver calls it first, in every hook). */
+    beginContext(event: IcmV2ContextEvent): void
     /** Test-only: whether D3 P2 still holds this session's render read. */
     heldRecoveryCandidate(id: string): boolean
     /** Test-only: the withholding recovery qualification, for D3 P2's oracle. */
@@ -399,6 +401,16 @@ export function createIcmV2DriverServices(options: {
         if (held) { recoveryCandidates.delete(id); held.release() }
         return held
     }
+    // Recheck R3.1: the session's current context hook, by its event. Core runs each load's context hook and then, in
+    // the same request preparation, its project, which carries that load's attempt (model-request.ts prepare: the hook,
+    // then ContextPrepare.observe -> project). Every hook entry releases the held read, and a render publishes only while
+    // its own event is still the current hook, so the read a project finds is always its own load's render.
+    const contextEvents = new Map<string, IcmV2ContextEvent>()
+    const beginContext = (event: IcmV2ContextEvent) => {
+        if (contextEvents.get(event.sessionID) === event) return
+        contextEvents.set(event.sessionID, event)
+        dropCandidate(event.sessionID)
+    }
     const applied: IcmV2Accounting["applied"] = (...args) => {
         kernel.applied(...args)
         const kept = advancedOwn.get(args[0]) === args[2]
@@ -427,7 +439,7 @@ export function createIcmV2DriverServices(options: {
         // Recheck R1: the identity witness is the reservation's release function, not the candidate, so the
         // read itself is not kept reachable across the await after another release point has dropped it.
         const stale = recoveryCandidates.get(facts.sessionID)?.release
-        try { await settlePlant?.(facts.sessionID); await settleOnce(facts) } finally {
+        try { if (settlePlant) await settlePlant(facts.sessionID); await settleOnce(facts) } finally {
             if (stale && recoveryCandidates.get(facts.sessionID)?.release === stale) dropCandidate(facts.sessionID)
         }
     }
@@ -669,7 +681,9 @@ export function createIcmV2DriverServices(options: {
                 if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy render was superseded")
                 fromRead(view, policy)
             }
-            if (captured !== undefined && origin !== undefined && view.indexed && getSlot(event.sessionID) === entry) {
+            // Recheck R3.1: only while this render's hook is still the session's current one (a newer hook has released
+            // whatever this session held; an abandoned or late render must not publish past it).
+            if (captured !== undefined && origin !== undefined && contextEvents.get(event.sessionID) === event && view.indexed && getSlot(event.sessionID) === entry) {
                 // Review S3 and the director's ruling: an indexed read is not a partial one. Its estimated heap
                 // (fetched bodies plus a mapped skeleton a row) must be under the per-read cap, and reserving it
                 // must keep the process total under the shared ceiling; otherwise the floor recovers by its own read.
@@ -705,9 +719,11 @@ export function createIcmV2DriverServices(options: {
             // S2: every lifecycle event drops the session's stored-row index (design section 11.3).
             rows?.drop(id, "lifecycle")
         },
+        beginContext,
         forget(id) {
             advancedOwn.delete(id)
             dropCandidate(id)
+            contextEvents.delete(id)
             coldReads.delete(id)
             restoreSelection.forget(id)
             withholding.forget(id)
@@ -719,7 +735,7 @@ export function createIcmV2DriverServices(options: {
         /** Test-only views of D3 P2's retained read and the recovery qualification. */
         heldRecoveryCandidate: (id: string) => recoveryCandidates.has(id),
         recoveryQualification: (id: string) => withholding.qualification(id),
-        dispose() { coldReads.clear(); for (const id of [...recoveryCandidates.keys()]) dropCandidate(id); restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
+        dispose() { coldReads.clear(); contextEvents.clear(); for (const id of [...recoveryCandidates.keys()]) dropCandidate(id); restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
         rowIndex: rows,
         reader: {
             async restore(id, entry) {

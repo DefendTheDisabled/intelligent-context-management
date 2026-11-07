@@ -50,17 +50,19 @@ async function floorRequest(h: Fixture, tag: string, hooks: { beforeRender?: (h:
     /** The step whose projection the floor runs on (default: the request's own preparation). */
     step?: (h: Fixture, before: Step) => Promise<Step>
     /** The preparation Core runs again after the floor (default: this request's row, attempt 0). */
-    again?: { row: string; attempt: number } } = {}) {
+    again?: { row: string; attempt: number }
+    /** Whether the request's own render is a management render (default true), and its attempt (default 0). */
+    phase?: boolean; attempt?: number } = {}) {
     await h.complete(`msg_${tag}_large`, undefined, [tool(`call_${tag}`, "recoverable output ".repeat(40000))])
     h.window(40000)
-    h.state().contextAwareness.managementPhaseActive = true
+    h.state().contextAwareness.managementPhaseActive = hooks.phase ?? true
     const accounting = h.services.accounting as any
     // `beforeRender` runs inside the request's preparation after its accounting refresh (the restore selection's
     // step), so before the render's read.
     const selection = h.services.prepareRestoreSelection
     if (hooks.beforeRender) h.services.prepareRestoreSelection = async (...args: Parameters<typeof selection>) => {
         h.services.prepareRestoreSelection = selection; await selection(...args); await hooks.beforeRender!(h) }
-    const before = await h.prepare(`msg_${tag}_floor`, 0, { finish: false })
+    const before = await h.prepare(`msg_${tag}_floor`, hooks.attempt ?? 0, { finish: false })
     h.services.prepareRestoreSelection = selection
     assert.equal(before.projection.overTrigger, true)
     const held = h.services.heldRecoveryCandidate(h.sid)
@@ -452,15 +454,21 @@ test("D3 P2: the census declines an earlier live callback-region withholding tha
 function captureRender(h: Fixture, replayAs?: string) {
     const services = h.services as any, reconcile = services.reconcile
     let args: any[] | undefined
+    const event = (assistantMessageID: string) => ({ ...args![0], assistantMessageID })
+    // A render of another request's hook: that hook begins (recheck R3.1: releasing what the session held), then renders.
+    const replay = (ev: any) => { h.services.beginContext(ev); return reconcile(ev, ...args!.slice(1)) }
     services.reconcile = async (...call: any[]) => {
         const first = args === undefined
         args ??= call
         const result = await reconcile(...call)
-        if (first && replayAs) await reconcile({ ...call[0], assistantMessageID: replayAs }, ...call.slice(1))
+        if (first && replayAs) await replay(event(replayAs))
         return result
     }
     return {
-        replay: (assistantMessageID: string) => reconcile({ ...args![0], assistantMessageID }, ...args!.slice(1)),
+        event,
+        /** A render of `ev` WITHOUT its hook beginning (an abandoned or late render of an earlier hook). */
+        render: (ev: any) => reconcile(ev, ...args!.slice(1)),
+        replay: (assistantMessageID: string) => replay(event(assistantMessageID)),
         restore: () => { services.reconcile = reconcile },
     }
 }
@@ -513,6 +521,53 @@ test("D3 recheck R3: a held read bound to one preparation never qualifies anothe
         } finally { await h.close() }
         assert.equal(budget.usedBytes, 0, `${arm}: every reservation returned`)
     }
+})
+test("D3 recheck R3.1: a read A/0's render took never reaches A/1's project: every context hook releases the held read", async () => {
+    const budget = processRetentionBudget()
+    const h = await session()
+    const render = captureRender(h)
+    try {
+        // One management render, to capture real render arguments (its own read is released by the next hook).
+        h.state().contextAwareness.managementPhaseActive = true
+        await h.prepare("msg_r31_warm", 0, { finish: false }); await h.complete("msg_r31_warm", 10700)
+        const logsBefore = h.logs.length
+        // The reviewer's case: A/0's hook began and rendered (an unbound read of row A) and its load ended before its
+        // project. A/1 is then prepared with an ordinary render that takes no read of its own, so if A/0's read were
+        // still held, A/1's project would be the first to meet it.
+        const r = await floorRequest(h, "r31", { phase: false, attempt: 1, again: { row: "msg_r31_floor", attempt: 1 },
+            beforeRender: async (h) => {
+                h.state().contextAwareness.managementPhaseActive = true
+                await render.replay("msg_r31_floor")
+                h.state().contextAwareness.managementPhaseActive = false
+                assert.equal(h.services.heldRecoveryCandidate(h.sid), true, "premise: A/0's read is held when A/1's hook begins")
+            } })
+        const retained = h.logs.slice(logsBefore).filter((log) => log.message === "ICM recovery candidate retained")
+        assert.equal(retained.length, 1, "premise: only A/0's render retained a read")
+        assert.equal(r.held, false, "A/1's hook released A/0's read before A/1's project")
+        assert.equal(r.qualified, false, "so A/1's floor never qualifies from A/0's read")
+        assert.ok(r.reads > 0 && r.qualification, "recovery reads for itself (the ordinary path)")
+    } finally { render.restore(); await h.close() }
+    assert.equal(budget.usedBytes, 0)
+})
+
+test("D3 recheck R3.1: a render that finishes after a newer context hook began publishes nothing", async () => {
+    const budget = processRetentionBudget()
+    const h = await session()
+    const render = captureRender(h)
+    try {
+        h.state().contextAwareness.managementPhaseActive = true
+        await h.prepare("msg_r31b_warm", 0, { finish: false }); await h.complete("msg_r31b_warm", 10700)
+        const old = render.event("msg_r31b_old"), newer = render.event("msg_r31b_new")
+        h.services.beginContext(old)
+        const pending = render.render(old) // the old hook's render, still running (an abandoned load's is not cancelled)
+        h.services.beginContext(newer)     // a newer hook begins before it finishes
+        await pending
+        assert.equal(h.services.heldRecoveryCandidate(h.sid), false, "the late render did not publish past the newer hook")
+        // Control: the same render while its own hook is current publishes.
+        await render.render(newer)
+        assert.equal(h.services.heldRecoveryCandidate(h.sid), true, "a render of the current hook still holds its read")
+    } finally { render.restore(); await h.close() }
+    assert.equal(budget.usedBytes, 0)
 })
 test("D3 recheck R1: settlement releases only the read it saw: a newer read published during settlement stays held; a failed settlement releases its own", async () => {
     const budget = processRetentionBudget()
