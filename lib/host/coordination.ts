@@ -1,5 +1,5 @@
 /** Process-stable coordination: the log write chains and, since cost fix S2, the process-wide stored-row
- * index budget. Core owns enrollment (CP-ctx-074 C-5). No SessionLease or second presentation/persistence
+ * index budget and (cost fix D2) cold-restoration admission. Core owns enrollment (CP-ctx-074 C-5). No SessionLease or second presentation/persistence
  * authority on the 3.x path. */
 export interface CoordinationHolder {
     logs: {
@@ -13,6 +13,9 @@ export interface CoordinationHolder {
      * created by the C1 packet also carries an unused `builds` field (its removed background-build
      * queue); seeding (C2) neither reads nor writes it. */
     rowIndexPool?: { readonly budgetBytes: number; readonly members: Set<unknown> }
+    /** Cost fix D2: the process-wide first-come admission of cold restoration (host/v2/cold-admission.ts).
+     * Additive and optional, like the pool: a packet without it never touches it. */
+    coldAdmission?: { readonly slots: number; active: number; readonly waiting: Array<() => void> }
 }
 
 const slot = Symbol.for("icm.coordination")

@@ -44,6 +44,7 @@ import { restoreRetirementFacts } from "./restoration-facts"
 import { clearLanePoison, isLanePoisoned } from "../../state/mutation-lane"
 import { createWithholdingRecovery, type SessionChanges } from "./withholding-recovery"
 import { createRowIndex, lateReadPoint, missedError, type RowIndexChanges, type RowSource, type SessionChangesRevision } from "./row-index"
+import { testFreezeActive } from "../../state/test-freeze"
 
 /** A lifecycle restore consumer read an unloaded leaf of its indexed read (S2, review F2). */
 class RestoreConsumerMiss extends Error { constructor() { super("ICM lifecycle restore read an unloaded body; re-running on the full read") } }
@@ -65,6 +66,8 @@ export interface IcmV2ComposedDriverServices extends IcmV2DriverServices {
     publicationFence: WithholdingPublicationFence
     /** Cost fix S2: the activation's stored-row index, absent on a host without both S14 seams. */
     rowIndex?: RowSource
+    /** Cost fix D2: drop a cold session's unconsumed shared read when its cold preparation ends. */
+    dropColdRead(id: Session.ID): void
     getState(sessionID: string): NonNullable<IcmV2OwnerSession["policy"]>
     /** Context checks are installed here; parent supplies the typed lifecycle/raw-view call. */
     resetDelivery: ReturnType<typeof createIcmV2ResetDelivery>
@@ -239,6 +242,49 @@ export function createIcmV2DriverServices(options: {
         changes: options.rowIndexIO?.changes ?? options.changes as unknown as RowIndexChanges, changesRevision: options.changesRevision,
         bodies: options.rowIndexIO?.bodies ?? ((id, ids) => context.bodies(id, ids, { presented: false })), logger, budgetBytes: options.rowIndexBudgetBytes,
     }) : undefined
+    // Cost fix D2: a cold session's restore selection (cold-selection derive) and its lifecycle restore
+    // (reader.restore below) each read the whole history. The derive's read is captured S14-first and
+    // handed to the restore, which brings it current through S14 (delivered IDs re-read by ID, merged
+    // by ID; a reset or removal reads in full). Held only until the restore takes it or the session's
+    // cold preparation ends (dropColdRead, called by the owner's cold admission release).
+    const coldReads = new Map<Session.ID, { readonly captured: string; readonly raw: readonly unknown[]; readonly fingerprint?: string }>()
+    const coldChanges = options.rowIndexIO?.changes ?? options.changes as unknown as RowIndexChanges | undefined
+    const coldBodies = options.rowIndexIO?.bodies ?? ((id: Session.ID, ids: readonly SessionMessage.ID[]) => context.bodies(id, ids, { presented: false }))
+    const coldFullRead = coldChanges && options.changesRevision ? async (id: Session.ID) => {
+        coldReads.delete(id)
+        let captured: string | undefined
+        try { captured = (await options.changesRevision!({ sessionID: id })).revision }
+        catch (error) { logger.debug("ICM cold read capture failed; the restore reads in full", { error: String(error) }) }
+        const raw = await context.bodies(id, undefined, { presented: false })
+        // Test mode fingerprints the shared rows, so a writer into a row both restorations read fails its test.
+        if (captured !== undefined) coldReads.set(id, { captured, raw, fingerprint: testFreezeActive() ? JSON.stringify(raw) : undefined })
+        return raw
+    } : undefined
+    const takeColdRead = async (id: Session.ID): Promise<readonly unknown[] | undefined> => {
+        const shared = coldReads.get(id)
+        coldReads.delete(id)
+        if (!shared || !coldChanges) return undefined
+        if (shared.fingerprint !== undefined && JSON.stringify(shared.raw) !== shared.fingerprint)
+            throw new Error("ICM shared cold read was written before the lifecycle restore took it (test guard)")
+        try {
+            const delta = await coldChanges({ sessionID: id, after: shared.captured })
+            if (delta.reset) return undefined
+            if (!delta.entries.length) return shared.raw
+            const ids = [...new Set(delta.entries.map((entry) => entry.message.id as SessionMessage.ID))]
+            const fresh = await coldBodies(id, ids)
+            if (fresh.length !== ids.length) return undefined
+            const byID = new Map(fresh.map((row) => [(row as { id: string }).id, row]))
+            const known = new Set(shared.raw.map((row) => (row as { id: string }).id))
+            // An update is delivered at its row's own seq and replaces it in place; a new row always takes a
+            // seq above every row that existed at the capture, so it appends in delivery order.
+            const added = [...delta.entries].sort((a, b) => a.seq - b.seq).map((entry) => entry.message.id)
+                .filter((rowID, index, all) => !known.has(rowID) && all.indexOf(rowID) === index).map((rowID) => byID.get(rowID)!)
+            return [...shared.raw.map((row) => byID.get((row as { id: string }).id) ?? row), ...added]
+        } catch (error) {
+            logger.debug("ICM cold read handoff failed; the restore reads in full", { error: String(error) })
+            return undefined
+        }
+    }
     const kernel = createIcmV2Accounting({ context, getSlot, config, logger, ordinaryCounters: options.ordinaryCounters, rows })
     const recoveryPrepared = new WeakSet<PreRenderFacts>()
     const withholding = createWithholdingRecovery({ ...options, rows, value: kernel.valueRecovery,
@@ -293,7 +339,7 @@ export function createIcmV2DriverServices(options: {
         current()
         return currentView
     }
-    const restoreSelection = createIcmV2RestoreSelection({ ...options, rows,
+    const restoreSelection = createIcmV2RestoreSelection({ ...options, rows, coldFullRead,
         async prepareRecords(facts, view, current, operation) {
             view = await normalizeRecords(facts, view, current, operation)
             current()
@@ -565,13 +611,15 @@ export function createIcmV2DriverServices(options: {
             rows?.drop(id, "lifecycle")
         },
         forget(id) {
+            coldReads.delete(id)
             restoreSelection.forget(id)
             withholding.forget(id)
             rows?.drop(id, "forget")
             const policy = options.getSlot(id)?.policy
             if (policy) resetDelivery.forget(policy)
         },
-        dispose() { restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
+        dropColdRead(id: Session.ID) { coldReads.delete(id) },
+        dispose() { coldReads.clear(); restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
         rowIndex: rows,
         reader: {
             async restore(id, entry) {
@@ -588,8 +636,9 @@ export function createIcmV2DriverServices(options: {
                 // cold fix keeps it from STARTING a build, so a cold restart reads in full, as before S2.
                 // Restoration re-derives from durable stores, so a late miss re-runs it on a full read.
                 for (const full of [false, true]) {
+                const indexed = !full && !!rows?.published(id)
                 const read = await readPolicyView(context, id, entry, config, logger.forSession(id), undefined, undefined, undefined, false, false,
-                    full || !rows?.published(id) ? undefined : rows)
+                    indexed ? rows : undefined, full || indexed ? undefined : () => takeColdRead(id))
                 try {
                 if (read.indexed) lateReadPoint("restore", read.rawMessages)
                 refreshAccountingFacts(entry, read.basis.view)

@@ -47,6 +47,9 @@ type Options = {
         Promise<{ view: View; settled: boolean }>
     /** Cost fix S2: the stored-row index; the record branch hydrates only the rows it can read. */
     rows?: RowSource
+    /** Cost fix D2: a COLD derive's one full raw read, made so the lifecycle restore that follows can reuse it
+     * (driver-services shares it, brought current through S14). Absent: read through `context.bodies`. */
+    coldFullRead?: (sessionID: Session.ID) => Promise<readonly unknown[]>
 }
 const unconfirmed = (launches: ReadonlyMap<string, unknown>) => {
     for (const launch of launches.values()) if (launch === null) return true
@@ -131,7 +134,9 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     // One full, unscoped raw read per attempt, taken lazily: the continuity domain and the full record branch share
     // it, and it is never read before the selected reading is fixed.
     let fullBodies: Promise<readonly unknown[]> | undefined
-    const fullRead = () => fullBodies ??= context.bodies(facts.sessionID, undefined, { presented: false }).then((bodies) => { current(); return bodies })
+    // Cost fix D2: on a cold derive (no warm slot) the read is shared with the lifecycle restore that follows it.
+    const fullRead = () => fullBodies ??= (!warm && options.coldFullRead ? options.coldFullRead(facts.sessionID)
+        : context.bodies(facts.sessionID, undefined, { presented: false })).then((bodies) => { current(); return bodies })
     current()
     if (view.revision !== latest.revision || view.enrolledSeq !== latest.enrolledSeq)
         throw new IcmV2RestoreSelectionRefusal("ICM restore selection's Core revision/enrollment moved during its read")
