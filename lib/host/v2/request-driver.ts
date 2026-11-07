@@ -25,6 +25,8 @@ import { buildOverflowWarnings } from "../../messages/overflow-protection"
 import { COMMIT_DEGRADED_USER_WARNING } from "../../state/bind"
 import { buildUnrenderableBlocksWarning } from "../../state/compress-journal"
 import { awaitIcmApplication, icmApplicationRunning, IcmV2ReadinessDeclined, IcmV2CaptureDeferred, ICM_CAPTURE_WAIT_MS, icmApplicationsBegun, holdIcmReceiptDecision, settleIcmReceiptDecision } from "./state-commit"
+import { createSnapshotPublicationNames } from "../../log-paths"
+import { samplePhase, snapshotFacts, type SnapshotCapture, type SnapshotCaptureRecord, type SnapshotPhase } from "./snapshot-record"
 
 export { ICM_CAPTURE_WAIT_MS }
 /** A row's observation witness, as of its context hook: the prepared row whose response its capture observes as
@@ -78,6 +80,8 @@ interface RowDraft {
     readonly notice?: PreparedIcmNotice
     readonly tail: Message[]
     readonly snapshot: boolean
+    /** CP-ctx-081: the snapshot header's phase, sampled beside `snapshot` (absent when snapshots are off). */
+    readonly phase?: SnapshotPhase
     storedAttempted: boolean
     persistAttempted: boolean
     /** `deferred`: unwound to wait for THIS row's floor (R-91), not yet decided. `pathAFailed`: the
@@ -185,6 +189,12 @@ export function createIcmV2RequestDriver(options: {
     const zeroings = new WeakMap<IcmV2OwnerSession, number>()
     const noticeRows = new WeakMap<IcmV2OwnerSession, Map<string, NoticeReceipt>>()
     const probes = new WeakMap<object, { row: string; attempt: number; keys: Set<string> }>()
+    /** CP-ctx-081 C-2: Core's source map and `project` facts for THIS request object, kept from `project` to its own
+     * `prepared` (Core passes both hooks the same object; a floor rerender is a new object with its own `project`).
+     * Never looked up by session, row or content, so a map is never borrowed from another attempt. */
+    const captures = new WeakMap<object, SnapshotCaptureRecord>()
+    const samplePhaseFor = (state: SessionState) =>
+        options.config.snapshots === "off" ? undefined : samplePhase(state, "row-capture")
     const absentLogged = new Set<Session.ID>()
     const logger = (id: Session.ID) => options.logger.forSession(id)
     const floorProposal = (batch: Awaited<ReturnType<OwnerHooks["floor"]>>["commit"]) =>
@@ -285,6 +295,7 @@ export function createIcmV2RequestDriver(options: {
         const messages = [...rendered.messages]
         const length = messages.length
         const snapshot = shouldSaveContextSnapshot(options.config.snapshots, state)
+        const phase = samplePhaseFor(state)
         const resetCount = state.resetCount
         const nativeTail: string[] = []
         const key = `prep:${event.assistantMessageID}${afterFloor ? ":floor" : ""}`
@@ -376,6 +387,7 @@ export function createIcmV2RequestDriver(options: {
             notice: captured,
             tail: tail.length ? tail : captured ? [textMessage(captured.text)] : [],
             snapshot,
+            phase,
             storedAttempted: false,
             persistAttempted: false,
             terminal,
@@ -408,10 +420,12 @@ export function createIcmV2RequestDriver(options: {
         })
         return { id: event.assistantMessageID!, tail: [],
             snapshot: live && shouldSaveContextSnapshot(options.config.snapshots, policy),
+            phase: live ? samplePhaseFor(policy) : undefined,
             storedAttempted: true, persistAttempted: true }
     }
     const deferredDraft = (event: IcmV2ContextEvent, policy: SessionState): RowDraft => ({ id: event.assistantMessageID!, tail: [],
-        snapshot: shouldSaveContextSnapshot(options.config.snapshots, policy), storedAttempted: true, persistAttempted: true })
+        snapshot: shouldSaveContextSnapshot(options.config.snapshots, policy), phase: samplePhaseFor(policy),
+        storedAttempted: true, persistAttempted: true })
     /** A capture declined behind ICM's own application before it spent any of the row's policy is deferred
      * like one past its wait bound (F4): a management tool or the next row runs it. Any other failure
      * consumes the row. */
@@ -625,7 +639,7 @@ export function createIcmV2RequestDriver(options: {
             }
         }
     }
-    const preparedSnapshots = new WeakSet<Parameters<OwnerHooks["prepared"]>[0]>()
+    const preparedSnapshots = new WeakMap<Parameters<OwnerHooks["prepared"]>[0], SnapshotCapture>()
     const work: Omit<OwnerHooks, "lifecycle"> = {
         async preRender(facts) {
             const entry = entryFor(facts.sessionID)
@@ -681,9 +695,25 @@ export function createIcmV2RequestDriver(options: {
                     })
                 }
             }
+            // CP-ctx-081 C-2: recorded before the first await, so its facts reach the snapshot even when the count
+            // finishes after `prepared` froze the header; only `figure` changes later, on this same record.
+            const record: SnapshotCaptureRecord | undefined = options.config.snapshots === "off" ? undefined
+                : { sources: input.sources, facts: snapshotFacts(input), figure: { state: "pending" } }
+            if (record) captures.set(input.request, record)
             // First-sight evidence survives a counting failure/timeout. That
             // failure must not turn a genuinely shown opener into an unseen one.
-            const projected = await options.accounting.project(input)
+            let projected: Awaited<ReturnType<typeof options.accounting.project>>
+            try {
+                projected = await options.accounting.project(input)
+            } catch (error) {
+                if (record) record.figure = { state: "failed" }
+                throw error
+            }
+            if (record) record.figure = {
+                state: "done",
+                projected: typeof projected?.figure === "number" ? projected.figure : null,
+                overTrigger: typeof projected?.overTrigger === "boolean" ? projected.overTrigger : null,
+            }
             if (entry && policy && current(input.sessionID, entry, policy) &&
                 policy.lastOverflowProjection?.projectedTokens === projected.figure) {
                 const row = drafts.get(entry), revision = row?.ownFloorRevision
@@ -728,22 +758,53 @@ export function createIcmV2RequestDriver(options: {
             options.appliedCalls.observePrepared?.(input)
             const ownFloorReturns = floorReturns.get(input.sessionID) ?? []
             floorReturns.delete(input.sessionID)
-            logger(input.sessionID).debug("Prepared observed", {
-                assistantMessageID: input.assistantMessageID, attempt: input.attempt,
-                revision: input.revision, floor: input.floor && JSON.stringify(input.floor),
-            })
             const entry = entryFor(input.sessionID)
             const frame = entry && drafts.get(entry)
             const draft = frame?.id === input.assistantMessageID ? frame.captured : undefined
-            const save =
-                draft?.snapshot ||
-                options.config.snapshots === "all" ||
-                (options.config.snapshots === "management" &&
-                    ((entry && shouldSaveContextSnapshot("management", entry.policy!)) ||
-                        (input.floor && input.floor.accepted !== "none")))
-            // Cost fix D3: handed to the logger by the wrapper below once this hook's own work has
-            // settled; the hook never waits for it (Core runs prepared inside its bounded wait).
-            if (save) preparedSnapshots.add(input)
+            const snapshots = options.config.snapshots
+            const phaseHeld = !!draft?.snapshot ||
+                (snapshots === "management" && !!entry && shouldSaveContextSnapshot("management", entry.policy!))
+            const floorAccepted = !!input.floor && input.floor.accepted !== "none"
+            const save = snapshots !== "off" &&
+                (phaseHeld || snapshots === "all" || (snapshots === "management" && floorAccepted))
+            // CP-ctx-081 C-4: the header is frozen here, synchronously and before this hook's first await, as a
+            // copy: a count that finishes later, or policy state that changes later, does not alter it. The
+            // deferred writer reads only this capture and Core's immutable request and source map.
+            const record = captures.get(input.request)
+            captures.delete(input.request)
+            let snapshot: SnapshotCapture | undefined
+            if (save) {
+                const reasons: ("phase" | "floor")[] = []
+                if (snapshots === "management") {
+                    if (phaseHeld) reasons.push("phase")
+                    if (floorAccepted) reasons.push("floor")
+                }
+                snapshot = {
+                    names: createSnapshotPublicationNames(),
+                    header: {
+                        sessionID: input.sessionID,
+                        assistantMessageID: input.assistantMessageID,
+                        attempt: input.attempt,
+                        revision: input.revision,
+                        capture: { mode: snapshots === "management" ? "management" : "all", reasons },
+                        // No policy entry: phase state is unavailable, never work-phase defaults (§4.2).
+                        phase: draft?.phase ?? (entry ? samplePhase(entry.policy!, "prepared") : null),
+                        figure: record ? { ...record.figure } : { state: "none" },
+                        floor: input.floor ?? null,
+                        messages: Array.isArray(input.request.messages) ? input.request.messages.length : 0,
+                    },
+                    facts: record?.facts ?? null,
+                    sources: record?.sources,
+                }
+                // Cost fix D3: handed to the logger by the wrapper below once this hook's own work has
+                // settled; the hook never waits for it (Core runs prepared inside its bounded wait).
+                preparedSnapshots.set(input, snapshot)
+            }
+            logger(input.sessionID).debug("Prepared observed", {
+                assistantMessageID: input.assistantMessageID, attempt: input.attempt,
+                revision: input.revision, floor: input.floor && JSON.stringify(input.floor),
+                snapshot: snapshot ? snapshot.names.finalName : "none",
+            })
             if (!entry) return
             const state = entry.policy!
             if (input.floor?.accepted === "none" && ownFloorReturns.some((returned) => returned.mode === input.floor!.mode &&
@@ -822,8 +883,11 @@ export function createIcmV2RequestDriver(options: {
             try {
                 await work.prepared(input)
             } finally {
-                if (preparedSnapshots.delete(input))
-                    void logger(input.sessionID).savePreparedRequest(input.sessionID, input.request)
+                const snapshot = preparedSnapshots.get(input)
+                if (snapshot) {
+                    preparedSnapshots.delete(input)
+                    void logger(input.sessionID).savePreparedRequest(input.sessionID, input.request, snapshot)
+                }
             }
         },
     }

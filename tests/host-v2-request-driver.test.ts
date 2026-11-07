@@ -40,6 +40,8 @@ import { Activation } from "../lib/host/v2/activation"
 import { createActivationWarning } from "../lib/host/v2/operator"
 import { loadIcmV2State } from "../lib/host/v2/loaded-state"
 import { bindCapacity } from "../lib/host/v2/accounting-facts"
+import { encodeSnapshot, snapshotFacts, type SnapshotCapture } from "../lib/host/v2/snapshot-record"
+import { createSnapshotPublicationNames } from "../lib/log-paths"
 
 type Prepared = Parameters<OwnerHooks["prepared"]>[0]
 type Project = Parameters<OwnerHooks["project"]>[0]
@@ -72,6 +74,10 @@ async function harness(
         floor?: OwnerHooks["floor"]
         sink?: Logger
         policyCore?: Pick<ContextDomain, "view" | "commit">
+        /** CP-ctx-081: awaited inside accounting.project, so a test can hold the count unresolved. */
+        projectGate?: () => Promise<void>
+        /** CP-ctx-081: runs at the end of the fixture's reconcile, before the row capture samples its phase. */
+        afterReconcile?: (state: ReturnType<typeof createSessionState>) => void
     } = {},
 ) {
     const config = deepCloneConfig(defaultConfig)
@@ -136,14 +142,17 @@ async function harness(
     }
     const logs: Array<{ message: string; data: any }> = []
     const snapshots: unknown[] = []
+    /** CP-ctx-081: the frozen capture handed over with each snapshot, parallel to `snapshots`. */
+    const snapshotCaptures: SnapshotCapture[] = []
     const log = {
         forSession: () => log,
         debug: (message: string, data: unknown) => { logs.push({ message, data }); options.sink?.forSession(SESSION).debug(message, data) },
         info: (message: string, data: unknown) => logs.push({ message, data }),
         warn: (message: string, data: unknown) => logs.push({ message, data }),
         error: (message: string, data: unknown) => logs.push({ message, data }),
-        savePreparedRequest: async (_id: string, request: unknown) => {
+        savePreparedRequest: async (_id: string, request: unknown, capture: SnapshotCapture) => {
             snapshots.push(request)
+            snapshotCaptures.push(capture)
         },
     } as unknown as Logger
     const notices = new Map<string, { id: string; text: string; row: string; promoted: boolean }>()
@@ -217,6 +226,7 @@ async function harness(
             // the CURRENT figure, not the anchor: only the zeroing row's value may ever be stored.
             const zeroing = reported
             reported = undefined
+            options.afterReconcile?.(state)
             return {
                 messages: [base],
                 accumulationAnchor: zeroing ? zeroing.anchor : accumulationAnchorFor(state, figure),
@@ -225,6 +235,7 @@ async function harness(
         },
         accounting: {
             project: async () => {
+                if (options.projectGate) await options.projectGate()
                 if (rejectProjection) throw new Error("counter failed")
                 return { figure: 1000, overTrigger: false }
             },
@@ -353,6 +364,7 @@ async function harness(
         logs,
         log,
         snapshots,
+        snapshotCaptures,
         appliedCalls,
         tracked,
         notices,
@@ -1305,28 +1317,40 @@ test("M2b notice delta: absence from an incomplete observation is not raw deleti
     assert.equal(state.noticeDelivery.restartPhaseDue, true)
 })
 
-test("M2b prepared serializer (cost fix D3): compact JSON written after the hook's turn, never on it", async () => {
+const testCapture = (): SnapshotCapture => ({
+    names: createSnapshotPublicationNames(new Date(Date.UTC(2026, 10, 7, 12, 0, 0, 0))),
+    header: {
+        sessionID: SESSION, assistantMessageID: "msg_d3", attempt: 0, revision: 1,
+        capture: { mode: "all", reasons: [] }, phase: null, figure: { state: "none" }, floor: null, messages: 1,
+    },
+    facts: null,
+    sources: undefined,
+})
+
+test("M2b prepared serializer (cost fix D3, CP-ctx-081): the compact record is written after the hook's turn, never on it", async () => {
     const log = new Logger(false, "all", false)
-    let captured: string | undefined
+    let captured: string | undefined, publishedAs: unknown
     ;(log as any).logDir = "unused-by-the-controlled-publisher"
-    ;(log as any).saveSnapshot = async (_session: string, encode: () => string) => {
+    ;(log as any).saveSnapshot = async (_session: string, encode: () => string, names: unknown) => {
         await Promise.resolve()
         captured = encode()
+        publishedAs = names
     }
     const request = {
         system: [{ type: "text", text: "final system" }],
         messages: [{ role: "user", content: [{ type: "text", text: "line one\nline two" }] }],
         tools: [{ name: "final-tool" }],
     }
+    const capture = testCapture()
     const stringify = JSON.stringify
     let serializedOnCallerTurn = 0, onCallerTurn = true
     JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
-        if (onCallerTurn && args[0] === request) serializedOnCallerTurn++
+        if (onCallerTurn) serializedOnCallerTurn++
         return stringify(...args)
     }) as typeof JSON.stringify
     let writing: Promise<void>
     try {
-        writing = log.savePreparedRequest(SESSION, request)
+        writing = log.savePreparedRequest(SESSION, request, capture)
         // Microtasks the hook's own awaits would drain still run before serialization.
         await Promise.resolve(); await Promise.resolve()
         assert.equal(serializedOnCallerTurn, 0, "the hook's turn does no serialization")
@@ -1336,14 +1360,16 @@ test("M2b prepared serializer (cost fix D3): compact JSON written after the hook
     } finally {
         JSON.stringify = stringify
     }
-    // Compact, one line per snapshot, and a faithful parse of the final request.
+    // Compact, one line per snapshot, published under the name prepared allocated, and assembled independently:
+    // the header, then the request's fields in order with each content field's own serialization.
     const written = captured as unknown as string // narrowed by the earlier undefined check
-    assert.equal(written, stringify(request))
+    assert.equal(publishedAs, capture.names)
+    assert.equal(written, `{"icmSnapshot":1,"header":${stringify(capture.header)},"request":{"system":${stringify(request.system)},` +
+        `"messages":${stringify(request.messages)},"tools":${stringify(request.tools)}},"sources":{"available":false,"rows":[null]}}`)
     assert.equal(written.includes("\n"), false, "compact JSON: newlines in content stay escaped")
-    assert.deepEqual(JSON.parse(written), request)
     log.snapshotMode = "off"
     captured = undefined
-    await log.savePreparedRequest(SESSION, request)
+    await log.savePreparedRequest(SESSION, request, capture)
     assert.equal(captured, undefined)
 })
 
@@ -1352,9 +1378,10 @@ test("M2b prepared (cost fix D3): the real prepared hook neither serializes nor 
     const a = await h.run("msg_d3_snapshot", { deferPrepared: true })
     h.config.snapshots = "all"
     let calls = 0
-    ;(h.log as any).savePreparedRequest = (_id: string, request: unknown) => {
+    ;(h.log as any).savePreparedRequest = (_id: string, request: unknown, capture: SnapshotCapture) => {
         calls++
         assert.equal(request, a.prepared.request, "the final request is handed over as is")
+        assert.equal(capture.header.assistantMessageID, "msg_d3_snapshot", "with the capture frozen at prepared")
         return new Promise<void>(() => {}) // a publisher that never finishes
     }
     const outcome = await Promise.race([
@@ -1385,7 +1412,7 @@ test("M2b prepared (cost fix D3): the hook returns without waiting for a slow sn
     ;(log as any).logDir = "unused-by-the-controlled-publisher"
     let release!: () => void, published = false
     ;(log as any).saveSnapshot = async () => { await new Promise<void>((resolve) => { release = resolve }); published = true }
-    const writing = log.savePreparedRequest(SESSION, { messages: [] })
+    const writing = log.savePreparedRequest(SESSION, { messages: [] }, testCapture())
     // The caller's `void` contract: a publisher still blocked does not hold the returned hook.
     await new Promise<void>((resolve) => setImmediate(resolve))
     await new Promise<void>((resolve) => setImmediate(resolve))
@@ -1738,4 +1765,160 @@ test("M2b C9: only an old-epoch control is retired by a checkpoint event", async
     h.state.checkpointEpoch = 1
     await h.persist(SESSION, h.entry)
     assert.equal(h.entry.ownerState.initControlRecord, null)
+})
+
+// ---------------------------------------------------------------------------
+// CP-ctx-081: the snapshot header, its fallbacks and the per-request source map
+// ---------------------------------------------------------------------------
+
+const preparedLine = (h: Awaited<ReturnType<typeof harness>>) =>
+    h.logs.filter((entry) => entry.message === "Prepared observed").map((entry) => entry.data)
+
+test("CP-ctx-081 T-8/T-6a: the debug line names the capture's file; the header is a copy frozen at prepared", async () => {
+    const h = await harness()
+    h.config.snapshots = "all"
+    const step = await h.run("msg_snap_name", { deferPrepared: true })
+    await h.driver.hooks.project(step.project)
+    await h.driver.hooks.prepared(step.prepared)
+    assert.equal(h.snapshotCaptures.length, 1)
+    const capture = h.snapshotCaptures[0]
+    assert.equal(preparedLine(h).at(-1)!.snapshot, capture.names.finalName, "the logged name is the published name")
+    assert.match(capture.names.finalName, /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.json$/)
+    assert.deepEqual(capture.header, {
+        sessionID: SESSION, assistantMessageID: "msg_snap_name", attempt: 0, revision: step.prepared.revision,
+        capture: { mode: "all", reasons: [] },
+        phase: { sampledAt: "row-capture", mode: h.state.resolvedMode ?? null, management: false, entered: false,
+            checkpoint: false, checkpointClosing: false, overflow: false, cycle: h.state.contextAwareness.managementCycleCount },
+        figure: { state: "done", projected: 1000, overTrigger: false },
+        floor: null,
+        messages: step.request.messages.length,
+    })
+    // Policy state changing after prepared, before the deferred serialization, does not reach the file.
+    const frozen = JSON.stringify(capture.header)
+    h.state.contextAwareness.managementPhaseActive = true
+    h.state.contextAwareness.managementCycleCount += 5
+    h.state.assessmentCheckpointActive = true
+    assert.equal(JSON.stringify(capture.header), frozen)
+    const written = JSON.parse(encodeSnapshot(capture, step.request))
+    assert.deepEqual(written.header, JSON.parse(frozen))
+    assert.deepEqual(written.sources, { available: true, rows: step.request.messages.map((message: Message) =>
+        step.project.sources.get(message) ? [step.project.sources.get(message)!.row] : null) })
+    // Not selected: the line says so and nothing is handed over.
+    h.config.snapshots = "off"
+    const off = await h.run("msg_snap_off")
+    void off
+    assert.equal(preparedLine(h).at(-1)!.snapshot, "none")
+    assert.equal(h.snapshotCaptures.length, 1)
+})
+
+test("CP-ctx-081 T-6b: a count still running when the header freezes stays pending in the file; its facts are present", async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const h = await harness({ projectGate: () => gate })
+    h.config.snapshots = "all"
+    const step = await h.run("msg_snap_pending", { deferPrepared: true })
+    const projecting = h.driver.hooks.project(step.project)
+    await h.driver.hooks.prepared(step.prepared)
+    const capture = h.snapshotCaptures[0]
+    assert.deepEqual(capture.header.figure, { state: "pending" })
+    assert.deepEqual(capture.facts, snapshotFacts(step.project))
+    assert.equal(capture.facts!.ref.id, step.project.model.id)
+    release()
+    await projecting
+    assert.deepEqual(capture.header.figure, { state: "pending" }, "the later completion does not change the header")
+    assert.deepEqual(JSON.parse(encodeSnapshot(capture, step.request)).header.figure, { state: "pending" })
+})
+
+test("CP-ctx-081 T-7: under management, an exiting step's file exists and shows the phase sampled at row capture", async () => {
+    for (const flag of ["management", "checkpointClosing"] as const) {
+        const h = await harness({ afterReconcile: (state) => {
+            if (flag === "management") state.contextAwareness.managementPhaseActive = true
+            else state.assessmentCompletePending = true
+        } })
+        h.config.snapshots = "management"
+        const step = await h.run(`msg_snap_exit_${flag}`, { deferPrepared: true })
+        // The step closes after its row capture, as notice insertion or a phase exit would close it.
+        h.state.contextAwareness.managementPhaseActive = false
+        h.state.assessmentCompletePending = false
+        h.state.assessmentCheckpointActive = false
+        h.state.managementPhaseEntryThisStep = false
+        h.state.overflowEventThisStep = false
+        await h.driver.hooks.project(step.project)
+        await h.driver.hooks.prepared(step.prepared)
+        assert.equal(h.snapshotCaptures.length, 1, `${flag}: the file exists`)
+        const header = h.snapshotCaptures[0].header
+        assert.deepEqual(header.capture, { mode: "management", reasons: ["phase"] })
+        assert.equal(header.phase!.sampledAt, "row-capture")
+        assert.equal(flag === "management" ? header.phase!.management : header.phase!.checkpointClosing, true)
+    }
+})
+
+test("CP-ctx-081 T-5: a request never seen at project writes sources unavailable and never borrows another attempt's map", async () => {
+    const h = await harness()
+    h.config.snapshots = "all"
+    const step = await h.run("msg_snap_retry", { deferPrepared: true })
+    await h.driver.hooks.project(step.project)
+    // A second attempt (or a floor rerender) prepared with a new request object, without its own project call.
+    const request: any = { ...step.request, messages: [...step.request.messages] }
+    await h.driver.hooks.prepared({ ...step.prepared, attempt: 1, request })
+    const second = h.snapshotCaptures.at(-1)!
+    assert.equal(second.header.attempt, 1)
+    assert.deepEqual(second.header.figure, { state: "none" })
+    assert.equal(second.facts, null)
+    assert.equal(second.sources, undefined)
+    assert.deepEqual(JSON.parse(encodeSnapshot(second, request)).sources, { available: false, rows: request.messages.map(() => null) })
+    // The first attempt's own prepared still finds its own map.
+    await h.driver.hooks.prepared(step.prepared)
+    assert.equal(h.snapshotCaptures.at(-1)!.sources, step.project.sources)
+})
+
+test("CP-ctx-081 T-10: off records no project facts and no phase sample", async () => {
+    const h = await harness()
+    h.config.snapshots = "off"
+    const step = await h.run("msg_snap_offrecord", { deferPrepared: true })
+    await h.driver.hooks.project(step.project)
+    // Switched on only for prepared: nothing was recorded while off, so the header shows neither.
+    h.config.snapshots = "all"
+    await h.driver.hooks.prepared(step.prepared)
+    const capture = h.snapshotCaptures[0]
+    assert.deepEqual(capture.header.figure, { state: "none" }, "no project record while off")
+    assert.equal(capture.header.phase!.sampledAt, "prepared", "no row-capture phase sample while off")
+})
+
+test("CP-ctx-081 T-12: without a policy entry, phase is null (never work phase); management needs an accepted floor", async () => {
+    const h = await harness()
+    h.config.snapshots = "all"
+    const step = await h.run("msg_snap_noentry", { deferPrepared: true })
+    await h.driver.hooks.project(step.project)
+    h.slots.delete(SESSION)
+    await h.driver.hooks.prepared(step.prepared)
+    assert.equal(h.snapshotCaptures.length, 1, "all: written without an entry")
+    const header = h.snapshotCaptures[0].header
+    assert.equal(header.phase, null)
+    assert.equal(header.assistantMessageID, "msg_snap_noentry")
+    assert.equal(JSON.stringify(header).includes("\"management\":false"), false, "no work-phase booleans")
+    h.config.snapshots = "management"
+    await h.driver.hooks.prepared({ ...step.prepared, request: { ...step.request } as any })
+    assert.equal(h.snapshotCaptures.length, 1, "management without an accepted floor batch: no file")
+    await h.driver.hooks.prepared({ ...step.prepared, request: { ...step.request } as any,
+        floor: { mode: "prepare", accepted: "commit" } })
+    assert.equal(h.snapshotCaptures.length, 2, "management with an accepted floor batch: written")
+    assert.deepEqual(h.snapshotCaptures[1].header.capture, { mode: "management", reasons: ["floor"] })
+    assert.deepEqual(h.snapshotCaptures[1].header.floor, { mode: "prepare", accepted: "commit" })
+})
+
+test("CP-ctx-081 T-12: project never ran gives figure none; a count that throws gives failed and still propagates", async () => {
+    const h = await harness()
+    h.config.snapshots = "all"
+    const never = await h.run("msg_snap_noproject", { deferPrepared: true })
+    await h.driver.hooks.prepared(never.prepared)
+    assert.deepEqual(h.snapshotCaptures[0].header.figure, { state: "none" })
+    assert.equal(h.snapshotCaptures[0].facts, null)
+    assert.equal(h.snapshotCaptures[0].sources, undefined)
+    const failing = await h.run("msg_snap_failcount", { deferPrepared: true })
+    h.rejectProjection()
+    await assert.rejects(h.driver.hooks.project(failing.project), /counter failed/)
+    await h.driver.hooks.prepared(failing.prepared)
+    assert.deepEqual(h.snapshotCaptures[1].header.figure, { state: "failed" })
+    assert.notEqual(h.snapshotCaptures[1].facts, null, "facts recorded before the count")
 })

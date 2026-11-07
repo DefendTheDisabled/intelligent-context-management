@@ -44,7 +44,7 @@
             "type": "string",
             "enum": ["off", "management", "all"],
             "default": "all",
-            "description": "When to write full-conversation debug snapshots. Independent of `debug`: 'all' writes one per model step, 'management' only at management-relevant steps, 'off' disables them. Snapshots dominate log disk usage; daily logs are unaffected by this setting."
+            "description": "When to write debug snapshots of the requests ICM's sessions send to the model. Independent of `debug`: 'all' (default) writes one per model request, 'management' only at management-relevant requests (management phase, assessment checkpoint, overflow or an accepted floor batch), 'off' disables them. A snapshot keeps the conversation, system prompt and tools exactly, including any sensitive text they contain. The model is reduced to a few named values (provider, model, route kind, base URL without credentials or query, limits); HTTP settings and provider options keep only their names; other request fields are omitted. 'all' serializes every request on the server's main thread: use 'management' for sustained high-rate operation with many concurrent agents. Snapshots dominate log disk usage; daily logs are unaffected by this setting."
         },
         "snapshotRetention": {
             "type": "object",
