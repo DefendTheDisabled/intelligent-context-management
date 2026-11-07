@@ -12,7 +12,7 @@ export interface CoordinationHolder {
      * without a row index never touches it. A change to its member shape bumps the protocol. The
      * optional `builds` member (cold fix) is the process-wide FIFO that admits background index
      * builds; a packet that predates it neither reads nor writes it. */
-    rowIndexPool?: { readonly budgetBytes: number; readonly members: Set<unknown>; builds?: unknown }
+    rowIndexPool?: { readonly budgetBytes: number; readonly members: Set<unknown> }
 }
 
 const slot = Symbol.for("icm.coordination")

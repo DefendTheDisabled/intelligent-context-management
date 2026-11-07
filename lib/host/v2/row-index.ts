@@ -16,16 +16,18 @@
  * dropped on every lifecycle event, an S14 reset, a change of owner, enrollment or handover, and
  * disabled for the session after a miss. It holds no body of any row it did not just read.
  *
- * Cold build (section 11.5): the S14 revision is captured FIRST (`changesRevision`, which reads no
- * rows), then the action's own view is the ID census, then bodies are read in batches that yield
- * between them, then `changes({after})` delivers everything since the capture, merged by ID. A
- * reset discards the build; a partial build is never published.
+ * Seeding (cold fix, after the S2 and C1 re-measures): the index is built only for a session that takes
+ * a management-state action (a management, post-floor or checkpoint render, withholding recovery), and
+ * from the full read that action already does, so building it reads nothing extra. The action that finds
+ * no index captures the S14 revision FIRST (`changesRevision`, which reads no rows) and declines to the
+ * full read; that read's rows and its view, both read after the capture, seed the entries; then
+ * `changes({after})` delivers everything since the capture, merged by ID. A reset discards the seed; a
+ * partial index is never published. Cold restore selection and lifecycle restore never seed; they use an
+ * index only when one is already published. A session that never manages holds none.
  *
- * Lazy build (cold fix, after the S2 re-measure): the index is built only for a session that takes a
- * management-state action (a management, post-floor or checkpoint render, withholding recovery), in the
- * background, through a process-wide FIFO admitting `buildSlots` builds at a time. The action that found
- * no index declines to the full read at once. Cold restore selection and lifecycle restore never start a
- * build; they use an index only when one is already published. A session that never manages holds none.
+ * (C1's background build, which re-read every body in batches through a process-wide queue, was starved
+ * by the very full reads it was meant to replace: at 20K rows it never finished within a management
+ * phase. Seeding needs no second read and so no queue.)
  */
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
@@ -117,8 +119,6 @@ export interface RowIndexEntry {
     readonly type: string
     readonly seq: number
     readonly bytes: number
-    /** Approximate decoded size of the content leaves the skeleton dropped (the cold build's slice feedback). */
-    readonly bodyBytes: number
     /** Assistant skeleton: Core's decoded row with content leaves replaced by throwing accessors. */
     readonly row?: StoredRow
     /** A task-kind (native binding, any status) or ICM management tool: its body is always demanded. */
@@ -144,20 +144,14 @@ const STATE_LEAVES = ["input", "metadata", "content"] as const
  * never confused with an absent, empty or `{}` one. */
 export function rowIndexEntry(raw: unknown, seq: number): RowIndexEntry {
     const row = raw as StoredRow
-    // Recheck SH3: a non-assistant body (user, synthetic, compaction) is not retained, but its decoded
-    // size still counts toward the cold build's byte feedback.
     if (row.type !== "assistant" || !Array.isArray(row.content))
-        return { id: row.id, type: row.type, seq, bytes: 96 + 2 * (row.id.length + row.type.length),
-            bodyBytes: 2 * (JSON.stringify(row)?.length ?? 0), toolDemand: false, unsettled: false }
-    let toolDemand = false, unsettled = row.time?.completed === undefined, bodyBytes = 0
-    const size = (value: unknown) => typeof value === "string" ? 2 * value.length
-        : value === undefined ? 0 : 2 * (JSON.stringify(value)?.length ?? 0)
+        return { id: row.id, type: row.type, seq, bytes: 96 + 2 * (row.id.length + row.type.length), toolDemand: false, unsettled: false }
+    let toolDemand = false, unsettled = row.time?.completed === undefined
     const plain: unknown[] = [], leavesOf: { leaves: string[]; state: boolean }[] = []
     for (const item of row.content as unknown[]) {
         if (!record(item)) { plain.push(item); leavesOf.push({ leaves: [], state: false }); continue }
         if (item.type === "text" || item.type === "reasoning") {
             const { text: _text, native: _native, ...rest } = item
-            bodyBytes += size(item.text) + size(item.native)
             plain.push(rest)
             leavesOf.push({ leaves: TEXT_LEAVES.filter((leaf) => item[leaf] !== undefined), state: false })
         } else if (item.type === "tool" && record(item.state)) {
@@ -165,7 +159,6 @@ export function rowIndexEntry(raw: unknown, seq: number): RowIndexEntry {
                 toolDemand = true
             if (item.state.status !== "completed" && item.state.status !== "error") unsettled = true
             const { input: _input, metadata: _metadata, content: _content, ...state } = item.state
-            bodyBytes += size(item.state.input) + size(item.state.metadata) + size(item.state.content)
             plain.push({ ...item, state })
             leavesOf.push({ leaves: STATE_LEAVES.filter((leaf) => item.state[leaf] !== undefined), state: true })
         } else { plain.push(item); leavesOf.push({ leaves: [], state: false }) }
@@ -180,7 +173,7 @@ export function rowIndexEntry(raw: unknown, seq: number): RowIndexEntry {
         throwingLeaves(target, leaves, row.id, state ? `content.${n}.state.` : `content.${n}.`)
     })
     Object.defineProperty(skeleton, SKELETON, { value: true, enumerable: false })
-    return { id: row.id, type: row.type, seq, bytes, bodyBytes, row: skeleton as unknown as StoredRow, toolDemand, unsettled }
+    return { id: row.id, type: row.type, seq, bytes, row: skeleton as unknown as StoredRow, toolDemand, unsettled }
 }
 
 /** Test-only: entries are never written. Shallow per object; accessors are not invoked. */
@@ -206,6 +199,9 @@ interface Published {
 interface SessionIndex {
     generation: number
     published?: Published
+    /** The S14 revision captured BEFORE a seeding action's full read (see `hydrate`, `seed`). */
+    ticket?: RowIndexSeedTicket
+    /** A seed finishing (its delta pull and merge), until it publishes or declines. */
     building?: Promise<void>
     refreshing?: Promise<unknown>
     reserved: number
@@ -218,8 +214,8 @@ interface SessionIndex {
 }
 export interface RowIndexStats {
     builds: number
-    /** Background builds queued (cold fix) and builds that failed or were superseded without publishing. */
-    scheduled: number
+    /** Seeds started from an action's full read, and seeds that declined or were superseded unpublished. */
+    seeds: number
     unbuilt: number
     buildDeclines: number
     oversized: number
@@ -233,8 +229,8 @@ export interface RowIndexStats {
     misses: number
     hydratedRows: number
     skeletonRows: number
-    buildBatches: number
-    maxBatchMs: number
+    /** The longest synchronous entry construction of one seed, in ms (it runs inside the seeding action). */
+    maxSeedMs: number
     retainedBytes: number
     sessions: number
 }
@@ -256,7 +252,11 @@ export interface RowIndexHydrateInput {
     /** Each view the index reads for this action, so a caller whose action declines can reuse it
      * instead of reading another metadata head (R-87; review F6). */
     readonly onView?: (view: View, boundary: IcmV2Boundary) => void
+    /** With no published index: the capture this action's full read may seed the index with (`seed`). */
+    readonly onSeedTicket?: (ticket: RowIndexSeedTicket) => void
 }
+/** An S14 revision captured before a full read; opaque to callers, valid only for the index that issued it. */
+export interface RowIndexSeedTicket { readonly generation: number; readonly captured: string }
 export interface RowIndexHydrated {
     readonly view: View
     readonly boundary: IcmV2Boundary
@@ -269,13 +269,18 @@ export interface RowSource {
     /** True when this host has both S14 seams and the session's index is not disabled or held. */
     available(sessionID: string): boolean
     /** Undefined when this action must take today's full read (a decline, reset, membership change).
-     * Cold fix: with no published index this action declines at once, and a background build is queued
-     * through the process-wide build queue; it reads nothing on this action's behalf. */
+     * With no published index this action captures the S14 revision and declines, so that its full read
+     * can `seed` the index. */
     hydrate(input: RowIndexHydrateInput): Promise<RowIndexHydrated | undefined>
-    /** A published, usable index exists now: readers that must never START a build (cold restore
-     * selection, lifecycle restore) use the index only then. */
+    /** Seed the index from the full read of the action whose `hydrate` declined: every stored row read
+     * after that action's capture, and its unscoped view. Entries are built synchronously from rows the
+     * action already holds (no body is retained); the delta since the capture is merged before publication.
+     * A no-op without that action's capture, or after a lifecycle drop, disable or publication. */
+    seed(sessionID: string, rows: readonly unknown[], view: View, ticket: RowIndexSeedTicket): void
+    /** A published, usable index exists now: readers that must never seed (cold restore selection,
+     * lifecycle restore) use the index only then. */
     published(sessionID: string): boolean
-    /** The session's queued or running background build, if any (tests and measurement). */
+    /** The session's finishing seed, if any (tests and measurement). */
     pending(sessionID: string): Promise<void> | undefined
     /** After a miss: full reads for this session until its next lifecycle drop or restart. */
     disable(sessionID: string, reason: string): void
@@ -313,72 +318,34 @@ export const ROW_INDEX_DEFAULTS = {
     budgetBytes: 256 * MiB,
     /** The design's per-row estimate before a build has measured anything (section 11.6). */
     perRowEstimate: 700,
-    batchTargetMs: 8,
-    batchTargetBytes: 4 * 1024 * 1024,
-    firstBatch: 64,
-    minBatch: 16,
-    maxBatch: 1024,
     thrashWindowMs: 10 * 60_000,
-    /** Cold fix: background builds the process admits at a time (director: one or two). */
-    buildSlots: 2,
 } as const
-
-/** A macrotask boundary, so other sessions' work runs between cold-build batches. */
-const yieldTurn = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 /** Recheck SH2: one budget for every row index in the process. Each manager (one per ICM activation,
  * so one per Location) is a member; room is counted across all members and eviction takes the
  * least-recently-used idle index of any of them. */
-export interface RowIndexPool { readonly budgetBytes: number; readonly members: Set<RowIndexPoolMember>; builds?: RowIndexBuildQueue }
+export interface RowIndexPool { readonly budgetBytes: number; readonly members: Set<RowIndexPoolMember> }
 export interface RowIndexPoolMember {
     /** Published plus reserved bytes. */
     used(): number
     /** Idle published indexes (no action in flight, not building), never `except`. */
     idle(except?: string): { lastUsed: number; evict(): void }[]
 }
-/** Cold fix: the process-wide FIFO that admits background index builds, `slots` at a time. Plain data,
- * so every member (one per ICM activation) shares one queue through the coordination holder. */
-export interface RowIndexBuildQueue { readonly slots: number; active: number; readonly waiting: (() => void)[] }
-export function createRowIndexPool(budgetBytes: number, buildSlots: number = ROW_INDEX_DEFAULTS.buildSlots): RowIndexPool {
-    return { budgetBytes, members: new Set(), builds: { slots: buildSlots, active: 0, waiting: [] } }
+export function createRowIndexPool(budgetBytes: number): RowIndexPool {
+    return { budgetBytes, members: new Set() }
 }
-/** The process pool, held by the existing process coordination holder (`Symbol.for("icm.coordination")`). */
+/** The process pool, held by the existing process coordination holder (`Symbol.for("icm.coordination")`).
+ * A pool an older packet created (with C1's `builds` queue) is used as is; its queue is simply unused. */
 export function processRowIndexPool(): RowIndexPool {
     const holder = coordinationHolder()
     holder.rowIndexPool ??= createRowIndexPool(ROW_INDEX_DEFAULTS.budgetBytes)
-    const pool = holder.rowIndexPool as RowIndexPool
-    // A pool created by a packet that predates the build queue gains it here, additively.
-    pool.builds ??= { slots: ROW_INDEX_DEFAULTS.buildSlots, active: 0, waiting: [] }
-    return pool
-}
-/** Wait for a build slot (FIFO); the returned release is idempotent and admits the next waiter. */
-function admitBuild(queue: RowIndexBuildQueue): Promise<() => void> {
-    return new Promise((resolve) => {
-        const grant = () => {
-            queue.active++
-            let released = false
-            resolve(() => {
-                if (released) return
-                released = true
-                queue.active--
-                queue.waiting.shift()?.()
-            })
-        }
-        if (queue.active < queue.slots) grant()
-        else queue.waiting.push(grant)
-    })
-}
-class BuildSuperseded extends Error {
-    constructor() { super("ICM row index build superseded"); this.name = "BuildSuperseded" }
+    return holder.rowIndexPool as RowIndexPool
 }
 
 export function createRowIndex(options: {
     readonly changes: RowIndexChanges
     readonly changesRevision: SessionChangesRevision
     readonly bodies: Bodies
-    /** The background build's own census read (`presented: false`, record bodies); default: the asking
-     * action's `view`. Production passes Core's view, so the build depends on nothing the action owns. */
-    readonly view?: (sessionID: Session.ID, boundary: IcmV2Boundary) => Promise<View>
     readonly logger: Logger
     /** An explicit pool (tests). Default: the process pool, or a private one for an explicit `budgetBytes`. */
     readonly pool?: RowIndexPool
@@ -391,10 +358,9 @@ export function createRowIndex(options: {
     const perIndexLimit = Math.floor(budget / 4)
     const now = options.now ?? Date.now
     const sessions = new Map<string, SessionIndex>()
-    const queue = pool.builds ??= { slots: ROW_INDEX_DEFAULTS.buildSlots, active: 0, waiting: [] }
     const counters: Omit<RowIndexStats, "retainedBytes" | "sessions"> = {
-        builds: 0, scheduled: 0, unbuilt: 0, buildDeclines: 0, oversized: 0, evictions: 0, thrashHolds: 0, resets: 0, refreshes: 0,
-        fences: 0, hydrations: 0, fallbacks: 0, misses: 0, hydratedRows: 0, skeletonRows: 0, buildBatches: 0, maxBatchMs: 0,
+        builds: 0, seeds: 0, unbuilt: 0, buildDeclines: 0, oversized: 0, evictions: 0, thrashHolds: 0, resets: 0, refreshes: 0,
+        fences: 0, hydrations: 0, fallbacks: 0, misses: 0, hydratedRows: 0, skeletonRows: 0, maxSeedMs: 0,
     }
     let closed = false
     const debug = (sessionID: string, message: string, data?: Record<string, unknown>) =>
@@ -496,127 +462,73 @@ export function createRowIndex(options: {
         return bytes
     }
 
-    /** Section 11.5. Returns the census view and the published value, or undefined (declined). */
-    async function build(sessionID: Session.ID, entry: SessionIndex, input: RowIndexHydrateInput) {
-        const generation = entry.generation
-        const started = performance.now()
-        const captured = (await changesRevision({ sessionID })).revision
-        input.check()
-        // The census is the action's own view, read AFTER the capture: every row present at the
-        // capture is in it, and every later insertion, update or removal reaches `changes(after)`.
-        let boundary = input.select(undefined)
-        let census = await input.view(boundary)
-        input.onView?.(census, boundary)
-        input.check()
-        const estimate = census.rows.length * ROW_INDEX_DEFAULTS.perRowEstimate
-        if (estimate > perIndexLimit) { counters.oversized++; entry.heldUntil = Infinity; return decline(sessionID, "oversized", { rows: census.rows.length }) }
-        if (!makeRoom(estimate, sessionID)) return decline(sessionID, "budget", { estimate, used: used(), pooled: pooled() })
-        entry.reserved = estimate
-        try {
-            const seqOf = new Map(census.rows.map((row) => [row.id as string, row.seq]))
-            const ids = census.rows.map((row) => row.id as SessionMessage.ID)
-            const entries = new Map<string, RowIndexEntry>()
-            let bytes = 0, size: number = ROW_INDEX_DEFAULTS.firstBatch
-            for (let start = 0; start < ids.length;) {
-                const batch = ids.slice(start, start + size)
-                const t0 = performance.now()
-                const rows = await bodies(sessionID, batch)
-                let read = 0
-                for (const row of rows) {
-                    const built = entryFor(row, seqOf.get((row as StoredRow).id) ?? 0)
-                    entries.set(built.id, built)
-                    bytes += built.bytes
-                    read += built.bytes + built.bodyBytes
-                }
-                const ms = performance.now() - t0
-                counters.buildBatches++
-                counters.maxBatchMs = Math.max(counters.maxBatchMs, ms)
-                start += batch.length
-                if (bytes > perIndexLimit) { counters.oversized++; entry.heldUntil = Infinity; return decline(sessionID, "oversized", { bytes }) }
-                if (bytes > entry.reserved) {
-                    entry.reserved = 0
-                    if (!makeRoom(bytes, sessionID)) return decline(sessionID, "budget", { bytes, used: used(), pooled: pooled() })
-                    entry.reserved = bytes
-                }
-                // Targets, not bounds: the next batch aims at about batchTargetMs of read plus decode and at
-                // about batchTargetBytes of decoded rows, whichever is smaller (section 11.5).
-                const byTime = Math.round(batch.length * ROW_INDEX_DEFAULTS.batchTargetMs / Math.max(ms, 0.25))
-                const byBytes = Math.floor(ROW_INDEX_DEFAULTS.batchTargetBytes / Math.max(1, read / Math.max(1, rows.length)))
-                size = Math.max(ROW_INDEX_DEFAULTS.minBatch, Math.min(ROW_INDEX_DEFAULTS.maxBatch, byTime, byBytes))
-                if (start < ids.length) {
-                    await yieldTurn()
-                    if (closed || entry.generation !== generation) return decline(sessionID, "superseded")
-                    input.check()
-                }
-            }
-            const delta = await changes({ sessionID, after: captured })
-            input.check()
-            if (delta.reset) {
-                counters.resets++
-                entry.consecutiveResets++
-                if (entry.consecutiveResets >= 2) entry.heldUntil = Infinity
-                return decline(sessionID, "reset", { consecutive: entry.consecutiveResets })
-            }
-            const merged = await merge(sessionID, entries, delta.entries)
-            input.check()
-            if (!merged) return decline(sessionID, "removed")
-            if (closed || entry.generation !== generation) return decline(sessionID, "superseded")
-            const finalBytes = bytesOf(merged.entries)
-            entry.reserved = 0
-            if (finalBytes > perIndexLimit) { counters.oversized++; entry.heldUntil = Infinity; return decline(sessionID, "oversized", { bytes: finalBytes }) }
-            if (!makeRoom(finalBytes, sessionID)) return decline(sessionID, "budget", { bytes: finalBytes, used: used(), pooled: pooled() })
-            // Recheck SH2: the final reservation is held across the boundary view below, until publication,
-            // so no other builder can spend the room this build has admitted.
-            entry.reserved = finalBytes
-            const published: Published = { generation, cursor: delta.revision, entries: merged.entries, bytes: finalBytes,
-                newest: newestOf(merged.entries), owner: census.owner, enrolledSeq: census.enrolledSeq }
-            // A boundary chosen before any row was known may now resolve differently.
-            const selected = input.select(published.newest?.row)
-            if (JSON.stringify(selected) !== JSON.stringify(boundary)) {
-                const again = await input.view(selected)
-                input.onView?.(again, selected)
-                input.check()
-                // F4: a drop or disable during this last await supersedes the build.
-                if (closed || entry.generation !== generation) return decline(sessionID, "superseded")
-                if (again.rows.length !== census.rows.length || again.rows.some((row, i) => row.id !== census.rows[i].id))
-                    return decline(sessionID, "census-moved")
-                census = again
-                boundary = selected
-            }
-            entry.published = published
-            entry.consecutiveResets = 0
-            counters.builds++
-            debug(sessionID, "ICM row index built", { rows: merged.entries.size, bytes: finalBytes,
-                ms: Math.round(performance.now() - started), delta: delta.entries.length })
-            return { view: census, boundary, published, changed: merged.changed }
-        } finally { entry.reserved = 0 }
+    /** Seeding: the delta since the action's capture, merged by ID, then publication. The entries were
+     * built synchronously by `seed` from the action's own full read; this reads only what changed. */
+    async function finishSeed(sessionID: Session.ID, entry: SessionIndex, generation: number, captured: string,
+        entries: Map<string, RowIndexEntry>, view: View, started: number, constructMs: number) {
+        const superseded = () => closed || entry.generation !== generation || !!entry.disabled
+        const delta = await changes({ sessionID, after: captured })
+        if (superseded()) return decline(sessionID, "superseded")
+        if (delta.reset) {
+            counters.resets++
+            entry.consecutiveResets++
+            if (entry.consecutiveResets >= 2) entry.heldUntil = Infinity
+            return decline(sessionID, "reset", { consecutive: entry.consecutiveResets })
+        }
+        const merged = await merge(sessionID, entries, delta.entries)
+        if (superseded()) return decline(sessionID, "superseded")
+        if (!merged) return decline(sessionID, "removed")
+        const finalBytes = bytesOf(merged.entries)
+        entry.reserved = 0
+        if (finalBytes > perIndexLimit) { counters.oversized++; entry.heldUntil = Infinity; return decline(sessionID, "oversized", { bytes: finalBytes }) }
+        if (!makeRoom(finalBytes, sessionID)) return decline(sessionID, "budget", { bytes: finalBytes, used: used(), pooled: pooled() })
+        entry.published = { generation, cursor: delta.revision, entries: merged.entries, bytes: finalBytes,
+            newest: newestOf(merged.entries), owner: view.owner, enrolledSeq: view.enrolledSeq }
+        entry.consecutiveResets = 0
+        counters.builds++
+        debug(sessionID, "ICM row index built", { rows: merged.entries.size, bytes: finalBytes, constructMs: Math.round(constructMs),
+            ms: Math.round(performance.now() - started), delta: delta.entries.length })
+        return entry.published
     }
 
-    /** Cold fix: build the index in the background, admitted through the process-wide queue. The action
-     * that asked has already declined to the full read. The build owns only its row facts: its checks are
-     * this index's generation and lifetime, never the asking action's readiness, which ends with it. */
-    function schedule(sessionID: Session.ID, entry: SessionIndex, input: RowIndexHydrateInput) {
-        const generation = entry.generation, queued = performance.now()
-        const check = () => { if (closed || entry.generation !== generation || entry.disabled) throw new BuildSuperseded() }
-        counters.scheduled++
-        let finish!: () => void
-        entry.building = new Promise<void>((resolve) => { finish = resolve })
-        void (async () => {
-            const release = await admitBuild(queue)
-            let built: Awaited<ReturnType<typeof build>> | undefined
-            try {
-                check()
-                debug(sessionID, "ICM row index build admitted", { waitMs: Math.round(performance.now() - queued), active: queue.active })
-                const view = options.view ? (boundary: IcmV2Boundary) => options.view!(sessionID, boundary) : input.view
-                built = await build(sessionID, entry, { sessionID, view, select: input.select, demand: input.demand, check })
-            } catch (error) {
-                if (!(error instanceof BuildSuperseded))
-                    debug(sessionID, "ICM row index build failed; actions keep the full read", { error: String(error) })
-            } finally {
-                if (!built) counters.unbuilt++
-                release()
+    /** Seeding (header): build the entries from the seeding action's own full read. Synchronous, so the
+     * action's decoded rows are never retained past it; only the delta since its capture is read later. */
+    function seed(sessionID: string, raw: readonly unknown[], view: View, offered: RowIndexSeedTicket): void {
+        const entry = sessions.get(sessionID), ticket = entry?.ticket
+        if (!entry || !ticket || ticket !== offered) return
+        entry.ticket = undefined
+        if (closed || entry.disabled || held(entry) || entry.published || entry.building || ticket.generation !== entry.generation) return
+        const generation = entry.generation, started = performance.now()
+        const estimate = raw.length * ROW_INDEX_DEFAULTS.perRowEstimate
+        if (estimate > perIndexLimit) { counters.oversized++; entry.heldUntil = Infinity; decline(sessionID, "oversized", { rows: raw.length }); return }
+        if (!makeRoom(estimate, sessionID)) { decline(sessionID, "budget", { estimate, used: used(), pooled: pooled() }); return }
+        // Every row the action read was stored at or after the capture; the view (read after the rows)
+        // supplies each stored seq. A row missing from it was removed since, which S14 then resets.
+        const seqOf = new Map(view.rows.map((row) => [row.id as string, row.seq]))
+        const entries = new Map<string, RowIndexEntry>()
+        let bytes = 0
+        for (const row of raw) {
+            const seq = seqOf.get((row as StoredRow).id)
+            if (seq === undefined) { decline(sessionID, "census-moved", { row: (row as StoredRow).id }); return }
+            const built = entryFor(row, seq)
+            entries.set(built.id, built)
+            bytes += built.bytes
+        }
+        if (bytes > perIndexLimit) { counters.oversized++; entry.heldUntil = Infinity; decline(sessionID, "oversized", { bytes }); return }
+        if (bytes > estimate && !makeRoom(bytes, sessionID)) { decline(sessionID, "budget", { bytes, used: used(), pooled: pooled() }); return }
+        const constructMs = performance.now() - started
+        counters.maxSeedMs = Math.max(counters.maxSeedMs, constructMs)
+        counters.seeds++
+        // The reservation holds the built entries' room until publication (recheck SH2).
+        entry.reserved = bytes
+        let published: Published | undefined
+        entry.building = (async () => {
+            try { published = await finishSeed(sessionID as Session.ID, entry, generation, ticket.captured, entries, view, started, constructMs) }
+            catch (error) { debug(sessionID, "ICM row index seed failed; actions keep the full read", { error: String(error) }) }
+            finally {
+                if (!published) counters.unbuilt++
+                entry.reserved = 0
                 entry.building = undefined
-                finish()
             }
         })()
     }
@@ -677,11 +589,22 @@ export function createRowIndex(options: {
             entry.inflight++
             try {
                 if (!entry.published) {
-                    // Cold fix: the index is built lazily, in the background, never on an action's path.
-                    // F4's one producer per session holds: a build already queued or running is not doubled.
+                    // Seeding: capture S14 FIRST, then decline; this action's full read (after the capture)
+                    // seeds the index. F4's one producer per session holds: a finishing seed is not doubled.
                     if (entry.building) return decline(sessionID, "building")
-                    schedule(sessionID, entry, input)
-                    return decline(sessionID, "build-queued", { queued: queue.waiting.length, active: queue.active })
+                    // A ticket is valid for any full read that starts after its capture, so an existing
+                    // one is reused, never replaced; the caller may seed only with the ticket it saw here.
+                    if (entry.ticket?.generation !== entry.generation) {
+                        const generation = entry.generation
+                        const captured = (await changesRevision({ sessionID })).revision
+                        if (!closed && entry.generation === generation && !entry.published && !entry.building
+                            && entry.ticket?.generation !== generation)
+                            entry.ticket = { generation, captured }
+                    }
+                    input.check()
+                    if (entry.ticket?.generation === entry.generation && !entry.published && !entry.building)
+                        input.onSeedTicket?.(entry.ticket)
+                    return decline(sessionID, "seed")
                 }
                 let view: View, boundary: IcmV2Boundary, published: Published, changed: ReadonlySet<string>
                 {
@@ -759,6 +682,7 @@ export function createRowIndex(options: {
             entry.generation++
             entry.published = undefined
         },
+        seed,
         published(id) {
             const entry = sessions.get(id)
             return !closed && !!entry?.published && !entry.disabled && !held(entry)

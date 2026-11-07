@@ -167,8 +167,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
             const indexBodies = wrapBodies(async (...args) => { indexIO.bodies++; return core.domain.bodies(...args) })
             return { changes: wrapChanges(log.changes), changesRevision: inputs.wrapChangesRevision ? inputs.wrapChangesRevision(log.changesRevision) : log.changesRevision,
                 rowIndexBudgetBytes: inputs.rowIndexBudgetBytes,
-                rowIndexIO: { changes: wrapChanges(indexChanges) as never, bodies: (id: typeof SESSION, ids: readonly any[]) => indexBodies(id, ids, { presented: false }),
-                    view: async (id: typeof SESSION, boundary: any) => { indexIO.views++; return core.domain.view(id, { presented: false, boundary, bodies: true }) as never } } }
+                rowIndexIO: { changes: wrapChanges(indexChanges) as never, bodies: (id: typeof SESSION, ids: readonly any[]) => indexBodies(id, ids, { presented: false }) } }
         })() : {
         changes: inputs.changes === false ? undefined : (inputs.wrapChanges ?? ((changes) => changes))(createS14Fixture(() => core.drive.snapshot().rows, () => { calls.changes++ })),
         }),
@@ -259,15 +258,17 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     const sources = (e: IcmV2ContextEvent) => new Map(e.messages.slice(0, 4).map((message, index) => [message,
         { row: index === 0 ? id("goal") : index < 3 ? id("body") : id("reading"), ...(index === 1 || index === 2 ? { item: 0 } : {}) }]))
     const stat = () => services.rowIndex?.stats()
-    let hydrationsAtClear = 0, buildsAtClear = 0
+    let hydrationsAtClear = 0
     const clearCalls = () => { calls.view = calls.allBodies = calls.targetedBodies = calls.readings = calls.changes = s14.firstPulls = s14.captures = 0
-        indexIO.changes = indexIO.bodies = indexIO.views = 0; hydrationsAtClear = stat()?.hydrations ?? 0; buildsAtClear = stat()?.builds ?? 0 }
+        indexIO.changes = indexIO.bodies = indexIO.views = 0; hydrationsAtClear = stat()?.hydrations ?? 0 }
     /** Policy reads since clearCalls, in either mode: full raw reads plus indexed hydrations (S2). */
     const policyReads = () => calls.allBodies + (stat()?.hydrations ?? 0) - hydrationsAtClear
-    /** Whole-history reads since clearCalls: full raw reads plus index cold builds (each reads every body once). */
-    const historyReads = () => calls.allBodies + (stat()?.builds ?? 0) - buildsAtClear
+    /** Whole-history reads since clearCalls: full raw reads (a seed reuses its action's full read, so the
+     * index adds none). */
+    const historyReads = () => calls.allBodies
     const primeIndex = async (id: string = sessionID) => {
-        await primeRowIndex(services.rowIndex, id, (boundary) => core.domain.view(id as typeof SESSION, { presented: false, boundary: boundary as never, bodies: true }))
+        await primeRowIndex(services.rowIndex, id, (boundary) => core.domain.view(id as typeof SESSION, { presented: false, boundary: boundary as never, bodies: true }),
+            () => core.domain.bodies(id as typeof SESSION, undefined, { presented: false }))
         clearCalls()
     }
     return { config, core, context, services, indexIO, policyReads, historyReads, rowIndexOn: !!services.rowIndex, primeIndex, applied, drainAppliedJobs: async () => { await Promise.allSettled([...jobs]) },

@@ -36,7 +36,7 @@ import { applyPolicyHistory } from "./lifecycle"
 import { isSummaryCompaction } from "./source"
 import { assertIcmReady, IcmV2ReadinessDeclined, type IcmV2Application } from "./state-commit"
 import { forkRegionCensus } from "./fork-regions"
-import { attemptMissed, createMissLedger, missedError, unloadedLeaves, type MissLedger, type RowSource } from "./row-index"
+import { attemptMissed, createMissLedger, missedError, unloadedLeaves, type MissLedger, type RowIndexSeedTicket, type RowSource } from "./row-index"
 
 const reportedReadRefusals = new Set<string>()
 
@@ -373,7 +373,7 @@ function stagedBlockIds(policy: Policy): ReadonlySet<number> | undefined {
 const sameIds = (a: ReadonlySet<number> | undefined, b: ReadonlySet<number> | undefined) =>
     (a?.size ?? 0) === (b?.size ?? 0) && [...(a ?? [])].every((id) => b!.has(id))
 /** The detached attempt of one indexed read, so its exceptional exits run the test guard. */
-interface AttemptHolder { attempt?: ReturnType<typeof detachedAttempt> }
+interface AttemptHolder { attempt?: ReturnType<typeof detachedAttempt>; seed?: RowIndexSeedTicket }
 const MISSED = Symbol("icm-row-index-miss")
 /** observeBlockHighWater's own predicate: whether reading this view would raise the high-water. */
 const raisesHighWater = (state: { readonly blockLabelHighWater: number }, view: Pick<CoreView, "records">) =>
@@ -406,6 +406,7 @@ export async function readPolicyView(
     admitSuspended = false,
     rows?: RowSource,
 ): Promise<PolicyRead> {
+    let seedTicket: RowIndexSeedTicket | undefined
     if (rows?.available(sessionID)) {
         const ledger = createMissLedger()
         const holder: AttemptHolder = {}
@@ -427,12 +428,17 @@ export async function readPolicyView(
             ledger.strict = true
             return read
         }
+        seedTicket = holder.seed
         if (read === MISSED) {
             const first = ledger.misses[0]
             rows.disable(sessionID, first ? `${first.rowID} ${first.field}` : "IcmV2UnloadedBody")
         }
     }
-    return (await readOnce(core, sessionID, slot, config, logger, boundary, current, operation, pricing, admitSuspended)) as PolicyRead
+    // Seeding: an attempt that declined for want of an index captured S14 first; this full read, made
+    // after that capture, seeds the index from the rows it reads anyway (row-index.ts header).
+    const ticket = seedTicket
+    const seed = rows && ticket ? (raw: readonly unknown[], view: CoreView) => rows.seed(sessionID, raw, view as unknown as View, ticket) : undefined
+    return (await readOnce(core, sessionID, slot, config, logger, boundary, current, operation, pricing, admitSuspended, undefined, seed)) as PolicyRead
 }
 
 async function readOnce(
@@ -447,6 +453,7 @@ async function readOnce(
     pricing: boolean,
     admitSuspended: boolean,
     index?: { readonly rows: RowSource; readonly ledger: MissLedger; readonly holder: AttemptHolder },
+    seed?: (raw: readonly unknown[], view: CoreView) => void,
 ): Promise<PolicyRead | typeof MISSED | undefined> {
     const policy = slot.policy
     const ready = () => {
@@ -474,6 +481,7 @@ async function readOnce(
                 ready()
                 if (current && !current()) throw new Error("ICM policy preparation was superseded")
             },
+            onSeedTicket: (ticket) => { index.holder.seed = ticket },
         })
         if (!hydrated) return undefined
         bodies = hydrated.rows
@@ -489,6 +497,7 @@ async function readOnce(
             boundary: selectedBoundary,
             bodies: true,
         })
+        seed?.(raw, unscoped)
     }
     const newestAssistant = bodies.findLast((row) => row.type === "assistant")
     const handover = handoverBoundaryOf(unscoped, bodies)

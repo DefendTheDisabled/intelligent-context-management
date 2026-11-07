@@ -4076,7 +4076,8 @@ for (const mode of ["thrown-miss", "ordinary", "none"] as const)
             bodies: (sid, ids) => t.core.domain.bodies(sid, ids, { presented: false }),
             logger: { forSession: () => ({ debug() {}, warn() {}, info() {}, error() {} }) } as never })
         // Cold fix: an earlier management-state action published the lazily built index.
-        await primeRowIndex(index, SESSION, (boundary) => t.core.domain.view(SESSION, { presented: false, boundary: boundary as never, bodies: true }))
+        await primeRowIndex(index, SESSION, (boundary) => t.core.domain.view(SESSION, { presented: false, boundary: boundary as never, bodies: true }),
+            () => t.core.domain.bodies(SESSION, undefined, { presented: false }))
         const indexed = await readPolicyView(t.core.domain, SESSION, t.slot, t.c, { debug() {}, info() {}, warn() {} } as never,
             undefined, undefined, undefined, false, false, index)
         assert.equal(indexed.indexed, true, "test premise: the retained basis came from an indexed read")

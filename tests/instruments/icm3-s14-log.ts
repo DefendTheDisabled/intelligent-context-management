@@ -44,14 +44,20 @@ export function createS14Log(rows: () => Entries, observed: {
 /** Whether a fixture should run the S2 indexed path by default (a whole-suite differential run). */
 export const rowIndexByDefault = () => process.env.ICM_TEST_ROW_INDEX === "1"
 
-/** Cold fix: a management-state action builds the stored-row index lazily, in the background. A test
- * whose subject is a consumer of an INDEXED read first publishes the index through that same production
- * path (an action that declines and queues the build), then awaits the build. */
+/** Seeding: a management-state action that finds no index captures S14, declines, and seeds the index
+ * from its own full read. A test whose subject is a consumer of an INDEXED read first publishes the index
+ * through that same production sequence (hydrate's capture, a full read after it, `seed`), then awaits
+ * the seed's delta merge. */
 export async function primeRowIndex(rows: RowSource | undefined, sessionID: string,
-    view: (boundary: unknown) => Promise<unknown>): Promise<void> {
+    view: (boundary: unknown) => Promise<unknown>, bodies: () => Promise<readonly unknown[]>): Promise<void> {
     if (!rows) throw new Error("test premise: the stored-row index is wired")
     if (rows.published(sessionID)) return
-    await rows.hydrate({ sessionID: sessionID as never, view: view as never, select: () => "latest", demand: {}, check: () => {} })
+    let ticket: Parameters<RowSource["seed"]>[3] | undefined
+    await rows.hydrate({ sessionID: sessionID as never, view: view as never, select: () => "latest", demand: {}, check: () => {},
+        onSeedTicket: (value) => { ticket = value } })
+    if (!ticket) throw new Error("test premise: an action with no published index receives a seed ticket")
+    const raw = await bodies()
+    rows.seed(sessionID, raw, (await view("latest")) as never, ticket)
     await rows.pending(sessionID)
     if (!rows.published(sessionID)) throw new Error("test premise: the stored-row index published")
 }

@@ -1,28 +1,38 @@
 /**
- * Cost fix S2 (D1 design checkpoint section 11, reviews 75ab9f6f and 56aef12e): the stored-row index's
- * own contract, on a minimal store with Core's multi-cursor S14 semantics (`icm3-s14-log`).
+ * Cost fix S2 (D1 design checkpoint section 11, reviews 75ab9f6f and 56aef12e) and its seeding form (after
+ * the C1 re-measure): the stored-row index's own contract, on a minimal store with Core's multi-cursor S14
+ * semantics (`icm3-s14-log`).
  *   - entries: skeletons keep every field but the content leaves, record presence, and throw
  *     `IcmV2UnloadedBody` on an unloaded leaf;
- *   - the cold build captures S14 first: a row inserted in any of the three gaps (capture/census,
- *     census/batches, batches/final pull) and an old row updated between batches all reach the index;
- *     a removal resets and the build is discarded, never published;
- *   - retention: in-progress builds count against the budget, the per-index limit holds while
- *     building, idle indexes are evicted first, and repeated eviction holds a session;
+ *   - seeding captures S14 first: an action with no index captures and declines, its full read (rows, then
+ *     view) seeds the entries, and the delta since the capture is merged by ID. A row inserted in any gap
+ *     (capture/read, read/view, view/final pull) and an old row updated after the read all reach the index;
+ *     a removal discards the seed, never published; the seed reads no history of its own;
+ *   - retention: finishing seeds count against the budget, the per-index limit holds before retaining,
+ *     idle indexes are evicted first, and repeated eviction holds a session;
  *   - demand: section 11.4's D from metadata alone.
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
     attemptMissed, createMissLedger, createRowIndex, createRowIndexPool, demand, IcmV2UnloadedBody, processRowIndexPool, rowIndexEntry, unloadedLeaves,
-    type RowIndexHydrateInput, type RowIndexPool, type RowSource,
+    type RowIndexHydrateInput, type RowIndexPool, type RowIndexSeedTicket, type RowSource,
 } from "../lib/host/v2/row-index"
 import { createS14Log } from "./instruments/icm3-s14-log"
 import type { View } from "../lib/host/v2/owner-contract"
 
-/** Cold fix: an action that finds no index declines to the full read at once and queues a background
- * build; this awaits that build and reports whether it published. */
-async function built(source: RowSource, input: RowIndexHydrateInput): Promise<boolean> {
-    assert.equal(await source.hydrate(input), undefined, "an action with no published index declines to the full read")
+/** The store's full read, as `readPolicyView`'s full path makes it: every stored row, decoded. */
+type Seeding = RowIndexHydrateInput & { readonly full: () => Promise<readonly unknown[]> }
+/** Seeding, in production order: the action with no published index captures S14 and declines (it gets
+ * a ticket); its full read reads every row, then its view; those seed the index; this awaits the seed's
+ * delta merge and reports whether it published. */
+async function built(source: RowSource, input: Seeding): Promise<boolean> {
+    let ticket: RowIndexSeedTicket | undefined
+    assert.equal(await source.hydrate({ ...input, onSeedTicket: (value) => { ticket = value } }), undefined,
+        "an action with no published index declines to the full read")
+    if (!ticket) return false
+    const raw = await input.full()
+    source.seed(input.sessionID, raw, await input.view("latest"), ticket)
     await source.pending(input.sessionID)
     return source.published(input.sessionID)
 }
@@ -54,21 +64,22 @@ function store(initial: Row[], options: { omitThrough?: number } = {}) {
         population: { boundary: 0, skipped: [] },
         rows: ordered().map((row) => ({ seq: row.seq, id: row.id as any, type: row.type as any, keepOnly: false })),
     })
-    const hooks: { capture?: () => void; view?: () => void; bodies?: (batch: number) => void; final?: () => void } = {}
-    let batch = 0
+    const hooks: { capture?: () => void; full?: () => void; view?: () => void; bodies?: (call: number) => void; final?: () => void } = {}
+    let call = 0
     const source = createRowIndex({
         changes: async (input) => { if (input.after !== undefined) hooks.final?.(); return log.changes(input) as any },
         changesRevision: async (input) => { calls.captures++; const result = await log.changesRevision(input); hooks.capture?.(); return result },
         bodies: async (_session, ids) => {
-            calls.bodies++; calls.ids += ids.length; hooks.bodies?.(batch++)
+            calls.bodies++; calls.ids += ids.length; hooks.bodies?.(call++)
             return ids.flatMap((id) => rows.has(id) ? [structuredClone(rows.get(id)!)] : [])
         },
         logger: { forSession: () => ({ debug() {}, warn() {}, info() {}, error() {} }) } as any,
     })
-    const input = (sessionID = "ses_s2_unit"): RowIndexHydrateInput => ({
+    const input = (sessionID = "ses_s2_unit"): Seeding => ({
         sessionID: sessionID as any,
         view: async () => { const value = view(); hooks.view?.(); return value },
         select: () => "latest", demand: {}, check: () => {},
+        full: async () => { const all = ordered().map((row) => structuredClone(row)); hooks.full?.(); return all },
     })
     return { rows, source, input, hooks, calls, insert: (row: Row) => rows.set(row.id, row) }
 }
@@ -104,14 +115,15 @@ test("S2 entry: an assistant skeleton keeps every other field, records leaf pres
     assert.equal(attemptMissed(createMissLedger(), Object.assign(new Error("wrapped"), { cause: new IcmV2UnloadedBody("a1", "x") })), true)
 })
 
-for (const gap of ["capture-census", "census-batches", "batches-final"] as const)
-    test(`S2 cold build: a row inserted between ${gap} reaches the published index`, async () => {
+
+for (const gap of ["capture-read", "read-view", "view-final"] as const)
+    test(`S2 seeding: a row inserted between ${gap} reaches the published index`, async () => {
         const s = store(history(150), { omitThrough: 140 })
         const late = assistant("late", 500)
-        if (gap === "capture-census") s.hooks.capture = () => s.insert(late)
-        if (gap === "census-batches") s.hooks.view = () => { s.insert(late); s.hooks.view = undefined }
-        if (gap === "batches-final") s.hooks.final = () => { s.insert(late); s.hooks.final = undefined }
-        assert.ok(await built(s.source, s.input()), "the build publishes")
+        if (gap === "capture-read") s.hooks.capture = () => { s.insert(late); s.hooks.capture = undefined }
+        if (gap === "read-view") s.hooks.full = () => { s.insert(late); s.hooks.full = undefined }
+        if (gap === "view-final") s.hooks.final = () => { s.insert(late); s.hooks.final = undefined }
+        assert.ok(await built(s.source, s.input()), "the seed publishes")
         assert.ok(s.source.entries("ses_s2_unit")!.has("late"), "complete index: no permanently missed row")
         assert.equal(s.source.stats().builds, 1)
         const before = s.calls.ids
@@ -122,77 +134,113 @@ for (const gap of ["capture-census", "census-batches", "batches-final"] as const
         assert.ok(s.calls.ids - before < 150, "the next action reads only its demand, not every row")
     })
 
-test("S2 cold build: an old row updated between batches is merged at its stored seq with its new content", async () => {
+test("S2 seeding: an old row updated after the full read is merged at its stored seq with its new content", async () => {
     const s = store(history(300))
-    s.hooks.bodies = (batch) => {
-        if (batch !== 1) return
-        // a0 was in the first batch; it now gains a native task launch.
-        s.rows.set("a0", { ...assistant("a0", 2, "subagent"), seq: 2 })
-    }
+    // a0 was read by the full read; it now gains a native task launch.
+    s.hooks.full = () => { s.rows.set("a0", { ...assistant("a0", 2, "subagent"), seq: 2 }); s.hooks.full = undefined }
     assert.ok(await built(s.source, s.input()))
     const entry = s.source.entries("ses_s2_unit")!.get("a0")!
     assert.equal(entry.seq, 2)
-    assert.equal(entry.toolDemand, true, "the final pull's re-read replaced the stale census entry")
+    assert.equal(entry.toolDemand, true, "the final pull's re-read replaced the stale entry")
 })
 
-test("S2 cold build: a removal during the build resets it; nothing partial is published and the next action rebuilds", async () => {
-    const s = store(history(200))
-    s.hooks.bodies = (batch) => { if (batch === 1) s.rows.delete("a5") }
-    assert.equal(await built(s.source, s.input()), false, "the build is discarded; actions keep the full read")
-    assert.equal(s.source.entries("ses_s2_unit"), undefined, "a partial baseline is never published")
-    assert.equal(s.source.stats().resets, 1)
-    s.hooks.bodies = undefined
-    assert.ok(await built(s.source, s.input()), "the next action queues a build again, capture first")
-    assert.equal(s.source.stats().builds, 1)
-    // A removal after publication resets the refresh: the index drops and that action reads in full.
-    s.rows.delete("a6")
-    assert.equal(await s.source.hydrate(s.input()), undefined)
-    assert.equal(s.source.entries("ses_s2_unit"), undefined)
+test("S2 seeding: a removal discards the seed; nothing partial is published and the next action seeds again", async () => {
+    for (const when of ["read-view", "view-final"] as const) {
+        const s = store(history(200))
+        // read-view: the row was read but is gone from the view; view-final: S14 resets the final pull.
+        if (when === "read-view") s.hooks.full = () => { s.rows.delete("a5"); s.hooks.full = undefined }
+        else s.hooks.view = () => { s.rows.delete("a5"); s.hooks.view = undefined }
+        assert.equal(await built(s.source, s.input()), false, `${when}: the seed is discarded; actions keep the full read`)
+        assert.equal(s.source.entries("ses_s2_unit"), undefined, `${when}: a partial index is never published`)
+        assert.equal(s.source.stats().retainedBytes, 0, `${when}: no reservation survives`)
+        if (when === "view-final") assert.equal(s.source.stats().resets, 1)
+        assert.ok(await built(s.source, s.input()), `${when}: the next action seeds again, capture first`)
+        assert.equal(s.source.stats().builds, 1)
+        // A removal after publication resets the refresh: the index drops and that action reads in full.
+        s.rows.delete("a6")
+        assert.equal(await s.source.hydrate(s.input()), undefined)
+        assert.equal(s.source.entries("ses_s2_unit"), undefined)
+    }
 })
 
-test("S2 cold build yields between batches; batches stay within their bounds", async () => {
+test("S2 seeding reads no history of its own: only the delta since its capture", async () => {
     const s = store(history(2000))
-    let turns = 0
-    const ticker = setInterval(() => { turns++ }, 0)
-    try { assert.ok(await built(s.source, s.input())) } finally { clearInterval(ticker) }
-    const stats = s.source.stats()
-    assert.ok(stats.buildBatches > 2, "the census is read in batches")
-    assert.ok(turns > 0, "other work ran between batches")
+    assert.ok(await built(s.source, s.input()))
+    assert.equal(s.calls.bodies, 0, "an unchanged session: the seed read no body at all")
+    assert.equal(s.source.entries("ses_s2_unit")!.size, 2001)
+    // With one row changed after the read, the seed reads exactly that row.
+    const t = store(history(2000))
+    t.hooks.full = () => { t.insert(assistant("late", 5000)); t.hooks.full = undefined }
+    assert.ok(await built(t.source, t.input()))
+    assert.deepEqual([t.calls.bodies, t.calls.ids], [1, 1], "one delta re-read of the one changed row")
 })
 
-test("S2 retention: in-progress builds count against the budget; the per-index limit holds while building", async () => {
+test("S2 seeding: a ticket seeds only the index and lifetime that issued it", async () => {
+    const s = store(history(40))
+    let ticket: RowIndexSeedTicket | undefined
+    await s.source.hydrate({ ...s.input(), onSeedTicket: (value) => { ticket = value } })
+    assert.ok(ticket)
+    const raw = await s.input().full(), view = await s.input().view("latest")
+    // A lifecycle drop after the capture: the ticket's lifetime ended, so its read seeds nothing.
+    s.source.drop("ses_s2_unit", "lifecycle")
+    s.source.seed("ses_s2_unit", raw, view, ticket!)
+    assert.equal(s.source.pending("ses_s2_unit"), undefined)
+    assert.equal(s.source.published("ses_s2_unit"), false)
+    // A ticket the index never issued (or one already used) seeds nothing either.
+    let fresh: RowIndexSeedTicket | undefined
+    await s.source.hydrate({ ...s.input(), onSeedTicket: (value) => { fresh = value } })
+    s.source.seed("ses_s2_unit", raw, view, { ...fresh! })
+    assert.equal(s.source.pending("ses_s2_unit"), undefined, "a copy is not the issued ticket")
+    // A second action that finds the ticket reuses it (its read starts after that capture): one capture.
+    const captures = s.calls.captures
+    let again: RowIndexSeedTicket | undefined
+    await s.source.hydrate({ ...s.input(), onSeedTicket: (value) => { again = value } })
+    assert.equal(again, fresh, "the existing capture is reused, never replaced")
+    assert.equal(s.calls.captures, captures)
+    s.source.seed("ses_s2_unit", await s.input().full(), await s.input().view("latest"), again!)
+    await s.source.pending("ses_s2_unit")
+    assert.ok(s.source.published("ses_s2_unit"))
+})
+
+test("S2 retention: finishing seeds count against the budget; the per-index limit holds before retaining", async () => {
     const s = store(history(120))
     const bytes = rowIndexEntry(assistant("a0", 2), 2).bytes * 121
-    const manager = (budgetBytes: number) => createRowIndex({
-        changes: s.source.changes, changesRevision: async () => ({ revision: await s.source.capture("ses_log" as any) }),
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => { open = resolve })
+    const manager = (budgetBytes: number, gated = false) => createRowIndex({
+        changes: async (input) => { if (gated && input.after !== undefined) await gate; return s.source.changes(input) },
+        changesRevision: async () => ({ revision: await s.source.capture("ses_log" as any) }),
         bodies: async (_s, ids) => ids.flatMap((id) => s.rows.has(id) ? [structuredClone(s.rows.get(id)!)] : []),
         logger: { forSession: () => ({ debug() {}, warn() {} }) } as any, budgetBytes,
     })
     // Room for four indexes of this size (the per-index limit is a quarter of the budget).
-    const shared = manager(Math.ceil(bytes * 1.2 * 4))
+    const shared = manager(Math.ceil(bytes * 1.2 * 4), true)
     const sessions = ["s1", "s2", "s3", "s4", "s5", "s6"]
-    // Six actions at once each queue a background build; the pool's queue runs them two at a time.
-    const results = await Promise.all(sessions.map((id) => shared.hydrate(s.input(id))))
-    assert.ok(results.every((result) => result === undefined), "every action without an index declines at once")
-    assert.equal(shared.stats().scheduled, 6)
+    // Six actions at once each seed; their delta pulls are held, so all six are finishing together.
+    const tickets = new Map<string, RowIndexSeedTicket>()
+    for (const id of sessions) await shared.hydrate({ ...s.input(id), onSeedTicket: (value) => { tickets.set(id, value) } })
+    for (const id of sessions) shared.seed(id, await s.input(id).full(), await s.input(id).view("latest"), tickets.get(id)!)
+    assert.ok(shared.stats().seeds <= 4, `concurrent seeds cannot all reserve the same free budget (${shared.stats().seeds} started)`)
+    assert.ok(shared.stats().buildDeclines >= 2)
+    open()
     await Promise.all(sessions.map((id) => shared.pending(id)))
     const retained = sessions.filter((id) => shared.entries(id)).length
-    assert.ok(retained <= 4, `concurrent builders cannot all keep the same free budget (retained ${retained})`)
-    assert.ok(shared.stats().buildDeclines + shared.stats().evictions >= 2)
+    assert.ok(retained <= 4, `retained ${retained}`)
     assert.ok(shared.stats().retainedBytes <= Math.ceil(bytes * 1.2 * 4), "the budget declines rather than overshoots")
-    // Idle eviction: a declined session builds later by evicting the least-recently-used idle index.
+    // Idle eviction: a declined session seeds later by evicting the least-recently-used idle index.
     const evictions = shared.stats().evictions
     const absent = sessions.find((id) => !shared.entries(id))!
     assert.ok(await built(shared, s.input(absent)))
     assert.ok(shared.entries(absent))
     assert.ok(shared.stats().evictions > evictions, "room came from an idle index, never by overshooting")
-    // A per-index limit below one session's size declines while building, before retaining it.
+    // A per-index limit below one session's size declines before retaining it.
     const small = manager(Math.floor(bytes / 2))
     assert.equal(await built(small, s.input("ses_small")), false)
     assert.equal(small.stats().oversized, 1)
     assert.equal(small.stats().retainedBytes, 0)
     assert.equal(small.available("ses_small"), false, "an oversized session stays on the full read")
 })
+
 test("S2 retention: a session evicted twice within the window is held on the full read", async () => {
     const s = store(history(60))
     const size = rowIndexEntry(assistant("a0", 2), 2).bytes * 61
@@ -279,7 +327,8 @@ test("S2 retention (F3): an evicted, disabled or reset index is collectable afte
     assert.equal(alive, published, `only the indexes the budget still publishes are reachable (${alive} reachable, ${published} published)`)
     assert.ok(published <= 6, `the budget bounds what stays published (${published})`)
 })
-test("S2 cold build (F4, cold fix): one producer per session; actions during a queued or running build decline; a disable during the final boundary view supersedes it", async () => {
+
+test("S2 seeding (F4): one producer per session; actions during a finishing seed decline; a reset seed publishes nothing and a disable supersedes one", async () => {
     const s = store(history(20))
     let captures = 0, release!: () => void, resetNext = true
     const held = new Promise<void>((resolve) => { release = resolve })
@@ -292,35 +341,46 @@ test("S2 cold build (F4, cold fix): one producer per session; actions during a q
         bodies: async (_s, ids) => ids.flatMap((id) => s.rows.has(id) ? [structuredClone(s.rows.get(id)!)] : []),
         logger: { forSession: () => ({ debug() {}, warn() {} }) } as any,
     })
-    const waiting = [manager.hydrate(s.input("ses_one")), manager.hydrate(s.input("ses_one")), manager.hydrate(s.input("ses_one"))]
+    let ticket: RowIndexSeedTicket | undefined
+    assert.equal(await manager.hydrate({ ...s.input("ses_one"), onSeedTicket: (value) => { ticket = value } }), undefined)
+    manager.seed("ses_one", await s.input("ses_one").full(), await s.input("ses_one").view("latest"), ticket!)
+    assert.ok(manager.pending("ses_one"), "the seed is finishing (its delta pull is held)")
+    const offered: unknown[] = []
+    const waiting = [1, 2, 3].map(() => manager.hydrate({ ...s.input("ses_one"), onSeedTicket: (value) => { offered.push(value) } }))
     assert.deepEqual(await Promise.all(waiting), [undefined, undefined, undefined], "no action waits: each takes the full read")
-    assert.equal(manager.stats().scheduled, 1, "one producer: the later actions found the build queued")
-    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(offered.length, 0, "one producer: actions during a finishing seed get no ticket")
     release()
     await manager.pending("ses_one")
-    assert.equal(manager.published("ses_one"), false, "the failed build produced nothing")
+    assert.equal(manager.published("ses_one"), false, "the reset seed produced nothing")
     assert.equal(captures, 1, "one producer, one capture")
     assert.equal(manager.stats().retainedBytes, 0, "no reservation survives")
-    assert.ok(await built(manager, s.input("ses_one")), "a later action produces once more")
+    assert.ok(await built(manager, s.input("ses_one")), "a later action seeds once more")
     assert.equal(captures, 2)
-    // A disable during the build's final boundary view (its last await) supersedes the build.
-    let views = 0
-    const input: RowIndexHydrateInput = { ...s.input("ses_two"),
-        view: async (boundary) => {
-            const value = await s.input("ses_two").view(boundary)
-            if (++views === 2) manager.disable("ses_two", "test")
-            return value
-        },
-        select: (newest) => newest ? { providerID: "anthropic", id: "claude" } as any : "latest" }
-    assert.equal(await built(manager, input), false, "the superseded build publishes nothing")
-    assert.equal(views, 2, "test premise: the final boundary view ran")
-    assert.equal(manager.entries("ses_two"), undefined)
+    // A disable while a seed is finishing supersedes it.
+    let gate!: () => void
+    const blocked = new Promise<void>((resolve) => { gate = resolve })
+    const other = createRowIndex({
+        changes: async (input) => { if (input.after !== undefined) await blocked; return s.source.changes(input) },
+        changesRevision: async () => ({ revision: await s.source.capture("ses_log" as any) }),
+        bodies: async (_s, ids) => ids.flatMap((id) => s.rows.has(id) ? [structuredClone(s.rows.get(id)!)] : []),
+        logger: { forSession: () => ({ debug() {}, warn() {} }) } as any,
+    })
+    let second: RowIndexSeedTicket | undefined
+    await other.hydrate({ ...s.input("ses_two"), onSeedTicket: (value) => { second = value } })
+    other.seed("ses_two", await s.input("ses_two").full(), await s.input("ses_two").view("latest"), second!)
+    other.disable("ses_two", "test")
+    gate()
+    await other.pending("ses_two")
+    assert.equal(other.entries("ses_two"), undefined, "the superseded seed publishes nothing")
+    assert.equal(other.stats().retainedBytes, 0)
 })
-/** Recheck SH2/SH3 helpers: managers over one store, with an optional per-session body gate. */
+
+/** Recheck SH2 helpers: managers over one store, with optional per-session body and delta-pull gates. */
 function managers(s: ReturnType<typeof store>) {
-    const gates = new Map<string, Promise<void>>(), reached = new Map<string, number>()
+    const gates = new Map<string, Promise<void>>(), reached = new Map<string, number>(), finals = new Map<string, Promise<void>>()
     const make = (pool?: RowIndexPool, budgetBytes?: number) => createRowIndex({
-        changes: s.source.changes, changesRevision: async () => ({ revision: await s.source.capture("ses_log" as any) }),
+        changes: async (input) => { if (input.after !== undefined) await finals.get(input.sessionID); return s.source.changes(input) },
+        changesRevision: async () => ({ revision: await s.source.capture("ses_log" as any) }),
         bodies: async (sid, ids) => {
             reached.set(sid, (reached.get(sid) ?? 0) + 1)
             await gates.get(sid)
@@ -328,7 +388,7 @@ function managers(s: ReturnType<typeof store>) {
         },
         logger: { forSession: () => ({ debug() {}, warn() {} }) } as any, pool, budgetBytes,
     })
-    return { make, gates, reached }
+    return { make, gates, reached, finals }
 }
 const until = async (ready: () => boolean) => {
     for (let n = 0; n < 2000 && !ready(); n++) await new Promise<void>((resolve) => setImmediate(resolve))
@@ -368,8 +428,9 @@ test("S2 recheck SH2: activations in one process share one budget; a builder evi
     for (const m of [a, b, c, d]) m.dispose()
 })
 
-test("S2 recheck SH2: a cold builder holds its admitted reservation across its final boundary view", async () => {
-    const s = store(history(120)), { make, gates, reached } = managers(s), bytes = await indexBytes(s)
+
+test("S2 recheck SH2: a finishing seed holds its reservation until it publishes", async () => {
+    const s = store(history(120)), { make, gates, reached, finals } = managers(s), bytes = await indexBytes(s)
     const budget = Math.ceil(bytes * 1.1 * 4), pool = createRowIndexPool(budget), m = make(pool)
     for (const id of ["p1", "p2", "p3"]) assert.ok(await built(m, s.input(id)))
     // Pin them: an action in flight on each (blocked in its demand read) makes them non-evictable.
@@ -377,16 +438,15 @@ test("S2 recheck SH2: a cold builder holds its admitted reservation across its f
     const pin = new Promise<void>((resolve) => { open = resolve })
     const pinned = ["p1", "p2", "p3"].map((id) => { gates.set(id, pin); reached.set(id, 0); return m.hydrate(s.input(id)) })
     await until(() => ["p1", "p2", "p3"].every((id) => (reached.get(id) ?? 0) > 0))
-    // X reaches its final boundary view (its last await before publication) and waits there.
-    let views = 0, release!: () => void
-    const hold = new Promise<void>((resolve) => { release = resolve })
-    const x: RowIndexHydrateInput = { ...s.input("ses_x"),
-        view: async (boundary) => { const value = await s.input("ses_x").view(boundary); if (++views === 2) await hold; return value },
-        select: (newest) => newest ? { providerID: "anthropic", id: "claude" } as any : "latest" }
-    assert.equal(await m.hydrate(x), undefined, "X's action queues its build and reads in full")
-    await until(() => views === 2)
-    // Y's build runs in the queue's second slot while X waits in its final boundary view.
-    assert.equal(await built(m, s.input("ses_y")), false, "Y declines: X's admitted room is still reserved")
+    // X seeds and waits in its delta pull, before publication.
+    let release!: () => void
+    finals.set("ses_x", new Promise<void>((resolve) => { release = resolve }))
+    let ticket: RowIndexSeedTicket | undefined
+    assert.equal(await m.hydrate({ ...s.input("ses_x"), onSeedTicket: (value) => { ticket = value } }), undefined)
+    m.seed("ses_x", await s.input("ses_x").full(), await s.input("ses_x").view("latest"), ticket!)
+    assert.ok(m.pending("ses_x"), "X is finishing")
+    // Y's seed comes while X waits: X's admitted room is still reserved.
+    assert.equal(await built(m, s.input("ses_y")), false, "Y declines: X's room is reserved")
     release()
     await m.pending("ses_x")
     assert.ok(m.published("ses_x"), "X publishes")
@@ -396,66 +456,21 @@ test("S2 recheck SH2: a cold builder holds its admitted reservation across its f
     m.dispose()
 })
 
-test("S2 recheck SH3: non-assistant bodies count toward the cold build's byte target", async () => {
-    const batches: number[] = []
-    for (const big of [false, true]) {
-        // Every other row a user prompt; large ones are about 200 KB decoded each.
-        const rows = Array.from({ length: 300 }, (_, n) => n % 2 === 0
-            ? { ...user(`u${n}`, n + 1), text: big ? "p".repeat(100_000) : `prompt ${n}` } : assistant(`a${n}`, n + 1))
-        const s = store(rows), m = managers(s).make(undefined, 1 << 30)
-        assert.ok(await built(m, s.input()))
-        batches.push(m.stats().buildBatches)
-        assert.equal(m.entries("ses_s2_unit")!.get("u0")!.row, undefined, "a non-assistant body is still not retained")
-        m.dispose()
-    }
-    assert.ok(batches[0] <= 3, `control: small bodies, time-bounded batches (${batches[0]})`)
-    assert.ok(batches[1] >= 6, `large user bodies shrink the batches toward the ~4 MiB target (${batches[1]})`)
-})
-test("cold fix: the process-wide build queue admits `slots` background builds at a time across activations, in FIFO order", async () => {
-    for (const slots of [1, 3]) {
-        const s = store(history(80)), { make, gates } = managers(s)
-        const pool = createRowIndexPool(1 << 30, slots), a = make(pool), b = make(pool)
-        let open!: () => void
-        const gate = new Promise<void>((resolve) => { open = resolve })
-        const ids = ["q1", "q2", "q3", "q4"]
-        const order: string[] = []
-        for (const id of ids) gates.set(id, gate)
-        const wrapped = (id: string): RowIndexHydrateInput => ({ ...s.input(id),
-            view: async (boundary) => { order.push(id); return s.input(id).view(boundary) } })
-        // Two activations, two sessions each; every action declines at once and queues its build.
-        // Each action returns at once (its build is gated below): an action never waits for a build.
-        for (const [m, id] of [[a, "q1"], [b, "q2"], [a, "q3"], [b, "q4"]] as const)
-            assert.equal(await Promise.race([m.hydrate(wrapped(id)), new Promise((resolve) => setTimeout(() => resolve("waited"), 2000))]),
-                undefined, "the action declined at once instead of waiting for its build")
-        await until(() => order.length >= Math.min(slots, 4))
-        assert.equal(pool.builds!.active, Math.min(slots, 4), `the queue admitted ${slots} at once`)
-        assert.equal(pool.builds!.waiting.length, 4 - Math.min(slots, 4))
-        open()
-        for (const [m, id] of [[a, "q1"], [b, "q2"], [a, "q3"], [b, "q4"]] as const) await m.pending(id)
-        assert.deepEqual(order.slice(0, 4), ids, "FIFO across activations")
-        assert.ok([...ids].every((id, n) => (n % 2 === 0 ? a : b).published(id)), "every queued build published")
-        assert.equal(pool.builds!.active, 0, "every slot released")
-
-        a.dispose(); b.dispose()
-    }
-})
-
-test("cold fix: published() is false until a build publishes; pending() is the queued build; a lifecycle drop supersedes a queued build", async () => {
-    const s = store(history(60)), { make, gates } = managers(s)
-    const pool = createRowIndexPool(1 << 30, 1), m = make(pool)
-    let open!: () => void
-    gates.set("first", new Promise<void>((resolve) => { open = resolve }))
+test("cold fix: published() is false until a seed publishes; pending() is the finishing seed; a lifecycle drop supersedes it", async () => {
+    const s = store(history(60)), { make, finals } = managers(s)
+    const m = make(createRowIndexPool(1 << 30))
     assert.equal(m.published("first"), false)
-    assert.equal(await m.hydrate(s.input("first")), undefined)
-    assert.ok(m.pending("first"), "a build is queued or running")
-    // The second session's build waits for the only slot; its session is dropped while queued.
-    assert.equal(await m.hydrate(s.input("second")), undefined)
-    m.drop("second", "lifecycle")
-    open()
-    await m.pending("first")
-    assert.ok(m.published("first"))
+    let release!: () => void
+    finals.set("first", new Promise<void>((resolve) => { release = resolve }))
+    let ticket: RowIndexSeedTicket | undefined
+    assert.equal(await m.hydrate({ ...s.input("first"), onSeedTicket: (value) => { ticket = value } }), undefined)
+    m.seed("first", await s.input("first").full(), await s.input("first").view("latest"), ticket!)
+    assert.ok(m.pending("first"), "the seed is finishing")
+    assert.equal(m.published("first"), false, "not yet published")
+    m.drop("first", "lifecycle")
+    release()
     await until(() => m.stats().unbuilt === 1)
-    assert.equal(m.published("second"), false, "a build queued before a lifecycle drop publishes nothing")
-    assert.equal(pool.builds!.active, 0)
+    assert.equal(m.published("first"), false, "a seed that a lifecycle drop superseded publishes nothing")
+    assert.ok(await built(m, s.input("first")), "the next action seeds afresh")
     m.dispose()
 })

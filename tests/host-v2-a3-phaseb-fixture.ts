@@ -284,7 +284,8 @@ export async function createA3Fixture(options: {
             tui: { showToast: async () => {} } } as any,
         readPolicyView: services.toolBridge.readPolicyView, commitPolicyGraph: services.toolBridge.commitPolicyGraph }
     /** Cold fix: publish the lazily built stored-row index through its production path. */
-    const primeIndex = () => primeRowIndex(services.rowIndex, sid, (boundary) => core.domain.view(sid, { presented: false, boundary: boundary as never, bodies: true }))
+    const primeIndex = () => primeRowIndex(services.rowIndex, sid, (boundary) => core.domain.view(sid, { presented: false, boundary: boundary as never, bodies: true }),
+        () => core.domain.bodies(sid, undefined, { presented: false }))
     return { core, context, faults, runtime, services, config, calls, selectionViews, commits, logs, writes, inbox, host, sid, state, entry, activation, primeIndex,
         append, promote, reading, prepare, invocation, toolContext,
         carrier: (value: Carrier) => { carrier = value }, window: (value: number, input = value) => { inputLimit = input; usableCapacity = value },

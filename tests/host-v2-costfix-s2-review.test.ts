@@ -257,7 +257,7 @@ test("S2 F6 (R-87), cold fix: cold restore selection starts no build and reads a
             await h.services.prepareRestoreSelection({ ...settled })
             const after = h.services.rowIndex?.stats()
             if (arm === "cold") {
-                assert.equal(after!.scheduled - before!.scheduled, 0, "restore selection never starts a build")
+                assert.equal(after!.seeds - before!.seeds, 0, "restore selection never seeds")
                 assert.equal(h.services.rowIndex!.published(settled.sessionID), false)
                 assert.equal(h.calls.allBodies, 1, "one shared full read")
             }
@@ -382,34 +382,35 @@ for (const mode of ["thrown-miss", "ordinary"] as const)
             assert.ok(h.owner.sessions.get(sid as never)?.policy, "the restored policy is published")
         } finally { await close(h) }
     })
-test("cold fix: a cold first request and a cold lifecycle restore start no index build; the first management render queues one; a session that never manages holds none", async () => {
+test("cold fix: a cold first request and a cold lifecycle restore seed no index; the first management render seeds it from its own full read; a session that never manages holds none", async () => {
     const h = await fixture(true)
     try {
         const sid = await compressed(h)
         const rows = h.services.rowIndex!
         // compressed() ran tools and preparations only; tools stay on the full read and start nothing.
-        assert.equal(rows.stats().scheduled, 0, "no management render yet: no build")
+        assert.equal(rows.stats().seeds, 0, "no management render yet: no index")
         // A cold restart of this session's owner entry (the lifecycle restore and restore selection).
         h.services.forget(sid as never)
         h.owner.sessions.clear()
         h.clearCalls()
         await h.prepare()
-        assert.equal(rows.stats().scheduled, 0, "neither the cold restore nor the cold restore selection starts a build")
+        assert.equal(rows.stats().seeds, 0, "neither the cold restore nor the cold restore selection seeds")
         assert.equal(rows.published(sid), false, "a session that has not managed holds no index")
         assert.ok(h.calls.allBodies >= 1, "the cold path read in full, as before S2")
-        // The first management-state action declines at once and queues one background build.
+        // The first management-state action declines and seeds the index from its own full read.
         h.clearCalls()
         const first = await managementRender(h, "first")
         assert.ok(first.rendered.messages.length > 0)
-        assert.equal(rows.stats().scheduled, 1, "one build queued by the first management render")
+        assert.equal(rows.stats().seeds, 1, "one seed, from the first management render")
         assert.equal(h.calls.allBodies, 1, "that render itself read in full")
-        assert.ok(rows.published(sid), "the background build published")
+        assert.ok(h.indexIO.bodies <= 1, `the seed read no history of its own: only the delta since its capture (${h.indexIO.bodies} body calls)`)
+        assert.ok(rows.published(sid), "the seed published")
         // The next management render is indexed.
         h.clearCalls()
         const hydrations = rows.stats().hydrations
         await managementRender(h, "second")
         assert.equal(h.calls.allBodies, 0, "the next management render reads through the index")
         assert.equal(rows.stats().hydrations, hydrations + 1)
-        assert.equal(rows.stats().scheduled, 1, "no second build")
+        assert.equal(rows.stats().seeds, 1, "no second seed")
     } finally { await close(h) }
 })

@@ -219,8 +219,7 @@ export function createIcmV2DriverServices(options: {
     rowIndexBudgetBytes?: number
     /** Test seam: the row index's own S14 and body reads, so I/O tests can tell them from other consumers'.
      * Production leaves it unset: the index uses `changes` and Core's decoded `bodies`. */
-    rowIndexIO?: { readonly changes?: RowIndexChanges; readonly bodies?: (id: Session.ID, ids: readonly SessionMessage.ID[]) => Promise<readonly unknown[]>
-        readonly view?: (id: Session.ID, boundary: IcmV2Boundary) => Promise<View> }
+    rowIndexIO?: { readonly changes?: RowIndexChanges; readonly bodies?: (id: Session.ID, ids: readonly SessionMessage.ID[]) => Promise<readonly unknown[]> }
     /** Forward to the activation's real reconciler, after accounting observes the application.
      * A closure may resolve that reconciler after assembly has constructed it. */
     applied: IcmV2Accounting["applied"]
@@ -239,8 +238,6 @@ export function createIcmV2DriverServices(options: {
     const rows: RowSource | undefined = options.changes && options.changesRevision ? createRowIndex({
         changes: options.rowIndexIO?.changes ?? options.changes as unknown as RowIndexChanges, changesRevision: options.changesRevision,
         bodies: options.rowIndexIO?.bodies ?? ((id, ids) => context.bodies(id, ids, { presented: false })), logger, budgetBytes: options.rowIndexBudgetBytes,
-        // Cold fix: the background build's census is its own Core read, never the asking action's closure.
-        view: options.rowIndexIO?.view ?? (async (id, boundary) => (await context.view(id, { presented: false, boundary: boundary as never, bodies: true })) as unknown as View),
     }) : undefined
     const kernel = createIcmV2Accounting({ context, getSlot, config, logger, ordinaryCounters: options.ordinaryCounters, rows })
     const recoveryPrepared = new WeakSet<PreRenderFacts>()
