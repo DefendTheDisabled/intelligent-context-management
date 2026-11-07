@@ -508,14 +508,19 @@ export function createIcmV2Accounting(options: {
             reasoning: slot.accounting?.reasoning, model: policy(slot).replayedRequestModel ?? undefined,
         })
     }
+    /** User shell rows after the reading's anchor whose span is not yet known: the evidence `counting` reads. */
+    const unseenShellRows = (prep: Preparation, request: LLMRequest, sources: Sources | undefined, transport: boolean,
+        shells: ReadonlyMap<string, import("./shell-rows").ShellResultSpan>) => {
+        const anchor = (transport ? transportAnchor(sources!) : policyAnchor)(request.messages, prep.facts.reading)
+        return request.messages.flatMap((message, index) => {
+            const id = sources?.get(message)?.row ?? message.id
+            return index > anchor && anchor >= 0 && id && !shells.has(id) && message.role === "user" &&
+                message.content.some((part) => part.type === "text" && part.text.startsWith(USER_SHELL_PREFIX)) ? [id as SessionMessage.ID] : []
+        })
+    }
     const counting = async (slot: RecordsSession, prep: Preparation, request: LLMRequest, sources: Sources | undefined, transport: boolean, current?: () => boolean) => {
         const shells = new Map<string, import("./shell-rows").ShellResultSpan>(slot.shellResultSpans), evidence = new Map<string, WithParts>()
-        const anchor = (transport ? transportAnchor(sources!) : policyAnchor)(request.messages, prep.facts.reading)
-        const ids = request.messages.flatMap((message, index) => {
-                const id = sources?.get(message)?.row ?? message.id
-                return index > anchor && anchor >= 0 && id && !shells.has(id) && message.role === "user" &&
-                    message.content.some((part) => part.type === "text" && part.text.startsWith(USER_SHELL_PREFIX)) ? [id as SessionMessage.ID] : []
-             })
+        const ids = unseenShellRows(prep, request, sources, transport, shells)
         const raw = ids.length ? await context.bodies(prep.facts.sessionID, ids, { presented: false }) : []
         check(current)
         for (const row of raw) {
@@ -573,18 +578,28 @@ export function createIcmV2Accounting(options: {
         prep.request = data; prep.frame = undefined; policy(slot).nextRequestEstimate = null
         const ownsRequest = () => preparations.get(slot) === prep && prep.request === data
         const current = () => ownsRequest() && sameAccountingPresentation(slot.accounting, data.revision) && ownReady(input.sessionID, slot)
-        data.view = adapt(slot, prep, input.request, input.sources, true)
-        data.counter = bind(slot, prep, data.view)
+        const bound = adapt(slot, prep, input.request, input.sources, true)
+        data.view = bound
+        data.counter = bind(slot, prep, bound)
         // A floor commit may move the revision; refresh facts and CP-077 authority
         // before the second projection, even if its preRender was skipped by a host.
+        let refreshed = false
         if (!sameAccountingPresentation(slot.accounting, input.revision) || prep.facts.revision !== input.revision) {
-            const refreshed = await ensureAccountingFacts(context, slot, input, (message, detail) => logger.debug(message, detail), ownsRequest)
+            const facts = await ensureAccountingFacts(context, slot, input, (message, detail) => logger.debug(message, detail), ownsRequest)
             check(ownsRequest)
-            if (refreshed?.population) slot.population = refreshed.population
+            if (facts?.population) slot.population = facts.population
             prep.facts = { ...input, reading: usableReading(slot, input.reading) }; data.reading = prep.facts.reading
+            refreshed = true
         }
         check(current)
-        const view = await counting(slot, prep, input.request, input.sources, true, current)
+        // One counting view per request (ordpath2 1a). The kernel prices on the view `bind` bound, as v1 binds and
+        // prices on one array (`hooks.ts:2960`, `:3097`), unless that view's inputs moved: a refresh above (reading,
+        // template) or a user shell row after the anchor whose span `counting` must still read. Otherwise `counting`
+        // would rebuild the same view from the same inputs: `bind` writes policy state only, never the view, and
+        // none of `adapt`'s inputs. A pending shell row binds on its user form, as before; every binding output is
+        // the same for its counted form (host-v2-ordpath2-counting-view.test.ts).
+        const view = refreshed || unseenShellRows(prep, input.request, input.sources, true, slot.shellResultSpans).length
+            ? await counting(slot, prep, input.request, input.sources, true, current) : bound
         check(current); data.view = view
         const result = await kernel(slot, prep, view, current, data.counter)
         check(current)
