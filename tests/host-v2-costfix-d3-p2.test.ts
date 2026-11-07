@@ -9,10 +9,11 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
-import { createWithholdingRecovery, setOwnRecoveryQualificationForTests } from "../lib/host/v2/withholding-recovery"
+import { createWithholdingRecovery, setOwnRecoveryQualificationForTests, setRecoveryRetainCapForTests } from "../lib/host/v2/withholding-recovery"
 import { ICM_RECORD_META_VERSION } from "../lib/host/v2/records/meta"
 import { IcmV2UnloadedBody, plantLateReadForTests } from "../lib/host/v2/row-index"
 import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
+import { createSessionState } from "../lib/state/state"
 
 type Fixture = Awaited<ReturnType<typeof createA3Fixture>>
 const QUALIFIED = "ICM withholding recovery qualified from the floor's own commit"
@@ -245,6 +246,79 @@ test("D3 P2: the request-prepared boundary releases a read no floor used; lifecy
         assert.equal(h.services.heldRecoveryCandidate(h.sid), false, "released on lifecycle invalidation")
     } finally { await h.close() }
     assert.equal(h.services.heldRecoveryCandidate(h.sid), false, "nothing held after disposal")
+})
+
+test("D3 review S1: a request abandoned after its render (no floor, no prepared) leaves nothing held at the next preparation", async () => {
+    const h = await session()
+    try {
+        h.state().contextAwareness.managementPhaseActive = true
+        await h.prepare("msg_p2_abandoned", 0, { finish: false })
+        assert.equal(h.services.heldRecoveryCandidate(h.sid), true, "premise: the management render holds its read")
+        // The request fails after its render: no floor and no `prepared`. The next request is an ordinary one, so its
+        // render is not a management read and cannot replace the candidate; only the preparation's entry releases it.
+        h.state().contextAwareness.managementPhaseActive = false
+        await h.prepare("msg_p2_next", 0, { finish: false })
+        assert.equal(h.services.heldRecoveryCandidate(h.sid), false, "released at the next preparation")
+        // Control: a management render in that next request holds its own, newer read (identity-guarded release).
+        h.state().contextAwareness.managementPhaseActive = true
+        await h.prepare("msg_p2_next2", 0, { finish: false })
+        assert.equal(h.services.heldRecoveryCandidate(h.sid), true, "a newer render's read is not dropped by the release")
+    } finally { await h.close() }
+})
+
+test("D3 review S3: an indexed read is retained only under the cap; an index with no omissions hydrates every body", async () => {
+    // A published index over a session with no management records: no omission, so the read fetches every row.
+    const fresh = async () => {
+        const h = await createA3Fixture({ carrier: "allow", rowIndex: true, change: (config) => { config.tools.settings.appliedCallPlaceholders = true } })
+        await h.prepare("msg_p2_plain"); await h.complete("msg_p2_plain", 10100)
+        await h.primeIndex()
+        return h
+    }
+    const run = async (cap?: number) => {
+        const h = await fresh()
+        if (cap !== undefined) setRecoveryRetainCapForTests(cap)
+        try {
+            const skeletons = h.services.rowIndex!.stats().skeletonRows
+            const logsBefore = h.logs.length
+            const r = await floorRequest(h, "p2s3")
+            const retained = h.logs.slice(logsBefore).find((log) => log.message.startsWith("ICM recovery candidate"))
+            return { r, skeletons: h.services.rowIndex!.stats().skeletonRows - skeletons, retained }
+        } finally { setRecoveryRetainCapForTests(undefined); await h.close() }
+    }
+    const under = await run()
+    assert.equal(under.skeletons, 0, "premise: no omission, so the indexed read hydrated every row (no skeleton)")
+    assert.equal(under.retained?.message, "ICM recovery candidate retained", "calibration: under the default cap the read is held")
+    assert.equal(under.r.held, true)
+    assert.equal(under.r.qualified, true, `and qualifies (declined: ${under.r.declined})`)
+    const bytes = under.retained!.data.hydratedBytes as number
+    assert.ok(bytes > 0, "the read's hydrated bytes are measured")
+    const over = await run(bytes - 1)
+    assert.equal(over.retained?.message, "ICM recovery candidate not retained; its indexed read is over the retention cap")
+    assert.equal(over.r.held, false, "over the cap nothing is held")
+    assert.equal(over.r.qualified, false)
+    assert.ok(over.r.reads > 0, "the floor's recovery reads for itself (the ordinary path)")
+    assert.ok(over.r.qualification, "and still qualifies the coordinator")
+})
+
+test("D3 review S2: recovery that owes a retirement (the own target's parent absent from the retained read) declines", () => {
+    const logs: Array<{ message: string; data: any }> = []
+    const logger: any = { forSession: () => logger, debug: (message: string, data: any) => logs.push({ message, data }), info() {}, warn() {}, error() {} }
+    const own = { id: "icm_wh_own", createdSeq: 9, kind: "replace", meta: { v: ICM_RECORD_META_VERSION, kind: "withholding" },
+        record: { id: "icm_wh_own", kind: "replace", field: "tool.output", target: { messageID: "msg_big", callID: "call_big" },
+            value: "withheld", recoverable: true, meta: { v: ICM_RECORD_META_VERSION, kind: "withholding" } } }
+    const slot: any = { accounting: { expectedRevision: 9, recordRevision: 9 }, policy: createSessionState() }
+    const recovery = createWithholdingRecovery({ context: {} as any, config: deepCloneConfig(defaultConfig), logger,
+        getSlot: () => slot, value: (async () => { throw new Error("unused") }) as any, changed() {} })
+    const earlier = { revision: 8, owner: "icm", enrolledSeq: 1, fork: null, rows: [], commits: [] }
+    // The retained read maps no message: the own withholding's parent is absent, so the recovery plan retires it.
+    const candidate: any = { slot, captured: "log:1", model: { providerID: "p", id: "m" },
+        read: { lateMiss: () => false, basis: { revision: 8, handoverBoundary: null, view: { ...earlier, records: [] },
+            mapped: { messages: [], rowByID: new Map(), bySeq: new Map(), shells: new Map() }, policyGraph: { graph: slot.policy.outputAuthority, regions: slot.policy.manage.regionRevisions } } } }
+    recovery.qualifyOwn("ses_p2_owed" as any, 9, { ...earlier, revision: 9, records: [own] } as any,
+        { created: new Set(["icm_wh_own"]), retired: new Set(), records: [own.record as any] }, candidate)
+    assert.equal(logs.find((log) => log.message === DECLINED)?.data?.reason, "recovery owed")
+    assert.equal(logs.some((log) => log.message === QUALIFIED), false)
+    assert.equal(recovery.qualification("ses_p2_owed"), undefined, "nothing published")
 })
 
 test("D3 P2: the census declines an earlier live callback-region withholding that no mapped row or graph shows", () => {

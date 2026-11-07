@@ -42,7 +42,7 @@ import { forkRegionCensus, retireForkRegions } from "./fork-regions"
 import { refreshAccountingFacts, observeAccountingTemplate } from "./accounting-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
 import { clearLanePoison, isLanePoisoned } from "../../state/mutation-lane"
-import { createWithholdingRecovery, type RecoveryCandidate, type SessionChanges } from "./withholding-recovery"
+import { createWithholdingRecovery, recoveryRetainCap, type RecoveryCandidate, type SessionChanges } from "./withholding-recovery"
 import { createRowIndex, lateReadPoint, missedError, type RowIndexChanges, type RowSource, type SessionChangesRevision } from "./row-index"
 import { testFreezeActive } from "../../state/test-freeze"
 
@@ -402,6 +402,16 @@ export function createIcmV2DriverServices(options: {
         .filter((receipt) => receipt.revision <= revision &&
             (receipt.mode === "late" || receipt.assistantMessageID === assistantMessageID)).at(-1)?.census
     const settle = async (facts: PreRenderFacts) => {
+        // D3 review S1: `prepared` is not a finally callback, so a request that ends after its render
+        // (an error, an interruption) never reaches it. This session's next preparation releases the
+        // candidate an earlier render left, once the floor adoption below (its only consumer: the
+        // floor request's own re-preparation) has run. Identity-guarded, so it never drops a newer one.
+        const stale = recoveryCandidates.get(facts.sessionID)
+        try { await settleOnce(facts) } finally {
+            if (stale && recoveryCandidates.get(facts.sessionID) === stale) recoveryCandidates.delete(facts.sessionID)
+        }
+    }
+    const settleOnce = async (facts: PreRenderFacts) => {
         const slot = options.getSlot(facts.sessionID)
         if (!slot) return // The existing cold-selection read owns unpublished restoration.
         const pending = icmApplication(slot)
@@ -630,8 +640,15 @@ export function createIcmV2DriverServices(options: {
                 if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy render was superseded")
                 fromRead(view, policy)
             }
-            if (captured !== undefined && view.indexed && getSlot(event.sessionID) === entry)
-                recoveryCandidates.set(event.sessionID, { slot: entry, captured, read: view, model: facts.model })
+            if (captured !== undefined && view.indexed && getSlot(event.sessionID) === entry) {
+                // Review S3: an indexed read is not a partial one. Retain it only when the bodies it
+                // fetched are small; a read that hydrated most of the history takes ordinary recovery.
+                const bytes = view.hydratedBytes ?? Infinity, cap = recoveryRetainCap()
+                if (bytes <= cap) {
+                    recoveryCandidates.set(event.sessionID, { slot: entry, captured, read: view, model: facts.model })
+                    log.debug("ICM recovery candidate retained", { hydratedBytes: bytes })
+                } else log.debug("ICM recovery candidate not retained; its indexed read is over the retention cap", { hydratedBytes: bytes, cap })
+            }
         }        capturePresentationCoordinate(policy, messages)
         // D, after every owned await, governs accumulation. N/P governs capacity only.
         result.accumulationAnchor = accumulationAnchorFor(policy, policy.contextAwareness.lastTokenCount)

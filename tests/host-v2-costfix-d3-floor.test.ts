@@ -71,6 +71,36 @@ test("D3 F1: whole-state and raw-identity refusal precede any answer (malformed 
     assert.throws(() => resolveManagementActiveOutputs(duplicate.state, duplicate.messages, ["call_b"]), /ambiguous raw identity/)
 })
 
+test("D3 F1 review B1: a revision that conflicts with an unasked target's raw form refuses the snapshot before any answer", () => {
+    const withStream = (representation: any, status: "completed" | "error") => {
+        const f = fixture(), part = f.messages[1].parts[0] as any
+        if (status === "error") part.state = { status: "error", input: part.state.input, error: "read failed" }
+        f.state.outputAuthority.outputs.revisions.call_b = { renderFrom: 0,
+            revisions: [{ representation, commit: { kind: "legacy-unanchored" }, source: "extract-distill" }] }
+        return f
+    }
+    const distill = { kind: "extract-distill", text: "distilled b" }
+    // Positive twin: on a completed read the revision applies, and lazy equals eager for every target.
+    const ok = withStream(distill, "completed")
+    const table = buildManagementActiveView(ok.state, ok.messages, ok.calls), lazy = resolveManagementActiveOutputs(ok.state, ok.messages, ok.calls)
+    assert.equal(table.get("call_b")?.kind, "journal-body", "calibration: the revision is the selected representation")
+    for (const callID of ok.calls) assert.deepEqual(lazy.get(callID), table.get(callID), callID)
+    // The same schema-valid stream on a target whose current raw read is an error: the eager table
+    // refuses the snapshot; the resolver refuses it too, before call_a (no revision) is answered.
+    const bad = withStream(distill, "error")
+    const refused = /extract-distill revision on form "ordinary-error"/
+    assert.throws(() => buildManagementActiveView(bad.state, bad.messages, bad.calls), refused, "calibration: the eager table refuses it")
+    assert.throws(() => resolveManagementActiveOutputs(bad.state, bad.messages, bad.calls), refused)
+    // A legacy-opaque revision whose form disagrees with the target's family is refused the same way.
+    const opaque = withStream({ kind: "legacy-opaque", form: "edit", text: "old edit" }, "completed")
+    const mismatch = /legacy-opaque\{form:"edit"\} revision on target form "ordinary-completed"/
+    assert.throws(() => buildManagementActiveView(opaque.state, opaque.messages, opaque.calls), mismatch)
+    assert.throws(() => resolveManagementActiveOutputs(opaque.state, opaque.messages, opaque.calls), mismatch)
+    // A target outside the requested set is not admitted, as the eager table does not build it.
+    assert.equal(resolveManagementActiveOutputs(bad.state, bad.messages, ["call_a"]).get("call_a")?.kind,
+        buildManagementActiveView(bad.state, bad.messages, ["call_a"]).get("call_a")?.kind)
+})
+
 const countingCounter = (fail?: (texts: readonly string[]) => number | undefined) => {
     const calls = { count: 0, batch: 0 }
     const counter: OverflowTokenCounter = { kind: "fake",

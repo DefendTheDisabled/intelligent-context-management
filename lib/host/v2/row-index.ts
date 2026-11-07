@@ -164,6 +164,21 @@ const STATE_LEAVES = ["input", "metadata", "content"] as const
 /** Production construction of an index entry from Core's decoded row. Every field is copied
  * generically except the named content leaves; their presence is recorded, so an unloaded leaf is
  * never confused with an absent, empty or `{}` one. */
+/**
+ * D3 review S3: an approximate decoded size of one stored row, walked without serializing: two
+ * bytes a character of every string it holds, eight a number or boolean. It measures the bodies a
+ * caller holds when it retains a hydrated read, not the heap's exact layout.
+ */
+export function approxRowBytes(value: unknown, depth = 0): number {
+    if (typeof value === "string") return 2 * value.length
+    if (typeof value === "number" || typeof value === "boolean") return 8
+    if (!value || typeof value !== "object" || depth > 64) return 0
+    let bytes = 0
+    if (Array.isArray(value)) { for (const item of value) bytes += approxRowBytes(item, depth + 1) }
+    else for (const key in value) bytes += approxRowBytes((value as Record<string, unknown>)[key], depth + 1)
+    return bytes
+}
+
 export function rowIndexEntry(raw: unknown, seq: number): RowIndexEntry {
     const row = raw as StoredRow
     if (row.type !== "assistant" || !Array.isArray(row.content))
@@ -291,6 +306,9 @@ export interface RowIndexHydrated {
     readonly rows: readonly StoredRow[]
     readonly hydrated: number
     readonly skeletons: number
+    /** Approximate decoded size of the fetched rows (`approxRowBytes`): what a caller retaining this
+     * read keeps beyond the index (D3 review S3). */
+    readonly hydratedBytes: number
 }
 export interface RowSource {
     /** True when this host has both S14 seams and the session's index is not disabled or held. */
@@ -710,10 +728,10 @@ export function createRowIndex(options: {
                     input.check()
                 }
                 const rows: StoredRow[] = []
-                let skeletons = 0
+                let skeletons = 0, hydratedBytes = 0
                 for (const meta of view.rows) {
                     const full = fetched.get(meta.id as string)
-                    if (full) { rows.push(full); continue }
+                    if (full) { rows.push(full); hydratedBytes += approxRowBytes(full); continue }
                     const indexed = published.entries.get(meta.id as string)
                     if (!indexed?.row || late.includes(meta.id as string)) return decline(sessionID, "membership", { row: meta.id })
                     rows.push(indexed.row)
@@ -722,7 +740,7 @@ export function createRowIndex(options: {
                 counters.hydrations++
                 counters.hydratedRows += rows.length - skeletons
                 counters.skeletonRows += skeletons
-                return { view, boundary, rows, hydrated: rows.length - skeletons, skeletons }
+                return { view, boundary, rows, hydrated: rows.length - skeletons, skeletons, hydratedBytes }
             } finally {
                 entry.inflight--
                 entry.lastUsed = now()
