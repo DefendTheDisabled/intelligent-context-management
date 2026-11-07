@@ -35,17 +35,39 @@ test("D2 admission: first come, first served, `slots` at a time; release is idem
     assert.equal(processColdAdmission(), processColdAdmission(), "one queue per process (coordination holder)")
 })
 
-type Arm = "shared" | "capture-fails" | "appended" | "updated" | "reset" | "read-gap"
+type Arm = "shared" | "capture-fails" | "appended" | "updated" | "reset" | "read-gap" | "delta-fails" | "reread-short" | "no-seam" | "mixed" | "mixed-control" | "shared-write"
 /** A session with records (so the restore selection reads in full), then a cold restart of its owner entry. */
 async function coldRestart(arm: Arm, admit?: (sid: string) => Promise<() => void>) {
+    // C2 (review 8458917): one update plus two appends, made after the shared read (mixed) or before it (control).
+    const mix = (h: ServicesFixture) => {
+        const snapshot = h.core.drive.snapshot()
+        const target = snapshot.rows.findLast((entry) => (entry.message as any).content?.some((part: any) => part.type === "tool" && part.name === "read"))!
+        const content = (target.message as any).content.map((item: any) => item.type === "tool" && item.name === "read"
+            ? { ...item, state: { ...item.state, input: { ...item.state.input, path: "d2-updated.ts" } } } : item)
+        ;(target as any).message = { ...target.message, content }
+        for (const [n, name] of [[1, "d2-new-a.ts"], [2, "d2-new-b.ts"]] as const)
+            h.core.drive.append(row(h.core.drive.snapshot().clock + 1, `d2_mix_${n}`, "assistant", { content: [{ type: "tool", id: `call_d2_mix_${n}`,
+                name: "read", state: { status: "completed", input: { path: name }, content: [{ type: "text", text: `mixed ${n}` }] },
+                time: { created: 960 + n, completed: 961 + n } }] }))
+    }
     setHostToolBinding(V2_HOST_BINDING)
-    let handoff = false, captures = 0, gapped = false
+    let handoff = false, captures = 0, gapped = false, pendingWrite: any[] | undefined
     let h!: ServicesFixture
     h = await harness((config) => { config.tools.settings.appliedCallPlaceholders = true }, {
-        rows: rows(), produceReadingAfterEnrollment: true, rowIndex: true, admitCold: admit,
+        rows: rows(), produceReadingAfterEnrollment: true, rowIndex: arm !== "no-seam", admitCold: admit,
+        // shared-write: the first metadata read after the shared full read writes into one of its rows.
+        wrapView: (next) => (async (...args: any[]) => {
+            if (pendingWrite) { const target = pendingWrite.at(-1); pendingWrite = undefined; target.time = { ...target.time, probe: 1 } }
+            return (next as any)(...args)
+        }) as typeof next,
         // read-gap: a row stored just after the shared full read returns (so after the S14 capture before it).
         wrapBodies: (next) => async (...args) => {
             const result = await next(...args)
+            // shared-write: a writer into a row both restorations read, after the shared read stored its fingerprint.
+            if (handoff && arm === "shared-write" && args[1] === undefined && !gapped) {
+                gapped = true
+                pendingWrite = result as any[]
+            }
             if (handoff && arm === "read-gap" && args[1] === undefined && !gapped) {
                 gapped = true
                 h.core.drive.append(row(h.core.drive.snapshot().clock + 1, "d2_gap", "assistant", { content: [{ type: "tool", id: "call_d2_gap",
@@ -75,6 +97,12 @@ async function coldRestart(arm: Arm, admit?: (sid: string) => Promise<() => void
                     ;(target as any).message = { ...target.message, content }
                 }
                 if (arm === "reset") return { revision: "log:reset", reset: true, entries: [] }
+                if (arm === "delta-fails") throw new Error("probe delta pull")
+                if (arm === "mixed") mix(h)
+                if (arm === "reread-short") {
+                    const delta = await next(input)
+                    return { ...delta, entries: [...delta.entries, { seq: snapshot.clock + 5, message: { id: "msg_d2_phantom", type: "assistant" } }] }
+                }
             }
             return next(input)
         }) as typeof next,
@@ -83,13 +111,15 @@ async function coldRestart(arm: Arm, admit?: (sid: string) => Promise<() => void
     h.services.forget(sid as never)
     h.owner.sessions.clear()
     h.clearCalls()
+    if (arm === "mixed-control") mix(h)
     handoff = true
     const before = captures
     await h.prepare()
     return { h, sid, captured: captures - before }
 }
-const paths = (h: ServicesFixture, sid: string) => [...h.services.getState(sid).toolParameters.values()]
-    .map((entry: any) => entry.parameters?.path).filter(Boolean).sort()
+const ordered = (h: ServicesFixture, sid: string) => [...h.services.getState(sid).toolParameters.values()]
+    .map((entry: any) => entry.parameters?.path).filter(Boolean)
+const paths = (h: ServicesFixture, sid: string) => ordered(h, sid).sort()
 
 test("D2 shared cold read: the restore selection's full read serves the lifecycle restore; a failed capture reads twice, with the same result", async () => {
     const shared = await coldRestart("shared"), control = await coldRestart("capture-fails")
@@ -167,5 +197,63 @@ test("D2 cold admission: a preparation that fails after admission still releases
         await assert.rejects(h.prepare(), /probe cold read/)
         assert.equal(released, 1, "released on the failing exit")
         assert.ok(id("d2") !== undefined)
+    } finally { await h.close(); setHostToolBinding(V1_HOST_BINDING) }
+})
+
+for (const arm of ["delta-fails", "reread-short", "no-seam"] as const)
+    test(`D2 shared cold read (review C2): ${arm === "delta-fails" ? "a rejected delta pull" : arm === "reread-short" ? "a short targeted re-read" : "a host without the capture seam"} takes the full read and restores the same state`, async () => {
+        const probe = await coldRestart(arm), control = await coldRestart("capture-fails")
+        try {
+            assert.equal(probe.h.calls.allBodies, 2, "the restore read in full instead of failing")
+            assert.deepEqual(paths(probe.h, probe.sid), paths(control.h, control.sid))
+            assert.ok(probe.h.owner.sessions.get(probe.sid as never)?.policy, "the cold restore completed")
+        } finally { await probe.h.close(); await control.h.close(); setHostToolBinding(V1_HOST_BINDING) }
+    })
+
+test("D2 shared cold read (review C2): an update and two appends after the shared read restore in the same order as a read that already held them", async () => {
+    const mixed = await coldRestart("mixed"), control = await coldRestart("mixed-control")
+    try {
+        const got = ordered(mixed.h, mixed.sid), want = ordered(control.h, control.sid)
+        assert.ok(want.includes("d2-updated.ts") && want.includes("d2-new-a.ts") && want.includes("d2-new-b.ts"), `control holds the changes (${want.join(", ")})`)
+        assert.deepEqual(got, want, "merged order equals the full read's order")
+        assert.equal(got.filter((path) => path === "d2-updated.ts").length, 1, "the updated row is not duplicated")
+        assert.equal(mixed.h.calls.allBodies, 1, "merged without a second full read")
+    } finally { await mixed.h.close(); await control.h.close(); setHostToolBinding(V1_HOST_BINDING) }
+})
+
+test("D2 shared cold read (review C2): in test mode a write into the shared rows before the restore takes them fails its guard", async () => {
+    setHostToolBinding(V2_HOST_BINDING)
+    let caught: unknown
+    try { await coldRestart("shared-write") } catch (error) { caught = error }
+    finally { setHostToolBinding(V1_HOST_BINDING) }
+    assert.match(String(caught), /shared cold read was written before the lifecycle restore took it/)
+})
+
+test("D2 cold admission (review C1): a preparation superseded while it waits releases its slot, and the newer one restores", async () => {
+    const waiting: Array<() => void> = []
+    let armed = false, admitted = 0, released = 0
+    setHostToolBinding(V2_HOST_BINDING)
+    const h = await harness((config) => { config.tools.settings.appliedCallPlaceholders = true }, {
+        rows: rows(), produceReadingAfterEnrollment: true, rowIndex: true, admitCold: async () => {
+            if (!armed) return () => {}
+            await new Promise<void>((done) => waiting.push(done))
+            admitted++
+            return () => { released++ }
+        } })
+    try {
+        const sid = await compressed(h)
+        h.services.forget(sid as never)
+        h.owner.sessions.clear()
+        h.clearCalls()
+        armed = true
+        const first = h.prepare()
+        await new Promise((done) => setTimeout(done, 20))
+        const second = h.prepare()
+        await new Promise((done) => setTimeout(done, 20))
+        while (waiting.length) { waiting.shift()!(); await new Promise((done) => setTimeout(done, 20)) }
+        await Promise.allSettled([first, second])
+        assert.equal(released, admitted, "every admitted preparation released its slot")
+        assert.ok(h.owner.sessions.get(sid as never)?.policy, "the newer preparation restored the session")
+        assert.equal(h.calls.allBodies, 1, "only the newer preparation restored: the superseded one returned when admitted")
     } finally { await h.close(); setHostToolBinding(V1_HOST_BINDING) }
 })
