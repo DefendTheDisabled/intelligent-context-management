@@ -42,7 +42,8 @@ import { forkRegionCensus, retireForkRegions } from "./fork-regions"
 import { refreshAccountingFacts, observeAccountingTemplate } from "./accounting-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
 import { clearLanePoison, isLanePoisoned } from "../../state/mutation-lane"
-import { createWithholdingRecovery, recoveryRetainCap, type RecoveryCandidate, type SessionChanges } from "./withholding-recovery"
+import { createWithholdingRecovery, type RecoveryCandidate, type SessionChanges } from "./withholding-recovery"
+import { processRetentionBudget, recoveryRetainCap, reserveRetention, retainedReadEstimate, type RetentionBudget } from "./recovery-retention"
 import { createRowIndex, lateReadPoint, missedError, type RowIndexChanges, type RowSource, type SessionChangesRevision } from "./row-index"
 import { testFreezeActive } from "../../state/test-freeze"
 
@@ -224,6 +225,8 @@ export function createIcmV2DriverServices(options: {
     changesRevision?: SessionChangesRevision
     /** Test seam: the row index's process budget. */
     rowIndexBudgetBytes?: number
+    /** D3 P2's process-wide retention budget; tests pass a private one (default: the coordination holder's). */
+    retentionBudget?: RetentionBudget
     /** Test seam: the row index's own S14 and body reads, so I/O tests can tell them from other consumers'.
      * Production leaves it unset: the index uses `changes` and Core's decoded `bodies`. */
     rowIndexIO?: { readonly changes?: RowIndexChanges; readonly bodies?: (id: Session.ID, ids: readonly SessionMessage.ID[]) => Promise<readonly unknown[]> }
@@ -380,7 +383,14 @@ export function createIcmV2DriverServices(options: {
     const advancedOwn = new Map<string, number>()
     // Cost fix D3 P2: a management render's read and its earlier S14 capture, held only until this request is
     // prepared (or its floor's own first withholding commit is observed), then released (recheck SH2).
-    const recoveryCandidates = new Map<string, RecoveryCandidate>()
+    const recoveryCandidates = new Map<string, RecoveryCandidate & { readonly release: () => void }>()
+    const retention: RetentionBudget = options.retentionBudget ?? processRetentionBudget()
+    /** Every release point returns the read's bytes to the process budget (director 2026-11-07). */
+    const dropCandidate = (id: string) => {
+        const held = recoveryCandidates.get(id)
+        if (held) { recoveryCandidates.delete(id); held.release() }
+        return held
+    }
     const applied: IcmV2Accounting["applied"] = (...args) => {
         kernel.applied(...args)
         const kept = advancedOwn.get(args[0]) === args[2]
@@ -394,8 +404,7 @@ export function createIcmV2DriverServices(options: {
             advancedOwn.delete(id)
             if (restoreSelection.advanceOwn(id as Session.ID, revision, view, own)) advancedOwn.set(id, revision)
             // D3 P2: qualify recovery from the render's retained read; consumed here whether or not it qualifies.
-            const candidate = recoveryCandidates.get(id)
-            recoveryCandidates.delete(id)
+            const candidate = dropCandidate(id)
             if (candidate) withholding.qualifyOwn(id as Session.ID, revision, view, own, candidate)
         } })
     const floorCensusAt = (sessionID: string, revision: number, assistantMessageID?: string) => floor.facts(sessionID)?.acceptedReceipts
@@ -408,7 +417,7 @@ export function createIcmV2DriverServices(options: {
         // floor request's own re-preparation) has run. Identity-guarded, so it never drops a newer one.
         const stale = recoveryCandidates.get(facts.sessionID)
         try { await settleOnce(facts) } finally {
-            if (stale && recoveryCandidates.get(facts.sessionID) === stale) recoveryCandidates.delete(facts.sessionID)
+            if (stale && recoveryCandidates.get(facts.sessionID) === stale) dropCandidate(facts.sessionID)
         }
     }
     const settleOnce = async (facts: PreRenderFacts) => {
@@ -478,7 +487,7 @@ export function createIcmV2DriverServices(options: {
     const prepared: OwnerHooks["prepared"] = async (input) => {
         // D3 P2 (recheck SH2): the request-prepared boundary releases a render's retained read that no floor
         // used, so an idle session never keeps one. A later (late) floor then takes the ordinary recovery path.
-        recoveryCandidates.delete(input.sessionID)
+        dropCandidate(input.sessionID)
         await floor.prepared(input)
         await kernel.prepared(input)
     }
@@ -552,7 +561,7 @@ export function createIcmV2DriverServices(options: {
             // observation, so the floor's own first withholding commit can qualify recovery from this read. Only an
             // INDEXED read is retained: a full read (a seeding render) is the whole stored history, and holding it to
             // `prepared` would raise peak heap outside the index budget (heap probe: about 205 MB at g5k).
-            recoveryCandidates.delete(event.sessionID)
+            dropCandidate(event.sessionID)
             let captured: string | undefined
             if (!refreshFigure && options.changes && options.changesRevision && !entry.accounting?.withholdingIDs?.size &&
                 rows?.published(event.sessionID)) {
@@ -641,13 +650,19 @@ export function createIcmV2DriverServices(options: {
                 fromRead(view, policy)
             }
             if (captured !== undefined && view.indexed && getSlot(event.sessionID) === entry) {
-                // Review S3: an indexed read is not a partial one. Retain it only when the bodies it
-                // fetched are small; a read that hydrated most of the history takes ordinary recovery.
-                const bytes = view.hydratedBytes ?? Infinity, cap = recoveryRetainCap()
-                if (bytes <= cap) {
-                    recoveryCandidates.set(event.sessionID, { slot: entry, captured, read: view, model: facts.model })
-                    log.debug("ICM recovery candidate retained", { hydratedBytes: bytes })
-                } else log.debug("ICM recovery candidate not retained; its indexed read is over the retention cap", { hydratedBytes: bytes, cap })
+                // Review S3 and the director's ruling: an indexed read is not a partial one. Its estimated heap
+                // (fetched bodies plus a mapped skeleton a row) must be under the per-read cap, and reserving it
+                // must keep the process total under the shared ceiling; otherwise the floor recovers by its own read.
+                const hydratedBytes = view.hydratedBytes ?? Infinity, rows = view.rawMessages.length
+                const estimate = retainedReadEstimate(hydratedBytes, rows), cap = recoveryRetainCap()
+                const release = estimate <= cap ? reserveRetention(retention, estimate) : undefined
+                if (release) {
+                    recoveryCandidates.set(event.sessionID, { slot: entry, captured, read: view, model: facts.model, release })
+                    log.debug("ICM recovery candidate retained", { hydratedBytes, rows, estimate, processRetained: retention.usedBytes })
+                } else if (estimate > cap)
+                    log.debug("ICM recovery candidate not retained; its read is over the per-read cap", { hydratedBytes, rows, estimate, cap })
+                else log.debug("ICM recovery candidate not retained; the process retention ceiling is reached",
+                    { estimate, processRetained: retention.usedBytes, ceiling: retention.ceilingBytes })
             }
         }        capturePresentationCoordinate(policy, messages)
         // D, after every owned await, governs accumulation. N/P governs capacity only.
@@ -661,14 +676,14 @@ export function createIcmV2DriverServices(options: {
         prepareRestoreSelection: restoreSelection.prepare,
         invalidateSelection(id: Session.ID) {
             advancedOwn.delete(id)
-            recoveryCandidates.delete(id)
+            dropCandidate(id)
             restoreSelection.invalidate(id)
             // S2: every lifecycle event drops the session's stored-row index (design section 11.3).
             rows?.drop(id, "lifecycle")
         },
         forget(id) {
             advancedOwn.delete(id)
-            recoveryCandidates.delete(id)
+            dropCandidate(id)
             coldReads.delete(id)
             restoreSelection.forget(id)
             withholding.forget(id)
@@ -680,7 +695,7 @@ export function createIcmV2DriverServices(options: {
         /** Test-only views of D3 P2's retained read and the recovery qualification. */
         heldRecoveryCandidate: (id: string) => recoveryCandidates.has(id),
         recoveryQualification: (id: string) => withholding.qualification(id),
-        dispose() { coldReads.clear(); recoveryCandidates.clear(); restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
+        dispose() { coldReads.clear(); for (const id of [...recoveryCandidates.keys()]) dropCandidate(id); restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
         rowIndex: rows,
         reader: {
             async restore(id, entry) {

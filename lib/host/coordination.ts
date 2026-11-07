@@ -1,5 +1,5 @@
 /** Process-stable coordination: the log write chains and, since cost fix S2, the process-wide stored-row
- * index budget and (cost fix D2) cold-restoration admission. Core owns enrollment (CP-ctx-074 C-5). No SessionLease or second presentation/persistence
+ * index budget, (cost fix D2) cold-restoration admission and (D3 P2) the recovery-retention ceiling. Core owns enrollment (CP-ctx-074 C-5). No SessionLease or second presentation/persistence
  * authority on the 3.x path. */
 export interface CoordinationHolder {
     logs: {
@@ -16,6 +16,9 @@ export interface CoordinationHolder {
     /** Cost fix D2: the process-wide first-come admission of cold restoration (host/v2/cold-admission.ts).
      * Additive and optional, like the pool: a packet without it never touches it. */
     coldAdmission?: { readonly slots: number; active: number; readonly waiting: Array<() => void> }
+    /** Cost fix D3 P2 (director 2026-11-07): the process-wide ceiling on render reads retained for recovery
+     * (host/v2/recovery-retention.ts). Separate from the index pool, so retention never evicts an index. Additive. */
+    recoveryRetention?: { ceilingBytes: number; usedBytes: number }
 }
 
 const slot = Symbol.for("icm.coordination")

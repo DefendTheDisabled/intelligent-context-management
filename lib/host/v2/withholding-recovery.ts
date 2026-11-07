@@ -49,20 +49,6 @@ export function setOwnRecoveryQualificationForTests(enabled: boolean): void {
     if (process.env.ICM_TEST_RAW_FREEZE !== "1") throw new Error("setOwnRecoveryQualificationForTests is test-only")
     ownQualificationOff = !enabled
 }
-/**
- * D3 review S3: the largest indexed read a render retains for P2, in approximate decoded body bytes
- * (row-index `approxRowBytes`). An index with few or no omissions hydrates most of the stored
- * history; holding that to `prepared` costs heap outside the index budget, so above this the
- * render retains nothing and a floor recovers by its own read.
- */
-export const RECOVERY_RETAIN_MAX_BYTES = 32 * 1024 * 1024
-let retainCap = RECOVERY_RETAIN_MAX_BYTES
-export const recoveryRetainCap = () => retainCap
-/** Test-only: the retention cap; undefined restores the default. */
-export function setRecoveryRetainCapForTests(bytes?: number): void {
-    if (process.env.ICM_TEST_RAW_FREEZE !== "1") throw new Error("setRecoveryRetainCapForTests is test-only")
-    retainCap = bytes ?? RECOVERY_RETAIN_MAX_BYTES
-}
 interface Dependencies { rows: Set<string>; children: Set<string> }
 interface Qualified extends Dependencies { cursor: string; recordRevision: number; model: string; metadata: ReadonlyMap<string, string> }
 /** Cost fix D3 P2: a management render's read, retained until this request is prepared (or its floor's own

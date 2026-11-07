@@ -9,7 +9,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
-import { createWithholdingRecovery, setOwnRecoveryQualificationForTests, setRecoveryRetainCapForTests } from "../lib/host/v2/withholding-recovery"
+import { createWithholdingRecovery, setOwnRecoveryQualificationForTests } from "../lib/host/v2/withholding-recovery"
+import { processRetentionBudget, retainedReadEstimate, setRecoveryRetainCapForTests } from "../lib/host/v2/recovery-retention"
 import { ICM_RECORD_META_VERSION } from "../lib/host/v2/records/meta"
 import { IcmV2UnloadedBody, plantLateReadForTests } from "../lib/host/v2/row-index"
 import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
@@ -266,7 +267,7 @@ test("D3 review S1: a request abandoned after its render (no floor, no prepared)
     } finally { await h.close() }
 })
 
-test("D3 review S3: an indexed read is retained only under the cap; an index with no omissions hydrates every body", async () => {
+test("D3 review S3: an indexed read is retained only under the per-read cap; an index with no omissions hydrates every body", async () => {
     // A published index over a session with no management records: no omission, so the read fetches every row.
     const fresh = async () => {
         const h = await createA3Fixture({ carrier: "allow", rowIndex: true, change: (config) => { config.tools.settings.appliedCallPlaceholders = true } })
@@ -290,14 +291,60 @@ test("D3 review S3: an indexed read is retained only under the cap; an index wit
     assert.equal(under.retained?.message, "ICM recovery candidate retained", "calibration: under the default cap the read is held")
     assert.equal(under.r.held, true)
     assert.equal(under.r.qualified, true, `and qualifies (declined: ${under.r.declined})`)
-    const bytes = under.retained!.data.hydratedBytes as number
-    assert.ok(bytes > 0, "the read's hydrated bytes are measured")
-    const over = await run(bytes - 1)
-    assert.equal(over.retained?.message, "ICM recovery candidate not retained; its indexed read is over the retention cap")
+    const { hydratedBytes, rows, estimate } = under.retained!.data as { hydratedBytes: number; rows: number; estimate: number }
+    assert.ok(hydratedBytes > 0 && rows > 0, "the read's fetched bytes and rows are measured")
+    assert.equal(estimate, retainedReadEstimate(hydratedBytes, rows), "the estimate counts the fetched bodies and a skeleton a row")
+    const over = await run(estimate - 1)
+    assert.equal(over.retained?.message, "ICM recovery candidate not retained; its read is over the per-read cap")
     assert.equal(over.r.held, false, "over the cap nothing is held")
     assert.equal(over.r.qualified, false)
     assert.ok(over.r.reads > 0, "the floor's recovery reads for itself (the ordinary path)")
     assert.ok(over.r.qualification, "and still qualifies the coordinator")
+})
+
+test("D3 P2 ceiling: a second session's read is refused at the process retention ceiling, and every release returns its bytes", async () => {
+    const budget = processRetentionBudget(), ceiling = budget.ceilingBytes
+    assert.equal(budget.usedBytes, 0, "every earlier test's held reads were returned to the process budget")
+    const a = await session(), b = await session()
+    try {
+        a.state().contextAwareness.managementPhaseActive = true
+        await a.prepare("msg_p2_ceil_a", 0, { finish: false })
+        assert.equal(a.services.heldRecoveryCandidate(a.sid), true, "premise: session A holds its read")
+        const held = budget.usedBytes
+        assert.ok(held > 0, "A's estimate is reserved in the process budget")
+        // The ceiling admits A's read with half as much again: B's read (same geometry) would take the total over it.
+        budget.ceilingBytes = Math.round(held * 1.5)
+        const logsBefore = b.logs.length
+        const r = await floorRequest(b, "p2ceil")
+        assert.equal(r.held, false, "B's read is refused at the ceiling")
+        assert.ok(b.logs.slice(logsBefore).some((log) => log.message === "ICM recovery candidate not retained; the process retention ceiling is reached"))
+        assert.equal(r.qualified, false)
+        assert.ok(r.reads > 0, "B's floor recovers by its own read (the ordinary path)")
+        assert.ok(r.qualification, "and still qualifies")
+        assert.equal(budget.usedBytes, held, "the refused read reserved nothing")
+        await a.prepare("msg_p2_ceil_a", 0, { promote: false })
+        assert.equal(budget.usedBytes, 0, "A's prepared returned its bytes")
+        // Control: with the room back (same ceiling), a new management render is held again.
+        await a.complete("msg_p2_ceil_a", 10500)
+        await a.prepare("msg_p2_ceil_a2", 0, { finish: false })
+        assert.equal(a.services.heldRecoveryCandidate(a.sid), true, "under the ceiling a read is held again")
+        assert.ok(budget.usedBytes > 0)
+    } finally { budget.ceilingBytes = ceiling; await b.close(); await a.close() }
+    assert.equal(budget.usedBytes, 0, "disposal returned every held read's bytes")
+})
+
+test("D3 P2 measure: the retained-read estimate tracks the A4 heap probe within 15%", () => {
+    // Held minus released heap at the floor request's management render (untimed heap probe, Core 15a754f4).
+    // g5k and g20k calibrated the two terms; g1k (24.1 MB fetched over 1,080 rows) is the out-of-sample check.
+    const probe = [
+        { at: "g1k", hydratedBytes: 24_068_260, rows: 1_080, held: 13_518_956 },
+        { at: "g5k", hydratedBytes: 77_463_978, rows: 5_164, held: 58_073_497 },
+        { at: "g20k", hydratedBytes: 82_017_022, rows: 20_428, held: 142_636_982 },
+    ]
+    for (const point of probe) {
+        const ratio = retainedReadEstimate(point.hydratedBytes, point.rows) / point.held
+        assert.ok(Math.abs(ratio - 1) <= 0.15, `${point.at}: estimate/held ${ratio.toFixed(3)}`)
+    }
 })
 
 test("D3 review S2: recovery that owes a retirement (the own target's parent absent from the retained read) declines", () => {
