@@ -1,7 +1,7 @@
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { loadIcmV2State } from "./loaded-state"
-import type { View } from "./owner-contract"
+import { ICM_HOOK_BUDGETS, type View } from "./owner-contract"
 import { encodeIcmV2State, decodeIcmV2State, type EncodedIcmV2State, type IcmV2State } from "./state"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { RecordCore, CoreResult as CommitResult } from "./records/types"
@@ -69,6 +69,23 @@ export const icmApplicationRunning = (context: object | undefined, sessionID: st
 /** A hook waits behind ICM's own running application for at most this share of its Core budget,
  * leaving the rest for its own work: the wait must never itself cost Core's timeout. */
 export const ICM_HOOK_WAIT_SHARE = 0.5
+/** When each owner hook began, by the Core input object it received. The request driver hands that same
+ * object to accounting, so a wait taken there shares the hook's one waiting share with the owner's wait on a
+ * running application instead of adding a second (ordpath2 survival). */
+const hookStarts = new WeakMap<object, number>()
+export function markIcmHookStart(input: object, started: number): void { hookStarts.set(input, started) }
+/** What is left of a hook's waiting share since it began; an input no owner hook marked starts now. */
+export function icmHookWaitRemaining(hook: keyof typeof ICM_HOOK_BUDGETS, input: object, now = performance.now()): number {
+    return ICM_HOOK_BUDGETS[hook] * ICM_HOOK_WAIT_SHARE - (now - (hookStarts.get(input) ?? now))
+}
+/** Waits at most `ms` for `settling`; true when it settled (either way) in time. */
+export async function settledWithin(settling: Promise<unknown>, ms: number): Promise<boolean> {
+    if (!(ms > 0)) return false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const expired = new Promise<boolean>((done) => { timer = setTimeout(done, ms, false) })
+    try { return await Promise.race([settling.then(() => true, () => true), expired]) }
+    finally { clearTimeout(timer) }
+}
 /** The context hook holds its request and Core sets it no budget, so a deadlock must not hang it: past
  * Core's longest ICM budget (lifecycle's 1 s), the row's capture is deferred to a management tool. */
 export const ICM_CAPTURE_WAIT_MS = 1000
