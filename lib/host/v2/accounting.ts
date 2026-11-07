@@ -72,6 +72,12 @@ interface Preparation {
     /** Pending while this preparation's work runs; cleared when it ends, however it ends. Core stops waiting
      * for preRender at its budget and calls project, which must not count a request it has not read yet. */
     settling?: Promise<void>
+    /** Set when this preparation completed: its reading, its continuity evidence and its live publication.
+     * Until then (still running, or ended in error) no consumer binds on it, whatever it has published
+     * so far: its selection can precede the continuity evidence that may veto it. */
+    established?: true
+    /** The estimate this preparation's own projection published, so its late completion keeps it (survival). */
+    estimate?: SessionState["nextRequestEstimate"]
 }
 type PricingPreparation = Pick<Preparation, "selected" | "inputPrices" | "request" | "inputReadMs" | "installation"> & {
     facts: Pick<PreRenderFacts, "sessionID" | "reading">
@@ -300,15 +306,22 @@ export function createIcmV2Accounting(options: {
             if (facts.reading) slot.accounting!.reasoning?.set(facts.reading.assistantMessageID, facts.reading.tokens.reasoning)
             await prepareOrdinaryDependencies(state, selected)
             check(current)
+            // Survival: this request may already be projected, Core having stopped waiting for this preparation. In
+            // request order that projection follows this publication, so the publication keeps it rather than clearing
+            // it as a later count would (setContextCount). Only while it is still the projection's own estimate: a
+            // floor that installed since, or any other writer, has already superseded it.
+            const own = () => prep.estimate && state.nextRequestEstimate === prep.estimate ? prep.estimate : undefined
             if (!selected) {
+                const projected = own()
                 setContextCount(state, { count: null, usagePct: null, provenance: null, basis: { kind: "carry" } })
                 state.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 0, projectionRefused: true }
+                if (projected) state.nextRequestEstimate = projected
             } else if (!state.contextAwareness.postManagementBaseline?.active || !isAtOrBeforeAnchor(selected.info.id,
                 selected.info.time?.created ?? 0, state.contextAwareness.postManagementBaseline.anchorMessageId,
                 state.contextAwareness.postManagementBaseline.anchorCreatedAt)) {
                 const currencyMessages = await currencyEvidence(context, facts.sessionID, state, selected, options.rows)
                 check(current)
-                const limit = state.modelContextLimit
+                const limit = state.modelContextLimit, projected = own()
                 // Infinity is a local binding sentinel, not a learned host limit.
                 state.modelContextLimit ??= Infinity
                 try { updateContextUsage(state, { ...config, contextAwareness: { ...config.contextAwareness, enabled: true } },
@@ -316,8 +329,10 @@ export function createIcmV2Accounting(options: {
                         resumeUnestablished: state.accumulationNeedsDerive, accumulate: config.contextAwareness.enabled,
                         journalReconciliation: noJournal }) }
                 finally { state.modelContextLimit = limit }
+                if (projected) state.nextRequestEstimate = projected
             }
             if (slot.accounting) pruneAccountingFacts(slot.accounting, facts.reading)
+            prep.established = true
             // A prepared floor re-render may call preRender twice on the same row.
             // This function never writes a correction or any other Core commit.
             return prep
@@ -329,7 +344,9 @@ export function createIcmV2Accounting(options: {
         return pendingRestorations(facts, cut as Reading | undefined)
     }
     const restoration = (slot: RecordsSession, prep: Preparation, view: CountingView, counter: OverflowTokenCounter, cut: Cut | undefined = prep.facts.reading) => {
-        if (prep.fullViewRequired) return () => 0
+        // A complete view counts raw bytes already in the request; they owe no restoration debt (R-88), and an
+        // unestablished preparation is counted as one (`kernel`).
+        if (prep.fullViewRequired || !prep.established) return () => 0
         const facts = slot.accounting!
         const due = pending(slot, cut, counter), inputs = prep.inputPrices.get(inputPriceKey(cut, counter))?.values
         // ordpath2 4a: with no pending restoration and no priced applied-call input, every term of the pricer
@@ -420,36 +437,37 @@ export function createIcmV2Accounting(options: {
         }
         return resolveStepOverflowCounter(state, config, view.messages)
     }
-    const kernel = async (slot: RecordsSession, prep: Preparation, view: CountingView, current?: () => boolean, counter = bind(slot, prep, view),
-        change?: ApplicationCountingObservation & { state: SessionState; installedBase?: number }, request = prep.request?.request) => {
-        const state = policy(slot)
-        const forecast = (valuation: SessionState, fullView = prep.fullViewRequired, anchorIndex = view.anchorIndex) => projectOverflow(valuation, { ...config, compactionAuto: false,
+    const forecastView = (valuation: SessionState, view: CountingView, counter: OverflowTokenCounter, request: LLMRequest | undefined,
+        fullView: boolean | undefined, anchorIndex: number) => projectOverflow(valuation, { ...config, compactionAuto: false,
             contextAwareness: { ...config.contextAwareness, overflowProtection: { ...config.contextAwareness.overflowProtection, enabled: true } } },
             view.messages, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex,
                 prefixTexts: fullView && request ? [
                     ...request.system.flatMap((part) => part.type === "text" ? [part.text] : []),
                     ...(request.tools.length ? [JSON.stringify(request.tools)] : []),
                 ] : [] })
-        if (!prep.selected || !prep.facts.reading) {
-            const charge = () => 0
-            // A preparation still running has not read its reading (survival, `project`): count the request as
-            // sent, as with no admitted reading, never a 0 that hides overflow.
-            if (!prep.fullViewRequired && !prep.settling) return { counter, restoration: charge, figure: 0, projection: null }
-            // R88: no provider base is admitted. Reuse R54's complete-view walk
-            // with an empty local additive base, not a fabricated usage reading.
-            // The live D/HOLD/statistics are untouched; raw bytes already in this
-            // request must not also acquire historical restoration debt.
-            const valuation = cloneStateForValuation(change?.state ?? state)
-            setContextCount(valuation, { count: 0, usagePct: null, provenance: "derived", basis: { kind: "carry" } })
-            valuation.contextCountBasis = null
-            valuation.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 0 }
-            valuation.contextAwareness.overflowReasoningCarry = 0
-            valuation.lastCompaction = 0; valuation.icmPopulation = undefined
-            valuation.modelInputLimit ??= Infinity; valuation.modelContextLimit ??= Infinity
-            // The complete view: no admitted reading leaves this view unanchored anyway; an unfinished
-            // preparation's raw reading must not narrow the walk to its suffix.
-            const projection = forecast(valuation, true, -1)
-            return { counter, restoration: charge, figure: projection?.projected ?? 0, projection }
+    /** R88: no provider base is admitted. Reuse R54's complete-view walk with an empty local additive base, not a
+     * fabricated usage reading: the whole request as sent. The live D/HOLD/statistics are untouched; raw bytes already
+     * in this request must not also acquire historical restoration debt. The whole view, unanchored: a raw reading
+     * that was never established must not narrow the walk to its suffix. */
+    const completeView = (base: SessionState, view: CountingView, counter: OverflowTokenCounter, request: LLMRequest | undefined) => {
+        const valuation = cloneStateForValuation(base)
+        setContextCount(valuation, { count: 0, usagePct: null, provenance: "derived", basis: { kind: "carry" } })
+        valuation.contextCountBasis = null
+        valuation.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 0 }
+        valuation.contextAwareness.overflowReasoningCarry = 0
+        valuation.lastCompaction = 0; valuation.icmPopulation = undefined
+        valuation.modelInputLimit ??= Infinity; valuation.modelContextLimit ??= Infinity
+        const projection = forecastView(valuation, view, counter, request, true, -1)
+        return { counter, restoration: (() => 0) as (messages: WithParts[]) => number, figure: projection?.projected ?? 0, projection }
+    }
+    const kernel = async (slot: RecordsSession, prep: Preparation, view: CountingView, current?: () => boolean, counter = bind(slot, prep, view),
+        change?: ApplicationCountingObservation & { state: SessionState; installedBase?: number }, request = prep.request?.request) => {
+        const state = policy(slot)
+        if (!prep.established || !prep.selected || !prep.facts.reading) {
+            // Settled with no usable reading and no full-view requirement: no figure, as before. An unestablished
+            // preparation (survival, `project`) is counted as the request sent, never as a 0 that hides overflow.
+            if (prep.established && !prep.fullViewRequired) return { counter, restoration: () => 0, figure: 0, projection: null }
+            return completeView(change?.state ?? state, view, counter, request)
         }
         if (!change) { await inputs(slot, prep, [prep.facts.reading], [counter], undefined, current)
             await reprice(slot, prep, view, counter, current) }
@@ -514,16 +532,32 @@ export function createIcmV2Accounting(options: {
                 valuation.overflowBoundEffects.growthCharge += a.ok ? a.value : Buffer.byteLength(current)
             }
         }
-        const projection = forecast(valuation)
+        const projection = forecastView(valuation, view, counter, request, prep.fullViewRequired, view.anchorIndex)
         return { counter, restoration: charge, figure: projection?.projected ?? 0, projection }
     }
     const adapt = (slot: RecordsSession, prep: Preparation, request: LLMRequest, sources: Sources | undefined, transport: boolean,
-        shells: ReadonlyMap<string, import("./shell-rows").ShellResultSpan> = slot.shellResultSpans, evidence = new Map<string, WithParts>()) => {
+        shells: ReadonlyMap<string, import("./shell-rows").ShellResultSpan> = slot.shellResultSpans, evidence = new Map<string, WithParts>(),
+        model = policy(slot).replayedRequestModel ?? undefined) => {
         if (prep.selected) evidence.set(prep.selected.info.id, prep.selected.message)
         return canonicalCountingView(request, prep.facts.reading, transport ? transportAnchor(sources!) : policyAnchor, sources, {
             sessionID: prep.facts.sessionID, shells, template: slot.accounting?.template?.template, evidence,
-            reasoning: slot.accounting?.reasoning, model: policy(slot).replayedRequestModel ?? undefined,
+            reasoning: slot.accounting?.reasoning, model,
         })
+    }
+    /** Survival: Core stopped waiting for this request's preparation and it has not completed. The request is counted
+     * whole from its own facts, as a settled preparation without a reading binds them (`prepare`): its window, its
+     * serving model and no bound transaction or counter, so nothing of an earlier request's currency or window, and
+     * nothing of a selection its continuity evidence may still veto. On a valuation: the live policy is the
+     * preparation's to publish when it completes. */
+    const unestablished = (slot: RecordsSession, input: Parameters<OwnerHooks["project"]>[0]) => {
+        const valuation = cloneStateForValuation(policy(slot)), model = { providerID: input.model.providerID, modelID: input.model.id }
+        bindCapacity(valuation, input.capacity)
+        valuation.replayedRequestModel = model
+        valuation.requestContext = { ...valuation.requestContext, sessionID: input.sessionID, servingModel: model, requestOnly: input.notices.requestOnly }
+        valuation.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 0, projectionRefused: true }
+        const view = adapt(slot, { facts: { ...input, reading: undefined }, selected: null, inputPrices: new Map() },
+            input.request, input.sources, true, slot.shellResultSpans, new Map(), model)
+        return { view, result: completeView(valuation, view, resolveStepOverflowCounter(valuation, config, view.messages), input.request) }
     }
     /** User shell rows after the reading's anchor whose span is not yet known: the evidence `counting` reads. */
     const unseenShellRows = (prep: Preparation, request: LLMRequest, sources: Sources | undefined, transport: boolean,
@@ -574,8 +608,8 @@ export function createIcmV2Accounting(options: {
         if (!prep) throw new Error("ICM project requires preRender")
         prep.declined = undefined
         // Survival (context-management:2552). Core stops waiting for preRender at its 50 ms budget and then calls
-        // project, so this request's preparation may still be reading its reading. Wait for it within this hook's
-        // waiting share; past that, the kernel counts the whole request as sent instead of answering 0.
+        // project, so this request's preparation may still be running. Wait for it within this hook's waiting share;
+        // past that, the request is counted whole from its own facts instead of answering 0 (`unestablished`).
         if (prep.settling) await settledWithin(prep.settling, icmHookWaitRemaining("project", input))
         try { return await projectRequest(slot, prep, input) }
         catch (error) {
@@ -587,8 +621,16 @@ export function createIcmV2Accounting(options: {
         }
     }
     const projectRequest = async (slot: RecordsSession, prep: Preparation, input: Parameters<OwnerHooks["project"]>[0]) => {
+        // Project's waits can let a newer preparation replace this one, or an own application begin: fence both before
+        // the first write, so a superseded projection never clears the request that replaced it.
+        check(() => preparations.get(slot) === prep && ownReady(input.sessionID, slot))
+        const established = prep.established === true
+        // Unestablished, the figure ignores the reading (`unestablished`). The floor still anchors its accounting record
+        // on the frame's reading, so a withheld output's relief is credited against the reading it precedes: the reading
+        // admitted by the preparation's own test (`usableReading`) on what is known now, never Core's raw reading.
         const data = { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision,
-            request: input.request, sources: input.sources, reading: prep.facts.reading,
+            request: input.request, sources: input.sources,
+            reading: established ? prep.facts.reading : slot.accounting ? usableReading(slot, input.reading) : undefined,
             view: undefined as CountingView | undefined, counter: undefined as OverflowTokenCounter | undefined,
             canWithhold: (id: string) => {
                 const address = data.view?.addresses.get(id)
@@ -599,31 +641,38 @@ export function createIcmV2Accounting(options: {
         prep.request = data; prep.frame = undefined; policy(slot).nextRequestEstimate = null
         const ownsRequest = () => preparations.get(slot) === prep && prep.request === data
         const current = () => ownsRequest() && sameAccountingPresentation(slot.accounting, data.revision) && ownReady(input.sessionID, slot)
-        const bound = adapt(slot, prep, input.request, input.sources, true)
-        data.view = bound
-        data.counter = bind(slot, prep, bound)
-        // A floor commit may move the revision; refresh facts and CP-077 authority
-        // before the second projection, even if its preRender was skipped by a host.
-        let refreshed = false
-        if (!sameAccountingPresentation(slot.accounting, input.revision) || prep.facts.revision !== input.revision) {
-            const facts = await ensureAccountingFacts(context, slot, input, (message, detail) => logger.debug(message, detail), ownsRequest)
-            check(ownsRequest)
-            if (facts?.population) slot.population = facts.population
-            prep.facts = { ...input, reading: usableReading(slot, input.reading) }; data.reading = prep.facts.reading
-            refreshed = true
+        let view: CountingView, result: Awaited<ReturnType<typeof kernel>>
+        if (!established) {
+            // Past project's waiting share, this request's preparation has not completed (survival).
+            ({ view, result } = unestablished(slot, input))
+            data.view = view; data.counter = result.counter
+        } else {
+            const bound = adapt(slot, prep, input.request, input.sources, true)
+            data.view = bound
+            data.counter = bind(slot, prep, bound)
+            // A floor commit may move the revision; refresh facts and CP-077 authority
+            // before the second projection, even if its preRender was skipped by a host.
+            let refreshed = false
+            if (!sameAccountingPresentation(slot.accounting, input.revision) || prep.facts.revision !== input.revision) {
+                const facts = await ensureAccountingFacts(context, slot, input, (message, detail) => logger.debug(message, detail), ownsRequest)
+                check(ownsRequest)
+                if (facts?.population) slot.population = facts.population
+                prep.facts = { ...input, reading: usableReading(slot, input.reading) }; data.reading = prep.facts.reading
+                refreshed = true
+            }
+            check(current)
+            // One counting view per request (ordpath2 1a). The kernel prices on the view `bind` bound, as v1 binds and
+            // prices on one array (`hooks.ts:2960`, `:3097`), unless that view's inputs moved: a refresh above (reading,
+            // template) or a user shell row after the anchor whose span `counting` must still read. Otherwise `counting`
+            // would rebuild the same view from the same inputs: `bind` writes policy state only, never the view, and
+            // none of `adapt`'s inputs. A pending shell row binds on its user form, as before; every binding output is
+            // the same for its counted form (host-v2-ordpath2-counting-view.test.ts).
+            view = refreshed || unseenShellRows(prep, input.request, input.sources, true, slot.shellResultSpans).length
+                ? await counting(slot, prep, input.request, input.sources, true, current) : bound
+            check(current); data.view = view
+            result = await kernel(slot, prep, view, current, data.counter)
+            check(current)
         }
-        check(current)
-        // One counting view per request (ordpath2 1a). The kernel prices on the view `bind` bound, as v1 binds and
-        // prices on one array (`hooks.ts:2960`, `:3097`), unless that view's inputs moved: a refresh above (reading,
-        // template) or a user shell row after the anchor whose span `counting` must still read. Otherwise `counting`
-        // would rebuild the same view from the same inputs: `bind` writes policy state only, never the view, and
-        // none of `adapt`'s inputs. A pending shell row binds on its user form, as before; every binding output is
-        // the same for its counted form (host-v2-ordpath2-counting-view.test.ts).
-        const view = refreshed || unseenShellRows(prep, input.request, input.sources, true, slot.shellResultSpans).length
-            ? await counting(slot, prep, input.request, input.sources, true, current) : bound
-        check(current); data.view = view
-        const result = await kernel(slot, prep, view, current, data.counter)
-        check(current)
         const state = policy(slot)
         // R5: only the floor reads these (classify/resolveActive), so derive them at its first use
         // for this attempt instead of on every projection. The frame is dropped on the next attempt.
@@ -683,9 +732,11 @@ export function createIcmV2Accounting(options: {
             resolveActive: () => buildManagementActiveView(state, view.messages,
                 (snapshot ??= deriveCurrentCompressionSnapshot(state, view.messages)).raw.orderedToolCallIds),
             canWithhold: data.canWithhold }
-        const transaction = state.overflowBoundEffects.transaction
+        // An unestablished projection bound no transaction: the live one is not this request's.
+        const transaction = established ? state.overflowBoundEffects.transaction : undefined
         state.nextRequestEstimate = result.projection ? { count: result.figure, currency: transaction?.currency.identity ?? result.counter.kind,
             requiresPValuation: transaction?.requiresPValuation ?? false, imageMediaTokens: result.projection?.components.imageMediaTokens ?? 0 } : null
+        prep.estimate = state.nextRequestEstimate
         return { figure: result.figure, overTrigger: !!result.projection && config.contextAwareness.overflowProtection.enabled &&
             result.figure > result.projection.triggerThreshold }
     }
@@ -693,7 +744,9 @@ export function createIcmV2Accounting(options: {
         const slot = getSlot(sessionID), prep = preparations.get(slot)
         // D3: the row capture reads its figure past a suspended own application, never a running one.
         assertIcmReady(context, sessionID, slot, true)
-        if (!prep || (!prep.selected && !prep.fullViewRequired)) return null
+        // No figure from an unestablished preparation: binding on it could accept a selection its continuity evidence
+        // vetoes, and its counter and window may still be the previous request's (survival).
+        if (!prep?.established || (!prep.selected && !prep.fullViewRequired)) return null
         const data = prep.request, current = () => preparations.get(slot) === prep && prep.request === data && ownReady(sessionID, slot, true)
         const result = await kernel(slot, prep, await counting(slot, prep, request, undefined, false, current), current, undefined, undefined, request)
         check(current)
