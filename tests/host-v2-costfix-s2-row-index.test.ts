@@ -101,6 +101,13 @@ test("S2 entry: an assistant skeleton keeps every other field, records leaf pres
     assert.equal(skeleton.content[2].state.status, "completed")
     assert.throws(() => skeleton.content[0].text, IcmV2UnloadedBody)
     assert.throws(() => ({ ...skeleton.content[2].state }), IcmV2UnloadedBody, "even a copy of an unloaded leaf is a miss")
+    // Cost fix D4 trim: one shared getter per leaf name (no per-entry closure), still naming the
+    // exact row and leaf that was missed.
+    const twin = rowIndexEntry(structuredClone(assistant("a9", 9)), 9).row as any
+    assert.equal(Object.getOwnPropertyDescriptor(skeleton.content[0], "text")!.get, Object.getOwnPropertyDescriptor(twin.content[0], "text")!.get)
+    assert.equal(Object.getOwnPropertyDescriptor(skeleton.content[2].state, "input")!.get, Object.getOwnPropertyDescriptor(twin.content[2].state, "input")!.get)
+    assert.throws(() => twin.content[2].state.metadata, (error: any) => error instanceof IcmV2UnloadedBody && /a9/.test(error.message) && /content\.2\.state\.metadata/.test(error.message))
+    assert.equal(unloadedLeaves(skeleton.content[0]), unloadedLeaves(twin.content[0]), "one shared leaf list per leaf set")
     // Absent leaves are not "unloaded": a running tool without content records only what it had.
     const running = rowIndexEntry(assistant("a2", 6, "read", "running"), 6)
     assert.deepEqual(unloadedLeaves((running.row as any).content[2].state), ["input", "metadata"])
