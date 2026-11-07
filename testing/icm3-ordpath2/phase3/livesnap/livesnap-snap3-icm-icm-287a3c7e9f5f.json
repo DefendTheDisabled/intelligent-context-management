@@ -1,0 +1,4001 @@
+{
+ "heapSize": 218534050,
+ "objectCount": 1507752,
+ "extraMemorySize": 118310290,
+ "topTypes": [
+  [
+   "string",
+   535229
+  ],
+  [
+   "Object",
+   374726
+  ],
+  [
+   "Function",
+   101365
+  ],
+  [
+   "Array",
+   96959
+  ],
+  [
+   "JSLexicalEnvironment",
+   47694
+  ],
+  [
+   "SparseArrayValueMap",
+   32792
+  ],
+  [
+   "Structure",
+   30055
+  ],
+  [
+   "UnlinkedFunctionExecutable",
+   29802
+  ],
+  [
+   "FunctionExecutable",
+   27235
+  ],
+  [
+   "SymbolTable",
+   13299
+  ],
+  [
+   "Cell Butterfly",
+   12296
+  ],
+  [
+   "UnlinkedFunctionCodeBlock",
+   8299
+  ],
+  [
+   "Map",
+   5831
+  ],
+  [
+   "FunctionCodeBlock",
+   5650
+  ],
+  [
+   "FunctionRareData",
+   5254
+  ],
+  [
+   "StructureRareData",
+   5005
+  ],
+  [
+   "Promise",
+   4511
+  ],
+  [
+   "GetterSetter",
+   2588
+  ],
+  [
+   "Set",
+   1891
+  ],
+  [
+   "PropertyTable",
+   1845
+  ],
+  [
+   "GeneratorFunction",
+   1635
+  ],
+  [
+   "Uint8Array",
+   1611
+  ],
+  [
+   "AsyncFunction",
+   1509
+  ],
+  [
+   "JSModuleEnvironment",
+   1496
+  ],
+  [
+   "JSSourceCode",
+   1494
+  ],
+  [
+   "ModuleRecord",
+   1494
+  ],
+  [
+   "ModuleRegistryEntry",
+   1494
+  ],
+  [
+   "NativeExecutable",
+   1458
+  ],
+  [
+   "UnlinkedModuleProgramCodeBlock",
+   1438
+  ],
+  [
+   "ModuleProgramExecutable",
+   1240
+  ],
+  [
+   "RegExp",
+   1150
+  ],
+  [
+   "Error",
+   1108
+  ],
+  [
+   "ModuleNamespaceObject",
+   770
+  ],
+  [
+   "symbol",
+   542
+  ],
+  [
+   "StructureChain",
+   363
+  ],
+  [
+   "BigInt",
+   149
+  ],
+  [
+   "DOMAttributeGetterSetter",
+   131
+  ],
+  [
+   "Arguments",
+   129
+  ],
+  [
+   "Module",
+   129
+  ],
+  [
+   "TemplateObjectDescriptor",
+   129
+  ]
+ ],
+ "analysis": {
+  "expanded": {
+   "parts": [
+    {
+     "MB": 0.007,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "schema",
+      "",
+      "ast"
+     ],
+     "children": [
+      {
+       "edge": ".schema→Function(Schema)",
+       "MB": 0.007
+      }
+     ]
+    },
+    {
+     "MB": 0.001,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[1]→Function(Schema)",
+       "MB": 0.001
+      }
+     ]
+    },
+    {
+     "MB": 0.001,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[1]→Function(Schema)",
+       "MB": 0.001
+      }
+     ]
+    },
+    {
+     "MB": 0.001,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[2]→Object",
+       "MB": 0
+      },
+      {
+       "edge": "[1]→Object",
+       "MB": 0
+      },
+      {
+       "edge": "[0]→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0.001,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[2]→Object",
+       "MB": 0
+      },
+      {
+       "edge": "[1]→Object",
+       "MB": 0
+      },
+      {
+       "edge": "[0]→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0.001,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[2]→Object",
+       "MB": 0
+      },
+      {
+       "edge": "[1]→Object",
+       "MB": 0
+      },
+      {
+       "edge": "[0]→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Function(parts)",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "~→FunctionExecutable",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Function(Schema)",
+     "dominatedByHolder": false,
+     "props": [
+      "value",
+      "ast",
+      ""
+     ],
+     "children": [
+      {
+       "edge": ".→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Array",
+     "dominatedByHolder": false,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Function(parts)",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "~→FunctionExecutable",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Function(parts)",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "~→FunctionExecutable",
+       "MB": 0
+      }
+     ]
+    }
+   ],
+   "messages": [
+    {
+     "MB": 2.963,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[1940]→Message",
+       "MB": 0.019
+      }
+     ]
+    },
+    {
+     "MB": 0.735,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.713,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.597,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.582,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.2,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.019,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "",
+      "ast",
+      "value"
+     ],
+     "children": [
+      {
+       "edge": ".value→Function(Schema)",
+       "MB": 0.019
+      }
+     ]
+    },
+    {
+     "MB": 0.007,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "",
+      "ast",
+      "value"
+     ],
+     "children": [
+      {
+       "edge": ".value→Function(Schema)",
+       "MB": 0.007
+      }
+     ]
+    },
+    {
+     "MB": 0.007,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "value",
+      "",
+      "ast"
+     ],
+     "children": [
+      {
+       "edge": ".value→Function(Schema)",
+       "MB": 0.006
+      }
+     ]
+    },
+    {
+     "MB": 0.005,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "ast",
+      "",
+      "value"
+     ],
+     "children": [
+      {
+       "edge": ".value→Function(Schema)",
+       "MB": 0.005
+      },
+      {
+       "edge": ".→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0.002,
+     "node": "Function",
+     "dominatedByHolder": false,
+     "props": [],
+     "children": [
+      {
+       "edge": "~→JSLexicalEnvironment",
+       "MB": 0.002
+      },
+      {
+       "edge": "~→FunctionRareData",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0.002,
+     "node": "Function",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "~→JSLexicalEnvironment",
+       "MB": 0.002
+      },
+      {
+       "edge": "~→FunctionRareData",
+       "MB": 0
+      }
+     ]
+    }
+   ],
+   "metadata": [
+    {
+     "MB": 0.009,
+     "node": "Function(metadata)",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "~→FunctionExecutable",
+       "MB": 0.009
+      }
+     ]
+    },
+    {
+     "MB": 0.003,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "ast",
+      "schema",
+      ""
+     ],
+     "children": [
+      {
+       "edge": ".schema→Function(Schema)",
+       "MB": 0.003
+      },
+      {
+       "edge": ".→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0.001,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "ast",
+      "from",
+      "to",
+      ""
+     ],
+     "children": [
+      {
+       "edge": ".to→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".from→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0.001,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "to",
+      "",
+      "ast",
+      "from"
+     ],
+     "children": [
+      {
+       "edge": ".to→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".from→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0.001,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "from",
+      "ast",
+      "to",
+      ""
+     ],
+     "children": [
+      {
+       "edge": ".to→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".from→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0.001,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "to",
+      "",
+      "ast",
+      "from"
+     ],
+     "children": [
+      {
+       "edge": ".to→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".from→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0.001,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "ast",
+      "",
+      "to",
+      "from"
+     ],
+     "children": [
+      {
+       "edge": ".to→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".from→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0.001,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "",
+      "to",
+      "from",
+      "ast"
+     ],
+     "children": [
+      {
+       "edge": ".to→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".from→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0.001,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "",
+      "to",
+      "from",
+      "ast"
+     ],
+     "children": [
+      {
+       "edge": ".to→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".from→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0.001,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "ast",
+      "",
+      "to",
+      "from"
+     ],
+     "children": [
+      {
+       "edge": ".to→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".from→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0.001,
+     "node": "Function(Schema)",
+     "dominatedByHolder": false,
+     "props": [
+      "ast",
+      "",
+      "to",
+      "from"
+     ],
+     "children": [
+      {
+       "edge": ".to→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".from→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0.001,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "ast",
+      "from",
+      "to",
+      ""
+     ],
+     "children": [
+      {
+       "edge": ".to→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".from→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".→Object",
+       "MB": 0
+      }
+     ]
+    }
+   ],
+   "content": [
+    {
+     "MB": 0.087,
+     "node": "string",
+     "dominatedByHolder": false,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.028,
+     "node": "_",
+     "dominatedByHolder": false,
+     "props": [
+      "decode",
+      "encode",
+      "spa",
+      "safeParseAsync",
+      "parseAsync",
+      "safeParse",
+      "parse",
+      "register",
+      "brand",
+      "safeDecode",
+      "clone",
+      "check",
+      "_def",
+      "type",
+      "~standard",
+      "_zod",
+      "PolyProto",
+      "def",
+      "isOptional",
+      "isNullable"
+     ],
+     "children": [
+      {
+       "edge": "._def→Object",
+       "MB": 0.024
+      },
+      {
+       "edge": ".def→Object",
+       "MB": 0.024
+      },
+      {
+       "edge": "._zod→Object",
+       "MB": 0.002
+      },
+      {
+       "edge": ".shape→GetterSetter",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0.019,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[0]→Object",
+       "MB": 0.019
+      }
+     ]
+    },
+    {
+     "MB": 0.015,
+     "node": "string",
+     "dominatedByHolder": false,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.012,
+     "node": "string",
+     "dominatedByHolder": false,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.011,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "value",
+      "",
+      "ast"
+     ],
+     "children": [
+      {
+       "edge": ".value→Function(Schema)",
+       "MB": 0.011
+      }
+     ]
+    },
+    {
+     "MB": 0.011,
+     "node": "string",
+     "dominatedByHolder": false,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.008,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[0]→Object",
+       "MB": 0.008
+      }
+     ]
+    },
+    {
+     "MB": 0.008,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[0]→Object",
+       "MB": 0.008
+      }
+     ]
+    },
+    {
+     "MB": 0.008,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[0]→Object",
+       "MB": 0.008
+      }
+     ]
+    },
+    {
+     "MB": 0.008,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[0]→Object",
+       "MB": 0.008
+      }
+     ]
+    },
+    {
+     "MB": 0.008,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[0]→Object",
+       "MB": 0.008
+      }
+     ]
+    }
+   ],
+   "outputs": [
+    {
+     "MB": 0.22,
+     "node": "Object",
+     "dominatedByHolder": true,
+     "props": [
+      "unresolvedLegacyOutputBaselines",
+      "revisions",
+      "outputRepresentationAuthority"
+     ],
+     "children": [
+      {
+       "edge": ".revisions→Object",
+       "MB": 0.22
+      }
+     ]
+    },
+    {
+     "MB": 0.181,
+     "node": "Object",
+     "dominatedByHolder": true,
+     "props": [
+      "unresolvedLegacyOutputBaselines",
+      "revisions",
+      "outputRepresentationAuthority"
+     ],
+     "children": [
+      {
+       "edge": ".revisions→Object",
+       "MB": 0.181
+      }
+     ]
+    },
+    {
+     "MB": 0.179,
+     "node": "Object",
+     "dominatedByHolder": true,
+     "props": [
+      "unresolvedLegacyOutputBaselines",
+      "outputRepresentationAuthority",
+      "revisions"
+     ],
+     "children": [
+      {
+       "edge": ".revisions→Object",
+       "MB": 0.179
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "dominatedByHolder": false,
+     "props": [
+      "build"
+     ],
+     "children": [
+      {
+       "edge": ".build→Function",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Function(Schema)",
+     "dominatedByHolder": true,
+     "props": [
+      "",
+      "schema",
+      "ast"
+     ],
+     "children": [
+      {
+       "edge": ".schema→Function(Schema)",
+       "MB": 0
+      },
+      {
+       "edge": ".→Object",
+       "MB": 0
+      }
+     ]
+    }
+   ],
+   "revisions": [
+    {
+     "MB": 0.22,
+     "node": "Object",
+     "dominatedByHolder": true,
+     "props": [
+      "toolu_a4r003056",
+      "toolu_a4r003036",
+      "toolu_a4r003016",
+      "toolu_a4r002996",
+      "toolu_a4r002976",
+      "toolu_a4r002956",
+      "toolu_a4r002936",
+      "toolu_a4r002916",
+      "toolu_a4r002896",
+      "toolu_a4r002876",
+      "toolu_a4r002856",
+      "toolu_a4r002836",
+      "toolu_a4r002596",
+      "toolu_a4r002576",
+      "toolu_a4r002556",
+      "toolu_a4r002536",
+      "toolu_a4r002516",
+      "toolu_a4r002496",
+      "toolu_a4r002476",
+      "toolu_a4r002456"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0.181,
+     "node": "Object",
+     "dominatedByHolder": true,
+     "props": [
+      "toolu_a4r000904",
+      "toolu_a4r000905",
+      "toolu_a4r000884",
+      "toolu_a4r000885",
+      "toolu_a4r000886",
+      "toolu_a4r000887",
+      "toolu_a4r000867",
+      "toolu_a4r000868",
+      "toolu_a4r000869",
+      "toolu_a4r000848",
+      "toolu_a4r000849",
+      "toolu_a4r000850",
+      "toolu_a4r000851",
+      "toolu_a4r000831",
+      "toolu_a4r000832",
+      "toolu_a4r000833",
+      "toolu_a4r000834",
+      "toolu_a4r000814",
+      "toolu_a4r000815",
+      "toolu_a4r000816"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0.179,
+     "node": "Object",
+     "dominatedByHolder": true,
+     "props": [
+      "toolu_a4r001029",
+      "toolu_a4r001030",
+      "toolu_a4r001031",
+      "toolu_a4r000949",
+      "toolu_a4r000950",
+      "toolu_a4r002357",
+      "toolu_a4r002356",
+      "toolu_a4r000951",
+      "toolu_a4r002355",
+      "toolu_a4r002354",
+      "toolu_a4r002353",
+      "toolu_a4r002352",
+      "toolu_a4r002434",
+      "toolu_a4r002433",
+      "toolu_a4r000952",
+      "toolu_a4r002432",
+      "toolu_a4r002431",
+      "toolu_a4r002430",
+      "toolu_a4r002429",
+      "toolu_a4r000953"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[0]→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[0]→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[0]→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[0]→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[0]→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[0]→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[0]→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[0]→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "[0]→Object",
+       "MB": 0
+      }
+     ]
+    }
+   ],
+   "outputEffects": [
+    {
+     "MB": 0.121,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.121,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.121,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.121,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.121,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.121,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.121,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.121,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.121,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.121,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.121,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0.121,
+     "node": "Array",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    }
+   ],
+   "disposition": [
+    {
+     "MB": 0.003,
+     "node": "_",
+     "dominatedByHolder": false,
+     "props": [
+      "safeParse",
+      "options",
+      "extract",
+      "describe",
+      "safeEncodeAsync",
+      "safeDecodeAsync",
+      "refine",
+      "superRefine",
+      "readonly",
+      "overwrite",
+      "parse",
+      "pipe",
+      "catch",
+      "nullable",
+      "nonoptional",
+      "array",
+      "or",
+      "and",
+      "transform",
+      "default"
+     ],
+     "children": [
+      {
+       "edge": "._zod→Object",
+       "MB": 0.001
+      },
+      {
+       "edge": ".enum→Object",
+       "MB": 0
+      },
+      {
+       "edge": ".~standard→Object",
+       "MB": 0
+      },
+      {
+       "edge": ".description→GetterSetter",
+       "MB": 0
+      },
+      {
+       "edge": ".safeParse→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".extract→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".describe→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".safeEncodeAsync→AsyncFunction",
+       "MB": 0
+      },
+      {
+       "edge": ".safeDecodeAsync→AsyncFunction",
+       "MB": 0
+      },
+      {
+       "edge": ".refine→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".superRefine→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".readonly→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".overwrite→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".parse→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".pipe→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".catch→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".nullable→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".nonoptional→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".array→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".or→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".and→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".transform→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".default→Function",
+       "MB": 0
+      },
+      {
+       "edge": ".prefault→Function",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "string",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "string",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "string",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "string",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "string",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "string",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "string",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "string",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "string",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "string",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "string",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": []
+    }
+   ],
+   "addresses": [
+    {
+     "MB": 0.156,
+     "node": "Map",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "~→Cell Butterfly",
+       "MB": 0.156
+      }
+     ]
+    },
+    {
+     "MB": 0.156,
+     "node": "Map",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "~→Cell Butterfly",
+       "MB": 0.156
+      }
+     ]
+    },
+    {
+     "MB": 0.156,
+     "node": "Map",
+     "dominatedByHolder": true,
+     "props": [],
+     "children": [
+      {
+       "edge": "~→Cell Butterfly",
+       "MB": 0.156
+      }
+     ]
+    }
+   ],
+   "shape{canonical,row}": [
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "callID",
+      "row"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "callID",
+      "row"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "row",
+      "canonical",
+      "callID"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "row",
+      "canonical",
+      "callID"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "callID",
+      "row",
+      "canonical"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "callID",
+      "row"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "row",
+      "callID",
+      "canonical"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "row",
+      "canonical",
+      "callID"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "callID",
+      "row"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "row",
+      "callID"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "row",
+      "canonical",
+      "callID"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "callID",
+      "row"
+     ],
+     "children": []
+    }
+   ],
+   "shape{callID,canonical,row}": [
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "callID",
+      "row"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "callID",
+      "row"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "row",
+      "canonical",
+      "callID"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "row",
+      "canonical",
+      "callID"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "callID",
+      "row",
+      "canonical"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "callID",
+      "row"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "row",
+      "callID",
+      "canonical"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "row",
+      "canonical",
+      "callID"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "callID",
+      "row"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "row",
+      "callID"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "row",
+      "canonical",
+      "callID"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "callID",
+      "row"
+     ],
+     "children": []
+    }
+   ],
+   "shape{row}": [
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "callID",
+      "row"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "callID",
+      "row"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "row",
+      "canonical",
+      "callID"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "row",
+      "canonical",
+      "callID"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "callID",
+      "row",
+      "canonical"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "callID",
+      "row"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "row",
+      "callID",
+      "canonical"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "row",
+      "canonical",
+      "callID"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "callID",
+      "row"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "row",
+      "callID"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "row",
+      "canonical",
+      "callID"
+     ],
+     "children": []
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "canonical",
+      "callID",
+      "row"
+     ],
+     "children": []
+    }
+   ],
+   "shape{target}": [
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "target"
+     ],
+     "children": [
+      {
+       "edge": ".target→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "target"
+     ],
+     "children": [
+      {
+       "edge": ".target→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "target"
+     ],
+     "children": [
+      {
+       "edge": ".target→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "target"
+     ],
+     "children": [
+      {
+       "edge": ".target→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "target"
+     ],
+     "children": [
+      {
+       "edge": ".target→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "target"
+     ],
+     "children": [
+      {
+       "edge": ".target→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "target"
+     ],
+     "children": [
+      {
+       "edge": ".target→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "target"
+     ],
+     "children": [
+      {
+       "edge": ".target→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "target"
+     ],
+     "children": [
+      {
+       "edge": ".target→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "target"
+     ],
+     "children": [
+      {
+       "edge": ".target→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "target"
+     ],
+     "children": [
+      {
+       "edge": ".target→Object",
+       "MB": 0
+      }
+     ]
+    },
+    {
+     "MB": 0,
+     "node": "Object",
+     "props": [
+      "target"
+     ],
+     "children": [
+      {
+       "edge": ".target→Object",
+       "MB": 0
+      }
+     ]
+    }
+   ]
+  },
+  "nodes": 1333706,
+  "edges": 4092362,
+  "rounds": 6,
+  "fromRootNodes": 1087986,
+  "orphanRoots": 96889,
+  "totalMB": 189,
+  "rootMB": 9.4,
+  "orphanShapes": [
+   {
+    "shape": "orphan Object{name,parent,stack}",
+    "MB": 7.65,
+    "roots": 1
+   },
+   {
+    "shape": "root FunctionCodeBlock{}",
+    "MB": 3.27,
+    "roots": 801
+   },
+   {
+    "shape": "root Object{estimate,facts,frame,inputPrices,prepared,request,selected}",
+    "MB": 3.21,
+    "roots": 3
+   },
+   {
+    "shape": "orphan string{}",
+    "MB": 2.19,
+    "roots": 63891
+   },
+   {
+    "shape": "root UnlinkedModuleProgramCodeBlock{}",
+    "MB": 2.07,
+    "roots": 199
+   },
+   {
+    "shape": "orphan Function{}",
+    "MB": 1.43,
+    "roots": 4515
+   },
+   {
+    "shape": "orphan Object{parameters,status,tokenBasisId,tokenFormId,tool}",
+    "MB": 1.07,
+    "roots": 2946
+   },
+   {
+    "shape": "orphan Object{models,provider}",
+    "MB": 0.79,
+    "roots": 230
+   },
+   {
+    "shape": "orphan Object{target}",
+    "MB": 0.3,
+    "roots": 2171
+   },
+   {
+    "shape": "orphan Object{row}",
+    "MB": 0.26,
+    "roots": 8378
+   },
+   {
+    "shape": "orphan Map{}",
+    "MB": 0.24,
+    "roots": 975
+   },
+   {
+    "shape": "orphan Object{callID,canonical,row}",
+    "MB": 0.19,
+    "roots": 3088
+   },
+   {
+    "shape": "orphan Array{}",
+    "MB": 0.19,
+    "roots": 3929
+   },
+   {
+    "shape": "orphan Object{canonical,row}",
+    "MB": 0.16,
+    "roots": 3496
+   },
+   {
+    "shape": "orphan Object{iterator}",
+    "MB": 0.15,
+    "roots": 1
+   },
+   {
+    "shape": "root Union{_tag,types,~effect/Schema}",
+    "MB": 0.13,
+    "roots": 1248
+   },
+   {
+    "shape": "orphan Object{}",
+    "MB": 0.13,
+    "roots": 2220
+   },
+   {
+    "shape": "orphan ToolDefinition{description,inputSchema,name,outputSchema,type}",
+    "MB": 0.12,
+    "roots": 65
+   },
+   {
+    "shape": "root Objects{_tag,indexSignatures,propertySignatures,~effect/Schema}",
+    "MB": 0.09,
+    "roots": 604
+   },
+   {
+    "shape": "root Objects{_tag,annotations,indexSignatures,propertySignatures,~effect/Schema}",
+    "MB": 0.09,
+    "roots": 444
+   },
+   {
+    "shape": "orphan Set{}",
+    "MB": 0.08,
+    "roots": 297
+   },
+   {
+    "shape": "root Array{}",
+    "MB": 0.07,
+    "roots": 2
+   },
+   {
+    "shape": "root Map{}",
+    "MB": 0.07,
+    "roots": 240
+   },
+   {
+    "shape": "root ArrayBuffer{}",
+    "MB": 0.06,
+    "roots": 5
+   },
+   {
+    "shape": "orphan Object{active,due,id,plan,samples,script,turns}",
+    "MB": 0.05,
+    "roots": 2
+   },
+   {
+    "shape": "orphan Object{capabilities,cost,family,id,limit,modelID,name,package,providerID,settings,status,time,type,variants}",
+    "MB": 0.05,
+    "roots": 52
+   },
+   {
+    "shape": "orphan Object{drain}",
+    "MB": 0.04,
+    "roots": 1
+   },
+   {
+    "shape": "root Function(Schema){,ast,schema}",
+    "MB": 0.04,
+    "roots": 156
+   },
+   {
+    "shape": "orphan Object{encoding,schemas}",
+    "MB": 0.04,
+    "roots": 59
+   },
+   {
+    "shape": "root InterpretedEntry{ast,cachedDecodeEffect}",
+    "MB": 0.04,
+    "roots": 581
+   },
+   {
+    "shape": "orphan Map{add,clear,delete,set}",
+    "MB": 0.03,
+    "roots": 4
+   },
+   {
+    "shape": "orphan FunctionCodeBlock{}",
+    "MB": 0.02,
+    "roots": 7
+   },
+   {
+    "shape": "root Arrays{_tag,elements,rest,~effect/Schema}",
+    "MB": 0.02,
+    "roots": 200
+   },
+   {
+    "shape": "orphan Function(resolve){}",
+    "MB": 0.02,
+    "roots": 9
+   },
+   {
+    "shape": "root Union{_tag,context,types,~effect/Schema}",
+    "MB": 0.02,
+    "roots": 326
+   },
+   {
+    "shape": "orphan Object{description,execute,id,input,name,options}",
+    "MB": 0.02,
+    "roots": 5
+   },
+   {
+    "shape": "orphan Object{description,execute,id,input,name,options,output}",
+    "MB": 0.02,
+    "roots": 65
+   },
+   {
+    "shape": "root UnlinkedProgramCodeBlock{}",
+    "MB": 0.02,
+    "roots": 12
+   },
+   {
+    "shape": "orphan Object{attach,create,get,list,remove,update,write}",
+    "MB": 0.02,
+    "roots": 1
+   },
+   {
+    "shape": "root RegExp{}",
+    "MB": 0.01,
+    "roots": 23
+   },
+   {
+    "shape": "orphan Object{find,list,read,write}",
+    "MB": 0.01,
+    "roots": 2
+   },
+   {
+    "shape": "root Declaration{_tag,annotations,encodingRun,run,typeParameters,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 112
+   },
+   {
+    "shape": "orphan Object{resolve,resolveDecision,resolveImage,resolveModel}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "orphan Statement{#raw,all,get,iterate,raw,run,values}",
+    "MB": 0.01,
+    "roots": 20
+   },
+   {
+    "shape": "root Objects{_tag,encoding,indexSignatures,propertySignatures,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 66
+   },
+   {
+    "shape": "orphan Object{n}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "orphan Object{access,chmod,chown,copy,copyFile,exists,glob,link,lstat,makeDirectory,makeTempDirectory,makeTempDirectoryScoped,makeTempFile,makeTempFileScoped,…}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "root Union{_tag,annotations,context,types,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 115
+   },
+   {
+    "shape": "root InterpretedEntry{ast,cachedMakeEffect}",
+    "MB": 0.01,
+    "roots": 179
+   },
+   {
+    "shape": "root Objects{_tag,context,encoding,indexSignatures,propertySignatures,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 52
+   },
+   {
+    "shape": "root StrongRootBlock{}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "root Union{_tag,context,encoding,types,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 50
+   },
+   {
+    "shape": "root Union{_tag,annotations,types,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 63
+   },
+   {
+    "shape": "orphan Object{connect,create,destroy,provision}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "root String{_tag,context,encoding,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 47
+   },
+   {
+    "shape": "root Objects{_tag,annotations,context,indexSignatures,propertySignatures,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 91
+   },
+   {
+    "shape": "root Objects{_tag,context,indexSignatures,propertySignatures,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 96
+   },
+   {
+    "shape": "orphan Object{authorizeExternal,authorizeRead,resolve}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "root String{_tag,context,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 96
+   },
+   {
+    "shape": "orphan Object{o,v}",
+    "MB": 0.01,
+    "roots": 60
+   },
+   {
+    "shape": "orphan Object{CHAR_0,CHAR_9,CHAR_AMPERSAND,CHAR_ASTERISK,CHAR_AT,CHAR_BACKSLASH,CHAR_BACKTICK,CHAR_CARRIAGE_RETURN,CHAR_CIRCUMFLEX_ACCENT,CHAR_COLON,CHAR_COMMA,CHAR_DOLLAR,CHAR_DOT,CHAR_DOUBLE_QUOTE,…}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "orphan Object{models,session}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "root Number{_tag,checks,context,encoding,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 33
+   },
+   {
+    "shape": "orphan Module(Module (CommonJS)){dirname,exports,filename,id,require}",
+    "MB": 0,
+    "roots": 5
+   },
+   {
+    "shape": "root Declaration{_tag,annotations,encoding,run,typeParameters,~effect/Schema}",
+    "MB": 0,
+    "roots": 16
+   },
+   {
+    "shape": "root Boolean{_tag,context,encoding,~effect/Schema}",
+    "MB": 0,
+    "roots": 28
+   },
+   {
+    "shape": "root Structure(Object){}",
+    "MB": 0,
+    "roots": 9
+   },
+   {
+    "shape": "orphan Object{activation,plugin}",
+    "MB": 0,
+    "roots": 98
+   },
+   {
+    "shape": "orphan Object{authorize,integrationID,method,refresh}",
+    "MB": 0,
+    "roots": 5
+   },
+   {
+    "shape": "root Number{_tag,checks,context,~effect/Schema}",
+    "MB": 0,
+    "roots": 61
+   },
+   {
+    "shape": "root Arrays{_tag,context,elements,rest,~effect/Schema}",
+    "MB": 0,
+    "roots": 52
+   },
+   {
+    "shape": "root Function(index){}",
+    "MB": 0,
+    "roots": 5
+   },
+   {
+    "shape": "orphan Object{definition,event}",
+    "MB": 0,
+    "roots": 4
+   },
+   {
+    "shape": "orphan Object{capabilities,compatibility,cost,family,id,limit,modelID,name,providerID,settings,status,time,type,variants}",
+    "MB": 0,
+    "roots": 23
+   },
+   {
+    "shape": "root Arrays{_tag,context,elements,encoding,rest,~effect/Schema}",
+    "MB": 0,
+    "roots": 19
+   },
+   {
+    "shape": "orphan Object{id}",
+    "MB": 0,
+    "roots": 26
+   },
+   {
+    "shape": "root Boolean{_tag,context,~effect/Schema}",
+    "MB": 0,
+    "roots": 46
+   },
+   {
+    "shape": "root Object{model,provider}",
+    "MB": 0,
+    "roots": 83
+   },
+   {
+    "shape": "orphan Object{notifications}",
+    "MB": 0,
+    "roots": 1
+   },
+   {
+    "shape": "root InterpretedEntry{ast,cachedDecodeEffect,cachedMakeEffect}",
+    "MB": 0,
+    "roots": 57
+   }
+  ],
+  "variables": [
+   {
+    "name": "starDefault",
+    "exclusiveMB": 29.11,
+    "allMB": 29.26,
+    "targets": 90
+   },
+   {
+    "name": "stack",
+    "exclusiveMB": 3.74,
+    "allMB": 3.74,
+    "targets": 1083
+   },
+   {
+    "name": "arguments",
+    "exclusiveMB": 3.53,
+    "allMB": 3.53,
+    "targets": 123
+   },
+   {
+    "name": "body",
+    "exclusiveMB": 2.82,
+    "allMB": 2.82,
+    "targets": 2988
+   },
+   {
+    "name": "defError",
+    "exclusiveMB": 1.14,
+    "allMB": 1.14,
+    "targets": 963
+   },
+   {
+    "name": "cache",
+    "exclusiveMB": 1,
+    "allMB": 1.03,
+    "targets": 39
+   },
+   {
+    "name": "child",
+    "exclusiveMB": 0.71,
+    "allMB": 1.73,
+    "targets": 4188
+   },
+   {
+    "name": "build",
+    "exclusiveMB": 0.65,
+    "allMB": 0.65,
+    "targets": 2437
+   },
+   {
+    "name": "entry",
+    "exclusiveMB": 0.57,
+    "allMB": 0.75,
+    "targets": 852
+   },
+   {
+    "name": "value",
+    "exclusiveMB": 0.42,
+    "allMB": 0.44,
+    "targets": 2154
+   },
+   {
+    "name": "input",
+    "exclusiveMB": 0.39,
+    "allMB": 0.51,
+    "targets": 229
+   },
+   {
+    "name": "cases",
+    "exclusiveMB": 0.33,
+    "allMB": 0.33,
+    "targets": 26
+   },
+   {
+    "name": "createLLMEventPublisher",
+    "exclusiveMB": 0.33,
+    "allMB": 0.33,
+    "targets": 1
+   },
+   {
+    "name": "IcmV2StateSchema",
+    "exclusiveMB": 0.33,
+    "allMB": 0.33,
+    "targets": 1
+   },
+   {
+    "name": "self",
+    "exclusiveMB": 0.28,
+    "allMB": 1.22,
+    "targets": 2031
+   },
+   {
+    "name": "decodeRecordFacts",
+    "exclusiveMB": 0.23,
+    "allMB": 0.23,
+    "targets": 1
+   },
+   {
+    "name": "guard",
+    "exclusiveMB": 0.2,
+    "allMB": 0.2,
+    "targets": 243
+   },
+   {
+    "name": "f",
+    "exclusiveMB": 0.17,
+    "allMB": 0.37,
+    "targets": 965
+   },
+   {
+    "name": "prepare",
+    "exclusiveMB": 0.16,
+    "allMB": 0.16,
+    "targets": 17
+   },
+   {
+    "name": "reconciler",
+    "exclusiveMB": 0.15,
+    "allMB": 0.15,
+    "targets": 1
+   },
+   {
+    "name": "callback",
+    "exclusiveMB": 0.15,
+    "allMB": 0.23,
+    "targets": 166
+   },
+   {
+    "name": "fastpass",
+    "exclusiveMB": 0.15,
+    "allMB": 0.15,
+    "targets": 11
+   },
+   {
+    "name": "fn",
+    "exclusiveMB": 0.15,
+    "allMB": 0.19,
+    "targets": 113
+   },
+   {
+    "name": "lowerMessages",
+    "exclusiveMB": 0.15,
+    "allMB": 0.15,
+    "targets": 7
+   },
+   {
+    "name": "ClientApi",
+    "exclusiveMB": 0.14,
+    "allMB": 0.14,
+    "targets": 1
+   },
+   {
+    "name": "parser",
+    "exclusiveMB": 0.14,
+    "allMB": 0.21,
+    "targets": 1087
+   },
+   {
+    "name": "resolve",
+    "exclusiveMB": 0.14,
+    "allMB": 0.15,
+    "targets": 32
+   },
+   {
+    "name": "context",
+    "exclusiveMB": 0.14,
+    "allMB": 0.22,
+    "targets": 135
+   },
+   {
+    "name": "definitionStack",
+    "exclusiveMB": 0.14,
+    "allMB": 0.15,
+    "targets": 963
+   },
+   {
+    "name": "observe",
+    "exclusiveMB": 0.13,
+    "allMB": 0.14,
+    "targets": 9
+   },
+   {
+    "name": "options",
+    "exclusiveMB": 0.13,
+    "allMB": 0.2,
+    "targets": 400
+   },
+   {
+    "name": "ctx",
+    "exclusiveMB": 0.12,
+    "allMB": 0.2,
+    "targets": 97
+   },
+   {
+    "name": "callError",
+    "exclusiveMB": 0.11,
+    "allMB": 0.11,
+    "targets": 88
+   },
+   {
+    "name": "evaluate",
+    "exclusiveMB": 0.11,
+    "allMB": 0.11,
+    "targets": 283
+   },
+   {
+    "name": "exports_core2",
+    "exclusiveMB": 0.11,
+    "allMB": 0.11,
+    "targets": 1
+   },
+   {
+    "name": "initializer",
+    "exclusiveMB": 0.11,
+    "allMB": 0.11,
+    "targets": 266
+   },
+   {
+    "name": "effect",
+    "exclusiveMB": 0.1,
+    "allMB": 0.1,
+    "targets": 172
+   },
+   {
+    "name": "notify",
+    "exclusiveMB": 0.1,
+    "allMB": 0.1,
+    "targets": 59
+   },
+   {
+    "name": "tool",
+    "exclusiveMB": 0.1,
+    "allMB": 0.1,
+    "targets": 13
+   },
+   {
+    "name": "validateExactRecordTopology",
+    "exclusiveMB": 0.09,
+    "allMB": 0.09,
+    "targets": 1
+   },
+   {
+    "name": "projector",
+    "exclusiveMB": 0.09,
+    "allMB": 0.09,
+    "targets": 55
+   },
+   {
+    "name": "update",
+    "exclusiveMB": 0.09,
+    "allMB": 0.2,
+    "targets": 151
+   },
+   {
+    "name": "layer",
+    "exclusiveMB": 0.09,
+    "allMB": 0.33,
+    "targets": 682
+   },
+   {
+    "name": "protocol",
+    "exclusiveMB": 0.09,
+    "allMB": 0.1,
+    "targets": 16
+   },
+   {
+    "name": "make",
+    "exclusiveMB": 0.08,
+    "allMB": 0.09,
+    "targets": 186
+   },
+   {
+    "name": "published",
+    "exclusiveMB": 0.08,
+    "allMB": 0.09,
+    "targets": 16
+   },
+   {
+    "name": "computeReconciliation",
+    "exclusiveMB": 0.08,
+    "allMB": 0.08,
+    "targets": 1
+   },
+   {
+    "name": "publish",
+    "exclusiveMB": 0.08,
+    "allMB": 0.08,
+    "targets": 11
+   },
+   {
+    "name": "traceOptions",
+    "exclusiveMB": 0.08,
+    "allMB": 0.08,
+    "targets": 44
+   },
+   {
+    "name": "adapter",
+    "exclusiveMB": 0.08,
+    "allMB": 0.08,
+    "targets": 4
+   },
+   {
+    "name": "kernel",
+    "exclusiveMB": 0.07,
+    "allMB": 0.08,
+    "targets": 2
+   },
+   {
+    "name": "Parser",
+    "exclusiveMB": 0.07,
+    "allMB": 0.07,
+    "targets": 4
+   },
+   {
+    "name": "synthetic",
+    "exclusiveMB": 0.07,
+    "allMB": 0.07,
+    "targets": 1
+   },
+   {
+    "name": "messageEntries",
+    "exclusiveMB": 0.07,
+    "allMB": 0.07,
+    "targets": 1
+   },
+   {
+    "name": "traceError",
+    "exclusiveMB": 0.07,
+    "allMB": 0.07,
+    "targets": 45
+   },
+   {
+    "name": "optional",
+    "exclusiveMB": 0.07,
+    "allMB": 0.07,
+    "targets": 5
+   },
+   {
+    "name": "find",
+    "exclusiveMB": 0.06,
+    "allMB": 0.06,
+    "targets": 10
+   },
+   {
+    "name": "arity",
+    "exclusiveMB": 0.06,
+    "allMB": 0.06,
+    "targets": 157
+   },
+   {
+    "name": "read",
+    "exclusiveMB": 0.06,
+    "allMB": 0.06,
+    "targets": 24
+   },
+   {
+    "name": "capture",
+    "exclusiveMB": 0.06,
+    "allMB": 0.06,
+    "targets": 4
+   },
+   {
+    "name": "promotion",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 1
+   },
+   {
+    "name": "projectAdmitted",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 1
+   },
+   {
+    "name": "properties",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 258
+   },
+   {
+    "name": "operations",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 1
+   },
+   {
+    "name": "rows",
+    "exclusiveMB": 0.05,
+    "allMB": 0.06,
+    "targets": 7
+   },
+   {
+    "name": "commit",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 5
+   },
+   {
+    "name": "channel",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 154
+   },
+   {
+    "name": "PROTOCOLS",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 1
+   },
+   {
+    "name": "acquire",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 100
+   },
+   {
+    "name": "prepareRoutes",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 1
+   },
+   {
+    "name": "updateContextUsage",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 1
+   },
+   {
+    "name": "Event",
+    "exclusiveMB": 0.05,
+    "allMB": 0.06,
+    "targets": 30
+   },
+   {
+    "name": "jsx_parser_1",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 1
+   },
+   {
+    "name": "lineage",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 1
+   },
+   {
+    "name": "Definition",
+    "exclusiveMB": 0.05,
+    "allMB": 0.06,
+    "targets": 269
+   },
+   {
+    "name": "a",
+    "exclusiveMB": 0.04,
+    "allMB": 0.12,
+    "targets": 1152
+   },
+   {
+    "name": "parserExit",
+    "exclusiveMB": 0.04,
+    "allMB": 0.04,
+    "targets": 82
+   },
+   {
+    "name": "reconcilePhaseOnFigure",
+    "exclusiveMB": 0.04,
+    "allMB": 0.04,
+    "targets": 1
+   },
+   {
+    "name": "bodies",
+    "exclusiveMB": 0.04,
+    "allMB": 0.04,
+    "targets": 2
+   },
+   {
+    "name": "projectRequest",
+    "exclusiveMB": 0.04,
+    "allMB": 0.04,
+    "targets": 1
+   }
+  ],
+  "properties": [
+   {
+    "name": "bytePairEncodingCoreProcessor",
+    "exclusiveMB": 13.26,
+    "allMB": 13.26,
+    "targets": 1
+   },
+   {
+    "name": "bytePairStringRankEncoder",
+    "exclusiveMB": 13,
+    "allMB": 13,
+    "targets": 1
+   },
+   {
+    "name": "messageRefs",
+    "exclusiveMB": 9,
+    "allMB": 9,
+    "targets": 3
+   },
+   {
+    "name": "messages",
+    "exclusiveMB": 5.83,
+    "allMB": 5.84,
+    "targets": 36
+   },
+   {
+    "name": "outputAuthority",
+    "exclusiveMB": 4.99,
+    "allMB": 4.99,
+    "targets": 3
+   },
+   {
+    "name": "content",
+    "exclusiveMB": 4.61,
+    "allMB": 4.77,
+    "targets": 11495
+   },
+   {
+    "name": "records",
+    "exclusiveMB": 4.51,
+    "allMB": 4.52,
+    "targets": 445
+   },
+   {
+    "name": "icmPopulation",
+    "exclusiveMB": 4.5,
+    "allMB": 4.5,
+    "targets": 3
+   },
+   {
+    "name": "byRef",
+    "exclusiveMB": 4.5,
+    "allMB": 4.5,
+    "targets": 3
+   },
+   {
+    "name": "byRawId",
+    "exclusiveMB": 4.5,
+    "allMB": 4.5,
+    "targets": 3
+   },
+   {
+    "name": "seqByMessageId",
+    "exclusiveMB": 4.5,
+    "allMB": 4.5,
+    "targets": 3
+   },
+   {
+    "name": "stack",
+    "exclusiveMB": 3.66,
+    "allMB": 3.67,
+    "targets": 147
+   },
+   {
+    "name": "result",
+    "exclusiveMB": 3.07,
+    "allMB": 3.07,
+    "targets": 5027
+   },
+   {
+    "name": "value",
+    "exclusiveMB": 2.98,
+    "allMB": 14.52,
+    "targets": 6152
+   },
+   {
+    "name": "outputEffects",
+    "exclusiveMB": 2.84,
+    "allMB": 2.84,
+    "targets": 26
+   },
+   {
+    "name": "state",
+    "exclusiveMB": 2.53,
+    "allMB": 2.53,
+    "targets": 9013
+   },
+   {
+    "name": "fields",
+    "exclusiveMB": 1.82,
+    "allMB": 2.22,
+    "targets": 2365
+   },
+   {
+    "name": "variants",
+    "exclusiveMB": 1.64,
+    "allMB": 1.68,
+    "targets": 8919
+   },
+   {
+    "name": "~effect/Effect/args",
+    "exclusiveMB": 1.54,
+    "allMB": 2.33,
+    "targets": 6604
+   },
+   {
+    "name": "parts",
+    "exclusiveMB": 1.45,
+    "allMB": 1.45,
+    "targets": 3332
+   },
+   {
+    "name": "schema",
+    "exclusiveMB": 1.39,
+    "allMB": 1.88,
+    "targets": 3680
+   },
+   {
+    "name": "models",
+    "exclusiveMB": 1.38,
+    "allMB": 1.38,
+    "targets": 712
+   },
+   {
+    "name": "capabilities",
+    "exclusiveMB": 1.22,
+    "allMB": 1.24,
+    "targets": 8924
+   },
+   {
+    "name": "cost",
+    "exclusiveMB": 1.16,
+    "allMB": 1.18,
+    "targets": 8934
+   },
+   {
+    "name": "settings",
+    "exclusiveMB": 1.09,
+    "allMB": 1.1,
+    "targets": 24651
+   },
+   {
+    "name": "revisions",
+    "exclusiveMB": 1.09,
+    "allMB": 1.09,
+    "targets": 2174
+   },
+   {
+    "name": "disposition",
+    "exclusiveMB": 1.02,
+    "allMB": 1.03,
+    "targets": 25578
+   },
+   {
+    "name": "members",
+    "exclusiveMB": 0.94,
+    "allMB": 0.94,
+    "targets": 2879
+   },
+   {
+    "name": "id",
+    "exclusiveMB": 0.86,
+    "allMB": 1.13,
+    "targets": 27984
+   },
+   {
+    "name": "prototype",
+    "exclusiveMB": 0.82,
+    "allMB": 1.66,
+    "targets": 2934
+   },
+   {
+    "name": "time",
+    "exclusiveMB": 0.75,
+    "allMB": 0.76,
+    "targets": 14362
+   },
+   {
+    "name": "callId",
+    "exclusiveMB": 0.73,
+    "allMB": 0.74,
+    "targets": 27803
+   },
+   {
+    "name": "bpe_ranks",
+    "exclusiveMB": 0.66,
+    "allMB": 0.66,
+    "targets": 1
+   },
+   {
+    "name": "metadata",
+    "exclusiveMB": 0.59,
+    "allMB": 0.6,
+    "targets": 10020
+   },
+   {
+    "name": "tokenFormId",
+    "exclusiveMB": 0.58,
+    "allMB": 0.58,
+    "targets": 2946
+   },
+   {
+    "name": "outputs",
+    "exclusiveMB": 0.58,
+    "allMB": 0.58,
+    "targets": 4
+   },
+   {
+    "name": "input",
+    "exclusiveMB": 0.56,
+    "allMB": 0.95,
+    "targets": 13509
+   },
+   {
+    "name": "ast",
+    "exclusiveMB": 0.5,
+    "allMB": 1.85,
+    "targets": 12808
+   },
+   {
+    "name": "finalizer",
+    "exclusiveMB": 0.47,
+    "allMB": 1,
+    "targets": 2689
+   },
+   {
+    "name": "addresses",
+    "exclusiveMB": 0.47,
+    "allMB": 0.47,
+    "targets": 3
+   },
+   {
+    "name": "finalizerKey",
+    "exclusiveMB": 0.46,
+    "allMB": 0.78,
+    "targets": 3305
+   },
+   {
+    "name": "transform",
+    "exclusiveMB": 0.45,
+    "allMB": 0.52,
+    "targets": 4308
+   },
+   {
+    "name": "to",
+    "exclusiveMB": 0.45,
+    "allMB": 0.66,
+    "targets": 3127
+   },
+   {
+    "name": "",
+    "exclusiveMB": 0.45,
+    "allMB": 0.45,
+    "targets": 14593
+   },
+   {
+    "name": "name",
+    "exclusiveMB": 0.44,
+    "allMB": 0.53,
+    "targets": 17943
+   },
+   {
+    "name": "base",
+    "exclusiveMB": 0.44,
+    "allMB": 0.62,
+    "targets": 486
+   },
+   {
+    "name": "finalizers",
+    "exclusiveMB": 0.43,
+    "allMB": 0.43,
+    "targets": 1432
+   },
+   {
+    "name": "propertySignatures",
+    "exclusiveMB": 0.43,
+    "allMB": 0.48,
+    "targets": 4639
+   },
+   {
+    "name": "output",
+    "exclusiveMB": 0.42,
+    "allMB": 8.7,
+    "targets": 12084
+   },
+   {
+    "name": "_zod",
+    "exclusiveMB": 0.42,
+    "allMB": 0.42,
+    "targets": 188
+   },
+   {
+    "name": "limit",
+    "exclusiveMB": 0.41,
+    "allMB": 0.42,
+    "targets": 8960
+   },
+   {
+    "name": "run",
+    "exclusiveMB": 0.41,
+    "allMB": 0.54,
+    "targets": 790
+   },
+   {
+    "name": "build",
+    "exclusiveMB": 0.41,
+    "allMB": 0.41,
+    "targets": 982
+   },
+   {
+    "name": "modelID",
+    "exclusiveMB": 0.4,
+    "allMB": 0.41,
+    "targets": 8442
+   },
+   {
+    "name": "def",
+    "exclusiveMB": 0.37,
+    "allMB": 0.5,
+    "targets": 175
+   },
+   {
+    "name": "_def",
+    "exclusiveMB": 0.37,
+    "allMB": 0.5,
+    "targets": 155
+   },
+   {
+    "name": "info",
+    "exclusiveMB": 0.37,
+    "allMB": 0.43,
+    "targets": 3574
+   },
+   {
+    "name": "innerType",
+    "exclusiveMB": 0.36,
+    "allMB": 0.38,
+    "targets": 40
+   },
+   {
+    "name": "presentationCoordinate",
+    "exclusiveMB": 0.35,
+    "allMB": 0.35,
+    "targets": 3
+   },
+   {
+    "name": "indexById",
+    "exclusiveMB": 0.35,
+    "allMB": 0.35,
+    "targets": 3
+   },
+   {
+    "name": "canonicalIndices",
+    "exclusiveMB": 0.35,
+    "allMB": 0.35,
+    "targets": 3
+   },
+   {
+    "name": "effect",
+    "exclusiveMB": 0.32,
+    "allMB": 0.41,
+    "targets": 899
+   },
+   {
+    "name": "deferred",
+    "exclusiveMB": 0.32,
+    "allMB": 0.32,
+    "targets": 898
+   },
+   {
+    "name": "cache",
+    "exclusiveMB": 0.31,
+    "allMB": 0.32,
+    "targets": 9981
+   },
+   {
+    "name": "encoding",
+    "exclusiveMB": 0.31,
+    "allMB": 0.31,
+    "targets": 2479
+   },
+   {
+    "name": "steps",
+    "exclusiveMB": 0.3,
+    "allMB": 0.3,
+    "targets": 174
+   },
+   {
+    "name": "_flat",
+    "exclusiveMB": 0.28,
+    "allMB": 0.29,
+    "targets": 284
+   },
+   {
+    "name": "type",
+    "exclusiveMB": 0.27,
+    "allMB": 1.24,
+    "targets": 16003
+   },
+   {
+    "name": "parameters",
+    "exclusiveMB": 0.26,
+    "allMB": 0.26,
+    "targets": 2950
+   },
+   {
+    "name": "_stack",
+    "exclusiveMB": 0.26,
+    "allMB": 0.26,
+    "targets": 120
+   },
+   {
+    "name": "target",
+    "exclusiveMB": 0.25,
+    "allMB": 0.25,
+    "targets": 2340
+   },
+   {
+    "name": "scope",
+    "exclusiveMB": 0.24,
+    "allMB": 0.49,
+    "targets": 885
+   },
+   {
+    "name": "authoredKey",
+    "exclusiveMB": 0.22,
+    "allMB": 0.22,
+    "targets": 2197
+   },
+   {
+    "name": "context",
+    "exclusiveMB": 0.21,
+    "allMB": 0.27,
+    "targets": 2220
+   },
+   {
+    "name": "parse",
+    "exclusiveMB": 0.2,
+    "allMB": 0.2,
+    "targets": 374
+   },
+   {
+    "name": "transformation",
+    "exclusiveMB": 0.19,
+    "allMB": 0.22,
+    "targets": 2332
+   },
+   {
+    "name": "from",
+    "exclusiveMB": 0.18,
+    "allMB": 0.21,
+    "targets": 1297
+   },
+   {
+    "name": "cachedBreakLinesWithSpaces",
+    "exclusiveMB": 0.17,
+    "allMB": 0.17,
+    "targets": 1
+   },
+   {
+    "name": "properties",
+    "exclusiveMB": 0.16,
+    "allMB": 0.17,
+    "targets": 268
+   },
+   {
+    "name": "text",
+    "exclusiveMB": 0.16,
+    "allMB": 4.37,
+    "targets": 6757
+   }
+  ],
+  "top": [
+   {
+    "MB": 23.45,
+    "selfKB": 8006,
+    "node": "ModuleRecord",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord"
+   },
+   {
+    "MB": 15.64,
+    "selfKB": 0.1,
+    "node": "JSModuleEnvironment",
+    "idom": "ModuleRecord",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment"
+   },
+   {
+    "MB": 15.64,
+    "selfKB": 16010.8,
+    "node": "string",
+    "idom": "JSModuleEnvironment",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment var starDefault→string"
+   },
+   {
+    "MB": 13.5,
+    "selfKB": 0.6,
+    "node": "Object",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object"
+   },
+   {
+    "MB": 13.27,
+    "selfKB": 3,
+    "node": "ModuleRecord",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRecord ~→ModuleRecord"
+   },
+   {
+    "MB": 13.27,
+    "selfKB": 0.2,
+    "node": "JSModuleEnvironment",
+    "idom": "ModuleRecord",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRecord ~→ModuleRecord ~→JSModuleEnvironment"
+   },
+   {
+    "MB": 13.27,
+    "selfKB": 0.2,
+    "node": "GptEncoding",
+    "idom": "JSModuleEnvironment",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRecord ~→ModuleRecord ~→JSModuleEnvironment var starDefault→GptEncoding"
+   },
+   {
+    "MB": 13.26,
+    "selfKB": 0.1,
+    "node": "BytePairEncodingCore",
+    "idom": "GptEncoding",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRecord ~→ModuleRecord ~→JSModuleEnvironment var starDefault→GptEncoding .bytePairEncodingCoreProcessor→BytePairEncodingCore"
+   },
+   {
+    "MB": 13,
+    "selfKB": 0,
+    "node": "Map",
+    "idom": "BytePairEncodingCore",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRecord ~→ModuleRecord ~→JSModuleEnvironment var starDefault→GptEncoding .bytePairEncodingCoreProcessor→BytePairEncodingCore .bytePairStringRankEncoder→Map"
+   },
+   {
+    "MB": 13,
+    "selfKB": 13312.1,
+    "node": "Cell Butterfly",
+    "idom": "Map",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRecord ~→ModuleRecord ~→JSModuleEnvironment var starDefault→GptEncoding .bytePairEncodingCoreProcessor→BytePairEncodingCore .bytePairStringRankEncoder→Map ~→Cell Butterfly"
+   },
+   {
+    "MB": 11.06,
+    "selfKB": 0,
+    "node": "WebAssembly.Memory",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→FunctionCodeBlock ~→WebAssembly.Instance ~→WebAssembly.Memory"
+   },
+   {
+    "MB": 11.06,
+    "selfKB": 11328.1,
+    "node": "ArrayBuffer",
+    "idom": "WebAssembly.Memory",
+    "path": "→<root> ~→FunctionCodeBlock ~→WebAssembly.Instance ~→WebAssembly.Memory ~→ArrayBuffer"
+   },
+   {
+    "MB": 7.65,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "⟨super⟩",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object"
+   },
+   {
+    "MB": 6.5,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .messageRefs→Object"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "Function",
+    "idom": "Object",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "JSLexicalEnvironment",
+    "idom": "Function",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "JSLexicalEnvironment",
+    "idom": "JSLexicalEnvironment",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "Function",
+    "idom": "JSLexicalEnvironment",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "JSLexicalEnvironment",
+    "idom": "Function",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "JSLexicalEnvironment",
+    "idom": "JSLexicalEnvironment",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "JSLexicalEnvironment",
+    "idom": "JSLexicalEnvironment",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "Arguments",
+    "idom": "JSLexicalEnvironment",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0.1,
+    "node": "Object",
+    "idom": "Arguments",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments [0]→Object"
+   },
+   {
+    "MB": 3.48,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .outputAuthority→Object"
+   },
+   {
+    "MB": 3.26,
+    "selfKB": 0,
+    "node": "Array",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .outputAuthority→Object .records→Array"
+   },
+   {
+    "MB": 3.25,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .icmPopulation→Object"
+   },
+   {
+    "MB": 3.25,
+    "selfKB": 0,
+    "node": "Map",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .messageRefs→Object .byRawId→Map"
+   },
+   {
+    "MB": 3.25,
+    "selfKB": 0,
+    "node": "Map",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .messageRefs→Object .byRef→Map"
+   },
+   {
+    "MB": 3.25,
+    "selfKB": 0,
+    "node": "Map",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .icmPopulation→Object .seqByMessageId→Map"
+   },
+   {
+    "MB": 3.25,
+    "selfKB": 3328.1,
+    "node": "Cell Butterfly",
+    "idom": "Map",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .messageRefs→Object .byRawId→Map ~→Cell Butterfly"
+   },
+   {
+    "MB": 3.25,
+    "selfKB": 3328.1,
+    "node": "Cell Butterfly",
+    "idom": "Map",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .messageRefs→Object .byRef→Map ~→Cell Butterfly"
+   },
+   {
+    "MB": 3.25,
+    "selfKB": 3328.1,
+    "node": "Cell Butterfly",
+    "idom": "Map",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .icmPopulation→Object .seqByMessageId→Map ~→Cell Butterfly"
+   },
+   {
+    "MB": 2.96,
+    "selfKB": 0.1,
+    "node": "LLMRequest",
+    "idom": "Object",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments [0]→Object .prepared→Object .request→LLMRequest"
+   },
+   {
+    "MB": 2.96,
+    "selfKB": 0,
+    "node": "Array",
+    "idom": "LLMRequest",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments [0]→Object .prepared→Object .request→LLMRequest .messages→Array"
+   },
+   {
+    "MB": 2.94,
+    "selfKB": 0,
+    "node": "WebAssembly.Memory",
+    "idom": "⟨super⟩",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .exports→Object .memory→WebAssembly.Memory"
+   },
+   {
+    "MB": 2.94,
+    "selfKB": 3008.1,
+    "node": "ArrayBuffer",
+    "idom": "WebAssembly.Memory",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .exports→Object .memory→WebAssembly.Memory ~→ArrayBuffer"
+   },
+   {
+    "MB": 2.85,
+    "selfKB": 0.6,
+    "node": "Object",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object"
+   },
+   {
+    "MB": 2.81,
+    "selfKB": 2877.2,
+    "node": "ModuleRecord",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord"
+   },
+   {
+    "MB": 2.77,
+    "selfKB": 20.4,
+    "node": "JSModuleEnvironment",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→FunctionCodeBlock ~→JSModuleEnvironment"
+   },
+   {
+    "MB": 2.73,
+    "selfKB": 0.6,
+    "node": "Object",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object"
+   },
+   {
+    "MB": 2.25,
+    "selfKB": 2308.5,
+    "node": "ModuleRecord",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRecord"
+   },
+   {
+    "MB": 1.8,
+    "selfKB": 1843.1,
+    "node": "UnlinkedModuleProgramCodeBlock",
+    "idom": "<root>",
+    "path": "→<root> ~→UnlinkedModuleProgramCodeBlock"
+   },
+   {
+    "MB": 1.25,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .messageRefs→Object"
+   },
+   {
+    "MB": 1.25,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .messageRefs→Object"
+   },
+   {
+    "MB": 1.19,
+    "selfKB": 0.1,
+    "node": "Object",
+    "idom": "<root>",
+    "path": "→<root> ~→Object"
+   },
+   {
+    "MB": 1.08,
+    "selfKB": 0.1,
+    "node": "Object",
+    "idom": "<root>",
+    "path": "→<root> ~→Object"
+   },
+   {
+    "MB": 1.03,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "Object",
+    "path": "→<root> ~→Object .request→Object .view→Object"
+   },
+   {
+    "MB": 0.94,
+    "selfKB": 0.1,
+    "node": "Object",
+    "idom": "<root>",
+    "path": "→<root> ~→Object"
+   },
+   {
+    "MB": 0.91,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "Object",
+    "path": "→<root> ~→Object .frame→Object .view→Object"
+   },
+   {
+    "MB": 0.78,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "Object",
+    "path": "→<root> ~→Object .request→Object .view→Object"
+   },
+   {
+    "MB": 0.76,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .outputAuthority→Object"
+   },
+   {
+    "MB": 0.75,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .outputAuthority→Object"
+   },
+   {
+    "MB": 0.74,
+    "selfKB": 0.1,
+    "node": "Object",
+    "idom": "Object",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .parent→Object .parent→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments [0]→Object .loaded→Object"
+   },
+   {
+    "MB": 0.73,
+    "selfKB": 0,
+    "node": "Array",
+    "idom": "Object",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .parent→Object .parent→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments [0]→Object .loaded→Object .messages→Array"
+   },
+   {
+    "MB": 0.71,
+    "selfKB": 0,
+    "node": "Array",
+    "idom": "Object",
+    "path": "→<root> ~→Object .request→Object .view→Object .messages→Array"
+   },
+   {
+    "MB": 0.67,
+    "selfKB": 0.1,
+    "node": "Object",
+    "idom": "⟨super⟩",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Module(Module (CommonJS)) ~→Module(Module (CommonJS)) .exports→Object"
+   },
+   {
+    "MB": 0.66,
+    "selfKB": 0,
+    "node": "Array",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→FunctionCodeBlock ~→JSModuleEnvironment var bundledCache→Array"
+   },
+   {
+    "MB": 0.66,
+    "selfKB": 680,
+    "node": "string",
+    "idom": "Object",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Module(Module (CommonJS)) ~→Module(Module (CommonJS)) .exports→Object .bpe_ranks→string"
+   },
+   {
+    "MB": 0.63,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .icmPopulation→Object"
+   },
+   {
+    "MB": 0.63,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .icmPopulation→Object"
+   },
+   {
+    "MB": 0.63,
+    "selfKB": 0,
+    "node": "Map",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .icmPopulation→Object .seqByMessageId→Map"
+   },
+   {
+    "MB": 0.63,
+    "selfKB": 0,
+    "node": "Map",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .messageRefs→Object .byRef→Map"
+   },
+   {
+    "MB": 0.63,
+    "selfKB": 0,
+    "node": "Map",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .messageRefs→Object .byRawId→Map"
+   },
+   {
+    "MB": 0.63,
+    "selfKB": 0,
+    "node": "Map",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .messageRefs→Object .byRef→Map"
+   },
+   {
+    "MB": 0.63,
+    "selfKB": 0,
+    "node": "Map",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .messageRefs→Object .byRawId→Map"
+   },
+   {
+    "MB": 0.63,
+    "selfKB": 0,
+    "node": "Map",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .icmPopulation→Object .seqByMessageId→Map"
+   },
+   {
+    "MB": 0.63,
+    "selfKB": 640.1,
+    "node": "Cell Butterfly",
+    "idom": "Map",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .icmPopulation→Object .seqByMessageId→Map ~→Cell Butterfly"
+   },
+   {
+    "MB": 0.63,
+    "selfKB": 640.1,
+    "node": "Cell Butterfly",
+    "idom": "Map",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .messageRefs→Object .byRef→Map ~→Cell Butterfly"
+   },
+   {
+    "MB": 0.63,
+    "selfKB": 640.1,
+    "node": "Cell Butterfly",
+    "idom": "Map",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .messageRefs→Object .byRawId→Map ~→Cell Butterfly"
+   },
+   {
+    "MB": 0.63,
+    "selfKB": 640.1,
+    "node": "Cell Butterfly",
+    "idom": "Map",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .messageRefs→Object .byRef→Map ~→Cell Butterfly"
+   },
+   {
+    "MB": 0.63,
+    "selfKB": 640.1,
+    "node": "Cell Butterfly",
+    "idom": "Map",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .messageRefs→Object .byRawId→Map ~→Cell Butterfly"
+   },
+   {
+    "MB": 0.63,
+    "selfKB": 640.1,
+    "node": "Cell Butterfly",
+    "idom": "Map",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .icmPopulation→Object .seqByMessageId→Map ~→Cell Butterfly"
+   },
+   {
+    "MB": 0.6,
+    "selfKB": 0,
+    "node": "Array",
+    "idom": "Object",
+    "path": "→<root> ~→Object .frame→Object .view→Object .messages→Array"
+   },
+   {
+    "MB": 0.58,
+    "selfKB": 0,
+    "node": "Array",
+    "idom": "Object",
+    "path": "→<root> ~→Object .request→Object .view→Object .messages→Array"
+   },
+   {
+    "MB": 0.58,
+    "selfKB": 0,
+    "node": "Array",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .outputAuthority→Object .records→Array"
+   },
+   {
+    "MB": 0.57,
+    "selfKB": 0,
+    "node": "Array",
+    "idom": "Object",
+    "path": "→<root> ~→Function ~→JSLexicalEnvironment var state→Object .outputAuthority→Object .records→Array"
+   },
+   {
+    "MB": 0.47,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "⟨super⟩",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var steps→Object .attempt→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.47,
+    "selfKB": 0.3,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var steps→Object .attempt→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock"
+   },
+   {
+    "MB": 0.47,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "FunctionCodeBlock",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var steps→Object .attempt→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.47,
+    "selfKB": 46.8,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var steps→Object .attempt→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock"
+   }
+  ]
+ },
+ "analysisMs": 5409
+}

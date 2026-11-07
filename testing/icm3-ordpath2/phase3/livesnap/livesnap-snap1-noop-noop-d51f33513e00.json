@@ -1,0 +1,2105 @@
+{
+ "heapSize": 105654055,
+ "objectCount": 891189,
+ "extraMemorySize": 57413703,
+ "topTypes": [
+  [
+   "Object",
+   267885
+  ],
+  [
+   "string",
+   115652
+  ],
+  [
+   "Function",
+   87649
+  ],
+  [
+   "Array",
+   75820
+  ],
+  [
+   "JSLexicalEnvironment",
+   44933
+  ],
+  [
+   "SparseArrayValueMap",
+   32706
+  ],
+  [
+   "Structure",
+   25851
+  ],
+  [
+   "UnlinkedFunctionExecutable",
+   25060
+  ],
+  [
+   "FunctionExecutable",
+   22987
+  ],
+  [
+   "SymbolTable",
+   11664
+  ],
+  [
+   "Cell Butterfly",
+   11160
+  ],
+  [
+   "UnlinkedFunctionCodeBlock",
+   6645
+  ],
+  [
+   "Map",
+   5706
+  ],
+  [
+   "FunctionRareData",
+   4870
+  ],
+  [
+   "Promise",
+   4420
+  ],
+  [
+   "FunctionCodeBlock",
+   4363
+  ],
+  [
+   "StructureRareData",
+   4316
+  ],
+  [
+   "PropertyTable",
+   1761
+  ],
+  [
+   "GeneratorFunction",
+   1623
+  ],
+  [
+   "Set",
+   1538
+  ],
+  [
+   "GetterSetter",
+   1527
+  ],
+  [
+   "JSModuleEnvironment",
+   1469
+  ],
+  [
+   "JSSourceCode",
+   1469
+  ],
+  [
+   "ModuleRecord",
+   1469
+  ],
+  [
+   "ModuleRegistryEntry",
+   1469
+  ],
+  [
+   "UnlinkedModuleProgramCodeBlock",
+   1426
+  ],
+  [
+   "NativeExecutable",
+   1367
+  ],
+  [
+   "ModuleProgramExecutable",
+   1227
+  ],
+  [
+   "Error",
+   1106
+  ],
+  [
+   "RegExp",
+   940
+  ],
+  [
+   "ModuleNamespaceObject",
+   767
+  ],
+  [
+   "symbol",
+   529
+  ],
+  [
+   "StructureChain",
+   283
+  ],
+  [
+   "AsyncFunction",
+   220
+  ],
+  [
+   "BigInt",
+   144
+  ],
+  [
+   "Arguments",
+   128
+  ],
+  [
+   "Module",
+   125
+  ],
+  [
+   "CustomGetterSetter",
+   123
+  ],
+  [
+   "UnlinkedProgramCodeBlock",
+   122
+  ],
+  [
+   "DOMAttributeGetterSetter",
+   119
+  ]
+ ],
+ "analysis": {
+  "nodes": 727746,
+  "edges": 2424960,
+  "rounds": 6,
+  "fromRootNodes": 593788,
+  "orphanRoots": 14925,
+  "totalMB": 100.5,
+  "rootMB": 3.4,
+  "orphanShapes": [
+   {
+    "shape": "orphan Object{name,parent,stack}",
+    "MB": 7.66,
+    "roots": 1
+   },
+   {
+    "shape": "root FunctionCodeBlock{}",
+    "MB": 2.3,
+    "roots": 641
+   },
+   {
+    "shape": "orphan Function{}",
+    "MB": 1.41,
+    "roots": 4507
+   },
+   {
+    "shape": "orphan Object{models,provider}",
+    "MB": 0.79,
+    "roots": 230
+   },
+   {
+    "shape": "root UnlinkedModuleProgramCodeBlock{}",
+    "MB": 0.26,
+    "roots": 190
+   },
+   {
+    "shape": "orphan Map{}",
+    "MB": 0.24,
+    "roots": 975
+   },
+   {
+    "shape": "root Union{_tag,types,~effect/Schema}",
+    "MB": 0.13,
+    "roots": 1248
+   },
+   {
+    "shape": "orphan Object{iterator}",
+    "MB": 0.13,
+    "roots": 1
+   },
+   {
+    "shape": "orphan Object{}",
+    "MB": 0.13,
+    "roots": 2165
+   },
+   {
+    "shape": "orphan Array{}",
+    "MB": 0.12,
+    "roots": 592
+   },
+   {
+    "shape": "orphan ToolDefinition{description,inputSchema,name,outputSchema,type}",
+    "MB": 0.12,
+    "roots": 65
+   },
+   {
+    "shape": "root Objects{_tag,indexSignatures,propertySignatures,~effect/Schema}",
+    "MB": 0.09,
+    "roots": 602
+   },
+   {
+    "shape": "root Objects{_tag,annotations,indexSignatures,propertySignatures,~effect/Schema}",
+    "MB": 0.09,
+    "roots": 444
+   },
+   {
+    "shape": "orphan string{}",
+    "MB": 0.09,
+    "roots": 3557
+   },
+   {
+    "shape": "orphan Set{}",
+    "MB": 0.08,
+    "roots": 291
+   },
+   {
+    "shape": "root Array{}",
+    "MB": 0.07,
+    "roots": 2
+   },
+   {
+    "shape": "root Map{}",
+    "MB": 0.07,
+    "roots": 233
+   },
+   {
+    "shape": "root ArrayBuffer{}",
+    "MB": 0.06,
+    "roots": 4
+   },
+   {
+    "shape": "orphan Object{row}",
+    "MB": 0.06,
+    "roots": 1970
+   },
+   {
+    "shape": "orphan Object{capabilities,cost,family,id,limit,modelID,name,package,providerID,settings,status,time,type,variants}",
+    "MB": 0.05,
+    "roots": 52
+   },
+   {
+    "shape": "orphan Object{drain}",
+    "MB": 0.04,
+    "roots": 1
+   },
+   {
+    "shape": "root Function(Schema){,ast,schema}",
+    "MB": 0.04,
+    "roots": 156
+   },
+   {
+    "shape": "orphan Object{encoding,schemas}",
+    "MB": 0.04,
+    "roots": 59
+   },
+   {
+    "shape": "orphan Map{add,clear,delete,set}",
+    "MB": 0.03,
+    "roots": 4
+   },
+   {
+    "shape": "root InterpretedEntry{ast,cachedDecodeEffect}",
+    "MB": 0.03,
+    "roots": 495
+   },
+   {
+    "shape": "orphan FunctionCodeBlock{}",
+    "MB": 0.02,
+    "roots": 7
+   },
+   {
+    "shape": "root Arrays{_tag,elements,rest,~effect/Schema}",
+    "MB": 0.02,
+    "roots": 199
+   },
+   {
+    "shape": "root Union{_tag,context,types,~effect/Schema}",
+    "MB": 0.02,
+    "roots": 326
+   },
+   {
+    "shape": "orphan Object{description,execute,id,input,name,options,output}",
+    "MB": 0.02,
+    "roots": 65
+   },
+   {
+    "shape": "orphan Object{attach,create,get,list,remove,update,write}",
+    "MB": 0.02,
+    "roots": 1
+   },
+   {
+    "shape": "root UnlinkedProgramCodeBlock{}",
+    "MB": 0.01,
+    "roots": 11
+   },
+   {
+    "shape": "orphan Object{find,list,read,write}",
+    "MB": 0.01,
+    "roots": 2
+   },
+   {
+    "shape": "root Declaration{_tag,annotations,encodingRun,run,typeParameters,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 112
+   },
+   {
+    "shape": "orphan Object{resolve,resolveDecision,resolveImage,resolveModel}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "orphan Module(Module (CommonJS)){dirname,exports,filename,id,require}",
+    "MB": 0.01,
+    "roots": 9
+   },
+   {
+    "shape": "orphan Statement{#raw,all,get,iterate,raw,run,values}",
+    "MB": 0.01,
+    "roots": 20
+   },
+   {
+    "shape": "orphan Function(resolve){}",
+    "MB": 0.01,
+    "roots": 4
+   },
+   {
+    "shape": "root Objects{_tag,encoding,indexSignatures,propertySignatures,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 66
+   },
+   {
+    "shape": "orphan Object{n}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "orphan Object{access,chmod,chown,copy,copyFile,exists,glob,link,lstat,makeDirectory,makeTempDirectory,makeTempDirectoryScoped,makeTempFile,makeTempFileScoped,…}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "root Union{_tag,annotations,context,types,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 115
+   },
+   {
+    "shape": "root InterpretedEntry{ast,cachedMakeEffect}",
+    "MB": 0.01,
+    "roots": 178
+   },
+   {
+    "shape": "root Objects{_tag,context,encoding,indexSignatures,propertySignatures,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 52
+   },
+   {
+    "shape": "root StrongRootBlock{}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "root Union{_tag,context,encoding,types,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 50
+   },
+   {
+    "shape": "root Union{_tag,annotations,types,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 63
+   },
+   {
+    "shape": "orphan Object{connect,create,destroy,provision}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "root String{_tag,context,encoding,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 47
+   },
+   {
+    "shape": "root Objects{_tag,annotations,context,indexSignatures,propertySignatures,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 91
+   },
+   {
+    "shape": "root Objects{_tag,context,indexSignatures,propertySignatures,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 96
+   },
+   {
+    "shape": "orphan Object{active,due,id,plan,samples,script,turns}",
+    "MB": 0.01,
+    "roots": 2
+   },
+   {
+    "shape": "orphan Object{authorizeExternal,authorizeRead,resolve}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "root String{_tag,context,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 96
+   },
+   {
+    "shape": "orphan Object{o,v}",
+    "MB": 0.01,
+    "roots": 60
+   },
+   {
+    "shape": "orphan Object{CHAR_0,CHAR_9,CHAR_AMPERSAND,CHAR_ASTERISK,CHAR_AT,CHAR_BACKSLASH,CHAR_BACKTICK,CHAR_CARRIAGE_RETURN,CHAR_CIRCUMFLEX_ACCENT,CHAR_COLON,CHAR_COMMA,CHAR_DOLLAR,CHAR_DOT,CHAR_DOUBLE_QUOTE,…}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "orphan Object{models,session}",
+    "MB": 0.01,
+    "roots": 1
+   },
+   {
+    "shape": "root Number{_tag,checks,context,encoding,~effect/Schema}",
+    "MB": 0.01,
+    "roots": 33
+   },
+   {
+    "shape": "root Declaration{_tag,annotations,encoding,run,typeParameters,~effect/Schema}",
+    "MB": 0,
+    "roots": 16
+   },
+   {
+    "shape": "root Boolean{_tag,context,encoding,~effect/Schema}",
+    "MB": 0,
+    "roots": 28
+   },
+   {
+    "shape": "orphan Object{authorize,integrationID,method,refresh}",
+    "MB": 0,
+    "roots": 5
+   },
+   {
+    "shape": "orphan Object{activation,plugin}",
+    "MB": 0,
+    "roots": 98
+   },
+   {
+    "shape": "orphan Object{authorize,integrationID,label,method,refresh}",
+    "MB": 0,
+    "roots": 3
+   },
+   {
+    "shape": "root Number{_tag,checks,context,~effect/Schema}",
+    "MB": 0,
+    "roots": 61
+   },
+   {
+    "shape": "root Structure(Object){}",
+    "MB": 0,
+    "roots": 9
+   },
+   {
+    "shape": "root Arrays{_tag,context,elements,rest,~effect/Schema}",
+    "MB": 0,
+    "roots": 52
+   },
+   {
+    "shape": "orphan Function(Service){error,prototype,stack,~effect/http-api/HttpApiMiddleware}",
+    "MB": 0,
+    "roots": 2
+   },
+   {
+    "shape": "orphan Object{capabilities,compatibility,cost,family,id,limit,modelID,name,providerID,settings,status,time,type,variants}",
+    "MB": 0,
+    "roots": 23
+   },
+   {
+    "shape": "root Arrays{_tag,context,elements,encoding,rest,~effect/Schema}",
+    "MB": 0,
+    "roots": 19
+   },
+   {
+    "shape": "root Boolean{_tag,context,~effect/Schema}",
+    "MB": 0,
+    "roots": 46
+   },
+   {
+    "shape": "root Object{model,provider}",
+    "MB": 0,
+    "roots": 83
+   },
+   {
+    "shape": "orphan Object{notifications}",
+    "MB": 0,
+    "roots": 1
+   },
+   {
+    "shape": "root Object{catalog,execute}",
+    "MB": 0,
+    "roots": 1
+   },
+   {
+    "shape": "root InterpretedEntry{ast,cachedDecodeEffect,cachedMakeEffect}",
+    "MB": 0,
+    "roots": 53
+   },
+   {
+    "shape": "orphan Object{get}",
+    "MB": 0,
+    "roots": 1
+   },
+   {
+    "shape": "orphan Object{capabilities,cost,family,id,limit,modelID,name,package,providerID,status,time,type,variants}",
+    "MB": 0,
+    "roots": 32
+   },
+   {
+    "shape": "orphan Object{allows,ask,assert,assertNotDenied,close,forSession,get,list,reply}",
+    "MB": 0,
+    "roots": 1
+   },
+   {
+    "shape": "orphan Object{description,execute,id,input,name,options}",
+    "MB": 0,
+    "roots": 1
+   },
+   {
+    "shape": "root Objects{_tag,annotations,context,encoding,indexSignatures,propertySignatures,~effect/Schema}",
+    "MB": 0,
+    "roots": 13
+   },
+   {
+    "shape": "root RegExp{}",
+    "MB": 0,
+    "roots": 3
+   },
+   {
+    "shape": "orphan Object{description,id,mode,name,permissions,request}",
+    "MB": 0,
+    "roots": 3
+   }
+  ],
+  "variables": [
+   {
+    "name": "starDefault",
+    "exclusiveMB": 15.84,
+    "allMB": 15.97,
+    "targets": 88
+   },
+   {
+    "name": "stack",
+    "exclusiveMB": 3.74,
+    "allMB": 3.74,
+    "targets": 1081
+   },
+   {
+    "name": "arguments",
+    "exclusiveMB": 3.53,
+    "allMB": 3.53,
+    "targets": 122
+   },
+   {
+    "name": "body",
+    "exclusiveMB": 2.57,
+    "allMB": 2.57,
+    "targets": 2982
+   },
+   {
+    "name": "defError",
+    "exclusiveMB": 1.14,
+    "allMB": 1.14,
+    "targets": 962
+   },
+   {
+    "name": "cache",
+    "exclusiveMB": 1,
+    "allMB": 1.03,
+    "targets": 39
+   },
+   {
+    "name": "child",
+    "exclusiveMB": 0.71,
+    "allMB": 1.71,
+    "targets": 4188
+   },
+   {
+    "name": "build",
+    "exclusiveMB": 0.65,
+    "allMB": 0.65,
+    "targets": 2437
+   },
+   {
+    "name": "entry",
+    "exclusiveMB": 0.57,
+    "allMB": 0.58,
+    "targets": 842
+   },
+   {
+    "name": "input",
+    "exclusiveMB": 0.39,
+    "allMB": 0.42,
+    "targets": 226
+   },
+   {
+    "name": "value",
+    "exclusiveMB": 0.35,
+    "allMB": 0.37,
+    "targets": 2126
+   },
+   {
+    "name": "cases",
+    "exclusiveMB": 0.33,
+    "allMB": 0.33,
+    "targets": 26
+   },
+   {
+    "name": "createLLMEventPublisher",
+    "exclusiveMB": 0.33,
+    "allMB": 0.33,
+    "targets": 1
+   },
+   {
+    "name": "self",
+    "exclusiveMB": 0.23,
+    "allMB": 1.19,
+    "targets": 2027
+   },
+   {
+    "name": "f",
+    "exclusiveMB": 0.2,
+    "allMB": 0.4,
+    "targets": 965
+   },
+   {
+    "name": "lowerMessages",
+    "exclusiveMB": 0.15,
+    "allMB": 0.15,
+    "targets": 7
+   },
+   {
+    "name": "ClientApi",
+    "exclusiveMB": 0.15,
+    "allMB": 0.15,
+    "targets": 1
+   },
+   {
+    "name": "resolve",
+    "exclusiveMB": 0.14,
+    "allMB": 0.15,
+    "targets": 32
+   },
+   {
+    "name": "context",
+    "exclusiveMB": 0.14,
+    "allMB": 0.21,
+    "targets": 132
+   },
+   {
+    "name": "parser",
+    "exclusiveMB": 0.14,
+    "allMB": 0.19,
+    "targets": 1015
+   },
+   {
+    "name": "definitionStack",
+    "exclusiveMB": 0.14,
+    "allMB": 0.15,
+    "targets": 962
+   },
+   {
+    "name": "options",
+    "exclusiveMB": 0.14,
+    "allMB": 0.14,
+    "targets": 383
+   },
+   {
+    "name": "ctx",
+    "exclusiveMB": 0.12,
+    "allMB": 0.23,
+    "targets": 95
+   },
+   {
+    "name": "callError",
+    "exclusiveMB": 0.11,
+    "allMB": 0.11,
+    "targets": 87
+   },
+   {
+    "name": "evaluate",
+    "exclusiveMB": 0.11,
+    "allMB": 0.11,
+    "targets": 283
+   },
+   {
+    "name": "effect",
+    "exclusiveMB": 0.1,
+    "allMB": 0.11,
+    "targets": 172
+   },
+   {
+    "name": "prepare",
+    "exclusiveMB": 0.1,
+    "allMB": 0.1,
+    "targets": 15
+   },
+   {
+    "name": "notify",
+    "exclusiveMB": 0.1,
+    "allMB": 0.1,
+    "targets": 59
+   },
+   {
+    "name": "update",
+    "exclusiveMB": 0.09,
+    "allMB": 0.16,
+    "targets": 148
+   },
+   {
+    "name": "layer",
+    "exclusiveMB": 0.09,
+    "allMB": 0.33,
+    "targets": 682
+   },
+   {
+    "name": "protocol",
+    "exclusiveMB": 0.09,
+    "allMB": 0.1,
+    "targets": 16
+   },
+   {
+    "name": "published",
+    "exclusiveMB": 0.08,
+    "allMB": 0.09,
+    "targets": 15
+   },
+   {
+    "name": "make",
+    "exclusiveMB": 0.08,
+    "allMB": 0.08,
+    "targets": 186
+   },
+   {
+    "name": "publish",
+    "exclusiveMB": 0.08,
+    "allMB": 0.08,
+    "targets": 11
+   },
+   {
+    "name": "projector",
+    "exclusiveMB": 0.08,
+    "allMB": 0.08,
+    "targets": 55
+   },
+   {
+    "name": "traceOptions",
+    "exclusiveMB": 0.08,
+    "allMB": 0.08,
+    "targets": 44
+   },
+   {
+    "name": "adapter",
+    "exclusiveMB": 0.08,
+    "allMB": 0.08,
+    "targets": 4
+   },
+   {
+    "name": "callback",
+    "exclusiveMB": 0.07,
+    "allMB": 0.12,
+    "targets": 154
+   },
+   {
+    "name": "Parser",
+    "exclusiveMB": 0.07,
+    "allMB": 0.07,
+    "targets": 4
+   },
+   {
+    "name": "traceError",
+    "exclusiveMB": 0.07,
+    "allMB": 0.07,
+    "targets": 45
+   },
+   {
+    "name": "messageEntries",
+    "exclusiveMB": 0.06,
+    "allMB": 0.06,
+    "targets": 1
+   },
+   {
+    "name": "arity",
+    "exclusiveMB": 0.06,
+    "allMB": 0.06,
+    "targets": 157
+   },
+   {
+    "name": "promotion",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 1
+   },
+   {
+    "name": "projectAdmitted",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 1
+   },
+   {
+    "name": "operations",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 1
+   },
+   {
+    "name": "read",
+    "exclusiveMB": 0.05,
+    "allMB": 0.06,
+    "targets": 22
+   },
+   {
+    "name": "rows",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 6
+   },
+   {
+    "name": "commit",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 4
+   },
+   {
+    "name": "channel",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 154
+   },
+   {
+    "name": "acquire",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 99
+   },
+   {
+    "name": "properties",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 230
+   },
+   {
+    "name": "Event",
+    "exclusiveMB": 0.05,
+    "allMB": 0.06,
+    "targets": 30
+   },
+   {
+    "name": "jsx_parser_1",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 1
+   },
+   {
+    "name": "lineage",
+    "exclusiveMB": 0.05,
+    "allMB": 0.05,
+    "targets": 1
+   },
+   {
+    "name": "parserExit",
+    "exclusiveMB": 0.04,
+    "allMB": 0.04,
+    "targets": 82
+   },
+   {
+    "name": "guard",
+    "exclusiveMB": 0.04,
+    "allMB": 0.04,
+    "targets": 243
+   },
+   {
+    "name": "load",
+    "exclusiveMB": 0.04,
+    "allMB": 0.05,
+    "targets": 32
+   },
+   {
+    "name": "execute",
+    "exclusiveMB": 0.04,
+    "allMB": 0.04,
+    "targets": 7
+   },
+   {
+    "name": "NotFoundError",
+    "exclusiveMB": 0.04,
+    "allMB": 0.04,
+    "targets": 13
+   },
+   {
+    "name": "start",
+    "exclusiveMB": 0.04,
+    "allMB": 0.04,
+    "targets": 11
+   },
+   {
+    "name": "ast",
+    "exclusiveMB": 0.04,
+    "allMB": 0.16,
+    "targets": 1036
+   },
+   {
+    "name": "a",
+    "exclusiveMB": 0.04,
+    "allMB": 0.11,
+    "targets": 1150
+   },
+   {
+    "name": "get",
+    "exclusiveMB": 0.04,
+    "allMB": 0.04,
+    "targets": 85
+   },
+   {
+    "name": "open",
+    "exclusiveMB": 0.04,
+    "allMB": 0.04,
+    "targets": 10
+   },
+   {
+    "name": "internalModuleRegistry",
+    "exclusiveMB": 0.04,
+    "allMB": 0.04,
+    "targets": 1
+   },
+   {
+    "name": "RepresentationUnion",
+    "exclusiveMB": 0.04,
+    "allMB": 0.04,
+    "targets": 1
+   },
+   {
+    "name": "touch",
+    "exclusiveMB": 0.04,
+    "allMB": 0.04,
+    "targets": 4
+   },
+   {
+    "name": "promotedFromMessage",
+    "exclusiveMB": 0.04,
+    "allMB": 0.04,
+    "targets": 1
+   },
+   {
+    "name": "onContentBlockDelta",
+    "exclusiveMB": 0.03,
+    "allMB": 0.03,
+    "targets": 1
+   },
+   {
+    "name": "policy",
+    "exclusiveMB": 0.03,
+    "allMB": 0.03,
+    "targets": 4
+   },
+   {
+    "name": "apply",
+    "exclusiveMB": 0.03,
+    "allMB": 0.04,
+    "targets": 118
+   },
+   {
+    "name": "isEquivalent",
+    "exclusiveMB": 0.03,
+    "allMB": 0.03,
+    "targets": 36
+   },
+   {
+    "name": "call",
+    "exclusiveMB": 0.03,
+    "allMB": 0.04,
+    "targets": 6
+   },
+   {
+    "name": "find",
+    "exclusiveMB": 0.03,
+    "allMB": 0.03,
+    "targets": 10
+   },
+   {
+    "name": "definitions",
+    "exclusiveMB": 0.03,
+    "allMB": 0.04,
+    "targets": 6
+   },
+   {
+    "name": "schedules",
+    "exclusiveMB": 0.03,
+    "allMB": 0.03,
+    "targets": 1
+   },
+   {
+    "name": "getClassSchema",
+    "exclusiveMB": 0.03,
+    "allMB": 0.03,
+    "targets": 340
+   },
+   {
+    "name": "refresh",
+    "exclusiveMB": 0.03,
+    "allMB": 0.03,
+    "targets": 54
+   },
+   {
+    "name": "Info",
+    "exclusiveMB": 0.03,
+    "allMB": 0.11,
+    "targets": 57
+   },
+   {
+    "name": "initial",
+    "exclusiveMB": 0.03,
+    "allMB": 0.03,
+    "targets": 10
+   }
+  ],
+  "properties": [
+   {
+    "name": "messages",
+    "exclusiveMB": 3.94,
+    "allMB": 3.94,
+    "targets": 29
+   },
+   {
+    "name": "content",
+    "exclusiveMB": 3.71,
+    "allMB": 3.74,
+    "targets": 5069
+   },
+   {
+    "name": "stack",
+    "exclusiveMB": 3.65,
+    "allMB": 3.66,
+    "targets": 145
+   },
+   {
+    "name": "value",
+    "exclusiveMB": 2.98,
+    "allMB": 6.25,
+    "targets": 2999
+   },
+   {
+    "name": "result",
+    "exclusiveMB": 2.88,
+    "allMB": 2.88,
+    "targets": 1939
+   },
+   {
+    "name": "state",
+    "exclusiveMB": 2.03,
+    "allMB": 2.04,
+    "targets": 5922
+   },
+   {
+    "name": "fields",
+    "exclusiveMB": 1.82,
+    "allMB": 2.22,
+    "targets": 2363
+   },
+   {
+    "name": "variants",
+    "exclusiveMB": 1.64,
+    "allMB": 1.68,
+    "targets": 8919
+   },
+   {
+    "name": "~effect/Effect/args",
+    "exclusiveMB": 1.44,
+    "allMB": 2.24,
+    "targets": 6586
+   },
+   {
+    "name": "models",
+    "exclusiveMB": 1.38,
+    "allMB": 1.38,
+    "targets": 712
+   },
+   {
+    "name": "schema",
+    "exclusiveMB": 1.29,
+    "allMB": 1.78,
+    "targets": 3673
+   },
+   {
+    "name": "capabilities",
+    "exclusiveMB": 1.22,
+    "allMB": 1.24,
+    "targets": 8924
+   },
+   {
+    "name": "cost",
+    "exclusiveMB": 1.16,
+    "allMB": 1.18,
+    "targets": 8934
+   },
+   {
+    "name": "settings",
+    "exclusiveMB": 1.09,
+    "allMB": 1.1,
+    "targets": 24649
+   },
+   {
+    "name": "members",
+    "exclusiveMB": 0.94,
+    "allMB": 0.94,
+    "targets": 2878
+   },
+   {
+    "name": "prototype",
+    "exclusiveMB": 0.81,
+    "allMB": 1.56,
+    "targets": 2621
+   },
+   {
+    "name": "time",
+    "exclusiveMB": 0.65,
+    "allMB": 0.66,
+    "targets": 11003
+   },
+   {
+    "name": "input",
+    "exclusiveMB": 0.55,
+    "allMB": 0.68,
+    "targets": 10413
+   },
+   {
+    "name": "ast",
+    "exclusiveMB": 0.5,
+    "allMB": 1.85,
+    "targets": 12738
+   },
+   {
+    "name": "id",
+    "exclusiveMB": 0.49,
+    "allMB": 0.61,
+    "targets": 14921
+   },
+   {
+    "name": "finalizerKey",
+    "exclusiveMB": 0.46,
+    "allMB": 0.78,
+    "targets": 3305
+   },
+   {
+    "name": "to",
+    "exclusiveMB": 0.45,
+    "allMB": 0.66,
+    "targets": 3126
+   },
+   {
+    "name": "",
+    "exclusiveMB": 0.45,
+    "allMB": 0.45,
+    "targets": 14589
+   },
+   {
+    "name": "transform",
+    "exclusiveMB": 0.45,
+    "allMB": 0.51,
+    "targets": 4135
+   },
+   {
+    "name": "name",
+    "exclusiveMB": 0.44,
+    "allMB": 0.53,
+    "targets": 17679
+   },
+   {
+    "name": "base",
+    "exclusiveMB": 0.44,
+    "allMB": 0.62,
+    "targets": 486
+   },
+   {
+    "name": "propertySignatures",
+    "exclusiveMB": 0.43,
+    "allMB": 0.48,
+    "targets": 4635
+   },
+   {
+    "name": "finalizers",
+    "exclusiveMB": 0.43,
+    "allMB": 0.43,
+    "targets": 1432
+   },
+   {
+    "name": "output",
+    "exclusiveMB": 0.42,
+    "allMB": 0.46,
+    "targets": 8996
+   },
+   {
+    "name": "limit",
+    "exclusiveMB": 0.41,
+    "allMB": 0.42,
+    "targets": 8960
+   },
+   {
+    "name": "build",
+    "exclusiveMB": 0.41,
+    "allMB": 0.41,
+    "targets": 982
+   },
+   {
+    "name": "modelID",
+    "exclusiveMB": 0.4,
+    "allMB": 0.41,
+    "targets": 8437
+   },
+   {
+    "name": "finalizer",
+    "exclusiveMB": 0.34,
+    "allMB": 0.98,
+    "targets": 2689
+   },
+   {
+    "name": "effect",
+    "exclusiveMB": 0.32,
+    "allMB": 0.41,
+    "targets": 894
+   },
+   {
+    "name": "cache",
+    "exclusiveMB": 0.31,
+    "allMB": 0.32,
+    "targets": 9973
+   },
+   {
+    "name": "encoding",
+    "exclusiveMB": 0.31,
+    "allMB": 0.32,
+    "targets": 2478
+   },
+   {
+    "name": "steps",
+    "exclusiveMB": 0.3,
+    "allMB": 0.3,
+    "targets": 174
+   },
+   {
+    "name": "_flat",
+    "exclusiveMB": 0.28,
+    "allMB": 0.28,
+    "targets": 283
+   },
+   {
+    "name": "deferred",
+    "exclusiveMB": 0.28,
+    "allMB": 0.28,
+    "targets": 707
+   },
+   {
+    "name": "type",
+    "exclusiveMB": 0.27,
+    "allMB": 1.24,
+    "targets": 15952
+   },
+   {
+    "name": "_stack",
+    "exclusiveMB": 0.26,
+    "allMB": 0.26,
+    "targets": 120
+   },
+   {
+    "name": "scope",
+    "exclusiveMB": 0.24,
+    "allMB": 0.46,
+    "targets": 883
+   },
+   {
+    "name": "transformation",
+    "exclusiveMB": 0.19,
+    "allMB": 0.22,
+    "targets": 2331
+   },
+   {
+    "name": "from",
+    "exclusiveMB": 0.18,
+    "allMB": 0.21,
+    "targets": 1297
+   },
+   {
+    "name": "cachedBreakLinesWithSpaces",
+    "exclusiveMB": 0.17,
+    "allMB": 0.17,
+    "targets": 1
+   },
+   {
+    "name": "text",
+    "exclusiveMB": 0.16,
+    "allMB": 3.2,
+    "targets": 3249
+   },
+   {
+    "name": "identities",
+    "exclusiveMB": 0.16,
+    "allMB": 0.16,
+    "targets": 1
+   },
+   {
+    "name": "groups",
+    "exclusiveMB": 0.15,
+    "allMB": 0.15,
+    "targets": 30
+   },
+   {
+    "name": "properties",
+    "exclusiveMB": 0.15,
+    "allMB": 0.15,
+    "targets": 225
+   },
+   {
+    "name": "endpoints",
+    "exclusiveMB": 0.14,
+    "allMB": 0.14,
+    "targets": 59
+   },
+   {
+    "name": "iterator",
+    "exclusiveMB": 0.13,
+    "allMB": 0.13,
+    "targets": 15
+   },
+   {
+    "name": "homeObject",
+    "exclusiveMB": 0.13,
+    "allMB": 0.9,
+    "targets": 926
+   },
+   {
+    "name": "context",
+    "exclusiveMB": 0.12,
+    "allMB": 0.18,
+    "targets": 2218
+   },
+   {
+    "name": "created",
+    "exclusiveMB": 0.12,
+    "allMB": 0.12,
+    "targets": 1979
+   },
+   {
+    "name": "completed",
+    "exclusiveMB": 0.12,
+    "allMB": 0.12,
+    "targets": 1938
+   },
+   {
+    "name": "shutdownHook",
+    "exclusiveMB": 0.12,
+    "allMB": 0.12,
+    "targets": 175
+   },
+   {
+    "name": "expect",
+    "exclusiveMB": 0.11,
+    "allMB": 0.12,
+    "targets": 544
+   },
+   {
+    "name": "compatibility",
+    "exclusiveMB": 0.11,
+    "allMB": 0.12,
+    "targets": 1517
+   },
+   {
+    "name": "stream",
+    "exclusiveMB": 0.11,
+    "allMB": 0.11,
+    "targets": 50
+   },
+   {
+    "name": "metadata",
+    "exclusiveMB": 0.1,
+    "allMB": 0.11,
+    "targets": 260
+   },
+   {
+    "name": "records",
+    "exclusiveMB": 0.1,
+    "allMB": 0.11,
+    "targets": 442
+   },
+   {
+    "name": "annotations",
+    "exclusiveMB": 0.1,
+    "allMB": 0.21,
+    "targets": 1590
+   },
+   {
+    "name": "body",
+    "exclusiveMB": 0.09,
+    "allMB": 0.24,
+    "targets": 929
+   },
+   {
+    "name": "get",
+    "exclusiveMB": 0.09,
+    "allMB": 0.13,
+    "targets": 278
+   },
+   {
+    "name": "instanceFieldInitializer",
+    "exclusiveMB": 0.09,
+    "allMB": 0.09,
+    "targets": 501
+   },
+   {
+    "name": "mapMembers",
+    "exclusiveMB": 0.09,
+    "allMB": 0.09,
+    "targets": 2878
+   },
+   {
+    "name": "event",
+    "exclusiveMB": 0.08,
+    "allMB": 0.09,
+    "targets": 18
+   },
+   {
+    "name": "outputSchema",
+    "exclusiveMB": 0.08,
+    "allMB": 0.08,
+    "targets": 68
+   },
+   {
+    "name": "\t",
+    "exclusiveMB": 0.08,
+    "allMB": 0.08,
+    "targets": 2
+   },
+   {
+    "name": " ",
+    "exclusiveMB": 0.08,
+    "allMB": 0.08,
+    "targets": 2
+   },
+   {
+    "name": "encode",
+    "exclusiveMB": 0.08,
+    "allMB": 0.23,
+    "targets": 1435
+   },
+   {
+    "name": "types",
+    "exclusiveMB": 0.08,
+    "allMB": 0.17,
+    "targets": 4375
+   },
+   {
+    "name": "provider",
+    "exclusiveMB": 0.08,
+    "allMB": 0.09,
+    "targets": 474
+   },
+   {
+    "name": "mapFields",
+    "exclusiveMB": 0.08,
+    "allMB": 0.08,
+    "targets": 2730
+   },
+   {
+    "name": "payload",
+    "exclusiveMB": 0.08,
+    "allMB": 0.18,
+    "targets": 1211
+   },
+   {
+    "name": "model",
+    "exclusiveMB": 0.08,
+    "allMB": 0.1,
+    "targets": 1149
+   },
+   {
+    "name": "items",
+    "exclusiveMB": 0.08,
+    "allMB": 0.08,
+    "targets": 57
+   },
+   {
+    "name": "_tag",
+    "exclusiveMB": 0.07,
+    "allMB": 0.08,
+    "targets": 406
+   },
+   {
+    "name": "captureStackTrace",
+    "exclusiveMB": 0.07,
+    "allMB": 0.07,
+    "targets": 45
+   },
+   {
+    "name": "notify",
+    "exclusiveMB": 0.07,
+    "allMB": 0.08,
+    "targets": 50
+   }
+  ],
+  "top": [
+   {
+    "MB": 23.45,
+    "selfKB": 8006,
+    "node": "ModuleRecord",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord"
+   },
+   {
+    "MB": 15.64,
+    "selfKB": 0.1,
+    "node": "JSModuleEnvironment",
+    "idom": "ModuleRecord",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment"
+   },
+   {
+    "MB": 15.64,
+    "selfKB": 16010.8,
+    "node": "string",
+    "idom": "JSModuleEnvironment",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment var starDefault→string"
+   },
+   {
+    "MB": 7.66,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "⟨super⟩",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "Function",
+    "idom": "Object",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "JSLexicalEnvironment",
+    "idom": "Function",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "JSLexicalEnvironment",
+    "idom": "JSLexicalEnvironment",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "Function",
+    "idom": "JSLexicalEnvironment",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "JSLexicalEnvironment",
+    "idom": "Function",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "JSLexicalEnvironment",
+    "idom": "JSLexicalEnvironment",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "JSLexicalEnvironment",
+    "idom": "JSLexicalEnvironment",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0,
+    "node": "Arguments",
+    "idom": "JSLexicalEnvironment",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments"
+   },
+   {
+    "MB": 3.52,
+    "selfKB": 0.1,
+    "node": "Object",
+    "idom": "Arguments",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments [0]→Object"
+   },
+   {
+    "MB": 2.96,
+    "selfKB": 0.1,
+    "node": "LLMRequest",
+    "idom": "Object",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments [0]→Object .prepared→Object .request→LLMRequest"
+   },
+   {
+    "MB": 2.96,
+    "selfKB": 0,
+    "node": "Array",
+    "idom": "LLMRequest",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments [0]→Object .prepared→Object .request→LLMRequest .messages→Array"
+   },
+   {
+    "MB": 0.73,
+    "selfKB": 0.1,
+    "node": "Object",
+    "idom": "Object",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments [0]→Object .recoverOverflowWith→Function(recoverOverflowWith) ~→JSLexicalEnvironment var loaded→Object"
+   },
+   {
+    "MB": 0.73,
+    "selfKB": 0,
+    "node": "Array",
+    "idom": "Object",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments [0]→Object .recoverOverflowWith→Function(recoverOverflowWith) ~→JSLexicalEnvironment var loaded→Object .messages→Array"
+   },
+   {
+    "MB": 0.66,
+    "selfKB": 0,
+    "node": "Array",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→FunctionCodeBlock ~→JSModuleEnvironment var bundledCache→Array"
+   },
+   {
+    "MB": 0.45,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "⟨super⟩",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var steps→Object .attempt→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.45,
+    "selfKB": 0.3,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var steps→Object .attempt→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock"
+   },
+   {
+    "MB": 0.45,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "FunctionCodeBlock",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var steps→Object .attempt→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.45,
+    "selfKB": 46.8,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var steps→Object .attempt→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock"
+   },
+   {
+    "MB": 0.41,
+    "selfKB": 9.7,
+    "node": "GlobalObject",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→GlobalObject"
+   },
+   {
+    "MB": 0.4,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "FunctionCodeBlock",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var steps→Object .attempt→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.4,
+    "selfKB": 0.6,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var steps→Object .attempt→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock"
+   },
+   {
+    "MB": 0.4,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "FunctionCodeBlock",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var steps→Object .attempt→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.4,
+    "selfKB": 0.4,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var steps→Object .attempt→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock"
+   },
+   {
+    "MB": 0.4,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "FunctionCodeBlock",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var steps→Object .attempt→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.4,
+    "selfKB": 402.5,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var steps→Object .attempt→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock"
+   },
+   {
+    "MB": 0.36,
+    "selfKB": 0.1,
+    "node": "JSLexicalEnvironment",
+    "idom": "Object",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments [0]→Object .prepared→Object .retry→Function(retry) ~→JSLexicalEnvironment"
+   },
+   {
+    "MB": 0.36,
+    "selfKB": 0.1,
+    "node": "JSLexicalEnvironment",
+    "idom": "JSLexicalEnvironment",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments [0]→Object .prepared→Object .retry→Function(retry) ~→JSLexicalEnvironment ~→JSLexicalEnvironment"
+   },
+   {
+    "MB": 0.36,
+    "selfKB": 0.2,
+    "node": "Object",
+    "idom": "JSLexicalEnvironment",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments [0]→Object .prepared→Object .retry→Function(retry) ~→JSLexicalEnvironment ~→JSLexicalEnvironment var input→Object"
+   },
+   {
+    "MB": 0.34,
+    "selfKB": 0.9,
+    "node": "JSModuleEnvironment",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→FunctionCodeBlock ~→JSModuleEnvironment"
+   },
+   {
+    "MB": 0.33,
+    "selfKB": 0.1,
+    "node": "JSModuleEnvironment",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment"
+   },
+   {
+    "MB": 0.33,
+    "selfKB": 0,
+    "node": "Function(createLLMEventPublisher)",
+    "idom": "JSModuleEnvironment",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment var createLLMEventPublisher→Function(createLLMEventPublisher)"
+   },
+   {
+    "MB": 0.33,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "Function(createLLMEventPublisher)",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment var createLLMEventPublisher→Function(createLLMEventPublisher) ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.33,
+    "selfKB": 7.8,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment var createLLMEventPublisher→Function(createLLMEventPublisher) ~→FunctionExecutable ~→FunctionCodeBlock"
+   },
+   {
+    "MB": 0.3,
+    "selfKB": 113.2,
+    "node": "ModuleRecord",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord"
+   },
+   {
+    "MB": 0.3,
+    "selfKB": 0,
+    "node": "ModuleLoader",
+    "idom": "GlobalObject",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader"
+   },
+   {
+    "MB": 0.28,
+    "selfKB": 0.4,
+    "node": "JSModuleEnvironment",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment"
+   },
+   {
+    "MB": 0.28,
+    "selfKB": 182.2,
+    "node": "ModuleRecord",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord"
+   },
+   {
+    "MB": 0.28,
+    "selfKB": 0.3,
+    "node": "JSModuleEnvironment",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment"
+   },
+   {
+    "MB": 0.26,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→FunctionCodeBlock ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.26,
+    "selfKB": 270.4,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "→<root> ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock"
+   },
+   {
+    "MB": 0.26,
+    "selfKB": 0,
+    "node": "Function",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→FunctionCodeBlock ~→Function"
+   },
+   {
+    "MB": 0.26,
+    "selfKB": 0,
+    "node": "JSLexicalEnvironment",
+    "idom": "Function",
+    "path": "→<root> ~→FunctionCodeBlock ~→Function ~→JSLexicalEnvironment"
+   },
+   {
+    "MB": 0.25,
+    "selfKB": 0,
+    "node": "Function",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→FunctionCodeBlock ~→Function"
+   },
+   {
+    "MB": 0.25,
+    "selfKB": 0,
+    "node": "JSLexicalEnvironment",
+    "idom": "Function",
+    "path": "→<root> ~→FunctionCodeBlock ~→Function ~→JSLexicalEnvironment"
+   },
+   {
+    "MB": 0.25,
+    "selfKB": 256.1,
+    "node": "WeakMap",
+    "idom": "JSLexicalEnvironment",
+    "path": "→<root> ~→FunctionCodeBlock ~→Function ~→JSLexicalEnvironment var cache→WeakMap"
+   },
+   {
+    "MB": 0.25,
+    "selfKB": 256.1,
+    "node": "WeakMap",
+    "idom": "JSLexicalEnvironment",
+    "path": "→<root> ~→FunctionCodeBlock ~→Function ~→JSLexicalEnvironment var cache→WeakMap"
+   },
+   {
+    "MB": 0.25,
+    "selfKB": 256.1,
+    "node": "WeakMap",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→FunctionCodeBlock ~→WeakMap"
+   },
+   {
+    "MB": 0.25,
+    "selfKB": 0.5,
+    "node": "ModuleRecord",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord"
+   },
+   {
+    "MB": 0.25,
+    "selfKB": 0.1,
+    "node": "JSModuleEnvironment",
+    "idom": "ModuleRecord",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment"
+   },
+   {
+    "MB": 0.23,
+    "selfKB": 0,
+    "node": "Array",
+    "idom": "JSModuleEnvironment",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment ~→Array"
+   },
+   {
+    "MB": 0.21,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "⟨super⟩",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var runStep→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.21,
+    "selfKB": 0.4,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var runStep→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock"
+   },
+   {
+    "MB": 0.21,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "FunctionCodeBlock",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var runStep→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.21,
+    "selfKB": 83.6,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var runStep→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock"
+   },
+   {
+    "MB": 0.21,
+    "selfKB": 0.4,
+    "node": "JSModuleEnvironment",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→FunctionCodeBlock ~→JSModuleEnvironment"
+   },
+   {
+    "MB": 0.21,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "⟨super⟩",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var drain→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.21,
+    "selfKB": 0.3,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var drain→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock"
+   },
+   {
+    "MB": 0.21,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "FunctionCodeBlock",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var drain→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.21,
+    "selfKB": 39.5,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .drain→Function(drain) ~→JSLexicalEnvironment var drain→Function ~→JSLexicalEnvironment var body→GeneratorFunction ~→FunctionRareData ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock"
+   },
+   {
+    "MB": 0.2,
+    "selfKB": 0,
+    "node": "Array",
+    "idom": "Object",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments [0]→Object .prepared→Object .retry→Function(retry) ~→JSLexicalEnvironment ~→JSLexicalEnvironment var input→Object .messages→Array"
+   },
+   {
+    "MB": 0.2,
+    "selfKB": 0,
+    "node": "Array",
+    "idom": "Object",
+    "path": "⟨held via Map/Set/WeakMap storage or other unrecorded edge⟩→Object .stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment var stack→Function ~→JSLexicalEnvironment ~→JSLexicalEnvironment ~→JSLexicalEnvironment var arguments→Arguments [0]→Object .recoverOverflowWith→Function(recoverOverflowWith) ~→JSLexicalEnvironment var loaded→Object .presentation→Object .labels→Array"
+   },
+   {
+    "MB": 0.19,
+    "selfKB": 1.4,
+    "node": "ModuleRecord",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord"
+   },
+   {
+    "MB": 0.19,
+    "selfKB": 1.7,
+    "node": "JSModuleEnvironment",
+    "idom": "ModuleRecord",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment"
+   },
+   {
+    "MB": 0.19,
+    "selfKB": 0.2,
+    "node": "JSModuleEnvironment",
+    "idom": "ModuleRecord",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment"
+   },
+   {
+    "MB": 0.19,
+    "selfKB": 0,
+    "node": "Function(publishAll)",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→FunctionCodeBlock ~→Object .publishAll→Function(publishAll)"
+   },
+   {
+    "MB": 0.19,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "Function(publishAll)",
+    "path": "→<root> ~→FunctionCodeBlock ~→Object .publishAll→Function(publishAll) ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.19,
+    "selfKB": 0.5,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "→<root> ~→FunctionCodeBlock ~→Object .publishAll→Function(publishAll) ~→FunctionExecutable ~→FunctionCodeBlock"
+   },
+   {
+    "MB": 0.19,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "FunctionCodeBlock",
+    "path": "→<root> ~→FunctionCodeBlock ~→Object .publishAll→Function(publishAll) ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.19,
+    "selfKB": 0.3,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "→<root> ~→FunctionCodeBlock ~→Object .publishAll→Function(publishAll) ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock"
+   },
+   {
+    "MB": 0.19,
+    "selfKB": 0.1,
+    "node": "FunctionExecutable",
+    "idom": "FunctionCodeBlock",
+    "path": "→<root> ~→FunctionCodeBlock ~→Object .publishAll→Function(publishAll) ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable"
+   },
+   {
+    "MB": 0.19,
+    "selfKB": 28.9,
+    "node": "FunctionCodeBlock",
+    "idom": "FunctionExecutable",
+    "path": "→<root> ~→FunctionCodeBlock ~→Object .publishAll→Function(publishAll) ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock ~→FunctionExecutable ~→FunctionCodeBlock"
+   },
+   {
+    "MB": 0.18,
+    "selfKB": 26.8,
+    "node": "ModuleRecord",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord"
+   },
+   {
+    "MB": 0.18,
+    "selfKB": 128.1,
+    "node": "ModuleRecord",
+    "idom": "⟨super⟩",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord"
+   },
+   {
+    "MB": 0.18,
+    "selfKB": 0,
+    "node": "JSLexicalEnvironment",
+    "idom": "JSModuleEnvironment",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment var format→Function(format) ~→JSLexicalEnvironment"
+   },
+   {
+    "MB": 0.17,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "JSLexicalEnvironment",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment var format→Function(format) ~→JSLexicalEnvironment var formatter→Object .isEOL→Function(isEOL) ~→JSLexicalEnvironment var string_intern_1→Object"
+   },
+   {
+    "MB": 0.17,
+    "selfKB": 0,
+    "node": "Object",
+    "idom": "Object",
+    "path": "→<root> ~→GlobalObject ~→ModuleLoader ~→ModuleRegistryEntry ~→ModuleRecord ~→JSModuleEnvironment var format→Function(format) ~→JSLexicalEnvironment var formatter→Object .isEOL→Function(isEOL) ~→JSLexicalEnvironment var string_intern_1→Object .cachedBreakLinesWithSpaces→Object"
+   }
+  ]
+ },
+ "analysisMs": 3166
+}
