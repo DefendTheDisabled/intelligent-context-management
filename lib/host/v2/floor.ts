@@ -237,6 +237,23 @@ function unavailable(records: readonly CoreRecord[], basis: PolicyBasis | null, 
     })
 }
 
+/** Cost fix D3 P1: an accepted own batch whose whole effect is withholding (review ff3edd5f section 4): no
+ * queue products, no Core normalization, no supersession, and every new record and every retirement target a
+ * withholding record. Anything else is not proved harmless to the restore selection. Exported for its isolating
+ * test (D3 recheck 74e59741 SH1). */
+const withholdingKind = (entry: { readonly meta?: unknown; readonly record?: { readonly meta?: unknown } } | undefined) =>
+    ((entry?.meta ?? entry?.record?.meta) as { kind?: unknown } | undefined)?.kind === "withholding"
+export function floorBatchWithholdingOnly(
+    batch: { readonly products?: unknown; readonly batch: { readonly records: readonly { readonly meta?: unknown }[]; readonly retire?: readonly string[]; readonly supersede?: readonly unknown[] } },
+    commit: { readonly normalized?: readonly unknown[] },
+    view: { readonly records: readonly { readonly id: string; readonly meta?: unknown; readonly record?: { readonly meta?: unknown } }[] },
+): boolean {
+    const retire = batch.batch.retire ?? []
+    if (batch.products || commit.normalized?.length || batch.batch.supersede?.length) return false
+    if (!batch.batch.records.length && !retire.length) return false
+    const byID = new Map(view.records.map((entry) => [entry.id, entry]))
+    return batch.batch.records.every((record) => withholdingKind(record)) && retire.every((id) => withholdingKind(byID.get(id)))
+}
 /** Core authors record batches. A zero-result attempt may settle its owned state directly. */
 export function createIcmV2Floor(options: Accounting & {
     context: ContextDomain; getSlot: (id: string) => RecordsSession; config: PluginConfig; logger: Logger
@@ -247,9 +264,10 @@ export function createIcmV2Floor(options: Accounting & {
     /** Test seam: where reprojection stops (default ICM_FLOOR_REPROJECTION_MS), as a fake's budget differs. */
     reprojectionMs?: number
     /** Cost fix D3 P1: called by observe, just before `applied`, for an accepted own commit that is withholding
-     * only (see withholdingOnly), with the receipt view and the commit's own created and retired record IDs. */
+     * only (see withholdingOnly), with the receipt view, the commit's own created and retired record IDs and its records (the
+     * receipt view carries no record bodies; these are the bodies Core accepted for exactly those IDs). */
     ownWithholding?: (sessionID: string, revision: number, view: View,
-        own: { readonly created: ReadonlySet<string>; readonly retired: ReadonlySet<string> }) => void
+        own: { readonly created: ReadonlySet<string>; readonly retired: ReadonlySet<string>; readonly records: readonly CoreRecord[] }) => void
 }): IcmV2Floor {
     const { config, logger, getSlot } = options, clock = options.now ?? (() => performance.now())
     const state = options.state ?? ((slot: RecordsSession) => slot.floor ??= { offers: [] })
@@ -593,18 +611,6 @@ export function createIcmV2Floor(options: Accounting & {
             if (view.records.some((r) => r.retired?.reason === "owner" && r.retired.rev === commit.revision && !batch.batch.retire?.includes(r.id))) return []
             return [{ offer, batch, commit }]
         })))
-    /** Cost fix D3 P1: an accepted own batch whose whole effect is withholding (review ff3edd5f section 4): no
-     * queue products, no Core normalization, no supersession, and every new record and every retirement target a
-     * withholding record. Anything else is not proved harmless to the restore selection. */
-    const withholdingKind = (entry: { readonly meta?: unknown; readonly record?: { readonly meta?: unknown } } | undefined) =>
-        ((entry?.meta ?? entry?.record?.meta) as { kind?: unknown } | undefined)?.kind === "withholding"
-    const withholdingOnly = (batch: Offer["batches"][number], commit: View["commits"][number], view: View) => {
-        const retire = batch.batch.retire ?? []
-        if (batch.products || commit.normalized?.length || batch.batch.supersede?.length) return false
-        if (!batch.batch.records.length && !retire.length) return false
-        const byID = new Map(view.records.map((entry) => [entry.id, entry]))
-        return batch.batch.records.every((record) => withholdingKind(record)) && retire.every((id) => withholdingKind(byID.get(id)))
-    }
     const observe = async (sessionID: string, revision: number) => {
         const slot = getSlot(sessionID), s = state(slot), offers = s.offers
         assertIcmReady(options.context, sessionID, slot)
@@ -679,9 +685,9 @@ export function createIcmV2Floor(options: Accounting & {
             // Cost fix D3 P1: the floor's actual acceptance, under the current-entry guard checked after the receipt
             // read. The receiver advances the restore selection only when every record change since its proof is
             // this commit's own; `applied` then keeps that proof for this revision alone.
-            if (options.ownWithholding && withholdingOnly(batch, commit, view))
+            if (options.ownWithholding && floorBatchWithholdingOnly(batch, commit, view))
                 options.ownWithholding(sessionID, commit.revision, view, { created: new Set(batch.batch.records.map((record) => record.id)),
-                    retired: new Set(batch.batch.retire ?? []) })
+                    retired: new Set(batch.batch.retire ?? []), records: batch.batch.records })
             options.applied(sessionID as any, batch.plan, commit.revision)
             options.adoptFloor(sessionID, installable ? actual?.effects.acceptedInstallation ?? batch.installation : undefined, actual?.delta ?? commit.delta, commit.revision)
             if (batch.products) {

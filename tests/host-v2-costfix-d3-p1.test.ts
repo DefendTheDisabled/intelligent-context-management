@@ -9,6 +9,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
 import { ICM_RECORD_META_VERSION } from "../lib/host/v2/records/meta"
+import { floorBatchWithholdingOnly } from "../lib/host/v2/floor"
 
 const DERIVE = "ICM restore selection reading currency" // cold-selection derive's debug line
 
@@ -196,5 +197,46 @@ test("P1 negative: a lifecycle invalidation after the advance is not undone by t
         c.h.services.invalidateSelection(c.h.sid) // as a lifecycle event does
         const read = await selectionReads(c.h, () => c.h.prepare("msg_p1_next"))
         assert.ok(read.derived && read.bodies > 0, "the dropped proof is not resurrected")
+    } finally { await c.h.close() }
+})
+
+test("P1 SH1: the withholding-only predicate alone decides; every other own batch shape is refused", () => {
+    const wh = { meta: { kind: "withholding" } }, other = { meta: { kind: "applied-call" } }
+    const view = { records: [{ id: "r_wh", meta: { kind: "withholding" } }, { id: "r_other", meta: { kind: "exact-compress" } }, { id: "r_body", record: { meta: { kind: "withholding" } } }] }
+    const batch = (b: object, extra: object = {}) => ({ ...extra, batch: { records: [], ...b } }) as any
+    assert.equal(floorBatchWithholdingOnly(batch({ records: [wh] }), {}, view), true, "withholding records only")
+    assert.equal(floorBatchWithholdingOnly(batch({ records: [wh], retire: ["r_wh", "r_body"] }), {}, view), true, "and withholding retirements (kind from meta or body)")
+    assert.equal(floorBatchWithholdingOnly(batch({ records: [wh, other] }), {}, view), false, "a non-withholding record")
+    assert.equal(floorBatchWithholdingOnly(batch({ records: [wh], retire: ["r_other"] }), {}, view), false, "a non-withholding retirement")
+    assert.equal(floorBatchWithholdingOnly(batch({ records: [wh], retire: ["r_absent"] }), {}, view), false, "an unproved retirement target")
+    assert.equal(floorBatchWithholdingOnly(batch({ records: [wh] }, { products: {} }), {}, view), false, "queue products")
+    assert.equal(floorBatchWithholdingOnly(batch({ records: [wh] }), { normalized: [{}] }, view), false, "Core normalization")
+    assert.equal(floorBatchWithholdingOnly(batch({ records: [wh], supersede: [{}] }), {}, view), false, "supersession")
+    assert.equal(floorBatchWithholdingOnly(batch({}), {}, view), false, "an empty batch")
+})
+
+test("P1 control: a harmless state-only commit inside the floor's base does not defeat the advance", async () => {
+    const c = await withholdingFloor(undefined, undefined, true, async (h) => {
+        const view = await h.context.view(h.sid, { presented: false })
+        const result = await h.context.commit(h.sid, { base: view.revision, author: { kind: "preparation" }, records: [], state: view.state } as any)
+        assert.ok(result.ok, JSON.stringify(result))
+    })
+    try {
+        assert.equal(c.derived, false, "a state-only commit changes no record the selection depends on")
+        assert.equal(c.selectionBodies, 0)
+        await reference(c.h, c.after.f)
+    } finally { await c.h.close() }
+})
+
+test("P1 negative: a record created and then retired, both unobserved by the proof, makes the selection derive", async () => {
+    const c = await withholdingFloor(undefined, undefined, true, async (h) => {
+        await foreignCreate(h)
+        const view = await h.context.view(h.sid, { presented: false })
+        const result = await h.context.commit(h.sid, { base: view.revision, author: { kind: "preparation" }, records: [], retire: ["p1_foreign_input"], state: view.state } as any)
+        assert.ok(result.ok, JSON.stringify(result))
+    })
+    try {
+        assert.equal(c.derived, true, "the retired record's birth stamp still precedes the floor's commit")
+        assert.ok(c.selectionBodies > 0)
     } finally { await c.h.close() }
 })

@@ -1,0 +1,244 @@
+/**
+ * Cost fix D3 P2 (design section 12.3; recheck 74e59741 sections 1 and 4): when the floor's own accepted
+ * withholding-only commit makes the session's FIRST live withholding, recovery is qualified from the management
+ * render's retained read (its S14 revision captured before that read's first source observation) instead of a
+ * fresh policy read at the floor's re-preparation. Every condition is proved on durable facts; anything unproved
+ * declines and the ordinary recovery path runs as before. The retained read is released at the request-prepared
+ * boundary, at adoption, on lifecycle and on disposal (recheck SH2).
+ */
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { defaultConfig, deepCloneConfig } from "../lib/config"
+import { createWithholdingRecovery, setOwnRecoveryQualificationForTests } from "../lib/host/v2/withholding-recovery"
+import { ICM_RECORD_META_VERSION } from "../lib/host/v2/records/meta"
+import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
+
+type Fixture = Awaited<ReturnType<typeof createA3Fixture>>
+const QUALIFIED = "ICM withholding recovery qualified from the floor's own commit"
+const DECLINED = "ICM withholding recovery not qualified from the floor's own commit; the next preparation reads"
+
+/** History reads: all bodies, or an index hydration. */
+const historyReads = (h: Fixture) => h.calls.allBodies + (h.services.rowIndex?.stats().hydrations ?? 0)
+const withoutCursor = (q: ReturnType<Fixture["services"]["recoveryQualification"]>) => q && { ...q, cursor: undefined }
+
+/** A session with real management records, settled, and the stored-row index seam (changesRevision) present. */
+async function session(fixture: Parameters<typeof createA3Fixture>[0] = {}) {
+    const h = await createA3Fixture({ carrier: "allow", rowIndex: true,
+        change: (config) => { config.tools.settings.appliedCallPlaceholders = true }, ...fixture })
+    if (fixture.snapshot) { await h.prepare("msg_p2_restart"); await h.complete("msg_p2_restart", 10600); return h }
+    await h.prepare("msg_p2_warm"); await h.complete("msg_p2_warm", 10100)
+    const state = h.state()
+    state.contextAwareness.managementPhaseActive = true
+    await h.stage("The primary evidence establishes the needed facts, with their rationale. ".repeat(20))
+    assert.match(String(await h.execute()), /^Executed: 1 op/)
+    state.contextAwareness.managementPhaseActive = false
+    await h.prepare("msg_p2_settle"); await h.complete("msg_p2_settle", 10300)
+    return h
+}
+
+/** A management-phase request whose new large output needs the floor, with no staged queue: the floor commits
+ * withholding only. Returns what the re-preparation (the request Core prepares again) read and published. */
+async function floorRequest(h: Fixture, tag: string, hooks: { beforeRender?: (h: Fixture) => Promise<void> | void; beforeFloor?: (h: Fixture) => Promise<void> | void } = {}) {
+    await h.complete(`msg_${tag}_large`, undefined, [tool(`call_${tag}`, "recoverable output ".repeat(40000))])
+    h.window(40000)
+    h.state().contextAwareness.managementPhaseActive = true
+    const accounting = h.services.accounting as any
+    // `beforeRender` runs inside the request's preparation after its accounting refresh (the restore selection's
+    // step), so before the render's read.
+    const selection = h.services.prepareRestoreSelection
+    if (hooks.beforeRender) h.services.prepareRestoreSelection = async (...args: Parameters<typeof selection>) => {
+        h.services.prepareRestoreSelection = selection; await selection(...args); await hooks.beforeRender!(h) }
+    const before = await h.prepare(`msg_${tag}_floor`, 0, { finish: false })
+    h.services.prepareRestoreSelection = selection
+    assert.equal(before.projection.overTrigger, true)
+    const held = h.services.heldRecoveryCandidate(h.sid)
+    await hooks.beforeFloor?.(h)
+    const outcome = await h.floor(before)
+    assert.equal(outcome.floor.accepted, "commit", `the floor committed: ${JSON.stringify(outcome)}`)
+    assert.equal(h.state().stagedOps.length, 0, "no staged queue: the commit is withholding only")
+    let reads = 0
+    const preRender = accounting.preRender
+    accounting.preRender = async (...args: any[]) => {
+        const start = historyReads(h)
+        try { return await preRender(...args) } finally { reads += historyReads(h) - start }
+    }
+    const logsBefore = h.logs.length
+    try { await h.prepare(`msg_${tag}_floor`, 0, { promote: false, finish: false }) } finally { accounting.preRender = preRender }
+    const logs = h.logs.slice(logsBefore)
+    assert.ok(h.state().overflowWithheldCallIds.has(`call_${tag}`), "the floor withheld the large output")
+    return { held, reads, qualified: logs.some((log) => log.message === QUALIFIED),
+        declined: logs.find((log) => log.message === DECLINED)?.data?.reason as string | undefined,
+        qualification: h.services.recoveryQualification(h.sid), heldAfter: h.services.heldRecoveryCandidate(h.sid) }
+}
+
+/** The same scenario with P2 off: the ordinary path's qualification, read at the re-preparation. */
+async function ordinary(tag: string, hooks?: Parameters<typeof floorRequest>[2]) {
+    setOwnRecoveryQualificationForTests(false)
+    const h = await session()
+    try { return await floorRequest(h, tag, hooks) } finally { setOwnRecoveryQualificationForTests(true); await h.close() }
+}
+
+/** Updates the large output's row in place (a fresh message object, as Core decodes one per read). */
+function updateLarge(h: Fixture, tag: string) {
+    const target = h.core.drive.snapshot().rows.find((entry) => entry.message.id === `msg_${tag}_large`)!
+    const content = (target.message as any).content.map((item: any) => item.type === "tool"
+        ? { ...item, state: { ...item.state, input: { ...item.state.input, path: "p2-updated.ts" } } } : item)
+    ;(target as any).message = { ...target.message, content }
+}
+
+test("D3 P2: the floor's own first withholding qualifies recovery from the render's read, equal to the ordinary path", async () => {
+    const h = await session()
+    try {
+        const r = await floorRequest(h, "p2")
+        assert.equal(r.held, true, "the management render retained its read with an earlier capture")
+        assert.equal(r.qualified, true, `qualified from the floor's own commit (declined: ${r.declined})`)
+        assert.equal(r.reads, 0, "recovery read no history at the re-preparation")
+        assert.equal(r.heldAfter, false, "adoption consumed the retained read")
+        const o = await ordinary("p2")
+        assert.ok(o.reads > 0, "calibration: the ordinary path reads history to qualify")
+        assert.equal(o.qualified, false)
+        assert.ok(o.qualification && r.qualification)
+        assert.deepEqual(withoutCursor(r.qualification), withoutCursor(o.qualification), "the same qualification as the ordinary path")
+    } finally { await h.close() }
+})
+
+test("D3 P2: a dependency row updated after the capture is redelivered, so the next pull re-reads and matches the ordinary path", async () => {
+    const h = await session()
+    try {
+        const r = await floorRequest(h, "p2", { beforeFloor: (h) => updateLarge(h, "p2") })
+        assert.equal(r.qualified, true, "qualified from the render's read")
+        assert.ok(r.reads > 0, "the captured cursor redelivered the update; recovery re-read instead of trusting the stamp")
+        const o = await ordinary("p2", { beforeFloor: (h) => updateLarge(h, "p2") })
+        assert.deepEqual(withoutCursor(r.qualification), withoutCursor(o.qualification))
+    } finally { await h.close() }
+})
+
+test("D3 P2: the capture precedes the render's read: a row updated inside that read is redelivered to recovery", async () => {
+    const h = await session()
+    try {
+        await h.primeIndex()
+        const context = h.context as any, bodies = h.context.bodies, services = h.services as any, reconcile = services.reconcile
+        let armed = false, done = false
+        services.reconcile = async (...args: any[]) => { armed = true; try { return await reconcile(...args) } finally { armed = false } }
+        context.bodies = (async (...args: Parameters<typeof bodies>) => {
+            const result = await bodies(...args)
+            if (armed && !done && args[1] !== undefined) { done = true; updateLarge(h, "p2") }
+            return result
+        }) as typeof bodies
+        const r = await floorRequest(h, "p2")
+        context.bodies = bodies; services.reconcile = reconcile
+        assert.equal(done, true, "the row was updated during the render's indexed read")
+        assert.equal(r.qualified, true)
+        assert.ok(r.reads > 0, "an update after the capture is redelivered, so recovery re-reads")
+    } finally { await h.close() }
+})
+
+for (const change of ["create", "retire"] as const) test(`D3 P2: a record ${change} after the render's read declines; recovery reads as before`, async () => {
+    const h = await session()
+    try {
+        await h.primeIndex()
+        // Commit another writer's record during the render's indexed read, right after its targeted body read (its
+        // last source observation), so the floor's base includes it while the retained read does not.
+        const context = h.context as any, bodies = h.context.bodies, services = h.services as any, reconcile = services.reconcile
+        let armed = false, done = false
+        // Armed when the request driver reconciles the event (the render runs inside it), not earlier in preRender.
+        services.reconcile = async (...args: any[]) => { armed = true; try { return await reconcile(...args) } finally { armed = false } }
+        context.bodies = (async (...args: Parameters<typeof bodies>) => {
+            const result = await bodies(...args)
+            if (armed && !done && args[1] !== undefined) {
+                done = true
+                const view = await h.context.view(h.sid, { presented: false })
+                const record = { id: "icm_p2_foreign", kind: "replace", field: "tool.input",
+                    target: { messageID: "msg_p2_large", callID: "call_p2" }, value: { path: "other.ts" },
+                    meta: { v: ICM_RECORD_META_VERSION, kind: "applied-call" } }
+                const victim = view.records.find((entry: any) => !entry.retired && (entry.meta as any)?.kind === "applied-call")
+                const batch = change === "create" ? { records: [record] } : { records: [], retire: [victim!.id] }
+                const committed = await h.context.commit(h.sid, { base: view.revision, author: { kind: "preparation" }, ...batch, state: view.state } as any)
+                assert.ok(committed.ok, JSON.stringify(committed))
+            }
+            return result
+        }) as typeof bodies
+        const r = await floorRequest(h, "p2")
+        context.bodies = bodies; services.reconcile = reconcile
+        assert.equal(done, true, "the foreign record was committed during the render's read")
+        assert.equal(r.held, true)
+        assert.equal(r.qualified, false)
+        assert.equal(r.declined, "foreign record change")
+        assert.ok(r.reads > 0, "the ordinary recovery read ran")
+    } finally { await h.close() }
+})
+test("D3 P2: an earlier live withholding declines on the durable census even when process memory misses it", async () => {
+    const h = await session()
+    try {
+        const first = await floorRequest(h, "p2a")
+        assert.equal(first.qualified, true)
+        await h.complete("msg_p2a_floor", 10500)
+        // A second request: the durable-derived accounting facts show a live withholding, so the render does not
+        // capture (control) ...
+        const control = await floorRequest(h, "p2b")
+        assert.equal(control.held, false, "control: a live withholding in the accounting facts means no capture")
+        assert.equal(control.qualified, false)
+        await h.complete("msg_p2b_floor", 10700)
+        // ... and with process memory forced to miss them (qualification forgotten, in-memory withholding IDs cleared
+        // after the preparation refreshed them), the durable census itself declines.
+        h.services.forget(h.sid as any)
+        const third = await floorRequest(h, "p2c", { beforeRender: () => { h.entry().accounting!.withholdingIDs = new Set() } })
+        assert.equal(third.held, true, "the render captured: process memory showed no withholding")
+        assert.equal(third.qualified, false)
+        assert.equal(third.declined, "earlier live withholding")
+    } finally { await h.close() }
+})
+test("D3 P2: after a restart from the stored session, an earlier live withholding never qualifies a later floor", async () => {
+    const a = await session()
+    let b: Fixture | undefined
+    try {
+        assert.equal((await floorRequest(a, "p2a")).qualified, true)
+        await a.complete("msg_p2a_floor", 10500)
+        b = await session({ snapshot: a.core.drive.snapshot() })
+        const r = await floorRequest(b, "p2b")
+        assert.equal(r.held, false, "the restarted process derives the live withholding from durable facts: no capture")
+        assert.equal(r.qualified, false, `no qualification from the second floor (declined: ${r.declined})`)
+    } finally { await b?.close(); await a.close() }
+})
+
+test("D3 P2: the request-prepared boundary releases a read no floor used; lifecycle releases it too", async () => {
+    const h = await session()
+    try {
+        h.state().contextAwareness.managementPhaseActive = true
+        await h.prepare("msg_p2_idle", 0, { finish: false })
+        assert.equal(h.services.heldRecoveryCandidate(h.sid), true, "a management render holds its read")
+        await h.prepare("msg_p2_idle", 0, { promote: false })
+        assert.equal(h.services.heldRecoveryCandidate(h.sid), false, "released when the request was prepared (no floor)")
+        await h.prepare("msg_p2_idle2", 0, { finish: false })
+        assert.equal(h.services.heldRecoveryCandidate(h.sid), true)
+        h.services.invalidateSelection(h.sid as any)
+        assert.equal(h.services.heldRecoveryCandidate(h.sid), false, "released on lifecycle invalidation")
+    } finally { await h.close() }
+    assert.equal(h.services.heldRecoveryCandidate(h.sid), false, "nothing held after disposal")
+})
+
+test("D3 P2: the census declines an earlier live callback-region withholding that no mapped row or graph shows", () => {
+    const logs: Array<{ message: string; data: any }> = []
+    const logger: any = { forSession: () => logger, debug: (message: string, data: any) => logs.push({ message, data }), info() {}, warn() {}, error() {} }
+    const live = (id: string, createdSeq: number, target: object, field: string) => ({ id, createdSeq, kind: "replace",
+        meta: { v: ICM_RECORD_META_VERSION, kind: "withholding" },
+        record: { id, kind: "replace", field, target, value: "withheld", recoverable: true, meta: { v: ICM_RECORD_META_VERSION, kind: "withholding" } } })
+    const ownRecord = live("icm_wh_own", 9, { messageID: "msg_big", callID: "call_big" }, "tool.output")
+    const callback = live("icm_wh_callback", 3, { messageID: "msg_callback", ordinal: 0 }, "text")
+    const slot: any = { accounting: { expectedRevision: 9, recordRevision: 9 }, policy: {} }
+    const recovery = createWithholdingRecovery({ context: {} as any, config: deepCloneConfig(defaultConfig), logger,
+        getSlot: () => slot, value: (async () => { throw new Error("unused") }) as any, changed() {} })
+    const earlier = { revision: 8, owner: "icm", enrolledSeq: 1, fork: null, rows: [], commits: [] }
+    const candidate: any = { slot, captured: "log:1", model: { providerID: "p", id: "m" },
+        read: { lateMiss: () => false, basis: { revision: 8, handoverBoundary: null, view: { ...earlier, records: [] },
+            mapped: { messages: [], rowByID: new Map(), bySeq: new Map(), shells: new Map() }, policyGraph: { graph: {}, regions: {} } } } }
+    const reason = (records: object[]) => {
+        logs.length = 0
+        recovery.qualifyOwn("ses_p2_unit" as any, 9, { ...earlier, revision: 9, records } as any,
+            { created: new Set(["icm_wh_own"]), retired: new Set(), records: [ownRecord.record as any] }, candidate)
+        return logs.find((log) => log.message === DECLINED)?.data?.reason
+    }
+    assert.equal(reason([callback, ownRecord]), "earlier live withholding")
+    assert.notEqual(reason([ownRecord]), "earlier live withholding", "control: the own record alone passes the census")
+    assert.equal(reason([{ ...callback, meta: undefined, record: { ...callback.record, meta: undefined } }, ownRecord]), "unproved record kind")
+})

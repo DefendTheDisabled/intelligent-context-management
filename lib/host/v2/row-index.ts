@@ -186,11 +186,11 @@ export function rowIndexEntry(raw: unknown, seq: number): RowIndexEntry {
         } else { plain.push(item); leavesOf.push({ leaves: [], state: false }) }
     }
     const skeleton = { ...row, content: plain } as Record<string | symbol, unknown>
-    // A size estimate of what is retained, calibrated to the measured heap (cost fix D4,
-    // testing/icm3-costfix/body-trace/real-index-heap.ts: within about 5% on A4's 4.4K and 20K
-    // sessions): mostly 8-bit strings at 1.5 bytes per JSON character, a per-object allowance, and
-    // the two symbol slots of each item that holds unloaded leaves.
-    const bytes = Math.round(1.5 * JSON.stringify(skeleton).length) + 64 * (2 + 2 * plain.length) + 32
+    // A size estimate of what is retained: mostly 8-bit strings at 1.5 bytes per JSON character, a per-object
+    // allowance and the two symbol slots of each item that holds unloaded leaves, scaled by 1.25 for rows as Core
+    // DECODES them (DateTime objects, decoded content; testing/icm3-a4/core/heap-decoded.ts measured 1,174-1,400
+    // B/row on A4's 4.4K, 5K and 20K sessions against 1,017-1,064 for JSON-parsed rows; D3 recheck 74e59741).
+    const bytes = Math.round(1.25 * (1.5 * JSON.stringify(skeleton).length + 64 * (2 + 2 * plain.length) + 32))
     plain.forEach((item, n) => {
         const { leaves, state } = leavesOf[n]
         if (!leaves.length) return
@@ -350,29 +350,33 @@ export function plantSeedFaultForTests(plant?: () => void): void {
 const MiB = 1024 * 1024
 export const ROW_INDEX_DEFAULTS = {
     budgetBytes: 256 * MiB,
-    /** The design's per-row estimate before a build has measured anything (section 11.6). */
-    perRowEstimate: 700,
+    /** The per-row reservation before a seed has measured anything: decoded rows measured 1,174-1,400 B/row. */
+    perRowEstimate: 1300,
+    /** Fixed heap the first index in a process carries (measured 0.7-1 MB), charged once while any index is held. */
+    firstIndexOverheadBytes: MiB,
     thrashWindowMs: 10 * 60_000,
 } as const
 
 /** Recheck SH2: one budget for every row index in the process. Each manager (one per ICM activation,
  * so one per Location) is a member; room is counted across all members and eviction takes the
  * least-recently-used idle index of any of them. */
-export interface RowIndexPool { readonly budgetBytes: number; readonly members: Set<RowIndexPoolMember> }
+export interface RowIndexPool { readonly budgetBytes: number; readonly members: Set<RowIndexPoolMember>
+    /** Fixed heap charged once while any index is held (the process pool: ROW_INDEX_DEFAULTS.firstIndexOverheadBytes). */
+    readonly overheadBytes?: number }
 export interface RowIndexPoolMember {
     /** Published plus reserved bytes. */
     used(): number
     /** Idle published indexes (no action in flight, not building), never `except`. */
     idle(except?: string): { lastUsed: number; evict(): void }[]
 }
-export function createRowIndexPool(budgetBytes: number): RowIndexPool {
-    return { budgetBytes, members: new Set() }
+export function createRowIndexPool(budgetBytes: number, overheadBytes = 0): RowIndexPool {
+    return { budgetBytes, members: new Set(), overheadBytes }
 }
 /** The process pool, held by the existing process coordination holder (`Symbol.for("icm.coordination")`).
  * A pool an older packet created (with C1's `builds` queue) is used as is; its queue is simply unused. */
 export function processRowIndexPool(): RowIndexPool {
     const holder = coordinationHolder()
-    holder.rowIndexPool ??= createRowIndexPool(ROW_INDEX_DEFAULTS.budgetBytes)
+    holder.rowIndexPool ??= createRowIndexPool(ROW_INDEX_DEFAULTS.budgetBytes, ROW_INDEX_DEFAULTS.firstIndexOverheadBytes)
     return holder.rowIndexPool as RowIndexPool
 }
 
@@ -442,16 +446,21 @@ export function createRowIndex(options: {
         for (const other of pool.members) total += other.used()
         return total
     }
+    /** Whether `bytes` more fit the budget, with the first index's fixed overhead charged while any index is held. */
+    const fits = (bytes: number) => {
+        const total = pooled() + bytes
+        return (total > 0 ? total + (pool.overheadBytes ?? 0) : 0) <= budget
+    }
     /** Evict least-recently-used IDLE indexes of any pool member (never `except` here) until `bytes` fit. */
     const makeRoom = (bytes: number, except: string): boolean => {
-        if (pooled() + bytes <= budget) return true
+        if (fits(bytes)) return true
         const idle = [...pool.members].flatMap((other) => other.idle(other === member ? except : undefined))
             .sort((a, b) => a.lastUsed - b.lastUsed)
         for (const candidate of idle) {
             candidate.evict()
-            if (pooled() + bytes <= budget) return true
+            if (fits(bytes)) return true
         }
-        return pooled() + bytes <= budget
+        return fits(bytes)
     }
     const held = (entry: SessionIndex) => {
         if (entry.heldUntil !== undefined && now() < entry.heldUntil) return true

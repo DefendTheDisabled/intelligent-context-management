@@ -47,7 +47,9 @@ test("B4: accounting marks a frame qualified only when its own preparation is es
 
 /** A staged queue over a request that needs the floor. `hold` keeps this request's reading read open, so its
  * preparation is not established when Core (budgets 50/100 ms) stops waiting and calls project and the floor. */
-async function floorWithQueue(hold: boolean) {
+async function floorWithQueue(hold: boolean, supersede = false) {
+    // `supersede`: the qualified frame is replaced by a newer preparation of the request whose reading read is held,
+    // so the frame the floor actually plans from is unqualified (recheck 74e59741 section 3).
     const h = await createA3Fixture({ carrier: "allow", budgets: { preRender: 50, project: 100 },
         model: { providerID: "openai", id: "gpt-6.1-sol" } as any })
     await h.prepare("msg_b4_warm")
@@ -64,19 +66,23 @@ async function floorWithQueue(hold: boolean) {
     const reading = (await h.reading())!.assistantMessageID, original = h.core.domain.bodies
     let held = false, release = () => {}
     const gate = new Promise<void>((resolve) => { release = resolve })
-    if (hold) Object.assign(h.core.domain, { bodies: async (...args: Parameters<typeof original>) => {
+    const install = () => Object.assign(h.core.domain, { bodies: async (...args: Parameters<typeof original>) => {
         if (!held && args[1]?.includes(reading)) { held = true; await gate }
         return original(...args)
     } })
+    if (hold) install()
     const safety = setTimeout(release, 2_000) // never deadlock the fixture
     const before = await h.prepare("msg_b4_floor", 0, { finish: false })
     const heldAtProject = held
+    // Recheck 74e59741 section 3: a newer preparation replaces this frame before its floor runs.
+    let newer: Awaited<ReturnType<typeof h.prepare>> | undefined
+    if (supersede) { install(); newer = await h.prepare("msg_b4_floor", 1, { promote: false, finish: false }) }
     const outcome = await h.floor(before)
     release(); clearTimeout(safety)
     if (hold) Object.assign(h.core.domain, { bodies: original })
     // The floor's products are adopted by the next preparation (own-ID/author/delta proof), as in production.
     const after = await h.prepare("msg_b4_floor", 0, { promote: false, finish: false })
-    return { h, state, queue, before, outcome, heldAtProject, after }
+    return { h, state, queue, before, outcome, heldAtProject, after, newer, heldNewer: held }
 }
 
 test("B4: on a qualified frame the floor applies the staged queue (calibration)", async () => {
@@ -104,5 +110,16 @@ test("B4: on a frame whose preparation has not read its reading, the floor keeps
         // installation that had no baseline (the 12,796 vs 6,229 case).
         assert.ok(c.after.projection.figure < c.before.projection.figure)
         assert.ok(c.after.projection.figure <= 40000, `after figure ${c.after.projection.figure}`)
+    } finally { await c.h.close() }
+})
+
+test("B4: a qualified frame superseded by an unqualified preparation does not apply the queue (recheck control)", async () => {
+    const c = await floorWithQueue(false, true)
+    try {
+        assert.equal(c.before.projection.overTrigger, true)
+        assert.ok(c.heldNewer, "the newer preparation held its reading read")
+        assert.ok(c.h.logs.some((log) => log.message.startsWith("Overflow queue auto-apply deferred")), "the floor plans from the newer, unqualified frame")
+        assert.ok(!c.h.logs.some((log) => log.message === "Overflow queue-execution applied"), `no tier zero from a superseded frame: ${JSON.stringify(c.outcome)}`)
+        assert.equal(c.state.stagedOps.length, c.queue.length, "the queue is retained whole")
     } finally { await c.h.close() }
 })

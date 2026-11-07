@@ -42,7 +42,7 @@ import { forkRegionCensus, retireForkRegions } from "./fork-regions"
 import { refreshAccountingFacts, observeAccountingTemplate } from "./accounting-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
 import { clearLanePoison, isLanePoisoned } from "../../state/mutation-lane"
-import { createWithholdingRecovery, type SessionChanges } from "./withholding-recovery"
+import { createWithholdingRecovery, type RecoveryCandidate, type SessionChanges } from "./withholding-recovery"
 import { createRowIndex, lateReadPoint, missedError, type RowIndexChanges, type RowSource, type SessionChangesRevision } from "./row-index"
 import { testFreezeActive } from "../../state/test-freeze"
 
@@ -68,6 +68,10 @@ export interface IcmV2ComposedDriverServices extends IcmV2DriverServices {
     rowIndex?: RowSource
     /** Cost fix D2: drop a cold session's unconsumed shared read when its cold preparation ends. */
     dropColdRead(id: Session.ID): void
+    /** Test-only: whether D3 P2 still holds this session's render read. */
+    heldRecoveryCandidate(id: string): boolean
+    /** Test-only: the withholding recovery qualification, for D3 P2's oracle. */
+    recoveryQualification(id: string): ReturnType<ReturnType<typeof createWithholdingRecovery>["qualification"]>
     getState(sessionID: string): NonNullable<IcmV2OwnerSession["policy"]>
     /** Context checks are installed here; parent supplies the typed lifecycle/raw-view call. */
     resetDelivery: ReturnType<typeof createIcmV2ResetDelivery>
@@ -374,6 +378,9 @@ export function createIcmV2DriverServices(options: {
     // selection's warm proof to (floor `ownWithholding`, below); the same adoption's `applied` keeps that proof
     // instead of dropping it. Any other `applied`, or a later one, invalidates as before.
     const advancedOwn = new Map<string, number>()
+    // Cost fix D3 P2: a management render's read and its earlier S14 capture, held only until this request is
+    // prepared (or its floor's own first withholding commit is observed), then released (recheck SH2).
+    const recoveryCandidates = new Map<string, RecoveryCandidate>()
     const applied: IcmV2Accounting["applied"] = (...args) => {
         kernel.applied(...args)
         const kept = advancedOwn.get(args[0]) === args[2]
@@ -386,6 +393,10 @@ export function createIcmV2DriverServices(options: {
         ownWithholding(id, revision, view, own) {
             advancedOwn.delete(id)
             if (restoreSelection.advanceOwn(id as Session.ID, revision, view, own)) advancedOwn.set(id, revision)
+            // D3 P2: qualify recovery from the render's retained read; consumed here whether or not it qualifies.
+            const candidate = recoveryCandidates.get(id)
+            recoveryCandidates.delete(id)
+            if (candidate) withholding.qualifyOwn(id as Session.ID, revision, view, own, candidate)
         } })
     const floorCensusAt = (sessionID: string, revision: number, assistantMessageID?: string) => floor.facts(sessionID)?.acceptedReceipts
         .filter((receipt) => receipt.revision <= revision &&
@@ -455,6 +466,9 @@ export function createIcmV2DriverServices(options: {
         restoreSelection.observedWarm(facts)
     }
     const prepared: OwnerHooks["prepared"] = async (input) => {
+        // D3 P2 (recheck SH2): the request-prepared boundary releases a render's retained read that no floor
+        // used, so an idle session never keeps one. A later (late) floor then takes the ordinary recovery path.
+        recoveryCandidates.delete(input.sessionID)
         await floor.prepared(input)
         await kernel.prepared(input)
     }
@@ -524,6 +538,14 @@ export function createIcmV2DriverServices(options: {
             // S2: through the stored-row index when available; `full` is the late-miss re-run.
             const read = (full = false) => readPolicyView(context, event.sessionID, entry, config, log, undefined, undefined, undefined, false, true,
                 full ? undefined : rows)
+            // D3 P2: while no withholding is live, capture S14's revision (no rows) BEFORE this read's first source
+            // observation, so the floor's own first withholding commit can qualify recovery from this read.
+            recoveryCandidates.delete(event.sessionID)
+            let captured: string | undefined
+            if (!refreshFigure && options.changes && options.changesRevision && !entry.accounting?.withholdingIDs?.size) {
+                try { captured = (await options.changesRevision({ sessionID: event.sessionID })).revision }
+                catch (error) { log.debug("ICM recovery capture unavailable; a floor in this request recovers by its own read", { error: String(error) }) }
+            }
             let view: Awaited<ReturnType<typeof read>>
             try { view = await read() } catch (error) {
                 // F4 (b): an own application that began during this read declines it after the row's policy was
@@ -605,6 +627,8 @@ export function createIcmV2DriverServices(options: {
                 if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy render was superseded")
                 fromRead(view, policy)
             }
+            if (captured !== undefined && getSlot(event.sessionID) === entry)
+                recoveryCandidates.set(event.sessionID, { slot: entry, captured, read: view, model: facts.model })
         }        capturePresentationCoordinate(policy, messages)
         // D, after every owned await, governs accumulation. N/P governs capacity only.
         result.accumulationAnchor = accumulationAnchorFor(policy, policy.contextAwareness.lastTokenCount)
@@ -617,12 +641,14 @@ export function createIcmV2DriverServices(options: {
         prepareRestoreSelection: restoreSelection.prepare,
         invalidateSelection(id: Session.ID) {
             advancedOwn.delete(id)
+            recoveryCandidates.delete(id)
             restoreSelection.invalidate(id)
             // S2: every lifecycle event drops the session's stored-row index (design section 11.3).
             rows?.drop(id, "lifecycle")
         },
         forget(id) {
             advancedOwn.delete(id)
+            recoveryCandidates.delete(id)
             coldReads.delete(id)
             restoreSelection.forget(id)
             withholding.forget(id)
@@ -631,7 +657,10 @@ export function createIcmV2DriverServices(options: {
             if (policy) resetDelivery.forget(policy)
         },
         dropColdRead(id: Session.ID) { coldReads.delete(id) },
-        dispose() { coldReads.clear(); restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
+        /** Test-only views of D3 P2's retained read and the recovery qualification. */
+        heldRecoveryCandidate: (id: string) => recoveryCandidates.has(id),
+        recoveryQualification: (id: string) => withholding.qualification(id),
+        dispose() { coldReads.clear(); recoveryCandidates.clear(); restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
         rowIndex: rows,
         reader: {
             async restore(id, entry) {

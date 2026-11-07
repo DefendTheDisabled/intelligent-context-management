@@ -16,6 +16,7 @@ import { IcmV2LiveWriteViolation, readPolicyView, type PolicyBasis, type PolicyR
 import { commitFinishedGraph } from "./records/compile"
 import { liveWithholding, planWithholdingRecovery, storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
 import type { ContextDomain, PreRenderFacts, View } from "./owner-contract"
+import type { CoreRecord } from "./records/types"
 import type { IcmV2Accounting } from "./accounting"
 import type { RecordApplicationValued } from "./records/tool-bridge"
 import { refreshAccountingFacts, type AccountingFacts } from "./accounting-facts"
@@ -42,9 +43,23 @@ export function plantPublicationFenceForTests(plant?: () => void): void {
     if (process.env.ICM_TEST_RAW_FREEZE !== "1") throw new Error("plantPublicationFenceForTests is test-only")
     fencePlant = plant
 }
+let ownQualificationOff = false
+/** Test-only: turn cost fix D3 P2 off, so a test can compare its qualification with the ordinary path's. */
+export function setOwnRecoveryQualificationForTests(enabled: boolean): void {
+    if (process.env.ICM_TEST_RAW_FREEZE !== "1") throw new Error("setOwnRecoveryQualificationForTests is test-only")
+    ownQualificationOff = !enabled
+}
 interface Dependencies { rows: Set<string>; children: Set<string> }
 interface Qualified extends Dependencies { cursor: string; recordRevision: number; model: string; metadata: ReadonlyMap<string, string> }
-const modelKey = (facts: PreRenderFacts) => JSON.stringify([facts.model.providerID, facts.model.id])
+/** Cost fix D3 P2: a management render's read, retained until this request is prepared (or its floor's own
+ * withholding commit is observed), with the S14 revision captured BEFORE that read's first source observation. */
+export interface RecoveryCandidate {
+    readonly slot: RecordsSession
+    readonly captured: string
+    readonly read: PolicyRead
+    readonly model: PreRenderFacts["model"]
+}
+const modelKey = (facts: Pick<PreRenderFacts, "model">) => JSON.stringify([facts.model.providerID, facts.model.id])
 const scopeChanges = (change: Awaited<ReturnType<SessionChanges>>, boundary: number | null | undefined) =>
     boundary == null ? change : { ...change, entries: change.entries.filter((entry) => entry.seq >= boundary) }
 const hasWithholding = (view: View) => view.records.some((entry) => !entry.retired && !entry.masked &&
@@ -217,6 +232,75 @@ export function createWithholdingRecovery(options: {
                 options.rows?.disable(facts.sessionID, "withholding recovery consumer")
                 return runOnce(facts, supplied, admitted, valid, { full: true, baseline: false }, {})
             }
+        },
+        /** Cost fix D3 P2 (design section 12.3; recheck 74e59741 section 1): the floor's own accepted
+         * withholding-only commit made the session's FIRST live withholding. Qualify this coordinator from the
+         * management render's retained read (captured before its first source observation) instead of a fresh
+         * policy read at the next preparation. Every condition is proved on durable facts, never on process
+         * memory; anything unproved declines, and the ordinary recovery path then runs exactly as before.
+         * Never throws: a declined optimization is never a failed floor outcome. */
+        qualifyOwn(id: Session.ID, revision: number, receipt: View,
+            own: { readonly created: ReadonlySet<string>; readonly retired: ReadonlySet<string>; readonly records: readonly CoreRecord[] },
+            candidate: RecoveryCandidate): boolean {
+            const decline = (reason: string) => {
+                logger.forSession(id).debug("ICM withholding recovery not qualified from the floor's own commit; the next preparation reads", { reason, revision })
+                return false
+            }
+            if (ownQualificationOff) return false
+            try {
+                const slot = options.getSlot(id), basis = candidate.read.basis, earlier = basis.view
+                if (slot !== candidate.slot) return decline("lifetime")
+                if (qualified.has(id)) return decline("qualified") // an expected predecessor of none
+                if (own.retired.size || !own.created.size) return decline("not a first withholding")
+                if (candidate.read.lateMiss()) return decline("indexed miss")
+                if (slot.accounting?.expectedRevision !== revision || slot.accounting.recordRevision !== revision) return decline("accounting")
+                if (receipt.revision < revision || receipt.owner !== earlier.owner || receipt.enrolledSeq !== earlier.enrolledSeq ||
+                    JSON.stringify(receipt.fork ?? null) !== JSON.stringify(earlier.fork ?? null)) return decline("view lifetime")
+                // Every record change since the retained read is this commit's own (the receipt view carries every
+                // record, retired ones included: Core's `since` filters commits only).
+                if (receipt.records.some((entry) => entry.createdSeq > earlier.revision && !(own.created.has(entry.id) && entry.createdSeq === revision)) ||
+                    receipt.records.some((entry) => entry.retired && entry.retired.rev > earlier.revision)) return decline("foreign record change")
+                // The durable first-live census, in recovery's own handover scope. The receipt view carries no record
+                // bodies, so only this commit's own records take their accepted bodies (same IDs, born at this
+                // revision: the floor's receipt match). Every other unretired record's kind must be proved, and ANY
+                // other unretired withholding declines, live or not (stricter than the live predicate). A restart,
+                // fork or import keeps earlier entries in the durable records, so those decline too.
+                if (basis.handoverBoundary === undefined) return decline("handover scope unknown")
+                const bodies = new Map(own.records.map((record) => [record.id, record]))
+                const scoped = scopeToHandover(receipt, basis.handoverBoundary)
+                const records = scoped.records.map((entry) => own.created.has(entry.id) ? { ...entry, record: bodies.get(entry.id) ?? entry.record } : entry)
+                for (const entry of records) {
+                    if (entry.retired || entry.masked || own.created.has(entry.id)) continue
+                    const kind = ((entry.meta ?? (entry.record as { meta?: unknown } | undefined)?.meta) as { kind?: unknown } | undefined)?.kind
+                    if (kind === undefined) return decline("unproved record kind")
+                    if (kind === "withholding") return decline("earlier live withholding")
+                }
+                const live = records.filter(liveWithholding)
+                if (live.length !== own.created.size || live.some((entry) => !own.created.has(entry.id))) return decline("own withholding not live")
+                const after: PolicyBasis = { ...basis, view: { ...earlier, records } }
+                const deps = dependencies(after, id), links = new Set<string>()
+                for (const message of basis.mapped.messages)
+                    if (message.parts.some((part) => part.type === "tool" && asyncLaunchOf({ type: "tool", id: part.callID,
+                        name: part.tool, state: part.state } as Parameters<typeof asyncLaunchOf>[0]))) links.add(message.info.id)
+                const stamps = firstPullStamps(basis.mapped, new Set([...deps.rows, ...links]))
+                if (!stamps) return decline("held unmapped row")
+                const plan = planWithholdingRecovery(after, { graph: basis.policyGraph.graph, regions: basis.policyGraph.regions }, slot.policy!, config, logger)
+                if (plan.retire.length || plan.records.length) return decline("recovery owed")
+                if (candidate.read.lateMiss()) return decline("indexed miss")
+                qualified.set(id, { ...deps, cursor: candidate.captured, metadata: retainedMetadata(deps, stamps, false),
+                    recordRevision: revision, model: modelKey(candidate) })
+                logger.forSession(id).debug("ICM withholding recovery qualified from the floor's own commit", { revision, rows: deps.rows.size })
+                return true
+            } catch (error) {
+                if (error instanceof IcmV2LiveWriteViolation) throw error
+                return decline(missedError(error) ? "indexed miss" : `error: ${String(error)}`)
+            }
+        },
+        /** Test-only view of the qualification (D3 P2's oracle compares it with the ordinary path's). */
+        qualification(id: string) {
+            const known = qualified.get(id)
+            return known && { rows: [...known.rows].sort(), children: [...known.children].sort(), recordRevision: known.recordRevision,
+                model: known.model, metadata: [...known.metadata].sort(([a], [b]) => a.localeCompare(b)), cursor: known.cursor }
         },
         forget(id: string) { qualified.delete(id) },
         dispose() { qualified.clear() },

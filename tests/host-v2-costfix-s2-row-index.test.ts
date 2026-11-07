@@ -15,7 +15,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
-    attemptMissed, createMissLedger, createRowIndex, createRowIndexPool, demand, IcmV2UnloadedBody, processRowIndexPool, rowIndexEntry, unloadedLeaves,
+    attemptMissed, createMissLedger, createRowIndex, createRowIndexPool, demand, IcmV2UnloadedBody, processRowIndexPool, ROW_INDEX_DEFAULTS, rowIndexEntry, unloadedLeaves,
     type RowIndexHydrateInput, type RowIndexPool, type RowIndexSeedTicket, type RowSource,
 } from "../lib/host/v2/row-index"
 import { createS14Log } from "./instruments/icm3-s14-log"
@@ -480,4 +480,18 @@ test("cold fix: published() is false until a seed publishes; pending() is the fi
     assert.equal(m.published("first"), false, "a seed that a lifecycle drop superseded publishes nothing")
     assert.ok(await built(m, s.input("first")), "the next action seeds afresh")
     m.dispose()
+})
+
+test("D3 budget recalibration: the pool charges the first index's fixed overhead once while any index is held", async () => {
+    const s = store(history(120)), { make } = managers(s), bytes = await indexBytes(s)
+    // Room for four indexes (the per-index limit, a quarter, is 1.1 of one); with the overhead, for three.
+    const budget = Math.ceil(bytes * 4.4), overhead = Math.ceil(bytes * 0.9)
+    const plain = make(createRowIndexPool(budget))
+    for (const id of ["p1", "p2", "p3", "p4"]) assert.ok(await built(plain, s.input(id)), "control: without overhead four indexes fit")
+    assert.equal(plain.stats().evictions, 0)
+    const charged = make(createRowIndexPool(budget, overhead))
+    for (const id of ["c1", "c2", "c3", "c4"]) assert.ok(await built(charged, s.input(id)))
+    assert.equal(charged.stats().evictions, 1, "the overhead is charged: the fourth evicts an idle index")
+    assert.equal(processRowIndexPool().overheadBytes, ROW_INDEX_DEFAULTS.firstIndexOverheadBytes, "the process pool charges the measured overhead")
+    plain.dispose(); charged.dispose()
 })
