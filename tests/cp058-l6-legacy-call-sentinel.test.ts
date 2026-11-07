@@ -18,7 +18,18 @@ import {
     resolveEpochBodyCounter,
 } from "../lib/state/ordinary-accounting.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
-import { syncToolCache } from "../lib/state/tool-cache.js"
+import { refreshToolEntryAmount, syncToolCache } from "../lib/state/tool-cache.js"
+import { buildManagementActiveView } from "../lib/messages/target-classification.js"
+import { resolveInformationalBasis } from "../lib/messages/informational-basis.js"
+
+/** Cost fix D2b: the sync caches outputs unvalued; the informational amount is valued on demand
+ * (promote's size field) through the same shared rule. This drives both steps over every entry. */
+function syncAndValue(state: any, config: any, logger: any, raw: any[]) {
+    syncToolCache(state, config, logger, raw, new Set())
+    const active = buildManagementActiveView(state, raw, [...state.toolParameters.keys()])
+    const decision = resolveInformationalBasis(state)
+    for (const [callID, entry] of state.toolParameters) refreshToolEntryAmount(entry, decision, active.get(callID))
+}
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
 import { LEGACY_BODY_PROFILE_ID } from "../lib/accounting/legacy-body-counter.js"
 import type { OrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
@@ -836,7 +847,7 @@ describe("CP-ctx-058 L6 — legacy-call sentinel: the twin is never invoked, per
         f.state.modelLimitsFor = { ...IDENTITY }
 
         const calls = recordLegacyCalls(f.state)
-        syncToolCache(f.state, f.config, f.logger, f.raw, new Set())
+        syncAndValue(f.state, f.config, f.logger, f.raw)
 
         const valued = [...f.state.toolParameters.values()].filter(
             (entry: any) => typeof entry.tokenCount === "number" && entry.tokenBasisId,
@@ -873,7 +884,7 @@ describe("CP-ctx-058 L6 — legacy-call sentinel: the twin is never invoked, per
         const legacyBasisId = bodyCounterId(f.state.ordinaryCounters.legacy)
 
         const calls = recordLegacyCalls(f.state)
-        syncToolCache(f.state, f.config, f.logger, f.raw, new Set())
+        syncAndValue(f.state, f.config, f.logger, f.raw)
 
         const valued = [...f.state.toolParameters.values()].filter(
             (entry: any) => typeof entry.tokenCount === "number" && entry.tokenBasisId,

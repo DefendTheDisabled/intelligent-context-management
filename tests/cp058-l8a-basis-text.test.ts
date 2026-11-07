@@ -296,9 +296,11 @@ describe("CP-058 L8a item 1 — the amount surfaces carry the policy's COUNT and
             const text = readFileSync(new URL(relative, root), "utf8")
             // POSITIVE CONTROL for the read itself: each of these files demonstrably reaches the
             // shared decision, so an empty or wrong read cannot pass as "no basis text".
+            // Cost fix D2b: `tool-cache.ts` now values under the decision its caller (promote)
+            // resolved, so it reaches the shared decision as a `CounterDecision` parameter.
             assert.ok(
-                text.includes("resolveInformationalBasis"),
-                `instrument: ${relative} must be the file that resolves the shared basis`,
+                text.includes("resolveInformationalBasis") || (relative.endsWith("tool-cache.ts") && text.includes("CounterDecision")),
+                `instrument: ${relative} must be the file that resolves (or receives) the shared basis`,
             )
             const code = text
                 .split("\n")

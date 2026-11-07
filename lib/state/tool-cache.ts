@@ -3,11 +3,9 @@ import type { Logger } from "../logger"
 import { PluginConfig } from "../config"
 import { extractToolContent } from "../token-utils"
 import { isStepProtected, stepChronology } from "./utils"
-import { buildManagementActiveView } from "../messages/target-classification"
 import type { ActiveOutput, ActiveRepresentationTable, ToolParameterEntry } from "./types"
 import {
     presentedFormIdentity,
-    resolveInformationalBasis,
     revalueCachedAmount,
     WITHHELD_AMOUNT,
     type CachedInformationalAmount,
@@ -57,6 +55,34 @@ function applyValuation(entry: ToolParameterEntry, valued: CachedInformationalAm
 }
 
 /**
+ * Cost fix D2b (director, 2026-11-07) - value ONE cached output's informational amount when a
+ * consumer is about to show it, under the decision that consumer resolved for its report.
+ *
+ * WHY ON DEMAND. The amount is a diagnostic (`informational-basis.ts`: "a number nobody asked for
+ * must not take down a request"), and its only reader is promote's size field. `syncToolCache`
+ * used to value every cached output on every policy read: on a cold restore that meant
+ * tokenizing every in-view output of the session, about a third of ICM's CPU in a 50-session
+ * restart burst, for a number almost never displayed. The valuation rule itself is unchanged and
+ * still single-homed in `valueOutput`: the same basis/form identities, the same reuse when
+ * neither has changed (the entry's own cached triple is the memo, keyed by the counter
+ * descriptor and the presented form's digest), and the same withholding on failure. What moved
+ * is when it runs: at display time, with the CURRENT output text and the session's CURRENT
+ * informational basis.
+ */
+export function refreshToolEntryAmount(
+    entry: ToolParameterEntry,
+    decision: CounterDecision,
+    form: ActiveOutput | undefined,
+): ToolParameterEntry {
+    // An amount with no basis identity was not produced by this valuer, which always writes the
+    // three facts together; on the 3.x line the cache is process-only, so only a caller that
+    // supplied the amount itself holds one. It is shown as supplied, as before D2b.
+    if (entry.tokenCount !== undefined && entry.tokenBasisId === undefined) return entry
+    applyValuation(entry, valueOutput(decision, form, entry))
+    return entry
+}
+
+/**
  * Sync tool parameters from OpenCode's session.messages() API.
  */
 export function syncToolCache(
@@ -77,23 +103,16 @@ export function syncToolCache(
         const chronology = preparedChronology ?? stepChronology(state, messages, compressionOmittedMessageIds, {
             includeToolParts: true,
         })
-        // null is the transform's admission-only pass. Its renderer owns the final
-        // post-queue table and refreshes valuation from that same table below.
-        const active = requestActiveTable === null ? null : requestActiveTable ?? buildManagementActiveView(state, messages, chronology.toolOccurrences.map(({ part }) => part.callID))
-        // CP-ctx-058 A4 — ONE decision for this whole pass, resolved before the loop.
-        //
-        // Not per output: A4 requires that "one report and its component estimates use that same
-        // decision", and the cache IS one report's component estimates. Resolving inside the loop
-        // would also pay the decision cost once per cached output for an answer that cannot vary
-        // within a single sync.
-        const decision = resolveInformationalBasis(state)
+        // Cost fix D2b: the sync no longer values outputs, so it needs neither an active table nor
+        // an informational decision. `requestActiveTable` is accepted for call-site compatibility
+        // only. The amount is valued on demand by `refreshToolEntryAmount` (promote's size field).
+        void requestActiveTable
         for (const { part, step: deliveryStep } of chronology.toolOccurrences) {
             if (!part.callID) continue
 
             // §13.5.3: Step protection bypassed during reset — recent content must be manageable
             const isProtectedByStep = isStepProtected(state, config, deliveryStep)
 
-            const form = active?.get(part.callID)
             const existing = state.toolParameters.get(part.callID)
             if (existing) {
                 if (state.icmPopulation) {
@@ -102,7 +121,6 @@ export function syncToolCache(
                     existing.error = part.state.status === "error" ? part.state.error : undefined
                     existing.step = deliveryStep
                 }
-                if (active) applyValuation(existing, valueOutput(decision, form, existing))
                 continue
             }
 
@@ -110,23 +128,15 @@ export function syncToolCache(
                 continue
             }
 
-            // Valued AFTER the protection gate rather than before it. A step-protected output is
-            // not cached at all, so the pre-A4 order counted a body whose result was then always
-            // discarded — free under Claude-2 arithmetic, a real WASM crossing under a modern one.
-            const valued = valueOutput(decision, form, undefined)
+            // Cost fix D2b: cached unvalued. Its amount is valued when promote shows it.
             state.toolParameters.set(part.callID, {
                 tool: part.tool,
                 parameters: part.state?.input ?? {},
                 status: part.state.status as ToolStatus | undefined,
                 error: part.state.status === "error" ? part.state.error : undefined,
                 step: deliveryStep,
-                tokenCount: valued.tokens,
-                tokenBasisId: valued.basisId,
-                tokenFormId: valued.formId,
             })
-            logger.info(
-                `Cached tool id: ${part.callID} (step ${deliveryStep}${valued.tokens !== undefined ? `, ~${valued.tokens} tokens` : ""})`,
-            )
+            logger.info(`Cached tool id: ${part.callID} (step ${deliveryStep})`)
         }
 
         logger.info(

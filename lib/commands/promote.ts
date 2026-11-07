@@ -74,6 +74,7 @@ import {
     type CounterDecision,
 } from "../messages/informational-basis"
 import { isStepProtected, stepChronology } from "../state/utils"
+import { refreshToolEntryAmount } from "../state/tool-cache"
 import { toolOutputStep } from "../messages/step-hold"
 import { stepHeldReject } from "../tools/manage-rejects"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
@@ -688,6 +689,9 @@ function promoteCompoundRef(
     // because browsing is where position is weighed; a promote confirmation answers a call the
     // agent made AFTER weighing it, and promotion changes nothing about position.
     const label = formatToolDescription(entry)
+    // Cost fix D2b: the size is valued here, on demand, from the output's current form under this
+    // command's informational basis; the sync no longer values every cached output.
+    refreshToolEntryAmount(entry, views.basis(), active)
     const size = entry.tokenCount ? `  ~${formatTopologyTokens(entry.tokenCount)}` : ""
     const fields = [`${ref}  ${label}${size}`]
     if (branch.kind === "raw-special") fields.push(branch.pruneOnly)

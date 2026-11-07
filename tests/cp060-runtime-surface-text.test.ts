@@ -509,3 +509,25 @@ describe("CP-ctx-060 DD-3 — the other three promote sites render the K form ab
     // closed above at `:585` across all three surfaces. Carried in the implementation report's
     // residual list with this reason.
 })
+
+describe("Cost fix D2b - promote values a cached output's amount on demand", () => {
+    it("an entry the sync left unvalued gets its size when promote shows it, valued under the command's basis", async () => {
+        const { state, messages, ref } = convergenceFixture(0)
+        const entry = state.toolParameters.get(CONV_CALL)
+        delete entry.tokenCount // unvalued, as `syncToolCache` now leaves every cached output
+        assert.equal(entry.tokenBasisId, undefined, "premise: no valuation has run")
+        const promoted = await handlePromote({
+            client: {},
+            state,
+            config: withLegacyProtection(deepCloneConfig(defaultConfig)),
+            logger: noopLogger,
+            sessionId: SESSION,
+            messages,
+            args: [ref],
+        } as any)
+        assert.equal(promoted.success, true, promoted.message)
+        assert.match(promoted.message, new RegExp(`^Promoted for management:\\n${ref}  task return  ~\\d+$`), "the size is shown")
+        assert.equal(typeof entry.tokenCount, "number", "valued on demand")
+        assert.ok(entry.tokenBasisId && entry.tokenFormId, "with both identities, so a later promote reuses it")
+    })
+})
