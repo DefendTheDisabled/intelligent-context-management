@@ -159,7 +159,7 @@ for (const previous of [90_000, 1_000_000])
 test(`survival F1: an unfinished preparation is counted against this request's window, not the previous one (${previous})`, async () => {
     const t = await setup({ tokens: usage(BIG) }, "x".repeat(BIG))
     const h = hold()
-    const f = { ...t.f, model: { ...t.f.model, id: "new-model" }, apiModelID: "new-model",
+    const f = { ...t.f, model: { ...t.f.model, id: "new-model" as typeof t.f.model.id }, apiModelID: "new-model",
         capacity: { ...t.f.capacity, context: 100_000, input: 100_000, ceiling: 100_000 } }
     // Held before the preparation binds capacity: the population read for the new model's boundary.
     const context: ContextDomain = { ...t.fake.domain, view: async (...args) => {
