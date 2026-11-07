@@ -13,8 +13,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
-    attemptMissed, createMissLedger, createRowIndex, demand, IcmV2UnloadedBody, rowIndexEntry, unloadedLeaves,
-    type RowIndexHydrateInput,
+    attemptMissed, createMissLedger, createRowIndex, createRowIndexPool, demand, IcmV2UnloadedBody, processRowIndexPool, rowIndexEntry, unloadedLeaves,
+    type RowIndexHydrateInput, type RowIndexPool,
 } from "../lib/host/v2/row-index"
 import { createS14Log } from "./instruments/icm3-s14-log"
 import type { View } from "../lib/host/v2/owner-contract"
@@ -302,4 +302,97 @@ test("S2 cold build (F4): one producer per session; waiters on a failed build de
     assert.equal(await manager.hydrate(input), undefined, "the superseded build publishes nothing")
     assert.equal(views, 2, "test premise: the final boundary view ran")
     assert.equal(manager.entries("ses_two"), undefined)
+})
+/** Recheck SH2/SH3 helpers: managers over one store, with an optional per-session body gate. */
+function managers(s: ReturnType<typeof store>) {
+    const gates = new Map<string, Promise<void>>(), reached = new Map<string, number>()
+    const make = (pool?: RowIndexPool, budgetBytes?: number) => createRowIndex({
+        changes: s.source.changes, changesRevision: async () => ({ revision: await s.source.capture("ses_log" as any) }),
+        bodies: async (sid, ids) => {
+            reached.set(sid, (reached.get(sid) ?? 0) + 1)
+            await gates.get(sid)
+            return ids.flatMap((id) => s.rows.has(id) ? [structuredClone(s.rows.get(id)!)] : [])
+        },
+        logger: { forSession: () => ({ debug() {}, warn() {} }) } as any, pool, budgetBytes,
+    })
+    return { make, gates, reached }
+}
+const until = async (ready: () => boolean) => {
+    for (let n = 0; n < 2000 && !ready(); n++) await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.ok(ready(), "test premise: the interleaving point was reached")
+}
+async function indexBytes(s: ReturnType<typeof store>) {
+    const probe = managers(s).make(undefined, 1 << 30)
+    assert.ok(await probe.hydrate(s.input("ses_probe")))
+    const bytes = probe.stats().retainedBytes
+    probe.dispose()
+    return bytes
+}
+
+test("S2 recheck SH2: activations in one process share one budget; a builder evicts another activation's idle index", async () => {
+    const s = store(history(120)), { make } = managers(s), bytes = await indexBytes(s)
+    // Room for four indexes; the per-index limit (a quarter) is 1.1 of one.
+    const budget = Math.ceil(bytes * 1.1 * 4)
+    const pool = createRowIndexPool(budget), a = make(pool), b = make(pool)
+    for (const id of ["a1", "a2", "a3", "a4"]) assert.ok(await a.hydrate(s.input(id)))
+    assert.ok(await b.hydrate(s.input("b1")), "activation B builds")
+    assert.equal(a.stats().evictions, 1, "by evicting activation A's least-recently-used idle index")
+    assert.equal(a.entries("a1"), undefined)
+    assert.ok(a.stats().retainedBytes + b.stats().retainedBytes <= budget, "the process total stays within one budget")
+    // Control: the old per-activation budgets keep everything, past one budget in total.
+    const c = make(createRowIndexPool(budget)), d = make(createRowIndexPool(budget))
+    for (const id of ["c1", "c2", "c3", "c4"]) assert.ok(await c.hydrate(s.input(id)))
+    assert.ok(await d.hydrate(s.input("d1")))
+    assert.equal(c.stats().evictions, 0)
+    assert.ok(c.stats().retainedBytes + d.stats().retainedBytes > budget, "control: separate budgets overshoot the process total")
+    // Production: activations created with neither a pool nor a budget join the one process pool.
+    const before = processRowIndexPool().members.size
+    const e = make(), f = make()
+    assert.equal(processRowIndexPool().members.size, before + 2)
+    assert.equal(processRowIndexPool(), processRowIndexPool(), "one pool, held by the process coordination holder")
+    e.dispose(); f.dispose()
+    assert.equal(processRowIndexPool().members.size, before, "a disposed activation leaves the pool")
+    for (const m of [a, b, c, d]) m.dispose()
+})
+
+test("S2 recheck SH2: a cold builder holds its admitted reservation across its final boundary view", async () => {
+    const s = store(history(120)), { make, gates, reached } = managers(s), bytes = await indexBytes(s)
+    const budget = Math.ceil(bytes * 1.1 * 4), pool = createRowIndexPool(budget), m = make(pool)
+    for (const id of ["p1", "p2", "p3"]) assert.ok(await m.hydrate(s.input(id)))
+    // Pin them: an action in flight on each (blocked in its demand read) makes them non-evictable.
+    let open!: () => void
+    const pin = new Promise<void>((resolve) => { open = resolve })
+    const pinned = ["p1", "p2", "p3"].map((id) => { gates.set(id, pin); reached.set(id, 0); return m.hydrate(s.input(id)) })
+    await until(() => ["p1", "p2", "p3"].every((id) => (reached.get(id) ?? 0) > 0))
+    // X reaches its final boundary view (its last await before publication) and waits there.
+    let views = 0, release!: () => void
+    const hold = new Promise<void>((resolve) => { release = resolve })
+    const x: RowIndexHydrateInput = { ...s.input("ses_x"),
+        view: async (boundary) => { const value = await s.input("ses_x").view(boundary); if (++views === 2) await hold; return value },
+        select: (newest) => newest ? { providerID: "anthropic", id: "claude" } as any : "latest" }
+    const building = m.hydrate(x)
+    await until(() => views === 2)
+    assert.equal(await m.hydrate(s.input("ses_y")), undefined, "Y declines: X's admitted room is still reserved")
+    release()
+    assert.ok(await building, "X publishes")
+    open()
+    await Promise.all(pinned)
+    assert.ok(m.stats().retainedBytes <= budget, `the budget holds (${m.stats().retainedBytes} of ${budget})`)
+    m.dispose()
+})
+
+test("S2 recheck SH3: non-assistant bodies count toward the cold build's byte target", async () => {
+    const batches: number[] = []
+    for (const big of [false, true]) {
+        // Every other row a user prompt; large ones are about 200 KB decoded each.
+        const rows = Array.from({ length: 300 }, (_, n) => n % 2 === 0
+            ? { ...user(`u${n}`, n + 1), text: big ? "p".repeat(100_000) : `prompt ${n}` } : assistant(`a${n}`, n + 1))
+        const s = store(rows), m = managers(s).make(undefined, 1 << 30)
+        assert.ok(await m.hydrate(s.input()))
+        batches.push(m.stats().buildBatches)
+        assert.equal(m.entries("ses_s2_unit")!.get("u0")!.row, undefined, "a non-assistant body is still not retained")
+        m.dispose()
+    }
+    assert.ok(batches[0] <= 3, `control: small bodies, time-bounded batches (${batches[0]})`)
+    assert.ok(batches[1] >= 6, `large user bodies shrink the batches toward the ~4 MiB target (${batches[1]})`)
 })

@@ -36,7 +36,7 @@ import { loadA3HostConversion } from "./host-v2-a3-phaseb-host"
 import { observeTestReadingRequest } from "./ordinary-epoch-fixture"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import { createWithholdingRecovery, plantPublicationFenceForTests } from "../lib/host/v2/withholding-recovery"
-import { IcmV2UnloadedBody, plantLateReadForTests } from "../lib/host/v2/row-index"
+import { IcmV2UnloadedBody, plantLateReadForTests, unloadedLeaves } from "../lib/host/v2/row-index"
 import { createS14Fixture } from "./instruments/icm3-s14-fixture"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-task-return"
 import { buildRawMessageIndex } from "../lib/messages/active-representation"
@@ -1327,3 +1327,60 @@ for (const mode of ["thrown-miss", "ordinary", "none"] as const)
             assert.equal(h.calls.view, 0, "the qualification the full-read re-run installed keeps the next preparation quiet")
         } finally { plantLateReadForTests(undefined); await h.close() }
     })
+test("S2 recheck B1: F5's physical-baseline fallback takes a full policy read, so a late miss there can never reach the caller", async () => {
+    // A held but unmapped dependency: a control row named by a competing launch for the region's child. The
+    // classifier's operand closure connects it (async.ts callbackOperandClosure), so R-89's capture-first stamps
+    // cannot prove it and the run falls back to the physical S14 baseline (RecoveryNeedsBaseline).
+    const binding = setHostToolBinding(V2_HOST_BINDING)
+    const outcomes = new Map<string, unknown>()
+    try {
+        for (const mode of ["none", "thrown-miss", "swallowed-miss", "ordinary"] as const) {
+            const { t } = await regionWithholding()
+            const seq = t.fake.drive.snapshot().clock + 1
+            t.fake.drive.append({ seq, message: decodeRow({ id: id("sys_note"), type: "system", text: "a control row that maps to no message", time: { created: seq * 100 } }) })
+            const reading = t.fake.drive.snapshot().rows.find((row) => row.message.id === id("reading"))!.message as any
+            const competing = tool("call_competing_launch", "subagent")
+            ;(competing.state as any).metadata = { status: "running", sessionID: "ses_a7_native_child", notificationID: id("sys_note") }
+            reading.content.push(competing)
+            const pulls = pullCounter()
+            let failFull = mode === "ordinary", reached = false
+            const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex: true, wrapChanges: pulls.wrap as any,
+                wrapBodies: (next) => async (...args) => {
+                    if (failFull && args[1] === undefined) { failFull = false; throw new Error("ordinary full read failure") }
+                    return next(...args)
+                } })
+            // A late consumer read on any INDEXED withholding read of this preparation.
+            plantLateReadForTests((consumer, messages) => {
+                if (consumer !== "withholding" || mode === "none" || mode === "ordinary") return
+                reached = true
+                if (mode === "thrown-miss") throw new IcmV2UnloadedBody(id("callback"), "text")
+                for (const message of messages as { parts: Record<string, any>[] }[]) for (const part of message.parts) {
+                    const leaf = unloadedLeaves(part.state ?? {})?.[0] ?? unloadedLeaves(part)?.[0]
+                    if (!leaf) continue
+                    try { void (unloadedLeaves(part.state ?? {})?.length ? part.state[leaf] : part[leaf]) } catch { /* swallowed */ }
+                    return
+                }
+            })
+            try {
+                h.clearCalls()
+                if (mode === "ordinary") {
+                    await assert.rejects(h.prepare(t.reading), /ordinary full read failure/, "an error in the full fallback propagates unchanged")
+                    assert.equal(h.services.rowIndex!.stats().fallbacks, 0, "no miss: not converted into a fallback")
+                    continue
+                }
+                await assert.doesNotReject(h.prepare(t.reading), "no miss-caused error reaches the caller")
+                assert.equal(reached, false, "the fallback has no indexed read that could miss")
+                assert.ok(h.s14.captures >= 1, "test premise: R-89 first captured (the capture-first attempt ran)")
+                assert.equal(pulls.seen.full, 1, "then exactly one physical S14 baseline")
+                assert.equal(h.calls.allBodies, 1, "and exactly one full policy read: the fallback's")
+                assert.equal(h.services.rowIndex!.stats().fallbacks, 0)
+                const commits = h.commits.map((batch) => ({ records: batch.records.map((record) => record.id), retire: batch.retire ?? [] }))
+                h.clearCalls()
+                await h.prepare(t.reading)
+                outcomes.set(mode, { commits, next: { view: h.calls.view, policyReads: h.policyReads(), full: pulls.seen.full } })
+            } finally { plantLateReadForTests(undefined); await h.close() }
+        }
+        assert.deepEqual(outcomes.get("thrown-miss"), outcomes.get("none"), "same outcome as the same dependency with no miss")
+        assert.deepEqual(outcomes.get("swallowed-miss"), outcomes.get("none"))
+    } finally { binding() }
+})

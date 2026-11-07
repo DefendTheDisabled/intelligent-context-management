@@ -78,7 +78,7 @@ function selection(state: NonNullable<IcmV2OwnerSession["policy"]>): AppliedCall
 /** No owner, publication, getter alias, writer, phase clock or retained raw material. The
  * local state is a read-model for the SAME public M1b and v1 kernels the real owner uses. */
 async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerSession | undefined,
-    current: () => void, preparedView?: View, recordsCurrent = false): Promise<AppliedCallSelection> {
+    current: () => void, preparedView?: View, recordsCurrent = false, index = true): Promise<AppliedCallSelection> {
     const { context, config, logger } = options
     const latest = preparedView ?? await context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
     current()
@@ -117,7 +117,8 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     // F6 (R-87): a declined index action reuses the serving view the index already read for it (every
     // view it reads here is at `facts.model`), so a decline spends no third metadata head.
     let indexView: View | undefined
-    const hydrated = latest.records.length && !recordsKnown && options.rows?.available(facts.sessionID)
+    // Recheck SH4: `index` is false on the one full-fresh retry after a miss, so the retry never hydrates.
+    const hydrated = index && latest.records.length && !recordsKnown && options.rows?.available(facts.sessionID)
         ? await options.rows.hydrate({ sessionID: facts.sessionID,
             view: async (boundary) => context.view(facts.sessionID, { presented: false, boundary: boundary as PreRenderFacts["model"], bodies: true }),
             select: () => facts.model, demand: { prepared: warm?.preparedPopulation?.intervals, stagedBlockIds: stagedBlocks(warm) },
@@ -206,9 +207,11 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
             try { await recordBranch(hydrated.rows, ledger); missed = ledger.misses.length > 0 }
             catch (error) { if (!attemptMissed(ledger, error)) throw error; missed = true }
             if (missed) {
-                // Discard this whole read-model: the index is now disabled, so the re-run reads in full.
+                // Discard this whole read-model and re-run it exactly once on the full read (recheck SH4: not
+                // recursive). At most four metadata heads on this miss path only, the director's bounded
+                // exception to R-87; the ordinary path keeps two.
                 options.rows!.disable(facts.sessionID, "restore selection")
-                return derive(options, facts, warm, current, preparedView, recordsCurrent)
+                return derive(options, facts, warm, current, preparedView, recordsCurrent, false)
             }
         }
     }

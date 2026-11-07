@@ -208,7 +208,9 @@ export function createWithholdingRecovery(options: {
             const first: Attempt = {}
             try { return await runOnce(facts, supplied, admitted, valid, { full: false, baseline: false }, first) } catch (error) {
                 if (error instanceof IcmV2LiveWriteViolation) throw error
-                if (error instanceof RecoveryNeedsBaseline) return runOnce(facts, supplied, admitted, valid, { full: false, baseline: true }, {})
+                // F5's physical-baseline fallback is the same single retry, on a FULL policy read: it has no
+                // index read of its own that could miss, so no miss can leave this coordinator (recheck B1).
+                if (error instanceof RecoveryNeedsBaseline) return runOnce(facts, supplied, admitted, valid, { full: true, baseline: true }, {})
                 // F2: every exit with a miss (thrown, recorded, or this coordinator's own check) re-runs once on a
                 // full read; an error with no miss propagates unchanged.
                 if (!first.read?.indexed || !(error instanceof RecoveryLateMiss || missedError(error) || first.read.lateMiss())) throw error

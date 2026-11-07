@@ -273,6 +273,11 @@ function detachPolicy(live: Policy): { working: Policy; originals: Originals } {
         const descriptor = descriptors[key]
         if ("value" in descriptor && !NOT_COPIED.has(key)) descriptor.value = copyContainer(descriptor.value, originals, 2)
     }
+    // Recheck SH1: the overflow transaction's degradation packet sits one level below that copy, and
+    // recordDegradation/recordDroppedCandidate append to its arrays in place. Own it and its arrays.
+    const transaction = (descriptors.overflowBoundEffects?.value as { transaction?: { degradation?: unknown } | null } | undefined)?.transaction
+    if (transaction && originals.has(transaction) && transaction.degradation)
+        transaction.degradation = copyContainer(transaction.degradation, originals, 2)
     // Created, not assigned (CP-046 forbids replacing contextAwareness); its copy is written back.
     return { working: Object.create(Object.getPrototypeOf(live), descriptors) as Policy, originals }
 }

@@ -24,6 +24,7 @@
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { Logger } from "../../logger"
+import { coordinationHolder } from "../coordination"
 import { v2ToolRow } from "../tool-binding"
 import type { StoredRow } from "./evidence"
 import type { View } from "./owner-contract"
@@ -137,8 +138,11 @@ const STATE_LEAVES = ["input", "metadata", "content"] as const
  * never confused with an absent, empty or `{}` one. */
 export function rowIndexEntry(raw: unknown, seq: number): RowIndexEntry {
     const row = raw as StoredRow
+    // Recheck SH3: a non-assistant body (user, synthetic, compaction) is not retained, but its decoded
+    // size still counts toward the cold build's byte feedback.
     if (row.type !== "assistant" || !Array.isArray(row.content))
-        return { id: row.id, type: row.type, seq, bytes: 96 + 2 * (row.id.length + row.type.length), bodyBytes: 0, toolDemand: false, unsettled: false }
+        return { id: row.id, type: row.type, seq, bytes: 96 + 2 * (row.id.length + row.type.length),
+            bodyBytes: 2 * (JSON.stringify(row)?.length ?? 0), toolDemand: false, unsettled: false }
     let toolDemand = false, unsettled = row.time?.completed === undefined, bodyBytes = 0
     const size = (value: unknown) => typeof value === "string" ? 2 * value.length
         : value === undefined ? 0 : 2 * (JSON.stringify(value)?.length ?? 0)
@@ -304,16 +308,37 @@ export const ROW_INDEX_DEFAULTS = {
 /** A macrotask boundary, so other sessions' work runs between cold-build batches. */
 const yieldTurn = () => new Promise<void>((resolve) => setImmediate(resolve))
 
+/** Recheck SH2: one budget for every row index in the process. Each manager (one per ICM activation,
+ * so one per Location) is a member; room is counted across all members and eviction takes the
+ * least-recently-used idle index of any of them. */
+export interface RowIndexPool { readonly budgetBytes: number; readonly members: Set<RowIndexPoolMember> }
+export interface RowIndexPoolMember {
+    /** Published plus reserved bytes. */
+    used(): number
+    /** Idle published indexes (no action in flight, not building), never `except`. */
+    idle(except?: string): { lastUsed: number; evict(): void }[]
+}
+export function createRowIndexPool(budgetBytes: number): RowIndexPool { return { budgetBytes, members: new Set() } }
+/** The process pool, held by the existing process coordination holder (`Symbol.for("icm.coordination")`). */
+export function processRowIndexPool(): RowIndexPool {
+    const holder = coordinationHolder()
+    holder.rowIndexPool ??= createRowIndexPool(ROW_INDEX_DEFAULTS.budgetBytes)
+    return holder.rowIndexPool as RowIndexPool
+}
+
 export function createRowIndex(options: {
     readonly changes: RowIndexChanges
     readonly changesRevision: SessionChangesRevision
     readonly bodies: Bodies
     readonly logger: Logger
+    /** An explicit pool (tests). Default: the process pool, or a private one for an explicit `budgetBytes`. */
+    readonly pool?: RowIndexPool
     readonly budgetBytes?: number
     readonly now?: () => number
 }): RowSource {
     const { changes, changesRevision, bodies, logger } = options
-    const budget = options.budgetBytes ?? ROW_INDEX_DEFAULTS.budgetBytes
+    const pool = options.pool ?? (options.budgetBytes !== undefined ? createRowIndexPool(options.budgetBytes) : processRowIndexPool())
+    const budget = pool.budgetBytes
     const perIndexLimit = Math.floor(budget / 4)
     const now = options.now ?? Date.now
     const sessions = new Map<string, SessionIndex>()
@@ -341,26 +366,42 @@ export function createRowIndex(options: {
         entry.published = undefined
         entry.generation++
     }
-    /** Evict least-recently-used IDLE indexes (no action in flight, never `except`) until `bytes` fit. */
-    const makeRoom = (bytes: number, except: string): boolean => {
-        if (used() + bytes <= budget) return true
-        const idle = [...sessions].filter(([id, entry]) => id !== except && entry.published && !entry.inflight && !entry.building)
-            .sort(([, a], [, b]) => a.lastUsed - b.lastUsed)
-        for (const [id, entry] of idle) {
-            const freed = entry.published!.bytes
-            unpublish(id, entry)
-            counters.evictions++
-            const t = now()
-            entry.evictions = [...entry.evictions.filter((at) => t - at < ROW_INDEX_DEFAULTS.thrashWindowMs), t]
-            if (entry.evictions.length >= 2) {
-                entry.heldUntil = t + ROW_INDEX_DEFAULTS.thrashWindowMs
-                counters.thrashHolds++
-                debug(id, "ICM row index thrash hold", { until: entry.heldUntil })
-            }
-            debug(id, "ICM row index evicted", { bytes: freed })
-            if (used() + bytes <= budget) return true
+    const evict = (id: string, entry: SessionIndex) => {
+        if (!entry.published) return
+        const freed = entry.published.bytes
+        unpublish(id, entry)
+        counters.evictions++
+        const t = now()
+        entry.evictions = [...entry.evictions.filter((at) => t - at < ROW_INDEX_DEFAULTS.thrashWindowMs), t]
+        if (entry.evictions.length >= 2) {
+            entry.heldUntil = t + ROW_INDEX_DEFAULTS.thrashWindowMs
+            counters.thrashHolds++
+            debug(id, "ICM row index thrash hold", { until: entry.heldUntil })
         }
-        return used() + bytes <= budget
+        debug(id, "ICM row index evicted", { bytes: freed })
+    }
+    const member: RowIndexPoolMember = {
+        used,
+        idle: (except) => [...sessions].filter(([id, entry]) => id !== except && entry.published && !entry.inflight && !entry.building)
+            .map(([id, entry]) => ({ lastUsed: entry.lastUsed, evict: () => evict(id, entry) })),
+    }
+    pool.members.add(member)
+    /** Bytes held by every member of the process pool. */
+    const pooled = () => {
+        let total = 0
+        for (const other of pool.members) total += other.used()
+        return total
+    }
+    /** Evict least-recently-used IDLE indexes of any pool member (never `except` here) until `bytes` fit. */
+    const makeRoom = (bytes: number, except: string): boolean => {
+        if (pooled() + bytes <= budget) return true
+        const idle = [...pool.members].flatMap((other) => other.idle(other === member ? except : undefined))
+            .sort((a, b) => a.lastUsed - b.lastUsed)
+        for (const candidate of idle) {
+            candidate.evict()
+            if (pooled() + bytes <= budget) return true
+        }
+        return pooled() + bytes <= budget
     }
     const held = (entry: SessionIndex) => {
         if (entry.heldUntil !== undefined && now() < entry.heldUntil) return true
@@ -419,7 +460,7 @@ export function createRowIndex(options: {
         input.check()
         const estimate = census.rows.length * ROW_INDEX_DEFAULTS.perRowEstimate
         if (estimate > perIndexLimit) { counters.oversized++; entry.heldUntil = Infinity; return decline(sessionID, "oversized", { rows: census.rows.length }) }
-        if (!makeRoom(estimate, sessionID)) return decline(sessionID, "budget", { estimate, used: used() })
+        if (!makeRoom(estimate, sessionID)) return decline(sessionID, "budget", { estimate, used: used(), pooled: pooled() })
         entry.reserved = estimate
         try {
             const seqOf = new Map(census.rows.map((row) => [row.id as string, row.seq]))
@@ -444,7 +485,7 @@ export function createRowIndex(options: {
                 if (bytes > perIndexLimit) { counters.oversized++; entry.heldUntil = Infinity; return decline(sessionID, "oversized", { bytes }) }
                 if (bytes > entry.reserved) {
                     entry.reserved = 0
-                    if (!makeRoom(bytes, sessionID)) return decline(sessionID, "budget", { bytes, used: used() })
+                    if (!makeRoom(bytes, sessionID)) return decline(sessionID, "budget", { bytes, used: used(), pooled: pooled() })
                     entry.reserved = bytes
                 }
                 // Targets, not bounds: the next batch aims at about batchTargetMs of read plus decode and at
@@ -473,7 +514,10 @@ export function createRowIndex(options: {
             const finalBytes = bytesOf(merged.entries)
             entry.reserved = 0
             if (finalBytes > perIndexLimit) { counters.oversized++; entry.heldUntil = Infinity; return decline(sessionID, "oversized", { bytes: finalBytes }) }
-            if (!makeRoom(finalBytes, sessionID)) return decline(sessionID, "budget", { bytes: finalBytes, used: used() })
+            if (!makeRoom(finalBytes, sessionID)) return decline(sessionID, "budget", { bytes: finalBytes, used: used(), pooled: pooled() })
+            // Recheck SH2: the final reservation is held across the boundary view below, until publication,
+            // so no other builder can spend the room this build has admitted.
+            entry.reserved = finalBytes
             const published: Published = { generation, cursor: delta.revision, entries: merged.entries, bytes: finalBytes,
                 newest: newestOf(merged.entries), owner: census.owner, enrolledSeq: census.enrolledSeq }
             // A boundary chosen before any row was known may now resolve differently.
@@ -652,7 +696,7 @@ export function createRowIndex(options: {
         },
         capture: async (sessionID) => (await changesRevision({ sessionID })).revision,
         stats: () => ({ ...counters, retainedBytes: used(), sessions: [...sessions.values()].filter((entry) => entry.published).length }),
-        dispose() { closed = true; for (const entry of sessions.values()) { entry.generation++; entry.published = undefined }; sessions.clear() },
+        dispose() { closed = true; pool.members.delete(member); for (const entry of sessions.values()) { entry.generation++; entry.published = undefined }; sessions.clear() },
     }
 }
 

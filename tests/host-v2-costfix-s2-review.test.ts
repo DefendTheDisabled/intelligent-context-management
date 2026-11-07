@@ -16,6 +16,7 @@ import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
 import { IcmV2LiveWriteViolation, plantStageBForTests, readPolicyView, takeLiveWriteViolationsForTests } from "../lib/host/v2/policy-view"
 import { IcmV2UnloadedBody, plantDemandGapForTests, plantLateReadForTests, unloadedLeaves } from "../lib/host/v2/row-index"
 import { firstPullStamps } from "../lib/host/v2/withholding-recovery"
+import { recordDegradation, recordDroppedCandidate } from "../lib/messages/overflow-currency"
 import { mapRows, type StoredRow } from "../lib/host/v2/evidence"
 import { harness, id, initialRows, row } from "./host-v2-services-fixture"
 import { WORK, close, compressed, fixture, managementRender, rows } from "./host-v2-costfix-s2-scene"
@@ -70,6 +71,49 @@ test("S2 F1: a discarded attempt leaves the incoming withheld-output map's conte
         assert.equal(live.overflowWithheldOutputs, map, "identity survives the discard and the failed retry")
         assert.equal(map.get("call_s2_5"), entry, "contents survive the discard and the failed retry")
     } finally { await close(h) }
+})
+
+test("S2 recheck SH1: the real degradation mutator inside a detached attempt never reaches the incoming packet; a clean attempt publishes it", async () => {
+    for (const packet of ["existing", "null"] as const)
+        for (const exit of ["publish", "miss-then-failed-retry"] as const) {
+            let failFull = false
+            const h = await fixture(true, { bodies: (next) => async (...args) => {
+                if (failFull && args[1] === undefined) { failFull = false; throw new Error("planted full-read failure") }
+                return next(...args)
+            } })
+            try {
+                const sid = await compressed(h)
+                await managementRender(h, "build")
+                const live = h.owner.sessions.get(sid as never)!.policy!
+                const degradation = packet === "existing" ? { status: "bytelen-degraded-from-test", profileId: null, terms: ["pre"], droppedCandidates: [] as string[] } : null
+                const transaction = { currency: { profile: null }, degradation }
+                ;(live.overflowBoundEffects as { transaction?: unknown }).transaction = transaction
+                // The REAL mutators, at the start of the detached computation (where the renderer's
+                // suppression-count fallback would call them).
+                plantStageBForTests((_live, working) => {
+                    const target = (working.overflowBoundEffects as { transaction?: never }).transaction
+                    recordDegradation(target, "s2-sh1-term")
+                    recordDroppedCandidate(target, "s2-sh1-candidate")
+                })
+                if (exit === "miss-then-failed-retry") {
+                    plantDemandGapForTests((ids) => ids.filter((value) => value !== id(`s2_${WORK - 1}`)))
+                    failFull = true
+                    await assert.rejects(read(h, sid), /planted full-read failure/)
+                    assert.equal((live.overflowBoundEffects as { transaction?: unknown }).transaction, transaction, "the incoming transaction survives")
+                    assert.equal(transaction.degradation, degradation, "the incoming packet's identity survives (null stays null)")
+                    if (degradation) assert.deepEqual([degradation.terms, degradation.droppedCandidates], [["pre"], []], "and its arrays are untouched")
+                } else {
+                    const published = await read(h, sid)
+                    assert.equal(published.indexed, true)
+                    const after = (live.overflowBoundEffects as { transaction?: typeof transaction }).transaction!
+                    assert.equal(after, transaction, "publication keeps the transaction's identity")
+                    if (degradation) assert.equal(after.degradation, degradation, "and the packet's identity")
+                    assert.deepEqual(after.degradation!.terms, packet === "existing" ? ["pre", "s2-sh1-term"] : ["s2-sh1-term"], "the clean attempt's degradation is published")
+                    assert.deepEqual(after.degradation!.droppedCandidates, ["s2-sh1-candidate"])
+                }
+                assert.deepEqual(takeLiveWriteViolationsForTests(), [], "the guard saw no live write-through")
+            } finally { plantStageBForTests(undefined); await close(h) }
+        }
 })
 
 test("S2 F1: the live-write guard surfaces even when the attempt also missed; a write to the working state is not a violation", async () => {
@@ -215,6 +259,35 @@ test("S2 F6 (R-87): a cold index action declined by an S14 reset reuses its cens
     }
     assert.equal(views[1], views[0], `metadata heads: full path ${views[0]}, declined index ${views[1]}`)
     assert.ok(views[0] <= 2, `R-87: at most two metadata heads (${views[0]})`)
+})
+
+test("S2 recheck SH4 (R-87): the ordinary cold path reads two metadata heads; a cold miss retries exactly once on the full read, at most four", async () => {
+    const counts: Record<string, { view: number; allBodies: number; hydrations: number; fallbacks: number }> = {}
+    for (const arm of ["ordinary", "miss"] as const) {
+        const h = await harness((config) => { config.tools.settings.appliedCallPlaceholders = true }, {
+            rows: rows(), produceReadingAfterEnrollment: true, rowIndex: true })
+        try {
+            await compressed(h)
+            const slot = h.owner.sessions.get([...h.owner.sessions.keys()][0])!
+            const settled = { ...(await h.prepare()), revision: slot.accounting!.expectedRevision }
+            h.services.invalidateSelection(settled.sessionID) // drops the index: the derive below builds cold
+            h.clearCalls()
+            const before = h.services.rowIndex!.stats()
+            // A prefetch gap on a shown row the record branch renders.
+            if (arm === "miss") plantDemandGapForTests((ids) => ids.filter((value) => value !== id(`s2_${WORK - 1}`)))
+            await h.services.prepareRestoreSelection({ ...settled })
+            const after = h.services.rowIndex!.stats()
+            counts[arm] = { view: h.calls.view, allBodies: h.calls.allBodies,
+                hydrations: after.hydrations - before.hydrations, fallbacks: after.fallbacks - before.fallbacks }
+        } finally { await close(h) }
+    }
+    const { ordinary, miss } = counts
+    assert.deepEqual([ordinary.allBodies, ordinary.fallbacks, ordinary.hydrations], [0, 0, 1], `ordinary: one indexed cold action (${JSON.stringify(ordinary)})`)
+    assert.ok(ordinary.view <= 2, `R-87: the ordinary cold path reads at most two metadata heads (${ordinary.view})`)
+    assert.equal(miss.fallbacks, 1, "test premise: the record branch missed")
+    assert.equal(miss.hydrations, 1, "the retry never hydrates again")
+    assert.equal(miss.allBodies, 1, "exactly one full-fresh retry")
+    assert.ok(miss.view <= 4, `the director's bounded miss-path exception: at most four metadata heads (${miss.view})`)
 })
 
 for (const mode of ["thrown-miss", "ordinary"] as const)
