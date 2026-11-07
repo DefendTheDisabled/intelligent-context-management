@@ -80,7 +80,7 @@ import type { ActiveOutput, ActiveRepresentationTable, WithParts } from "../stat
 import type { SessionState } from "../state/types"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
-import { bodyCounterId, countBody, resolveEpochBodyCounter } from "../state/ordinary-accounting"
+import { bodyCounterId, memoBodyCount, resolveEpochBodyCounter } from "../state/ordinary-accounting"
 import { matchCallbackEnvelope } from "./async-task-return"
 import { generateStableId, isIcmGeneratedMessage } from "./utils"
 import { historyHoldsNotice, isNoticeMessage } from "./notice"
@@ -464,13 +464,25 @@ export interface Unit {
     readonly inputKey?: string
 }
 
+/** Cost fix S3d: the topology observation and the observation spine walk the SAME census units with
+ * the SAME decision, so each unit was valued twice per render. A unit is an immutable census object;
+ * its value is a pure function of it and the decision's counter, so the value is kept per unit object
+ * and counter, and dies with the census. */
+const unitValues = new WeakMap<Unit, { readonly counter: unknown; readonly value: number }>()
+
 /** All three informational consumers value message-owned R through the same job rule. */
 export const valueObservedUnit = (
     unit: Unit,
     decision: Exclude<CounterDecision, { kind: "unavailable" }>,
-): number => unit.replayedReasoning
-    ? reasoningAmountTokens(unit.replayedReasoning, "information")
-    : countBody(decision.counter, unit.text)
+): number => {
+    if (unit.replayedReasoning) return reasoningAmountTokens(unit.replayedReasoning, "information")
+    const known = unitValues.get(unit)
+    if (known && known.counter === decision.counter) return known.value
+    // S3c: across renders, an unchanged shown unit is answered by the count memo.
+    const value = memoBodyCount(decision.counter, unit.text)
+    unitValues.set(unit, { counter: decision.counter, value })
+    return value
+}
 
 /** Text that was observed but could not be attributed. Disclosed separately, never folded (§2.6). */
 export interface UnattributedSpan {

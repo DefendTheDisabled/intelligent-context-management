@@ -501,6 +501,9 @@ async function lateArrival(mode: "index" | "off" | "miss", scenario: "late-A" | 
     h.append(selected)
     h.core.drive.reading({ assistantMessageID: "msg_d1_selected" as any, tokens: usage(9000) })
     h.window(12000)
+    // Cold fix: restore selection never starts a build, so the index arms model a session whose index an
+    // earlier management-state action of this lifetime published (a warm derive after an application).
+    if (mode !== "off") await h.primeIndex()
     let armed = true, censusHadLate: boolean | undefined
     h.faults.view = async (...args) => {
         const value = await h.core.domain.view(...args)

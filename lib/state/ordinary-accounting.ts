@@ -11,6 +11,7 @@ import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
 // Value import, safe against the cycle rule above: `basis-notice` has a single import of its own
 // and it is type-only, so this edge is a leaf and closes nothing.
 import { markCounterUsed } from "../accounting/basis-notice"
+import { countMemoGet, countMemoKey, countMemoSet } from "../accounting/count-memo"
 import type { SessionState } from "./types"
 import {
     parseOrdinaryCounterEpoch,
@@ -45,6 +46,23 @@ export function markOrdinaryUse(state: SessionState, counter: OrdinaryBodyCounte
     const scope = state?.countedProfileIds
     if (!scope) return
     markCounterUsed(scope, counter.profileId)
+}
+
+/**
+ * Cost fix S3c: `countBody` through the process count memo (accounting/count-memo.ts), for the
+ * management-state valuation sites that opt in. The memo is keyed by the UNDERLYING counter instance
+ * and the exact text; a batch is its one `join(" ")` count. On a hit the session-bound counter still
+ * records its use mark, exactly as the count it replaces would have.
+ */
+export function memoBodyCount(counter: OrdinaryBodyCounter, text: string | readonly string[]): number {
+    const joined = typeof text === "string" ? text : text.length === 0 ? "" : text.join(" ")
+    const key = countMemoKey(unwrapCounter(counter), joined)
+    if (key === undefined) return countBody(counter, text)
+    const known = countMemoGet(key)
+    if (known !== undefined) { boundMarks.get(counter)?.(); return known }
+    const value = countBody(counter, text)
+    countMemoSet(key, value)
+    return value
 }
 
 export function countBody(counter: OrdinaryBodyCounter, text: string | readonly string[]): number {
@@ -222,6 +240,7 @@ export function sessionBoundCounter(
     })
     perState.set(counter, bound)
     underlyingCounters.set(bound, counter)
+    boundMarks.set(bound, () => markOrdinaryUse(state, counter))
     return bound
 }
 
@@ -244,6 +263,8 @@ export function sessionBoundCounter(
  * this is for the cases that genuinely mean object identity.
  */
 const underlyingCounters = new WeakMap<OrdinaryBodyCounter, OrdinaryBodyCounter>()
+/** S3c: a bound counter's use mark, so a memo hit (memoBodyCount) records use as the count would. */
+const boundMarks = new WeakMap<OrdinaryBodyCounter, () => void>()
 
 export function unwrapCounter(counter: OrdinaryBodyCounter): OrdinaryBodyCounter {
     return underlyingCounters.get(counter) ?? counter

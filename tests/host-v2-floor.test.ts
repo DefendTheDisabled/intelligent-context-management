@@ -60,7 +60,7 @@ import { pinnedV1 } from "./instruments/icm3-pinned-v1"
 import { classifyAsyncCallbacks } from "../lib/messages/async-task-return"
 import { createWithholdingRecovery, plantPublicationFenceForTests } from "../lib/host/v2/withholding-recovery"
 import { createS14Fixture } from "./instruments/icm3-s14-fixture"
-import { createS14Log } from "./instruments/icm3-s14-log"
+import { createS14Log, primeRowIndex } from "./instruments/icm3-s14-log"
 import { createRowIndex, IcmV2UnloadedBody, plantLateReadForTests } from "../lib/host/v2/row-index"
 
 const id = (name: string) => `msg_floor_${name}` as Reading["assistantMessageID"]
@@ -4075,6 +4075,9 @@ for (const mode of ["thrown-miss", "ordinary", "none"] as const)
         const index = createRowIndex({ changes: log.changes as never, changesRevision: log.changesRevision,
             bodies: (sid, ids) => t.core.domain.bodies(sid, ids, { presented: false }),
             logger: { forSession: () => ({ debug() {}, warn() {}, info() {}, error() {} }) } as never })
+        // Cold fix: an earlier management-state action published the lazily built index.
+        await primeRowIndex(index, SESSION, (boundary) => t.core.domain.view(SESSION, { presented: false, boundary: boundary as never, bodies: true }),
+            () => t.core.domain.bodies(SESSION, undefined, { presented: false }))
         const indexed = await readPolicyView(t.core.domain, SESSION, t.slot, t.c, { debug() {}, info() {}, warn() {} } as never,
             undefined, undefined, undefined, false, false, index)
         assert.equal(indexed.indexed, true, "test premise: the retained basis came from an indexed read")

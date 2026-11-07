@@ -9,6 +9,7 @@ import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
 import { computeReconciliation } from "../../messages/sync"
 import { applyContextUsageTransition } from "../../hooks"
 import { applyManagement } from "../../messages/apply-management"
+import { sealMessagesForIndex } from "../../messages/active-representation"
 import { bindCapacity, readingCount, sameAccountingPresentation } from "./accounting-facts"
 import { currencyEvidence, readAccountingReading } from "./accounting"
 import { mapRows, type StoredRow } from "./evidence"
@@ -111,14 +112,16 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     const policy = ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness,
         (message, detail) => logger.warn(message, detail))
     if (!policy) throw new IcmV2RestoreSelectionRefusal("ICM restore selection has no enrolled counting policy")
-    // S2: when the record branch below will run, its serving view comes from the stored-row index's
-    // action read (a cold build captures S14 first, then this view is its census).
+    // S2: when the record branch below will run on a session that already has a published stored-row
+    // index, its serving view comes from that index's warm action read. Cold fix: restore selection never
+    // STARTS a build (a cold first request reads in full, as before S2); the index is built lazily, by the
+    // session's first management-state action.
     const recordsKnown = recordsCurrent && !!warm?.policy && !loaded.resetOwed && latest.revision === facts.revision
     // F6 (R-87): a declined index action reuses the serving view the index already read for it (every
     // view it reads here is at `facts.model`), so a decline spends no third metadata head.
     let indexView: View | undefined
     // Recheck SH4: `index` is false on the one full-fresh retry after a miss, so the retry never hydrates.
-    const hydrated = index && latest.records.length && !recordsKnown && options.rows?.available(facts.sessionID)
+    const hydrated = index && latest.records.length && !recordsKnown && options.rows?.published(facts.sessionID)
         ? await options.rows.hydrate({ sessionID: facts.sessionID,
             view: async (boundary) => context.view(facts.sessionID, { presented: false, boundary: boundary as PreRenderFacts["model"], bodies: true }),
             select: () => facts.model, demand: { prepared: warm?.preparedPopulation?.intervals, stagedBlockIds: stagedBlocks(warm) },
@@ -182,6 +185,7 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     const recordBranch = async (bodies: readonly unknown[], ledger?: MissLedger) => {
         const mapped = mapRows(facts.sessionID, scopeHandoverBodies(view, bodies as readonly StoredRow[], handover) as unknown as readonly StoredRow[], view.rows,
             loaded.state.importedCompanions.filter((seq) => handover === null || seq >= handover), { ledger })
+        sealMessagesForIndex(mapped.messages) // S3a: the history and population decodes share one raw index
         const foreign = forkRegionCensus(view, warm?.forkRegionLaunches, mapped).orphaned
         const readable = foreign.size ? { ...view, records: view.records.filter((entry) => !foreign.has(entry.id)) } : view
         // Historical decoding and the population projection remain M1b's; no new codec. The history

@@ -8,7 +8,7 @@ import { SessionState, WithParts } from "./state"
 import { AssistantMessage, UserMessage } from "@opencode-ai/sdk/v2"
 import { Logger } from "./logger"
 import { countLegacyBody } from "./accounting/legacy-body-counter"
-import { countBody, selectedBodyCounter } from "./state/ordinary-accounting"
+import { memoBodyCount, selectedBodyCounter } from "./state/ordinary-accounting"
 import { spliceShellBody } from "./host/v2/shell-rows"
 // CP-ICM-reasoning-token-overflow-accounting §8: o200k (GPT-4o/4.1/5.x + codex) tokenizer, used
 // ONLY on the overflow path (never in the shared countTokens/estimateTokensBatch). Static subpath
@@ -592,8 +592,8 @@ export const calculateToolTokenReductions = (
         let ordinary = 0
         const mass = { ordinary: 0, framing: 0, added: 0 }
         for (const term of terms.get(id) ?? []) {
-            const before = countBody(counter, term.before)
-            const after = term.after === undefined ? 0 : countBody(counter, term.after)
+            const before = memoBodyCount(counter, term.before) // S3c
+            const after = term.after === undefined ? 0 : memoBodyCount(counter, term.after)
             ordinary += Math.max(0, before - after) + (term.structure ?? 0)
             mass.ordinary += before
             mass.framing += term.structure ?? 0

@@ -1,0 +1,188 @@
+
+## cold: windows=1 wall=1668 sampled=1533 icm=996
+inclusive:
+      286   18.6%  readOnce:46689 [lib/host/v2/policy-view.ts] async function readOnce(core, sessionID, slot, config, logger, boundary, current, operatio
+      286   18.6%  readPolicyView:46687 [lib/host/v2/policy-view.ts] return await readOnce(core, sessionID, slot, config, logger, boundary, current, operation,
+      286   18.6%  readPolicyView:46654 [lib/host/v2/policy-view.ts] async function readPolicyView(core, sessionID, slot, config, logger, boundary, current, op
+      286   18.6%  restore:54868 [lib/host/v2/driver-services.ts] const read = await readPolicyView(context, id, entry, config, logger.forSession(id), undef
+      285   18.6%  readOnce:46729 [lib/host/v2/policy-view.ts] const raw = await core.bodies(sessionID, undefined, { presented: false });
+      191   12.4%  readOnce:46876 [lib/host/v2/policy-view.ts] syncToolCache(target, config, logger, mapped.messages, snapshot.view.omittedMessageIds, ac
+      181   11.8%  syncToolCache:45820 [lib/state/tool-cache.ts] const valued = valueOutput(decision, form, undefined);
+      179   11.6%  countBody:20068 [lib/state/ordinary-accounting.ts] const count = typeof text === "string" ? counter.count(text) : counter.countBatch(text);
+      179   11.6%  countInformational:31056 [lib/messages/informational-basis.ts] return countBody(decision.counter, text);
+      179   11.6%  revalueCachedAmount:31083 [lib/messages/informational-basis.ts] const tokens = countInformational(decision, texts);
+      178   11.6%  countLegacyBody:18940 [lib/accounting/legacy-body-counter.ts] return (legacyTokenizer ??= getTokenizer()).encode(text.normalize("NFKC"), "all").length;
+      109    7.1%  encode@tiktoken_bg.cjs:231
+       64    4.2%  getTokenizer@index.js:19
+       63    4.1%  readRecordHistory:46323 [lib/host/v2/records/read.ts] return decodeRecordFacts(view, mapped, highWater, view.records, "history", applicable).dec
+       62    4.0%  Tiktoken@tiktoken_bg.cjs:182
+       56    3.6%  materializeCandidateActiveTable:19806 [lib/state/output-authority-candidate-render.ts] table.set(callID, materializeWithSelection({
+innermost:
+      285   18.6%  readOnce:46729 [lib/host/v2/policy-view.ts] const raw = await core.bodies(sessionID, undefined, { presented: false });
+      108    7.0%  encode@tiktoken_bg.cjs:231
+       62    4.0%  Tiktoken@tiktoken_bg.cjs:182
+       47    3.1%  withOutput:17653 [lib/messages/active-representation.ts] const next = cloneToolPart(part);
+       25    1.6%  (anon):53655 [lib/host/v2/cold-selection.ts] prepared = await options.context.view(facts.sessionID, { presented: false, boundary: "late
+       16    1.0%  (anon):48983 [lib/host/v2/applied-calls.ts] const view = await options.core.view(id, { presented: false, bodies: true });
+       16    1.0%  (anon):4294967295 [lib/host/v2/activation-services.ts] 
+       16    1.0%  derive:53485 [lib/host/v2/cold-selection.ts] let view = hydrated?.view ?? indexView ?? await context.view(facts.sessionID, { presented:
+       16    1.0%  readOnce:46732 [lib/host/v2/policy-view.ts] unscoped = await core.view(sessionID, {
+       14    0.9%  (anon):48697 [lib/host/v2/applied-calls.ts] view = await options.core.view(id, {
+       13    0.8%  (anon):45535 [lib/host/v2/owner.ts] const view = await context.view(facts.sessionID, {
+       13    0.8%  (anon):47784 [lib/host/v2/policy-event.ts] const view = await core.view(sessionID, { presented: false, boundary: "latest" });
+       13    0.8%  (anon):39580 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+       12    0.8%  (anon):45266 [lib/host/v2/lifecycle.ts] const head = await context.view(sessionID, { presented: false, boundary: "latest" });
+       12    0.8%  (anon):3930 [lib/logger.ts] serialized = JSON.stringify(request);
+       11    0.7%  buildRawMessageIndexFresh:17514 [lib/messages/active-representation.ts] indexedParts.ids.add(part.id);
+non-ICM near leaf:
+      262   17.1%  runLoop@effect.js:476
+      238   15.5%  evaluate@effect.js:425
+      210   13.7%  runInAsyncScope@node:async_hooks:207
+      196   12.8%  (anon)@a4-icm.test.ts:151
+      176   11.5%  map@?:1
+      167   10.9%  (anon)@sqlite.bun.ts:49
+      166   10.8%  values@?:4294967295
+      140    9.1%  parse@?:4294967295
+      121    7.9%  forEach@?:1
+      121    7.9%  mapResultRow@drizzle-utils.ts:92
+
+## phase: windows=6 wall=3324 sampled=2963 icm=2126
+inclusive:
+      370   12.5%  readOnce:46689 [lib/host/v2/policy-view.ts] async function readOnce(core, sessionID, slot, config, logger, boundary, current, operatio
+      297   10.0%  readOnce:46729 [lib/host/v2/policy-view.ts] const raw = await core.bodies(sessionID, undefined, { presented: false });
+      297   10.0%  readPolicyView:46687 [lib/host/v2/policy-view.ts] return await readOnce(core, sessionID, slot, config, logger, boundary, current, operation,
+      271    9.1%  hydrate:43387 [lib/host/v2/row-index.ts] for (const row of await bodies(sessionID, wanted))
+      248    8.4%  fromRead:54770 [lib/host/v2/driver-services.ts] const topology = buildTopologyView({
+      232    7.8%  countBody:20068 [lib/state/ordinary-accounting.ts] const count = typeof text === "string" ? counter.count(text) : counter.countBatch(text);
+      229    7.7%  (anon):39580 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      209    7.0%  buildTopologyView:49661 [lib/messages/topology-adapter.ts] const observation = buildTopologyObservation({
+      205    6.9%  buildTopologyObservation:49319 [lib/messages/topology-observation.ts] value = valueObservedUnit(unit, decision);
+      201    6.8%  valueObservedUnit:30731 [lib/messages/context-observation.ts] const value = memoBodyCount(decision.counter, unit.text);
+      198    6.7%  readOnce:46888 [lib/host/v2/policy-view.ts] applyManagement(target, logger, renderConfig, messages, {
+      197    6.6%  materializeCandidateActiveTable:19806 [lib/state/output-authority-candidate-render.ts] table.set(callID, materializeWithSelection({
+      187    6.3%  materializeWithSelection:19784 [lib/state/output-authority-candidate-render.ts] const active = renderActiveOutputForTarget(target, address, () => {
+      186    6.3%  (anon):54797 [lib/host/v2/driver-services.ts] fromRead(view, attempt.working);
+      171    5.8%  withOutput:17653 [lib/messages/active-representation.ts] const next = cloneToolPart(part);
+      171    5.8%  renderActiveOutputForTarget:17783 [lib/messages/active-representation.ts] const canonicalPart = pruneRepr.kind === "ordinary-stub" ? withOutput(target.rawPart, REMO
+innermost:
+      297   10.0%  readOnce:46729 [lib/host/v2/policy-view.ts] const raw = await core.bodies(sessionID, undefined, { presented: false });
+      271    9.1%  hydrate:43387 [lib/host/v2/row-index.ts] for (const row of await bodies(sessionID, wanted))
+      229    7.7%  (anon):39580 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      171    5.8%  withOutput:17653 [lib/messages/active-representation.ts] const next = cloneToolPart(part);
+       71    2.4%  (anon):46711 [lib/host/v2/policy-view.ts] view: async (selected) => await core.view(sessionID, { presented: false, boundary: selecte
+       54    1.8%  (anon):3930 [lib/logger.ts] serialized = JSON.stringify(request);
+       29    1.0%  (anon):4294967295 [lib/host/v2/activation-services.ts] 
+       29    1.0%  resolveTargetIdentity:17562 [lib/messages/active-representation.ts] const located = raw.toolsByCallId.get(callID);
+       27    0.9%  (anon):16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+       25    0.8%  encode:16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+       25    0.8%  encode:16780 [lib/state/fingerprints.ts] encoded.push(encode(node[i], `${path}[${i}]`));
+       23    0.8%  buildRawMessageIndexFresh:17514 [lib/messages/active-representation.ts] indexedParts.ids.add(part.id);
+       19    0.6%  tagged:16799 [lib/state/fingerprints.ts] return createHash3("sha256").update(`${tag}\x00${stableCanonicalJson(payload)}`, "utf8").d
+       19    0.6%  projectCandidateModelView:19900 [lib/state/output-authority-candidate-render.ts] nextParts.push(structuredClone(disposition.canonicalPart));
+       18    0.6%  rowIndexEntry:43001 [lib/host/v2/row-index.ts] const bytes = 2 * JSON.stringify(skeleton).length + 64 * (2 + 2 * plain.length);
+       18    0.6%  encode:16777 [lib/state/fingerprints.ts] if (!Object.prototype.hasOwnProperty.call(node, i)) {
+non-ICM near leaf:
+      362   12.2%  runLoop@effect.js:476
+      315   10.6%  evaluate@effect.js:425
+      274    9.2%  map@?:1
+      272    9.2%  generatorResume@?:1
+      267    9.0%  runInAsyncScope@node:async_hooks:207
+      248    8.4%  next@?:1
+      241    8.1%  (anon)@a4-icm.test.ts:151
+      213    7.2%  all@?:4294967295
+      213    7.2%  (anon)@sqlite.bun.ts:33
+      197    6.6%  ~effect/Effect/successCont@effect.js:1003
+
+## floor: windows=1 wall=2475 sampled=2261 icm=1982
+inclusive:
+      657   29.0%  (anon):39580 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      429   19.0%  tryCountBatch:23273 [lib/messages/overflow-currency.ts] const value = counter.countBatch(texts);
+      426   18.8%  (anon):52829 [lib/host/v2/floor.ts] let commit = build(!!compiled);
+      289   12.8%  hydrate:43387 [lib/host/v2/row-index.ts] for (const row of await bodies(sessionID, wanted))
+      239   10.6%  applicationPrice:50468 [lib/host/v2/application-accounting.ts] const detail = priceDetailedProjectionView(state, messages, counter, partition, "after", u
+      226   10.0%  priceInP:49758 [lib/tools/projection-queue-valuation.ts] const attempt = tryCountBatch(counter, [...texts]);
+      226   10.0%  priceDetailedProjectionView:49839 [lib/tools/projection-queue-valuation.ts] const tokens = priceInP(counter, contribution.texts, `a part of the ${view}-view`) + contr
+      209    9.2%  (anon):54481 [lib/host/v2/driver-services.ts] bodies: options.rowIndexIO?.bodies ?? ((id, ids) => context.bodies(id, ids, { presented: f
+      196    8.6%  materializeCandidateActiveTable:19806 [lib/state/output-authority-candidate-render.ts] table.set(callID, materializeWithSelection({
+      190    8.4%  build:52778 [lib/host/v2/floor.ts] const composed = counters.map((counter) => composition(local, quotes.get(counter.kind), sc
+      189    8.4%  composition:52488 [lib/host/v2/floor.ts] const priced = priceApplicationChange(state, before.view.messages, after.messages, before.
+      185    8.2%  materializeWithSelection:19784 [lib/state/output-authority-candidate-render.ts] const active = renderActiveOutputForTarget(target, address, () => {
+      172    7.6%  withOutput:17653 [lib/messages/active-representation.ts] const next = cloneToolPart(part);
+      172    7.6%  renderActiveOutputForTarget:17783 [lib/messages/active-representation.ts] const canonicalPart = pruneRepr.kind === "ordinary-stub" ? withOutput(target.rawPart, REMO
+      165    7.3%  readOnce:46888 [lib/host/v2/policy-view.ts] applyManagement(target, logger, renderConfig, messages, {
+      153    6.7%  (anon):54797 [lib/host/v2/driver-services.ts] fromRead(view, attempt.working);
+innermost:
+      657   29.0%  (anon):39580 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      209    9.2%  (anon):54481 [lib/host/v2/driver-services.ts] bodies: options.rowIndexIO?.bodies ?? ((id, ids) => context.bodies(id, ids, { presented: f
+      172    7.6%  withOutput:17653 [lib/messages/active-representation.ts] const next = cloneToolPart(part);
+       80    3.5%  hydrate:43387 [lib/host/v2/row-index.ts] for (const row of await bodies(sessionID, wanted))
+       52    2.3%  (anon):46711 [lib/host/v2/policy-view.ts] view: async (selected) => await core.view(sessionID, { presented: false, boundary: selecte
+       28    1.2%  (anon):16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+       25    1.1%  encode:16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+       25    1.1%  resolveTargetIdentity:17562 [lib/messages/active-representation.ts] const located = raw.toolsByCallId.get(callID);
+       23    1.0%  projectCandidateModelView:19900 [lib/state/output-authority-candidate-render.ts] nextParts.push(structuredClone(disposition.canonicalPart));
+       22    1.0%  buildRawMessageIndexFresh:17514 [lib/messages/active-representation.ts] indexedParts.ids.add(part.id);
+       20    0.9%  derive:53439 [lib/host/v2/cold-selection.ts] const latest = preparedView ?? await context.view(facts.sessionID, { presented: false, bou
+       19    0.8%  ensureAccountingFacts:44397 [lib/host/v2/accounting-facts.ts] const view = await core.view(facts.sessionID, {
+       18    0.8%  view:53477 [lib/host/v2/cold-selection.ts] view: async (boundary) => context.view(facts.sessionID, { presented: false, boundary, bodi
+       16    0.7%  hydrate:43417 [lib/host/v2/row-index.ts] rows.push(indexed.row);
+       14    0.6%  (anon):4294967295 [lib/host/v2/activation-services.ts] 
+       14    0.6%  (anon):52965 [lib/host/v2/floor.ts] const view = cached && cached.revision >= Math.max(revision, known) ? cached : await optio
+non-ICM near leaf:
+      139    6.1%  runLoop@effect.js:476
+      122    5.4%  evaluate@effect.js:425
+      112    5.0%  runInAsyncScope@node:async_hooks:207
+      103    4.6%  (anon)@a4-icm.test.ts:151
+       95    4.2%  map@?:1
+       92    4.1%  (anon)@sqlite.bun.ts:33
+       92    4.0%  all@?:4294967295
+       87    3.8%  generatorResume@?:1
+       80    3.5%  next@?:1
+       68    3.0%  ~effect/Effect/successCont@effect.js:1003
+
+## manage: windows=4 wall=4467 sampled=4069 icm=3432
+inclusive:
+      684   16.8%  readOnce:46689 [lib/host/v2/policy-view.ts] async function readOnce(core, sessionID, slot, config, logger, boundary, current, operatio
+      684   16.8%  readPolicyView:46654 [lib/host/v2/policy-view.ts] async function readPolicyView(core, sessionID, slot, config, logger, boundary, current, op
+      621   15.3%  readOnce:46729 [lib/host/v2/policy-view.ts] const raw = await core.bodies(sessionID, undefined, { presented: false });
+      621   15.3%  readPolicyView:46687 [lib/host/v2/policy-view.ts] return await readOnce(core, sessionID, slot, config, logger, boundary, current, operation,
+      621   15.3%  readPolicyView:53277 [lib/host/v2/records/tool-bridge.ts] const view = await readPolicyView(core, sessionID, slot, config, logger, undefined, undefi
+      621   15.3%  readPolicyView:53275 [lib/host/v2/records/tool-bridge.ts] async readPolicyView(sessionID) {
+      481   11.8%  materializeCandidateActiveTable:19806 [lib/state/output-authority-candidate-render.ts] table.set(callID, materializeWithSelection({
+      464   11.4%  materializeWithSelection:19784 [lib/state/output-authority-candidate-render.ts] const active = renderActiveOutputForTarget(target, address, () => {
+      424   10.4%  withOutput:17653 [lib/messages/active-representation.ts] const next = cloneToolPart(part);
+      424   10.4%  renderActiveOutputForTarget:17783 [lib/messages/active-representation.ts] const canonicalPart = pruneRepr.kind === "ordinary-stub" ? withOutput(target.rawPart, REMO
+      355    8.7%  hydrate:43387 [lib/host/v2/row-index.ts] for (const row of await bodies(sessionID, wanted))
+      351    8.6%  readOnce:46888 [lib/host/v2/policy-view.ts] applyManagement(target, logger, renderConfig, messages, {
+      349    8.6%  (anon):39580 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      316    7.8%  (anon):30403 [lib/tools/execute.ts] policyView = await ctx.readPolicyView(sessionId);
+      316    7.8%  prepare:30401 [lib/tools/execute.ts] prepare: async () => {
+      316    7.8%  (anon):29939 [lib/state/mutation-lane.ts] const candidate = await mutation.prepare();
+innermost:
+      621   15.3%  readOnce:46729 [lib/host/v2/policy-view.ts] const raw = await core.bodies(sessionID, undefined, { presented: false });
+      424   10.4%  withOutput:17653 [lib/messages/active-representation.ts] const next = cloneToolPart(part);
+      349    8.6%  (anon):39580 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      282    6.9%  (anon):54481 [lib/host/v2/driver-services.ts] bodies: options.rowIndexIO?.bodies ?? ((id, ids) => context.bodies(id, ids, { presented: f
+       73    1.8%  hydrate:43387 [lib/host/v2/row-index.ts] for (const row of await bodies(sessionID, wanted))
+       63    1.5%  (anon):46711 [lib/host/v2/policy-view.ts] view: async (selected) => await core.view(sessionID, { presented: false, boundary: selecte
+       46    1.1%  resolveTargetIdentity:17580 [lib/messages/active-representation.ts] messageCreatedAt: rawParent.info?.time?.created ?? 0,
+       44    1.1%  stripIcmMessageIdTags:454 [lib/messages/utils.ts] var STABLE_ID_HASH_LENGTH = 16, ICM_MESSAGE_ID_TAG_REGEX, stripIcmMessageIdTags = (text) =
+       44    1.1%  buildRawMessageIndexFresh:17514 [lib/messages/active-representation.ts] indexedParts.ids.add(part.id);
+       42    1.0%  projectCandidateModelView:19900 [lib/state/output-authority-candidate-render.ts] nextParts.push(structuredClone(disposition.canonicalPart));
+       41    1.0%  (anon):16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+       37    0.9%  encode:16790 [lib/state/fingerprints.ts] const body = keys.map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${pat
+       33    0.8%  readOnce:46732 [lib/host/v2/policy-view.ts] unscoped = await core.view(sessionID, {
+       31    0.7%  (anon):4294967295 [lib/host/v2/activation-services.ts] 
+       28    0.7%  encode:16780 [lib/state/fingerprints.ts] encoded.push(encode(node[i], `${path}[${i}]`));
+       27    0.7%  (anon):47784 [lib/host/v2/policy-event.ts] const view = await core.view(sessionID, { presented: false, boundary: "latest" });
+non-ICM near leaf:
+      251    6.2%  runLoop@effect.js:476
+      215    5.3%  evaluate@effect.js:425
+      188    4.6%  generatorResume@?:1
+      185    4.5%  runInAsyncScope@node:async_hooks:207
+      178    4.4%  next@?:1
+      170    4.2%  map@?:1
+      154    3.8%  (anon)@a4-icm.test.ts:151
+      134    3.3%  (anon)@sqlite.bun.ts:33
+      133    3.3%  all@?:4294967295
+      125    3.1%  ~effect/Effect/successCont@effect.js:1003

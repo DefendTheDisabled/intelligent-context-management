@@ -25,6 +25,7 @@ import { loadContextRuntime } from "./capability"
 import { enrollmentReading, loadIcmV2State, pendingIcmV2Normalizations } from "./loaded-state"
 import type { IcmV2OwnerSession } from "./owner"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, View } from "./owner-contract"
+import type { IcmV2Boundary } from "./session-state"
 import { detachedAttempt, IcmV2LiveWriteViolation, readPolicyView, selectPolicyBoundary } from "./policy-view"
 import { reconcileIcmV2Phases, refreshIcmV2CriticalOnOverflowFigure } from "./phases"
 import { policyRecords, readPolicyRecordGraph } from "./records/read"
@@ -583,11 +584,12 @@ export function createIcmV2DriverServices(options: {
                 // R-92: v1's restore ingress for the saved binding and epoch (V state.ts restore), so
                 // the first reading after a restart continues the same model's epoch (CP-ctx-068 R1).
                 await restoreSavedCurrency(entry.policy, entry.ownerState, id)
-                // S2: the cold restore reads through the stored-row index (its cold build captures first).
+                // S2: restoration reads through the stored-row index only when one is already published; the
+                // cold fix keeps it from STARTING a build, so a cold restart reads in full, as before S2.
                 // Restoration re-derives from durable stores, so a late miss re-runs it on a full read.
                 for (const full of [false, true]) {
                 const read = await readPolicyView(context, id, entry, config, logger.forSession(id), undefined, undefined, undefined, false, false,
-                    full ? undefined : rows)
+                    full || !rows?.published(id) ? undefined : rows)
                 try {
                 if (read.indexed) lateReadPoint("restore", read.rawMessages)
                 refreshAccountingFacts(entry, read.basis.view)
