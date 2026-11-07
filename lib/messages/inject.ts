@@ -1113,7 +1113,10 @@ export const insertManagementContext = (
         config.contextAwareness,
         (message, details) => logger.warn(message, details),
     )
-    const active = requestActiveTable ?? buildManagementActiveView(state, messages, state.toolParameters.keys())
+    // Its three consumers below (map build, map growth, starvation footer) run only in a management phase,
+    // which nothing in this function opens, so outside one the table is not built (ordpath2 item 5).
+    const active = requestActiveTable ?? (state.contextAwareness.managementPhaseActive
+        ? buildManagementActiveView(state, messages, state.toolParameters.keys()) : undefined)
     if (!enrolledPolicy) {
         unwindUnavailableDisposition(state, logger, "unenrolled")
         return
@@ -1150,7 +1153,7 @@ export const insertManagementContext = (
     // capacity-growth block so `growManageableIdMap` appends to an initialized map.
     if (state.contextAwareness.managementPhaseActive && anyToolEnabled) {
         if (!state.manageableIdMapFrozen) {
-            buildManageableIdMap(state, config, logger, messages, active)
+            buildManageableIdMap(state, config, logger, messages, active!)
             state.manageableIdMapFrozen = true
         }
     }
@@ -1217,7 +1220,7 @@ export const insertManagementContext = (
         state.manageableIdMapFrozen &&
         anyToolEnabled
     ) {
-        growManageableIdMap(state, config, logger, messages, active)
+        growManageableIdMap(state, config, logger, messages, active!)
     }
     // One derivation feeds the region population the starvation footer counts. Candidate
     // entries are minted only from storage-backed evidence and only on their first eligible
@@ -1808,7 +1811,7 @@ export const insertManagementContext = (
                 state,
                 config,
                 messages,
-                active,
+                active!,
                 regionEvidenceReadFailed,
                 enabledBodyOps,
                 regionInput,
