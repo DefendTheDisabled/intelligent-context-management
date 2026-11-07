@@ -1238,7 +1238,8 @@ export function collectCandidates(
     config: PluginConfig,
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
-    resolveActive: () => ActiveRepresentationTable,
+    // Read by call ID only, so the floor may pass a lazy resolver (cost fix D3 F1) or a table.
+    resolveActive: () => Pick<ActiveRepresentationTable, "get">,
     resolveClassifications: () => AsyncCallbackClassificationMap,
     counter: OverflowTokenCounter,
 ): OverflowCandidate[] {

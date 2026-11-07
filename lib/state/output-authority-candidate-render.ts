@@ -348,17 +348,52 @@ export function materializeCandidateActiveTable(
     const table = new Map<string, ActiveOutput>()
     for (const callID of snapshot.targetCallIds) {
         if (table.has(callID)) continue
-        table.set(
-            callID,
-            materializeWithSelection({
-                identity: resolveTargetIdentity(snapshot.raw, callID),
-                stream: snapshot.state.revisions[callID],
-                snapshot,
-                fingerprintOrderedPartIds,
-            }, () => selectValidatedCandidateRevision(snapshot.state.revisions[callID], survives)),
-        )
+        table.set(callID, materializeCandidateTarget(snapshot, callID, fingerprintOrderedPartIds, survives))
     }
     return table
+}
+
+function materializeCandidateTarget(snapshot: CandidateMaterializationSnapshot, callID: string,
+    fingerprintOrderedPartIds: (partIds: readonly string[]) => string, survives: ReturnType<typeof candidateCommitSurvival>): ActiveOutput {
+    return materializeWithSelection({
+        identity: resolveTargetIdentity(snapshot.raw, callID),
+        stream: snapshot.state.revisions[callID],
+        snapshot,
+        fingerprintOrderedPartIds,
+    }, () => selectValidatedCandidateRevision(snapshot.state.revisions[callID], survives))
+}
+
+/** A reader of the active table by call ID only. */
+export interface ActiveOutputResolver {
+    get(callID: string): ActiveOutput | undefined
+}
+
+/**
+ * Cost fix D3 (F1): the table `materializeCandidateActiveTable` builds, materialized one call at
+ * a time on first `get`. The whole state and the raw identities are validated once, before any
+ * value is returned, exactly as the eager table does, so a malformed stream that no caller asks
+ * for still refuses the whole snapshot. `get` answers only `targetCallIds`, and each target from
+ * the same immutable snapshot and survival closure, so every answer equals the eager table's.
+ * For a reader that looks targets up by ID and never iterates (the floor's candidate walk).
+ */
+export function createCandidateActiveResolver(
+    snapshot: CandidateMaterializationSnapshot,
+    fingerprintOrderedPartIds: (partIds: readonly string[]) => string,
+    survives = candidateCommitSurvival(snapshot.raw, fingerprintOrderedPartIds),
+): ActiveOutputResolver {
+    validateOutputRepresentationCandidate(snapshot.state)
+    if (snapshot.raw.duplicateToolCallIds.size || snapshot.raw.duplicateMessageIds.size) {
+        throw new Error("ambiguous raw identity in candidate materialization")
+    }
+    const targets = new Set(snapshot.targetCallIds), table = new Map<string, ActiveOutput>()
+    return {
+        get(callID) {
+            if (!targets.has(callID)) return undefined
+            let active = table.get(callID)
+            if (!active) table.set(callID, active = materializeCandidateTarget(snapshot, callID, fingerprintOrderedPartIds, survives))
+            return active
+        },
+    }
 }
 
 // ============================================================================

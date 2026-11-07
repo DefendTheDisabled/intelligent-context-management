@@ -10,7 +10,7 @@ import { stageOperation } from "../lib/state/staged-queue"
 import { authoredAt, readRecordHistory } from "../lib/host/v2/records/read"
 import { mapRows, type StoredRow } from "../lib/host/v2/evidence"
 import { createIcmV2Accounting } from "../lib/host/v2/accounting"
-import { createIcmV2Floor, floorNeed } from "../lib/host/v2/floor"
+import { createIcmV2Floor, floorNeed, floorPricingStatsForTests, setFloorLocalPricingForTests } from "../lib/host/v2/floor"
 import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
 import type { OwnerHooks, Reading, ContextDomain, PreRenderFacts } from "../lib/host/v2/owner-contract"
@@ -4103,3 +4103,51 @@ for (const mode of ["thrown-miss", "ordinary", "none"] as const)
                 "the missed basis was discarded and the queue valued again on a full read")
         } finally { plantLateReadForTests(undefined) }
     })
+// Cost fix D3 first build item (review af8ab6ef S1/F2): the floor reads the active view through
+// the lazy per-call resolver and prices each exact counted form once per call. Differential: the
+// same floor with both fixes against neither, on separate equivalent setups.
+async function d3Floor(arm: "fixed" | "reference", scenario: "a2" | "t0") {
+    const spare = "recoverable spare ".repeat(70)
+    const t = scenario === "a2" ? await setup({ body: "source ".repeat(200), spare }) : await setup()
+    if (scenario === "a2") {
+        t.c.tools.settings.appliedCallPlaceholders = false
+        t.c.contextAwareness.overflowProtection.safetyMargin = 0
+        t.c.contextAwareness.overflowProtection.operationalRoom = 500
+        t.core.drive.append(raw(6, "second_spare", [tool("call_second_spare", spare)]))
+        await t.project("growth_request")
+    }
+    const before = t.accounting.getFrame(SESSION)!
+    await t.stage(scenario === "a2" ? "GROWTH ".repeat(330) : "short")
+    const spy = { eager: 0, lazy: 0 }
+    const getFrame = (sessionID: string) => {
+        const frame = t.accounting.getFrame(sessionID)
+        return frame && { ...frame, resolveActive: () => { spy.eager++; return frame.resolveActive() },
+            activeOutputs: arm === "reference" ? () => frame.resolveActive() : () => { spy.lazy++; return frame.activeOutputs() } }
+    }
+    const floor = createIcmV2Floor({ ...t.accounting, getFrame, context: t.core.domain, getSlot: () => t.slot, config: t.c,
+        logger: { debug() {}, info() {}, warn() {} } as any })
+    const input = scenario === "a2" ? { ...await t.inputFor("late", before.figure), tailSeq: 6 } : await t.inputFor()
+    if (arm === "reference") setFloorLocalPricingForTests(false)
+    floorPricingStatsForTests(true)
+    try {
+        const offered = await floor.floor(input)
+        const stats = floorPricingStatsForTests(true)
+        const text = JSON.stringify(offered, (_key, value) => value instanceof Map ? [...value] : value instanceof Set ? [...value] : value)
+            .replace(/\b1[78]\d{11}\b/g, "<time>").replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<uuid>")
+        return { offered, text, spy, stats }
+    } finally { setFloorLocalPricingForTests(true) }
+}
+for (const scenario of ["a2", "t0"] as const) test(`D3 first item (${scenario}): the lazy active view and local pricing leave the floor's proposal byte-identical`, async () => {
+    const reference = await d3Floor("reference", scenario), fixed = await d3Floor("fixed", scenario)
+    assert.ok(reference.offered.commit, "calibration: the scenario proposes a tier-zero batch")
+    assert.ok((reference.offered.commit!.records ?? []).some((record) => (record.meta as any)?.kind === "withholding"),
+        "calibration: and withholds, so the candidate walk reads the active view")
+    if (fixed.text !== reference.text) { let i = 0; while (fixed.text[i] === reference.text[i]) i++
+        assert.fail(`proposals differ at ${i}: ${JSON.stringify(fixed.text.slice(Math.max(0, i - 80), i + 80))} vs ${JSON.stringify(reference.text.slice(Math.max(0, i - 80), i + 80))}`) }
+    assert.ok(fixed.text.length > 1000, "calibration: a substantive proposal is compared")
+    assert.equal(fixed.spy.eager, 0, "the floor never materializes the whole table")
+    assert.ok(fixed.spy.lazy >= 1, "it reads the active view through the per-call resolver")
+    assert.ok(fixed.stats.hits > 0, "repeated counted forms were answered by the memo")
+    assert.equal(fixed.stats.misses, fixed.stats.distinct, "one memo per counter for the whole call: each counted form is counted once")
+    assert.deepEqual(reference.stats, { hits: 0, misses: 0, distinct: 0 }, "calibration: the reference arm prices without the memo")
+})

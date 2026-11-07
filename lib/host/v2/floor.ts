@@ -5,6 +5,7 @@ import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
 import type { SessionState, StagedOperation, WithParts } from "../../state/types"
 import type { OverflowTokenCounter } from "../../token-utils"
+import { testFreezeActive } from "../../state/test-freeze"
 import { activeOrdinaryCounter, memoBodyCount } from "../../state/ordinary-accounting"
 import { hasStaleOrdinaryEpochOperation } from "../../state/ordinary-counter-epoch"
 import { resolveRequestTailBoundary, bindPreparedQueue } from "../../state/bind"
@@ -18,7 +19,7 @@ import { completeAppliedReset } from "../../state/phase-lifecycle"
 import { markPersistPending } from "../../state/persistence"
 import { collectCandidates, selectCandidates, buildOverflowReplacementNotice, resolveQueueCurrencyIdentity, enterOverflowPhase, type OverflowCandidate } from "../../messages/overflow-protection"
 import { classifyAsyncCallbacks } from "../../messages/async-task-return"
-import { buildManagementActiveView } from "../../messages/target-classification"
+import { resolveManagementActiveOutputs } from "../../messages/target-classification"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import { restComposedPlan, storeComposedPlan } from "../../state/composed-plan"
 import type { IcmV2Accounting } from "./accounting"
@@ -179,10 +180,45 @@ function replaceIn(view: CountingView, replacements: readonly Pick<Replacement, 
     }
     return after
 }
+/** Cost fix D3 (F2): within one floor invocation a counter prices each counted form once. Every
+ * build prices the whole before view and an after view that shares all its unchanged parts, so
+ * the same batches repeat exactly. The key is the exact batch, element boundaries included, in
+ * the same counter: the same arithmetic, never a joined or summed stand-in. Only a successful,
+ * valid count is kept; a throw or an invalid count is asked again, so a failed price is never 0.
+ * The memo lives for one floor call; nothing crosses requests. */
+export function floorLocalPricing(counter: OverflowTokenCounter): OverflowTokenCounter {
+    if (!floorLocalPricingOn) return counter
+    const memo = new Map<string, number>(), stats = testFreezeActive() ? pricingStats : undefined
+    const keep = (key: string, value: number) => { if (Number.isSafeInteger(value) && value >= 0) memo.set(key, value); return value }
+    const priced = (key: string, count: () => number) => {
+        const known = memo.get(key)
+        if (stats) { if (known === undefined) { stats.misses++; stats.keys.add(`${counter.kind}:${key}`) } else stats.hits++ }
+        return known ?? keep(key, count())
+    }
+    return { kind: counter.kind,
+        count: (text) => priced(`c${text.length}:${text}`, () => counter.count(text)),
+        countBatch: (texts) => priced(`b${texts.length}:${texts.map((text) => text.length).join(",")}:${texts.join("\u0000")}`,
+            () => counter.countBatch(texts)) }
+}
+let floorLocalPricingOn = true
+const pricingStats = { hits: 0, misses: 0, keys: new Set<string>() }
+/** Test-only: the floor's local pricing memo since the last reset (misses, hits, distinct counted forms). */
+export function floorPricingStatsForTests(reset = false) {
+    if (!testFreezeActive()) throw new Error("floorPricingStatsForTests is test-only")
+    const value = { hits: pricingStats.hits, misses: pricingStats.misses, distinct: pricingStats.keys.size }
+    if (reset) { pricingStats.hits = 0; pricingStats.misses = 0; pricingStats.keys.clear() }
+    return value
+}
+/** Test-only: price without the floor's local memo (the differential's reference arm). */
+export function setFloorLocalPricingForTests(on: boolean): void {
+    if (!testFreezeActive()) throw new Error("setFloorLocalPricingForTests is test-only")
+    floorLocalPricingOn = on
+}
 function composition(state: SessionState, before: Quote, valued: Quote, after: CountingView,
-    reading: Reading | undefined, base: number | null, initial: AccountingDelta | undefined, retryUnchanged: () => boolean) {
+    reading: Reading | undefined, base: number | null, initial: AccountingDelta | undefined, retryUnchanged: () => boolean,
+    pricer: OverflowTokenCounter = before.counter) {
     const first = initial ?? before.delta
-    const priced = priceApplicationChange(state, before.view.messages, after.messages, before.counter,
+    const priced = priceApplicationChange(state, before.view.messages, after.messages, pricer,
         applicationPartition(before.view.messages, reading, after.messages), valued.restoration, base,
         { restorationBefore: before.restoration(before.view.messages), retryUnchanged })
     const pre = reading?.revision === undefined ? Math.min(0, priced.delta.pre) : priced.delta.pre
@@ -310,6 +346,8 @@ export function createIcmV2Floor(options: Accounting & {
             count: (text) => memoBodyCount(ordinary, text), countBatch: (texts) => memoBodyCount(ordinary, texts) }
         const counters = [...new Map([ordinaryQuote, ...(data.counter ? [data.counter] : []), recovery].map((c) => [c.kind, c])).values()]
         const quotes = new Map<string, Quote>()
+        // F2: one local memo per counter, shared by the tier-zero and fallback builds.
+        const pricing = new Map(counters.map((counter) => [counter.kind, floorLocalPricing(counter)] as const))
         for (const counter of counters) {
             const q = counter === token?.counter ? { view: token.view, restoration: token.restoration, delta: { total: 0, pre: 0, post: 0, counter: counter.kind } } : await options.quote(slot, counter, remaining(), current)
             if (!q) return {}
@@ -388,8 +426,9 @@ export function createIcmV2Floor(options: Accounting & {
         const build = (tier0: boolean): OfferedBatch | undefined => {
             const scopes = tier0 ? afterQuotes : quotes, view = scopes.get(recovery.kind)!.view
             const local = tier0 ? projected : live, entries = tier0 ? compiled!.records : []
-            let activeView: ReturnType<typeof buildManagementActiveView> | undefined
-            const active = () => activeView ??= matching ? frame.resolveActive() : buildManagementActiveView(local, view.messages,
+            // Cost fix D3 (F1): the candidate walk reads the active view by call ID; materialize only those.
+            let activeView: ReturnType<typeof resolveManagementActiveOutputs> | undefined
+            const active = () => activeView ??= matching ? frame.activeOutputs() : resolveManagementActiveOutputs(local, view.messages,
                 view.messages.flatMap((m) => m.parts.flatMap((p) => p.type === "tool" ? [p.callID] : [])), new Set())
             const candidates = collectCandidates(local, config, view.messages, new Set(), active, () => classifications, recovery)
             const replacements = candidates.flatMap((candidate) => {
@@ -412,7 +451,8 @@ export function createIcmV2Floor(options: Accounting & {
             if (!tier0 && !chosen.length) return
             const composed = counters.map((counter) => composition(local, quotes.get(counter.kind)!, scopes.get(counter.kind)!, after,
                 data.reading, data.reading ? readingCount(data.reading) - creditAfterReading(slot.accounting!, data.reading, counter.kind).pre : null,
-                tier0 ? decodeAccountingDelta(valued!.delta, counter.kind)! : undefined, () => 100 - (clock() - start) > 0))
+                tier0 ? decodeAccountingDelta(valued!.delta, counter.kind)! : undefined, () => 100 - (clock() - start) > 0,
+                pricing.get(counter.kind)))
             const deltas = composed.map((value) => value.delta)
             const primary = deltas[0], delta: AccountingDelta = { ...primary, currencies: deltas.slice(1) }
             const own = options.finishFloor(slot, after, local, primary, counters[0], tier0 ? finished!.state : slot.ownerState,

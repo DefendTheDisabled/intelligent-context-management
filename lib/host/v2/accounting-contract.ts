@@ -1,5 +1,6 @@
 import type { LLMRequest } from "@opencode/ai/effect"
 import type { WithParts, ActiveRepresentationTable } from "../../state/types"
+import type { ActiveOutputResolver } from "../../state/output-authority-candidate-render"
 import type { OverflowProjection } from "../../messages/overflow-protection"
 import type { OverflowTokenCounter } from "../../token-utils"
 import type { AsyncCallbackClassificationMap } from "../../messages/async-task-return"
@@ -33,6 +34,8 @@ export interface AccountingRequest extends AccountingRequestData {
     /** Targeted raw task/callback correlation, only when the floor needs it. */
     readonly classify: () => Promise<AsyncCallbackClassificationMap>
     readonly resolveActive: () => ActiveRepresentationTable
+    /** Cost fix D3 (F1): `resolveActive`'s view read by call ID, materialized only for the calls asked. */
+    readonly activeOutputs: () => ActiveOutputResolver
     readonly canWithhold: (partID: string) => boolean
     /** The SAME clamped, same-counter pricer used by application valuation. */
     readonly restoration: (messages: WithParts[]) => number

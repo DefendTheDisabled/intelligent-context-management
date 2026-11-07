@@ -25,7 +25,7 @@ import { classifyCompoundRefFragment } from "../ref-grammar"
 import { parseCompoundRef } from "./utils"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import { isNativelyCompacted } from "../shared-utils"
-import { materializeCandidateActiveTable } from "../state/output-authority-candidate-render"
+import { createCandidateActiveResolver, materializeCandidateActiveTable, type ActiveOutputResolver } from "../state/output-authority-candidate-render"
 import { certifiedCurrentCompressionSnapshot, type CurrentCompressionSnapshot } from "../state/current-compression"
 
 /**
@@ -73,6 +73,28 @@ export function buildManagementActiveView(
     withheldCallIds: ReadonlySet<string> = state.overflowWithheldCallIds,
     snapshot?: CurrentCompressionSnapshot,
 ): ActiveRepresentationTable {
+    // One table and survival memo for this raw/graph snapshot, including compression replay.
+    // No catch/fallback: malformed authority still fails the complete materialization.
+    const { candidate, survives } = managementActiveInputs(state, messages, callIDs, withheldCallIds, snapshot)
+    return materializeCandidateActiveTable(candidate, computeOrderedPartIdsFingerprint, survives)
+}
+
+/** Cost fix D3 (F1): the same view, read by call ID and materialized only for the calls asked
+ * about. Validation of the whole state and raw identity still precedes any answer; for a
+ * reader that never iterates the table (the floor). Every other consumer keeps the table. */
+export function resolveManagementActiveOutputs(
+    state: SessionState,
+    messages: WithParts[],
+    callIDs: Iterable<string>,
+    withheldCallIds: ReadonlySet<string> = state.overflowWithheldCallIds,
+    snapshot?: CurrentCompressionSnapshot,
+): ActiveOutputResolver {
+    const { candidate, survives } = managementActiveInputs(state, messages, callIDs, withheldCallIds, snapshot)
+    return createCandidateActiveResolver(candidate, computeOrderedPartIdsFingerprint, survives)
+}
+
+function managementActiveInputs(state: SessionState, messages: WithParts[], callIDs: Iterable<string>,
+    withheldCallIds: ReadonlySet<string>, snapshot?: CurrentCompressionSnapshot) {
     // F17 suppression changes CURRENT visibility, not durable validity. An unsuppressed replay
     // here would reject the very raw body the certified renderer restored. One snapshot and
     // survival memo serve the complete target set; a supplied snapshot must match these inputs.
@@ -84,14 +106,11 @@ export function buildManagementActiveView(
         const parent = raw.messagesById.get(located.parentMessageId)
         if (parent && isNativelyCompacted(state, parent as WithParts)) compactedCallIds.add(callID)
     }
-
-    // One table and survival memo for this raw/graph snapshot, including compression replay.
-    // No catch/fallback: malformed authority still fails the complete materialization.
-    return materializeCandidateActiveTable({
+    return { survives, candidate: {
         raw, targetCallIds: [...callIDs], state: state.outputAuthority.outputs, compressionView,
         withholdingView: { withheldCallIds, storageOnlyCallIds: EMPTY_CALL_IDS },
         nativeCompactionView: { compactedCallIds },
-    }, computeOrderedPartIdsFingerprint, survives)
+    } }
 }
 
 const EMPTY_CALL_IDS: ReadonlySet<string> = new Set<string>()
