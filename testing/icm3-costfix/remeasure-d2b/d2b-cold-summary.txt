@@ -1,0 +1,10 @@
+
+### cold-icm
+cold n=50: icmHooks=147/484  owner.preRender=124/435  plugin.icm.context=20.0/48.7  owner.project=3.5/4.6  owner.prepared=0.1/0.2  wall=544/1965  loadInclusive=337/1372  presentation=15.6/28.9  coreConversion=5.9/7.7  preparationInclusive=37.1/71.2  serialization=5.7/7.9  bytes=3401520/3494083
+ordinary n=100: icmHooks=15.2/41.7  owner.preRender=1.7/29.6  plugin.icm.context=7.5/10.1  owner.project=3.7/4.5  owner.prepared=0.1/0.1  wall=131/192  loadInclusive=45.7/89.6  presentation=15.0/28.0  coreConversion=5.8/7.8  preparationInclusive=24.2/29.3  serialization=6.0/7.9  bytes=3418892/3503269
+  run 2714852cf52a: icmHooks p50/p95 15.2/41.7 wall 131/192
+
+### cold-noop
+cold n=50: icmHooks=0.0/0.1  owner.preRender=0.0/0.0  owner.project=0.0/0.0  owner.prepared=0.0/0.0  wall=73.2/110  loadInclusive=43.3/73.4  presentation=10.0/23.0  coreConversion=5.0/5.9  preparationInclusive=4.2/5.6  serialization=5.6/6.4  bytes=3374049/3466612
+ordinary n=100: icmHooks=0.1/0.1  owner.preRender=0.0/0.0  owner.project=0.0/0.0  owner.prepared=0.0/0.0  wall=60.9/84.0  loadInclusive=35.3/54.6  presentation=9.7/22.3  coreConversion=4.9/6.0  preparationInclusive=4.2/5.4  serialization=5.5/7.1  bytes=3391191/3475567
+  run 98afef4c2a57: icmHooks p50/p95 0.1/0.1 wall 60.9/84.0

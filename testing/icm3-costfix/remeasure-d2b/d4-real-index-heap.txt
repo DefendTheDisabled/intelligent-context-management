@@ -1,0 +1,4 @@
+{"variant":"production","sessionID":"ses_a4_g20k_0","rows":20367,"storedMB":761.7,"realMB":20.5,"realBytesPerRow":1055,"estimateMB":20.38,"estimateBytesPerRow":1049,"estimateOverReal":0.99}
+{"variant":"production","sessionID":"ses_a4_g5k_0","rows":5103,"storedMB":190.8,"realMB":5.05,"realBytesPerRow":1038,"estimateMB":5.1,"estimateBytesPerRow":1048,"estimateOverReal":1.01}
+{"variant":"production","sessionID":"ses_a4_p50_9","rows":19959,"storedMB":180.9,"realMB":20.24,"realBytesPerRow":1064,"estimateMB":20.06,"estimateBytesPerRow":1054,"estimateOverReal":0.99}
+{"variant":"production","sessionID":"ses_a4_p50_0","rows":4444,"storedMB":40.2,"realMB":4.31,"realBytesPerRow":1017,"estimateMB":4.46,"estimateBytesPerRow":1053,"estimateOverReal":1.04}
