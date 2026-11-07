@@ -20,9 +20,10 @@ const MAX_TOOL_CACHE_SIZE = 1000
  *
  * WHY THIS IS SHARED RATHER THAN WRITTEN TWICE. `syncToolCache` and v1's post-render
  * `refreshToolCacheValuation` valued outputs with textually identical expressions before A4, and
- * the two were the SAME question asked at two moments in a transform. On the 3.x line the policy
- * view's `syncToolCache` is the only valuer (the re-valuation left with v1's renderer, necessity
- * recheck N4); the rule stays single-homed here. Two copies of an invalidation rule is how one
+ * the two were the SAME question asked at two moments in a transform. On the 3.x line the only
+ * valuer is `refreshToolEntryAmount`, called by promote when it shows a size (cost fix D2b; the sync
+ * valued every pass until then, and the re-valuation left with v1's renderer, necessity recheck N4);
+ * the rule stays single-homed here. Two copies of an invalidation rule is how one
  * copy gains a key the other lacks — and the divergence would surface only as an amount that is
  * stale on one path and correct on the other, which is exactly the class this rule closes.
  *
