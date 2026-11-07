@@ -17,6 +17,7 @@ import { buildToolIdList, generateStableId, stripIcmMessageIdTags } from "../../
 import { formatMessageRef } from "../../ref-grammar"
 import { isNativelyCompacted } from "../../shared-utils"
 import { mapRows, rawFreezeActive, sealRawRows, type StoredRow } from "./evidence"
+import { sealMessagesForIndex } from "../../messages/active-representation"
 import {
     readRecordHistory,
     readPolicyRecordGraph,
@@ -536,6 +537,7 @@ async function readOnce(
     }
     // Annotated; from here on this read's raw rows are shared evidence (test-only freeze).
     sealRawRows(mapped.messages)
+    sealMessagesForIndex(mapped.messages) // S3a: one raw index per read, shared by its consumers
     const projectedRecords = policyRecords(view, await loadContextRuntime())
     const forkRegions = forkRegionCensus(view, slot.forkRegionLaunches, mapped)
     // R-83's rejected retirement is still an enrolled, Core-visible foreign product.

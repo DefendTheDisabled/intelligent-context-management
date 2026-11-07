@@ -11,7 +11,7 @@ import { materializeCandidateActiveTable } from "../state/output-authority-candi
 import { certifiedCurrentCompressionSnapshot, type CurrentCompressionSnapshot } from "../state/current-compression"
 import { buildCompressInducedRevisionCandidates } from "../state/output-authority-graded-revisions"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
-import { countBody, selectedBodyCounter } from "../state/ordinary-accounting"
+import { countBody, memoBodyCount, selectedBodyCounter } from "../state/ordinary-accounting"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 import { isNativelyCompacted } from "../shared-utils"
 import { extractOverflowPresentedToolContent } from "./overflow-protection"
@@ -531,9 +531,9 @@ export function createCertifiedSiblingValuer(
         counter ??= selectedBodyCounter(state)
         let ordinary = 0
         for (const presented of presentations) {
-            const beforeCount = countBody(counter, presented.beforeText)
+            const beforeCount = memoBodyCount(counter, presented.beforeText) // S3c
             const afterCount =
-                presented.afterText === undefined ? 0 : countBody(counter, presented.afterText)
+                presented.afterText === undefined ? 0 : memoBodyCount(counter, presented.afterText)
             const structure = presented.wholePartRemoved ? TOOL_OVERHEAD : 0
             // SIGNED — no clamp. A stub larger than the body it replaces is growth this batch
             // genuinely costs, and clamping it is the omission this module exists to close.

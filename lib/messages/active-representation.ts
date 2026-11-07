@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import type { ToolPart } from "@opencode-ai/sdk/v2"
 import { hostToolView, toolBodyEditable } from "../host/tool-binding"
 import type { OutputAuthorityCandidateGraph } from "../state/output-authority-candidate-graph"
@@ -298,8 +299,36 @@ export class MalformedJournalError extends Error {
 
 // --- Raw index --------------------------------------------------------------
 
+/** Cost fix S3a: a 3.x policy read's mapped messages are immutable once sealed (S1's ownership rule;
+ * the raw-freeze tests pin it), yet several consumers of one read each built their own raw index of
+ * them (the history and population record decodes, compile, the tools). A sealed array's index is
+ * built once and shared. Under the test preload every reuse is re-derived and compared, so a writer
+ * to the array, its messages or the shared index fails loudly. Unsealed arrays build fresh, as before. */
+const sealedArrays = new WeakSet<readonly WithParts[]>()
+const sealedIndexes = new WeakMap<readonly WithParts[], RawMessageIndex>()
+const VERIFY_SEALED_INDEX = process.env.ICM_TEST_RAW_FREEZE === "1"
+export function sealMessagesForIndex(messages: readonly WithParts[]): void { sealedArrays.add(messages) }
+/** Test diagnostics: raw indexes built fresh, and reuses of a sealed array's index. */
+const rawIndexCounts = { fresh: 0, shared: 0 }
+export function rawIndexCountsForTests(): { fresh: number; shared: number } { return { ...rawIndexCounts } }
+
 /** One fresh raw index per reconcile/request (AM-7); never a per-target whole-session rescan. */
 export function buildRawMessageIndex(messages: readonly WithParts[]): RawMessageIndex {
+    if (!sealedArrays.has(messages)) return buildRawMessageIndexFresh(messages)
+    const known = sealedIndexes.get(messages)
+    if (known) {
+        if (VERIFY_SEALED_INDEX && !isDeepStrictEqual(known, buildRawMessageIndexFresh(messages)))
+            throw new Error("ICM sealed raw index changed after it was shared (test guard): a writer reached the array, its messages or the index")
+        rawIndexCounts.shared++
+        return known
+    }
+    const built = buildRawMessageIndexFresh(messages)
+    sealedIndexes.set(messages, built)
+    return built
+}
+
+function buildRawMessageIndexFresh(messages: readonly WithParts[]): RawMessageIndex {
+    rawIndexCounts.fresh++
     const orderedMessageIds: string[] = []
     const orderedToolCallIds: string[] = []
     const messagesById = new Map<string, DeepReadonly<WithParts>>()

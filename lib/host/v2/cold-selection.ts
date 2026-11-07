@@ -9,6 +9,7 @@ import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
 import { computeReconciliation } from "../../messages/sync"
 import { applyContextUsageTransition } from "../../hooks"
 import { applyManagement } from "../../messages/apply-management"
+import { sealMessagesForIndex } from "../../messages/active-representation"
 import { bindCapacity, readingCount, sameAccountingPresentation } from "./accounting-facts"
 import { currencyEvidence, readAccountingReading } from "./accounting"
 import { mapRows, type StoredRow } from "./evidence"
@@ -184,6 +185,7 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     const recordBranch = async (bodies: readonly unknown[], ledger?: MissLedger) => {
         const mapped = mapRows(facts.sessionID, scopeHandoverBodies(view, bodies as readonly StoredRow[], handover) as unknown as readonly StoredRow[], view.rows,
             loaded.state.importedCompanions.filter((seq) => handover === null || seq >= handover), { ledger })
+        sealMessagesForIndex(mapped.messages) // S3a: the history and population decodes share one raw index
         const foreign = forkRegionCensus(view, warm?.forkRegionLaunches, mapped).orphaned
         const readable = foreign.size ? { ...view, records: view.records.filter((entry) => !foreign.has(entry.id)) } : view
         // Historical decoding and the population projection remain M1b's; no new codec. The history

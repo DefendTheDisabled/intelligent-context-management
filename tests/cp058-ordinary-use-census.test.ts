@@ -92,6 +92,11 @@ const DELEGATED_SITES: ReadonlyArray<{ file: string; anchor: string; reason: str
         reason: "the binding's own delegation: it marks, then counts with the underlying counter",
     },
     {
+        file: "state\\ordinary-accounting.ts",
+        anchor: "export function memoBodyCount",
+        reason: "cost fix S3c's memo funnel: it counts through countBody with the caller's (bound) counter and marks a hit itself",
+    },
+    {
         file: "state\\post-management-baseline.ts",
         anchor: "counter: OrdinaryBodyCounter",
         reason: "helper parameter; its caller resolves through `activeOrdinaryCounter`",
