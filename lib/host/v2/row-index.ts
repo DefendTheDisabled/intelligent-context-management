@@ -20,6 +20,12 @@
  * rows), then the action's own view is the ID census, then bodies are read in batches that yield
  * between them, then `changes({after})` delivers everything since the capture, merged by ID. A
  * reset discards the build; a partial build is never published.
+ *
+ * Lazy build (cold fix, after the S2 re-measure): the index is built only for a session that takes a
+ * management-state action (a management, post-floor or checkpoint render, withholding recovery), in the
+ * background, through a process-wide FIFO admitting `buildSlots` builds at a time. The action that found
+ * no index declines to the full read at once. Cold restore selection and lifecycle restore never start a
+ * build; they use an index only when one is already published. A session that never manages holds none.
  */
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
@@ -212,6 +218,9 @@ interface SessionIndex {
 }
 export interface RowIndexStats {
     builds: number
+    /** Background builds queued (cold fix) and builds that failed or were superseded without publishing. */
+    scheduled: number
+    unbuilt: number
     buildDeclines: number
     oversized: number
     evictions: number
@@ -259,8 +268,15 @@ export interface RowIndexHydrated {
 export interface RowSource {
     /** True when this host has both S14 seams and the session's index is not disabled or held. */
     available(sessionID: string): boolean
-    /** Undefined when this action must take today's full read (a decline, reset, membership change). */
+    /** Undefined when this action must take today's full read (a decline, reset, membership change).
+     * Cold fix: with no published index this action declines at once, and a background build is queued
+     * through the process-wide build queue; it reads nothing on this action's behalf. */
     hydrate(input: RowIndexHydrateInput): Promise<RowIndexHydrated | undefined>
+    /** A published, usable index exists now: readers that must never START a build (cold restore
+     * selection, lifecycle restore) use the index only then. */
+    published(sessionID: string): boolean
+    /** The session's queued or running background build, if any (tests and measurement). */
+    pending(sessionID: string): Promise<void> | undefined
     /** After a miss: full reads for this session until its next lifecycle drop or restart. */
     disable(sessionID: string, reason: string): void
     /** A lifecycle event, set-aside or owner/enrollment/handover change. */
@@ -303,6 +319,8 @@ export const ROW_INDEX_DEFAULTS = {
     minBatch: 16,
     maxBatch: 1024,
     thrashWindowMs: 10 * 60_000,
+    /** Cold fix: background builds the process admits at a time (director: one or two). */
+    buildSlots: 2,
 } as const
 
 /** A macrotask boundary, so other sessions' work runs between cold-build batches. */
@@ -311,25 +329,56 @@ const yieldTurn = () => new Promise<void>((resolve) => setImmediate(resolve))
 /** Recheck SH2: one budget for every row index in the process. Each manager (one per ICM activation,
  * so one per Location) is a member; room is counted across all members and eviction takes the
  * least-recently-used idle index of any of them. */
-export interface RowIndexPool { readonly budgetBytes: number; readonly members: Set<RowIndexPoolMember> }
+export interface RowIndexPool { readonly budgetBytes: number; readonly members: Set<RowIndexPoolMember>; builds?: RowIndexBuildQueue }
 export interface RowIndexPoolMember {
     /** Published plus reserved bytes. */
     used(): number
     /** Idle published indexes (no action in flight, not building), never `except`. */
     idle(except?: string): { lastUsed: number; evict(): void }[]
 }
-export function createRowIndexPool(budgetBytes: number): RowIndexPool { return { budgetBytes, members: new Set() } }
+/** Cold fix: the process-wide FIFO that admits background index builds, `slots` at a time. Plain data,
+ * so every member (one per ICM activation) shares one queue through the coordination holder. */
+export interface RowIndexBuildQueue { readonly slots: number; active: number; readonly waiting: (() => void)[] }
+export function createRowIndexPool(budgetBytes: number, buildSlots: number = ROW_INDEX_DEFAULTS.buildSlots): RowIndexPool {
+    return { budgetBytes, members: new Set(), builds: { slots: buildSlots, active: 0, waiting: [] } }
+}
 /** The process pool, held by the existing process coordination holder (`Symbol.for("icm.coordination")`). */
 export function processRowIndexPool(): RowIndexPool {
     const holder = coordinationHolder()
     holder.rowIndexPool ??= createRowIndexPool(ROW_INDEX_DEFAULTS.budgetBytes)
-    return holder.rowIndexPool as RowIndexPool
+    const pool = holder.rowIndexPool as RowIndexPool
+    // A pool created by a packet that predates the build queue gains it here, additively.
+    pool.builds ??= { slots: ROW_INDEX_DEFAULTS.buildSlots, active: 0, waiting: [] }
+    return pool
+}
+/** Wait for a build slot (FIFO); the returned release is idempotent and admits the next waiter. */
+function admitBuild(queue: RowIndexBuildQueue): Promise<() => void> {
+    return new Promise((resolve) => {
+        const grant = () => {
+            queue.active++
+            let released = false
+            resolve(() => {
+                if (released) return
+                released = true
+                queue.active--
+                queue.waiting.shift()?.()
+            })
+        }
+        if (queue.active < queue.slots) grant()
+        else queue.waiting.push(grant)
+    })
+}
+class BuildSuperseded extends Error {
+    constructor() { super("ICM row index build superseded"); this.name = "BuildSuperseded" }
 }
 
 export function createRowIndex(options: {
     readonly changes: RowIndexChanges
     readonly changesRevision: SessionChangesRevision
     readonly bodies: Bodies
+    /** The background build's own census read (`presented: false`, record bodies); default: the asking
+     * action's `view`. Production passes Core's view, so the build depends on nothing the action owns. */
+    readonly view?: (sessionID: Session.ID, boundary: IcmV2Boundary) => Promise<View>
     readonly logger: Logger
     /** An explicit pool (tests). Default: the process pool, or a private one for an explicit `budgetBytes`. */
     readonly pool?: RowIndexPool
@@ -342,8 +391,9 @@ export function createRowIndex(options: {
     const perIndexLimit = Math.floor(budget / 4)
     const now = options.now ?? Date.now
     const sessions = new Map<string, SessionIndex>()
+    const queue = pool.builds ??= { slots: ROW_INDEX_DEFAULTS.buildSlots, active: 0, waiting: [] }
     const counters: Omit<RowIndexStats, "retainedBytes" | "sessions"> = {
-        builds: 0, buildDeclines: 0, oversized: 0, evictions: 0, thrashHolds: 0, resets: 0, refreshes: 0,
+        builds: 0, scheduled: 0, unbuilt: 0, buildDeclines: 0, oversized: 0, evictions: 0, thrashHolds: 0, resets: 0, refreshes: 0,
         fences: 0, hydrations: 0, fallbacks: 0, misses: 0, hydratedRows: 0, skeletonRows: 0, buildBatches: 0, maxBatchMs: 0,
     }
     let closed = false
@@ -542,6 +592,35 @@ export function createRowIndex(options: {
         } finally { entry.reserved = 0 }
     }
 
+    /** Cold fix: build the index in the background, admitted through the process-wide queue. The action
+     * that asked has already declined to the full read. The build owns only its row facts: its checks are
+     * this index's generation and lifetime, never the asking action's readiness, which ends with it. */
+    function schedule(sessionID: Session.ID, entry: SessionIndex, input: RowIndexHydrateInput) {
+        const generation = entry.generation, queued = performance.now()
+        const check = () => { if (closed || entry.generation !== generation || entry.disabled) throw new BuildSuperseded() }
+        counters.scheduled++
+        let finish!: () => void
+        entry.building = new Promise<void>((resolve) => { finish = resolve })
+        void (async () => {
+            const release = await admitBuild(queue)
+            let built: Awaited<ReturnType<typeof build>> | undefined
+            try {
+                check()
+                debug(sessionID, "ICM row index build admitted", { waitMs: Math.round(performance.now() - queued), active: queue.active })
+                const view = options.view ? (boundary: IcmV2Boundary) => options.view!(sessionID, boundary) : input.view
+                built = await build(sessionID, entry, { sessionID, view, select: input.select, demand: input.demand, check })
+            } catch (error) {
+                if (!(error instanceof BuildSuperseded))
+                    debug(sessionID, "ICM row index build failed; actions keep the full read", { error: String(error) })
+            } finally {
+                if (!built) counters.unbuilt++
+                release()
+                entry.building = undefined
+                finish()
+            }
+        })()
+    }
+
     /** One refresh at a time per session; an old job cannot repopulate a dropped index. */
     function refresh(sessionID: Session.ID, entry: SessionIndex) {
         const run = async () => {
@@ -597,22 +676,15 @@ export function createRowIndex(options: {
             if (entry.disabled || held(entry)) return undefined
             entry.inflight++
             try {
-                if (entry.building && !entry.published) {
-                    // F4: one producer per session. A waiter consumes the build's outcome; when it produced
-                    // no index, this action takes the full read rather than starting a second builder.
-                    await entry.building.catch(() => {})
-                    if (closed || entry.disabled || held(entry)) return undefined
-                    if (!entry.published) return decline(sessionID, "build-unavailable")
+                if (!entry.published) {
+                    // Cold fix: the index is built lazily, in the background, never on an action's path.
+                    // F4's one producer per session holds: a build already queued or running is not doubled.
+                    if (entry.building) return decline(sessionID, "building")
+                    schedule(sessionID, entry, input)
+                    return decline(sessionID, "build-queued", { queued: queue.waiting.length, active: queue.active })
                 }
                 let view: View, boundary: IcmV2Boundary, published: Published, changed: ReadonlySet<string>
-                if (!entry.published) {
-                    let finish!: () => void
-                    entry.building = new Promise<void>((resolve) => { finish = resolve })
-                    let built: Awaited<ReturnType<typeof build>>
-                    try { built = await build(sessionID, entry, input) } finally { finish(); entry.building = undefined }
-                    if (!built) return undefined
-                    ;({ view, boundary, published, changed } = built)
-                } else {
+                {
                     const known = entry.published
                     boundary = input.select(known.newest?.row)
                     view = await input.view(boundary)
@@ -687,6 +759,11 @@ export function createRowIndex(options: {
             entry.generation++
             entry.published = undefined
         },
+        published(id) {
+            const entry = sessions.get(id)
+            return !closed && !!entry?.published && !entry.disabled && !held(entry)
+        },
+        pending: (id) => sessions.get(id)?.building,
         entries: (id) => sessions.get(id)?.published?.entries,
         async fresh(sessionID) {
             const entry = sessions.get(sessionID)

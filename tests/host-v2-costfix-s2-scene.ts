@@ -80,6 +80,10 @@ export async function managementRender(h: ServicesFixture, name: string) {
     const f = await h.prepare(), entry = h.owner.sessions.get(f.sessionID)!, e = h.event(name)
     entry.policy!.contextAwareness.managementPhaseActive = true
     observeManagementTools(e, entry.policy!, h.config)
-    return { f, entry, e, rendered: await h.services.reconcile(e, f, entry, { isNewTurn: false }) }
+    const rendered = await h.services.reconcile(e, f, entry, { isNewTurn: false })
+    // Cold fix: a management render with no index queues the lazy background build; wait for it, so the
+    // scene's next action deterministically finds the index the render asked for.
+    await h.services.rowIndex?.pending(f.sessionID)
+    return { f, entry, e, rendered }
 }
 export const close = async (h: ServicesFixture) => { plantDemandGapForTests(undefined); plantLateReadForTests(undefined); await h.close(); setHostToolBinding(V1_HOST_BINDING) }

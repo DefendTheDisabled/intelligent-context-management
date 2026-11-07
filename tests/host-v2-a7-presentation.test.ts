@@ -1251,6 +1251,8 @@ test("S2 R89 first pull: a lagging index (an old omitted row gained a task launc
                 observeManagementTools(event, entry.policy!, h.config)
                 await h.services.reconcile(event, f, entry, { isNewTurn: false })
                 entry.policy!.contextAwareness.managementPhaseActive = false
+                // Cold fix: that render queued the lazy build; await it.
+                if (rowIndex) await h.services.rowIndex!.pending(SESSION)
                 if (rowIndex) assert.equal(h.services.rowIndex!.entries(SESSION)!.get(id("body"))!.toolDemand, false, "the index exists, built before the change")
                 // Lagging index: the old omitted row gains a native task launch after the index's last refresh.
                 const old = h.core.drive.snapshot().rows.find((row) => row.message.id === id("body"))!.message as any
@@ -1305,6 +1307,7 @@ for (const mode of ["thrown-miss", "ordinary", "none"] as const)
     test(`S2 F2 withholding consumer: ${mode === "thrown-miss" ? "a late miss before the no-retirement qualification discards it and re-runs once on a full read" : mode === "ordinary" ? "an ordinary error with no miss propagates" : "no miss, no retry"}`, async () => {
         const { t } = await regionWithholding()
         const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading, rowIndex: true })
+        await h.primeIndex() // cold fix: an earlier management-state action published the index
         let armed = mode !== "none", reached = false
         plantLateReadForTests((consumer) => {
             if (consumer !== "withholding" || !armed) return
@@ -1349,6 +1352,7 @@ test("S2 recheck B1: F5's physical-baseline fallback takes a full policy read, s
                     if (failFull && args[1] === undefined) { failFull = false; throw new Error("ordinary full read failure") }
                     return next(...args)
                 } })
+            await h.primeIndex() // cold fix: an earlier management-state action published the index
             // A late consumer read on any INDEXED withholding read of this preparation.
             plantLateReadForTests((consumer, messages) => {
                 if (consumer !== "withholding" || mode === "none" || mode === "ordinary") return

@@ -236,35 +236,44 @@ test("S2 F5: R-89's first-pull stamps treat a held but unmapped row as present (
     } finally { await h.close() }
 })
 
-test("S2 F6 (R-87): a cold index action declined by an S14 reset reuses its census; it reads no more metadata heads than the full path", async () => {
-    const views: number[] = []
-    for (const rowIndex of [false, true]) {
+test("S2 F6 (R-87), cold fix: cold restore selection starts no build and reads as the full path; a warm index declined by an S14 reset reuses its view", async () => {
+    const views: Record<string, number> = {}
+    for (const arm of ["off", "cold", "warm-reset"] as const) {
         let armed = false
         const h = await harness((config) => { config.tools.settings.appliedCallPlaceholders = true }, {
-            rows: rows(), produceReadingAfterEnrollment: true, rowIndex,
-            // The index's build ends with a pull on its captured cursor: force that one to reset.
+            rows: rows(), produceReadingAfterEnrollment: true, rowIndex: arm !== "off",
+            // The warm index's refresh pulls on its own cursor: force that one to reset.
             wrapChanges: (next) => (input) => next(armed && input.after !== undefined ? (armed = false, { ...input, after: "expired-cursor" }) : input),
         })
         try {
             await compressed(h)
             const slot = h.owner.sessions.get([...h.owner.sessions.keys()][0])!
             const settled = { ...(await h.prepare()), revision: slot.accounting!.expectedRevision }
-            h.services.invalidateSelection(settled.sessionID)
+            h.services.invalidateSelection(settled.sessionID) // also drops the index
+            if (arm === "warm-reset") await h.primeIndex(settled.sessionID)
             h.clearCalls()
-            armed = rowIndex
+            const before = h.services.rowIndex?.stats()
+            armed = arm === "warm-reset"
             await h.services.prepareRestoreSelection({ ...settled })
-            if (rowIndex) {
-                assert.ok(h.services.rowIndex!.stats().resets >= 1, "test premise: the cold build was reset")
-                assert.equal(h.services.rowIndex!.entries(settled.sessionID), undefined, "nothing partial was published")
+            const after = h.services.rowIndex?.stats()
+            if (arm === "cold") {
+                assert.equal(after!.scheduled - before!.scheduled, 0, "restore selection never starts a build")
+                assert.equal(h.services.rowIndex!.published(settled.sessionID), false)
+                assert.equal(h.calls.allBodies, 1, "one shared full read")
             }
-            views.push(h.calls.view)
+            if (arm === "warm-reset") {
+                assert.ok(after!.resets - before!.resets >= 1, "test premise: the warm refresh was reset")
+                assert.equal(h.services.rowIndex!.entries(settled.sessionID), undefined, "the reset index is unpublished")
+            }
+            views[arm] = h.calls.view
         } finally { await close(h) }
     }
-    assert.equal(views[1], views[0], `metadata heads: full path ${views[0]}, declined index ${views[1]}`)
-    assert.ok(views[0] <= 2, `R-87: at most two metadata heads (${views[0]})`)
+    assert.equal(views.cold, views.off, `metadata heads: full path ${views.off}, cold with the index wired ${views.cold}`)
+    assert.equal(views["warm-reset"], views.off, `a declined warm action reuses its view (${views["warm-reset"]})`)
+    assert.ok(views.off <= 2, `R-87: at most two metadata heads (${views.off})`)
 })
 
-test("S2 recheck SH4 (R-87): the ordinary cold path reads two metadata heads; a cold miss retries exactly once on the full read, at most four", async () => {
+test("S2 recheck SH4 (R-87): an indexed restore selection reads two metadata heads; a miss retries exactly once on the full read, at most four", async () => {
     const counts: Record<string, { view: number; allBodies: number; hydrations: number; fallbacks: number }> = {}
     for (const arm of ["ordinary", "miss"] as const) {
         const h = await harness((config) => { config.tools.settings.appliedCallPlaceholders = true }, {
@@ -273,7 +282,9 @@ test("S2 recheck SH4 (R-87): the ordinary cold path reads two metadata heads; a 
             await compressed(h)
             const slot = h.owner.sessions.get([...h.owner.sessions.keys()][0])!
             const settled = { ...(await h.prepare()), revision: slot.accounting!.expectedRevision }
-            h.services.invalidateSelection(settled.sessionID) // drops the index: the derive below builds cold
+            h.services.invalidateSelection(settled.sessionID) // drops the index
+            // Cold fix: the derive below is indexed only on an index an earlier management action published.
+            await h.primeIndex(settled.sessionID)
             h.clearCalls()
             const before = h.services.rowIndex!.stats()
             // A prefetch gap on a shown row the record branch renders.
@@ -296,7 +307,7 @@ test("S2 recheck SH4 (R-87): the ordinary cold path reads two metadata heads; a 
 test("S2 recheck 3 R1 (R-87): cold restart continuity reads its domain from the fresh index or the attempt's full read: two metadata heads, at most four with a miss", async (t) => {
     const change = (config: any) => { config.tools.settings.appliedCallPlaceholders = true }
     const counts: Record<string, { views: number[]; fresh: number; fallbacks: number }> = {}
-    for (const arm of ["ordinary", "miss"] as const) {
+    for (const arm of ["cold", "ordinary", "miss"] as const) {
         // A restart simulation: two fixture lifetimes in ONE test process (not two OS processes). In the first,
         const first = await createA3Fixture({ rowIndex: true, change })
         let snapshot!: Snapshot
@@ -318,6 +329,9 @@ test("S2 recheck 3 R1 (R-87): cold restart continuity reads its domain from the 
             reading("msg_r1_selected", 11_000)
             h.core.drive.reading({ assistantMessageID: "msg_r1_selected" as any, tokens: a3Usage(9000) })
             h.window(12000)
+            // Cold fix: a restart has no index and restore selection starts none (full read, both arms equal);
+            // the indexed continuity path is that of an index an earlier management action published.
+            if (arm !== "cold") await h.primeIndex()
             const rows = h.services.rowIndex!, fresh = rows.fresh.bind(rows)
             let freshCalls = 0
             ;(rows as { fresh: typeof fresh }).fresh = async (...args) => { freshCalls++; return fresh(...args) }
@@ -327,8 +341,10 @@ test("S2 recheck 3 R1 (R-87): cold restart continuity reads its domain from the 
             counts[arm] = { views: [...h.selectionViews], fresh: freshCalls, fallbacks: rows.stats().fallbacks }
         } finally { plantDemandGapForTests(undefined); await h.close() }
     }
-    const { ordinary, miss } = counts
+    const { cold, ordinary, miss } = counts
     t.diagnostic(JSON.stringify(counts))
+    assert.equal(cold.fallbacks, 0, "a true cold restart has no index: no miss path")
+    assert.ok(cold.views[0] <= 2, `cold: the shared full read keeps two metadata heads (${JSON.stringify(cold.views)})`)
     assert.ok(ordinary.fresh >= 1 && miss.fresh >= 1, `PREMISE: the continuity domain was read in both arms (${ordinary.fresh}, ${miss.fresh})`)
     assert.equal(ordinary.fallbacks, 0)
     assert.ok(miss.fallbacks >= 1, "PREMISE: the cold record branch missed")
@@ -344,6 +360,8 @@ for (const mode of ["thrown-miss", "ordinary"] as const)
             const sid = await compressed(h)
             h.services.forget(sid as never)
             h.owner.sessions.clear()
+            // Cold fix: restoration uses an index only when one is published (it never starts a build).
+            await h.primeIndex(sid)
             let armed = true, reached = false
             plantLateReadForTests((consumer) => {
                 if (consumer !== "restore" || !armed) return
@@ -364,3 +382,34 @@ for (const mode of ["thrown-miss", "ordinary"] as const)
             assert.ok(h.owner.sessions.get(sid as never)?.policy, "the restored policy is published")
         } finally { await close(h) }
     })
+test("cold fix: a cold first request and a cold lifecycle restore start no index build; the first management render queues one; a session that never manages holds none", async () => {
+    const h = await fixture(true)
+    try {
+        const sid = await compressed(h)
+        const rows = h.services.rowIndex!
+        // compressed() ran tools and preparations only; tools stay on the full read and start nothing.
+        assert.equal(rows.stats().scheduled, 0, "no management render yet: no build")
+        // A cold restart of this session's owner entry (the lifecycle restore and restore selection).
+        h.services.forget(sid as never)
+        h.owner.sessions.clear()
+        h.clearCalls()
+        await h.prepare()
+        assert.equal(rows.stats().scheduled, 0, "neither the cold restore nor the cold restore selection starts a build")
+        assert.equal(rows.published(sid), false, "a session that has not managed holds no index")
+        assert.ok(h.calls.allBodies >= 1, "the cold path read in full, as before S2")
+        // The first management-state action declines at once and queues one background build.
+        h.clearCalls()
+        const first = await managementRender(h, "first")
+        assert.ok(first.rendered.messages.length > 0)
+        assert.equal(rows.stats().scheduled, 1, "one build queued by the first management render")
+        assert.equal(h.calls.allBodies, 1, "that render itself read in full")
+        assert.ok(rows.published(sid), "the background build published")
+        // The next management render is indexed.
+        h.clearCalls()
+        const hydrations = rows.stats().hydrations
+        await managementRender(h, "second")
+        assert.equal(h.calls.allBodies, 0, "the next management render reads through the index")
+        assert.equal(rows.stats().hydrations, hydrations + 1)
+        assert.equal(rows.stats().scheduled, 1, "no second build")
+    } finally { await close(h) }
+})

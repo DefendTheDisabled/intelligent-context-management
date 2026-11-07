@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import type { SessionChanges } from "../../lib/host/v2/withholding-recovery"
-import type { SessionChangesRevision } from "../../lib/host/v2/row-index"
+import type { RowSource, SessionChangesRevision } from "../../lib/host/v2/row-index"
 
 type Entries = Awaited<ReturnType<SessionChanges>>["entries"]
 
@@ -43,3 +43,15 @@ export function createS14Log(rows: () => Entries, observed: {
 
 /** Whether a fixture should run the S2 indexed path by default (a whole-suite differential run). */
 export const rowIndexByDefault = () => process.env.ICM_TEST_ROW_INDEX === "1"
+
+/** Cold fix: a management-state action builds the stored-row index lazily, in the background. A test
+ * whose subject is a consumer of an INDEXED read first publishes the index through that same production
+ * path (an action that declines and queues the build), then awaits the build. */
+export async function primeRowIndex(rows: RowSource | undefined, sessionID: string,
+    view: (boundary: unknown) => Promise<unknown>): Promise<void> {
+    if (!rows) throw new Error("test premise: the stored-row index is wired")
+    if (rows.published(sessionID)) return
+    await rows.hydrate({ sessionID: sessionID as never, view: view as never, select: () => "latest", demand: {}, check: () => {} })
+    await rows.pending(sessionID)
+    if (!rows.published(sessionID)) throw new Error("test premise: the stored-row index published")
+}

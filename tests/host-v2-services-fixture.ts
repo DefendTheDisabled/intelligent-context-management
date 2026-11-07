@@ -14,7 +14,7 @@ import type { ContextDomain, PreRenderFacts, Reading } from "../lib/host/v2/owne
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
 import { createS14Fixture } from "./instruments/icm3-s14-fixture"
-import { createS14Log, rowIndexByDefault } from "./instruments/icm3-s14-log"
+import { createS14Log, primeRowIndex, rowIndexByDefault } from "./instruments/icm3-s14-log"
 import type { SessionChangesRevision } from "../lib/host/v2/row-index"
 import { takeLiveWriteViolationsForTests } from "../lib/host/v2/policy-view"
 
@@ -56,10 +56,12 @@ export interface ServicesFixture {
     context: ContextDomain
     services: ReturnType<typeof createIcmV2DriverServices>
     /** S2: the row index's own S14 pulls and body reads (not counted in `calls`). */
-    indexIO: { changes: number; bodies: number }
+    indexIO: { changes: number; bodies: number; views: number }
     policyReads: () => number
     historyReads: () => number
     rowIndexOn: boolean
+    /** Cold fix: publish the lazily built index through its production path (no counted reads). */
+    primeIndex: (sessionID?: string) => Promise<void>
     applied: Pick<ReturnType<typeof createAppliedCallReconciler>, "status">
     drainAppliedJobs: () => Promise<void>
     owner: ReturnType<typeof createIcmV2Owner>
@@ -135,7 +137,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     const calls = { view: 0, allBodies: 0, targetedBodies: 0, readings: 0, changes: 0 }, s14 = { firstPulls: 0, captures: 0 }
     // S2: the row index's own S14 pulls and body reads are counted here, not in `calls`, so the existing
     // I/O assertions keep meaning "other consumers' reads" (R-90's withholding pulls, a raw re-read).
-    const indexIO = { changes: 0, bodies: 0 }
+    const indexIO = { changes: 0, bodies: 0, views: 0 }
     let fromIndex = false
     const commits: Array<Parameters<ContextDomain["commit"]>[1]> = []
     const logs: string[] = [], dropped: number[] = []
@@ -165,7 +167,8 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
             const indexBodies = wrapBodies(async (...args) => { indexIO.bodies++; return core.domain.bodies(...args) })
             return { changes: wrapChanges(log.changes), changesRevision: inputs.wrapChangesRevision ? inputs.wrapChangesRevision(log.changesRevision) : log.changesRevision,
                 rowIndexBudgetBytes: inputs.rowIndexBudgetBytes,
-                rowIndexIO: { changes: wrapChanges(indexChanges) as never, bodies: (id: typeof SESSION, ids: readonly any[]) => indexBodies(id, ids, { presented: false }) } }
+                rowIndexIO: { changes: wrapChanges(indexChanges) as never, bodies: (id: typeof SESSION, ids: readonly any[]) => indexBodies(id, ids, { presented: false }),
+                    view: async (id: typeof SESSION, boundary: any) => { indexIO.views++; return core.domain.view(id, { presented: false, boundary, bodies: true }) as never } } }
         })() : {
         changes: inputs.changes === false ? undefined : (inputs.wrapChanges ?? ((changes) => changes))(createS14Fixture(() => core.drive.snapshot().rows, () => { calls.changes++ })),
         }),
@@ -258,12 +261,16 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     const stat = () => services.rowIndex?.stats()
     let hydrationsAtClear = 0, buildsAtClear = 0
     const clearCalls = () => { calls.view = calls.allBodies = calls.targetedBodies = calls.readings = calls.changes = s14.firstPulls = s14.captures = 0
-        indexIO.changes = indexIO.bodies = 0; hydrationsAtClear = stat()?.hydrations ?? 0; buildsAtClear = stat()?.builds ?? 0 }
+        indexIO.changes = indexIO.bodies = indexIO.views = 0; hydrationsAtClear = stat()?.hydrations ?? 0; buildsAtClear = stat()?.builds ?? 0 }
     /** Policy reads since clearCalls, in either mode: full raw reads plus indexed hydrations (S2). */
     const policyReads = () => calls.allBodies + (stat()?.hydrations ?? 0) - hydrationsAtClear
     /** Whole-history reads since clearCalls: full raw reads plus index cold builds (each reads every body once). */
     const historyReads = () => calls.allBodies + (stat()?.builds ?? 0) - buildsAtClear
-    return { config, core, context, services, indexIO, policyReads, historyReads, rowIndexOn: !!services.rowIndex, applied, drainAppliedJobs: async () => { await Promise.allSettled([...jobs]) },
+    const primeIndex = async (id: string = sessionID) => {
+        await primeRowIndex(services.rowIndex, id, (boundary) => core.domain.view(id as typeof SESSION, { presented: false, boundary: boundary as never, bodies: true }))
+        clearCalls()
+    }
+    return { config, core, context, services, indexIO, policyReads, historyReads, rowIndexOn: !!services.rowIndex, primeIndex, applied, drainAppliedJobs: async () => { await Promise.allSettled([...jobs]) },
         owner, driver, ordinaryCounters, reading, prepare, event, sources, calls, s14, clearCalls,
         commits, logs, details, logger, dropped, reconciles: () => reconciles,
         close: async () => { active = false; applied.dispose(); await Promise.allSettled(jobs); await registration.dispose();
