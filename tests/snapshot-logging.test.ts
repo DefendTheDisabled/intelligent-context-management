@@ -1162,8 +1162,8 @@ describe("CP-044 step 7 — select, detach, verify, and publish without deletion
     })
 
     it("cost fix D3: a compact one-line prepared-request snapshot archives and reads back", async () => {
-        // The shape `savePreparedRequest` now writes: one compact JSON line, ~1 MB, with
-        // escaped newlines inside content and a needle deep in the line.
+        // The shape `savePreparedRequest` now writes (CP-ctx-081: the header-format record): one compact
+        // JSON line, ~1 MB, with escaped newlines inside content and a needle deep in the line.
         const request = {
             system: [{ type: "text", text: "system\nprompt" }],
             messages: Array.from({ length: 400 }, (_, index) => ({
@@ -1172,7 +1172,9 @@ describe("CP-044 step 7 — select, detach, verify, and publish without deletion
             })),
             tools: [{ name: "read" }],
         }
-        const body = Buffer.from(JSON.stringify(request), "utf8")
+        const { encodeSnapshot } = await import("../lib/host/v2/snapshot-record.js")
+        const record = encodeSnapshot({ header: t11Header("msg_d3", 0, 400), facts: null, sources: undefined }, request)
+        const body = Buffer.from(record, "utf8")
         assert.equal(body.includes(0x0a), false, "one line")
         const snapshots: SnapshotFixture[] = [["2026-07-07T00-00-00-000Z.json", body]]
         const fixture = await requirePublished(await archiveFixture("costfix-d3", "ses_d3", snapshots))
@@ -1184,13 +1186,138 @@ describe("CP-044 step 7 — select, detach, verify, and publish without deletion
         assert.equal(extracted.status, 0, extracted.output)
         const back = await readFile(join(extractedDirectory, snapshots[0][0]))
         assert.deepEqual(back, body, "byte-for-byte")
-        assert.deepEqual(JSON.parse(back.toString("utf8")), request, "parses to the same request")
+        assert.deepEqual(JSON.parse(back.toString("utf8")).request, request, "parses to the same request")
         const search = runArchiveReader(readerPath, ["search", "needle-d3", "--root", fixture.contextDirectory])
         assert.equal(search.status, 0, search.output)
         const hit = search.output.split("\n").find((line) => line.includes("needle-d3"))
         assert.ok(hit, search.output.slice(0, 500))
         assert.ok(hit!.length < 1000, "a long line is reported as a clipped window, not the whole snapshot")
         assert.match(hit!, /^ses_d3 {2}2026-07-07T00-00-00-000Z\.json {2}1: .\[\d+ chars\].*needle-d3/)
+    })
+
+    // CP-ctx-081 T-11: the ICM 3.x capture commands over plain and archived captures.
+    function t11Header(assistantMessageID: string, attempt: number, messages: number) {
+        return {
+            sessionID: "ses_t11", assistantMessageID, attempt, revision: 3 + attempt,
+            capture: { mode: "all" as const, reasons: [] as const },
+            phase: { sampledAt: "row-capture" as const, mode: "optimize", management: false, entered: false,
+                checkpoint: attempt === 1, checkpointClosing: false, overflow: false, cycle: 2 },
+            figure: { state: "done" as const, projected: 12_345, overTrigger: false },
+            floor: null, messages,
+        }
+    }
+
+    it("CP-ctx-081 T-11: requests, cat --session (key, message, --part) and diff over plain and archived captures", async () => {
+        const { encodeSnapshot } = await import("../lib/host/v2/snapshot-record.js")
+        const msg = (role: string, text: string) => ({ role, content: [{ type: "text", text }] })
+        const user = msg("user", "first question"), answer = msg("assistant", "an answer")
+        const toolA = { role: "tool", content: [{ type: "tool-result", id: "c1", name: "read", result: { type: "text", value: "A" } }] }
+        const toolB = { role: "tool", content: [{ type: "tool-result", id: "c2", name: "read", result: { type: "text", value: "B" } }] }
+        const tail = msg("user", "request-only notice")
+        const record = (id: string, attempt: number, messages: object[], rows: any[], model = "gpt-a") =>
+            encodeSnapshot({
+                header: t11Header(id, attempt, messages.length),
+                facts: null,
+                sources: new Map(messages.map((message, index) => [message, rows[index]] as const)
+                    .filter(([, row]) => row !== null)
+                    .map(([message, row]) => [message, { row: row![0] as string, ...(row!.length > 1 ? { item: row![1] as number } : {}) }])),
+            }, { model: { id: model, provider: "p", route: { id: "r", protocol: "x", transport: { id: "t" }, endpoint: { baseURL: "https://h.test/v1?k=1" } } },
+                system: [{ type: "text", text: "sys" }], messages, tools: [] })
+        // A: user, answer, two tool results of one row (items 1, 2), a request-only tail.
+        const a = record("msg_a", 0, [user, answer, toolA, toolB, tail], [["msg_u"], ["msg_x"], ["msg_t", 1], ["msg_t", 2], null])
+        // B: answer moved before user; tool item 2 changed; item 1 removed; a new message; the same tail.
+        const toolB2 = { role: "tool", content: [{ type: "tool-result", id: "c2", name: "read", result: { type: "text", value: "B changed" } }] }
+        const added = msg("user", "a new turn")
+        const b = record("msg_b", 0, [answer, user, toolB2, added, tail], [["msg_x"], ["msg_u"], ["msg_t", 2], ["msg_n"], null], "gpt-b")
+        const b1 = record("msg_b", 1, [answer], [["msg_x"]])
+        const keys = ["2026-07-08T00-00-00-000Z", "2026-07-08T00-00-01-000Z", "2026-07-08T01-00-00-000Z", "2026-07-08T01-00-01-000Z", "2026-07-08T01-00-02-000Z"]
+        const fixture = await requirePublished(await archiveFixture("cp081-t11", "ses_t11", [
+            [`${keys[0]}.json`, Buffer.from(a)],
+            [`${keys[1]}.json`, Buffer.from(b)],
+        ]))
+        await mkdir(fixture.sessionDirectory, { recursive: true })
+        const nonCanonical = record("msg_c", 0, [msg("user", "plain text")], [["msg_p"]]).replace("plain text", "pl\\u0061in text")
+        await writeFile(join(fixture.sessionDirectory, `${keys[2]}.json`), b1)
+        await writeFile(join(fixture.sessionDirectory, `${keys[3]}.json`), JSON.stringify([{ role: "user", parts: [] }]))
+        await writeFile(join(fixture.sessionDirectory, `${keys[4]}.json`), nonCanonical)
+        await writeFile(join(fixture.sessionDirectory, `${keys[4]}.abc.part`), "{unpublished")
+        const readerDirectory = join(fixture.root, "archive-reader")
+        await fixture.maintenance.syncArchiveReaderFiles(readerDirectory)
+        const reader = join(readerDirectory, "read-archive.mjs")
+        const run = (...args: string[]) => runArchiveReader(reader, [...args, "--root", fixture.contextDirectory])
+        const archiveName = fixture.result.finalPath.split(/[\\/]/).at(-1)!
+
+        const listed = run("requests", "--session", "ses_t11")
+        assert.equal(listed.status, 0, listed.output)
+        const lines = listed.output.trim().split("\n").filter((line) => !line.startsWith("#"))
+        assert.deepEqual(lines.map((line) => line.split("  ").slice(0, 3).join(" ")), [
+            `${keys[0]} ${archiveName} msg_a/0`,
+            `${keys[1]} ${archiveName} msg_b/0`,
+            `${keys[2]} plain msg_b/1`,
+            `${keys[3]} plain unrecognized`,
+            `${keys[4]} plain msg_c/0`,
+        ])
+        assert.match(lines[2], /rev:4 {2}all {2}optimize:checkpoint@row {2}cycle:2 {2}figure:12345 {2}msgs:1/)
+
+        const byKey = run("cat", "--session", "ses_t11", "--key", keys[0])
+        assert.equal(byKey.status, 0, byKey.output)
+        assert.equal(byKey.output, a)
+        const ambiguous = run("cat", "--session", "ses_t11", "--message", "msg_b")
+        assert.equal(ambiguous.status, 1)
+        assert.match(ambiguous.output, /matches 2 captures/)
+        assert.ok(ambiguous.output.includes(keys[1]) && ambiguous.output.includes(keys[2]), "both candidates listed")
+        const byAttempt = run("cat", "--session", "ses_t11", "--message", "msg_b/1")
+        assert.equal(byAttempt.status, 0, byAttempt.output)
+        assert.equal(byAttempt.output, b1)
+        const missing = run("cat", "--session", "ses_t11", "--message", "msg_zz")
+        assert.equal(missing.status, 1)
+        assert.match(missing.output, /no capture msg_zz/)
+        for (const part of ["header", "request", "sources"]) {
+            const printed = run("cat", "--session", "ses_t11", "--key", keys[0], "--part", part)
+            assert.equal(printed.status, 0, printed.output)
+            const start = a.indexOf(`"${part}":`) + part.length + 3
+            assert.equal(printed.output, a.slice(start, start + printed.output.length), `${part} is the file's own slice`)
+            assert.equal(printed.output, JSON.stringify(JSON.parse(a)[part]))
+        }
+        assert.ok(JSON.parse(a).request.model.icm === "descriptor" && !a.includes("k=1"), "the fixture is a redacted capture")
+        const refused = run("cat", "--session", "ses_t11", "--key", keys[4], "--part", "request")
+        assert.equal(refused.status, 1)
+        assert.match(refused.output, /not in canonical JSON form/)
+        const raw = run("cat", "--session", "ses_t11", "--key", keys[4])
+        assert.equal(raw.status, 0)
+        assert.equal(raw.output, nonCanonical)
+        const unrecognized = run("cat", "--session", "ses_t11", "--key", keys[3], "--part", "header")
+        assert.equal(unrecognized.status, 1)
+        assert.match(unrecognized.output, /not an ICM 3\.x capture/)
+
+        const diff = run("diff", "--session", "ses_t11", keys[0], keys[1])
+        assert.equal(diff.status, 0, diff.output)
+        assert.match(diff.output, /assistantMessageID: "msg_a" -> "msg_b"/)
+        assert.match(diff.output, /model\.id: "gpt-a" -> "gpt-b"/)
+        assert.match(diff.output, /messages: 5 -> 5/)
+        assert.match(diff.output, /removed {2}#2 tool/, "item 1 of the tool row is removed, not matched by its row alone")
+        assert.match(diff.output, /changed {2}#3 -> #2 tool/, "item 2 is matched by (row, item)")
+        assert.match(diff.output, /added {4}#3 user/)
+        assert.match(diff.output, /moved {4}#[01] -> #[01]/)
+        assert.match(diff.output, /\(matched by content\)|matched by content only/, "the unsourced tail is matched by content and labelled")
+        const files = runArchiveReader(reader, ["diff", "--files", join(fixture.sessionDirectory, `${keys[2]}.json`), join(fixture.sessionDirectory, `${keys[2]}.json`)])
+        assert.equal(files.status, 0, files.output)
+        assert.match(files.output, /no differences/)
+
+        // Failures name the file and exit 1; usage errors exit 2.
+        await writeFile(join(fixture.sessionDirectory, "2026-07-08T02-00-00-000Z.json"), "{not json")
+        const broken = run("requests", "--session", "ses_t11")
+        assert.equal(broken.status, 1)
+        assert.match(broken.output, /2026-07-08T02-00-00-000Z\.json: malformed JSON/)
+        const wrongRows = JSON.parse(b1)
+        wrongRows.sources.rows.push(null)
+        await writeFile(join(fixture.sessionDirectory, "2026-07-08T02-00-01-000Z.json"), JSON.stringify(wrongRows))
+        const badDiff = run("diff", "--session", "ses_t11", keys[2], "2026-07-08T02-00-01-000Z")
+        assert.equal(badDiff.status, 1)
+        assert.match(badDiff.output, /2026-07-08T02-00-01-000Z\.json: sources\.rows has 2 entries for 1 message/)
+        assert.equal(run("cat", "--session", "ses_t11").status, 2)
+        assert.equal(run("requests").status, 2)
+        assert.equal(run("requests", "--session", "../escape").status, 2)
     })
     it("T-66: cap selection takes oldest whole days to 75%, preserves two days, and stays disjoint", async () => {
         const maintenance = await import("../lib/log-maintenance.js")

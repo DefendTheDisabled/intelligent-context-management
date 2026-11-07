@@ -1,7 +1,8 @@
 import { appendFile, link, mkdir, open, unlink, type FileHandle } from "fs/promises"
 import { join, dirname } from "path"
 import { existsSync } from "fs"
-import { createSnapshotPublicationNames } from "./log-paths.js"
+import { createSnapshotPublicationNames, type SnapshotPublicationNames } from "./log-paths.js"
+import { encodeSnapshot, type SnapshotCapture } from "./host/v2/snapshot-record.js"
 import { currentLogRoot } from "./log-root.js"
 import { coordinationHolder } from "./host/coordination.js"
 
@@ -383,8 +384,10 @@ export class Logger {
         return this.saveSnapshot(sessionId, () => JSON.stringify(this.minimizeForDebug(messages), null, 2))
     }
 
-    /** C-21: the exact final canonical request, observed only at prepared. No v1
-     * minimizer or earlier/fallback presentation is a substitute for this value.
+    /** C-21: the final canonical request, observed only at prepared. No v1 minimizer or earlier/fallback
+     * presentation is a substitute for this value. CP-ctx-081: written as a header-format record whose content
+     * fields are exact and whose other fields are redacted (`host/v2/snapshot-record.ts`); not
+     * `JSON.stringify(request)`.
      *
      * Cost fix D3: serialized one macrotask after this call, as compact JSON. Core runs prepared
      * inside its bounded wait before transport, so in-hook serialization delayed every request (A4:
@@ -396,21 +399,23 @@ export class Logger {
      * `session/model-request.ts`; http hooks see the encoded web request, not this object). The
      * caller must not await the returned promise on the hook path; it settles when the snapshot is
      * published or its failure reported. */
-    savePreparedRequest(sessionId: string, request: unknown): Promise<void> {
+    savePreparedRequest(sessionId: string, request: unknown, capture: SnapshotCapture): Promise<void> {
         if (this.snapshotMode === "off" || this.logDir === null) return Promise.resolve()
         return new Promise<void>((resolve) => setImmediate(resolve)).then(() => {
+            // CP-ctx-081: the header-format record, with the request as an allowlist projection (no credential-
+            // bearing value is written). Published under the name `prepared` allocated and logged.
             let serialized: string
             try {
-                serialized = JSON.stringify(request)
+                serialized = encodeSnapshot(capture, request)
             } catch (error) {
                 reportLogWriteFailure(error)
                 return
             }
-            return this.saveSnapshot(sessionId, () => serialized)
+            return this.saveSnapshot(sessionId, () => serialized, capture.names)
         })
     }
 
-    private async saveSnapshot(sessionId: string, data: () => string | undefined) {
+    private async saveSnapshot(sessionId: string, data: () => string | undefined, preallocated?: SnapshotPublicationNames) {
         if (this.snapshotMode === "off" || this.logDir === null) return
 
         try {
@@ -419,7 +424,7 @@ export class Logger {
                 await mkdir(contextDir, { recursive: true, mode: 0o700 })
             }
 
-            const names = createSnapshotPublicationNames()
+            const names = preallocated ?? createSnapshotPublicationNames()
             const partPath = join(contextDir, names.partName)
             const finalPath = join(contextDir, names.finalName)
             const handle = await openPartRecreatingFolder(contextDir, partPath)

@@ -11,7 +11,8 @@ bun read-archive.mjs <command> [...]
 
 ## Read this first: most snapshots need no reader at all
 
-ICM writes one snapshot — the full minimized conversation — per model transform step, into
+ICM writes one snapshot per model request (in ICM 3.x, a header-format **capture**; see
+[ICM 3.x captures](#icm-3x-captures)), into
 `../context/<sessionID>/<ISO-ms>.json`. **While a session's snapshots are still plain `.json`
 files in their own directory, grep them, `jq` them, or `ConvertFrom-Json` them directly. This
 reader is irrelevant to them.**
@@ -40,7 +41,7 @@ generation's first and last snapshot.
 A `*.part` file is an **unpublished write** — it may or may not be complete. Ignore it when
 grepping; ICM never reads, publishes, or deletes one.
 
-## The six commands
+## The six archive commands
 
 Run these from this directory. `--root` defaults to the sibling `../context` directory, so you
 normally do not need it.
@@ -130,6 +131,73 @@ existed. It does **not** prove those digests were correct at capture — that co
 verifying each archive against the live originals before it deletes them.
 
 Exit codes across all commands: `0` success, `1` failure or integrity problem, `2` usage error.
+
+## ICM 3.x captures
+
+ICM 3.x writes one file per captured model request: a single compact JSON object,
+
+```
+{"icmSnapshot":1,"header":{…},"request":{…},"sources":{…}}
+```
+
+- **`header`** — which request this is and why it was captured: `sessionID`, `assistantMessageID`,
+  `attempt`, `revision`; `capture` (`mode`, and under `management` the `reasons`: `phase`,
+  `floor`); `phase` (ICM's management mode, the five management-predicate flags and the cycle,
+  with `sampledAt`; **`null` means unavailable**, not work phase); `figure` (`done` with ICM's
+  projected count, or `pending`, `failed`, `none`); Core's `floor` outcome; the message count.
+- **`request`** — Core's final request, **redacted**. `system`, `messages`, `tools`,
+  `toolChoice`, `generation`, `cache` and `promptCacheKey` are exactly what Core built. The
+  `model` is a descriptor of named values (provider, model ID, route kind, base URL as scheme,
+  host and path only, limits). `http` keeps only header names, query names and body keys;
+  `providerOptions` only option names; any other field is `{"icm":"omitted"}`. Every redacted
+  field is an object with an `"icm"` property, so searching for `"icm":` finds them all.
+- **`sources`** — for each message in order, the stored row it came from (`[row]`, or
+  `[row, item]` for a tool result), or `null` when Core reports none. `available: false` means
+  no source map was retained for this request; every entry is then `null`.
+
+A capture is an observation of the conversation and settings, **not a replayable wire request**:
+values that can carry credentials are never written. Content is kept whole, including any
+secret the conversation itself holds, and a base URL keeps its path.
+
+Reading one directly: the conversation is at `.request.messages`, not at the top level.
+
+### `requests` — find the request that brackets an event
+
+```
+node read-archive.mjs requests --session ses_abc123 [--since D] [--until D]
+```
+
+One line per capture, plain and archived together, in key order: key, tier (`plain` or the
+archive's name), `assistantMessageID/attempt`, revision, capture reasons, phase, cycle, figure,
+message count and size. Files of another shape (ICM 2.x arrays, earlier ICM 3.x test builds) are
+listed as `unrecognized`; an unreadable or invalid file is listed as `INVALID`, named on stderr,
+and the command exits `1`.
+
+### `cat --session` — one capture
+
+```
+node read-archive.mjs cat --session ses_abc123 --key 2026-07-02T04-11-07-882Z
+node read-archive.mjs cat --session ses_abc123 --message msg_abc/0 --part request
+```
+
+Prints the capture's bytes. `--message` takes an `assistantMessageID` with an optional
+`/attempt`; when it matches several captures (attempts or revisions), the candidates are listed
+and you choose one by `--key`. `--part header|request|sources` prints that member's exact bytes,
+only when the file is in canonical JSON form (as ICM writes it); an edited or re-encoded file is
+refused with exit `1`, and plain `cat` still prints it.
+
+### `diff` — what changed between two requests
+
+```
+node read-archive.mjs diff --session ses_abc123 <a> <b>
+node read-archive.mjs diff --files A.json B.json
+```
+
+`<a>` and `<b>` are keys or `assistantMessageID[/attempt]`. Reports header differences,
+request-field differences (each descriptor value by name), then messages removed, added, changed
+(with an excerpt at the first difference) or moved. A message's identity is its source row and
+item, counted by occurrence; a row alone is never the identity. Unsourced messages are matched
+by content and labelled **matched by content**, which never claims they are the same row.
 
 ## These two files are ICM-owned and will be overwritten
 
