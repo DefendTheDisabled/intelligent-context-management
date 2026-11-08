@@ -28,6 +28,7 @@ import { beginIcmApplication, type IcmV2Application } from "./state-commit"
 import { readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
 import { attemptMissed, createMissLedger, type MissLedger, type RowSource } from "./row-index"
 import { coldDecodeKey, coldDecodeShareEnabled, offeredColdDecode, type ColdDecodeOffer } from "./cold-decode"
+import { createColdPacer } from "./cold-pace"
 
 /** Controlled missing/obsolete preparation evidence, never a successful empty selection. */
 export class IcmV2RestoreSelectionRefusal extends CorePreInstallRefusal {
@@ -191,6 +192,9 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     // branch below would rebuild the same suppression from full history (O(stored) per request,
     // twice after a re-enrollment), so it is skipped. A reset owed by the load still rebuilds.
     // The record branch is one detached attempt on the indexed rows; a miss re-runs it on the full read.
+    // Final cold scope (outer ffa9102 section 4): a cold derive (no warm slot) gives the event loop a turn between its
+    // long stages once it has run a slice without one. Its state is this private read-model; `current()` follows each.
+    const pace = warm ? undefined : createColdPacer()
     const recordBranch = async (bodies: readonly unknown[], ledger?: MissLedger) => {
         const companions = loaded.state.importedCompanions.filter((seq) => handover === null || seq >= handover)
         const mapped = mapRows(facts.sessionID, scopeHandoverBodies(view, bodies as readonly StoredRow[], handover) as unknown as readonly StoredRow[], view.rows,
@@ -203,11 +207,15 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
         // D/O certification, without which a retired summary hide would render a legacy projection
         // the history cannot certify (host-v2-suppression-producer).
         const entries = policyRecords(view, await loadContextRuntime()).filter((entry) => !foreign.has(entry.id))
-        const decodeStart = performance.now()
+        if (pace) { await pace(); current() }
+        const historyStart = performance.now()
         const history = readRecordHistory(readable, mapped, loaded.state.blockLabelHighWater)
-        const historyMs = performance.now() - decodeStart
+        const historyMs = performance.now() - historyStart
+        if (pace) { await pace(); current() }
+        const graphStart = performance.now()
         const graph = readPolicyRecordGraph(readable, mapped, loaded.state.blockLabelHighWater, entries)
-        const graphMs = performance.now() - decodeStart - historyMs
+        const graphMs = performance.now() - graphStart
+        if (pace) { await pace(); current() }
         // Gap Phase 2 G4-A: on a cold derive whose rows are D2's shared full read, offer the lifecycle restore that
         // follows private clones of both products, taken now, before this read-model installs or renders over them.
         // Review c747e685 F1: the offer is optional. A failure to copy, key or hand it over (never the decodes above,
@@ -223,6 +231,7 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
                 options.logger.forSession(facts.sessionID).debug("ICM cold decode not offered; the restore decodes", { error: String(error) })
             }
         }
+        await pace?.()
         current()
         state.outputAuthority = graph.graph
         state.manage.regionRevisions = graph.regions

@@ -46,6 +46,7 @@ import type { ColdDecodeOffer } from "./cold-decode"
 import { createWithholdingRecovery, type ExecuteRecoveryCapture, type ExecuteRecoveryTransition, type RecoveryCandidate, type SessionChanges } from "./withholding-recovery"
 import { processRetentionBudget, recoveryRetainCap, reserveRetention, retainedReadEstimate, type RetentionBudget } from "./recovery-retention"
 import { processColdAdmission } from "./cold-admission"
+import { createColdPacer } from "./cold-pace"
 import { createRowIndex, lateReadPoint, missedError, processRowIndexPool, type RowIndexChanges, type RowIndexSeedTicket, type RowSource, type SessionChangesRevision } from "./row-index"
 import { testFreezeActive } from "../../state/test-freeze"
 
@@ -864,7 +865,9 @@ export function createIcmV2DriverServices(options: {
                 const read = await readPolicyView(context, id, entry, config, logger.forSession(id), undefined, undefined, undefined, false, false,
                     indexed ? rows : undefined, full || indexed ? undefined : () => takeColdRead(id),
                     full || indexed ? undefined : () => { const offer = coldDecodes.get(id); coldDecodes.delete(id); return offer },
-                    full || indexed ? undefined : (raw, unscoped) => coldSeed(id, raw, unscoped))
+                    full || indexed ? undefined : (raw, unscoped) => coldSeed(id, raw, unscoped),
+                    // Final cold scope (cold-pace.ts): the cold arm gives the event loop turns between its long stages.
+                    full || indexed ? undefined : createColdPacer())
                 try {
                 if (read.indexed) lateReadPoint("restore", read.rawMessages)
                 refreshAccountingFacts(entry, read.basis.view)
