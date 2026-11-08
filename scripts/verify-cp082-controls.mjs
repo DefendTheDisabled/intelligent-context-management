@@ -86,6 +86,12 @@ const controls = [
         "        normalized.push({ side, named: parsed.ref, used, skipped: high - low })\n        return reference\n",
         "        normalized.push({ side, named: parsed.ref, used, skipped: high - low })\n        return { ...reference, rawIndex: namedIndex } // DELIBERATE MUTANT\n",
     ]], mustFail: ["the operator progress bar reads the resolved indices"] },
+    // The same corruption on the end side only (GPT code audit M1): selection, staging, result text
+    // and logs are unchanged, so only the end-side progress-bar test can see it.
+    { id: "C1-named-rawIndex-end", file: UTILS, changes: [[
+        "        normalized.push({ side, named: parsed.ref, used, skipped: high - low })\n        return reference\n",
+        "        normalized.push({ side, named: parsed.ref, used, skipped: high - low })\n        return side === \"end\" ? { ...reference, rawIndex: namedIndex } : reference // DELIBERATE MUTANT\n",
+    ]], mustFail: ["the operator progress bar reads the resolved end index"] },
     // Authored provenance removed, which would make the staged records equal field for field.
     { id: "C1-provenance-dropped", file: TOOL, changes: [[
         "                        toolCtx.messageID,\n                        \"compress\",\n",

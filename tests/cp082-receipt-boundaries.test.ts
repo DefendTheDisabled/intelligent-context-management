@@ -1107,6 +1107,34 @@ describe("CP-ctx-082 C1 — tool-level guards and consumers equal direct naming 
         assert.deepEqual(viaNamed.notifications, viaNeighbour.notifications)
     })
 
+    it("the operator progress bar reads the resolved end index", async () => {
+        // The mirror of the start-side test: an admitted start and a normalized end, so a corrupted
+        // end index cannot hide behind a correct start (GPT code audit M1).
+        const messages = [
+            user("u0", "manage this"),
+            assistant("a1", [toolPart("a1", "call_a1")]),
+            assistant("a2"),
+            await receipt("r3"),
+            await receipt("r4"),
+            assistant("a5"),
+            assistant("a6"),
+            assistant("a7"),
+            invoker(VIA_NAMED, VIA_NEIGHBOUR),
+        ]
+        const viaNamed = await stageCompress(messages, "msg0001", "msg0004", { callID: VIA_NAMED })
+        const viaNeighbour = await stageCompress(messages, "msg0001", "msg0002", { callID: VIA_NEIGHBOUR })
+        assertSameStagingExceptProvenance(viaNamed, viaNeighbour)
+        assert.deepEqual(viaNamed.normalizations, [normalizedLine("end", "msg0004", "msg0002", 2)])
+        assert.notEqual(
+            formatProgressBar(messages.length, 1, 4, 25),
+            formatProgressBar(messages.length, 1, 2, 25),
+            "FIXTURE GUARD: the bar distinguishes the named end index from the resolved one",
+        )
+        assert.equal(viaNeighbour.notifications.length, 1, "FIXTURE GUARD: one operator notification")
+        assert.ok(viaNeighbour.notifications[0].includes(formatProgressBar(messages.length, 1, 2, 25)))
+        assert.deepEqual(viaNamed.notifications, viaNeighbour.notifications)
+    })
+
     it("an interval of only stored-only rows is refused through the tool, logged, and stages nothing", async () => {
         const messages = [user("u0", "manage this"), assistant("a1"), await receipt("r2"), await receipt("r3"), assistant("a4"), invoker(VIA_NAMED)]
         const refused = await stageCompress(messages, "msg0002", "msg0003", { callID: VIA_NAMED })
