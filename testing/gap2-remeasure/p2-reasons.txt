@@ -1,0 +1,200 @@
+conc-rm2-fx4-burst-icm-warm (101 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm2-fx4-burst-noop-warm (0 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm2-p100-burst-icm-cold (100 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm2-p100-burst-icm-prof-warm (101 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm2-p100-burst-icm-warm (101 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm2-p100-burst-noop-cold (0 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm2-p100-burst-noop-warm (0 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm2s0-burst-noop (0 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm2s1-burst-icm (51 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm2s1-burst-icm-mgmt (51 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm2s2-burst-icm (51 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm2s2-burst-icm-mgmt (51 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm2s3-burst-icm (51 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm2s3-burst-icm-mgmt (51 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm3-p100-icm-2m-warm (101 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm3-p100-noop-2m-warm (0 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+conc-rm3-p100mix5-icm (101 logs): overflow phase entered 154, floor planned 80, retained 7
+  floor own-commit recovery not qualified: no retained read 77
+  read not retained: figure refresh 20, withholding live 4, index not published 2
+  read released: released-at-prepared 7
+conc-rm3-p100mix5-icm-raised (101 logs): overflow phase entered 130, floor planned 70, retained 18
+  floor own-commit recovery not qualified: no retained read 68
+  read not retained: figure refresh 24, withholding live 5
+  read released: released-at-prepared 18
+g20k-rm1-icm-warm1 (2 logs): retained 7, qualified 1, floor planned 1
+  floor own-commit recovery not qualified: none
+  read not retained: withholding live 5, figure refresh 1
+  read released: released-at-prepared 6
+g20k-rm1-icm-warm3 (2 logs): retained 7, qualified 1, floor planned 1
+  floor own-commit recovery not qualified: none
+  read not retained: withholding live 5, figure refresh 1
+  read released: released-at-prepared 6
+g20k-rm1cold-icm-cold2 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g20k-rm1cold-icm-cold4 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g20k-rm1cold-icm-cold6 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g20k-rm1cold-icm-warm1 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g20k-rm1cold-icm-warm3 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g20k-rm1cold-icm-warm5 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g20k-rm1cold-noop-cold10 (0 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g20k-rm1cold-noop-warm9 (0 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g20k-rm1g4off-icm-warm1 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g20k-rm1g4off-icm-warm2 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g20k-rm1g4off-icm-warm3 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g20k-rm1g5off-icm-warm1 (2 logs): retained 6, qualified 1, floor planned 1
+  floor own-commit recovery not qualified: none
+  read not retained: withholding live 5, index not published 1, figure refresh 1
+  read released: released-at-prepared 5
+g20k-rm1live-icm-warm1 (2 logs): overflow phase entered 2, floor planned 1
+  floor own-commit recovery not qualified: no retained read 1
+  read not retained: withholding live 2, figure refresh 1
+  read released: none
+g20k-rm1live-icm-warm2 (2 logs): overflow phase entered 2, floor planned 1
+  floor own-commit recovery not qualified: no retained read 1
+  read not retained: withholding live 2, figure refresh 1
+  read released: none
+g5k-rm1-icm-warm1 (2 logs): retained 7, qualified 1, floor planned 1
+  floor own-commit recovery not qualified: none
+  read not retained: withholding live 5, figure refresh 1
+  read released: released-at-prepared 6
+g5k-rm1-icm-warm3 (2 logs): retained 7, qualified 1, floor planned 1
+  floor own-commit recovery not qualified: none
+  read not retained: withholding live 5, figure refresh 1
+  read released: released-at-prepared 6
+g5k-rm1cold-icm-cold2 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g5k-rm1cold-icm-cold4 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g5k-rm1cold-icm-cold6 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g5k-rm1cold-icm-warm1 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g5k-rm1cold-icm-warm3 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g5k-rm1cold-icm-warm5 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g5k-rm1cold-noop-cold10 (0 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g5k-rm1cold-noop-warm9 (0 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g5k-rm1g4off-icm-warm1 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g5k-rm1g4off-icm-warm2 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g5k-rm1g4off-icm-warm3 (2 logs): none
+  floor own-commit recovery not qualified: none
+  read not retained: none
+  read released: none
+g5k-rm1g5off-icm-warm1 (2 logs): retained 6, qualified 1, floor planned 1
+  floor own-commit recovery not qualified: none
+  read not retained: withholding live 5, index not published 1, figure refresh 1
+  read released: released-at-prepared 5
+g5k-rm1live-icm-warm1 (2 logs): overflow phase entered 2, floor planned 1
+  floor own-commit recovery not qualified: no retained read 1
+  read not retained: withholding live 2, figure refresh 1
+  read released: none
+g5k-rm1live-icm-warm2 (2 logs): overflow phase entered 2, floor planned 1
+  floor own-commit recovery not qualified: no retained read 1
+  read not retained: withholding live 2, figure refresh 1
+  read released: none

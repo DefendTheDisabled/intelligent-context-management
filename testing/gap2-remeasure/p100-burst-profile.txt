@@ -1,0 +1,80 @@
+window 0 start 20 s dur 4 s: sampled 3782 ms, ICM 3352 ms
+  selfAll
+      692 values@?:4294967295
+      548 parse@?:4294967295
+      296 structuredClone@?:4294967295
+      170 stringify@?:4294967295
+       93 Map@?:4294967295
+       88 forEach@?:1
+       64 buildRawMessageIndexFresh@server.js:17741  [lib/messages/active-representation.ts] indexedParts.ids.add(part.id);
+       61 hasPropertySignature@SchemaAST.js:1921
+       46 getCallerFile@server.js:4023  [lib/logger.ts] const stack = err.stack;
+       39 resolveTargetIdentity@server.js:17789  [lib/messages/active-representation.ts] const located = raw.toolsByCallId.get(callID);
+       37 copyDataProperties@?:4294967295
+       33 /<icm-id>(?:msg\d{4,}|b\d+)<\/icm-id>/g@?:4294967295
+  nonIcmNearLeaf
+      307 (anon)@SchemaAST.js:2093
+      277 (anon)@SchemaAST.js:1679
+      152 (anon)@SchemaParser.js:856
+      139 (anon)@Schema.js:663
+      103 runSequential@effect.js:2231
+      101 decodeMessageRow@history.ts:147
+       86 (anon)@interpreter.js:158
+       84 parse@SchemaAST.js:1255
+       78 (anon)@SchemaAST.js:1285
+       62 (anon)@effect.js:957
+       57 runLoop@effect.js:476
+       55 hasPropertySignature@SchemaAST.js:1921
+  icmOutermost
+      801 (anon)@server.js:56293  [lib/host/v2/driver-services.ts] const raw = await context.bodies(id, undefined, { presented: false });
+      303 (anon)@server.js:50419 <- (anon)@server.js:50417  [lib/host/v2/assembly.ts] await callback();
+      206 coldSeed@server.js:56345 <- readOnce@server.js:47941  [lib/host/v2/driver-services.ts] rows.seed(id, pending.raw ?? raw, unscoped, pending.ticket, { evict: false });
+      172 readRecordHistory@server.js:47482 <- (anon)@server.js:55087  [lib/host/v2/records/read.ts] return decodeRecordFacts(view, mapped, highWater, view.records, "history", applicable).decoded;
+      123 derive@server.js:55024  [lib/host/v2/cold-selection.ts] let view = hydrated?.view ?? indexView ?? await context.view(facts.sessionID, { presented: false, boundary: fa
+      119 readOnce@server.js:47936  [lib/host/v2/policy-view.ts] unscoped = await core.view(sessionID, {
+      106 certifyRecords@server.js:47487 <- (anon)@server.js:55089  [lib/host/v2/records/read.ts] validateOutputAuthorityCandidateGraph(decoded.graph, raw);
+      104 certifyRecords@server.js:47485 <- (anon)@server.js:55089  [lib/host/v2/records/read.ts] const { decoded, raw } = decodeRecordFacts(view, mapped, highWater, entries, destination);
+       98 (anon)@server.js:46492  [lib/host/v2/lifecycle.ts] const head = await context.view(sessionID, { presented: false, boundary: "latest" });
+       97 (anon)@server.js:55094  [lib/host/v2/cold-selection.ts] const products = structuredClone({ graph, history });
+       93 run@server.js:49929 <- (anon)@server.js:50478  [lib/host/v2/applied-calls.ts] async run(facts, slot, phase, run, state, census) {
+       93 (anon)@server.js:46761 <- (anon)@server.js:46756  [lib/host/v2/owner.ts] const view = await context.view(facts.sessionID, {
+window 1 start 60 s dur 4 s: sampled 3486 ms, ICM 3084 ms
+  selfAll
+      644 values@?:4294967295
+      514 parse@?:4294967295
+      269 structuredClone@?:4294967295
+      121 stringify@?:4294967295
+       70 forEach@?:1
+       60 Map@?:4294967295
+       52 hasPropertySignature@SchemaAST.js:1921
+       51 getCallerFile@server.js:4023  [lib/logger.ts] const stack = err.stack;
+       50 buildRawMessageIndexFresh@server.js:17741  [lib/messages/active-representation.ts] indexedParts.ids.add(part.id);
+       35 copyDataProperties@?:4294967295
+       34 jsFunctionIsDeepStrictEqual@?:4294967295
+       31 cloneObject@?:4294967295
+  nonIcmNearLeaf
+      238 (anon)@SchemaAST.js:2093
+      223 (anon)@SchemaAST.js:1679
+      111 (anon)@SchemaParser.js:856
+       91 runSequential@effect.js:2231
+       89 (anon)@Schema.js:663
+       80 parse@SchemaAST.js:1255
+       77 runLoop@effect.js:476
+       72 decodeMessageRow@history.ts:147
+       70 (anon)@interpreter.js:158
+       66 (anon)@SchemaAST.js:1285
+       52 (anon)@interpreter.js:176
+       48 parseChecks@interpreter.js:99
+  icmOutermost
+      793 (anon)@server.js:56293  [lib/host/v2/driver-services.ts] const raw = await context.bodies(id, undefined, { presented: false });
+      288 (anon)@server.js:50419 <- (anon)@server.js:50417  [lib/host/v2/assembly.ts] await callback();
+      144 readRecordHistory@server.js:47482 <- (anon)@server.js:55087  [lib/host/v2/records/read.ts] return decodeRecordFacts(view, mapped, highWater, view.records, "history", applicable).decoded;
+      139 coldSeed@server.js:56345 <- readOnce@server.js:47941  [lib/host/v2/driver-services.ts] rows.seed(id, pending.raw ?? raw, unscoped, pending.ticket, { evict: false });
+      131 derive@server.js:55024  [lib/host/v2/cold-selection.ts] let view = hydrated?.view ?? indexView ?? await context.view(facts.sessionID, { presented: false, boundary: fa
+       91 readOnce@server.js:47936  [lib/host/v2/policy-view.ts] unscoped = await core.view(sessionID, {
+       89 recordBranch@server.js:55079 <- (anon)@server.js:55123  [lib/host/v2/cold-selection.ts] const recordBranch = async (bodies, ledger) => {
+       79 applyManagement@server.js:29074 <- (anon)@server.js:55116  [lib/messages/apply-management.ts] const active = unwithheld && state.overflowWithheldCallIds.size === 0 ? unwithheld : materializeCandidateActiv
+       73 applyManagement@server.js:29074 <- readOnce@server.js:48114  [lib/messages/apply-management.ts] const active = unwithheld && state.overflowWithheldCallIds.size === 0 ? unwithheld : materializeCandidateActiv
+       70 (anon)@server.js:46492  [lib/host/v2/lifecycle.ts] const head = await context.view(sessionID, { presented: false, boundary: "latest" });
+       69 materializeCandidateActiveTable@server.js:20041 <- readOnce@server.js:48101  [lib/state/output-authority-candidate-render.ts] table.set(callID, materializeCandidateTarget(snapshot, callID, fingerprintOrderedPartIds, survives));
+       69 (anon)@server.js:46761 <- (anon)@server.js:46756  [lib/host/v2/owner.ts] const view = await context.view(facts.sessionID, {
