@@ -1,0 +1,26 @@
+=== g5k (g5k-gap1diag-icm1-measure-icm-1222db621c5f.stderr.log)
+A4FLOOREND {"session":"ses_a4_g5k_0","mode":"prepare","ms":459.857,"counts":2176,"countMs":354.0983000001361,"memoHits":2293,"memoMisses":2174}
+>=1MB n=4 ms=277.5 chars=6553715
+64K-1MB n=3 ms=12.3 chars=278687
+<64K n=2169 ms=64.2 chars=1292493
+  len=1638453 ms=70.999 :: priced < tryCountBatch < estimateMessageTokensForReach < findReachFloorIndex < collectCandidates < build < floor
+  len=1638425 ms=70.458 :: priced < tryCount < collectCandidates < build < floor
+  len=1638400 ms=74.205 :: priced < replacement < build < floor
+  len=1638437 ms=61.873 :: priced < tryCountBatch < priceInP < priceDetailedProjectionView < applicationPrice < mass < replacement < floor
+  len=65589 ms=3.555 :: priced < tryCountBatch < priceInP < priceDetailedProjectionView < applicationPrice < priceApplicationChange < composition < map
+  len=65589 ms=2.319 :: priced < tryCountBatch < priceInP < priceDetailedProjectionView < applicationPrice < priceApplicationChange < composition < map
+  len=147509 ms=6.475 :: priced < tryCountBatch < priceInP < priceDetailedProjectionView < applicationPrice < priceApplicationChange < composition < map
+=== g20k (g20k-gap1diag-icm1-measure-icm-c80addc01b93.stderr.log)
+A4FLOOREND {"session":"ses_a4_g20k_0","mode":"prepare","ms":385.487,"counts":2599,"countMs":294.077200000218,"memoHits":2850,"memoMisses":2597}
+>=1MB n=4 ms=221.8 chars=6553718
+64K-1MB n=5 ms=14.3 chars=409873
+<64K n=2590 ms=57.8 chars=1481427
+  len=1638454 ms=54.757 :: priced < tryCountBatch < estimateMessageTokensForReach < findReachFloorIndex < collectCandidates < build < floor
+  len=1638426 ms=57.459 :: priced < tryCount < collectCandidates < build < floor
+  len=1638400 ms=54.28 :: priced < replacement < build < floor
+  len=1638438 ms=55.322 :: priced < tryCountBatch < priceInP < priceDetailedProjectionView < applicationPrice < mass < replacement < floor
+  len=65589 ms=3.033 :: priced < tryCountBatch < priceInP < priceDetailedProjectionView < applicationPrice < priceApplicationChange < composition < map
+  len=65591 ms=2.128 :: priced < tryCountBatch < priceInP < priceDetailedProjectionView < applicationPrice < priceApplicationChange < composition < map
+  len=147511 ms=4.827 :: priced < tryCountBatch < priceInP < priceDetailedProjectionView < applicationPrice < priceApplicationChange < composition < map
+  len=65591 ms=2.179 :: priced < tryCountBatch < priceInP < priceDetailedProjectionView < applicationPrice < priceApplicationChange < composition < map
+  len=65591 ms=2.161 :: priced < tryCountBatch < priceInP < priceDetailedProjectionView < applicationPrice < priceApplicationChange < composition < map

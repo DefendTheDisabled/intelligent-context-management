@@ -1,0 +1,36 @@
+
+### g5k-v1a
+cold n=1: icm=262/262  transform=257/257  bytes=2598380/2598380
+ordinary n=32: icm=148/253  transform=144/249  bytes=2722197/2833812
+phase n=6: icm=265/276  transform=260/272  bytes=2868330/2890652
+floor n=1: icm=500/500  transform=495/495  bytes=2895608/2895608
+live n=5: icm=251/302  transform=248/297  bytes=2910648/2930688
+manage n=4: icm=283/321  transform=278/317  bytes=2933166/2948574  tool.compress=0.0/466  tool.execute-management=0.0/450
+  run e0a1a89a95f2: icm p50/p95 148/253 wall -/-
+
+### g5k-v1b
+cold n=1: icm=269/269  transform=263/263  bytes=2598380/2598380
+ordinary n=32: icm=144/276  transform=140/272  bytes=2722197/2833812
+phase n=6: icm=296/395  transform=291/391  bytes=2868330/2890652
+floor n=1: icm=583/583  transform=579/579  bytes=2895608/2895608
+live n=5: icm=278/318  transform=274/312  bytes=2910648/2930688
+manage n=4: icm=316/324  transform=312/320  bytes=2933166/2948574  tool.compress=0.0/505  tool.execute-management=0.0/523
+  run f8ba0821200e: icm p50/p95 144/276 wall -/-
+
+### g20k-v1a
+cold n=1: icm=612/612  transform=598/598  bytes=4597669/4597669
+ordinary n=32: icm=641/943  transform=626/928  bytes=3773230/3929802
+phase n=6: icm=614/697  transform=599/684  bytes=3782308/3804673
+floor n=1: icm=926/926  transform=912/912  bytes=3809662/3809662
+live n=5: icm=696/966  transform=681/952  bytes=3807165/3825205
+manage n=4: icm=654/702  transform=642/688  bytes=3787471/3800246  tool.compress=0.0/1534  tool.execute-management=0.0/1804
+  run 53e354f2c104: icm p50/p95 641/943 wall -/-
+
+### g20k-v1b
+cold n=1: icm=839/839  transform=822/822  bytes=4597669/4597669
+ordinary n=32: icm=1134/1569  transform=1112/1547  bytes=3773230/3929802
+phase n=6: icm=1103/1279  transform=1081/1254  bytes=3782308/3804673
+floor n=1: icm=1712/1712  transform=1689/1689  bytes=3809662/3809662
+live n=5: icm=1115/1521  transform=1094/1502  bytes=3807165/3825205
+manage n=4: icm=1011/1196  transform=989/1175  bytes=3787471/3800246  tool.compress=0.0/2356  tool.execute-management=0.0/2564
+  run f1b4c2099a6d: icm p50/p95 1134/1569 wall -/-
