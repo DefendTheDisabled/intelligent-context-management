@@ -36,6 +36,9 @@ foreach ($step in $Steps) {
   'burst-icm-cl' { @(@{ label="conc-$Tag-burst-icm-cl"; arm='icm'; plan='p50-burst-w2m-cl' }) }
   'burst-noop-cl' { @(@{ label="conc-$Tag-burst-noop-cl"; arm='noop'; plan='p50-burst-w2m-cl' }) }
     'burst-icm-prof' { @(@{ label="conc-$Tag-burst-icm-prof"; arm='icm'; plan='p50-burst-w2m'; window='5:4,20:4,40:4' }) }
+    'burst-icm-ballast' { @(@{ label="conc-$Tag-burst-icm-ballast"; arm='icm'; plan='p50-burst-w2m'; ballast=420 }) }
+    'burst-icm-ballast180' { @(@{ label="conc-$Tag-burst-icm-ballast180"; arm='icm'; plan='p50-burst-w2m'; ballast=180 }) }
+    'burst-icm-prof2' { @(@{ label="conc-$Tag-burst-icm-prof2"; arm='icm'; plan='p50-burst-w2m'; window='12:4,27:4,42:4' }) }
     'q4-icm'    { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-icm-$_"; arm='icm'; plan="p50-q$_-pw" } } }
     'q4-noop'   { 0..3 | ForEach-Object { @{ label="conc-$Tag-q4-noop-$_"; arm='noop'; plan="p50-q$_-pw" } } }
     'pw-lean'   { @(@{ label="conc-$Tag-pw-lean"; arm='icm'; plan='p50-pw'; config='lean' }) }
@@ -87,7 +90,7 @@ foreach ($step in $Steps) {
   $copy = Copy-RunDb "$root\db\$src.db" $db $mode
   $srcHash = $copy.sourceSha256
   $procs = foreach ($r in $runs) {
-    $cmd = "& '$here\run-a4.ps1' -Label $($r.label) -Phase measure -Arm $($r.arm) -Plan '$root\plans\$($r.plan).json' -Database '$db' -Config $(if ($r.config) { $r.config } else { 'prod' }) -Callbacks $(if ($r.callbacks) { $r.callbacks } else { 0 })$(if ($r.window) { " -ProfileWindow '$($r.window)'" } else { '' })$(if ($r.plant) { " -MainPlant $($r.plant)" } else { '' })$(if ($r.pool) { " -PoolBudgetMb $($r.pool)" } else { '' })$(if ($r.ceiling) { " -RetentionCeilingMb $($r.ceiling)" } else { '' })"
+    $cmd = "& '$here\run-a4.ps1' -Label $($r.label) -Phase measure -Arm $($r.arm) -Plan '$root\plans\$($r.plan).json' -Database '$db' -Config $(if ($r.config) { $r.config } else { 'prod' }) -Callbacks $(if ($r.callbacks) { $r.callbacks } else { 0 })$(if ($r.window) { " -ProfileWindow '$($r.window)'" } else { '' })$(if ($r.plant) { " -MainPlant $($r.plant)" } else { '' })$(if ($r.pool) { " -PoolBudgetMb $($r.pool)" } else { '' })$(if ($r.ballast) { " -BallastMb $($r.ballast)" } else { '' })$(if ($r.ceiling) { " -RetentionCeilingMb $($r.ceiling)" } else { '' })"
     Start-Process pwsh -ArgumentList @('-NoProfile','-Command',$cmd) -RedirectStandardOutput "$root\results\launch-$($r.label).out" -RedirectStandardError "$root\results\launch-$($r.label).err" -WindowStyle Hidden -PassThru
   }
   $minFree = [int]::MaxValue; [long]$peakWS = 0; $stopped = $false

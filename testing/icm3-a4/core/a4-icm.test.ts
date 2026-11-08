@@ -616,6 +616,26 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
         // default (created by ICM through the setter) or the override, is wrapped so every reservation and release
         // updates the peak. The pool is sampled per tick (indexes are long-lived).
         const poolMb = Number(env.A4_POOL_BUDGET_MB ?? 0), ceilingMb = Number(env.A4_RETENTION_CEILING_MB ?? 0)
+        // Heap ballast (G5 burst-tail discriminator): retain objects shaped like stored-row index skeleton entries,
+        // A4_BALLAST_MB of them by heap growth, for the whole run, so a G5-off arm carries a G5-sized live heap.
+        {
+          const target = Number(env.A4_BALLAST_MB ?? 0) * 1024 * 1024
+          if (target > 0) {
+            Bun.gc(true)
+            const before = heapStats().heapSize, started = performance.now()
+            const ballast: unknown[] = []
+            for (let n = 0; ; n++) {
+              for (let k = 0; k < 2000; k++, n++) ballast.push({ id: `msg_ballast_${n}`, type: "assistant", seq: n, toolDemand: false, unsettled: false,
+                row: { id: `msg_ballast_${n}`, type: "assistant", seq: n, agent: "build", model: { providerID: "anthropic", id: "claude" }, finish: "stop",
+                  time: { created: n, completed: n + 1 }, content: [{ type: "text", time: { start: n } }, { type: "tool", id: `call_ballast_${n}`, name: "read",
+                    time: { created: n }, state: { status: "completed", title: `read ${n}`, time: { start: n, end: n + 1 } } }] }, bytes: 1300 })
+              if (heapStats().heapSize - before >= target) break
+            }
+            ;(globalThis as Record<string, unknown>).__a4Ballast = ballast
+            Bun.gc(true)
+            ;(out as Record<string, unknown>).ballast = { targetMB: target / 2 ** 20, objects: ballast.length, heapGrowthMB: (heapStats().heapSize - before) / 2 ** 20, ms: performance.now() - started }
+          }
+        }
         {
           const slot = Symbol.for("icm.coordination"), g = globalThis as Record<symbol, any>
           if (g[slot]) throw new Error("A4: the ICM coordination envelope already exists before activation")
