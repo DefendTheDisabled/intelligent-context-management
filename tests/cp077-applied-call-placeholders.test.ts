@@ -44,12 +44,15 @@ import { saveSessionState } from "./v1-sidecar-save"
 
 const cp = appliedSummaryPlaceholder(1)
 const dp = APPLIED_DISTILLATION_PLACEHOLDER
+/** CP-ctx-077's forms, which CP-ctx-083 replaced in presentation but the guard still refuses. */
+const OLD_CP = "[Applied as block b1; summary text omitted]"
+const OLD_DP = "[Applied to this target; distillation text omitted]"
 const counting = { counter: resolveOverflowTokenCounter({ modelId: "gpt-5.5" }) }
 const index = (f: ReturnType<typeof fixture>, raw = f.raw) => deriveAppliedCallIndex(
     f.state.outputAuthority, f.state.manage.regionRevisions,
     candidateCommitSurvival(buildRawMessageIndex(raw), computeOrderedPartIdsFingerprint),
 )
-const source = (file: string) => execFileSync("git", ["show", `87688ca:${file}`], { encoding: "utf8", cwd: resolve(import.meta.dirname, "..") })
+const source = (file: string, commit = "87688ca") => execFileSync("git", ["show", `${commit}:${file}`], { encoding: "utf8", cwd: resolve(import.meta.dirname, "..") })
 const input = (messages: any[], call = "compress-call") => findTool(messages, call).state.input
 
 describe("CP077 E1 — application and presentation", () => {
@@ -367,7 +370,9 @@ describe("CP077 E1 — application and presentation", () => {
     })
 
     for (const tool of ["compress", "extract-distill"] as const) {
-        for (const [label, authored] of [["repeated-letter", "a".repeat(64)], ["spaces", "x" + " ".repeat(90) + "x"]]) {
+        // CP-ctx-083: the stubs are 78-79 characters, so the confusable must be longer than that and
+        // still not token-longer than the stub (96 repeated letters: 12 o200k tokens against 18).
+        for (const [label, authored] of [["repeated-letter", "a".repeat(96)], ["spaces", "x" + " ".repeat(90) + "x"]]) {
             it(`T-13 token gate keeps the character-shorter but token-larger input (${tool}, ${label})`, async () => {
                 const f = fixture()
                 if (tool === "compress") { await compress(f, authored); await execute(f) }
@@ -426,7 +431,7 @@ describe("CP077 E1 — application and presentation", () => {
     })
 
     it("T-13 failed count is not memoized; a later successful count decides (C-B)", () => {
-        const part: any = toolPart("retry-call", "compress", "", { content: { summary: "a".repeat(64) } })
+        const part: any = toolPart("retry-call", "compress", "", { content: { summary: "a".repeat(96) } })
         const entry = { compressBlockId: 1, distillRevisionCount: 0, distillProducts: [] }
         const hypothetical = { content: { summary: cp } }
         assert.ok(cp.length < part.state.input.content.summary.length)
@@ -604,20 +609,24 @@ describe("CP077 E1 — application and presentation", () => {
 
     it("T-18 guards refuse literal markers, including whitespace, and accept substantive quotations", async () => {
         const args = (summary: string) => ({ topic: "evidence", content: { startId: "msg0001", endId: "msg0002", summary } })
-        // CP-ctx-082 C2: both marker forms x both tools get that tool's one refusal, with nothing
+        // CP-ctx-082 C2: both marker kinds x both tools get that tool's one refusal, with nothing
         // staged, and neither refusal quotes a bracketed placeholder (no copyable example).
-        for (const value of [cp, dp, `  ${cp}\n`, `\t${dp} `]) {
-            assert.ok(isAppliedCallPlaceholder(value))
+        // CP-ctx-083: the guard refuses the self-describing stubs ICM now shows AND the CP-ctx-077
+        // forms they replaced, which agents can still hold in summaries or memory.
+        assert.equal(cp, "[this text is a placeholder stub; this call's summary was applied as block b1]")
+        assert.equal(dp, "[this text is a placeholder stub; the distillation was applied to this target]")
+        for (const value of [cp, dp, `  ${cp}\n`, `\t${dp} `, OLD_CP, OLD_DP, `  ${OLD_CP}\n`, `\t${OLD_DP} `]) {
+            assert.ok(isAppliedCallPlaceholder(value), value)
             assert.throws(() => validateCompressArgs(args(value)), (error: Error) => {
                 assert.equal(error.message, COMPRESS_PLACEHOLDER_COPY_REFUSAL)
-                assert.ok(!error.message.includes("[Applied"), error.message)
+                assert.ok(!error.message.includes("["), error.message)
                 return true
             })
             const f = fixture()
             const target = f.outputRef("bodyBB")
             const result = String(await distill(f, [{ id: target, distillation: value }]))
             assert.ok(result.includes(`Failed: ${DISTILL_PLACEHOLDER_COPY_REFUSAL(target)}`), result)
-            assert.ok(!result.includes("[Applied"), result)
+            assert.ok(!result.includes("[this text") && !result.includes("[Applied"), result)
             assert.equal(f.state.stagedOps.length, 0)
         }
         // The final wording, pinned verbatim (CP-ctx-082 Revision 2 §3 C2).
@@ -625,7 +634,8 @@ describe("CP077 E1 — application and presentation", () => {
             "Compress failed: `content.summary` holds an applied-call placeholder. That bracketed form is how ICM displays an already-applied call's text; it is not input for a new call, and ICM assigns block IDs when the queue is applied. Write this range's full summary in `content.summary`, including on retries. No changes applied.")
         assert.equal(DISTILL_PLACEHOLDER_COPY_REFUSAL("msg0003-abcdef"),
             "Target msg0003-abcdef not staged: its distillation holds an applied-call placeholder. That bracketed form is how ICM displays an already-applied call's text; it is not input for a new call. Write this target's full distillation, including on retries.")
-        for (const value of [`${cp} is a historical marker; actual evidence follows.`, `The agent applied as block b7 and retained the evidence. ${dp}`]) {
+        for (const value of [`${cp} is a historical marker; actual evidence follows.`, `The agent applied as block b7 and retained the evidence. ${dp}`,
+            `${OLD_CP} is a historical marker; actual evidence follows.`]) {
             assert.equal(isAppliedCallPlaceholder(value), false)
             assert.doesNotThrow(() => validateCompressArgs(args(value)))
             const f = fixture(); await distill(f, [{ id: f.outputRef("bodyBB"), distillation: value }])
@@ -739,3 +749,42 @@ async function compressCallAndRenderOff(f: ReturnType<typeof fixture>) {
     // Core's composed presentation is separately witnessed in host-v2-applied-calls.
     assert.equal(input(render(f, f.raw)).content.summary, SUMMARY)
 }
+
+describe("CP-ctx-083 — history applied before the change presents the self-describing stub", () => {
+    /** The presenter this branch replaced, run from Git with its imports bound to this tree. */
+    // LINE-SPECIFIC: this line's base, agent/icm3-v2 8b5a11ae (v1 uses ba8c8686).
+    const BEFORE = "8b5a11ae"
+    async function presenterBefore() {
+        const file = resolve(import.meta.dirname, "../lib/messages/active-representation.ts")
+        const compiled = ts.transpile(source("lib/messages/active-representation.ts", BEFORE), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext })
+            .replace(/from "(\.[^"]+)"/g, (_, spec) => `from "${pathToFileURL(resolve(dirname(file), spec + ".ts")).href}"`)
+        return import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`)
+    }
+    for (const kind of ["compress", "extract-distill"] as const) {
+        it(`T-24 ${kind}: same records and storage; before the change CP-077's form, after a restart the new stub`, async () => {
+            const f = fixture()
+            if (kind === "compress") { await compress(f); await execute(f) } else { await distill(f); await execute(f, true) }
+            const call = kind === "compress" ? "compress-call" : "distill-call"
+            const shown = (messages: any[]) => kind === "compress"
+                ? input(messages, call).content.summary : input(messages, call).targets[0].distillation
+            const stored = structuredClone(f.raw)
+            // Before: the pre-change presenter over these application records showed CP-077's form.
+            const before = await presenterBefore()
+            const old = structuredClone(f.raw)
+            assert.equal(before.applyAppliedCallPlaceholders(old, index(f), new Set(), counting).calls, 1, "FIXTURE GUARD: the call qualified")
+            assert.equal(shown(old), kind === "compress" ? OLD_CP : OLD_DP)
+            // Saved state holds no stub text in either form: presentation is derived, never stored.
+            await saveSessionState(f.state, f.logger, f.raw)
+            const envelope = JSON.stringify(snapshotPersistedSessionState(f.state))
+            for (const marker of ["Applied as block", "Applied to this target", "placeholder stub"]) {
+                assert.ok(!envelope.includes(marker), marker)
+            }
+            // After a restart into this build, from the same saved records: the self-describing stub.
+            const restored = await cold(f)
+            assert.notEqual(restored.state, f.state)
+            assert.equal(shown(render(restored, f.raw)), kind === "compress" ? cp : dp)
+            assert.ok(isAppliedCallPlaceholder(shown(old)) && isAppliedCallPlaceholder(shown(render(restored, f.raw))))
+            assert.deepEqual(f.raw, stored, "stored inputs are unchanged")
+        })
+    }
+})

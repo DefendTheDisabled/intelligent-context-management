@@ -330,7 +330,7 @@ test("T-COMP-12 real same-row stage/execute, cold key, manual preparation placeh
         .parts.find((p) => p.type === "tool" && p.callID === "call_STAGE123")
     assert.equal(
         nextCall.state.input.content.summary,
-        "[Applied as block b1; summary text omitted]",
+        "[this text is a placeholder stub; this call's summary was applied as block b1]",
     )
     const rawCall: any = next.rawMessages
         .find((m) => m.info.id === mid("execute"))!

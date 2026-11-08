@@ -1506,7 +1506,7 @@ test("T-LIFE cold fork reconstructs child staging keys and raw facts with no lif
                 .find((message) => message.info.id === stage)!
                 .parts.find((part) => part.type === "tool") as any
         ).state.input.targets[0].distillation,
-        "[Applied to this target; distillation text omitted]",
+        "[this text is a placeholder stub; the distillation was applied to this target]",
     )
     assert.equal(
         (await core.domain.bodies(SESSION, undefined, { presented: false })).find(

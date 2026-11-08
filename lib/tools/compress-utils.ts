@@ -203,10 +203,22 @@ export function validateCompressArgs(args: CompressToolArgs): void {
 export const COMPRESS_PLACEHOLDER_COPY_REFUSAL =
     "Compress failed: `content.summary` holds an applied-call placeholder. That bracketed form is how ICM displays an already-applied call's text; it is not input for a new call, and ICM assigns block IDs when the queue is applied. Write this range's full summary in `content.summary`, including on retries. No changes applied."
 
+/**
+ * Every applied-call stub ICM has shown, both kinds: CP-ctx-083's self-describing forms, which
+ * `messages/active-representation.ts` now presents, and CP-ctx-077's earlier forms, which agents
+ * can still hold in summaries or memory.
+ */
+const APPLIED_CALL_PLACEHOLDER_FORMS: readonly RegExp[] = [
+    /^\[this text is a placeholder stub; this call's summary was applied as block b\d+\]$/,
+    /^\[this text is a placeholder stub; the distillation was applied to this target\]$/,
+    /^\[Applied as block b\d+; summary text omitted\]$/,
+    /^\[Applied to this target; distillation text omitted\]$/,
+]
+
 /** Whole-value only: quoting a placeholder inside substantive text is legitimate. */
 export function isAppliedCallPlaceholder(text: string): boolean {
-    return /^\[Applied as block b\d+; summary text omitted\]$/.test(text.trim()) ||
-        /^\[Applied to this target; distillation text omitted\]$/.test(text.trim())
+    const value = text.trim()
+    return APPLIED_CALL_PLACEHOLDER_FORMS.some((form) => form.test(value))
 }
 
 export function buildSearchContext(
