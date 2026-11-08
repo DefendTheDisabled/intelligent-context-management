@@ -25,7 +25,8 @@ export const RETAINED_BYTES_PER_ROW = 5400
 /** The largest read kept: about 1.4 times the largest measured (A4 g20k, 142.6 MB; 192 MiB is 201.3 MB), and below a
  * never-compressed 20K session's read, which fetches every stored body. */
 export const RECOVERY_RETAIN_MAX_BYTES = 192 * MiB
-/** The process total: about three 20K reads or eight 5K reads at once, beside the 256 MiB index pool. */
+/** The process total without configuration: about three 20K reads or eight 5K reads at once. ICM sizes it from
+ * icm.jsonc `memoryLimits.recoveryRetentionBytes` (fix4; "auto" by default). */
 export const RECOVERY_RETENTION_CEILING_BYTES = 512 * MiB
 
 /** Estimated heap a retained read holds: its fetched bodies and one mapped skeleton a row. */
@@ -40,8 +41,9 @@ export function createRetentionBudget(ceilingBytes = RECOVERY_RETENTION_CEILING_
     return { ceilingBytes, usedBytes: 0 }
 }
 
-export function processRetentionBudget(): RetentionBudget {
-    return coordinationHolder().recoveryRetention ??= createRetentionBudget()
+/** fix4: `ceilingBytes` sizes the process budget only when this call creates it; the first activation's wins. */
+export function processRetentionBudget(ceilingBytes = RECOVERY_RETENTION_CEILING_BYTES): RetentionBudget {
+    return coordinationHolder().recoveryRetention ??= createRetentionBudget(ceilingBytes)
 }
 
 /** Reserve `bytes`, or undefined when that would take the total over the ceiling. The release is idempotent. */

@@ -391,10 +391,11 @@ export function createRowIndexPool(budgetBytes: number, overheadBytes = 0): RowI
     return { budgetBytes, members: new Set(), overheadBytes }
 }
 /** The process pool, held by the existing process coordination holder (`Symbol.for("icm.coordination")`).
- * A pool an older packet created (with C1's `builds` queue) is used as is; its queue is simply unused. */
-export function processRowIndexPool(): RowIndexPool {
+ * A pool an older packet created (with C1's `builds` queue) is used as is; its queue is simply unused.
+ * fix4: `budgetBytes` (icm.jsonc `memoryLimits.rowIndexPoolBytes`) sizes the pool only when this call creates it. */
+export function processRowIndexPool(budgetBytes: number = ROW_INDEX_DEFAULTS.budgetBytes): RowIndexPool {
     const holder = coordinationHolder()
-    holder.rowIndexPool ??= createRowIndexPool(ROW_INDEX_DEFAULTS.budgetBytes, ROW_INDEX_DEFAULTS.firstIndexOverheadBytes)
+    holder.rowIndexPool ??= createRowIndexPool(budgetBytes, ROW_INDEX_DEFAULTS.firstIndexOverheadBytes)
     return holder.rowIndexPool as RowIndexPool
 }
 

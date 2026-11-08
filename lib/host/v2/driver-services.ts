@@ -1,7 +1,7 @@
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { LLMRequest } from "@opencode/ai/effect"
-import type { PluginConfig } from "../../config"
+import { memoryLimitBytes, type PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
 import type { OrdinaryCounterRegistry } from "../../accounting/ordinary-body-counter"
 import type { SessionState, StagedOperation } from "../../state/types"
@@ -44,7 +44,7 @@ import { restoreRetirementFacts } from "./restoration-facts"
 import { clearLanePoison, isLanePoisoned } from "../../state/mutation-lane"
 import { createWithholdingRecovery, type RecoveryCandidate, type SessionChanges } from "./withholding-recovery"
 import { processRetentionBudget, recoveryRetainCap, reserveRetention, retainedReadEstimate, type RetentionBudget } from "./recovery-retention"
-import { createRowIndex, lateReadPoint, missedError, type RowIndexChanges, type RowSource, type SessionChangesRevision } from "./row-index"
+import { createRowIndex, lateReadPoint, missedError, processRowIndexPool, type RowIndexChanges, type RowSource, type SessionChangesRevision } from "./row-index"
 import { testFreezeActive } from "../../state/test-freeze"
 
 /** A lifecycle restore consumer read an unloaded leaf of its indexed read (S2, review F2). */
@@ -261,6 +261,8 @@ export function createIcmV2DriverServices(options: {
     const rows: RowSource | undefined = options.changes && options.changesRevision ? createRowIndex({
         changes: options.rowIndexIO?.changes ?? options.changes as unknown as RowIndexChanges, changesRevision: options.changesRevision,
         bodies: options.rowIndexIO?.bodies ?? ((id, ids) => context.bodies(id, ids, { presented: false })), logger, budgetBytes: options.rowIndexBudgetBytes,
+        // fix4: the process pool's size, from icm.jsonc, applies when this activation is the first to create it.
+        pool: options.rowIndexBudgetBytes === undefined ? processRowIndexPool(memoryLimitBytes(config.memoryLimits?.rowIndexPoolBytes)) : undefined,
     }) : undefined
     // Cost fix D2: a cold session's restore selection (cold-selection derive) and its lifecycle restore
     // (reader.restore below) each read the whole history. The derive's read is captured S14-first and
@@ -397,7 +399,7 @@ export function createIcmV2DriverServices(options: {
     // Cost fix D3 P2: a management render's read and its earlier S14 capture, held only until this request is
     // prepared (or its floor's own first withholding commit is observed), then released (recheck SH2).
     const recoveryCandidates = new Map<string, RecoveryCandidate & { readonly release: () => void }>()
-    const retention: RetentionBudget = options.retentionBudget ?? processRetentionBudget()
+    const retention: RetentionBudget = options.retentionBudget ?? processRetentionBudget(memoryLimitBytes(config.memoryLimits?.recoveryRetentionBytes))
     /** Every release point returns the read's bytes to the process budget (director 2026-11-07). */
     /** Recheck 4 SH2: a release with a `reason` logs it, so the re-measure can count why P2 did not qualify. */
     const dropCandidate = (id: string, reason?: string) => {
@@ -722,7 +724,8 @@ export function createIcmV2DriverServices(options: {
                 // (fetched bodies plus a mapped skeleton a row) must be under the per-read cap, and reserving it
                 // must keep the process total under the shared ceiling; otherwise the floor recovers by its own read.
                 const hydratedBytes = view.hydratedBytes ?? Infinity, rows = view.rawMessages.length
-                const estimate = retainedReadEstimate(hydratedBytes, rows), cap = recoveryRetainCap()
+                // fix4: a read larger than the whole ceiling is over the per-read cap too, and is logged as such.
+                const estimate = retainedReadEstimate(hydratedBytes, rows), cap = Math.min(recoveryRetainCap(), retention.ceilingBytes)
                 // Recheck R0: another render of this session (a deferred tool capture replays outside the context
                 // queue) may have published since this render's start. This publication replaces it, so release it
                 // first; otherwise its reservation would be orphaned when the map entry is overwritten. Reached only
