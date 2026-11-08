@@ -1,0 +1,60 @@
+
+### g5k-fincold2-icm-warm1
+own-promise totals: complete (1 run(s) drained normally)
+cold n=1: icmHooks=847/847  icmOwnSpan=981/981  cont.preRender=887/887  own.preRender=939/939  owner.preRender=51.6/51.6  plugin.icm.context=788/788  owner.project=6.2/6.2  owner.prepared=0.9/0.9  wall=1073/1073  loadInclusive=113/113  presentation=16.8/16.8  coreConversion=8.7/8.7  preparationInclusive=818/818  serialization=3.3/3.3  bytes=1610754/1610754
+ordinary n=5: icmHooks=10.5/28.4  icmOwnSpan=10.0/28.0  own.preRender=0.9/13.0  owner.preRender=0.9/13.1  plugin.icm.context=5.3/10.1  owner.project=3.6/5.0  owner.prepared=0.2/0.2  wall=137/198  loadInclusive=84.8/110  presentation=13.4/33.6  coreConversion=5.6/6.2  preparationInclusive=22.2/31.4  serialization=3.3/5.2  bytes=1629263/1646615
+  run bb202f9e6fd1: icmHooks p50/p95 10.5/28.4 wall 137/198
+
+### g5k-fincold2-icm-warm2
+own-promise totals: complete (1 run(s) drained normally)
+cold n=1: icmHooks=418/418  icmOwnSpan=812/812  cont.preRender=394/394  own.preRender=772/772  owner.preRender=378/378  plugin.icm.context=31.9/31.9  owner.project=7.0/7.0  owner.prepared=0.9/0.9  wall=1034/1034  loadInclusive=482/482  presentation=17.0/17.0  coreConversion=8.7/8.7  preparationInclusive=61.9/61.9  serialization=3.7/3.7  bytes=1610754/1610754
+ordinary n=5: icmHooks=13.3/30.6  icmOwnSpan=13.0/30.0  own.preRender=1.0/14.2  owner.preRender=1.0/14.2  plugin.icm.context=6.7/11.2  owner.project=4.9/5.3  owner.prepared=0.2/0.2  wall=141/176  loadInclusive=85.5/96.8  presentation=13.3/15.6  coreConversion=5.7/6.6  preparationInclusive=25.8/32.9  serialization=3.1/4.7  bytes=1629267/1646617
+  run 1e336470a372: icmHooks p50/p95 13.3/30.6 wall 141/176
+
+### g5k-fincold2-icm-warm3
+own-promise totals: complete (1 run(s) drained normally)
+cold n=1: icmHooks=422/422  icmOwnSpan=850/850  cont.preRender=429/429  own.preRender=813/813  owner.preRender=384/384  plugin.icm.context=31.3/31.3  owner.project=5.5/5.5  owner.prepared=0.8/0.8  wall=1073/1073  loadInclusive=518/518  presentation=16.4/16.4  coreConversion=9.1/9.1  preparationInclusive=58.7/58.7  serialization=4.3/4.3  bytes=1610754/1610754
+ordinary n=5: icmHooks=12.7/27.7  icmOwnSpan=12.0/28.0  own.preRender=0.9/13.2  owner.preRender=0.9/13.3  plugin.icm.context=6.5/9.5  owner.project=4.7/4.8  owner.prepared=0.2/0.2  wall=144/170  loadInclusive=89.1/102  presentation=14.4/15.6  coreConversion=6.1/6.3  preparationInclusive=25.9/29.9  serialization=2.9/4.5  bytes=1629267/1646617
+  run 89f33ea27006: icmHooks p50/p95 12.7/27.7 wall 144/170
+
+### g5k-fincold2-icm-cold4
+own-promise totals: complete (1 run(s) drained normally)
+cold n=1: icmHooks=785/785  icmOwnSpan=916/916  cont.preRender=827/827  own.preRender=878/878  owner.preRender=51.4/51.4  plugin.icm.context=728/728  owner.project=5.5/5.5  owner.prepared=0.8/0.8  wall=1017/1017  loadInclusive=111/111  presentation=28.9/28.9  coreConversion=7.7/7.7  preparationInclusive=755/755  serialization=2.3/2.3  bytes=1610754/1610754
+ordinary n=5: icmHooks=12.4/28.4  icmOwnSpan=12.0/29.0  own.preRender=1.0/13.7  owner.preRender=1.0/13.7  plugin.icm.context=6.6/9.9  owner.project=4.7/5.0  owner.prepared=0.2/0.2  wall=146/152  loadInclusive=79.3/89.9  presentation=13.2/16.3  coreConversion=5.6/6.0  preparationInclusive=26.4/29.2  serialization=3.3/3.9  bytes=1629267/1646619
+  run 4016ce53eacf: icmHooks p50/p95 12.4/28.4 wall 146/152
+
+### g5k-fincold2-icm-cold5
+own-promise totals: complete (1 run(s) drained normally)
+cold n=1: icmHooks=787/787  icmOwnSpan=924/924  cont.preRender=828/828  own.preRender=887/887  owner.preRender=58.1/58.1  plugin.icm.context=722/722  owner.project=6.0/6.0  owner.prepared=1.0/1.0  wall=1037/1037  loadInclusive=115/115  presentation=18.1/18.1  coreConversion=8.0/8.0  preparationInclusive=754/754  serialization=3.6/3.6  bytes=1610754/1610754
+ordinary n=5: icmHooks=10.8/27.9  icmOwnSpan=10.0/28.0  own.preRender=1.0/13.4  owner.preRender=1.0/13.4  plugin.icm.context=5.6/9.8  owner.project=3.9/4.6  owner.prepared=0.1/0.2  wall=144/170  loadInclusive=87.7/114  presentation=13.5/31.6  coreConversion=6.0/6.9  preparationInclusive=23.8/31.0  serialization=3.0/3.5  bytes=1629265/1646617
+  run cc3be5c991c8: icmHooks p50/p95 10.8/27.9 wall 144/170
+
+### g20k-fincold2-icm-warm1
+own-promise totals: complete (1 run(s) drained normally)
+cold n=1: icmHooks=2558/2558  icmOwnSpan=2697/2697  cont.preRender=2505/2505  own.preRender=2632/2632  owner.preRender=127/127  plugin.icm.context=2424/2424  owner.project=6.4/6.4  owner.prepared=0.9/0.9  wall=2827/2827  loadInclusive=111/111  presentation=26.9/26.9  coreConversion=15.2/15.2  preparationInclusive=2454/2454  serialization=3.8/3.8  bytes=1976241/1976241
+ordinary n=5: icmHooks=15.1/60.7  icmOwnSpan=14.0/61.0  own.preRender=1.1/43.9  owner.preRender=1.1/43.9  plugin.icm.context=8.2/11.1  owner.project=5.5/5.5  owner.prepared=0.2/0.2  wall=165/271  loadInclusive=100/140  presentation=23.7/25.5  coreConversion=6.2/7.1  preparationInclusive=30.1/33.9  serialization=3.8/5.8  bytes=1994759/2012114
+  run 503feac93821: icmHooks p50/p95 15.1/60.7 wall 165/271
+
+### g20k-fincold2-icm-warm2
+own-promise totals: complete (1 run(s) drained normally)
+cold n=1: icmHooks=2688/2688  icmOwnSpan=2845/2845  cont.preRender=2643/2643  own.preRender=2776/2776  owner.preRender=133/133  plugin.icm.context=2548/2548  owner.project=6.4/6.4  owner.prepared=0.9/0.9  wall=2960/2960  loadInclusive=123/123  presentation=29.4/29.4  coreConversion=16.7/16.7  preparationInclusive=2581/2581  serialization=3.9/3.9  bytes=1976241/1976241
+ordinary n=5: icmHooks=15.5/56.9  icmOwnSpan=15.0/57.0  own.preRender=0.9/38.7  owner.preRender=1.0/38.8  plugin.icm.context=8.1/11.8  owner.project=6.2/6.5  owner.prepared=0.2/0.2  wall=185/304  loadInclusive=124/186  presentation=26.8/40.0  coreConversion=6.7/9.2  preparationInclusive=30.4/39.6  serialization=3.6/4.5  bytes=1994759/2012114
+  run 3e7386f3853d: icmHooks p50/p95 15.5/56.9 wall 185/304
+
+### g20k-fincold2-icm-warm3
+own-promise totals: complete (1 run(s) drained normally)
+cold n=1: icmHooks=2666/2666  icmOwnSpan=2830/2830  cont.preRender=2630/2630  own.preRender=2762/2762  owner.preRender=132/132  plugin.icm.context=2525/2525  owner.project=7.8/7.8  owner.prepared=0.9/0.9  wall=2974/2974  loadInclusive=132/132  presentation=29.8/29.8  coreConversion=16.0/16.0  preparationInclusive=2560/2560  serialization=4.4/4.4  bytes=1976241/1976241
+ordinary n=5: icmHooks=14.6/53.6  icmOwnSpan=15.0/53.0  own.preRender=1.0/36.0  owner.preRender=1.0/36.0  plugin.icm.context=7.4/12.0  owner.project=5.4/6.9  owner.prepared=0.2/0.2  wall=187/272  loadInclusive=124/174  presentation=26.7/40.5  coreConversion=6.7/8.6  preparationInclusive=30.6/37.4  serialization=3.2/5.5  bytes=1994759/2012114
+  run 4d3a41ced4b6: icmHooks p50/p95 14.6/53.6 wall 187/272
+
+### g20k-fincold2-icm-cold4
+own-promise totals: complete (1 run(s) drained normally)
+cold n=1: icmHooks=2515/2515  icmOwnSpan=2653/2653  cont.preRender=2462/2462  own.preRender=2583/2583  owner.preRender=121/121  plugin.icm.context=2386/2386  owner.project=7.1/7.1  owner.prepared=0.9/0.9  wall=2797/2797  loadInclusive=108/108  presentation=26.5/26.5  coreConversion=16.1/16.1  preparationInclusive=2417/2417  serialization=3.8/3.8  bytes=1976241/1976241
+ordinary n=5: icmHooks=13.2/55.1  icmOwnSpan=13.0/55.0  own.preRender=1.0/39.7  owner.preRender=1.0/39.7  plugin.icm.context=6.2/10.2  owner.project=4.4/6.0  owner.prepared=0.2/0.2  wall=168/267  loadInclusive=95.7/133  presentation=24.2/27.1  coreConversion=6.9/7.0  preparationInclusive=28.3/31.4  serialization=3.7/4.0  bytes=1994759/2012112
+  run b1bdc627e685: icmHooks p50/p95 13.2/55.1 wall 168/267
+
+### g20k-fincold2-icm-cold5
+own-promise totals: complete (1 run(s) drained normally)
+cold n=1: icmHooks=2532/2532  icmOwnSpan=2666/2666  cont.preRender=2459/2459  own.preRender=2598/2598  owner.preRender=140/140  plugin.icm.context=2385/2385  owner.project=6.3/6.3  owner.prepared=0.9/0.9  wall=2810/2810  loadInclusive=112/112  presentation=25.7/25.7  coreConversion=9.0/9.0  preparationInclusive=2416/2416  serialization=3.8/3.8  bytes=1976241/1976241
+ordinary n=5: icmHooks=12.9/57.1  icmOwnSpan=12.0/57.0  own.preRender=1.0/40.2  owner.preRender=1.1/40.2  plugin.icm.context=7.1/10.5  owner.project=4.4/6.1  owner.prepared=0.2/0.2  wall=170/278  loadInclusive=104/141  presentation=24.3/25.7  coreConversion=6.8/7.1  preparationInclusive=28.0/33.8  serialization=4.2/5.1  bytes=1994759/2012114
+  run 48219ceb33a4: icmHooks p50/p95 12.9/57.1 wall 170/278

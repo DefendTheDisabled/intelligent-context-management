@@ -1,0 +1,70 @@
+### fin1-fx4-burst-icm-warm (9519 own hook calls with passes)
+  empty preRender                n= 1042 passes p50/p95=18/87 ms p50/p95=1395/4166 ms/pass p50=61
+  empty prepared                 n= 1015 passes p50/p95=0/0 ms p50/p95=27/100 ms/pass p50=NaN
+  empty project                  n= 1042 passes p50/p95=0/1 ms p50/p95=11/216 ms/pass p50=134
+  empty session.context          n= 1042 passes p50/p95=0/7 ms p50/p95=97/1018 ms/pass p50=143
+  empty session.text.completed   n= 1000 passes p50/p95=0/0 ms p50/p95=17/268 ms/pass p50=NaN
+  other preRender                n=  880 passes p50/p95=23/260 ms p50/p95=1500/10969 ms/pass p50=57
+  other prepared                 n=  875 passes p50/p95=0/0 ms p50/p95=0/30 ms/pass p50=NaN
+  other project                  n=  875 passes p50/p95=0/1 ms p50/p95=4/425 ms/pass p50=156
+  other session.context          n=  875 passes p50/p95=0/236 ms p50/p95=5/9766 ms/pass p50=52
+  other session.text.completed   n=  873 passes p50/p95=0/0 ms p50/p95=24/106 ms/pass p50=NaN
+### fin1-burst-icm (4539 own hook calls with passes)
+  other preRender                n=  914 passes p50/p95=15/206 ms p50/p95=1381/9149 ms/pass p50=66
+  other prepared                 n=  906 passes p50/p95=0/0 ms p50/p95=0/30 ms/pass p50=NaN
+  other project                  n=  907 passes p50/p95=0/1 ms p50/p95=4/426 ms/pass p50=173
+  other session.context          n=  907 passes p50/p95=0/191 ms p50/p95=6/7348 ms/pass p50=60
+  other session.text.completed   n=  905 passes p50/p95=0/0 ms p50/p95=13/161 ms/pass p50=NaN
+### fin1off-fx4-burst-icm-warm (5419 own hook calls with passes)
+  empty preRender                n=  402 passes p50/p95=74/466 ms p50/p95=3423/34365 ms/pass p50=54
+  empty prepared                 n=  400 passes p50/p95=0/0 ms p50/p95=29/7017 ms/pass p50=NaN
+  empty project                  n=  402 passes p50/p95=0/2 ms p50/p95=22/204 ms/pass p50=94
+  empty session.context          n=  402 passes p50/p95=0/388 ms p50/p95=239/30482 ms/pass p50=67
+  empty session.text.completed   n=  400 passes p50/p95=0/0 ms p50/p95=49/134 ms/pass p50=NaN
+  other preRender                n=  704 passes p50/p95=40/144 ms p50/p95=2111/15771 ms/pass p50=61
+  other prepared                 n=  678 passes p50/p95=0/0 ms p50/p95=0/41 ms/pass p50=NaN
+  other project                  n=  680 passes p50/p95=0/2 ms p50/p95=4/441 ms/pass p50=208
+  other session.context          n=  680 passes p50/p95=0/0 ms p50/p95=5/24 ms/pass p50=83
+  other session.text.completed   n=  671 passes p50/p95=0/0 ms p50/p95=7/107 ms/pass p50=NaN
+### fin1off-burst-icm (4417 own hook calls with passes)
+  other preRender                n=  899 passes p50/p95=42/121 ms p50/p95=2068/12431 ms/pass p50=53
+  other prepared                 n=  883 passes p50/p95=0/0 ms p50/p95=0/28 ms/pass p50=NaN
+  other project                  n=  884 passes p50/p95=0/3 ms p50/p95=4/437 ms/pass p50=206
+  other session.context          n=  884 passes p50/p95=0/0 ms p50/p95=5/24 ms/pass p50=83
+  other session.text.completed   n=  867 passes p50/p95=0/0 ms p50/p95=7/98 ms/pass p50=NaN
+### fin1p200-fx4-burst-icm-warm (7278 own hook calls with passes)
+  empty preRender                n=  858 passes p50/p95=11/97 ms p50/p95=833/4086 ms/pass p50=80
+  empty prepared                 n=  852 passes p50/p95=0/0 ms p50/p95=33/119 ms/pass p50=NaN
+  empty project                  n=  852 passes p50/p95=0/3 ms p50/p95=16/209 ms/pass p50=49
+  empty session.context          n=  852 passes p50/p95=0/70 ms p50/p95=176/3220 ms/pass p50=75
+  empty session.text.completed   n=  851 passes p50/p95=0/0 ms p50/p95=38/142 ms/pass p50=NaN
+  other preRender                n=  625 passes p50/p95=22/578 ms p50/p95=1819/33286 ms/pass p50=76
+  other prepared                 n=  596 passes p50/p95=0/0 ms p50/p95=0/42 ms/pass p50=NaN
+  other project                  n=  596 passes p50/p95=0/1 ms p50/p95=4/459 ms/pass p50=203
+  other session.context          n=  606 passes p50/p95=0/576 ms p50/p95=6/31405 ms/pass p50=53
+  other session.text.completed   n=  590 passes p50/p95=0/0 ms p50/p95=13/234 ms/pass p50=NaN
+### fin1p200-burst-icm (4464 own hook calls with passes)
+  other preRender                n=  898 passes p50/p95=15/209 ms p50/p95=929/11245 ms/pass p50=67
+  other prepared                 n=  893 passes p50/p95=0/0 ms p50/p95=0/27 ms/pass p50=NaN
+  other project                  n=  893 passes p50/p95=0/1 ms p50/p95=4/431 ms/pass p50=205
+  other session.context          n=  893 passes p50/p95=0/176 ms p50/p95=5/8698 ms/pass p50=66
+  other session.text.completed   n=  887 passes p50/p95=0/0 ms p50/p95=11/157 ms/pass p50=NaN
+### fin2-burst-icm (2243 own hook calls with passes)
+  other preRender                n=  459 passes p50/p95=37/222 ms p50/p95=5364/17284 ms/pass p50=111
+  other prepared                 n=  447 passes p50/p95=0/0 ms p50/p95=0/93 ms/pass p50=NaN
+  other project                  n=  447 passes p50/p95=0/2 ms p50/p95=5/439 ms/pass p50=215
+  other session.context          n=  447 passes p50/p95=0/65 ms p50/p95=7/4984 ms/pass p50=81
+  other session.text.completed   n=  443 passes p50/p95=0/0 ms p50/p95=17/283 ms/pass p50=NaN
+### fin2-p100-burst-icm-warm (791 own hook calls with passes)
+  empty preRender                n=  100 passes p50/p95=601/1049 ms p50/p95=68984/112745 ms/pass p50=153
+  empty prepared                 n=   51 passes p50/p95=0/0 ms p50/p95=6/8 ms/pass p50=NaN
+  empty project                  n=   51 passes p50/p95=0/0 ms p50/p95=5/8 ms/pass p50=214
+  empty session.context          n=   51 passes p50/p95=349/528 ms p50/p95=32868/53395 ms/pass p50=95
+  empty session.text.completed   n=   51 passes p50/p95=0/0 ms p50/p95=156/323 ms/pass p50=NaN
+  other preRender                n=  100 passes p50/p95=132/280 ms p50/p95=31293/48223 ms/pass p50=202
+  other prepared                 n=   98 passes p50/p95=0/0 ms p50/p95=4/3543 ms/pass p50=NaN
+  other project                  n=   98 passes p50/p95=0/1 ms p50/p95=150/659 ms/pass p50=494
+  other session.context          n=   98 passes p50/p95=0/23 ms p50/p95=23/10049 ms/pass p50=413
+  other session.text.completed   n=   93 passes p50/p95=0/0 ms p50/p95=289/3524 ms/pass p50=NaN
+### fin2-p100-burst-noop-warm (0 own hook calls with passes)
+### fin2-fx4-burst-noop-warm (0 own hook calls with passes)

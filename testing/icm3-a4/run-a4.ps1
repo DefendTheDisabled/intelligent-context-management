@@ -92,6 +92,7 @@ if ($HeapProbe) { $info.Environment['A4_HEAP_PROBE'] = '1' }
 if ($MainPlant) { $info.Environment['A4_MAIN_PLANT'] = $MainPlant }
 if ($PoolBudgetMb -gt 0) { $info.Environment['A4_POOL_BUDGET_MB'] = [string]$PoolBudgetMb }
 if ($BallastMb -gt 0) { $info.Environment['A4_BALLAST_MB'] = [string]$BallastMb }
+if ($Passes) { $info.Environment['A4_PASSES'] = '1' }
 if ($RetentionCeilingMb -gt 0) { $info.Environment['A4_RETENTION_CEILING_MB'] = [string]$RetentionCeilingMb }
 $p = [Diagnostics.Process]::new(); $p.StartInfo = $info
 $started = Get-Date -Format 'yyyy-MM-ddTHH:mm:ss.fffzzz'
@@ -101,7 +102,7 @@ $p.WaitForExit()
 $stem = "$out\$Label-$Phase-$Arm-$runid"
 [IO.File]::WriteAllText("$stem.stdout.log", $so.GetAwaiter().GetResult())
 [IO.File]::WriteAllText("$stem.stderr.log", $se.GetAwaiter().GetResult())
-$receipt = [ordered]@{ started=$started; ended=(Get-Date -Format 'yyyy-MM-ddTHH:mm:ss.fffzzz'); pid=$p.Id; exit=$p.ExitCode; runID=$runid; label=$Label; phase=$Phase; arm=$Arm; config=$Config; callbacks=$Callbacks; plant=$Plant; ownPlant=$OwnPlant; heapProbe=[bool]$HeapProbe; mainPlant=$MainPlant; poolBudgetMb=$PoolBudgetMb; ballastMb=$BallastMb; retentionCeilingMb=$RetentionCeilingMb; project=$Project; plan=$Plan; db=$Database; xdg=$Xdg; testSha256=$sourceHash; packetServerSha256=$packetHash }
+$receipt = [ordered]@{ started=$started; ended=(Get-Date -Format 'yyyy-MM-ddTHH:mm:ss.fffzzz'); pid=$p.Id; exit=$p.ExitCode; runID=$runid; label=$Label; phase=$Phase; arm=$Arm; config=$Config; callbacks=$Callbacks; plant=$Plant; ownPlant=$OwnPlant; heapProbe=[bool]$HeapProbe; mainPlant=$MainPlant; poolBudgetMb=$PoolBudgetMb; ballastMb=$BallastMb; passes=[bool]$Passes; retentionCeilingMb=$RetentionCeilingMb; project=$Project; plan=$Plan; db=$Database; xdg=$Xdg; testSha256=$sourceHash; packetServerSha256=$packetHash }
 [IO.File]::WriteAllText("$stem.receipt.json", ($receipt | ConvertTo-Json))
 $receipt | ConvertTo-Json -Compress
 $se.GetAwaiter().GetResult().Split("`n") | Select-Object -Last 25

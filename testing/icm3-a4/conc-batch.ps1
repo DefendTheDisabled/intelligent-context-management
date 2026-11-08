@@ -8,7 +8,9 @@ param(
   [int]$MinFreeMB = 3000,
   # How each step's database copy is made (copy-db.ps1): plain, cold (robocopy /J) or warm (copy plus one full read).
   # A step name ending -cold or -warm overrides it.
-  [ValidateSet('plain','cold','warm')][string]$CopyMode = 'plain'
+  [ValidateSet('plain','cold','warm')][string]$CopyMode = 'plain',
+  # Final cold scope: per-own-hook loop pass counts in every run (run-a4.ps1 -Passes).
+  [switch]$Passes
 )
 $ErrorActionPreference = 'Stop'
 $Steps = @($Steps | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
@@ -90,7 +92,7 @@ foreach ($step in $Steps) {
   $copy = Copy-RunDb "$root\db\$src.db" $db $mode
   $srcHash = $copy.sourceSha256
   $procs = foreach ($r in $runs) {
-    $cmd = "& '$here\run-a4.ps1' -Label $($r.label) -Phase measure -Arm $($r.arm) -Plan '$root\plans\$($r.plan).json' -Database '$db' -Config $(if ($r.config) { $r.config } else { 'prod' }) -Callbacks $(if ($r.callbacks) { $r.callbacks } else { 0 })$(if ($r.window) { " -ProfileWindow '$($r.window)'" } else { '' })$(if ($r.plant) { " -MainPlant $($r.plant)" } else { '' })$(if ($r.pool) { " -PoolBudgetMb $($r.pool)" } else { '' })$(if ($r.ballast) { " -BallastMb $($r.ballast)" } else { '' })$(if ($r.ceiling) { " -RetentionCeilingMb $($r.ceiling)" } else { '' })"
+    $cmd = "& '$here\run-a4.ps1' -Label $($r.label) -Phase measure -Arm $($r.arm) -Plan '$root\plans\$($r.plan).json' -Database '$db' -Config $(if ($r.config) { $r.config } else { 'prod' }) -Callbacks $(if ($r.callbacks) { $r.callbacks } else { 0 })$(if ($r.window) { " -ProfileWindow '$($r.window)'" } else { '' })$(if ($r.plant) { " -MainPlant $($r.plant)" } else { '' })$(if ($r.pool) { " -PoolBudgetMb $($r.pool)" } else { '' })$(if ($r.ballast) { " -BallastMb $($r.ballast)" } else { '' })$(if ($r.ceiling) { " -RetentionCeilingMb $($r.ceiling)" } else { '' })$(if ($Passes) { ' -Passes' } else { '' })"
     Start-Process pwsh -ArgumentList @('-NoProfile','-Command',$cmd) -RedirectStandardOutput "$root\results\launch-$($r.label).out" -RedirectStandardError "$root\results\launch-$($r.label).err" -WindowStyle Hidden -PassThru
   }
   $minFree = [int]::MaxValue; [long]$peakWS = 0; $stopped = $false

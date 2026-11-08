@@ -1,0 +1,35 @@
+### fin1-fx4-burst-icm-warm  sessions=100 (seeded 50, empty 50)
+  seeded: due->ready p50/p95/max 48.5s/171.2s/192.5s; due->start p50/p95 2471/4265; ctx own p50/p95 40.3s/164.1s; ready at p50/max 52s/197s; unfinished 0
+    non-host statements: 171, >=1 s: 0, slowest owner.preRender 10ms rows=19963 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn] | owner.preRender 10ms rows=19963 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn] | owner.preRender 5ms rows=875 [select "session_id", "id", "owner", "kind", "targets", "omis]
+  empty: due->ready p50/p95/max 9556/9773/9792; due->start p50/p95 4596/4713; ctx own p50/p95 608/630; ready at p50/max 14s/14s; unfinished 0
+### fin1-burst-icm  sessions=50 (seeded 50, empty 0)
+  seeded: due->ready p50/p95/max 41.7s/173.8s/190.2s; due->start p50/p95 2106/3793; ctx own p50/p95 33.4s/164.3s; ready at p50/max 44s/193s; unfinished 0
+    non-host statements: 140, >=1 s: 0, slowest plugin.icm.context 12ms rows=8 [select "id", "session_id", "type", "seq", "time_created", "t] | plugin.icm.context 8ms rows=4443 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn] | plugin.icm.context 8ms rows=4444 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn]
+### fin1off-fx4-burst-icm-warm  sessions=100 (seeded 50, empty 50)
+  seeded: due->ready p50/p95/max 33.9s/71.8s/77.2s; due->start p50/p95 2391/4105; ctx own p50/p95 25/35.8s; ready at p50/max 36s/80s; unfinished 0
+    non-host statements: 249, >=1 s: 0, slowest plugin.icm.context 52ms rows=4444 [select "id", "session_id", "type", "seq", "time_created", "t] | plugin.icm.context 11ms rows=4444 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn] | owner.preRender 10ms rows=19963 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn]
+  empty: due->ready p50/p95/max 65.8s/65.9s/69.6s; due->start p50/p95 4485/4561; ctx own p50/p95 30.5s/30.5s; ready at p50/max 68s/72s; unfinished 0
+### fin1off-burst-icm  sessions=50 (seeded 50, empty 0)
+  seeded: due->ready p50/p95/max 30.1s/54.0s/54.0s; due->start p50/p95 2084/3841; ctx own p50/p95 4586/39.2s; ready at p50/max 33s/56s; unfinished 0
+    non-host statements: 153, >=1 s: 0, slowest plugin.icm.context 48ms rows=4447 [select "id", "session_id", "type", "seq", "time_created", "t] | owner.preRender 3ms rows=682 [select "session_id", "id", "owner", "kind", "targets", "omis] | plugin.icm.context 3ms rows=682 [select "session_id", "id", "owner", "kind", "targets", "omis]
+### fin1p200-fx4-burst-icm-warm  sessions=100 (seeded 50, empty 50)
+  seeded: due->ready p50/p95/max 41.0s/176.6s/186.4s; due->start p50/p95 2396/4140; ctx own p50/p95 50.4s/207.3s; ready at p50/max 45s/191s; unfinished 10
+    non-host statements: 80, >=1 s: 0, slowest owner.preRender 10ms rows=19963 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn] | owner.preRender 10ms rows=19963 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn] | owner.preRender 6ms rows=875 [select "session_id", "id", "owner", "kind", "targets", "omis]
+  empty: due->ready p50/p95/max 11.0s/11.2s/11.2s; due->start p50/p95 4466/4583; ctx own p50/p95 1560/5011; ready at p50/max 16s/16s; unfinished 0
+### fin1p200-burst-icm  sessions=50 (seeded 50, empty 0)
+  seeded: due->ready p50/p95/max 49.9s/179.2s/199.4s; due->start p50/p95 2211/4218; ctx own p50/p95 40.5s/169.4s; ready at p50/max 54s/204s; unfinished 0
+    non-host statements: 199, >=1 s: 0, slowest owner.preRender 3ms rows=682 [select "session_id", "id", "owner", "kind", "targets", "omis] | owner.preRender 3ms rows=4443 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn] | owner.preRender 2ms rows=4448 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn]
+### fin2-burst-icm  sessions=50 (seeded 50, empty 0)
+  seeded: due->ready p50/p95/max 30.9s/53.2s/53.3s; due->start p50/p95 2158/3853; ctx own p50/p95 4413/36.1s; ready at p50/max 33s/56s; unfinished 0
+    non-host statements: 153, >=1 s: 0, slowest plugin.icm.context 43ms rows=4447 [select "id", "session_id", "type", "seq", "time_created", "t] | owner.preRender 3ms rows=682 [select "session_id", "id", "owner", "kind", "targets", "omis] | plugin.icm.context 2ms rows=4447 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn]
+### fin2-p100-burst-icm-warm  sessions=100 (seeded 50, empty 50)
+  seeded: due->ready p50/p95/max 90.0s/114.6s/205.3s; due->start p50/p95 3247/10.3s; ctx own p50/p95 27/38.1s; ready at p50/max 93s/208s; unfinished 0
+    non-host statements: 239, >=1 s: 0, slowest plugin.icm.context 609ms rows=4443 [select "id", "session_id", "type", "seq", "time_created", "t] | plugin.icm.context 477ms rows=19964 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn] | plugin.icm.context 474ms rows=19963 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn]
+  empty: due->ready p50/p95/max 167.4s/167.7s/167.9s; due->start p50/p95 23.0s/42.8s; ctx own p50/p95 33.6s/53.4s; ready at p50/max 171s/171s; unfinished 0
+    non-host statements: 10, >=1 s: 0, slowest owner.preRender 12ms rows=19944 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn] | owner.preRender 10ms rows=875 [select "session_id", "id", "owner", "kind", "targets", "omis] | owner.preRender 0ms rows=21 [select "session_id", "revision", "author_kind", "author_mess]
+### fin2-p100-burst-noop-warm  sessions=100 (seeded 50, empty 50)
+  seeded: due->ready p50/p95/max 11.7s/13.4s/13.7s; due->start p50/p95 2812/5216; ctx own p50/p95 -/-; ready at p50/max 14s/17s; unfinished 0
+  empty: due->ready p50/p95/max 15.5s/17.1s/17.8s; due->start p50/p95 7484/9228; ctx own p50/p95 -/-; ready at p50/max 19s/21s; unfinished 0
+### fin2-fx4-burst-noop-warm  sessions=100 (seeded 50, empty 50)
+  seeded: due->ready p50/p95/max 8852/10.8s/11.2s; due->start p50/p95 3366/5565; ctx own p50/p95 -/-; ready at p50/max 12s/14s; unfinished 0
+  empty: due->ready p50/p95/max 10.8s/11.1s/11.1s; due->start p50/p95 5824/5936; ctx own p50/p95 -/-; ready at p50/max 14s/14s; unfinished 0

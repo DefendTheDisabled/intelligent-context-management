@@ -1,0 +1,59 @@
+
+### fin1-fx4-burst-icm-warm  (icm, conc-fin1-fx4-burst-icm-warm)
+limits {"poolBudgetMb":null,"retentionCeilingMb":null}  prewarm - ms  wall 210,131 ms  CPU 1.37 s/s  peak RSS 3247.4 MiB  mainPlant none
+pool peak (20 ms tick) 11.1 MiB; retention peak (exact) 0.0 MiB over 0 reservations, ceiling 785.7 MiB
+window 0: offered 10.00/s (due 9.01/s), completed 9.34/s; due->ready p50/p95/p99 8,196/73,508/132,089 ms, unfinished 31; main thread busy 0.96, process CPU 1.37 s/s; loop blocked 0.76; drift p95/max 248/2,766 ms; RSS max 3247.4 MiB
+ICM debug lines (101 session logs): index built 2; index evicted 0; index dropped 2; index thrash hold 0; index declined (full read) 0; recovery read retained 0; recovery read refused: ceiling 0; recovery read refused: per-read cap 0; recovery qualified from the floor 0; recovery not qualified (ordinary recovery) 0; floor planned 0; overflow phase entered 0; management cycle entered 0
+
+### fin1-burst-icm  (icm, conc-fin1-burst-icm)
+limits {"poolBudgetMb":null,"retentionCeilingMb":null}  prewarm - ms  wall 210,032 ms  CPU 1.35 s/s  peak RSS 2790.6 MiB  mainPlant none
+pool peak (20 ms tick) 11.1 MiB; retention peak (exact) 0.0 MiB over 0 reservations, ceiling 785.7 MiB
+window 0: offered 5.00/s (due 4.24/s), completed 4.73/s; due->ready p50/p95/p99 6,579/101,235/158,630 ms, unfinished 8; main thread busy 0.96, process CPU 1.35 s/s; loop blocked 0.77; drift p95/max 297/2,626 ms; RSS max 2790.6 MiB
+ICM debug lines (51 session logs): index built 2; index evicted 0; index dropped 2; index thrash hold 0; index declined (full read) 0; recovery read retained 0; recovery read refused: ceiling 0; recovery read refused: per-read cap 0; recovery qualified from the floor 0; recovery not qualified (ordinary recovery) 0; floor planned 0; overflow phase entered 0; management cycle entered 0
+
+### fin1off-fx4-burst-icm-warm  (icm, conc-fin1off-fx4-burst-icm-warm)
+limits {"poolBudgetMb":null,"retentionCeilingMb":null}  prewarm - ms  wall 210,165 ms  CPU 1.22 s/s  peak RSS 3663.9 MiB  mainPlant none
+pool peak (20 ms tick) 22.1 MiB; retention peak (exact) 0.0 MiB over 0 reservations, ceiling 785.7 MiB
+window 0: offered 10.00/s (due 4.48/s), completed 5.98/s; due->ready p50/p95/p99 84,823/135,047/135,387 ms, unfinished 29; main thread busy 0.88, process CPU 1.21 s/s; loop blocked 0.82; drift p95/max 362/16,484 ms; RSS max 3265.6 MiB
+ICM debug lines (101 session logs): index built 4; index evicted 0; index dropped 4; index thrash hold 0; index declined (full read) 0; recovery read retained 0; recovery read refused: ceiling 0; recovery read refused: per-read cap 0; recovery qualified from the floor 0; recovery not qualified (ordinary recovery) 0; floor planned 0; overflow phase entered 0; management cycle entered 0
+
+### fin1off-burst-icm  (icm, conc-fin1off-burst-icm)
+limits {"poolBudgetMb":null,"retentionCeilingMb":null}  prewarm - ms  wall 210,240 ms  CPU 1.34 s/s  peak RSS 3125.8 MiB  mainPlant none
+pool peak (20 ms tick) 22.1 MiB; retention peak (exact) 0.0 MiB over 0 reservations, ceiling 785.7 MiB
+window 0: offered 5.00/s (due 4.16/s), completed 4.77/s; due->ready p50/p95/p99 44,983/61,323/63,113 ms, unfinished 18; main thread busy 0.98, process CPU 1.34 s/s; loop blocked 0.77; drift p95/max 368/3,106 ms; RSS max 3125.8 MiB
+ICM debug lines (51 session logs): index built 4; index evicted 0; index dropped 4; index thrash hold 0; index declined (full read) 0; recovery read retained 0; recovery read refused: ceiling 0; recovery read refused: per-read cap 0; recovery qualified from the floor 0; recovery not qualified (ordinary recovery) 0; floor planned 0; overflow phase entered 0; management cycle entered 0
+
+### fin1p200-fx4-burst-icm-warm  (icm, conc-fin1p200-fx4-burst-icm-warm)
+limits {"poolBudgetMb":null,"retentionCeilingMb":null}  prewarm - ms  wall 216,252 ms  CPU 1.22 s/s  peak RSS 3304.8 MiB  mainPlant none
+pool peak (20 ms tick) 0.0 MiB; retention peak (exact) 0.0 MiB over 0 reservations, ceiling 785.7 MiB
+window 0: offered 10.00/s (due 6.70/s), completed 6.99/s; due->ready p50/p95/p99 9,181/52,562/97,916 ms, unfinished 25; main thread busy 0.85, process CPU 1.20 s/s; loop blocked 0.82; drift p95/max 350/11,486 ms; RSS max 3304.8 MiB
+ICM debug lines (93 session logs): index built 0; index evicted 0; index dropped 0; index thrash hold 0; index declined (full read) 0; recovery read retained 0; recovery read refused: ceiling 0; recovery read refused: per-read cap 0; recovery qualified from the floor 0; recovery not qualified (ordinary recovery) 0; floor planned 0; overflow phase entered 0; management cycle entered 0
+
+### fin1p200-burst-icm  (icm, conc-fin1p200-burst-icm)
+limits {"poolBudgetMb":null,"retentionCeilingMb":null}  prewarm - ms  wall 210,067 ms  CPU 1.32 s/s  peak RSS 3462.5 MiB  mainPlant none
+pool peak (20 ms tick) 11.1 MiB; retention peak (exact) 0.0 MiB over 0 reservations, ceiling 785.7 MiB
+window 0: offered 5.00/s (due 4.16/s), completed 4.74/s; due->ready p50/p95/p99 6,817/102,609/150,684 ms, unfinished 6; main thread busy 0.95, process CPU 1.33 s/s; loop blocked 0.77; drift p95/max 264/2,933 ms; RSS max 3462.5 MiB
+ICM debug lines (51 session logs): index built 2; index evicted 0; index dropped 2; index thrash hold 0; index declined (full read) 0; recovery read retained 0; recovery read refused: ceiling 0; recovery read refused: per-read cap 0; recovery qualified from the floor 0; recovery not qualified (ordinary recovery) 0; floor planned 0; overflow phase entered 0; management cycle entered 0
+
+### fin2-burst-icm  (icm, conc-fin2-burst-icm)
+limits {"poolBudgetMb":null,"retentionCeilingMb":null}  prewarm - ms  wall 210,076 ms  CPU 1.10 s/s  peak RSS 2901.3 MiB  mainPlant none
+pool peak (20 ms tick) 22.1 MiB; retention peak (exact) 0.0 MiB over 0 reservations, ceiling 785.7 MiB
+window 0: offered 5.00/s (due 1.72/s), completed 2.37/s; due->ready p50/p95/p99 92,807/126,561/136,572 ms, unfinished 13; main thread busy 0.77, process CPU 1.05 s/s; loop blocked 0.88; drift p95/max 401/11,823 ms; RSS max 2901.3 MiB
+ICM debug lines (51 session logs): index built 4; index evicted 0; index dropped 4; index thrash hold 0; index declined (full read) 0; recovery read retained 0; recovery read refused: ceiling 0; recovery read refused: per-read cap 0; recovery qualified from the floor 0; recovery not qualified (ordinary recovery) 0; floor planned 0; overflow phase entered 0; management cycle entered 0
+
+### fin2-p100-burst-icm-warm  (icm, conc-fin2-p100-burst-icm-warm)
+limits {"poolBudgetMb":null,"retentionCeilingMb":null}  prewarm - ms  wall 217,729 ms  CPU 1.03 s/s  peak RSS 5031.6 MiB  mainPlant none
+pool peak (20 ms tick) 35.9 MiB; retention peak (exact) 0.0 MiB over 0 reservations, ceiling 785.7 MiB
+window 0: offered 10.00/s (due 0.00/s), completed 0.82/s; due->ready p50/p95/p99 -/-/- ms, unfinished 0; main thread busy 0.78, process CPU 1.14 s/s; loop blocked 0.95; drift p95/max 432/28,987 ms; RSS max 5031.6 MiB
+  by turn kind: 
+ICM debug lines (101 session logs): index built 3; index evicted 0; index dropped 3; index thrash hold 0; index declined (full read) 0; recovery read retained 0; recovery read refused: ceiling 0; recovery read refused: per-read cap 0; recovery qualified from the floor 0; recovery not qualified (ordinary recovery) 0; floor planned 0; overflow phase entered 0; management cycle entered 0
+
+### fin2-p100-burst-noop-warm  (noop, conc-fin2-p100-burst-noop-warm)
+limits null  prewarm - ms  wall 210,349 ms  CPU 0.68 s/s  peak RSS 3142.0 MiB  mainPlant none
+pool peak (20 ms tick) 0.0 MiB; retention peak (exact) - over 0 reservations, ceiling -
+window 0: offered 10.00/s (due 1.51/s), completed 1.73/s; due->ready p50/p95/p99 109,938/133,743/168,492 ms, unfinished 39; main thread busy 0.54, process CPU 0.60 s/s; loop blocked 0.93; drift p95/max 143/31,730 ms; RSS max 3142.0 MiB
+
+### fin2-fx4-burst-noop-warm  (noop, conc-fin2-fx4-burst-noop-warm)
+limits null  prewarm - ms  wall 210,268 ms  CPU 0.80 s/s  peak RSS 2704.1 MiB  mainPlant none
+pool peak (20 ms tick) 0.0 MiB; retention peak (exact) - over 0 reservations, ceiling -
+window 0: offered 10.00/s (due 10.00/s), completed 9.82/s; due->ready p50/p95/p99 4,128/7,808/8,149 ms, unfinished 31; main thread busy 0.64, process CPU 0.78 s/s; loop blocked 0.46; drift p95/max 48/4,228 ms; RSS max 2704.1 MiB

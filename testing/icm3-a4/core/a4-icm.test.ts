@@ -114,10 +114,17 @@ const hookLog: { at: number; session: string; hook: string; ms: number }[] = []
 const hookErrors: { at: number; session: string; hook: string; ms: number; name?: string; message: string; stack: string }[] = []
 const ownsLog: { at: number; session: string; ms: number; answer?: unknown }[] = []
 // D3 timer fix: ICM's own hook promises timed to settlement, wrapped where ICM hands them to the plugin context.
-const ownLog: { at: number; session: string; hook: string; ms: number; rejected?: true; overlap?: number; afterReady?: true; afterEnd?: true; phantom?: true }[] = []
+const ownLog: { at: number; session: string; hook: string; ms: number; passes?: number; rejected?: true; overlap?: number; afterReady?: true; afterEnd?: true; phantom?: true }[] = []
 // D3 timer drain (recheck ff3edd5f section 5): own promises still in flight, so the run can report what was
 // outstanding when the measured program ended, what the plugin teardown drained, and anything forced.
 const pendingOwn = new Map<number, { hook: string; session: string; start: number; done: Promise<unknown> }>()
+// Final cold scope: event-loop passes spanned by each own hook. A setImmediate ticker runs only while an own hook is
+// pending and ticks once per pass, so `passes` counts the sequential loop passes a hook took (steps under load).
+// Opt-in (A4_PASSES=1): on an otherwise idle loop the ticker spins, which inflated a single cold request's time and
+// CPU by about half in claim #1964; keep it to saturated runs, where it adds one callback per pass.
+const passCounting = process.env.A4_PASSES === "1"
+let loopPasses = 0, passTicking = false
+const passTick = () => { loopPasses++; if (pendingOwn.size > 0) setImmediate(passTick); else passTicking = false }
 let ownSeq = 0, programEnd: number | undefined
 // Timer calibration plants (A4_OWN_PLANT), applied to ICM's own promise at the plugin boundary:
 //   late:<hook>:<ms>     the hook's promise settles <ms> after ICM's own result (completion after ready);
@@ -664,11 +671,12 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
         // `own.session.<event>`, beside the Core-waited `owner.<hook>` timers. Session ID from the first argument.
         const ownTimed = (name: string, fn: (...a: unknown[]) => unknown) => (...args: unknown[]) => {
           const sid = (args[0] as { sessionID?: string } | undefined)?.sessionID
-          const s = sid ? states.get(sid)?.active : undefined, start = now(), key = ++ownSeq
+          const s = sid ? states.get(sid)?.active : undefined, start = now(), key = ++ownSeq, passStart = loopPasses
+          if (passCounting && !passTicking) { passTicking = true; setImmediate(passTick) }
           const overlap = [...pendingOwn.values()].filter((p) => p.hook === name && p.session === (sid ?? "?")).length
           const settle = (rejected: boolean, phantom = false) => {
             const ms = now() - start
-            ownLog.push({ at: start, session: sid ?? "?", hook: name, ms, ...(rejected ? { rejected: true as const } : {}),
+            ownLog.push({ at: start, session: sid ?? "?", hook: name, ms, ...(passCounting ? { passes: loopPasses - passStart } : {}), ...(rejected ? { rejected: true as const } : {}),
               ...(overlap ? { overlap } : {}), ...(s?.ready !== undefined ? { afterReady: true as const } : {}),
               ...(programEnd !== undefined ? { afterEnd: true as const } : {}), ...(phantom ? { phantom: true as const } : {}) })
             if (s) { (s.own ??= {})[name] = (s.own[name] ?? 0) + ms; (s.timeline ??= []).push([`own.${name}`, Math.round(start - s.start), Math.round(ms)]) }
