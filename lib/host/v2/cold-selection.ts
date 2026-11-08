@@ -27,7 +27,7 @@ import { forkRegionCensus } from "./fork-regions"
 import { beginIcmApplication, type IcmV2Application } from "./state-commit"
 import { readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
 import { attemptMissed, createMissLedger, type MissLedger, type RowSource } from "./row-index"
-import { coldDecodeKey, offeredColdDecode, type ColdDecodeOffer } from "./cold-decode"
+import { coldDecodeKey, coldDecodeShareEnabled, offeredColdDecode, type ColdDecodeOffer } from "./cold-decode"
 
 /** Controlled missing/obsolete preparation evidence, never a successful empty selection. */
 export class IcmV2RestoreSelectionRefusal extends CorePreInstallRefusal {
@@ -210,12 +210,18 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
         const graphMs = performance.now() - decodeStart - historyMs
         // Gap Phase 2 G4-A: on a cold derive whose rows are D2's shared full read, offer the lifecycle restore that
         // follows private clones of both products, taken now, before this read-model installs or renders over them.
-        if (!ledger && !warm && options.coldFullRead && options.coldDecoded) {
-            const cloneStart = performance.now()
-            const products = structuredClone({ graph, history })
-            options.coldDecoded(facts.sessionID, offeredColdDecode({ graph, history }, { raw: bodies, key: coldDecodeKey(readable, handover, companions,
-                loaded.state.blockLabelHighWater, entries, readable.records), graph: products.graph, history: products.history,
-                decodeMs: { graph: graphMs, history: historyMs }, cloneMs: performance.now() - cloneStart }))
+        // Review c747e685 F1: the offer is optional. A failure to copy, key or hand it over (never the decodes above,
+        // which already succeeded) discards it; this derive and the restore continue as before G4-A.
+        if (!ledger && !warm && options.coldFullRead && options.coldDecoded && coldDecodeShareEnabled()) {
+            try {
+                const cloneStart = performance.now()
+                const products = structuredClone({ graph, history })
+                options.coldDecoded(facts.sessionID, offeredColdDecode({ graph, history }, { raw: bodies, key: coldDecodeKey(readable, handover, companions,
+                    loaded.state.blockLabelHighWater, entries, readable.records), graph: products.graph, history: products.history,
+                    decodeMs: { graph: graphMs, history: historyMs }, cloneMs: performance.now() - cloneStart }))
+            } catch (error) {
+                options.logger.forSession(facts.sessionID).debug("ICM cold decode not offered; the restore decodes", { error: String(error) })
+            }
         }
         current()
         state.outputAuthority = graph.graph

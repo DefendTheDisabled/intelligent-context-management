@@ -589,12 +589,20 @@ async function readOnce(
     let history: DecodedRecordHistory, policyGraph: RecordGraph
     const entries = projectedRecords.filter((entry) => !forkRegions.orphaned.has(entry.id))
     // Gap Phase 2 G4-A: a cold full read takes its derive's private decode, once, when every decode argument is equal.
-    const offered = !index && sharedDecode ? sharedDecode() : undefined
-    const keyStart = performance.now()
-    const shared = offered && matchColdDecode(offered, fullRows, coldDecodeKey(readable, handover, companions, ownerState.blockLabelHighWater, entries, entries))
-    if (offered && shared) logger.debug(shared.graph ? "ICM cold decode shared" : "ICM cold decode not shared", { graph: !!shared.graph,
-        history: !!shared.history, ...(shared.reason ? { reason: shared.reason } : {}), cloneMs: offered.cloneMs, keyMs: performance.now() - keyStart,
-        savedMs: (shared.graph ? offered.decodeMs.graph : 0) + (shared.history ? offered.decodeMs.history : 0) })
+    // Review c747e685 F1: taking and matching the offer is optional; a failure there decodes as before G4-A. Genuine
+    // codec refusals and the test guard below stay inside the decode's own boundary.
+    let shared: ReturnType<typeof matchColdDecode> | undefined
+    try {
+        const offered = !index && sharedDecode ? sharedDecode() : undefined
+        const keyStart = performance.now()
+        shared = offered && matchColdDecode(offered, fullRows, coldDecodeKey(readable, handover, companions, ownerState.blockLabelHighWater, entries, entries))
+        if (offered && shared) logger.debug(shared.graph ? "ICM cold decode shared" : "ICM cold decode not shared", { graph: !!shared.graph,
+            history: !!shared.history, ...(shared.reason ? { reason: shared.reason } : {}), cloneMs: offered.cloneMs, keyMs: performance.now() - keyStart,
+            savedMs: (shared.graph ? offered.decodeMs.graph : 0) + (shared.history ? offered.decodeMs.history : 0) })
+    } catch (error) {
+        shared = undefined
+        logger.debug("ICM cold decode not shared", { reason: "offer unavailable", error: String(error) })
+    }
     try {
         history = shared?.history ?? readRecordHistory(readable, mapped, ownerState.blockLabelHighWater, entries)
         policyGraph = shared?.graph ?? readPolicyRecordGraph(readable, mapped, ownerState.blockLabelHighWater, entries)

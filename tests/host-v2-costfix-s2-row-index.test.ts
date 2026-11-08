@@ -564,3 +564,37 @@ test("G5: a cold seed never evicts another index: with no room it declines at th
             m.dispose(); n.dispose()
         }
     }})
+
+test("G5 review c747e685 S2: a cold seed whose constructed size outgrows the remaining room declines without eviction (the measured-growth check)", async () => {
+    // Four 120-row indexes nearly fill the pool. The cold seed is ten large user rows: its per-row estimate fits the
+    // remaining room, its constructed size does not, and both are under the per-index cap (a quarter of the budget).
+    const s = store(history(120)), { make } = managers(s), bytes = await indexBytes(s)
+    // A large kept (non-content) field: the index keeps it, so it counts toward the constructed size.
+    const bigRows = [user("u0", 1), ...Array.from({ length: 9 }, (_, n) => ({ ...assistant(`big${n}`, n + 2), note: "x".repeat(4000) }))]
+    const big = store(bigRows), bigManagers = managers(big)
+    const probe = bigManagers.make(undefined, 1 << 30)
+    assert.ok(await built(probe, big.input("probe")))
+    const constructed = probe.stats().retainedBytes
+    probe.dispose()
+    const estimate = bigRows.length * ROW_INDEX_DEFAULTS.perRowEstimate
+    const remaining = Math.round((estimate + constructed) / 2), budget = 4 * bytes + remaining
+    assert.ok(estimate < remaining && remaining < constructed && constructed < budget / 4,
+        `test premise: estimate ${estimate} < remaining ${remaining} < constructed ${constructed} < cap ${budget / 4}`)
+    for (const evict of [false, true]) {
+        const pool = createRowIndexPool(budget), m = make(pool)
+        for (const id of ["c1", "c2", "c3", "c4"]) assert.ok(await built(m, s.input(id)))
+        const n = bigManagers.make(pool)
+        const published = await coldSeeded(n, big.input("grown"), { evict })
+        const evictions = m.stats().evictions + n.stats().evictions
+        if (!evict) {
+            assert.equal(published, false, "declines at the measured-growth check")
+            assert.equal(evictions, 0, "with no eviction")
+            assert.equal(n.stats().retainedBytes, 0, "and no reservation left")
+            for (const id of ["c1", "c2", "c3", "c4"]) assert.ok(m.entries(id), `${id} survives`)
+        } else {
+            assert.equal(published, true, "control: the evicting seed publishes")
+            assert.equal(evictions, 1, "by evicting one idle index")
+        }
+        m.dispose(); n.dispose()
+    }
+})

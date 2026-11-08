@@ -394,6 +394,9 @@ export interface RowIndexPoolMember {
     used(): number
     /** Idle published indexes (no action in flight, not building), never `except`. */
     idle(except?: string): { lastUsed: number; evict(): void }[]
+    /** Seeds still finishing (detached catch-up and publication), so a measurement can drain or report them
+     * (review c747e685 S1). Read-only: nothing waits on it in ICM. Absent in builds before gap Phase 2. */
+    finishing?(): Promise<void>[]
 }
 export function createRowIndexPool(budgetBytes: number, overheadBytes = 0): RowIndexPool {
     return { budgetBytes, members: new Set(), overheadBytes }
@@ -465,6 +468,7 @@ export function createRowIndex(options: {
         used,
         idle: (except) => [...sessions].filter(([id, entry]) => id !== except && entry.published && !entry.inflight && !entry.building)
             .map(([id, entry]) => ({ lastUsed: entry.lastUsed, evict: () => evict(id, entry) })),
+        finishing: () => [...sessions.values()].flatMap((entry) => entry.building ? [entry.building] : []),
     }
     pool.members.add(member)
     /** Bytes held by every member of the process pool. */

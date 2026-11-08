@@ -53,12 +53,14 @@ export function matchColdDecode(offer: ColdDecodeOffer | undefined, raw: readonl
 }
 
 let shareOff = false
-/** Test-only: decode in the restore as before G4-A (the control arm). */
+/** Test-only: G4-A off, as before it (the control arm): the derive copies and offers nothing, and the restore decodes. */
 export function setColdDecodeShareForTests(enabled: boolean): void {
     if (process.env.ICM_TEST_RAW_FREEZE !== "1") throw new Error("setColdDecodeShareForTests is test-only")
     shareOff = !enabled
 }
 let offerPlant: ((original: { graph: RecordGraph; history: DecodedRecordHistory }, offer: ColdDecodeOffer) => void) | undefined
+/** Whether the derive offers its decode (false only in the test control arm, review c747e685 S1). */
+export const coldDecodeShareEnabled = (): boolean => !shareOff
 /** Test-only: observe each offer beside the derive's own (uncloned) products, to prove private ownership. */
 export function plantColdDecodeOfferForTests(plant?: typeof offerPlant): void {
     if (process.env.ICM_TEST_RAW_FREEZE !== "1") throw new Error("plantColdDecodeOfferForTests is test-only")

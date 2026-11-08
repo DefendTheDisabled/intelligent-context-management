@@ -8,7 +8,9 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { V1_HOST_BINDING, V2_HOST_BINDING, setHostToolBinding } from "../lib/host/tool-binding"
 import { coldDecodeKey, matchColdDecode, plantColdDecodeOfferForTests, setColdDecodeShareForTests, type ColdDecodeOffer } from "../lib/host/v2/cold-decode"
-import { harness, type ServicesFixture } from "./host-v2-services-fixture"
+import { harness, id, type ServicesFixture } from "./host-v2-services-fixture"
+import { CoreRecordReadRefusal } from "../lib/host/v2/records/errors"
+import { SESSION, facts } from "../.c0/packages/core/test/acf/context/suite"
 import { compressed, rows } from "./host-v2-costfix-s2-scene"
 
 type Arm = "shared" | "updated" | "retired"
@@ -52,7 +54,7 @@ async function coldRestart(arm: Arm, before?: (h: ServicesFixture, sid: string) 
     handoff = true
     try { await h.prepare() } finally { h.logger.debug = debug }
     const decode = seen.find((entry) => /^ICM cold decode (shared|not shared)$/.test(entry.text))
-    return { h, sid, decode }
+    return { h, sid, decode, seen }
 }
 const restored = (h: ServicesFixture, sid: string) => {
     const state = h.services.getState(sid), entry = h.owner.sessions.get(sid as never)
@@ -72,7 +74,7 @@ test("gap G4-A: the lifecycle restore takes the cold derive's decode, and restor
         assert.equal(r.decode?.data.graph, true)
         assert.equal(r.h.calls.allBodies, 1, "D2: one full read")
         const c = await control("shared")
-        assert.equal(c.decode?.data.reason, "disabled", "calibration: the control decodes in the restore")
+        assert.equal(c.decode, undefined, "calibration: the control (G4-A off: no copy, no offer) decodes in the restore")
         assert.deepEqual(restored(r.h, r.sid), c.state, "the same restored graph, regions, evidence, revision and tool cache")
     } finally { await r.h.close(); setHostToolBinding(V1_HOST_BINDING) }
 })
@@ -151,4 +153,92 @@ test("gap G4-A unit: each decode argument is part of the key", () => {
     const partial = matchColdDecode(offer, raw, coldDecodeKey(view, null, [], 0, live, live))
     assert.equal(partial.graph, offer.graph); assert.equal(partial.history, undefined); assert.equal(partial.reason, "history applicable set")
     assert.equal(matchColdDecode(undefined, raw, key).reason, "no offer")
+})
+
+/** Review c747e685 F1: G4-A's optional copy fails only for the new two-field `{graph, history}` product copy. */
+function faultCopies(fail: boolean) {
+    const original = globalThis.structuredClone
+    const counted = { copies: 0 }
+    globalThis.structuredClone = ((value: any, options?: any) => {
+        if (value && typeof value === "object" && Object.keys(value).length === 2 && "graph" in value && "history" in value) {
+            counted.copies++
+            if (fail) throw new DOMException("review F1: optional G4 copy unavailable", "DataCloneError")
+        }
+        return original(value, options)
+    }) as typeof structuredClone
+    return { counted, restore: () => { globalThis.structuredClone = original } }
+}
+
+test("review F1: an optional G4-A copy fault discards the offer; the cold restore succeeds as without G4-A", async () => {
+    let fault: ReturnType<typeof faultCopies> | undefined
+    try {
+        const r = await coldRestart("shared", async () => { fault = faultCopies(true) })
+        try {
+            fault!.restore()
+            assert.equal(fault!.counted.copies, 1, "the optional copy was reached and failed")
+            assert.ok(r.h.owner.sessions.get(r.sid as never)?.policy, "the cold restore succeeded")
+            assert.ok(r.seen.some((entry) => entry.text === "ICM cold decode not offered; the restore decodes"), "discarded, with its reason")
+            assert.equal(r.decode, undefined, "no offer reached the restore, which decoded itself")
+            const c = await control("shared")
+            assert.deepEqual(restored(r.h, r.sid), c.state, "the restore equals the decode-only control")
+        } finally { await r.h.close() }
+    } finally { fault?.restore(); setHostToolBinding(V1_HOST_BINDING) }
+})
+
+test("review F1: a fault while taking or matching the offer decodes afresh; the cold restore succeeds", async () => {
+    plantColdDecodeOfferForTests((_original, offer) => {
+        ;(offer as any).key = new Proxy({}, { get() { throw new Error("review F1: offer key unreadable") } })
+    })
+    try {
+        const r = await coldRestart("shared")
+        try {
+            assert.ok(r.h.owner.sessions.get(r.sid as never)?.policy, "the cold restore succeeded")
+            const line = r.seen.find((entry) => entry.text === "ICM cold decode not shared")
+            assert.equal(line?.data?.reason, "offer unavailable")
+            const c = await control("shared")
+            assert.deepEqual(restored(r.h, r.sid), c.state)
+        } finally { await r.h.close() }
+    } finally { plantColdDecodeOfferForTests(undefined); setHostToolBinding(V1_HOST_BINDING) }
+})
+
+test("review F1: a genuine record-codec refusal still refuses (sharing on, with and without the copy fault)", async () => {
+    for (const fail of [false, true]) {
+        setHostToolBinding(V2_HOST_BINDING)
+        const h = await harness((config) => { config.tools.settings.appliedCallPlaceholders = true })
+        const fault = faultCopies(fail)
+        try {
+            await h.prepare()
+            const base = await h.core.domain.view(SESSION, { presented: false })
+            // M1b rejects this Core-valid block-label collision during graph certification (host-v2-driver-services).
+            const result = await h.core.domain.commit(SESSION, { base: base.revision, author: { kind: "operator" }, records: [
+                { id: "older_carrier", kind: "carrier", anchor: id("body"), text: "Predecessor summary", meta: { v: 2, kind: "legacy-compress", blockId: 1 } },
+                { id: "current_carrier", kind: "carrier", anchor: id("body"), text: "Successor summary", meta: { v: 2, kind: "legacy-compress", blockId: 2 } },
+                { id: "colliding_carrier", kind: "carrier", anchor: id("body"), text: "Independent colliding summary", meta: { v: 2, kind: "legacy-compress", blockId: 3 } },
+            ], supersede: [{ by: "current_carrier", ids: ["older_carrier"] }] } as any)
+            assert.equal(result.ok, true, JSON.stringify(result))
+            await assert.rejects(h.services.toolBridge.readPolicyView(SESSION), CoreRecordReadRefusal, `the full read's refusal propagates (fault ${fail})`)
+            h.services.forget(SESSION)
+            h.owner.sessions.clear()
+            const revision = (await h.core.domain.view(SESSION, { presented: false })).revision
+            const f = { ...facts(revision), reading: h.reading, notices: { requestOnly: "allow" as const, source: "user" as const },
+                capacity: { context: 1_000_000, input: 1_000_000, output: 32000, auto: false, ceiling: 968000 } }
+            await assert.rejects(h.services.prepareRestoreSelection(f as any), CoreRecordReadRefusal, `the derive's refusal propagates (fault ${fail})`)
+            assert.equal(fault.counted.copies, 0, "the refusal precedes the optional copy")
+        } finally { fault.restore(); await h.close(); setHostToolBinding(V1_HOST_BINDING) }
+    }
+})
+test("review c747e685 S1: with G4-A off the derive copies and offers nothing (the pre-G4-A cost baseline)", async () => {
+    let counter: ReturnType<typeof faultCopies> | undefined
+    setColdDecodeShareForTests(false)
+    try {
+        const r = await coldRestart("shared", async () => { counter = faultCopies(false) })
+        try {
+            counter!.restore()
+            assert.equal(counter!.counted.copies, 0, "no product copy")
+            assert.equal(r.decode, undefined, "no offer")
+        } finally { await r.h.close() }
+    } finally { counter?.restore(); setColdDecodeShareForTests(true); setHostToolBinding(V1_HOST_BINDING) }
+    // Control: on, the derive pays exactly one product copy.
+    const on = await coldRestart("shared", async () => { counter = faultCopies(false) })
+    try { counter!.restore(); assert.equal(counter!.counted.copies, 1) } finally { await on.h.close(); counter?.restore(); setHostToolBinding(V1_HOST_BINDING) }
 })
