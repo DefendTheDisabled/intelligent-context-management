@@ -20,6 +20,7 @@ import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-
 import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting"
 import { saveSessionState } from "./v1-sidecar-save"
+import { appliedSummaryPlaceholder } from "../lib/messages/active-representation"
 
 /**
  * The overflow arms' applier was v1's tier zero (`applyQueueOnOverflowPreflight`), removed from
@@ -222,7 +223,8 @@ describe("CP077 E1 — reverse-direction projection", () => {
 
     it("T-22 bound counter changes choose the smaller input and each resulting projection covers the request", async (t) => {
         const f = fixture(); highCapacity(f)
-        const authored = "a".repeat(64)
+        // CP-ctx-083: longer than the 78-character stub, yet fewer tokens than it under a tokenizer.
+        const authored = "a".repeat(96)
         await compress(f, authored); await execute(f)
         const identities = [
             { providerId: "cp077-unknown", modelId: "cp077-unknown-model", apiModelId: "cp077-unknown-model" },
@@ -256,7 +258,7 @@ describe("CP077 E1 — reverse-direction projection", () => {
             }
             const full = JSON.stringify(findTool(f.raw, "compress-call").state.input)
             const hypothetical = structuredClone(findTool(f.raw, "compress-call").state.input)
-            hypothetical.content.summary = "[Applied as block b1; summary text omitted]"
+            hypothetical.content.summary = appliedSummaryPlaceholder(1)
             const falls = counter.count(JSON.stringify(hypothetical)) < counter.count(full)
             assert.equal(falls, i !== 1, "both counter identities discriminate the borderline call")
             const view = render(f, f.raw)

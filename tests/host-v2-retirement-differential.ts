@@ -1867,7 +1867,7 @@ export async function returnedBConsumption(
         ledger.same(
             "B's historical application remains b1",
             (placeholder.value as any).content.summary,
-            "[Applied as block b1; summary text omitted]",
+            "[this text is a placeholder stub; this call's summary was applied as block b1]",
         )
 
         const compare = async (host: Fake, label: string, lo?: number) => {
