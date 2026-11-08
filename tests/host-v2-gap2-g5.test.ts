@@ -9,11 +9,13 @@ import { test } from "node:test"
 import { V1_HOST_BINDING, V2_HOST_BINDING, setHostToolBinding } from "../lib/host/tool-binding"
 import { setColdSeedForTests } from "../lib/host/v2/driver-services"
 import { plantSeedFaultForTests } from "../lib/host/v2/row-index"
+import { processColdAdmission } from "../lib/host/v2/cold-admission"
 import { harness, row, type ServicesFixture } from "./host-v2-services-fixture"
 import { compressed, managementRender, rows } from "./host-v2-costfix-s2-scene"
 import { observeManagementTools } from "../lib/host/v2/management-capabilities"
 
 type Gap = "none" | "insert-before-read" | "update-before-read" | "insert-after-read" | "reset-at-finish" | "drop-before-seed" | "fault" | "no-records" | "hold-finish"
+    | "contended-after-ticket"
 const readRow = (h: ServicesFixture) => h.core.drive.snapshot().rows.findLast((entry) =>
     (entry.message as any).content?.some((part: any) => part.type === "tool" && part.name === "read"))!
 const updateRead = (h: ServicesFixture, path: string) => {
@@ -29,6 +31,8 @@ const insert = (h: ServicesFixture, id: string) => h.core.drive.append(row(h.cor
 /** A session with records (or none), restarted cold. Returns the fixture after the cold preparation's seed settled. */
 async function coldRestart(gap: Gap = "none") {
     setHostToolBinding(V2_HOST_BINDING)
+    const waiter = () => {}
+    assert.equal(processColdAdmission().waiting.length, 0, "test premise: no cold preparation is waiting in this process")
     let cold = false, fullReads = 0, pulls = 0, captures = 0, allCaptures = 0
     let releaseFinish!: () => void
     const finishGate = new Promise<void>((resolve) => { releaseFinish = resolve })
@@ -42,6 +46,8 @@ async function coldRestart(gap: Gap = "none") {
             allCaptures++
             if (cold) {
                 captures++
+                // Option 1: another cold preparation starts waiting for a slot after this restore's ticket was minted.
+                if (captures === 1 && gap === "contended-after-ticket") processColdAdmission().waiting.push(waiter)
                 // Physically between the ticket's capture and the cold full read.
                 if (captures === 1 && gap === "insert-before-read") insert(h, "g5_before")
                 if (captures === 1 && gap === "update-before-read") updateRead(h, "g5-updated.ts")
@@ -77,7 +83,11 @@ async function coldRestart(gap: Gap = "none") {
     const index = h.services.rowIndex!, seed = index.seed
     index.seed = (...args) => { seedOptions = args[4]; return seed.apply(index, args) }
     cold = true
-    try { await h.prepare() } finally { cold = false; plantSeedFaultForTests(undefined) }
+    try { await h.prepare() } finally {
+        cold = false; plantSeedFaultForTests(undefined)
+        const queue = processColdAdmission(), at = queue.waiting.indexOf(waiter)
+        if (at >= 0) queue.waiting.splice(at, 1)
+    }
     if (gap !== "hold-finish") await h.services.rowIndex!.pending(sid as never)
     h.logger.debug = debug
     return { h, sid, seen, captures: () => captures, allCaptures: () => allCaptures, releaseFinish, seedOptions: () => seedOptions }
@@ -180,4 +190,27 @@ test("gap G5: the first management request while the cold seed is still finishin
         const c = await control()
         assert.deepEqual(first.messages, c.messages)
     } finally { r.releaseFinish(); await r.h.close(); setHostToolBinding(V1_HOST_BINDING) }
+})
+test("gap G5 option 1: a cold restore does not seed while another cold preparation waits for a slot; its first management request seeds as before", async () => {
+    const r = await coldRestart("contended-after-ticket")
+    try {
+        assert.equal(r.h.services.rowIndex!.published(r.sid as never), false, "no seed under contention")
+        assert.equal(r.h.services.rowIndex!.pending(r.sid as never), undefined, "and none finishing")
+        const reason = r.seen.find((entry) => entry.text === "ICM row index not seeded at cold restore; cold admission is contended")
+        assert.equal(reason?.data?.waiting, 1, "decided at the seed, after the ticket was minted")
+        assert.equal(processColdAdmission().waiting.length, 0, "the test's waiter is gone")
+        // The first management request reads in full and seeds, as without G5; its output is the control's.
+        const first = await firstManagement(r.h)
+        assert.ok(first.fullReads > 0, "the first management request takes the full read")
+        assert.equal(r.h.services.rowIndex!.published(r.sid as never), true, "and seeds the index")
+        const c = await control()
+        assert.deepEqual(first.messages, c.messages)
+    } finally { await r.h.close(); setHostToolBinding(V1_HOST_BINDING) }
+    // Control: uncontended, the same restore seeds (the positive test above, restated with the queue checked).
+    const u = await coldRestart("none")
+    try {
+        assert.equal(processColdAdmission().waiting.length, 0)
+        assert.equal(u.h.services.rowIndex!.published(u.sid as never), true, "uncontended: the cold restore seeds")
+        assert.equal(u.seen.some((entry) => /cold admission is contended/.test(entry.text)), false)
+    } finally { await u.h.close(); setHostToolBinding(V1_HOST_BINDING) }
 })
