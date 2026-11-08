@@ -59,7 +59,7 @@ test("survival: inside the waiting share, project waits for the preparation and 
     const input = h.input()
     markIcmHookStart(input, performance.now() + 60_000) // the share cannot expire before the release below
     let answered = false
-    const raced = h.accounting.project(input).then((answer) => { answered = true; return answer })
+    const raced = Promise.resolve(h.accounting.project(input)).then((answer) => { answered = true; return answer })
     await new Promise((resolve) => setTimeout(resolve, 20))
     assert.equal(answered, false, "project waits while the preparation reads its reading")
     h.release(); const figure = await raced; await preparing
@@ -285,12 +285,12 @@ test(`survival F3: completing after its request was projected, the preparation $
 // answered whole as sent (never thrown into Core), still without touching the replacement.
 test("survival F4: a projection whose preparation was replaced while it waited answers whole without touching the replacement", async () => {
     const h = await heldReading()
-    const oldPreparation = h.accounting.preRender(h.t.f)
+    const oldPreparation = Promise.resolve(h.accounting.preRender(h.t.f))
     const preparationRefusal = assert.rejects(oldPreparation, /superseded/)
     await h.inside
     const oldInput = { ...h.input(), assistantMessageID: id("old") }
     markIcmHookStart(oldInput, performance.now() + 60_000) // waits until its preparation ends
-    const projectRefusal = h.accounting.project(oldInput).then((late) =>
+    const projectRefusal = Promise.resolve(h.accounting.project(oldInput)).then((late) =>
         assert.ok(late.figure > 0, "the superseded projection is counted whole, never 0 or a throw"))
     await new Promise((resolve) => setTimeout(resolve, 10))
     await h.accounting.preRender(h.t.f)

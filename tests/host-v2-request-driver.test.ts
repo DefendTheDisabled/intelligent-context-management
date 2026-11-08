@@ -755,7 +755,7 @@ test("M2b first sight: a projection counter failure does not erase already-obser
     await h.run("msg_open")
     const step = await h.run("msg_seen", { deferPrepared: true })
     h.rejectProjection()
-    await assert.rejects(h.driver.hooks.project(step.project), /counter failed/)
+    await assert.rejects(Promise.resolve(h.driver.hooks.project(step.project)), /counter failed/)
     await h.driver.hooks.prepared(step.prepared)
     assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, "msg_seen")
 })
@@ -947,7 +947,7 @@ test("M2b context admission: missing bookkeeping skips capture without failing t
     await assert.doesNotReject(h.driver.context({ ...event, sessionID: "ses_foreign" as any }))
     const foreignFacts = { ...h.f, sessionID: "ses_foreign" as any }
     h.driver.observeFacts(foreignFacts)
-    await assert.doesNotReject(h.driver.hooks.preRender(foreignFacts))
+    await assert.doesNotReject(Promise.resolve(h.driver.hooks.preRender(foreignFacts)))
     setAside(h) // a set-aside entry has no policy: the driver skips it silently, like an unknown session
     await assert.doesNotReject(h.driver.context(event))
     assert.deepEqual(h.counts(), { captures: 0, writes: 0, warnings: 0 })
@@ -1385,7 +1385,7 @@ test("M2b prepared (cost fix D3): the real prepared hook neither serializes nor 
         return new Promise<void>(() => {}) // a publisher that never finishes
     }
     const outcome = await Promise.race([
-        h.driver.hooks.prepared(a.prepared).then(() => "returned"),
+        Promise.resolve(h.driver.hooks.prepared(a.prepared)).then(() => "returned"),
         new Promise((resolve) => setTimeout(() => resolve("blocked"), 2000)),
     ])
     assert.equal(outcome, "returned", "prepared does not await the snapshot")
@@ -1403,7 +1403,7 @@ test("M2b prepared (cost fix D3): serialization never runs inside the hook's own
     let settled = false, serializedInsideWait: boolean | undefined
     ;(h.log as any).savePreparedRequest = (_id: string, _request: unknown) =>
         new Promise<void>((resolve) => setImmediate(resolve)).then(() => { serializedInsideWait = !settled })
-    await h.driver.hooks.prepared(a.prepared).then(() => { settled = true })
+    await Promise.resolve(h.driver.hooks.prepared(a.prepared)).then(() => { settled = true })
     await new Promise<void>((resolve) => setTimeout(resolve, 20))
     assert.equal(serializedInsideWait, false, "the snapshot is serialized only after the hook settled")
 })
@@ -1514,7 +1514,7 @@ test("M2b snapshot entry: accounting failure cannot postpone serialization beyon
     h.config.snapshots = "all"
     const step = await h.run("msg_early_snapshot", { deferPrepared: true })
     await h.driver.hooks.project(step.project)
-    await assert.rejects(h.driver.hooks.prepared(step.prepared), /prepared accounting failed/)
+    await assert.rejects(Promise.resolve(h.driver.hooks.prepared(step.prepared)), /prepared accounting failed/)
     assert.equal(h.snapshots.length, 1)
     assert.equal(h.snapshots[0], step.request)
     assert.deepEqual(Object.keys(h.entry.preparedPopulation!).sort(), [
@@ -1582,7 +1582,7 @@ test("M2b first sight incremental: no pending opener scans nothing; an anchor bo
     await h.driver.hooks.prepared({ ...step.prepared, request: shown })
     assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, "msg_probe_seen")
     sources.get = () => assert.fail("no pending opener must not walk a request")
-    await assert.doesNotReject(h.driver.hooks.project({ ...step.project, request: shown, sources }))
+    await assert.doesNotReject(Promise.resolve(h.driver.hooks.project({ ...step.project, request: shown, sources })))
 })
 
 test("M2b anchor: a newer durable anchor supersedes a dropped older fact", async () => {
@@ -1917,7 +1917,7 @@ test("CP-ctx-081 T-12: project never ran gives figure none; a count that throws 
     assert.equal(h.snapshotCaptures[0].sources, undefined)
     const failing = await h.run("msg_snap_failcount", { deferPrepared: true })
     h.rejectProjection()
-    await assert.rejects(h.driver.hooks.project(failing.project), /counter failed/)
+    await assert.rejects(Promise.resolve(h.driver.hooks.project(failing.project)), /counter failed/)
     await h.driver.hooks.prepared(failing.prepared)
     assert.deepEqual(h.snapshotCaptures[1].header.figure, { state: "failed" })
     assert.notEqual(h.snapshotCaptures[1].facts, null, "facts recorded before the count")

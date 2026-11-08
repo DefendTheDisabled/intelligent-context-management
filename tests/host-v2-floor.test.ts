@@ -2238,7 +2238,7 @@ test("R81 lifecycle before pending Y publishes nothing; first real preparation s
     const { t, accepted } = await normalizedAcceptedFixture()
     const h = await servicesHarness((config) => Object.assign(config, t.c), { snapshot: t.core.drive.snapshot(), reading: t.f().reading })
     try {
-        await assert.rejects(h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION }), /normalization must settle/)
+        await assert.rejects(Promise.resolve(h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })), /normalization must settle/)
         assert.equal(h.owner.sessions.has(SESSION), false)
         assert.equal(h.core.drive.snapshot().commits.some((c) => (c.delta as any)?.correctsRevision === accepted.revision), false)
         await h.prepare(t.f().reading)
@@ -2484,7 +2484,7 @@ test("R81 floor receipt read must reserve settlement before its first await, not
         commit: (...args) => { writes++; return t.core.domain.commit(...args) },
     }
     const floor = createIcmV2Floor({ ...t.accounting, context, getSlot: () => t.slot, config: t.c, logger: { debug() {}, info() {} } as any })
-    const normalizing = floor.preRender({ ...t.f(), revision: storedView.revision }).then(() => undefined, (error) => error)
+    const normalizing = Promise.resolve(floor.preRender({ ...t.f(), revision: storedView.revision })).then(() => undefined, (error) => error)
     await reading
     const loaded = await loadIcmV2State(t.core.domain, SESSION, storedView)
     try {

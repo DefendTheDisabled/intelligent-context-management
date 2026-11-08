@@ -153,7 +153,7 @@ function probeViews(t: Awaited<ReturnType<typeof setup>>) {
         if (active) seen.push(t.accounting.request(t.slot)?.view)
         return original
     } })
-    return { seen, run: async <T>(work: () => Promise<T>) => { active = true; try { return await work() } finally { active = false } } }
+    return { seen, run: async <T>(work: () => T | Promise<T>) => { active = true; try { return await work() } finally { active = false } } }
 }
 
 test("1a one view: an ordinary projection binds and prices on the view it builds once", async () => {

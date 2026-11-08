@@ -11,6 +11,7 @@ import { icmLabelTemplate, commitLabelTemplate } from "./labels"
 import type {
     ContextDomain,
     OwnerHooks,
+    OwnsFacts,
     PreRenderFacts,
     RegisterInput,
     View,
@@ -119,15 +120,14 @@ export function createIcmV2Owner(
         if (!(error instanceof IcmV2ReadinessDeclined)) throw error
         options.log("ICM hook deferred behind its own application", { sessionID, hook, reason: error.message })
     }
-    const owns = async (sessionID: Session.ID, agent: Agent.ID, _model: Model.Ref) => {
-        // Pure ownership predicate. Core owns handover/foreign-owner gating;
-        // restoring here would create a negative-cache hazard and partial entry.
-        if (!agent || !disabled.includes(agent)) return true
-        const isSubAgent = await isSubagent(sessionID)
-        // v1 exempts configured names only for subagents, not a primary switched to that name.
-        if (isSubAgent && disabled.includes(agent)) return false
-        return true
-    }
+    // Pure, synchronous ownership predicate: a plain boolean, never a promise, so Core can
+    // answer within its budget even when the loop is busy. Core owns handover/foreign-owner
+    // gating; restoring here would create a negative-cache hazard and partial entry.
+    // v1 exempts configured names only for subagents, not a primary switched to that name;
+    // Core supplies the immutable parentage, so no lookup is needed. Total: a throw would leave a
+    // fresh session gated on every load, so absent facts (a Core before Q-AS) count as a primary.
+    const owns = (_sessionID: Session.ID, agent: Agent.ID, _model: Model.Ref, facts: OwnsFacts): boolean =>
+        !agent || !disabled.includes(agent) || facts?.parentID === undefined
     const hooks: OwnerHooks = {
         preRender: (facts) => {
             const started = performance.now()

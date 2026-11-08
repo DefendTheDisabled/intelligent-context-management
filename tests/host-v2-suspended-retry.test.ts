@@ -29,7 +29,7 @@ test(`N-1 a suspended application ${withLifecycle ? "with an owed lifecycle reac
         if (withLifecycle) {
             // D4: the reaction declines while the write is suspended, but the hook returns normally: the
             // reaction stays owed for the retry after settlement, and Core never sees a failed owner.
-            await assert.doesNotReject(h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION }),
+            await assert.doesNotReject(Promise.resolve(h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })),
                 "a reaction declined only for readiness does not fail the hook")
             assert.equal(entry.reconcilePending, true, "the declined reaction is owed, not lost")
         }
@@ -80,7 +80,7 @@ for (const event of [false, true]) test(`G-2 Core-normalized floor batch before 
         assert.equal(icmApplication(h.entry()), undefined, "floor acceptance precedes ICM's receipt observer")
         if (event) {
             // D4: declined on the outstanding normalization, owed, and returned normally.
-            await assert.doesNotReject(h.runtime.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: h.sid } as any))
+            await assert.doesNotReject(Promise.resolve(h.runtime.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: h.sid } as any)))
             assert.equal(h.entry().reconcilePending, true)
             assert.ok(h.logs.some((log) => log.message === "ICM hook deferred behind its own application" &&
                 /normalization must settle before a lifecycle writer/.test(log.data?.reason)), "the decline is the normalization's")

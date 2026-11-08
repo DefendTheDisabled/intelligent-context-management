@@ -231,18 +231,24 @@ export type LifecycleEvent =
     | { readonly type: "retired"; readonly sessionID: Session.ID; readonly ids: readonly string[]; readonly reason: "content-changed" }
     | { readonly type: "import"; readonly sessionID: Session.ID; readonly revision: Revision }
     | { readonly type: "reconcile"; readonly sessionID: Session.ID }
+/** Core awaits a hook or takes its plain value; ICM's own hooks are async and every ICM caller awaits them. */
 export interface OwnerHooks {
-    readonly preRender: (facts: PreRenderFacts) => Promise<void>
-    readonly project: (input: ProjectInput) => Promise<{ readonly figure: number; readonly overTrigger: boolean }>
-    readonly floor: (input: FloorInput) => Promise<FloorResult>
-    readonly prepared: (input: PreparedInput) => Promise<void>
-    readonly lifecycle: (event: LifecycleEvent) => Promise<void>
+    readonly preRender: (facts: PreRenderFacts) => void | Promise<void>
+    readonly project: (input: ProjectInput) =>
+        { readonly figure: number; readonly overTrigger: boolean } | Promise<{ readonly figure: number; readonly overTrigger: boolean }>
+    readonly floor: (input: FloorInput) => FloorResult | Promise<FloorResult>
+    readonly prepared: (input: PreparedInput) => void | Promise<void>
+    readonly lifecycle: (event: LifecycleEvent) => void | Promise<void>
+}
+/** parentID is the session's parent, undefined for a top-level session. It is immutable. */
+export interface OwnsFacts {
+    readonly parentID: Session.ID | undefined
 }
 export interface RegisterInput {
     readonly owner: string
     readonly api: number
     readonly requires?: readonly string[]
-    readonly owns: (session: Session.ID, agent: Agent.ID, model: Model.Ref) => Promise<boolean>
+    readonly owns: (session: Session.ID, agent: Agent.ID, model: Model.Ref, facts: OwnsFacts) => boolean | Promise<boolean>
     readonly labels?: LabelTemplate | null
     readonly hooks: OwnerHooks
 }
