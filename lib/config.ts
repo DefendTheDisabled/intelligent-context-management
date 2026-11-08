@@ -207,15 +207,19 @@ export interface HostAgentPermissions {
 export type MemoryLimit = "auto" | number
 
 const MEMORY_MiB = 1024 * 1024
-/** fix4: "auto" is a fixed fraction of total RAM, clamped; it does not follow free memory or session count. */
-export const MEMORY_LIMIT_AUTO = { percent: 1, minBytes: 256 * MEMORY_MiB, maxBytes: 2048 * MEMORY_MiB } as const
+/** fix4: "auto" is a fixed fraction of total RAM, clamped; it does not follow free memory or session count.
+ * Gap Phase 2 re-measure (outer 1d2c289 section 7): 1.25%, not 1%. The 100-session management mix peaked at 627 MiB
+ * of index pool with 26 evictions under 1% (628.5 MiB here), against 746 MiB unbounded; 1.25% (786 MiB here) holds it.
+ * The one rule serves both limits: the recovery-retention ceiling peaked at 111 MiB, and a ceiling reserves nothing. */
+export const MEMORY_LIMIT_AUTO = { percent: 1.25, minBytes: 256 * MEMORY_MiB, maxBytes: 2048 * MEMORY_MiB } as const
 /** fix4: the smallest explicit limit, so a figure meant as MiB is not silently taken as bytes. */
 export const MEMORY_LIMIT_MIN_BYTES = MEMORY_MiB
 
-/** fix4: a configured memory limit in bytes. "auto" is 1% of total RAM, clamped to 256 MiB-2 GiB. */
+/** fix4: a configured memory limit in bytes. "auto" is 1.25% of total RAM, clamped to 256 MiB-2 GiB. */
 export function memoryLimitBytes(limit: MemoryLimit | undefined, totalBytes = totalmem()): number {
     if (typeof limit === "number") return limit
-    // Divided, not multiplied by 0.01, so an exact boundary (25 GiB, 200 GiB) is not one byte short.
+    // Multiplied by 1.25 (5/4, exact in binary) and divided by 100, not multiplied by 0.0125, so an exact boundary
+    // (20 GiB, 160 GiB) is not one byte short.
     const share = Math.floor(((Number.isFinite(totalBytes) ? totalBytes : 0) * MEMORY_LIMIT_AUTO.percent) / 100)
     return Math.min(MEMORY_LIMIT_AUTO.maxBytes, Math.max(MEMORY_LIMIT_AUTO.minBytes, share))
 }
