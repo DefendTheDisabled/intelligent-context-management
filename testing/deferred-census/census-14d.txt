@@ -1,0 +1,11 @@
+{"days":14,"sinceIso":"2026-10-25T18:28:30.748Z","at":"2026-11-08T18:30:14.831Z","scanned":1958,"ms":104082}
+class           sessions sidecar staged executed graph outputs applied withheld cheap(no-applied,no-withheld,sidecar)
+all a <100          1472    1458    108      108    65    1458     108        0   1350  rows 47327 cheapRows 40279 85.1%
+all b 100-999        415     415    292      290   269     415     290        0    125  rows 104258 cheapRows 17782 17.1%
+all c 1K-4.9K         38      38     38       38    38      38      38        0      0  rows 73319 cheapRows 0 0.0%
+pri a <100            23      12      0        0     0      12       0        0     12  rows 162 cheapRows 139 85.8%
+pri b 100-999         12      12      9        9     9      12       9        0      3  rows 5472 cheapRows 460 8.4%
+pri c 1K-4.9K         14      14     14       14    14      14      14        0      0  rows 30006 cheapRows 0 0.0%
+sub a <100          1449    1446    108      108    65    1446     108        0   1338  rows 47165 cheapRows 40140 85.1%
+sub b 100-999        403     403    283      281   260     403     281        0    122  rows 98786 cheapRows 17322 17.5%
+sub c 1K-4.9K         24      24     24       24    24      24      24        0      0  rows 43313 cheapRows 0 0.0%
