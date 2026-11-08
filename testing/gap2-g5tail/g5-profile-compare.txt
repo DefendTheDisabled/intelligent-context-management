@@ -1,0 +1,58 @@
+G5 on: sampled 10695.5 icm 7750 (72%)  | G5 off: sampled 11036 icm 8577.5 (78%)
+ICM inclusive, ms: on / off / diff
+     0   2817  -2817  (anon) lib/host/v2/accounting.ts:52535 ({ view, result } = unestablished(slot, input));
+     0   2765  -2765  completeView lib/host/v2/accounting.ts:52335 const projection = forecastView(valuation, view, counter, request, tru
+     0   2765  -2765  unestablished lib/host/v2/accounting.ts:52431 return { view, result: completeView(valuation, view, resolveStepOverfl
+     0   2758  -2758  countBatch lib/token-utils.ts:21244 countBatch: (texts) => Math.ceil(estimateTokensBatch(texts) * factor),
+    10   2764  -2754  estimateCurrentProjection lib/messages/overflow-protection.ts:24024 } = estimatePostReadingGrowthForOverflow(state, messages, compressionO
+    12   2765  -2753  projectOverflow lib/messages/overflow-protection.ts:23963 const components = estimateCurrentProjection(state, messages, compress
+     9   2758  -2749  tryCountBatch lib/messages/overflow-currency.ts:23637 const value = counter.countBatch(texts);
+     9   2758  -2749  estimatePostReadingGrowthForOverflow lib/messages/overflow-protection.ts:24084 const counted = tryCountBatch(counter, contents);
+     0   2747  -2747  countLegacyBody lib/accounting/legacy-body-counter.ts:19175 return (legacyTokenizer ??= getTokenizer()).encode(text.normalize("NFK
+   123   2860  -2737  projectRequest lib/host/v2/accounting.ts:52507 const projectRequest = async (slot, prep, input) => {
+   123   2860  -2737  (anon) lib/host/v2/accounting.ts:52495 return await projectRequest(slot, prep, input);
+     0   2716  -2716  encode@tiktoken_bg.cjs:231
+  1484      0   1484  (anon) lib/host/v2/driver-services.ts:56293 const raw = await context.bodies(id, undefined, { presented: false });
+     0   1316  -1316  (anon) lib/host/v2/driver-services.ts:56292 }
+   594    190    404  (anon) lib/host/v2/policy-event.ts:49003 return async (sessionID, entry, accumulationAnchor) => {
+   594    190    404  (anon) lib/host/v2/request-driver.ts:48431 const saved = await options.persist(sessionID, entry, pendingAnchor.ge
+   594    190    404  persistParts lib/host/v2/request-driver.ts:48421 const persistParts = async (sessionID, entry, state, parts) => {
+   594    190    404  (anon) lib/host/v2/request-driver.ts:48563 if (!await persistParts(event.sessionID, entry, state, parts))
+   593    190    403  (anon) lib/host/v2/policy-event.ts:49068 const view = await core.view(sessionID, { presented: false, boundary: 
+   399      0    399  seed lib/host/v2/row-index.ts:44391 construct(sessionID, entry, ticket, raw, view, options?.evict === fals
+   399      0    399  coldSeed lib/host/v2/driver-services.ts:56345 rows.seed(id, pending.raw ?? raw, unscoped, pending.ticket, { evict: f
+   399      0    399  readOnce lib/host/v2/policy-view.ts:47941 seed?.(raw, unscoped);
+   339      0    339  entryFor lib/host/v2/row-index.ts:44310 const built = rowIndexEntry(row, seq);
+   339      0    339  construct lib/host/v2/row-index.ts:44421 const built = entryFor(row, seq);
+   225      0    225  rowIndexEntry lib/host/v2/row-index.ts:44159 const bytes = Math.round(1.25 * (1.5 * JSON.stringify(skeleton).length
+   137     28    109  (anon) lib/logger.ts:4135 serialized = encodeSnapshot(capture, request);
+   479    398     81  materializeCandidateActiveTable lib/state/output-authority-candidate-render.ts:20041 table.set(callID, materializeCandidateTarget(snapshot, callID, fingerp
+   582    504     78  (anon) lib/host/v2/assembly.ts:50419 await callback();
+   582    504     78  (anon) lib/host/v2/assembly.ts:50417 const job = previous.catch(() => {}).then(async () => {
+   398    324     74  readOnce lib/host/v2/policy-view.ts:48114 applyManagement(target, logger, renderConfig, messages, {
+self (all frames) on:
+1777 values@?:4294967295
+1376 parse@?:4294967295
+671 structuredClone@?:4294967295
+551 stringify@?:4294967295
+283 all@?:4294967295
+203 forEach@?:1
+202 Map@?:4294967295
+165 hasPropertySignature@SchemaAST.js:1921
+122 buildRawMessageIndexFresh@server.js:17741
+114 getCallerFile@server.js:4023
+108 jsFunctionIsDeepStrictEqual@?:4294967295
+105 map@?:1
+self (all frames) off:
+1640 values@?:4294967295
+1607 .wasm-function[13]@?:4294967295
+1215 parse@?:4294967295
+535 structuredClone@?:4294967295
+370 .wasm-function[8]@?:4294967295
+218 .wasm-function[781]@?:4294967295
+189 Map@?:4294967295
+185 stringify@?:4294967295
+181 all@?:4294967295
+173 .wasm-function[49]@?:4294967295
+152 forEach@?:1
+142 hasPropertySignature@SchemaAST.js:1921

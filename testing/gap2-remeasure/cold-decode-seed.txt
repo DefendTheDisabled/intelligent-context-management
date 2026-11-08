@@ -1,0 +1,6 @@
+Cold decode sharing (G4-A) and cold index seeding (G5), from the gate and cold runs' debug logs (28 session logs)
+  22 shared
+  g20k: n=11 decode saved mean 224 ms; clone 40.9 ms; key 6.9 ms
+  g5k: n=11 decode saved mean 63.3 ms; clone 11.1 ms; key 2.5 ms
+  seeds g20k: n=14 constructMs min/median/max 88/97/146; total ms median 150
+  seeds g5k: n=14 constructMs min/median/max 23/25/28; total ms median 40

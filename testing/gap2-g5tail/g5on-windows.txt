@@ -1,0 +1,72 @@
+--- window 12s: sampled 3924 icm 3469
+    814  (anon) lib/host/v2/driver-services.ts:56293 const raw = await context.bodies(id, undefined, { presented: false });
+  307.5  (anon) lib/host/v2/assembly.ts:50419 await callback();
+  307.5  (anon) lib/host/v2/assembly.ts:50417 const job = previous.catch(() => {}).then(async () => {
+    226  materializeCandidateActiveTable lib/state/output-authority-candidate-render.ts:20041 table.set(callID, materializeCandidateTarget(snapshot, callID, fingerprintOrdere
+  219.5  run lib/host/v2/applied-calls.ts:49929 async run(facts, slot, phase, run, state, census) {
+  205.5  seed lib/host/v2/row-index.ts:44391 construct(sessionID, entry, ticket, raw, view, options?.evict === false ? fits :
+  205.5  coldSeed lib/host/v2/driver-services.ts:56345 rows.seed(id, pending.raw ?? raw, unscoped, pending.ticket, { evict: false });
+  205.5  readOnce lib/host/v2/policy-view.ts:47941 seed?.(raw, unscoped);
+  201.5  (anon) lib/host/v2/cold-selection.ts:55116 applyManagement(state, logger, { ...config, tools: {
+  200.5  (anon) lib/host/v2/cold-selection.ts:55089 const graph = readPolicyRecordGraph(readable, mapped, loaded.state.blockLabelHig
+  190.5  readOnce lib/host/v2/policy-view.ts:48114 applyManagement(target, logger, renderConfig, messages, {
+  187.5  (anon) lib/host/v2/cold-selection.ts:55215 prepared = await options.context.view(facts.sessionID, { presented: false, bound
+  187.5  (anon) lib/host/v2/cold-selection.ts:55211 next.job = (async () => {
+  187.5  prepare lib/host/v2/cold-selection.ts:55233 })();
+  187.5  (anon) lib/host/v2/assembly.ts:50477 await services.prepareRestoreSelection?.(facts);
+  187.5  (anon) lib/host/v2/assembly.ts:50476 return queueAppliedPreparation(facts, async () => {
+    181  readRecordHistory lib/host/v2/records/read.ts:47482 return decodeRecordFacts(view, mapped, highWater, view.records, "history", appli
+    181  (anon) lib/host/v2/cold-selection.ts:55087 const history = readRecordHistory(readable, mapped, loaded.state.blockLabelHighW
+    179  entryFor lib/host/v2/row-index.ts:44310 const built = rowIndexEntry(row, seq);
+    179  construct lib/host/v2/row-index.ts:44421 const built = entryFor(row, seq);
+  158.5  applyManagement lib/messages/apply-management.ts:29074 const active = unwithheld && state.overflowWithheldCallIds.size === 0 ? unwithhe
+  144.5  materializeCandidateTarget lib/state/output-authority-candidate-render.ts:20046 return materializeWithSelection({
+  self all: 725 values, 571 parse, 307.5 structuredClone, 158.5 stringify, 89.5 forEach, 88.5 Map, 72.5 buildRawMessageIndexFresh, 53 getCallerFile
+--- window 27s: sampled 3223 icm 1165.5
+  464.5  (anon) lib/host/v2/policy-event.ts:49003 return async (sessionID, entry, accumulationAnchor) => {
+  464.5  (anon) lib/host/v2/request-driver.ts:48431 const saved = await options.persist(sessionID, entry, pendingAnchor.get(entry)?.
+  464.5  persistParts lib/host/v2/request-driver.ts:48421 const persistParts = async (sessionID, entry, state, parts) => {
+  464.5  (anon) lib/host/v2/request-driver.ts:48563 if (!await persistParts(event.sessionID, entry, state, parts))
+    464  (anon) lib/host/v2/policy-event.ts:49068 const view = await core.view(sessionID, { presented: false, boundary: "latest" }
+  136.5  (anon) lib/logger.ts:4135 serialized = encodeSnapshot(capture, request);
+   76.5  projectRequest lib/host/v2/accounting.ts:52507 const projectRequest = async (slot, prep, input) => {
+   76.5  (anon) lib/host/v2/accounting.ts:52495 return await projectRequest(slot, prep, input);
+     68  (anon) lib/host/v2/accounting.ts:52540 const bound = adapt(slot, prep, input.request, input.sources, true);
+   50.5  (anon) lib/host/v2/accounting.ts:52655 const result = await kernel(slot, prep, await counting(slot, prep, request, unde
+   43.5  counting lib/host/v2/accounting.ts:52440 const counting = async (slot, prep, request, sources, transport, current) => {
+   43.5  policyFigure lib/host/v2/accounting.ts:52649 const policyFigure = async (sessionID, request) => {
+   43.5  (anon) lib/host/v2/driver-services.ts:56632 return await kernel.policyFigure(event.sessionID, {
+   43.5  captureFigure lib/host/v2/driver-services.ts:56630 const captureFigure = async (event) => {
+   43.5  reconcile lib/host/v2/driver-services.ts:56919 const figure = await captureFigure(event);
+   43.5  reconcile lib/host/v2/driver-services.ts:56916 async reconcile(event, facts, entry, observation) {
+     41  (anon) lib/host/v2/request-driver.ts:48259 policy.requestContext.store = async (input) => {
+     41  storePreparedNotice lib/messages/stored-notices.ts:31700 const result = await store({
+     41  storePreparedNotice lib/messages/stored-notices.ts:31689 async function storePreparedNotice(state, notice, logger) {
+     41  (anon) lib/host/v2/request-driver.ts:48279 await storePreparedNotice(policy, notice, logger(id));
+     41  store lib/host/v2/request-driver.ts:48255 const store = async (id, entry, notice) => {
+     41  (anon) lib/host/v2/request-driver.ts:48558 await store(event.sessionID, entry, part.notice);
+  self all: 443 values, 339.5 parse, 282.5 all, 249 stringify, 63.5 hasPropertySignature, 54 map, 47 Map, 44 forEach
+--- window 42s: sampled 3548.5 icm 3115.5
+    670  (anon) lib/host/v2/driver-services.ts:56293 const raw = await context.bodies(id, undefined, { presented: false });
+    262  (anon) lib/host/v2/assembly.ts:50419 await callback();
+    262  (anon) lib/host/v2/assembly.ts:50417 const job = previous.catch(() => {}).then(async () => {
+  224.5  materializeCandidateActiveTable lib/state/output-authority-candidate-render.ts:20041 table.set(callID, materializeCandidateTarget(snapshot, callID, fingerprintOrdere
+    195  (anon) lib/host/v2/cold-selection.ts:55116 applyManagement(state, logger, { ...config, tools: {
+  187.5  run lib/host/v2/applied-calls.ts:49929 async run(facts, slot, phase, run, state, census) {
+    183  readOnce lib/host/v2/policy-view.ts:48114 applyManagement(target, logger, renderConfig, messages, {
+    173  seed lib/host/v2/row-index.ts:44391 construct(sessionID, entry, ticket, raw, view, options?.evict === false ? fits :
+    173  coldSeed lib/host/v2/driver-services.ts:56345 rows.seed(id, pending.raw ?? raw, unscoped, pending.ticket, { evict: false });
+    173  readOnce lib/host/v2/policy-view.ts:47941 seed?.(raw, unscoped);
+  159.5  materializeWithSelection lib/state/output-authority-candidate-render.ts:20019 const active = renderActiveOutputForTarget(target, address, () => {
+  159.5  materializeCandidateTarget lib/state/output-authority-candidate-render.ts:20046 return materializeWithSelection({
+  158.5  (anon) lib/host/v2/cold-selection.ts:55215 prepared = await options.context.view(facts.sessionID, { presented: false, bound
+  158.5  (anon) lib/host/v2/cold-selection.ts:55211 next.job = (async () => {
+  158.5  prepare lib/host/v2/cold-selection.ts:55233 })();
+  158.5  (anon) lib/host/v2/assembly.ts:50477 await services.prepareRestoreSelection?.(facts);
+  158.5  (anon) lib/host/v2/assembly.ts:50476 return queueAppliedPreparation(facts, async () => {
+    158  applyManagement lib/messages/apply-management.ts:29074 const active = unwithheld && state.overflowWithheldCallIds.size === 0 ? unwithhe
+    150  (anon) lib/host/v2/cold-selection.ts:55089 const graph = readPolicyRecordGraph(readable, mapped, loaded.state.blockLabelHig
+  144.5  withOutput lib/messages/active-representation.ts:17880 const next = cloneToolPart(part);
+  144.5  renderActiveOutputForTarget lib/messages/active-representation.ts:17991 const canonicalPart = pruneRepr.kind === "ordinary-stub" ? withOutput(target.raw
+    143  entryFor lib/host/v2/row-index.ts:44310 const built = rowIndexEntry(row, seq);
+  self all: 609 values, 465.5 parse, 322.5 structuredClone, 143.5 stringify, 69 forEach, 66 Map, 61 getCallerFile, 53 hasPropertySignature

@@ -99,7 +99,7 @@
         "memoryLimits": {
             "type": "object",
             "additionalProperties": false,
-            "description": "ICM 3.x (OpenCode v2) only: two process-wide memory limits. They bound ICM's ESTIMATED retained bytes, not the process's total memory. GLOBAL CONFIG ONLY: one OpenCode process shares both limits across all its projects, so a project-level or configDir-level occurrence of this key is ignored with a warning. Read when the process first loads ICM; a change takes effect at the next restart. Each value is \"auto\" or a whole number of bytes (at least 1048576, 1 MiB), honoured as given. \"auto\" is 1% of total RAM, clamped to 256 MiB-2 GiB (655 MiB with 64 GiB of RAM); it is fixed, not adjusted for free memory or the number of sessions.",
+            "description": "ICM 3.x (OpenCode v2) only: two process-wide memory limits. They bound ICM's ESTIMATED retained bytes, not the process's total memory. GLOBAL CONFIG ONLY: one OpenCode process shares both limits across all its projects, so a project-level or configDir-level occurrence of this key is ignored with a warning. Read when the process first loads ICM; a change takes effect at the next restart. Each value is \"auto\" or a whole number of bytes (at least 1048576, 1 MiB), honoured as given. \"auto\" is 1.25% of total RAM, clamped to 256 MiB-2 GiB (819 MiB with 64 GiB of RAM); it is fixed, not adjusted for free memory or the number of sessions.",
             "properties": {
                 "rowIndexPoolBytes": {
                     "oneOf": [

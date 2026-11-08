@@ -1,0 +1,16 @@
+rm2    fx4-burst-icm-warm         first p50/p95/max 67.9 82.5 82.5 unfinished 0 | all-request latency p50/p95 55.7 106.5 completed 1430 | loop max 3169 ms | cpu 1.40 s/s
+rm2    fx4-burst-noop-warm        first p50/p95/max 8.1 8.4 8.5 unfinished 0 | all-request latency p50/p95 4.0 7.8 completed 2100 | loop max 4253 ms | cpu 0.78 s/s
+rm2    p100-burst-icm-warm        first p50/p95/max 87.1 87.3 112.2 unfinished 0 | all-request latency p50/p95 139.0 164.1 completed 502 | loop max 3977 ms | cpu 1.48 s/s
+rm2    p100-burst-noop-warm       first p50/p95/max 12.7 15.8 16.4 unfinished 0 | all-request latency p50/p95 16.0 47.6 completed 1770 | loop max 4122 ms | cpu 1.21 s/s
+rm2    p100-burst-icm-cold        first p50/p95/max 141.0 144.0 145.3 unfinished 56 | all-request latency p50/p95 141.3 144.4 completed 48 | loop max 55600 ms | cpu 1.01 s/s
+rm2    p100-burst-noop-cold       first p50/p95/max 112.6 116.2 116.9 unfinished 0 | all-request latency p50/p95 115.4 130.8 completed 901 | loop max 54386 ms | cpu 0.87 s/s
+rm2    p100-burst-icm-prof-warm   first p50/p95/max 91.7 92.0 117.7 unfinished 0 | all-request latency p50/p95 143.7 166.6 completed 475 | loop max 7348 ms | cpu 2.28 s/s
+rm2s0  burst-noop-warm            first p50/p95/max 6.7 7.5 7.5 unfinished 0 | all-request latency p50/p95 2.4 6.6 completed 1050 | loop max 3821 ms | cpu 0.69 s/s
+rm2s1  burst-icm-warm             first p50/p95/max 33.7 58.5 58.6 unfinished 0 | all-request latency p50/p95 55.7 73.4 completed 772 | loop max 2012 ms | cpu 1.39 s/s
+rm2s1  burst-icm-mgmt-warm        first p50/p95/max 33.7 57.5 57.6 unfinished 0 | all-request latency p50/p95 49.3 66.4 completed 826 | loop max 2157 ms | cpu 1.37 s/s
+rm2s2  burst-icm-warm             first p50/p95/max 30.4 52.4 52.5 unfinished 0 | all-request latency p50/p95 43.2 61.8 completed 878 | loop max 1806 ms | cpu 1.38 s/s
+rm2s2  burst-icm-mgmt-warm        first p50/p95/max 32.3 53.8 53.8 unfinished 0 | all-request latency p50/p95 44.6 61.9 completed 862 | loop max 2358 ms | cpu 1.32 s/s
+rm2s3  burst-icm-warm             first p50/p95/max 30.6 54.7 54.7 unfinished 0 | all-request latency p50/p95 50.2 65.6 completed 821 | loop max 1773 ms | cpu 1.37 s/s
+rm2s3  burst-icm-mgmt-warm        first p50/p95/max 32.4 56.9 57.0 unfinished 0 | all-request latency p50/p95 49.7 68.8 completed 814 | loop max 1944 ms | cpu 1.35 s/s
+rm4a   burst-icm-warm-g5off       first p50/p95/max 36.7 37.1 37.3 unfinished 0 | all-request latency p50/p95 45.3 53.5 completed 912 | loop max 3067 ms | cpu 1.35 s/s
+rm4b   burst-icm-warm-g5off       first p50/p95/max 35.7 36.1 36.3 unfinished 0 | all-request latency p50/p95 42.2 50.5 completed 904 | loop max 2140 ms | cpu 1.37 s/s

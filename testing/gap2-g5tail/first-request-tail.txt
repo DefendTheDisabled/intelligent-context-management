@@ -1,0 +1,36 @@
+g5b-burst-icm-ballast-measur n 50 4K p50/p95/max 36.7 37.1 37.2 20K 15.3/18.1/18.3/37.1/37.3
+  last8: p4k#0 lat 37.1 pre 16526 ctx 4978 load 11538 | p4k#0 lat 37.1 pre 16114 ctx 4626 load 11476 | p4k#0 lat 37.1 pre 15699 ctx 4271 load 11415 | p20k#0 lat 37.1 pre 23846 ctx 11563 load 12260 | p4k#0 lat 37.1 pre 15276 ctx 3909 load 11351 | p4k#0 lat 37.1 pre 14875 ctx 3567 load 11293 | p4k#0 lat 37.2 pre 14431 ctx 3331 load 11091 | p20k#0 lat 37.3 pre 18480 ctx 6816 load 11676
+  memory peaks {"pool":0,"poolAt":0,"retained":0,"retainedAt":0,"seeds":0,"seedsAt":0}
+  loop {"n":2227,"mean":74.31975339021065,"p50":33.32730000000447,"p95":377.45449999999255,"p99":543.0786999999837,"max":1878.8323000000091}
+g5b-burst-icm-ballast180-mea n 50 4K p50/p95/max 36.6 36.9 37.0 20K 15.1/18.2/18.4/36.9/37.1
+  last8: p4k#0 lat 36.9 pre 16448 ctx 5120 load 11278 | p4k#0 lat 36.9 pre 16003 ctx 4732 load 11220 | p4k#0 lat 36.9 pre 15593 ctx 4421 load 11119 | p4k#0 lat 36.9 pre 15147 ctx 4071 load 11022 | p4k#0 lat 36.9 pre 14749 ctx 3757 load 10945 | p20k#0 lat 36.9 pre 23692 ctx 11546 load 12134 | p4k#0 lat 37.0 pre 14364 ctx 14294 load 44 | p20k#0 lat 37.1 pre 18380 ctx 6932 load 11421
+  memory peaks {"pool":0,"poolAt":0,"retained":0,"retainedAt":0,"seeds":0,"seedsAt":0}
+  loop {"n":2170,"mean":76.88558082949284,"p50":34.70690000000468,"p95":380.94260000000213,"p99":716.8610000000044,"max":2385.5862999999954}
+g5p0-burst-icm-prof2-measure n 50 4K p50/p95/max 38.1 38.5 38.6 20K 15.4/18.4/18.6/38.5/38.7
+  last8: p4k#0 lat 38.5 pre 16994 ctx 5388 load 11552 | p4k#0 lat 38.5 pre 16557 ctx 5028 load 11492 | p20k#0 lat 38.5 pre 25004 ctx 12626 load 12370 | p4k#0 lat 38.5 pre 16061 ctx 4575 load 11437 | p4k#0 lat 38.5 pre 15597 ctx 4165 load 11377 | p4k#0 lat 38.5 pre 15159 ctx 3796 load 11304 | p4k#0 lat 38.6 pre 14747 ctx 14671 load 47 | p20k#0 lat 38.7 pre 19297 ctx 7591 load 11688
+  memory peaks {"pool":0,"poolAt":0,"retained":0,"retainedAt":0,"seeds":0,"seedsAt":0}
+  loop {"n":2182,"mean":76.31421736938593,"p50":33.780400000017835,"p95":386.2824000000037,"p99":537.480899999995,"max":2518.0112999999983}
+g5p1-burst-icm-prof2-measure n 50 4K p50/p95/max 32.3 54.6 54.7 20K 27.2/29.6/31.2/32.4/32.6
+  last8: p4k#0 lat 54.5 pre 38963 ctx 12250 load 26691 | p4k#0 lat 54.5 pre 38391 ctx 11743 load 26624 | p4k#0 lat 54.6 pre 37968 ctx 11301 load 26627 | p4k#0 lat 54.6 pre 37425 ctx 10820 load 26563 | p4k#0 lat 54.6 pre 36881 ctx 36825 load 46 | p4k#0 lat 54.6 pre 36523 ctx 9893 load 26551 | p4k#0 lat 54.6 pre 36044 ctx 9496 load 26478 | p4k#0 lat 54.7 pre 35565 ctx 35471 load 41
+  memory peaks {"pool":391191332,"poolAt":50489.1485,"retained":0,"retainedAt":0,"seeds":0,"seedsAt":0}
+  loop {"n":2173,"mean":76.51386221813164,"p50":37.073899999995774,"p95":387.11559999999736,"p99":521.2849999999999,"max":1883.5065}
+rm2s1-burst-icm-measure-icm- n 50 4K p50/p95/max 33.7 58.5 58.6 20K 28.8/31.2/32.7/33.9/34.1
+  last8: p4k#0 lat 58.4 pre 42920 ctx 14974 load 27901 | p4k#0 lat 58.4 pre 42399 ctx 42342 load 40 | p4k#0 lat 58.4 pre 41964 ctx 14022 load 27911 | p4k#0 lat 58.4 pre 41434 ctx 13561 load 27840 | p4k#0 lat 58.4 pre 40937 ctx 40885 load 36 | p4k#0 lat 58.5 pre 40558 ctx 12658 load 27826 | p4k#0 lat 58.5 pre 40038 ctx 39943 load 43 | p4k#0 lat 58.6 pre 39663 ctx 39601 load 42
+  memory peaks {"pool":391191332,"poolAt":53579.454,"retained":0,"retainedAt":0,"seeds":0,"seedsAt":0}
+  loop {"n":2106,"mean":79.76235702754045,"p50":37.93939999997383,"p95":401.1969000000099,"p99":556.4773999999743,"max":2011.955}
+rm2s2-burst-icm-measure-icm- n 50 4K p50/p95/max 30.4 52.4 52.5 20K 25.9/28.0/29.3/30.5/30.7
+  last8: p4k#0 lat 52.3 pre 37209 ctx 12148 load 25020 | p4k#0 lat 52.3 pre 36736 ctx 11746 load 24946 | p4k#0 lat 52.4 pre 36321 ctx 11428 load 24844 | p4k#0 lat 52.4 pre 35895 ctx 11070 load 24767 | p4k#0 lat 52.4 pre 35456 ctx 35395 load 35 | p4k#0 lat 52.4 pre 35147 ctx 10365 load 24721 | p4k#0 lat 52.4 pre 34712 ctx 10028 load 24627 | p4k#0 lat 52.5 pre 34366 ctx 34308 load 43
+  memory peaks {"pool":391191332,"poolAt":47077.4327,"retained":0,"retainedAt":0,"seeds":0,"seedsAt":0}
+  loop {"n":2275,"mean":72.2544462857143,"p50":33.99360000001616,"p95":371.4317999999985,"p99":550.9714000000095,"max":1806.1486}
+rm2s3-burst-icm-measure-icm- n 50 4K p50/p95/max 30.6 54.7 54.7 20K 26.1/28.2/29.4/30.7/30.9
+  last8: p4k#0 lat 54.6 pre 38205 ctx 13031 load 25150 | p4k#0 lat 54.6 pre 37673 ctx 12586 load 25079 | p4k#0 lat 54.6 pre 37293 ctx 12162 load 25097 | p4k#0 lat 54.6 pre 36755 ctx 11687 load 25043 | p4k#0 lat 54.7 pre 36178 ctx 36135 load 62 | p4k#0 lat 54.7 pre 35739 ctx 10667 load 25017 | p4k#0 lat 54.7 pre 35226 ctx 10220 load 24943 | p4k#0 lat 54.7 pre 34716 ctx 34632 load 48
+  memory peaks {"pool":391191332,"poolAt":48682.2759,"retained":0,"retainedAt":0,"seeds":0,"seedsAt":0}
+  loop {"n":2140,"mean":78.02066574766367,"p50":35.682199999981094,"p95":401.99929999999586,"p99":601.7973000000056,"max":1773.3145}
+rm4a-burst-icm-measure-icm-d n 50 4K p50/p95/max 36.7 37.1 37.1 20K 15.0/18.0/18.2/37.1/37.3
+  last8: p4k#0 lat 37.0 pre 16093 ctx 5098 load 10947 | p4k#0 lat 37.1 pre 15681 ctx 4750 load 10887 | p4k#0 lat 37.1 pre 15286 ctx 4439 load 10795 | p20k#0 lat 37.1 pre 23589 ctx 11814 load 11766 | p4k#0 lat 37.1 pre 14889 ctx 4139 load 10703 | p4k#0 lat 37.1 pre 14475 ctx 3797 load 10630 | p4k#0 lat 37.1 pre 14086 ctx 14010 load 44 | p20k#0 lat 37.3 pre 18006 ctx 6887 load 11091
+  memory peaks {"pool":0,"poolAt":0,"retained":0,"retainedAt":0,"seeds":0,"seedsAt":0}
+  loop {"n":2329,"mean":70.18449802490359,"p50":31.902900000000955,"p95":368.6399999999994,"p99":653.3097999999882,"max":3067.2225000000035}
+rm4b-burst-icm-measure-icm-9 n 50 4K p50/p95/max 35.7 36.1 36.1 20K 15.1/17.8/17.9/36.1/36.3
+  last8: p4k#0 lat 36.1 pre 15905 ctx 4709 load 11186 | p4k#0 lat 36.1 pre 15520 ctx 4380 load 11128 | p4k#0 lat 36.1 pre 15138 ctx 4049 load 11073 | p4k#0 lat 36.1 pre 14759 ctx 3726 load 11020 | p20k#0 lat 36.1 pre 23009 ctx 11096 load 11883 | p4k#0 lat 36.1 pre 14379 ctx 3400 load 10964 | p4k#0 lat 36.1 pre 13991 ctx 3140 load 10839 | p20k#0 lat 36.3 pre 17815 ctx 6511 load 11321
+  memory peaks {"pool":0,"poolAt":0,"retained":0,"retainedAt":0,"seeds":0,"seedsAt":0}
+  loop {"n":2246,"mean":73.77232845057883,"p50":34.14570000000094,"p95":374.0195999999996,"p99":517.1099000000104,"max":2139.8467999999993}

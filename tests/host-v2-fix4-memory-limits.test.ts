@@ -1,5 +1,6 @@
 /** fix4 item 3 (director 2026-11-07; cost-fix D3 re-measure section 9): icm.jsonc `memoryLimits` sizes the
- * process-wide stored-row index pool and recovery-retention ceiling. "auto", the default, is 1% of total RAM
+ * process-wide stored-row index pool and recovery-retention ceiling. "auto", the default, is 1.25% of total RAM (1% until
+ * the gap Phase 2 re-measure)
  * clamped to 256 MiB-2 GiB; a number is bytes, honoured as given. Both live in the process coordination holder,
  * so the first activation that creates them sizes them. Validation and layering: fix4-memory-limits-config. */
 import assert from "node:assert/strict"
@@ -10,20 +11,23 @@ import { coordinationHolder } from "../lib/host/coordination"
 import { harness } from "./host-v2-services-fixture"
 
 const MiB = 1024 ** 2, GiB = 1024 ** 3
-/** The rule, written independently of memoryLimitBytes: 1% of total RAM, clamped to 256 MiB-2 GiB. */
-const auto = (total: number) => Math.min(2 * GiB, Math.max(256 * MiB, Math.floor(total / 100)))
+/** The rule, written independently of memoryLimitBytes: 1.25% (5/400) of total RAM, clamped to 256 MiB-2 GiB. */
+const auto = (total: number) => Math.min(2 * GiB, Math.max(256 * MiB, Math.floor((total * 5) / 400)))
 
-test("fix4 memory limits: auto is 1% of total RAM, clamped to 256 MiB-2 GiB; a number is honoured as given", () => {
-    // Small: 1% is below the floor.
+test("fix4 memory limits: auto is 1.25% of total RAM, clamped to 256 MiB-2 GiB; a number is honoured as given", () => {
+    // Small: 1.25% is below the floor.
     assert.equal(memoryLimitBytes("auto", 8 * GiB), 256 * MiB)
-    assert.equal(memoryLimitBytes("auto", 24 * GiB), 256 * MiB)
-    assert.equal(memoryLimitBytes("auto", 25 * GiB), 256 * MiB, "the floor's boundary: 1% of 25 GiB is exactly 256 MiB")
-    // Typical: 1%.
-    assert.equal(memoryLimitBytes("auto", 64 * GiB), Math.floor(64 * GiB / 100))
-    assert.equal(memoryLimitBytes("auto", 64 * GiB), 687_194_767)
-    assert.equal(memoryLimitBytes("auto", 61.38 * GiB) > 600 * MiB, true, "about 630 MiB on the measured 63 GB machine")
-    // Large: 1% is above the ceiling.
-    assert.equal(memoryLimitBytes("auto", 200 * GiB), 2 * GiB, "the ceiling's boundary: 1% of 200 GiB is exactly 2 GiB")
+    assert.equal(memoryLimitBytes("auto", 19 * GiB), 256 * MiB)
+    assert.equal(memoryLimitBytes("auto", 20 * GiB), 256 * MiB, "the floor's boundary: 1.25% of 20 GiB is exactly 256 MiB")
+    assert.equal(memoryLimitBytes("auto", 20 * GiB + 400), 256 * MiB + 5, "just above the floor's boundary")
+    // Typical: 1.25%, no longer 1%.
+    assert.equal(memoryLimitBytes("auto", 64 * GiB), Math.floor((64 * GiB * 5) / 400))
+    assert.equal(memoryLimitBytes("auto", 64 * GiB), 858_993_459)
+    assert.notEqual(memoryLimitBytes("auto", 64 * GiB), 687_194_767, "not the former 1%")
+    assert.equal(memoryLimitBytes("auto", 61.38 * GiB) > 780 * MiB, true, "about 786 MiB on the measured 63 GB machine")
+    // Large: 1.25% is above the ceiling.
+    assert.equal(memoryLimitBytes("auto", 160 * GiB), 2 * GiB, "the ceiling's boundary: 1.25% of 160 GiB is exactly 2 GiB")
+    assert.equal(memoryLimitBytes("auto", 160 * GiB - 400), 2 * GiB - 5, "just below the ceiling's boundary")
     assert.equal(memoryLimitBytes("auto", 512 * GiB), 2 * GiB)
     // This machine, by default; and an unset limit is auto.
     assert.equal(memoryLimitBytes("auto"), auto(totalmem()))
@@ -65,14 +69,14 @@ test("fix4 memory limits: configured bytes size the process pool and ceiling whe
     })
 })
 
-test("fix4 memory limits: by default both are auto, 1% of this machine's RAM within 256 MiB-2 GiB", async () => {
+test("fix4 memory limits: by default both are auto, 1.25% of this machine's RAM within 256 MiB-2 GiB", async () => {
     await freshProcessLimits(async () => {
         const h = await harness(undefined, { rowIndex: true })
         try {
             const expected = auto(totalmem()), holder = coordinationHolder()
             assert.equal(holder.rowIndexPool?.budgetBytes, expected)
             assert.equal(holder.recoveryRetention?.ceilingBytes, expected)
-            // Discriminates against the former fixed limits wherever 1% of RAM differs from them.
+            // Discriminates against the former fixed limits wherever 1.25% of RAM differs from them.
             if (expected !== 256 * MiB) assert.notEqual(holder.rowIndexPool?.budgetBytes, 256 * MiB)
             if (expected !== 512 * MiB) assert.notEqual(holder.recoveryRetention?.ceilingBytes, 512 * MiB)
         } finally { await h.close() }

@@ -45,6 +45,7 @@ import { clearLanePoison, isLanePoisoned } from "../../state/mutation-lane"
 import type { ColdDecodeOffer } from "./cold-decode"
 import { createWithholdingRecovery, type ExecuteRecoveryCapture, type ExecuteRecoveryTransition, type RecoveryCandidate, type SessionChanges } from "./withholding-recovery"
 import { processRetentionBudget, recoveryRetainCap, reserveRetention, retainedReadEstimate, type RetentionBudget } from "./recovery-retention"
+import { processColdAdmission } from "./cold-admission"
 import { createRowIndex, lateReadPoint, missedError, processRowIndexPool, type RowIndexChanges, type RowIndexSeedTicket, type RowSource, type SessionChangesRevision } from "./row-index"
 import { testFreezeActive } from "../../state/test-freeze"
 
@@ -344,11 +345,21 @@ export function createIcmV2DriverServices(options: {
     }
     /** Gap Phase 2 G5 (design c5605ef section 3; review 47ecc86e section 6): the cold restore seeds the stored-row
      * index from its full read, so the session's first management request after a restart hydrates. Only for a
-     * session with ICM records (G5-A); never evicting another index (no room declines); never failing the restore. */
+     * session with ICM records (G5-A); never evicting another index (no room declines); never failing the restore.
+     * G5 option 1 (gap Phase 2 re-measure, director 2026-11-08): only while cold admission is uncontended. With
+     * another cold preparation waiting for a slot (a restart burst), this restore does not seed: in the 50-session
+     * burst seeding stretched the first-request tail from 36-37 s to 52-58 s p95. That session's first management
+     * request seeds as before. Decided here, at the seed, so a burst that forms during the restore still counts. */
     const coldSeed = (id: Session.ID, raw: readonly unknown[], unscoped: View) => {
         const pending = coldSeeds.get(id)
         coldSeeds.delete(id)
         if (!pending || !rows) return
+        const waiting = processColdAdmission().waiting.length
+        if (waiting > 0) {
+            rows.releaseTicket(id, pending.ticket)
+            logger.debug("ICM row index not seeded at cold restore; cold admission is contended", { waiting })
+            return
+        }
         if (!unscoped.records.length) {
             rows.releaseTicket(id, pending.ticket)
             logger.debug("ICM row index not seeded at cold restore; no records")

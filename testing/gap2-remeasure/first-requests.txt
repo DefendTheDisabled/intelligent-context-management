@@ -1,0 +1,20 @@
+### fx4-burst-icm-warm  sessions=100 (seeded 50, empty 50)
+  seeded: due->ready p50/p95/max 36.7s/67.3s/67.3s; due->start p50/p95 2472/7476; ctx own p50/p95 26/26.7s; ready at p50/max 39s/70s; unfinished 0
+    non-host statements: 373, >=1 s: 0, slowest owner.preRender 154ms rows=19963 [select "id", "session_id", "type", "seq", "time_created", "t] | owner.preRender 152ms rows=19963 [select "id", "session_id", "type", "seq", "time_created", "t] | owner.preRender 36ms rows=4446 [select "id", "session_id", "type", "seq", "time_created", "t]
+  empty: due->ready p50/p95/max 82.3s/82.5s/82.5s; due->start p50/p95 9652/9782; ctx own p50/p95 37.1s/59.9s; ready at p50/max 85s/85s; unfinished 0
+### fx4-burst-noop-warm  sessions=100 (seeded 50, empty 50)
+  seeded: due->ready p50/p95/max 6961/8358/8535; due->start p50/p95 2435/4712; ctx own p50/p95 -/-; ready at p50/max 9s/11s; unfinished 0
+  empty: due->ready p50/p95/max 8249/8404/8483; due->start p50/p95 4976/5138; ctx own p50/p95 -/-; ready at p50/max 11s/11s; unfinished 0
+### p100-burst-icm-warm  sessions=100 (seeded 100, empty 0)
+  seeded: due->ready p50/p95/max 87.1s/87.3s/112.2s; due->start p50/p95 4842/8351; ctx own p50/p95 11.4s/40.9s; ready at p50/max 90s/115s; unfinished 0
+    non-host statements: 278, >=1 s: 0, slowest plugin.icm.context 211ms rows=19944 [select "id", "session_id", "type", "seq", "time_created", "t] | plugin.icm.context 156ms rows=19944 [select "id", "session_id", "type", "seq", "time_created", "t] | plugin.icm.context 51ms rows=19944 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn]
+### p100-burst-noop-warm  sessions=100 (seeded 100, empty 0)
+  seeded: due->ready p50/p95/max 12.7s/15.8s/16.4s; due->start p50/p95 5045/8638; ctx own p50/p95 -/-; ready at p50/max 15s/19s; unfinished 0
+### p100-burst-icm-cold  sessions=100 (seeded 100, empty 0)
+  seeded: due->ready p50/p95/max 141.0s/144.0s/145.3s; due->start p50/p95 61.8s/110.1s; ctx own p50/p95 31.0s/62.0s; ready at p50/max 143s/147s; unfinished 56
+    non-host statements: 800, >=1 s: 0, slowest plugin.icm.context 30ms rows=4445 [select "id", "session_id", "type", "seq", "time_created", "t] | plugin.icm.context 29ms rows=4443 [select "id", "session_id", "type", "seq", "time_created", "t] | plugin.icm.context 27ms rows=4446 [select "id", "session_id", "type", "seq", "time_created", "t]
+### p100-burst-noop-cold  sessions=100 (seeded 100, empty 0)
+  seeded: due->ready p50/p95/max 112.6s/116.2s/116.9s; due->start p50/p95 55.2s/102.2s; ctx own p50/p95 -/-; ready at p50/max 114s/119s; unfinished 0
+### p100-burst-icm-prof-warm  sessions=100 (seeded 100, empty 0)
+  seeded: due->ready p50/p95/max 91.7s/92.0s/117.7s; due->start p50/p95 4550/8021; ctx own p50/p95 11.6s/41.3s; ready at p50/max 94s/120s; unfinished 0
+    non-host statements: 216, >=1 s: 0, slowest plugin.icm.context 506ms rows=4440 [select "id", "session_id", "type", "seq", "time_created", "t] | plugin.icm.context 49ms rows=19964 [select "id", "type", "seq", CASE WHEN "type" IN ('user','syn] | plugin.icm.context 35ms rows=4440 [select "id", "session_id", "type", "seq", "time_created", "t]

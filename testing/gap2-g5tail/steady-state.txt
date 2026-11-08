@@ -1,0 +1,18 @@
+g5b-burst-icm-ballast-measur late n 811 lat p50/p95 48933 56541 ownSum p50/p95 2453.9 8582.6 preRender 2375.1 project 4.0 ctx 4.8 load p50/p95 2527 4580 prep 23
+   steady main busy 0.99 cpu/s 1.42 heap p50 MiB 2123 completed late 811 per-request main ms 249
+g5b-burst-icm-ballast180-mea late n 416 lat p50/p95 40485 48340 ownSum p50/p95 2128.4 3721.4 preRender 2079.2 project 4.9 ctx 5.9 load p50/p95 2286 3798 prep 25
+   steady main busy 0.97 cpu/s 1.31 heap p50 MiB 1404 completed late 416 per-request main ms 273
+g5p0-burst-icm-prof2-measure late n 341 lat p50/p95 47608 57596 ownSum p50/p95 2356.4 3733.9 preRender 2269.6 project 4.0 ctx 5.1 load p50/p95 2382 3572 prep 23
+   steady main busy 0.99 cpu/s 2.30 heap p50 MiB 1211 completed late 341 per-request main ms 318
+g5p1-burst-icm-prof2-measure late n 346 lat p50/p95 43952 61693 ownSum p50/p95 2462.6 3696.4 preRender 2388.5 project 3.9 ctx 5.0 load p50/p95 2424 3537 prep 23
+   steady main busy 0.99 cpu/s 2.35 heap p50 MiB 1689 completed late 346 per-request main ms 311
+rm2s1-burst-icm-measure-icm- late n 272 lat p50/p95 57729 76086 ownSum p50/p95 2822.9 3894.0 preRender 2663.4 project 4.3 ctx 4.7 load p50/p95 2712 3793 prep 25
+   steady main busy 0.99 cpu/s 1.35 heap p50 MiB 1584 completed late 272 per-request main ms 405
+rm2s2-burst-icm-measure-icm- late n 378 lat p50/p95 40005 59296 ownSum p50/p95 2237.0 3436.8 preRender 2155.9 project 3.7 ctx 4.1 load p50/p95 2358 3302 prep 21
+   steady main busy 0.99 cpu/s 1.32 heap p50 MiB 1611 completed late 378 per-request main ms 292
+rm2s3-burst-icm-measure-icm- late n 321 lat p50/p95 51064 65334 ownSum p50/p95 2285.9 3707.6 preRender 2250.5 project 4.1 ctx 4.7 load p50/p95 2449 3668 prep 23
+   steady main busy 0.99 cpu/s 1.33 heap p50 MiB 1559 completed late 321 per-request main ms 339
+rm4a-burst-icm-measure-icm-d late n 412 lat p50/p95 39954 48557 ownSum p50/p95 1852.6 3780.8 preRender 1809.6 project 3.7 ctx 4.1 load p50/p95 2090 3781 prep 21
+   steady main busy 0.99 cpu/s 1.31 heap p50 MiB 1182 completed late 412 per-request main ms 265
+rm4b-burst-icm-measure-icm-9 late n 404 lat p50/p95 38162 49939 ownSum p50/p95 2344.3 3612.6 preRender 2172.9 project 4.5 ctx 5.3 load p50/p95 2339 3956 prep 23
+   steady main busy 0.99 cpu/s 1.31 heap p50 MiB 1158 completed late 404 per-request main ms 267
