@@ -5,7 +5,10 @@
 param(
   [string[]]$Steps = @('pw-icm','pw-noop','burst-icm','q4-icm'),
   [string]$Tag = 'c1',
-  [int]$MinFreeMB = 3000
+  [int]$MinFreeMB = 3000,
+  # How each step's database copy is made (copy-db.ps1): plain, cold (robocopy /J) or warm (copy plus one full read).
+  # A step name ending -cold or -warm overrides it.
+  [ValidateSet('plain','cold','warm')][string]$CopyMode = 'plain'
 )
 $ErrorActionPreference = 'Stop'
 $Steps = @($Steps | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
@@ -13,12 +16,15 @@ $root = 'C:\ai-work\testing\_test-runs\icm3-a4-main'
 $here = $PSScriptRoot
 $bun = 'C:\ai-work\testing\runtime\bun-1.4.2\bun.exe'
 $ledger = "$root\results\conc-$Tag.ndjson"
-function Note($o) { Add-Content -LiteralPath $ledger -Value ($o | ConvertTo-Json -Compress -Depth 5) }
+. "$here\copy-db.ps1"
+function Note($o) { Add-Content -LiteralPath $ledger -Value ($o | ConvertTo-Json -Compress -Depth 6) }
 foreach ($step in $Steps) {
   $t0 = Get-Date
   $db = "$root\db\run-conc-$Tag-$step.db"
+  $mode = if ($step -match '-(cold|warm)$') { $Matches[1] } else { $CopyMode }
+  $kind = $step -replace '-(cold|warm)$', ''
 
-  $runs = switch ($step) {
+  $runs = switch ($kind) {
     'pw-icm'    { @(@{ label="conc-$Tag-pw-icm"; arm='icm'; plan='p50-pw' }) }
     'pw-noop'   { @(@{ label="conc-$Tag-pw-noop"; arm='noop'; plan='p50-pw' }) }
     'pw-icm5'   { @(@{ label="conc-$Tag-pw-icm5"; arm='icm'; plan='p50-pw'; callbacks=5 }) }
@@ -53,6 +59,16 @@ foreach ($step in $Steps) {
   'p100mix-icm-raised' { @(@{ label="conc-$Tag-p100mix-icm-raised"; arm='icm'; plan='p100-mix'; db='p100'; pool=8192; ceiling=8192 }) }
   'p100mix5-icm' { @(@{ label="conc-$Tag-p100mix5-icm"; arm='icm'; plan='p100-mix5'; db='p100' }) }
   'p100mix5-icm-raised' { @(@{ label="conc-$Tag-p100mix5-icm-raised"; arm='icm'; plan='p100-mix5'; db='p100'; pool=8192; ceiling=8192 }) }
+  # Gap Phase 2 re-measure (director 2026-11-08): the 100-session burst on the REAL p100.db, and on fix4's population
+  # (p50.db under the 100-session plan: 50 seeded sessions plus 50 the harness creates empty; allowMissing), each with
+  # the empty-hook owner; the 2M-window rate step on p100.db.
+  'p100-burst-icm' { @(@{ label="conc-$Tag-$step"; arm='icm'; plan='p100-burst'; db='p100' }) }
+  'p100-burst-noop' { @(@{ label="conc-$Tag-$step"; arm='noop'; plan='p100-burst'; db='p100' }) }
+  'p100-burst-icm-prof' { @(@{ label="conc-$Tag-$step"; arm='icm'; plan='p100-burst'; db='p100'; window='20:4,60:4' }) }
+  'fx4-burst-icm' { @(@{ label="conc-$Tag-$step"; arm='icm'; plan='p100-burst'; db='p50'; allowMissing=1 }) }
+  'fx4-burst-noop' { @(@{ label="conc-$Tag-$step"; arm='noop'; plan='p100-burst'; db='p50'; allowMissing=1 }) }
+  'p100-icm-2m' { @(@{ label="conc-$Tag-$step"; arm='icm'; plan='p100-rate2m'; db='p100' }) }
+  'p100-noop-2m' { @(@{ label="conc-$Tag-$step"; arm='noop'; plan='p100-rate2m'; db='p100' }) }
   'p50-rate-noop' { @(@{ label="conc-$Tag-p50-rate-noop"; arm='noop'; plan='p50-rate' }) }
   'p50-rate-icm' { @(@{ label="conc-$Tag-p50-rate-icm"; arm='icm'; plan='p50-rate' }) }
   'cal-main0' { @(@{ label="conc-$Tag-cal-main0"; arm='noop'; plan='p50-cal' }) }
@@ -62,17 +78,14 @@ foreach ($step in $Steps) {
   # silently fell back to p50 (owns re-test, outer 473802a0). `@($runs)[0]` is the first run in either shape.
   $first = @($runs)[0]
   $src = if ($first.db) { $first.db } else { 'p50' }
-  Get-ChildItem -LiteralPath "$root\db" -Filter "run-conc-$Tag-$step.db*" -ErrorAction SilentlyContinue | Remove-Item -Force
-  Copy-Item -LiteralPath "$root\db\$src.db" -Destination $db -Force
-  foreach ($x in '-wal','-shm') { if (Test-Path -LiteralPath "$root\db\$src.db$x") { Copy-Item -LiteralPath "$root\db\$src.db$x" -Destination "$db$x" -Force } }
-  # The copy must be the step's named database, and that database must hold every session the plan names.
-  $srcHash = (Get-FileHash -LiteralPath "$root\db\$src.db" -Algorithm SHA256).Hash
-  $copyHash = (Get-FileHash -LiteralPath $db -Algorithm SHA256).Hash
-  if ($srcHash -ne $copyHash) { throw "step $step copied database differs from $src.db" }
+  # The named database must hold every session the plan names (checked on the source, so the copy's cache state
+  # is untouched); the copy is verified against it (copy-db.ps1: hash for plain/warm, size for cold).
   $planIds = @((Get-Content -LiteralPath "$root\plans\$($first.plan).json" -Raw | ConvertFrom-Json).sessions | ForEach-Object { $_.id })
   $idsFile = "$root\results\plan-ids-$Tag-$step.json"; Set-Content -LiteralPath $idsFile -Value ($planIds | ConvertTo-Json -Compress -AsArray)
-  $present = & $bun -e "const {Database}=require('bun:sqlite');const fs=require('fs');const d=new Database(process.argv[1],{readonly:true});const ids=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));let n=0;for(const id of ids){if(d.query('select 1 from session_message where session_id=? limit 1').get(id))n++};console.log(n)" $db $idsFile 2>&1 | Out-String
-  if ([int]$present.Trim() -ne $planIds.Count) { throw "step ${step}: $src.db holds $($present.Trim()) of the plan's $($planIds.Count) sessions" }
+  $present = & $bun -e "const {Database}=require('bun:sqlite');const fs=require('fs');const d=new Database(process.argv[1],{readonly:true});const ids=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));let n=0;for(const id of ids){if(d.query('select 1 from session_message where session_id=? limit 1').get(id))n++};console.log(n)" "$root\db\$src.db" $idsFile 2>&1 | Out-String
+  if ([int]$present.Trim() -ne $planIds.Count -and -not $first.allowMissing) { throw "step ${step}: $src.db holds $($present.Trim()) of the plan's $($planIds.Count) sessions" }
+  $copy = Copy-RunDb "$root\db\$src.db" $db $mode
+  $srcHash = $copy.sourceSha256
   $procs = foreach ($r in $runs) {
     $cmd = "& '$here\run-a4.ps1' -Label $($r.label) -Phase measure -Arm $($r.arm) -Plan '$root\plans\$($r.plan).json' -Database '$db' -Config $(if ($r.config) { $r.config } else { 'prod' }) -Callbacks $(if ($r.callbacks) { $r.callbacks } else { 0 })$(if ($r.window) { " -ProfileWindow '$($r.window)'" } else { '' })$(if ($r.plant) { " -MainPlant $($r.plant)" } else { '' })$(if ($r.pool) { " -PoolBudgetMb $($r.pool)" } else { '' })$(if ($r.ceiling) { " -RetentionCeilingMb $($r.ceiling)" } else { '' })"
     Start-Process pwsh -ArgumentList @('-NoProfile','-Command',$cmd) -RedirectStandardOutput "$root\results\launch-$($r.label).out" -RedirectStandardError "$root\results\launch-$($r.label).err" -WindowStyle Hidden -PassThru
@@ -93,7 +106,7 @@ foreach ($step in $Steps) {
   # Core "inactive" notices created during this step (rows newer than the step start).
   $since = [DateTimeOffset]::new($t0).ToUnixTimeMilliseconds()
   $inactive = & $bun -e "const {Database}=require('bun:sqlite');const d=new Database(process.argv[1],{readonly:true});const r=d.query(`"select session_id s, count(*) n from session_message where time_created >= ? and data like '%Context management is inactive%' group by session_id`").all(Number(process.argv[2]));console.log(JSON.stringify({sessions:r.length,total:r.reduce((a,x)=>a+x.n,0)}))" $db $since 2>&1 | Out-String
-  Note ([ordered]@{ step=$step; tag=$Tag; db=$src; dbSha256=$srcHash; planSessions=$planIds.Count; started=$t0.ToString('o'); seconds=[int]((Get-Date)-$t0).TotalSeconds; minFreeMB=$minFree; peakWSGB=[math]::Round($peakWS/1GB,2); stopped=$stopped; results=@($results); inactive=$inactive.Trim() })
+  Note ([ordered]@{ step=$step; tag=$Tag; db=$src; dbSha256=$srcHash; planSessions=$planIds.Count; presentSessions=[int]$present.Trim(); copy=$copy; started=$t0.ToString('o'); seconds=[int]((Get-Date)-$t0).TotalSeconds; minFreeMB=$minFree; peakWSGB=[math]::Round($peakWS/1GB,2); stopped=$stopped; results=@($results); inactive=$inactive.Trim() })
   Get-ChildItem -LiteralPath "$root\db" -Filter "run-conc-$Tag-$step.db*" -ErrorAction SilentlyContinue | Remove-Item -Force
 }
 "conc batch $Tag done: $ledger"
