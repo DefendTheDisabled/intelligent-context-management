@@ -118,6 +118,7 @@ const ownLog: { at: number; session: string; hook: string; ms: number; rejected?
 // outstanding when the measured program ended, what the plugin teardown drained, and anything forced.
 const pendingOwn = new Map<number, { hook: string; session: string; start: number; done: Promise<unknown> }>()
 let ownSeq = 0, programEnd: number | undefined
+let seedsAtEnd: Promise<void>[] = [], seedsKnown = false
 // Timer calibration plants (A4_OWN_PLANT), applied to ICM's own promise at the plugin boundary:
 //   late:<hook>:<ms>     the hook's promise settles <ms> after ICM's own result (completion after ready);
 //   reject:<hook>:<n>    the n-th call of the hook rejects after ICM's own result (a rejection);
@@ -138,6 +139,12 @@ const poolUsed = (): number => {
   for (const member of pool?.members ?? []) total += member.used()
   return total
 }
+// Gap Phase 2 review c747e685 S1: G5's finishing seeds are detached promises, outside every budgeted hook. The pool
+// members expose them read-only (RowIndexPoolMember.finishing, absent before gap Phase 2), so the harness can wait for
+// them before closing cost or heap figures, or report what was still outstanding. ICM itself waits on nothing here.
+const poolMembers = (): any[] => [...((globalThis as Record<symbol, any>)[Symbol.for("icm.coordination")]?.holder?.rowIndexPool?.members ?? [])]
+const seedsSupported = () => poolMembers().some((member) => typeof member.finishing === "function")
+const finishingSeeds = (): Promise<void>[] => poolMembers().flatMap((member) => member.finishing?.() ?? [])
 const retainedBytes = (): number =>
   (globalThis as Record<symbol, any>)[Symbol.for("icm.coordination")]?.holder?.recoveryRetention?.usedBytes ?? 0
 // 100-session (director 2026-11-07): the main thread's own CPU time. Bun's performance.eventLoopUtilization
@@ -156,6 +163,9 @@ const mainThreadCpuMs: () => number | undefined = (() => {
 })()
 const processCpuMs = () => { const c = process.cpuUsage(); return (c.user + c.system) / 1000 }
 const settledPool = async () => {
+  // Finishing seeds first (bounded 2 s), then a stable pool total.
+  const seeds = finishingSeeds()
+  const seedsSettled = !seeds.length || await Promise.race([Promise.allSettled(seeds).then(() => true), new Promise<false>((r) => setTimeout(() => r(false), 2000))])
   let last = poolUsed(), stable = 0
   for (let n = 0; n < 80 && stable < 2; n++) {
     await new Promise((resolve) => setTimeout(resolve, 25))
@@ -163,7 +173,7 @@ const settledPool = async () => {
     stable = used === last ? stable + 1 : 0
     last = used
   }
-  return { poolUsed: last, settled: stable >= 2 }
+  return { poolUsed: last, settled: stable >= 2 && seedsSettled, seedsWaited: seeds.length, seedsOutstanding: finishingSeeds().length }
 }
 const heapSample = async () => {
   const pool = await settledPool()
@@ -173,7 +183,7 @@ const heapSample = async () => {
 const toolLog: { session: string; ms: number; tool: string; attrs?: Record<string, unknown> }[] = []
 const loop: { at: number; ms: number }[] = []
 const memory: { at: number; rss: number; heap: number; main?: number; cpu?: number; pool?: number; retained?: number }[] = []
-const peaks = { pool: 0, poolAt: 0, retained: 0, retainedAt: 0 }
+const peaks = { pool: 0, poolAt: 0, retained: 0, retainedAt: 0, seeds: 0, seedsAt: 0 }
 let plantBusyMs = 0
 const retentionWatch: { peak: number; peakAt: number; reservations: number; ceilingBytes: number | null } = { peak: 0, peakAt: 0, reservations: 0, ceilingBytes: null }
 const counters = { requests: 0, serializations: 0, toolExecutions: 0, unexpected: 0 }
@@ -485,8 +495,10 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
       const pool = poolUsed(), retained = retainedBytes()
       if (pool > peaks.pool) { peaks.pool = pool; peaks.poolAt = at }
       if (retained > peaks.retained) { peaks.retained = retained; peaks.retainedAt = at }
+      const seeds = finishingSeeds().length
+      if (seeds > peaks.seeds) { peaks.seeds = seeds; peaks.seedsAt = at }
       if (loop.length % 25 === 0) memory.push({ at, rss: process.memoryUsage().rss, heap: process.memoryUsage().heapUsed,
-        main: mainThreadCpuMs(), cpu: processCpuMs(), pool, retained })
+        main: mainThreadCpuMs(), cpu: processCpuMs(), pool, retained, seeds })
       tick()
     }, 20)
   }
@@ -1011,6 +1023,8 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
       // which drains ICM's own work. What is still in flight now is reported, not silently dropped.
       programEnd = now()
       ;(out as Record<string, unknown>).ownAtEnd = [...pendingOwn.values()].map((p) => ({ hook: p.hook, session: p.session, ageMs: Math.round(programEnd! - p.start) }))
+      // Captured before the teardown, which disposes the indexes (members leave the pool).
+      seedsAtEnd = finishingSeeds(); seedsKnown = seedsSupported()
       out.cpu = { userMs: cpu.user / 1000, systemMs: cpu.system / 1000, perSecond: (cpu.user + cpu.system) / 1000 / (now() - wallStart) }
     }).pipe(Effect.scoped, Effect.provide(graph), Effect.withTracer(tracer), Effect.runPromise)
     // Profile runs are separate from timing runs: JSC's sampler adds overhead. Traces are aggregated
@@ -1028,6 +1042,13 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
       ;(out as Record<string, unknown>).ownDrain = { outstandingAtEnd: ((out as Record<string, unknown>).ownAtEnd as unknown[]).length, teardownMs: Math.round(teardownMs),
         outstandingAfterTeardown: afterTeardown.length, drainedAfterTeardownMs: Math.round(now() - drainStart), forced: drained ? 0 : pendingOwn.size,
         normal: drained && pendingOwn.size === 0 }
+    }
+    // Review c747e685 S1: the same bounded drain for finishing seeds (detached G5 catch-ups), reported separately.
+    if (programEnd !== undefined) {
+      const start = now()
+      const drained = !seedsAtEnd.length || await Promise.race([Promise.allSettled(seedsAtEnd).then(() => true), new Promise<false>((r) => setTimeout(() => r(false), 30_000))])
+      ;(out as Record<string, unknown>).seedDrain = { supported: seedsKnown, outstandingAtEnd: seedsAtEnd.length,
+        drainedMs: Math.round(now() - start), forced: drained ? 0 : seedsAtEnd.length, normal: drained }
     }
     ;(out as Record<string, unknown>).ownPlant = env.A4_OWN_PLANT ?? null
   } finally {

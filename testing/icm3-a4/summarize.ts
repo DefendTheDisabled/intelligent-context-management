@@ -83,6 +83,9 @@ function ownCompleteness(j: any): { complete: boolean; reasons: string[] } | nul
   }
   for (const f of j.failures ?? []) if (/time(d)?[ -]?out|timeout/i.test(String(f))) { reasons.push(`timeout: ${String(f).slice(0, 120)}`); break }
   if (j.stopped) reasons.push(`stopped early: ${j.stopped}`)
+  // Review c747e685 S1: finishing G5 seeds are detached promises; a run whose seeds did not settle has open seed work.
+  const seeds = j.seedDrain
+  if (seeds && !seeds.normal) reasons.push(`seed drain not completed: ${seeds.forced} finishing seed(s) still pending ${seeds.drainedMs} ms after the program`)
   return { complete: reasons.length === 0, reasons }
 }
 const args = process.argv.slice(2)
