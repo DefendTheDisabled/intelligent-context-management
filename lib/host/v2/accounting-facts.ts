@@ -53,6 +53,9 @@ export interface AccountingSlot {
     policy: SessionState | null
 }
 export type AccountingCore = Pick<ContextDomain, "view" | "readings" | "bodies">
+/** ICM's own timing, never a failure: a newer preparation or projection, or a presentation or basis that moved past
+ * the work, or a read's budget spent. A hook answers neutrally on it (fix4); an uncaught one still fails as before. */
+export class IcmV2Superseded extends Error {}
 export const knownWindow = (value: number): boolean => Number.isFinite(value) && value > 0
 /** A sent load may precede our own context-hook K8 write without its bytes changing. */
 export const sameAccountingPresentation = (facts: AccountingFacts | null | undefined, revision: number): facts is AccountingFacts =>
@@ -163,7 +166,7 @@ export async function ensureAccountingFacts(
         const readings = (await core.readings(facts.sessionID, {})).map((reading) => admitIcmV2Reading(view, reading)!)
         draft.accounting!.reasoning = new Map(readings.map((reading) => [reading.assistantMessageID, reading.tokens.reasoning]))
     }
-    if (current && !current()) throw new Error("ICM accounting preparation was superseded")
+    if (current && !current()) throw new IcmV2Superseded("ICM accounting preparation was superseded")
     slot.accounting = draft.accounting
     return view
 }

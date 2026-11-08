@@ -1,0 +1,147 @@
+// fix4 (context-management:2552 survival, epochq rulings 3-4): ICM's own timing never fails Core's project, and project
+// never answers 0 while the window is known. The 100-session restart burst threw 38 times from `check` (accounting.ts):
+// each a cold session whose own preparation committed after Core rendered the request, so its accounting had moved
+// past the request's presentation. Those, a newer preparation or projection, ICM's own application and a missing
+// preparation are all answered with the whole request as sent; a floor quote past its budget is no quote.
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
+import { createIcmV2Accounting } from "../lib/host/v2/accounting"
+import type { ContextDomain } from "../lib/host/v2/owner-contract"
+import { beginIcmApplication } from "../lib/host/v2/state-commit"
+import { createIcmV2SessionState } from "../lib/host/v2/session-state"
+import type { RecordsSession } from "../lib/host/v2/policy-view"
+import { createSessionState } from "../lib/state/state"
+import { setup, logger, id, usage, request } from "./instruments/icm3-accounting-fixture"
+import { createA3Fixture } from "./host-v2-a3-phaseb-fixture"
+
+const BIG = 120_000
+
+/** The request counted whole as sent: a fresh session's no-reading projection (R-54/R-88), the survival reference. */
+async function wholeReference() {
+    const r = await setup({ tokens: usage(BIG) }, "x".repeat(BIG))
+    const input = { ...r.f, assistantMessageID: id("next"), attempt: 0, request: request([r.a, r.b, r.r]), sources: r.sources }
+    const { assistantMessageID: _id, attempt: _attempt, request: _request, sources: _sources, ...facts } = input
+    await r.accounting.preRender({ ...facts, reading: undefined })
+    const answer = await r.accounting.project({ ...input, reading: undefined })
+    assert.ok(answer.figure >= BIG && answer.overTrigger, "reference: the request is over its trigger")
+    return answer
+}
+
+/** A Core commit after the request's revision: what a cold preparation's own restoration or label commit does. */
+async function moveRevision(t: Awaited<ReturnType<typeof setup>>, base: number) {
+    const moved = await t.fake.domain.commit(SESSION, { base, author: { kind: "preparation" }, records: [{ id: "rec_fix4_moved",
+        kind: "replace", field: "tool.output", target: { messageID: id("body"), callID: "call_body" }, value: "moved" }] })
+    assert.ok(moved.ok, JSON.stringify(moved))
+    return moved.revision
+}
+
+/** A gate on one read: `arm()` holds the next call until `release()`; `inside` resolves when it is held. */
+function hold() {
+    let armed = false, release!: () => void, entered!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const inside = new Promise<void>((resolve) => { entered = resolve })
+    return { arm: () => { armed = true }, release: () => release(), inside,
+        async pass() { if (armed) { armed = false; entered(); await gate } } }
+}
+
+test("fix4 superseded presentation: the burst's case is counted whole as sent and published, never thrown", async () => {
+    const t = await setup({ tokens: usage(BIG) }, "x".repeat(BIG))
+    const sent = t.f.revision
+    await moveRevision(t, sent)
+    // A cold accounting, as in the restart burst: its preparation reads Core's latest view for facts Core sent earlier.
+    const slot = createIcmV2SessionState() as RecordsSession
+    slot.policy = createSessionState(); slot.policy.sessionId = SESSION; slot.policy.agentName = "build"
+    const accounting = createIcmV2Accounting({ context: t.fake.domain, getSlot: () => slot, config: t.config, logger })
+    await accounting.preRender(t.f)
+    assert.ok((slot.accounting!.presentationRevision ?? 0) > sent, "precondition: the accounting is past the request's presentation")
+    const input = { ...t.f, assistantMessageID: id("next"), attempt: 0, request: request([t.a, t.b, t.r]), sources: t.sources }
+    const answer = await accounting.project(input)
+    assert.deepEqual(answer, await wholeReference())
+    // This request still owns its preparation: its whole figure is its frame and estimate, as the survival path publishes.
+    const frame = accounting.getFrame(SESSION)!
+    assert.equal(frame.request, input.request)
+    assert.equal(frame.figure, answer.figure)
+    assert.equal(frame.queueQualified, false, "no queue installs on a whole figure")
+    assert.equal(frame.canWithhold("prt_any"), false, "no withholding at a presentation the accounting no longer has")
+    assert.equal(slot.policy.nextRequestEstimate?.count, answer.figure)
+    assert.equal(slot.policy.nextRequestEstimate?.currency, frame.counter!.kind, "the whole count's currency, not a reading transaction's")
+})
+
+test("fix4 superseded by a newer preparation: answered whole, and the newer preparation's state is untouched", async () => {
+    const t = await setup({ tokens: usage(BIG) }, "x".repeat(BIG))
+    const h = hold()
+    const context: ContextDomain = { ...t.fake.domain, view: async (...args) => { await h.pass(); return t.fake.domain.view(...args) } }
+    const accounting = createIcmV2Accounting({ context, getSlot: () => t.slot, config: t.config, logger })
+    await accounting.preRender(t.f)
+    const later = await moveRevision(t, t.f.revision)
+    h.arm()
+    // The older request's projection refreshes its facts for the moved revision and is held inside that read.
+    const older = accounting.project({ ...t.f, revision: later, assistantMessageID: id("older"), attempt: 0,
+        request: request([t.a, t.b, t.r]), sources: t.sources })
+    await h.inside
+    await accounting.preRender({ ...t.f, revision: later })
+    const sentinel = { count: 7, currency: "sentinel", requiresPValuation: false, imageMediaTokens: 0 }
+    t.slot.policy!.nextRequestEstimate = sentinel
+    h.release()
+    const answer = await older
+    assert.deepEqual(answer, await wholeReference())
+    assert.equal(t.slot.policy!.nextRequestEstimate, sentinel, "the superseded projection publishes nothing")
+    assert.equal(accounting.getFrame(SESSION), undefined, "nor a frame on the newer preparation")
+})
+
+test("fix4 declined behind ICM's own application: the request is counted whole, not 0, and its frame stays dropped", async () => {
+    const t = await setup({ tokens: usage(BIG) }, "x".repeat(BIG))
+    const application = beginIcmApplication(t.fake.domain, SESSION, t.slot)
+    try {
+        const answer = await t.project([t.a, t.b, t.r])
+        assert.deepEqual(answer, await wholeReference())
+        assert.equal(t.accounting.getFrame(SESSION), undefined, "F1: a declined projection has no frame")
+        assert.equal(t.accounting.request(t.slot), undefined, "F1: nor request data for the floor")
+    } finally { application.finish() }
+})
+
+test("fix4 no preparation in this process: the request is counted whole, not thrown", async () => {
+    const t = await setup({ tokens: usage(BIG) }, "x".repeat(BIG))
+    const accounting = createIcmV2Accounting({ context: t.fake.domain, getSlot: () => t.slot, config: t.config, logger })
+    const answer = await accounting.project({ ...t.f, assistantMessageID: id("next"), attempt: 0,
+        request: request([t.a, t.b, t.r]), sources: t.sources })
+    assert.deepEqual(answer, await wholeReference())
+})
+
+test("fix4 a genuine failure still throws: a session ICM is not managing", async () => {
+    const t = await setup({ tokens: usage(BIG) }, "x".repeat(BIG))
+    const slot = createIcmV2SessionState() as RecordsSession // no lifecycle-owned policy
+    const accounting = createIcmV2Accounting({ context: t.fake.domain, getSlot: () => slot, config: t.config, logger })
+    await assert.rejects(accounting.project({ ...t.f, assistantMessageID: id("next"), attempt: 0,
+        request: request([t.a, t.b, t.r]), sources: t.sources }), /lifecycle-owned policy/)
+})
+
+test("fix4 floor quote: past its budget, or for a request that moved, it is no quote rather than a throw", async () => {
+    const t = await setup({ tokens: usage(BIG) }, "x".repeat(BIG))
+    let clock = 0
+    const accounting = createIcmV2Accounting({ context: t.fake.domain, getSlot: () => t.slot, config: t.config, logger, now: () => clock })
+    await accounting.preRender(t.f)
+    await accounting.project({ ...t.f, assistantMessageID: id("next"), attempt: 0, request: request([t.a, t.b, t.r]), sources: t.sources })
+    const counter = accounting.getFrame(SESSION)!.counter!
+    // The floor's own validity holds; only the budget runs out between the quote's start and its check.
+    assert.equal(await accounting.quote(t.slot, counter, 50, () => { clock += 1000; return true }), null)
+    assert.equal(await accounting.quote(t.slot, counter, 50, () => false), null, "a moved request")
+    clock = 0
+    assert.ok(await accounting.quote(t.slot, counter, 50, () => true), "control: inside its budget the quote is given")
+})
+
+test("fix4 native: Core's fake keeps the owner active when the accounting moved past the request's revision", async () => {
+    const h = await createA3Fixture()
+    try {
+        await h.prepare("msg_first")
+        const sent = h.core.drive.snapshot().revision
+        const moved = await h.core.domain.commit(h.sid as any, { base: sent, author: { kind: "operator" }, records: [] })
+        assert.ok(moved.ok, JSON.stringify(moved))
+        // Core sends the request it rendered at `sent`; the preparation read the moved revision.
+        const step = await h.prepare("msg_second", 0, { revision: sent })
+        assert.ok(step.projection.figure > 0, "never 0 while the window is known")
+        assert.equal(h.core.drive.status().status, "active")
+        assert.ok(!h.core.drive.warnings().some((warning) => warning.hook === "project"), JSON.stringify(h.core.drive.warnings()))
+    } finally { await h.close() }
+})
