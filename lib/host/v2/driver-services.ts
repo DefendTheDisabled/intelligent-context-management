@@ -42,6 +42,7 @@ import { forkRegionCensus, retireForkRegions } from "./fork-regions"
 import { refreshAccountingFacts, observeAccountingTemplate } from "./accounting-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
 import { clearLanePoison, isLanePoisoned } from "../../state/mutation-lane"
+import type { ColdDecodeOffer } from "./cold-decode"
 import { createWithholdingRecovery, type ExecuteRecoveryCapture, type ExecuteRecoveryTransition, type RecoveryCandidate, type SessionChanges } from "./withholding-recovery"
 import { processRetentionBudget, recoveryRetainCap, reserveRetention, retainedReadEstimate, type RetentionBudget } from "./recovery-retention"
 import { createRowIndex, lateReadPoint, missedError, processRowIndexPool, type RowIndexChanges, type RowSource, type SessionChangesRevision } from "./row-index"
@@ -270,10 +271,12 @@ export function createIcmV2DriverServices(options: {
     // by ID; a reset or removal reads in full). Held only until the restore takes it or the session's
     // cold preparation ends (dropColdRead, called by the owner's cold admission release).
     const coldReads = new Map<Session.ID, { readonly captured: string; readonly raw: readonly unknown[]; readonly fingerprint?: string }>()
+    // Gap Phase 2 G4-A: the cold derive's offered decode, held beside its shared read for the restore that follows.
+    const coldDecodes = new Map<Session.ID, ColdDecodeOffer>()
     const coldChanges = options.rowIndexIO?.changes ?? options.changes as unknown as RowIndexChanges | undefined
     const coldBodies = options.rowIndexIO?.bodies ?? ((id: Session.ID, ids: readonly SessionMessage.ID[]) => context.bodies(id, ids, { presented: false }))
     const coldFullRead = coldChanges && options.changesRevision ? async (id: Session.ID) => {
-        coldReads.delete(id)
+        coldReads.delete(id); coldDecodes.delete(id)
         let captured: string | undefined
         try { captured = (await options.changesRevision!({ sessionID: id })).revision }
         catch (error) { logger.debug("ICM cold read capture failed; the restore reads in full", { error: String(error) }) }
@@ -362,6 +365,8 @@ export function createIcmV2DriverServices(options: {
         return currentView
     }
     const restoreSelection = createIcmV2RestoreSelection({ ...options, rows, coldFullRead,
+        // G4-A: kept only for the read the restore will take, and only while that read is held.
+        coldDecoded: (id: Session.ID, offer: ColdDecodeOffer) => { if (coldReads.get(id)?.raw === offer.raw) coldDecodes.set(id, offer) },
         async prepareRecords(facts, view, current, operation) {
             view = await normalizeRecords(facts, view, current, operation)
             current()
@@ -768,20 +773,20 @@ export function createIcmV2DriverServices(options: {
             advancedOwn.delete(id)
             dropCandidate(id, "forget")
             currentHook.delete(id)
-            coldReads.delete(id)
+            coldReads.delete(id); coldDecodes.delete(id)
             restoreSelection.forget(id)
             withholding.forget(id)
             rows?.drop(id, "forget")
             const policy = options.getSlot(id)?.policy
             if (policy) resetDelivery.forget(policy)
         },
-        dropColdRead(id: Session.ID) { coldReads.delete(id) },
+        dropColdRead(id: Session.ID) { coldReads.delete(id); coldDecodes.delete(id) },
         /** Test-only views of D3 P2's retained read and the recovery qualification. */
         heldRecoveryCandidate: (id: string) => recoveryCandidates.has(id),
         heldRecoveryOrigin: (id: string) => recoveryCandidates.get(id)?.origin.assistantMessageID,
         currentContextHook: (id: string) => currentHook.get(id),
         recoveryQualification: (id: string) => withholding.qualification(id),
-        dispose() { coldReads.clear(); currentHook.clear(); for (const id of [...recoveryCandidates.keys()]) dropCandidate(id, "dispose"); restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
+        dispose() { coldReads.clear(); coldDecodes.clear(); currentHook.clear(); for (const id of [...recoveryCandidates.keys()]) dropCandidate(id, "dispose"); restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
         rowIndex: rows,
         reader: {
             async restore(id, entry) {
@@ -800,7 +805,8 @@ export function createIcmV2DriverServices(options: {
                 for (const full of [false, true]) {
                 const indexed = !full && !!rows?.published(id)
                 const read = await readPolicyView(context, id, entry, config, logger.forSession(id), undefined, undefined, undefined, false, false,
-                    indexed ? rows : undefined, full || indexed ? undefined : () => takeColdRead(id))
+                    indexed ? rows : undefined, full || indexed ? undefined : () => takeColdRead(id),
+                    full || indexed ? undefined : () => { const offer = coldDecodes.get(id); coldDecodes.delete(id); return offer })
                 try {
                 if (read.indexed) lateReadPoint("restore", read.rawMessages)
                 refreshAccountingFacts(entry, read.basis.view)
