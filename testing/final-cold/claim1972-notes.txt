@@ -1,0 +1,2 @@
+fin3 burst-icm-warm (G5 option 1): STOPPED by the conc-batch memory watchdog (available memory 2,540 MB < 3,000 MB; this ICM process peak WS 2.58 GB, so the pressure was external). No result.
+Machine at claim start (15:24): total CPU samples 46,16,23,38,15,13%; free 10.8 GB; other bun processes <2% CPU each. After: free 11.8 GB; llama-server (3.4 GB, started 08:50) and a bun process started 15:36 (1.2 GB) present.
