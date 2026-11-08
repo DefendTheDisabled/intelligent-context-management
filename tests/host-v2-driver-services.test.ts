@@ -481,7 +481,7 @@ test("Phase B serving population: a same-revision model change defers the old de
         }
         // Await the actual registered hook directly so a failed call cannot be mistaken for
         // a successful defer by the fake Core's separate missed-callback recovery policy.
-        reaction = h.runtime.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: h.sid })
+        reaction = Promise.resolve(h.runtime.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: h.sid }))
         await Promise.race([selected, reaction.then(() => assert.fail("the real B population read must be observed"))])
         assert.equal(h.entry().reconcilePending, false)
         await h.core.drive.preRender({ ...preparedFacts, model: a, apiModelID: a.id,

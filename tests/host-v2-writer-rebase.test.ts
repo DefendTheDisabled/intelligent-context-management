@@ -558,7 +558,7 @@ async function start(h: Fixture) {
     return h.owner.sessions.get(h.sessionID)!
 }
 const reconcile = (h: Fixture) =>
-    h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: h.sessionID })
+    Promise.resolve(h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: h.sessionID }))
 /** Settled policy history in this session's own sequence space; the invoker record is gone. */
 function settled(sessionID = SESSION): Partial<IcmV2State> {
     return {

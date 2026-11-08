@@ -18,7 +18,7 @@ export async function loadContextRuntime() {
 export const FOUNDATION_OWNER = {
     owner: "icm",
     api: ICM_CONTEXT_API_VERSION,
-    owns: async () => false,
+    owns: () => false,
     hooks: {
         preRender: async () => {},
         project: async () => ({ figure: 0, overTrigger: false }),

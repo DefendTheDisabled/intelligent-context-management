@@ -845,7 +845,7 @@ test("T-LATE throwing project retains real request/source proof and same-valuati
     const shell = canonical("user", shellID, [{ type: "text", text }]), sources = new Map(t.sources)
     sources.set(shell, { row: shellID })
     const sent = request([t.a, t.b, t.r, shell])
-    await assert.rejects(accounting.project({ ...t.f, assistantMessageID: id("late_request"), attempt: 0, request: sent, sources }), /synthetic evidence failed/)
+    await assert.rejects(Promise.resolve(accounting.project({ ...t.f, assistantMessageID: id("late_request"), attempt: 0, request: sent, sources })), /synthetic evidence failed/)
     const data = accounting.request(t.slot)!
     assert.equal(data.request, sent); assert.equal(data.sources, sources)
     assert.equal(data.figure, undefined); assert.equal(accounting.getFrame(SESSION), undefined)
@@ -889,7 +889,7 @@ for (const newRow of [false, true]) test(`T-LATE held project cannot publish ove
     const held = { ...t.f, assistantMessageID: id("first_request"), attempt: 0, request: request([t.a, t.b, t.r, shell]), sources }
     // fix4 review B3: keep project's waiting share open, so the held projection is overtaken, not timed out.
     markIcmHookStart(held, performance.now() + 60_000)
-    const old = accounting.project(held)
+    const old = Promise.resolve(accounting.project(held))
     // fix4: superseded, it is answered whole as sent and publishes nothing, rather than throwing into Core.
     const rejected = old.then((late) => assert.ok(late.figure > 0, "the held request is counted whole, never 0 or a throw"))
     await started
@@ -1108,7 +1108,7 @@ test("fix4 B1: a counter repair whose preparation is replaced during its policy 
     const input = { ...f, assistantMessageID: id("old"), attempt: 0, request: request([t.a, t.b, t.r]), sources: t.sources }
     // Keep project's waiting share open, so only the supersession can decide this answer.
     markIcmHookStart(input, performance.now() + 60_000)
-    const old = accounting.project(input)
+    const old = Promise.resolve(accounting.project(input))
     await Promise.race([inside, old.then(() => {}, () => {})])
     assert.ok(held, "premise: the projection repairs its counter through a full policy read")
     await accounting.preRender(f)
@@ -1137,7 +1137,7 @@ test("fix4 R2-B1: a counter repair whose policy read a newer context change over
     armed = true
     const input = { ...f, assistantMessageID: id("overtaken"), attempt: 0, request: request([t.a, t.b, t.r]), sources: t.sources }
     markIcmHookStart(input, performance.now() + 60_000)
-    const projecting = accounting.project(input)
+    const projecting = Promise.resolve(accounting.project(input))
     await Promise.race([inside, projecting.then(() => {}, () => {})])
     assert.ok(held, "premise: the repair's policy read is held after capturing its view")
     const newer = await t.fake.domain.commit(SESSION, { base: f.revision, author: { kind: "preparation" }, records: [] })

@@ -85,6 +85,8 @@ const contractTypes: [
     SameKeys<Public.LineageEntry, Core.LineageEntry>,
     Both<typeof Public.lineage, typeof Core.lineage>,
     SameKeys<typeof Public.lineage, typeof Core.lineage>,
+    Both<Local.OwnsFacts, Core.OwnsFacts>,
+    SameKeys<Local.OwnsFacts, Core.OwnsFacts>,
 ] = [
     [true, true], true,
     [true, true], true,
@@ -102,7 +104,27 @@ const contractTypes: [
     [true, true], true,
     [true, true], true,
     [true, true], true,
+    [true, true], true,
 ]
+// Controls for the 91c3041c43 owns/hook forms: each check above discriminates the drift it guards.
+type Owns = Core.RegisterInput["owns"]
+// Same return type, so only the missing fourth argument differs.
+type ThreeArgumentOwns = (...args: [Parameters<Owns>[0], Parameters<Owns>[1], Parameters<Owns>[2]]) => ReturnType<Owns>
+const ownsArity: Both<Owns, ThreeArgumentOwns> = [false, true]
+// @ts-expect-error The pre-pin three-argument Promise owns is not the contract's owns.
+const ownsArityWrong: Both<Owns, ThreeArgumentOwns> = [true, true]
+// Pre-pin Promise-only hooks are assignable to the contract but narrower than its T | Promise<T>.
+type PromiseOnlyHooks = {
+    readonly [K in keyof Core.OwnerHooks]: (...args: Parameters<Core.OwnerHooks[K]>) => Promise<Awaited<ReturnType<Core.OwnerHooks[K]>>>
+}
+const icmHooks: Both<PromiseOnlyHooks, Core.OwnerHooks> = [true, false]
+// @ts-expect-error Promise-only hooks are not the contract's hooks.
+const icmHooksWrong: Both<PromiseOnlyHooks, Core.OwnerHooks> = [true, true]
+const factsKeys: SameKeys<Core.OwnsFacts, { readonly parentID: Session.ID | undefined; readonly agent: string }> = false
+// @ts-expect-error An extra facts key is a key-set difference.
+const factsKeysWrong: SameKeys<Core.OwnsFacts, { readonly parentID: Session.ID | undefined; readonly agent: string }> = true
+void [ownsArity, ownsArityWrong, icmHooks, icmHooksWrong, factsKeys, factsKeysWrong]
+const PARENT = "ses_owns_parent" as Session.ID
 const { notices: _requiredNotices, ...withoutNotices } = facts()
 // @ts-expect-error Required serving-request notice policy cannot be omitted locally.
 const missingNotices: Local.PreRenderFacts = withoutNotices
@@ -525,7 +547,7 @@ test("C-5: readiness and v1 enrollment rules; primary disabled name still enroll
     let ready = false
     const cfg = config()
     cfg.contextAwareness.disabledAgents = ["build"]
-    const h = harness(undefined, { ready: () => ready, subagent: true, cfg })
+    const h = harness(createFake(nativeRows(), { sessionID: SESSION, parentID: PARENT }), { ready: () => ready, subagent: true, cfg })
     await assert.rejects(h.owner.register(), /not ready/)
     assert.equal(h.owner.sessions.size, 0)
     assert.equal((await h.core.domain.view(SESSION, { presented: false })).owner, undefined)
@@ -545,26 +567,18 @@ test("C-5: each ownership gate discriminates independently", async () => {
     // A missing agent is OWNED: Core passes the agent through unchanged and an empty value must never
     // hand an enrolled session over (the old expectation, `false`, is exactly the W-3 defect).
     assert.equal(
-        await harness().owner.registration.owns(SESSION, "" as never, facts().model),
+        harness().owner.registration.owns(SESSION, "" as never, facts().model, { parentID: PARENT }),
         true,
     )
-    // Control for the case above: a configured disabled name still declines, so `true` is not vacuous.
+    // Control for the case above: a configured disabled name still declines a subagent, so `true` is not vacuous.
     const cfg2 = config()
     cfg2.contextAwareness.disabledAgents = ["build"]
     assert.equal(
-        await harness(undefined, { cfg: cfg2, subagent: true }).owner.registration.owns(
-            SESSION,
-            facts().agent,
-            facts().model,
-        ),
+        harness(undefined, { cfg: cfg2 }).owner.registration.owns(SESSION, facts().agent, facts().model, { parentID: PARENT }),
         false,
     )
     assert.equal(
-        await harness(undefined, { cfg: cfg2, subagent: false }).owner.registration.owns(
-            SESSION,
-            facts().agent,
-            facts().model,
-        ),
+        harness(undefined, { cfg: cfg2 }).owner.registration.owns(SESSION, facts().agent, facts().model, { parentID: undefined }),
         true,
     )
     const core = createFake(nativeRows(), { sessionID: SESSION })
@@ -576,7 +590,7 @@ test("C-5: each ownership gate discriminates independently", async () => {
             },
         },
     })
-    assert.equal(await pure.owner.registration.owns(SESSION, facts().agent, facts().model), true)
+    assert.equal(pure.owner.registration.owns(SESSION, facts().agent, facts().model, { parentID: undefined }), true)
     assert.equal(pure.owner.sessions.size, 0)
     assert.deepEqual(pure.restored, [])
 })
@@ -1147,7 +1161,7 @@ test("T-LIFE: reconcile missed revert/handover-return, write rejection stays pen
     const failing = harness(h.core, { context })
     await failing.owner.register()
     await assert.rejects(
-        failing.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION }),
+        Promise.resolve(failing.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })),
         IcmV2CommitRejected,
     )
     assert.equal(commits, 2)
@@ -1168,8 +1182,8 @@ test("T-LIFE: reconcile missed revert/handover-return, write rejection stays pen
     const handed = await h.core.drive.handover({}, facts())
     assert.ok(handed)
     assert.equal(await h.core.drive.returned(), true)
-    const error = await h.owner.registration.hooks
-        .lifecycle({ type: "reconcile", sessionID: SESSION })
+    const error = await Promise.resolve(h.owner.registration.hooks
+        .lifecycle({ type: "reconcile", sessionID: SESSION }))
         .catch((error: unknown) => error)
     assert.equal(
         error,
@@ -1460,8 +1474,8 @@ test("S-4: rejected template commits remain unchecked but never skip M2 preRende
     })
     await h.owner.register()
     for (let i = 0; i < 2; i++) {
-        const failure = await h.owner.registration.hooks
-            .preRender(facts())
+        const failure = await Promise.resolve(h.owner.registration.hooks
+            .preRender(facts()))
             .catch((error: unknown) => error)
         assert.equal(failure, undefined, "a template rejection never aborts M2 request work")
     }
@@ -1491,7 +1505,7 @@ test("S-3 bounded repair: rejected return-boundary state write does not install 
     entry.policy!.stagedOps = [op(1)]
     failing.owner.sessions.set(SESSION, entry)
     await assert.rejects(
-        failing.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION }),
+        Promise.resolve(failing.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })),
         IcmV2CommitRejected,
     )
     assert.equal(entry.policy!.contextAwareness.managementPhaseActive, true)
