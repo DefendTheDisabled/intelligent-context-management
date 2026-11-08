@@ -194,7 +194,7 @@ export function floorLocalPricing(counter: OverflowTokenCounter): OverflowTokenC
     const priced = (key: string, count: () => number) => {
         floorCountPlant?.()
         const known = memo.get(key)
-        if (stats) { if (known === undefined) { stats.misses++; stats.keys.add(`${counter.kind}:${key}`) } else { stats.hits++; if (key.startsWith("c")) stats.countHits++; stats.hitKeys.set(key, (stats.hitKeys.get(key) ?? 0) + 1) } }
+        if (stats) { if (known === undefined) { stats.misses++; stats.keys.set(`${counter.kind}\u0000${key}`, key.startsWith("c")) } else { stats.hits++; if (key.startsWith("c")) stats.countHits++; stats.hitKeys.set(key, (stats.hitKeys.get(key) ?? 0) + 1) } }
         return known ?? keep(key, count())
     }
     return { kind: counter.kind,
@@ -209,12 +209,14 @@ export function plantFloorCountForTests(plant?: () => void): void {
     if (!testFreezeActive()) throw new Error("plantFloorCountForTests is test-only")
     floorCountPlant = plant
 }
-const pricingStats = { hits: 0, misses: 0, countHits: 0, keys: new Set<string>(), hitKeys: new Map<string, number>() }
+// Each distinct counted form, keyed by counter kind and form, with whether it is a single-text count. The
+// form is recorded when it is first seen, so a counter kind containing ":" cannot shift it (gap Phase 2 M1).
+const pricingStats = { hits: 0, misses: 0, countHits: 0, keys: new Map<string, boolean>(), hitKeys: new Map<string, number>() }
 /** Test-only: the floor's local pricing memo since the last reset (misses, hits, distinct counted forms). */
 export function floorPricingStatsForTests(reset = false) {
     if (!testFreezeActive()) throw new Error("floorPricingStatsForTests is test-only")
     const value = { hits: pricingStats.hits, misses: pricingStats.misses, distinct: pricingStats.keys.size,
-        countForms: [...pricingStats.keys].filter((key) => key.slice(key.indexOf(":") + 1).startsWith("c")).length, countHits: pricingStats.countHits }
+        countForms: [...pricingStats.keys.values()].filter(Boolean).length, countHits: pricingStats.countHits }
     if (reset) { pricingStats.hits = 0; pricingStats.misses = 0; pricingStats.countHits = 0; pricingStats.keys.clear(); pricingStats.hitKeys.clear() }
     return value
 }

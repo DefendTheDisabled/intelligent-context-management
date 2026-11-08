@@ -151,3 +151,14 @@ test("D3 F2: the test-only switch returns the counter itself; stats see misses a
     priced.countBatch(["x"]); priced.countBatch(["x"]); priced.countBatch(["y"])
     assert.deepEqual(floorPricingStatsForTests(true), { hits: 1, misses: 2, distinct: 2, countForms: 0, countHits: 0 })
 })
+
+test("gap Phase 2 M1: the count-form tally is independent of ':' in a counter kind", () => {
+    for (const kind of ["fake", "profile:v5", "a:b:c"]) {
+        const { counter } = countingCounter()
+        floorPricingStatsForTests(true)
+        const priced = floorLocalPricing({ ...counter, kind })
+        // Batches whose first text starts with "c" must not be tallied as single-text counts.
+        priced.countBatch(["c1", "x"]); priced.countBatch(["cat"]); priced.count("dog"); priced.count("dog"); priced.count("cow")
+        assert.deepEqual(floorPricingStatsForTests(true), { hits: 1, misses: 4, distinct: 4, countForms: 2, countHits: 1 }, kind)
+    }
+})
