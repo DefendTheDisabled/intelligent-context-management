@@ -41,6 +41,7 @@ import { location } from "../../../fixture/location"
 import { model, outputs } from "../../../fixture/cache-hold"
 import { sseEvents } from "../../../../../ai/test/lib/sse"
 import { template } from "../suite"
+import { createSeedCensus } from "./seed-census"
 
 const env = process.env
 const root = env.A4_ROOT
@@ -118,7 +119,6 @@ const ownLog: { at: number; session: string; hook: string; ms: number; rejected?
 // outstanding when the measured program ended, what the plugin teardown drained, and anything forced.
 const pendingOwn = new Map<number, { hook: string; session: string; start: number; done: Promise<unknown> }>()
 let ownSeq = 0, programEnd: number | undefined
-let seedsAtEnd: Promise<void>[] = [], seedsKnown = false
 // Timer calibration plants (A4_OWN_PLANT), applied to ICM's own promise at the plugin boundary:
 //   late:<hook>:<ms>     the hook's promise settles <ms> after ICM's own result (completion after ready);
 //   reject:<hook>:<n>    the n-th call of the hook rejects after ICM's own result (a rejection);
@@ -143,8 +143,9 @@ const poolUsed = (): number => {
 // members expose them read-only (RowIndexPoolMember.finishing, absent before gap Phase 2), so the harness can wait for
 // them before closing cost or heap figures, or report what was still outstanding. ICM itself waits on nothing here.
 const poolMembers = (): any[] => [...((globalThis as Record<symbol, any>)[Symbol.for("icm.coordination")]?.holder?.rowIndexPool?.members ?? [])]
-const seedsSupported = () => poolMembers().some((member) => typeof member.finishing === "function")
 const finishingSeeds = (): Promise<void>[] => poolMembers().flatMap((member) => member.finishing?.() ?? [])
+// Recheck 7d0f13d8 R1: observed repeatedly (probe tick, every own-hook settlement, program end), remembered until settled.
+const seedCensus = createSeedCensus(poolMembers)
 const retainedBytes = (): number =>
   (globalThis as Record<symbol, any>)[Symbol.for("icm.coordination")]?.holder?.recoveryRetention?.usedBytes ?? 0
 // 100-session (director 2026-11-07): the main thread's own CPU time. Bun's performance.eventLoopUtilization
@@ -163,9 +164,8 @@ const mainThreadCpuMs: () => number | undefined = (() => {
 })()
 const processCpuMs = () => { const c = process.cpuUsage(); return (c.user + c.system) / 1000 }
 const settledPool = async () => {
-  // Finishing seeds first (bounded 2 s), then a stable pool total.
-  const seeds = finishingSeeds()
-  const seedsSettled = !seeds.length || await Promise.race([Promise.allSettled(seeds).then(() => true), new Promise<false>((r) => setTimeout(() => r(false), 2000))])
+  // Finishing seeds first (bounded 2 s, re-observing), then a stable pool total; never settled while one is pending.
+  const seeds = await seedCensus.drain(2000)
   let last = poolUsed(), stable = 0
   for (let n = 0; n < 80 && stable < 2; n++) {
     await new Promise((resolve) => setTimeout(resolve, 25))
@@ -173,7 +173,9 @@ const settledPool = async () => {
     stable = used === last ? stable + 1 : 0
     last = used
   }
-  return { poolUsed: last, settled: stable >= 2 && seedsSettled, seedsWaited: seeds.length, seedsOutstanding: finishingSeeds().length }
+  seedCensus.observe()
+  const outstanding = seedCensus.pending().length
+  return { poolUsed: last, settled: stable >= 2 && seeds.normal && outstanding === 0, seedsWaited: seeds.observed, seedsOutstanding: outstanding }
 }
 const heapSample = async () => {
   const pool = await settledPool()
@@ -182,7 +184,7 @@ const heapSample = async () => {
 }
 const toolLog: { session: string; ms: number; tool: string; attrs?: Record<string, unknown> }[] = []
 const loop: { at: number; ms: number }[] = []
-const memory: { at: number; rss: number; heap: number; main?: number; cpu?: number; pool?: number; retained?: number }[] = []
+const memory: { at: number; rss: number; heap: number; main?: number; cpu?: number; pool?: number; retained?: number; seeds?: number }[] = []
 const peaks = { pool: 0, poolAt: 0, retained: 0, retainedAt: 0, seeds: 0, seedsAt: 0 }
 let plantBusyMs = 0
 const retentionWatch: { peak: number; peakAt: number; reservations: number; ceilingBytes: number | null } = { peak: 0, peakAt: 0, reservations: 0, ceilingBytes: null }
@@ -434,7 +436,7 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
     counters.requests++
     const step = state.requested++
     let body: any
-    const parse = () => (body ??= JSON.parse(new TextDecoder().decode(request.body.body)))
+    const parse = () => (body ??= JSON.parse(new TextDecoder().decode((request.body as unknown as { body: Uint8Array }).body)))
     // Provider usage: an approximate count of the actually sent request, so ICM's bound readings
     // and figures are realistic. "high" places the figure inside capacity management for setup.
     // ICM measures against the input limit (the context figure), not context minus output.
@@ -495,6 +497,7 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
       const pool = poolUsed(), retained = retainedBytes()
       if (pool > peaks.pool) { peaks.pool = pool; peaks.poolAt = at }
       if (retained > peaks.retained) { peaks.retained = retained; peaks.retainedAt = at }
+      seedCensus.observe()
       const seeds = finishingSeeds().length
       if (seeds > peaks.seeds) { peaks.seeds = seeds; peaks.seedsAt = at }
       if (loop.length % 25 === 0) memory.push({ at, rss: process.memoryUsage().rss, heap: process.memoryUsage().heapUsed,
@@ -546,16 +549,17 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
         const h = input.hooks
         const wrapped = {
           ...input,
-          owns: (sessionID: Session.ID, agent: unknown, m: unknown) => Effect.suspend(() => {
+          // Every argument is forwarded: Core passes owns a fourth, the parentage facts (Q-AR/Q-AS).
+          owns: (sessionID: Session.ID, ...rest: unknown[]) => Effect.suspend(() => {
             const start = now()
-            return (input.owns as (...a: unknown[]) => Effect.Effect<boolean>)(sessionID, agent, m).pipe(
+            return (input.owns as (...a: unknown[]) => Effect.Effect<boolean>)(sessionID, ...rest).pipe(
               Effect.tap((answer) => Effect.sync(() => { ownsLog.push({ at: start, session: sessionID, ms: now() - start, answer }) })),
               Effect.tapCause(() => Effect.sync(() => { ownsLog.push({ at: start, session: sessionID, ms: now() - start, answer: "error" }) })))
           }),
           hooks: Object.fromEntries(Object.entries(h).map(([name, fn]) => [name, (facts: { sessionID?: string }) =>
             timeEffect(facts?.sessionID, `owner.${name}`, name === "project" && plant
               ? Effect.sync(() => plantWork(facts?.sessionID)).pipe(Effect.andThen((fn as (f: unknown) => Effect.Effect<unknown>)(facts)))
-              : (fn as (f: unknown) => Effect.Effect<unknown>)(facts))])) as typeof h,
+              : (fn as (f: unknown) => Effect.Effect<unknown>)(facts))])) as unknown as typeof h,
         } as typeof input
         return register(caller, wrapped, source)
       }
@@ -662,8 +666,8 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
           if (plantFor?.kind === "late") call = call.then((value) => new Promise((resolve) => setTimeout(() => resolve(value), plantFor.value)))
           if (plantFor?.kind === "reject" && ++ownPlantCalls === plantFor.value)
             call = call.then(() => new Promise((_resolve, reject) => setTimeout(() => reject(new Error("A4 own-timer rejection plant")), 10)))
-          const done = call.then((value) => { pendingOwn.delete(key); settle(false); return value },
-            (error) => { pendingOwn.delete(key); settle(true); throw error })
+          const done = call.then((value) => { pendingOwn.delete(key); seedCensus.observe(); settle(false); return value },
+            (error) => { pendingOwn.delete(key); seedCensus.observe(); settle(true); throw error })
           pendingOwn.set(key, { hook: name, session: sid ?? "?", start, done })
           return done
         }
@@ -1024,7 +1028,7 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
       programEnd = now()
       ;(out as Record<string, unknown>).ownAtEnd = [...pendingOwn.values()].map((p) => ({ hook: p.hook, session: p.session, ageMs: Math.round(programEnd! - p.start) }))
       // Captured before the teardown, which disposes the indexes (members leave the pool).
-      seedsAtEnd = finishingSeeds(); seedsKnown = seedsSupported()
+      seedCensus.observe()
       out.cpu = { userMs: cpu.user / 1000, systemMs: cpu.system / 1000, perSecond: (cpu.user + cpu.system) / 1000 / (now() - wallStart) }
     }).pipe(Effect.scoped, Effect.provide(graph), Effect.withTracer(tracer), Effect.runPromise)
     // Profile runs are separate from timing runs: JSC's sampler adds overhead. Traces are aggregated
@@ -1045,10 +1049,9 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
     }
     // Review c747e685 S1: the same bounded drain for finishing seeds (detached G5 catch-ups), reported separately.
     if (programEnd !== undefined) {
-      const start = now()
-      const drained = !seedsAtEnd.length || await Promise.race([Promise.allSettled(seedsAtEnd).then(() => true), new Promise<false>((r) => setTimeout(() => r(false), 30_000))])
-      ;(out as Record<string, unknown>).seedDrain = { supported: seedsKnown, outstandingAtEnd: seedsAtEnd.length,
-        drainedMs: Math.round(now() - start), forced: drained ? 0 : seedsAtEnd.length, normal: drained }
+      const r = await seedCensus.drain(30_000)
+      ;(out as Record<string, unknown>).seedDrain = { supported: r.supported, observed: r.observed, outstandingAtEnd: r.outstandingAtStart,
+        drainedMs: r.drainedMs, forced: r.forced, normal: r.normal }
     }
     ;(out as Record<string, unknown>).ownPlant = env.A4_OWN_PLANT ?? null
   } finally {
