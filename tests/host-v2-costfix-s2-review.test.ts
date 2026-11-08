@@ -10,6 +10,7 @@
  * F3/F4 (retention, single producer) are in host-v2-costfix-s2-row-index; the withholding and floor
  * consumer arms are in host-v2-a7-presentation and host-v2-floor.
  */
+import { setColdSeedForTests } from "../lib/host/v2/driver-services"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
@@ -382,7 +383,10 @@ for (const mode of ["thrown-miss", "ordinary"] as const)
             assert.ok(h.owner.sessions.get(sid as never)?.policy, "the restored policy is published")
         } finally { await close(h) }
     })
-test("cold fix: a cold first request and a cold lifecycle restore seed no index; the first management render seeds it from its own full read; a session that never manages holds none", async () => {
+// Gap Phase 2 G5 seeds at the cold restore for a session with records (tests/host-v2-gap2-g5.test.ts). This is the
+// seed-off arm: the cold-fix rule it replaces (cold paths never seed; the first management render does).
+test("cold fix (G5 seed off): a cold first request and a cold lifecycle restore seed no index; the first management render seeds it from its own full read; a session that never manages holds none", async () => {
+    setColdSeedForTests(false)
     const h = await fixture(true)
     try {
         const sid = await compressed(h)
@@ -412,7 +416,7 @@ test("cold fix: a cold first request and a cold lifecycle restore seed no index;
         assert.equal(h.calls.allBodies, 0, "the next management render reads through the index")
         assert.equal(rows.stats().hydrations, hydrations + 1)
         assert.equal(rows.stats().seeds, 1, "no second seed")
-    } finally { await close(h) }
+    } finally { await close(h); setColdSeedForTests(true) }
 })
 for (const arm of ["none", "capture", "construct", "delta", "full-read", "readiness"] as const)
     test(`C2 review F1: ${arm === "none" ? "positive control, the first management render seeds" : arm === "full-read" || arm === "readiness" ? `a genuine ${arm} error still propagates` : `a failed seed ${arm} declines seeding; the action completes its own full read`}`, async () => {

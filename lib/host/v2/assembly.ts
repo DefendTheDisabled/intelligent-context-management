@@ -23,7 +23,7 @@ import { createAppliedCallReconciler, type AppliedCallRestore } from "./applied-
 import type { SelectAppliedCalls } from "./applied-call-policy"
 import { registerCompactDeliveryDefault } from "./model-defaults"
 import type { loadContextRuntime } from "./capability"
-import { admitCold, processColdAdmission } from "./cold-admission"
+import { createColdAdmitter, processColdAdmission } from "./cold-admission"
 import type { FloorFacts } from "./floor"
 import { ICM_NOT_MANAGING, observeHandoverContext, captureHandoverRefusal, readHandoverBoundary, isHandedOver } from "./handover"
 
@@ -146,14 +146,17 @@ export async function assembleIcmV2Driver(
             row ? (row.observed ??= await observation.observe(event, entry, row)) : await observation.observe(event, entry)),
         persist: createPolicyEventWriter(context, logger, authority),
     })
+    const coldAdmitter = createColdAdmitter({ queue: processColdAdmission,
+        rows: async (sessionID) => (await context.view(sessionID as Session.ID, { presented: false })).rows.length,
+        debug: (sessionID, text, data) => logger.forSession(sessionID).debug(text, data) })
     owner = createIcmV2Owner({ context }, {
         config, reader: services.reader, isSubagent: options.isSubagent,
         hooks: driver.hooks, observeFacts: driver.observeFacts,
         beforeRestoreAppliedCalls: services.settle,
         // Cost fix D2: one process-wide first-come queue for cold restorations; the release also drops any
-        // shared cold read the lifecycle restore did not take.
+        // shared cold read the lifecycle restore did not take. A tiny history takes no slot (cold-admission.ts).
         admitCold: async (sessionID) => {
-            const release = await admitCold(processColdAdmission())
+            const release = await coldAdmitter(sessionID)
             return () => { services.dropColdRead?.(sessionID); release() }
         },
         restoreAppliedCalls: (facts, cold) => {

@@ -37,13 +37,17 @@ if (-not $Xdg) { $Xdg = "$root\xdg-$Label" }
 foreach ($name in @('data','cache','config\opencode','state','tmp','project')) { [void][IO.Directory]::CreateDirectory((Join-Path $Xdg $name)) }
 Copy-Item -LiteralPath "$here\icm.$Config.jsonc" -Destination "$Xdg\config\opencode\icm.jsonc" -Force
 $testFile = "$testDir\a4-icm.test.ts"
-# Concurrent launchers share the copied test: copy only when it differs, retrying a held file.
-$wanted = (Get-FileHash -LiteralPath "$here\core\a4-icm.test.ts" -Algorithm SHA256).Hash
-for ($try = 0; $try -lt 20; $try++) {
-  if ((Test-Path -LiteralPath $testFile) -and (Get-FileHash -LiteralPath $testFile -Algorithm SHA256).Hash -eq $wanted) { break }
-  try { Copy-Item -LiteralPath "$here\core\a4-icm.test.ts" -Destination $testFile -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 }
+# Concurrent launchers share the copied files: copy each only when it differs, retrying a held file.
+# seed-census.ts is the harness's finishing-seed census (recheck 7d0f13d8 R1), imported by the test.
+foreach ($name in 'a4-icm.test.ts', 'seed-census.ts') {
+  $src = "$here\core\$name"; $dst = "$testDir\$name"
+  $wanted = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash
+  for ($try = 0; $try -lt 20; $try++) {
+    if ((Test-Path -LiteralPath $dst) -and (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -eq $wanted) { break }
+    try { Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 }
+  }
+  if ((Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -ne $wanted) { throw "Test copy failed: $name" }
 }
-if ((Get-FileHash -LiteralPath $testFile -Algorithm SHA256).Hash -ne $wanted) { throw 'Test copy failed' }
 $sourceHash = (Get-FileHash -LiteralPath $testFile -Algorithm SHA256).Hash.ToLowerInvariant()
 $packetHash = (Get-FileHash -LiteralPath "$packet\server.js" -Algorithm SHA256).Hash.ToLowerInvariant()
 $runid = [guid]::NewGuid().ToString('N').Substring(0, 12)

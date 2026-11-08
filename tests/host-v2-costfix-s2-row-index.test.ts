@@ -495,3 +495,106 @@ test("D3 budget recalibration: the pool charges the first index's fixed overhead
     assert.equal(processRowIndexPool().overheadBytes, ROW_INDEX_DEFAULTS.firstIndexOverheadBytes, "the process pool charges the measured overhead")
     plain.dispose(); charged.dispose()
 })
+/** Gap Phase 2 G5: a cold seed, as the cold restore makes one: the index's own ticket first, then the full read
+ * (rows, then view), then `seed` with the no-eviction option; returns whether it published. */
+async function coldSeeded(source: RowSource, input: Seeding, options: { evict?: boolean } = { evict: false }, between?: () => void) {
+    const ticket = await source.ticket(input.sessionID)
+    if (!ticket) return false
+    const raw = await input.full()
+    between?.()
+    source.seed(input.sessionID, raw, await input.view("latest"), ticket, options)
+    await source.pending(input.sessionID)
+    return source.published(input.sessionID)
+}
+
+test("G5: ticket() captures before the read; a row stored after the read reaches the seed; releaseTicket forgets an unused ticket", async () => {
+    const s = store(history(40)), { make } = managers(s), m = make(createRowIndexPool(1 << 30))
+    // Physically between the cold read and its view (the gap a capture-after-read ordering would lose).
+    assert.ok(await coldSeeded(m, s.input("g5"), { evict: false }, () => s.insert(assistant("late", 500))))
+    assert.ok(m.entries("g5")?.has("late"), "the catch-up since the capture delivered the later row")
+    // An unused ticket is released by identity: a later action captures afresh instead of reusing it.
+    const t1 = await m.ticket("g5b" as any)
+    assert.ok(t1)
+    assert.equal(await m.ticket("g5b" as any), t1, "a minted ticket is reused while unused")
+    m.releaseTicket("g5b", t1!)
+    const t2 = await m.ticket("g5b" as any)
+    assert.ok(t2 && t2 !== t1, "after release a new capture is minted")
+    assert.equal(await m.ticket("g5" as any), undefined, "no ticket for a published index")
+    m.dispose()
+})
+
+test("G5: a cold seed never evicts another index: with no room it declines at the estimate, at measured growth and at the catch-up", async () => {
+    // Initial estimate.
+    {
+        const s = store(history(120)), { make } = managers(s), bytes = await indexBytes(s)
+        const pool = createRowIndexPool(Math.ceil(bytes * 1.1 * 4)), m = make(pool)
+        for (const id of ["a1", "a2", "a3", "a4"]) assert.ok(await built(m, s.input(id)))
+        assert.equal(await coldSeeded(m, s.input("cold")), false, "no room: the cold seed declines")
+        assert.equal(m.stats().evictions, 0, "and evicts nothing")
+        for (const id of ["a1", "a2", "a3", "a4"]) assert.ok(m.entries(id), `${id} survives`)
+        assert.equal(await coldSeeded(m, s.input("ordinary"), {}), true, "control: an ordinary seed evicts to make room")
+        assert.equal(m.stats().evictions, 1)
+        m.dispose()
+    }
+    // Catch-up: a small seed fits, then rows stored before its catch-up need more room than is left (but stay
+    // within the per-index limit, a quarter of the budget). Four 120-row indexes hold the pool nearly full.
+    {
+        const s = store(history(120)), { make } = managers(s), bytes = await indexBytes(s)
+        for (const evict of [false, true]) {
+            const pool = createRowIndexPool(Math.ceil(bytes * 1.1 * 4)), m = make(pool)
+            for (const id of ["b1", "b2", "b3", "b4"]) assert.ok(await built(m, s.input(id)))
+            const small = store(history(10)), late = managers(small)
+            const n = late.make(pool)
+            let release!: () => void
+            late.finals.set("late", new Promise<void>((resolve) => { release = resolve }))
+            const pending = coldSeeded(n, small.input("late"), { evict })
+            await until(() => !!n.pending("late"))
+            for (let k = 0; k < 60; k++) small.insert(assistant(`grow_${k}`, 1000 + k))
+            release()
+            const published = await pending
+            const evictions = m.stats().evictions + n.stats().evictions
+            if (!evict) {
+                assert.equal(published, false, "the grown catch-up declines without eviction")
+                assert.equal(evictions, 0)
+                for (const id of ["b1", "b2", "b3", "b4"]) assert.ok(m.entries(id), `${id} survives`)
+            } else {
+                assert.equal(published, true, `control: an evicting seed publishes (${JSON.stringify(n.stats())})`)
+                assert.ok(evictions >= 1, "control: by evicting at its catch-up")
+            }
+            m.dispose(); n.dispose()
+        }
+    }})
+
+test("G5 review c747e685 S2: a cold seed whose constructed size outgrows the remaining room declines without eviction (the measured-growth check)", async () => {
+    // Four 120-row indexes nearly fill the pool. The cold seed is ten large user rows: its per-row estimate fits the
+    // remaining room, its constructed size does not, and both are under the per-index cap (a quarter of the budget).
+    const s = store(history(120)), { make } = managers(s), bytes = await indexBytes(s)
+    // A large kept (non-content) field: the index keeps it, so it counts toward the constructed size.
+    const bigRows = [user("u0", 1), ...Array.from({ length: 9 }, (_, n) => ({ ...assistant(`big${n}`, n + 2), note: "x".repeat(4000) }))]
+    const big = store(bigRows), bigManagers = managers(big)
+    const probe = bigManagers.make(undefined, 1 << 30)
+    assert.ok(await built(probe, big.input("probe")))
+    const constructed = probe.stats().retainedBytes
+    probe.dispose()
+    const estimate = bigRows.length * ROW_INDEX_DEFAULTS.perRowEstimate
+    const remaining = Math.round((estimate + constructed) / 2), budget = 4 * bytes + remaining
+    assert.ok(estimate < remaining && remaining < constructed && constructed < budget / 4,
+        `test premise: estimate ${estimate} < remaining ${remaining} < constructed ${constructed} < cap ${budget / 4}`)
+    for (const evict of [false, true]) {
+        const pool = createRowIndexPool(budget), m = make(pool)
+        for (const id of ["c1", "c2", "c3", "c4"]) assert.ok(await built(m, s.input(id)))
+        const n = bigManagers.make(pool)
+        const published = await coldSeeded(n, big.input("grown"), { evict })
+        const evictions = m.stats().evictions + n.stats().evictions
+        if (!evict) {
+            assert.equal(published, false, "declines at the measured-growth check")
+            assert.equal(evictions, 0, "with no eviction")
+            assert.equal(n.stats().retainedBytes, 0, "and no reservation left")
+            for (const id of ["c1", "c2", "c3", "c4"]) assert.ok(m.entries(id), `${id} survives`)
+        } else {
+            assert.equal(published, true, "control: the evicting seed publishes")
+            assert.equal(evictions, 1, "by evicting one idle index")
+        }
+        m.dispose(); n.dispose()
+    }
+})

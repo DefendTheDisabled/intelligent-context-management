@@ -299,6 +299,8 @@ export interface RowIndexHydrateInput {
 }
 /** An S14 revision captured before a full read; opaque to callers, valid only for the index that issued it. */
 export interface RowIndexSeedTicket { readonly generation: number; readonly captured: string }
+/** Gap Phase 2 G5: a cold seed never evicts another index; with no room it declines (at every room check). */
+export interface RowIndexSeedOptions { readonly evict?: boolean }
 export interface RowIndexHydrated {
     readonly view: View
     readonly boundary: IcmV2Boundary
@@ -321,7 +323,13 @@ export interface RowSource {
      * after that action's capture, and its unscoped view. Entries are built synchronously from rows the
      * action already holds (no body is retained); the delta since the capture is merged before publication.
      * A no-op without that action's capture, or after a lifecycle drop, disable or publication. */
-    seed(sessionID: string, rows: readonly unknown[], view: View, ticket: RowIndexSeedTicket): void
+    seed(sessionID: string, rows: readonly unknown[], view: View, ticket: RowIndexSeedTicket, options?: RowIndexSeedOptions): void
+    /** Gap Phase 2 G5: mint (or reuse) this index's own ticket for its current lifetime, capturing S14 FIRST, for a
+     * full read about to be made outside an action (a cold restore). Undefined when no seed could follow: closed,
+     * disabled, held, published or building, or the capture failed. */
+    ticket(sessionID: Session.ID): Promise<RowIndexSeedTicket | undefined>
+    /** Gap Phase 2 G5: forget an unused ticket (by identity), so a later action never seeds over its old capture. */
+    releaseTicket(sessionID: string, ticket: RowIndexSeedTicket): void
     /** A published, usable index exists now: readers that must never seed (cold restore selection,
      * lifecycle restore) use the index only then. */
     published(sessionID: string): boolean
@@ -386,6 +394,9 @@ export interface RowIndexPoolMember {
     used(): number
     /** Idle published indexes (no action in flight, not building), never `except`. */
     idle(except?: string): { lastUsed: number; evict(): void }[]
+    /** Seeds still finishing (detached catch-up and publication), so a measurement can drain or report them
+     * (review c747e685 S1). Read-only: nothing waits on it in ICM. Absent in builds before gap Phase 2. */
+    finishing?(): Promise<void>[]
 }
 export function createRowIndexPool(budgetBytes: number, overheadBytes = 0): RowIndexPool {
     return { budgetBytes, members: new Set(), overheadBytes }
@@ -457,6 +468,7 @@ export function createRowIndex(options: {
         used,
         idle: (except) => [...sessions].filter(([id, entry]) => id !== except && entry.published && !entry.inflight && !entry.building)
             .map(([id, entry]) => ({ lastUsed: entry.lastUsed, evict: () => evict(id, entry) })),
+        finishing: () => [...sessions.values()].flatMap((entry) => entry.building ? [entry.building] : []),
     }
     pool.members.add(member)
     /** Bytes held by every member of the process pool. */
@@ -527,7 +539,7 @@ export function createRowIndex(options: {
     /** Seeding: the delta since the action's capture, merged by ID, then publication. The entries were
      * built synchronously by `seed` from the action's own full read; this reads only what changed. */
     async function finishSeed(sessionID: Session.ID, entry: SessionIndex, generation: number, captured: string,
-        entries: Map<string, RowIndexEntry>, view: View, started: number, constructMs: number) {
+        entries: Map<string, RowIndexEntry>, view: Pick<View, "owner" | "enrolledSeq">, started: number, constructMs: number, room: (bytes: number) => boolean) {
         const superseded = () => closed || entry.generation !== generation || !!entry.disabled
         const delta = await changes({ sessionID, after: captured })
         if (superseded()) return decline(sessionID, "superseded")
@@ -543,7 +555,7 @@ export function createRowIndex(options: {
         const finalBytes = bytesOf(merged.entries)
         entry.reserved = 0
         if (finalBytes > perIndexLimit) { counters.oversized++; entry.heldUntil = Infinity; return decline(sessionID, "oversized", { bytes: finalBytes }) }
-        if (!makeRoom(finalBytes, sessionID)) return decline(sessionID, "budget", { bytes: finalBytes, used: used(), pooled: pooled() })
+        if (!room(finalBytes)) return decline(sessionID, "budget", { bytes: finalBytes, used: used(), pooled: pooled() })
         entry.published = { generation, cursor: delta.revision, entries: merged.entries, bytes: finalBytes,
             newest: newestOf(merged.entries), owner: view.owner, enrolledSeq: view.enrolledSeq }
         entry.consecutiveResets = 0
@@ -555,14 +567,14 @@ export function createRowIndex(options: {
 
     /** Seeding (header): build the entries from the seeding action's own full read. Synchronous, so the
      * action's decoded rows are never retained past it; only the delta since its capture is read later. */
-    function seed(sessionID: string, raw: readonly unknown[], view: View, offered: RowIndexSeedTicket): void {
+    function seed(sessionID: string, raw: readonly unknown[], view: View, offered: RowIndexSeedTicket, options?: RowIndexSeedOptions): void {
         const entry = sessions.get(sessionID), ticket = entry?.ticket
         if (!entry || !ticket || ticket !== offered) return
         entry.ticket = undefined
         if (closed || entry.disabled || held(entry) || entry.published || entry.building || ticket.generation !== entry.generation) return
         // C2 review F1: seeding is an optimization riding on an action that already holds its full read.
         // Nothing here may fail that action; a construction failure declines, holding no reservation.
-        try { construct(sessionID, entry, ticket, raw, view) }
+        try { construct(sessionID, entry, ticket, raw, view, options?.evict === false ? fits : (bytes) => makeRoom(bytes, sessionID)) }
         catch (error) {
             counters.seedFailures++
             entry.reserved = 0
@@ -570,12 +582,13 @@ export function createRowIndex(options: {
         }
     }
 
-    function construct(sessionID: string, entry: SessionIndex, ticket: RowIndexSeedTicket, raw: readonly unknown[], view: View): void {
+    function construct(sessionID: string, entry: SessionIndex, ticket: RowIndexSeedTicket, raw: readonly unknown[], view: View,
+        room: (bytes: number) => boolean): void {
         seedPlant?.()
         const generation = entry.generation, started = performance.now()
         const estimate = raw.length * ROW_INDEX_DEFAULTS.perRowEstimate
         if (estimate > perIndexLimit) { counters.oversized++; entry.heldUntil = Infinity; decline(sessionID, "oversized", { rows: raw.length }); return }
-        if (!makeRoom(estimate, sessionID)) { decline(sessionID, "budget", { estimate, used: used(), pooled: pooled() }); return }
+        if (!room(estimate)) { decline(sessionID, "budget", { estimate, used: used(), pooled: pooled() }); return }
         // Every row the action read was stored at or after the capture; the view (read after the rows)
         // supplies each stored seq. A row missing from it was removed since, which S14 then resets.
         const seqOf = new Map(view.rows.map((row) => [row.id as string, row.seq]))
@@ -589,15 +602,17 @@ export function createRowIndex(options: {
             bytes += built.bytes
         }
         if (bytes > perIndexLimit) { counters.oversized++; entry.heldUntil = Infinity; decline(sessionID, "oversized", { bytes }); return }
-        if (bytes > estimate && !makeRoom(bytes, sessionID)) { decline(sessionID, "budget", { bytes, used: used(), pooled: pooled() }); return }
+        if (bytes > estimate && !room(bytes)) { decline(sessionID, "budget", { bytes, used: used(), pooled: pooled() }); return }
         const constructMs = performance.now() - started
         counters.maxSeedMs = Math.max(counters.maxSeedMs, constructMs)
         counters.seeds++
         // The reservation holds the built entries' room until publication (recheck SH2).
         entry.reserved = bytes
         let published: Published | undefined
+        // Only the view's header crosses the await: its rows and record bodies are not retained (G5 review).
+        const header = { owner: view.owner, enrolledSeq: view.enrolledSeq }
         entry.building = (async () => {
-            try { published = await finishSeed(sessionID as Session.ID, entry, generation, ticket.captured, entries, view, started, constructMs) }
+            try { published = await finishSeed(sessionID as Session.ID, entry, generation, ticket.captured, entries, header, started, constructMs, room) }
             catch (error) { debug(sessionID, "ICM row index seed failed; actions keep the full read", { error: String(error) }) }
             finally {
                 if (!published) counters.unbuilt++
@@ -605,6 +620,23 @@ export function createRowIndex(options: {
                 entry.building = undefined
             }
         })()
+    }
+
+    /** A ticket is valid for any full read that starts after its capture, so an existing one is reused, never
+     * replaced; a caller may seed only with the ticket it saw. C2 review F1: the capture is the index's own read;
+     * its failure declines seeding, and the caller's full read (and its own readiness checks) proceed unaffected. */
+    async function mint(sessionID: Session.ID, entry: SessionIndex): Promise<void> {
+        if (entry.ticket?.generation === entry.generation) return
+        const generation = entry.generation
+        let captured: string | undefined
+        try { captured = (await changesRevision({ sessionID })).revision }
+        catch (error) {
+            counters.seedFailures++
+            debug(sessionID, "ICM row index capture failed; this action takes the full read", { error: String(error) })
+        }
+        if (captured !== undefined && !closed && entry.generation === generation && !entry.published && !entry.building
+            && entry.ticket?.generation !== generation)
+            entry.ticket = { generation, captured }
     }
 
     /** One refresh at a time per session; an old job cannot repopulate a dropped index. */
@@ -650,6 +682,17 @@ export function createRowIndex(options: {
 
     return {
         changes,
+        async ticket(sessionID) {
+            if (closed) return undefined
+            const entry = state(sessionID)
+            if (entry.disabled || held(entry) || entry.published || entry.building) return undefined
+            await mint(sessionID, entry)
+            return !closed && entry.ticket?.generation === entry.generation && !entry.published && !entry.building ? entry.ticket : undefined
+        },
+        releaseTicket(sessionID, ticket) {
+            const entry = sessions.get(sessionID)
+            if (entry?.ticket === ticket) entry.ticket = undefined
+        },
         available(id) {
             if (closed) return false
             const entry = sessions.get(id)
@@ -666,22 +709,7 @@ export function createRowIndex(options: {
                     // Seeding: capture S14 FIRST, then decline; this action's full read (after the capture)
                     // seeds the index. F4's one producer per session holds: a finishing seed is not doubled.
                     if (entry.building) return decline(sessionID, "building")
-                    // A ticket is valid for any full read that starts after its capture, so an existing
-                    // one is reused, never replaced; the caller may seed only with the ticket it saw here.
-                    if (entry.ticket?.generation !== entry.generation) {
-                        const generation = entry.generation
-                        // C2 review F1: the capture is the index's own read. Its failure declines seeding;
-                        // the action's full read (and its own readiness checks) proceed unaffected.
-                        let captured: string | undefined
-                        try { captured = (await changesRevision({ sessionID })).revision }
-                        catch (error) {
-                            counters.seedFailures++
-                            debug(sessionID, "ICM row index capture failed; this action takes the full read", { error: String(error) })
-                        }
-                        if (captured !== undefined && !closed && entry.generation === generation && !entry.published && !entry.building
-                            && entry.ticket?.generation !== generation)
-                            entry.ticket = { generation, captured }
-                    }
+                    await mint(sessionID, entry)
                     input.check()
                     if (entry.ticket?.generation === entry.generation && !entry.published && !entry.building)
                         input.onSeedTicket?.(entry.ticket)

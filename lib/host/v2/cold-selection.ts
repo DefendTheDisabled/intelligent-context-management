@@ -27,6 +27,7 @@ import { forkRegionCensus } from "./fork-regions"
 import { beginIcmApplication, type IcmV2Application } from "./state-commit"
 import { readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
 import { attemptMissed, createMissLedger, type MissLedger, type RowSource } from "./row-index"
+import { coldDecodeKey, coldDecodeShareEnabled, offeredColdDecode, type ColdDecodeOffer } from "./cold-decode"
 
 /** Controlled missing/obsolete preparation evidence, never a successful empty selection. */
 export class IcmV2RestoreSelectionRefusal extends CorePreInstallRefusal {
@@ -50,6 +51,9 @@ type Options = {
     /** Cost fix D2: a COLD derive's one full raw read, made so the lifecycle restore that follows can reuse it
      * (driver-services shares it, brought current through S14). Absent: read through `context.bodies`. */
     coldFullRead?: (sessionID: Session.ID) => Promise<readonly unknown[]>
+    /** Gap Phase 2 G4-A: a cold derive's private clones of its decoded products, offered to the lifecycle restore
+     * that follows in the same cold preparation (cold-decode.ts). */
+    coldDecoded?: (sessionID: Session.ID, offer: ColdDecodeOffer) => void
 }
 const unconfirmed = (launches: ReadonlyMap<string, unknown>) => {
     for (const launch of launches.values()) if (launch === null) return true
@@ -188,8 +192,9 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     // twice after a re-enrollment), so it is skipped. A reset owed by the load still rebuilds.
     // The record branch is one detached attempt on the indexed rows; a miss re-runs it on the full read.
     const recordBranch = async (bodies: readonly unknown[], ledger?: MissLedger) => {
+        const companions = loaded.state.importedCompanions.filter((seq) => handover === null || seq >= handover)
         const mapped = mapRows(facts.sessionID, scopeHandoverBodies(view, bodies as readonly StoredRow[], handover) as unknown as readonly StoredRow[], view.rows,
-            loaded.state.importedCompanions.filter((seq) => handover === null || seq >= handover), { ledger })
+            companions, { ledger })
         sealMessagesForIndex(mapped.messages) // S3a: the history and population decodes share one raw index
         const foreign = forkRegionCensus(view, warm?.forkRegionLaunches, mapped).orphaned
         const readable = foreign.size ? { ...view, records: view.records.filter((entry) => !foreign.has(entry.id)) } : view
@@ -197,9 +202,27 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
         // decode is not a duplicate (necessity R4, disproved): it is the cold path's own historical
         // D/O certification, without which a retired summary hide would render a legacy projection
         // the history cannot certify (host-v2-suppression-producer).
-        readRecordHistory(readable, mapped, loaded.state.blockLabelHighWater)
-        const graph = readPolicyRecordGraph(readable, mapped, loaded.state.blockLabelHighWater,
-            policyRecords(view, await loadContextRuntime()).filter((entry) => !foreign.has(entry.id)))
+        const entries = policyRecords(view, await loadContextRuntime()).filter((entry) => !foreign.has(entry.id))
+        const decodeStart = performance.now()
+        const history = readRecordHistory(readable, mapped, loaded.state.blockLabelHighWater)
+        const historyMs = performance.now() - decodeStart
+        const graph = readPolicyRecordGraph(readable, mapped, loaded.state.blockLabelHighWater, entries)
+        const graphMs = performance.now() - decodeStart - historyMs
+        // Gap Phase 2 G4-A: on a cold derive whose rows are D2's shared full read, offer the lifecycle restore that
+        // follows private clones of both products, taken now, before this read-model installs or renders over them.
+        // Review c747e685 F1: the offer is optional. A failure to copy, key or hand it over (never the decodes above,
+        // which already succeeded) discards it; this derive and the restore continue as before G4-A.
+        if (!ledger && !warm && options.coldFullRead && options.coldDecoded && coldDecodeShareEnabled()) {
+            try {
+                const cloneStart = performance.now()
+                const products = structuredClone({ graph, history })
+                options.coldDecoded(facts.sessionID, offeredColdDecode({ graph, history }, { raw: bodies, key: coldDecodeKey(readable, handover, companions,
+                    loaded.state.blockLabelHighWater, entries, readable.records), graph: products.graph, history: products.history,
+                    decodeMs: { graph: graphMs, history: historyMs }, cloneMs: performance.now() - cloneStart }))
+            } catch (error) {
+                options.logger.forSession(facts.sessionID).debug("ICM cold decode not offered; the restore decodes", { error: String(error) })
+            }
+        }
         current()
         state.outputAuthority = graph.graph
         state.manage.regionRevisions = graph.regions

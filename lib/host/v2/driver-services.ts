@@ -42,9 +42,10 @@ import { forkRegionCensus, retireForkRegions } from "./fork-regions"
 import { refreshAccountingFacts, observeAccountingTemplate } from "./accounting-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
 import { clearLanePoison, isLanePoisoned } from "../../state/mutation-lane"
-import { createWithholdingRecovery, type RecoveryCandidate, type SessionChanges } from "./withholding-recovery"
+import type { ColdDecodeOffer } from "./cold-decode"
+import { createWithholdingRecovery, type ExecuteRecoveryCapture, type ExecuteRecoveryTransition, type RecoveryCandidate, type SessionChanges } from "./withholding-recovery"
 import { processRetentionBudget, recoveryRetainCap, reserveRetention, retainedReadEstimate, type RetentionBudget } from "./recovery-retention"
-import { createRowIndex, lateReadPoint, missedError, processRowIndexPool, type RowIndexChanges, type RowSource, type SessionChangesRevision } from "./row-index"
+import { createRowIndex, lateReadPoint, missedError, processRowIndexPool, type RowIndexChanges, type RowIndexSeedTicket, type RowSource, type SessionChangesRevision } from "./row-index"
 import { testFreezeActive } from "../../state/test-freeze"
 
 /** A lifecycle restore consumer read an unloaded leaf of its indexed read (S2, review F2). */
@@ -219,6 +220,12 @@ export function plantSettleForTests(plant?: (sessionID: string) => Promise<void>
     if (!testFreezeActive()) throw new Error("plantSettleForTests is test-only")
     settlePlant = plant
 }
+let coldSeedOff = false
+/** Test-only: no cold-restore seed (gap Phase 2 G5), the control arm: the first management request seeds. */
+export function setColdSeedForTests(enabled: boolean): void {
+    if (!testFreezeActive()) throw new Error("setColdSeedForTests is test-only")
+    coldSeedOff = !enabled
+}
 
 /** Real-service composition only. No owner registration, request cache, second accounting
  * arithmetic, policy-clock proxy, independently authored Core write or notice producer.
@@ -269,22 +276,50 @@ export function createIcmV2DriverServices(options: {
     // handed to the restore, which brings it current through S14 (delivered IDs re-read by ID, merged
     // by ID; a reset or removal reads in full). Held only until the restore takes it or the session's
     // cold preparation ends (dropColdRead, called by the owner's cold admission release).
-    const coldReads = new Map<Session.ID, { readonly captured: string; readonly raw: readonly unknown[]; readonly fingerprint?: string }>()
+    const coldReads = new Map<Session.ID, { readonly captured: string; readonly raw: readonly unknown[]; readonly fingerprint?: string
+        readonly ticket?: RowIndexSeedTicket }>()
+    // Gap Phase 2 G4-A: the cold derive's offered decode, held beside its shared read for the restore that follows.
+    const coldDecodes = new Map<Session.ID, ColdDecodeOffer>()
+    // Gap Phase 2 G5: the stored-row index ticket the restore's seed uses: the index's own capture, made before the
+    // full read it seeds from, and (with D2's handoff) that ORIGINAL read. An unused ticket is released by identity.
+    const coldSeeds = new Map<Session.ID, { readonly ticket: RowIndexSeedTicket; readonly raw?: readonly unknown[] }>()
+    const releaseColdSeed = (id: Session.ID) => {
+        const pending = coldSeeds.get(id), read = coldReads.get(id)
+        coldSeeds.delete(id)
+        if (pending) rows?.releaseTicket(id, pending.ticket)
+        if (read?.ticket) rows?.releaseTicket(id, read.ticket)
+    }
+    const coldTicket = async (id: Session.ID) => {
+        if (coldSeedOff) return undefined
+        try { return await rows?.ticket(id) } catch (error) {
+            logger.debug("ICM row index cold ticket unavailable; the first management request seeds", { error: String(error) })
+            return undefined
+        }
+    }
     const coldChanges = options.rowIndexIO?.changes ?? options.changes as unknown as RowIndexChanges | undefined
     const coldBodies = options.rowIndexIO?.bodies ?? ((id: Session.ID, ids: readonly SessionMessage.ID[]) => context.bodies(id, ids, { presented: false }))
     const coldFullRead = coldChanges && options.changesRevision ? async (id: Session.ID) => {
-        coldReads.delete(id)
-        let captured: string | undefined
-        try { captured = (await options.changesRevision!({ sessionID: id })).revision }
+        releaseColdSeed(id); coldReads.delete(id); coldDecodes.delete(id)
+        // G5: the index's own ticket FIRST: one capture, before the read, serves D2's handoff and the restore's seed.
+        const ticket = await coldTicket(id)
+        let captured = ticket?.captured
+        if (captured === undefined) try { captured = (await options.changesRevision!({ sessionID: id })).revision }
         catch (error) { logger.debug("ICM cold read capture failed; the restore reads in full", { error: String(error) }) }
         const raw = await context.bodies(id, undefined, { presented: false })
         // Test mode fingerprints the shared rows, so a writer into a row both restorations read fails its test.
-        if (captured !== undefined) coldReads.set(id, { captured, raw, fingerprint: testFreezeActive() ? JSON.stringify(raw) : undefined })
+        if (captured !== undefined) coldReads.set(id, { captured, raw, fingerprint: testFreezeActive() ? JSON.stringify(raw) : undefined,
+            ...(ticket ? { ticket } : {}) })
+        else if (ticket) rows?.releaseTicket(id, ticket)
         return raw
     } : undefined
     const takeColdRead = async (id: Session.ID): Promise<readonly unknown[] | undefined> => {
         const shared = coldReads.get(id)
         coldReads.delete(id)
+        coldSeeds.delete(id)
+        // G5: the seed's ticket travels with the ORIGINAL read; with no handoff, the restore's own full read (made
+        // right after this) is seeded from a ticket minted now, before it.
+        const ticket = shared?.ticket ?? (shared ? undefined : await coldTicket(id))
+        if (ticket) coldSeeds.set(id, { ticket, ...(shared ? { raw: shared.raw } : {}) })
         if (!shared || !coldChanges) return undefined
         if (shared.fingerprint !== undefined && JSON.stringify(shared.raw) !== shared.fingerprint)
             throw new Error("ICM shared cold read was written before the lifecycle restore took it (test guard)")
@@ -306,6 +341,20 @@ export function createIcmV2DriverServices(options: {
             logger.debug("ICM cold read handoff failed; the restore reads in full", { error: String(error) })
             return undefined
         }
+    }
+    /** Gap Phase 2 G5 (design c5605ef section 3; review 47ecc86e section 6): the cold restore seeds the stored-row
+     * index from its full read, so the session's first management request after a restart hydrates. Only for a
+     * session with ICM records (G5-A); never evicting another index (no room declines); never failing the restore. */
+    const coldSeed = (id: Session.ID, raw: readonly unknown[], unscoped: View) => {
+        const pending = coldSeeds.get(id)
+        coldSeeds.delete(id)
+        if (!pending || !rows) return
+        if (!unscoped.records.length) {
+            rows.releaseTicket(id, pending.ticket)
+            logger.debug("ICM row index not seeded at cold restore; no records")
+            return
+        }
+        rows.seed(id, pending.raw ?? raw, unscoped, pending.ticket, { evict: false })
     }
     const kernel = createIcmV2Accounting({ context, getSlot, config, logger, ordinaryCounters: options.ordinaryCounters, rows })
     const recoveryPrepared = new WeakSet<PreRenderFacts>()
@@ -362,6 +411,8 @@ export function createIcmV2DriverServices(options: {
         return currentView
     }
     const restoreSelection = createIcmV2RestoreSelection({ ...options, rows, coldFullRead,
+        // G4-A: kept only for the read the restore will take, and only while that read is held.
+        coldDecoded: (id: Session.ID, offer: ColdDecodeOffer) => { if (coldReads.get(id)?.raw === offer.raw) coldDecodes.set(id, offer) },
         async prepareRecords(facts, view, current, operation) {
             view = await normalizeRecords(facts, view, current, operation)
             current()
@@ -572,6 +623,12 @@ export function createIcmV2DriverServices(options: {
     const toolBridge = recordsToolBridge(context, getSlot, config, logger, {
         select, valueApplication: kernel.valueApplication, revalue: kernel.revalue, applied,
         publicationFence: withholding.publicationFence,
+        // Gap Phase 2 P5-b: an `execute` read's capture, qualified at that application's live installation.
+        ...(options.changes && options.changesRevision ? { recovery: {
+            capture: async (id: Session.ID) => (await options.changesRevision!({ sessionID: id })).revision,
+            predecessor: (id: Session.ID) => withholding.predecessor(id),
+            qualify: (id: Session.ID, capture: ExecuteRecoveryCapture, transition: ExecuteRecoveryTransition) => { withholding.qualifyExecute(id, capture, transition) },
+        } } : {}),
     })
 
     /** A row capture's figure precedes every decision it spends: declined behind ICM's own application, the
@@ -762,20 +819,20 @@ export function createIcmV2DriverServices(options: {
             advancedOwn.delete(id)
             dropCandidate(id, "forget")
             currentHook.delete(id)
-            coldReads.delete(id)
+            releaseColdSeed(id); coldReads.delete(id); coldDecodes.delete(id)
             restoreSelection.forget(id)
             withholding.forget(id)
             rows?.drop(id, "forget")
             const policy = options.getSlot(id)?.policy
             if (policy) resetDelivery.forget(policy)
         },
-        dropColdRead(id: Session.ID) { coldReads.delete(id) },
+        dropColdRead(id: Session.ID) { releaseColdSeed(id); coldReads.delete(id); coldDecodes.delete(id) },
         /** Test-only views of D3 P2's retained read and the recovery qualification. */
         heldRecoveryCandidate: (id: string) => recoveryCandidates.has(id),
         heldRecoveryOrigin: (id: string) => recoveryCandidates.get(id)?.origin.assistantMessageID,
         currentContextHook: (id: string) => currentHook.get(id),
         recoveryQualification: (id: string) => withholding.qualification(id),
-        dispose() { coldReads.clear(); currentHook.clear(); for (const id of [...recoveryCandidates.keys()]) dropCandidate(id, "dispose"); restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
+        dispose() { coldReads.clear(); coldDecodes.clear(); coldSeeds.clear(); currentHook.clear(); for (const id of [...recoveryCandidates.keys()]) dropCandidate(id, "dispose"); restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
         rowIndex: rows,
         reader: {
             async restore(id, entry) {
@@ -794,7 +851,9 @@ export function createIcmV2DriverServices(options: {
                 for (const full of [false, true]) {
                 const indexed = !full && !!rows?.published(id)
                 const read = await readPolicyView(context, id, entry, config, logger.forSession(id), undefined, undefined, undefined, false, false,
-                    indexed ? rows : undefined, full || indexed ? undefined : () => takeColdRead(id))
+                    indexed ? rows : undefined, full || indexed ? undefined : () => takeColdRead(id),
+                    full || indexed ? undefined : () => { const offer = coldDecodes.get(id); coldDecodes.delete(id); return offer },
+                    full || indexed ? undefined : (raw, unscoped) => coldSeed(id, raw, unscoped))
                 try {
                 if (read.indexed) lateReadPoint("restore", read.rawMessages)
                 refreshAccountingFacts(entry, read.basis.view)
@@ -853,8 +912,12 @@ export function createIcmV2DriverServices(options: {
                 (record.meta as { kind?: unknown } | undefined)?.kind === "applied-call"
             const byID = new Map(view.records.map((entry) => [entry.id, entry.record]))
             if (batch.records.every(input) && (batch.retire ?? []).every((id) => input(byID.get(id))) &&
-                (batch.supersede ?? []).every((edge) => edge.ids.every((id) => input(byID.get(id)))))
+                (batch.supersede ?? []).every((edge) => edge.ids.every((id) => input(byID.get(id))))) {
                 restoreSelection.advance(id, base, revision, view)
+                // Gap Phase 2 P5-b: nor does it change what withholding recovery reads (those records are routed out
+                // of the product graph and are not withholding), so a qualification exactly at `base` stays current.
+                withholding.advanceInput(id, base, revision)
+            }
         },
         queueDropped: options.queueDropped,
         async reconcile(event, facts, entry, observation) {

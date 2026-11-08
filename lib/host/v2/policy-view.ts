@@ -38,6 +38,8 @@ import { assertIcmReady, IcmV2ReadinessDeclined, type IcmV2Application } from ".
 import { IcmV2Superseded } from "./superseded"
 import { forkRegionCensus } from "./fork-regions"
 import { attemptMissed, createMissLedger, missedError, unloadedLeaves, type MissLedger, type RowIndexSeedTicket, type RowSource } from "./row-index"
+import { coldDecodeKey, matchColdDecode, type ColdDecodeOffer } from "./cold-decode"
+import { isDeepStrictEqual } from "node:util"
 
 const reportedReadRefusals = new Set<string>()
 
@@ -412,6 +414,12 @@ export async function readPolicyView(
     /** Cost fix D2: a cold session's lifecycle restore reuses the raw rows its restore selection already read,
      * brought current through S14 (driver-services). Undefined (or an undefined result) reads in full. */
     fullRaw?: () => Promise<readonly unknown[] | undefined>,
+    /** Gap Phase 2 G4-A: the cold derive's offered decode, taken once by this full read when every decode input is
+     * equal (cold-decode.ts). Undefined decodes as today. */
+    sharedDecode?: () => ColdDecodeOffer | undefined,
+    /** Gap Phase 2 G5: seed the stored-row index from this full read (the cold restore's), with a ticket the caller
+     * minted before it. Used only when no index attempt supplied its own seed. */
+    coldSeed?: (raw: readonly unknown[], view: View) => void,
 ): Promise<PolicyRead> {
     let seedTicket: RowIndexSeedTicket | undefined
     if (rows?.available(sessionID)) {
@@ -444,8 +452,9 @@ export async function readPolicyView(
     // Seeding: an attempt that declined for want of an index captured S14 first; this full read, made
     // after that capture, seeds the index from the rows it reads anyway (row-index.ts header).
     const ticket = seedTicket
-    const seed = rows && ticket ? (raw: readonly unknown[], view: CoreView) => rows.seed(sessionID, raw, view as unknown as View, ticket) : undefined
-    return (await readOnce(core, sessionID, slot, config, logger, boundary, current, operation, pricing, admitSuspended, undefined, seed, fullRaw)) as PolicyRead
+    const seed = rows && ticket ? (raw: readonly unknown[], view: CoreView) => rows.seed(sessionID, raw, view as unknown as View, ticket)
+        : coldSeed && ((raw: readonly unknown[], view: CoreView) => coldSeed(raw, view as unknown as View))
+    return (await readOnce(core, sessionID, slot, config, logger, boundary, current, operation, pricing, admitSuspended, undefined, seed, fullRaw, sharedDecode)) as PolicyRead
 }
 
 async function readOnce(
@@ -462,6 +471,7 @@ async function readOnce(
     index?: { readonly rows: RowSource; readonly ledger: MissLedger; readonly holder: AttemptHolder },
     seed?: (raw: readonly unknown[], view: CoreView) => void,
     fullRaw?: () => Promise<readonly unknown[] | undefined>,
+    sharedDecode?: () => ColdDecodeOffer | undefined,
 ): Promise<PolicyRead | typeof MISSED | undefined> {
     const policy = slot.policy
     const ready = () => {
@@ -478,6 +488,7 @@ async function readOnce(
     let unscoped: CoreView
     let selectedBoundary: IcmV2Boundary
     let hydratedBytes: number | undefined
+    let fullRows: readonly unknown[] | undefined
     // The demand's policy inputs; admission below declines this indexed attempt if they moved.
     const demandedPrepared = slot.preparedPopulation, demandedStaged = index ? stagedBlockIds(policy) : undefined
     if (index) {
@@ -499,6 +510,7 @@ async function readOnce(
         selectedBoundary = hydrated.boundary
     } else {
         const raw = (await fullRaw?.()) ?? await core.bodies(sessionID, undefined, { presented: false })
+        fullRows = raw
         bodies = raw as unknown as readonly StoredRow[]
         selectedBoundary = selectPolicyBoundary(slot.boundary,
             bodies.findLast((row) => row.type === "assistant")?.model as IcmV2Boundary | undefined, boundary)
@@ -537,8 +549,8 @@ async function readOnce(
               : raisesHighWater(slot.ownerState, unscoped) ? { ...slot.ownerState } : slot.ownerState
     ready()
     observeBlockHighWater(ownerState, unscoped)
-    const mapped = mapRows(sessionID, scopeHandoverBodies(unscoped, bodies, handover), view.rows,
-        ownerState.importedCompanions.filter((seq) => handover === null || seq >= handover),
+    const companions = ownerState.importedCompanions.filter((seq) => handover === null || seq >= handover)
+    const mapped = mapRows(sessionID, scopeHandoverBodies(unscoped, bodies, handover), view.rows, companions,
         { seal: false, ledger: index?.ledger })
     const model =
         typeof selectedBoundary === "object" ? selectedBoundary : (newestAssistant?.model as any)
@@ -575,15 +587,29 @@ async function readOnce(
     // From here to the return there is no await: admission, computation, the ledger check and the
     // publication form one synchronous section (S2/R3).
     let history: DecodedRecordHistory, policyGraph: RecordGraph
+    const entries = projectedRecords.filter((entry) => !forkRegions.orphaned.has(entry.id))
+    // Gap Phase 2 G4-A: a cold full read takes its derive's private decode, once, when every decode argument is equal.
+    // Review c747e685 F1: taking and matching the offer is optional; a failure there decodes as before G4-A. Genuine
+    // codec refusals and the test guard below stay inside the decode's own boundary.
+    let shared: ReturnType<typeof matchColdDecode> | undefined
     try {
-        history = readRecordHistory(readable, mapped, ownerState.blockLabelHighWater,
-            projectedRecords.filter((entry) => !forkRegions.orphaned.has(entry.id)))
-        policyGraph = readPolicyRecordGraph(
-            readable,
-            mapped,
-            ownerState.blockLabelHighWater,
-            projectedRecords.filter((entry) => !forkRegions.orphaned.has(entry.id)),
-        )
+        const offered = !index && sharedDecode ? sharedDecode() : undefined
+        const keyStart = performance.now()
+        shared = offered && matchColdDecode(offered, fullRows, coldDecodeKey(readable, handover, companions, ownerState.blockLabelHighWater, entries, entries))
+        if (offered && shared) logger.debug(shared.graph ? "ICM cold decode shared" : "ICM cold decode not shared", { graph: !!shared.graph,
+            history: !!shared.history, ...(shared.reason ? { reason: shared.reason } : {}), cloneMs: offered.cloneMs, keyMs: performance.now() - keyStart,
+            savedMs: (shared.graph ? offered.decodeMs.graph : 0) + (shared.history ? offered.decodeMs.history : 0) })
+    } catch (error) {
+        shared = undefined
+        logger.debug("ICM cold decode not shared", { reason: "offer unavailable", error: String(error) })
+    }
+    try {
+        history = shared?.history ?? readRecordHistory(readable, mapped, ownerState.blockLabelHighWater, entries)
+        policyGraph = shared?.graph ?? readPolicyRecordGraph(readable, mapped, ownerState.blockLabelHighWater, entries)
+        // Test mode decodes afresh: a key input the share missed fails its test instead of passing silently.
+        if (shared?.graph && rawFreezeActive() && (!isDeepStrictEqual(policyGraph, readPolicyRecordGraph(readable, mapped, ownerState.blockLabelHighWater, entries)) ||
+            shared.history && !isDeepStrictEqual(history, readRecordHistory(readable, mapped, ownerState.blockLabelHighWater, entries))))
+            throw new Error("ICM shared cold decode differs from a fresh decode (test guard)")
     } catch (error) {
         if (error instanceof CoreRecordReadRefusal && !(index && attemptMissed(index.ledger, error))) {
             const key = `${sessionID}\0${error.recordID}`

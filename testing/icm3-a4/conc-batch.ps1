@@ -58,10 +58,21 @@ foreach ($step in $Steps) {
   'cal-main0' { @(@{ label="conc-$Tag-cal-main0"; arm='noop'; plan='p50-cal' }) }
   'cal-main30' { @(@{ label="conc-$Tag-cal-main30"; arm='noop'; plan='p50-cal'; plant='busy:30:100' }) }
   }
-  $src = if ($runs[0].db) { $runs[0].db } else { 'p50' }
+  # A switch returning one hashtable unrolls it, so `$runs[0]` indexed the hashtable (key 0, $null) and every step
+  # silently fell back to p50 (owns re-test, outer 473802a0). `@($runs)[0]` is the first run in either shape.
+  $first = @($runs)[0]
+  $src = if ($first.db) { $first.db } else { 'p50' }
   Get-ChildItem -LiteralPath "$root\db" -Filter "run-conc-$Tag-$step.db*" -ErrorAction SilentlyContinue | Remove-Item -Force
   Copy-Item -LiteralPath "$root\db\$src.db" -Destination $db -Force
   foreach ($x in '-wal','-shm') { if (Test-Path -LiteralPath "$root\db\$src.db$x") { Copy-Item -LiteralPath "$root\db\$src.db$x" -Destination "$db$x" -Force } }
+  # The copy must be the step's named database, and that database must hold every session the plan names.
+  $srcHash = (Get-FileHash -LiteralPath "$root\db\$src.db" -Algorithm SHA256).Hash
+  $copyHash = (Get-FileHash -LiteralPath $db -Algorithm SHA256).Hash
+  if ($srcHash -ne $copyHash) { throw "step $step copied database differs from $src.db" }
+  $planIds = @((Get-Content -LiteralPath "$root\plans\$($first.plan).json" -Raw | ConvertFrom-Json).sessions | ForEach-Object { $_.id })
+  $idsFile = "$root\results\plan-ids-$Tag-$step.json"; Set-Content -LiteralPath $idsFile -Value ($planIds | ConvertTo-Json -Compress -AsArray)
+  $present = & $bun -e "const {Database}=require('bun:sqlite');const fs=require('fs');const d=new Database(process.argv[1],{readonly:true});const ids=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));let n=0;for(const id of ids){if(d.query('select 1 from session_message where session_id=? limit 1').get(id))n++};console.log(n)" $db $idsFile 2>&1 | Out-String
+  if ([int]$present.Trim() -ne $planIds.Count) { throw "step ${step}: $src.db holds $($present.Trim()) of the plan's $($planIds.Count) sessions" }
   $procs = foreach ($r in $runs) {
     $cmd = "& '$here\run-a4.ps1' -Label $($r.label) -Phase measure -Arm $($r.arm) -Plan '$root\plans\$($r.plan).json' -Database '$db' -Config $(if ($r.config) { $r.config } else { 'prod' }) -Callbacks $(if ($r.callbacks) { $r.callbacks } else { 0 })$(if ($r.window) { " -ProfileWindow '$($r.window)'" } else { '' })$(if ($r.plant) { " -MainPlant $($r.plant)" } else { '' })$(if ($r.pool) { " -PoolBudgetMb $($r.pool)" } else { '' })$(if ($r.ceiling) { " -RetentionCeilingMb $($r.ceiling)" } else { '' })"
     Start-Process pwsh -ArgumentList @('-NoProfile','-Command',$cmd) -RedirectStandardOutput "$root\results\launch-$($r.label).out" -RedirectStandardError "$root\results\launch-$($r.label).err" -WindowStyle Hidden -PassThru
@@ -82,7 +93,7 @@ foreach ($step in $Steps) {
   # Core "inactive" notices created during this step (rows newer than the step start).
   $since = [DateTimeOffset]::new($t0).ToUnixTimeMilliseconds()
   $inactive = & $bun -e "const {Database}=require('bun:sqlite');const d=new Database(process.argv[1],{readonly:true});const r=d.query(`"select session_id s, count(*) n from session_message where time_created >= ? and data like '%Context management is inactive%' group by session_id`").all(Number(process.argv[2]));console.log(JSON.stringify({sessions:r.length,total:r.reduce((a,x)=>a+x.n,0)}))" $db $since 2>&1 | Out-String
-  Note ([ordered]@{ step=$step; tag=$Tag; started=$t0.ToString('o'); seconds=[int]((Get-Date)-$t0).TotalSeconds; minFreeMB=$minFree; peakWSGB=[math]::Round($peakWS/1GB,2); stopped=$stopped; results=@($results); inactive=$inactive.Trim() })
+  Note ([ordered]@{ step=$step; tag=$Tag; db=$src; dbSha256=$srcHash; planSessions=$planIds.Count; started=$t0.ToString('o'); seconds=[int]((Get-Date)-$t0).TotalSeconds; minFreeMB=$minFree; peakWSGB=[math]::Round($peakWS/1GB,2); stopped=$stopped; results=@($results); inactive=$inactive.Trim() })
   Get-ChildItem -LiteralPath "$root\db" -Filter "run-conc-$Tag-$step.db*" -ErrorAction SilentlyContinue | Remove-Item -Force
 }
 "conc batch $Tag done: $ledger"
