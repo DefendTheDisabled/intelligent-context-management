@@ -420,9 +420,6 @@ export async function readPolicyView(
     /** Gap Phase 2 G5: seed the stored-row index from this full read (the cold restore's), with a ticket the caller
      * minted before it. Used only when no index attempt supplied its own seed. */
     coldSeed?: (raw: readonly unknown[], view: View) => void,
-    /** Final cold scope (cold-pace.ts): the cold lifecycle restore's pacer, awaited only before this full read's
-     * single synchronous section. Undefined never yields. */
-    pace?: () => Promise<void>,
 ): Promise<PolicyRead> {
     let seedTicket: RowIndexSeedTicket | undefined
     if (rows?.available(sessionID)) {
@@ -457,7 +454,7 @@ export async function readPolicyView(
     const ticket = seedTicket
     const seed = rows && ticket ? (raw: readonly unknown[], view: CoreView) => rows.seed(sessionID, raw, view as unknown as View, ticket)
         : coldSeed && ((raw: readonly unknown[], view: CoreView) => coldSeed(raw, view as unknown as View))
-    return (await readOnce(core, sessionID, slot, config, logger, boundary, current, operation, pricing, admitSuspended, undefined, seed, fullRaw, sharedDecode, pace)) as PolicyRead
+    return (await readOnce(core, sessionID, slot, config, logger, boundary, current, operation, pricing, admitSuspended, undefined, seed, fullRaw, sharedDecode)) as PolicyRead
 }
 
 async function readOnce(
@@ -475,7 +472,6 @@ async function readOnce(
     seed?: (raw: readonly unknown[], view: CoreView) => void,
     fullRaw?: () => Promise<readonly unknown[] | undefined>,
     sharedDecode?: () => ColdDecodeOffer | undefined,
-    pace?: () => Promise<void>,
 ): Promise<PolicyRead | typeof MISSED | undefined> {
     const policy = slot.policy
     const ready = () => {
@@ -524,8 +520,6 @@ async function readOnce(
             bodies: true,
         })
         seed?.(raw, unscoped)
-        // Final cold scope: before the stages below and the synchronous section, on locals only.
-        await pace?.()
     }
     const newestAssistant = bodies.findLast((row) => row.type === "assistant")
     const handover = handoverBoundaryOf(unscoped, bodies)
@@ -575,7 +569,6 @@ async function readOnce(
     // Annotated; from here on this read's raw rows are shared evidence (test-only freeze).
     sealRawRows(mapped.messages)
     sealMessagesForIndex(mapped.messages) // S3a: one raw index per read, shared by its consumers
-    await pace?.()
     const projectedRecords = policyRecords(view, await loadContextRuntime())
     const forkRegions = forkRegionCensus(view, slot.forkRegionLaunches, mapped)
     // R-83's rejected retirement is still an enrolled, Core-visible foreign product.
