@@ -4,6 +4,7 @@ import { stableCanonicalJson } from "../../state/fingerprints"
 import type { PreRenderFacts } from "./owner-contract"
 import type { CoreCommit, CoreRecord, CoreRecordView, CoreView, RecordCore } from "./records/types"
 import { readHandoverBoundary, scopeToHandover } from "./handover"
+import { IcmV2Superseded } from "./superseded"
 
 type InputRecord = Extract<CoreRecord, { field: "tool.input" }>
 export interface AppliedCallRestoredInput {
@@ -237,7 +238,7 @@ export async function readAppliedCallAccounting(
 ): Promise<AppliedCallAccountingView> {
     let view = options.view ?? (await core.view(facts.sessionID, { presented: false }))
     if (view.revision !== facts.revision)
-        throw new Error("ICM applied-call view revision differs from the request")
+        throw new IcmV2Superseded("ICM applied-call view revision differs from the request")
     view = scopeToHandover(view, await readHandoverBoundary(core, facts.sessionID, view))
     const afterRevision = options.afterRevision ?? 0
     if (!Number.isSafeInteger(afterRevision) || afterRevision < 0 || afterRevision > view.revision)
@@ -263,7 +264,7 @@ export async function readAppliedCallAccounting(
         view = scopeToHandover(view, await readHandoverBoundary(core, facts.sessionID, view))
     }
     if (view.revision !== facts.revision)
-        throw new Error("ICM applied-call view revision moved while reading bodies")
+        throw new IcmV2Superseded("ICM applied-call view revision moved while reading bodies")
     const groups = new Map<string, CoreRecordView[]>()
     for (const entry of view.records.filter(applied)) {
         if (!entry.targets.some((id) => changedRows.has(id))) continue

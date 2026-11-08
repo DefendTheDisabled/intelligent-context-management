@@ -34,7 +34,7 @@ import { accumulationAnchorFor, decodeIcmV2State } from "../lib/host/v2/state"
 import { restorePolicyHistory } from "../lib/host/v2/lifecycle"
 import { admitIcmV2Reading, enrollmentReading, loadIcmV2State } from "../lib/host/v2/loaded-state"
 import { readingCount } from "../lib/host/v2/accounting-facts"
-import { commitIcmV2StateRebased } from "../lib/host/v2/state-commit"
+import { commitIcmV2StateRebased, markIcmHookStart } from "../lib/host/v2/state-commit"
 import { commitFinishedGraph } from "../lib/host/v2/records/compile"
 import { setHostToolBinding, V1_HOST_BINDING, V2_HOST_BINDING } from "../lib/host/tool-binding"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
@@ -886,7 +886,10 @@ for (const newRow of [false, true]) test(`T-LATE held project cannot publish ove
     const accounting = createIcmV2Accounting({ context, getSlot: () => t.slot, config: t.config, logger })
     await accounting.preRender(t.f)
     const shell = canonical("user", shellID, [{ type: "text", text }]), sources = new Map(t.sources); sources.set(shell, { row: shellID })
-    const old = accounting.project({ ...t.f, assistantMessageID: id("first_request"), attempt: 0, request: request([t.a, t.b, t.r, shell]), sources })
+    const held = { ...t.f, assistantMessageID: id("first_request"), attempt: 0, request: request([t.a, t.b, t.r, shell]), sources }
+    // fix4 review B3: keep project's waiting share open, so the held projection is overtaken, not timed out.
+    markIcmHookStart(held, performance.now() + 60_000)
+    const old = accounting.project(held)
     // fix4: superseded, it is answered whole as sent and publishes nothing, rather than throwing into Core.
     const rejected = old.then((late) => assert.ok(late.figure > 0, "the held request is counted whole, never 0 or a throw"))
     await started
@@ -1055,6 +1058,86 @@ for (const oldCounter of [false, true]) test(`T-077 priced restoration after a b
     assert.ok(unrelated.ok)
     assert.equal((await project(unrelated.revision)).figure, 10_000 + growth)
     assert.deepEqual(reads, [[id("reading")]], "an unrelated revision preserves same-source numeric prices, not a raw/head cache")
+})
+
+/** T-077's session after its operator batch: an accepted post-reading delta, in a retired counter when `oldCounter`
+ * (so the next projection repairs its prices through a policy read), else in the current one. */
+async function acceptedAppliedCallBatch(oldCounter: boolean) {
+    const full = { text: "large input ".repeat(1_000) }, ph = { text: "PH" }, t = await setup({}, "body", full)
+    const head = (name: string) => ({ id: name, kind: "replace" as const, field: "tool.input" as const,
+        target: { messageID: id("body"), callID: "call_body" }, value: ph, meta: { v: ICM_RECORD_META_VERSION, kind: "applied-call" } })
+    const first = await t.fake.domain.commit(SESSION, { base: t.f.revision, author: { kind: "operator" }, records: [head("ap-first")] })
+    assert.ok(first.ok)
+    await t.fake.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
+        revision: first.revision, boundary: t.f.model, request: request([t.a, t.b]) })
+    t.fake.drive.reading({ assistantMessageID: id("reading"), tokens: usage() })
+    const reading = (await t.fake.domain.readings(SESSION, {})).find((reading) => reading.assistantMessageID === id("reading"))!
+    const second = await t.fake.domain.commit(SESSION, { base: first.revision, author: { kind: "preparation" },
+        records: [head("ap-basis")], supersede: [{ by: "ap-basis", ids: ["ap-first"] }] })
+    assert.ok(second.ok)
+    const f = { ...t.f, revision: second.revision, reading }
+    ;(t.a.content[0] as any).input = ph
+    await t.accounting.preRender(f); await t.project([t.a, t.b, t.r], t.sources, f)
+    const current = await readPolicyView(t.fake.domain, SESSION, t.slot, t.config, logger)
+    const counter = t.accounting.getFrame(SESSION)!.counter
+    const valued = await t.accounting.valueApplication({ basis: current.basis,
+        finished: { graph: t.slot.policy!.outputAuthority, regions: t.slot.policy!.manage.regionRevisions, state: t.slot.ownerState },
+        beforeInputs: [head("ap-basis")], afterInputs: [], counter, effects }, () => {})
+    const delta = decodeAccountingDelta(valued.delta, counter.kind)!
+    const batch = { base: second.revision, author: { kind: "operator" as const }, records: [],
+        retire: ["ap-first", "ap-basis"], delta: oldCounter ? { ...delta, counter: "retired-counter", currencies: [] } : valued.delta }
+    const accepted = await t.fake.domain.commit(SESSION, batch)
+    assert.ok(accepted.ok); t.accounting.observeCommit(SESSION, batch, accepted, reading.seq)
+    ;(t.a.content[0] as any).input = full
+    return { t, f: { ...f, revision: accepted.revision } }
+}
+
+// fix4 review B1: a refusal for authority that moved while a read was in flight is ICM's own timing, typed at its
+// source (policy-view, applied-call reader), so project counts the request whole instead of failing Core's owner.
+test("fix4 B1: a counter repair whose preparation is replaced during its policy read is answered whole, publishing nothing over the newer one", async () => {
+    const { t, f } = await acceptedAppliedCallBatch(true)
+    let armed = false, release!: () => void, entered!: () => void, held = false
+    const gate = new Promise<void>((resolve) => { release = resolve }), inside = new Promise<void>((resolve) => { entered = resolve })
+    const context: ContextDomain = { ...t.fake.domain, bodies: async (...args) => {
+        if (armed && args[1] === undefined) { armed = false; held = true; entered(); await gate }
+        return t.fake.domain.bodies(...args)
+    } }
+    const accounting = createIcmV2Accounting({ context, getSlot: () => t.slot, config: t.config, logger })
+    await accounting.preRender(f)
+    armed = true
+    const input = { ...f, assistantMessageID: id("old"), attempt: 0, request: request([t.a, t.b, t.r]), sources: t.sources }
+    // Keep project's waiting share open, so only the supersession can decide this answer.
+    markIcmHookStart(input, performance.now() + 60_000)
+    const old = accounting.project(input)
+    await Promise.race([inside, old.then(() => {}, () => {})])
+    assert.ok(held, "premise: the projection repairs its counter through a full policy read")
+    await accounting.preRender(f)
+    release()
+    const answer = await old
+    assert.ok(answer.figure > 0, "the overtaken projection is counted whole, not thrown")
+    assert.equal(accounting.getFrame(SESSION), undefined, "and publishes no frame over the newer preparation")
+})
+
+for (const at of ["metadata", "bodies"] as const) test(`fix4 B1: an own state-only commit that moves the applied-call view at its ${at} read during pricing is answered whole, never thrown`, async () => {
+    const { t, f } = await acceptedAppliedCallBatch(false)
+    let armed = false, moved: number | undefined
+    const context: ContextDomain = { ...t.fake.domain, view: async (...args) => {
+        if (armed && (at === "metadata" || args[1]?.bodies === true)) {
+            armed = false
+            const commit = await t.fake.domain.commit(SESSION, { base: f.revision, author: { kind: "preparation" }, records: [] })
+            assert.ok(commit.ok); moved = commit.revision
+        }
+        return t.fake.domain.view(...args)
+    } }
+    const accounting = createIcmV2Accounting({ context, getSlot: () => t.slot, config: t.config, logger })
+    await accounting.preRender(f)
+    armed = true
+    const input = { ...f, assistantMessageID: id("moved"), attempt: 0, request: request([t.a, t.b, t.r]), sources: t.sources }
+    markIcmHookStart(input, performance.now() + 60_000)
+    const answer = await accounting.project(input)
+    assert.ok(moved !== undefined && moved > f.revision, "premise: a commit moved the view during this projection's read")
+    assert.ok(answer.figure > 0, "counted whole, not thrown")
+    assert.equal(accounting.getFrame(SESSION)?.queueQualified, false, "a whole figure admits no queue")
 })
 
 test("F2 genuine E-priced AP restoration remains owed in an unpriced generic quote currency", async (ctx) => {

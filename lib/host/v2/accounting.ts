@@ -651,7 +651,12 @@ export function createIcmV2Accounting(options: {
             } }
         prep.request = data; prep.frame = undefined; policy(slot).nextRequestEstimate = null
         const ownsRequest = () => preparations.get(slot) === prep && prep.request === data
-        const current = () => ownsRequest() && sameAccountingPresentation(slot.accounting, data.revision) && ownReady(input.sessionID, slot)
+        // fix4 review B3: the established branch below awaits real reads (a revision refresh, shell evidence, applied-call
+        // operands, a counter repair). They share project's one waiting share with the waits above; past it the request
+        // is counted whole within Core's budget, and the abandoned work stops at its next fence without publishing.
+        let expired = false
+        const live = () => !expired && ownsRequest()
+        const current = () => live() && sameAccountingPresentation(slot.accounting, data.revision) && ownReady(input.sessionID, slot)
         let view!: CountingView, result!: Awaited<ReturnType<typeof kernel>>
         // Counted whole: unestablished, or (fix4) established but ICM's accounting moved past this request's
         // presentation across an await. Either way the reading is not this figure's basis.
@@ -664,33 +669,43 @@ export function createIcmV2Accounting(options: {
             const bound = adapt(slot, prep, input.request, input.sources, true)
             data.view = bound
             data.counter = bind(slot, prep, bound)
-            // A floor commit may move the revision; refresh facts and CP-077 authority
-            // before the second projection, even if its preRender was skipped by a host.
-            let refreshed = false
-            if (!sameAccountingPresentation(slot.accounting, input.revision) || prep.facts.revision !== input.revision) {
-                const facts = await ensureAccountingFacts(context, slot, input, (message, detail) => logger.debug(message, detail), ownsRequest)
-                check(ownsRequest)
-                if (facts?.population) slot.population = facts.population
-                prep.facts = { ...input, reading: usableReading(slot, input.reading) }; data.reading = prep.facts.reading
-                refreshed = true
+            const work = (async () => {
+                // A floor commit may move the revision; refresh facts and CP-077 authority
+                // before the second projection, even if its preRender was skipped by a host.
+                let refreshed = false
+                if (!sameAccountingPresentation(slot.accounting, input.revision) || prep.facts.revision !== input.revision) {
+                    const facts = await ensureAccountingFacts(context, slot, input, (message, detail) => logger.debug(message, detail), live)
+                    check(live)
+                    if (facts?.population) slot.population = facts.population
+                    prep.facts = { ...input, reading: usableReading(slot, input.reading) }; data.reading = prep.facts.reading
+                    refreshed = true
+                }
+                check(current)
+                // One counting view per request (ordpath2 1a). The kernel prices on the view `bind` bound, as v1 binds and
+                // prices on one array (`hooks.ts:2960`, `:3097`), unless that view's inputs moved: a refresh above (reading,
+                // template) or a user shell row after the anchor whose span `counting` must still read. Otherwise `counting`
+                // would rebuild the same view from the same inputs: `bind` writes policy state only, never the view, and
+                // none of `adapt`'s inputs. A pending shell row binds on its user form, as before; every binding output is
+                // the same for its counted form (host-v2-ordpath2-counting-view.test.ts).
+                const counted = refreshed || unseenShellRows(prep, input.request, input.sources, true, slot.shellResultSpans).length
+                    ? await counting(slot, prep, input.request, input.sources, true, current) : bound
+                check(current); data.view = counted
+                const priced = await kernel(slot, prep, counted, current, data.counter)
+                check(current)
+                return { view: counted, result: priced }
+            })()
+            if (!await settledWithin(work, icmHookWaitRemaining("project", input))) {
+                expired = true
+                work.catch(() => {})
+                logger.debug("ICM projection ran past its waiting share; the request is counted whole", { sessionID: input.sessionID })
+                throw new IcmV2Superseded("ICM projection ran past its waiting share")
             }
-            check(current)
-            // One counting view per request (ordpath2 1a). The kernel prices on the view `bind` bound, as v1 binds and
-            // prices on one array (`hooks.ts:2960`, `:3097`), unless that view's inputs moved: a refresh above (reading,
-            // template) or a user shell row after the anchor whose span `counting` must still read. Otherwise `counting`
-            // would rebuild the same view from the same inputs: `bind` writes policy state only, never the view, and
-            // none of `adapt`'s inputs. A pending shell row binds on its user form, as before; every binding output is
-            // the same for its counted form (host-v2-ordpath2-counting-view.test.ts).
-            view = refreshed || unseenShellRows(prep, input.request, input.sources, true, slot.shellResultSpans).length
-                ? await counting(slot, prep, input.request, input.sources, true, current) : bound
-            check(current); data.view = view
-            result = await kernel(slot, prep, view, current, data.counter)
-            check(current)
+            ;({ view, result } = await work)
         } catch (error) {
             // fix4 (the 100-session burst's 38 throws): this request still owns its preparation; only ICM's own commit
-            // moved its accounting past the presentation Core rendered, or a repair basis moved. Core still sends this
-            // request, so it is counted whole as sent and published, as the survival path does; its frame admits no
-            // queue and no withholding at a presentation it no longer has (`canWithhold`).
+            // moved its accounting past the presentation Core rendered, a repair basis moved, or (review B3) its reads ran
+            // past the waiting share. Core still sends this request, so it is counted whole as sent and published, as the
+            // survival path does; its frame admits no queue, nor withholding at a presentation it no longer has.
             if (!(error instanceof IcmV2Superseded) || !ownsRequest()) throw error
             ;({ view, result } = unestablished(slot, input))
             data.view = view; data.counter = result.counter; whole = true

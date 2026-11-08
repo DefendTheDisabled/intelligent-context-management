@@ -1356,9 +1356,16 @@ for (const failure of ["active", "throw", "timeout"] as const) test(`P0 + counts
     await accounting.preRender(t.f())
     const sent = await t.shown()
     const projected = await t.core.drive.project({ ...t.f(), assistantMessageID: id("next"), attempt: 0, ...sent })
-    assert.equal(t.core.drive.status().status, failure === "active" ? "active" : "failing")
-    assert.equal(!!projected, failure === "active")
-    if (failure !== "active") { assert.equal(accounting.getFrame(SESSION), undefined); assert.ok(accounting.request(t.slot)?.view) }
+    // fix4 review B3: a counting read held past project's waiting share no longer times Core's project out; the
+    // request is counted whole within the budget and that frame is published. A genuine read failure still fails.
+    assert.equal(t.core.drive.status().status, failure === "throw" ? "failing" : "active")
+    assert.equal(!!projected, failure !== "throw")
+    if (failure === "throw") { assert.equal(accounting.getFrame(SESSION), undefined); assert.ok(accounting.request(t.slot)?.view) }
+    if (failure === "timeout") {
+        const frame = accounting.getFrame(SESSION)!
+        assert.ok(projected!.figure > 0 && frame.figure === projected!.figure, "the held request is counted whole, never 0")
+        assert.equal(frame.queueQualified, false, "no queue installs on a whole figure")
+    }
     const outcome = await t.core.drive.floor({ ...await t.inputFor("late", 0), mode: "late", tailSeq: 6, target: 0,
         rejected: { raw: "provider error remains raw" }, counts: { input: 21000, limit: 20000, unit: "tokens" } })
     assert.equal(outcome.floor.accepted, "commit")
@@ -1368,6 +1375,23 @@ for (const failure of ["active", "throw", "timeout"] as const) test(`P0 + counts
     if (release) { await accounting.preRender(t.f()); release(); await new Promise((resolve) => setImmediate(resolve))
         assert.equal(accounting.getFrame(SESSION), undefined, "a timed-out prior project cannot publish into its successor") }
     // Fake admitted-hook consumption, not a claim that this test owns Core's native status gate.
+})
+
+// fix4 review B2: a late floor's token quote is taken inside the floor's budget, but frame classification awaits
+// before the proposal is built, and the quote's restoration rechecks that budget then. Past it the floor proposes
+// nothing; it never throws ICM's own timing into Core. The control's clock stays put and the floor commits.
+for (const expires of [false, true]) test(`fix4 B2: a late floor whose token quote ${expires ? "expires after it is taken proposes nothing, never a throw" : "stays in budget proposes its commit (CONTROL)"}`, async () => {
+    let clock = 0
+    const t = await setup({ now: () => clock, accountingNow: () => clock })
+    await t.project()
+    const frame = t.accounting.getFrame(SESSION)!, classify = frame.classify
+    let classified = false
+    ;(frame as { classify: typeof classify }).classify = async () => { classified = true; if (expires) clock = 200; return classify() }
+    const result = await t.floor.floor(await t.inputFor("late", 0, { input: 21000, limit: 20000, unit: "tokens" }))
+    assert.ok(classified, "premise: the floor classified this frame after taking its token quote")
+    if (expires) assert.deepEqual(result, {}, "no proposal on an expired quote")
+    else assert.ok(result.commit, `the in-budget floor commits: ${JSON.stringify(result)}`)
+    assert.equal(t.slot.policy!.stagedOps.length, 0)
 })
 
 test("present final frame with no addressable candidates is distinct from no frame", async () => {

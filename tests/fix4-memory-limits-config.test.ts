@@ -1,6 +1,6 @@
 import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -71,6 +71,25 @@ describe("fix4 memoryLimits config", () => {
         assert.equal(errors({ rowIndexPoolBytes: "512MB" })[0].actual, '"512MB"')
         assert.deepEqual(configApi.getInvalidConfigKeys({ memoryLimits: { rowIndexPoolBytes: "auto" } }), [])
         assert.deepEqual(configApi.getInvalidConfigKeys({ memoryLimits: { budgetMB: 630 } }), ["memoryLimits.budgetMB"])
+    })
+
+    it("the published schema and the loader agree on each limit's form and bounds (review M1)", () => {
+        const schema = JSON.parse(readFileSync(join(import.meta.dirname, "..", "icm.schema.json"), "utf8"))
+        const section = schema.properties.memoryLimits
+        assert.equal(section.additionalProperties, false)
+        assert.deepEqual(Object.keys(section.properties).sort(), ["recoveryRetentionBytes", "rowIndexPoolBytes"])
+        for (const key of ["rowIndexPoolBytes", "recoveryRetentionBytes"] as const) {
+            const property = section.properties[key]
+            assert.equal(property.default, configApi.defaultConfig.memoryLimits[key])
+            assert.deepEqual(property.oneOf[0], { type: "string", enum: ["auto"] })
+            assert.deepEqual(property.oneOf[1], { type: "integer", minimum: configApi.MEMORY_LIMIT_MIN_BYTES, maximum: Number.MAX_SAFE_INTEGER })
+            const accepted = (value: unknown) => configApi.validateConfigTypes({ memoryLimits: { [key]: value } }).length === 0
+            assert.equal(accepted(property.oneOf[1].minimum), true)
+            assert.equal(accepted(property.oneOf[1].minimum - 1), false)
+            assert.equal(accepted(property.oneOf[1].maximum), true)
+            assert.equal(accepted(property.oneOf[1].maximum + 1), false, "past the schema's maximum the loader rejects too")
+            assert.ok(configApi.VALID_CONFIG_KEYS.has(`memoryLimits.${key}`))
+        }
     })
 
     it("merges field-wise at the global tier, rejects an invalid block whole, and ignores a project occurrence with a warning", () => {

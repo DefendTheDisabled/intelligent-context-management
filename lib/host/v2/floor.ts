@@ -34,6 +34,7 @@ import { compileRecordChange, type FinishedGraph } from "./records/compile"
 import type { CoreRecord } from "./records/types"
 import { ICM_RECORD_META_VERSION } from "./records/meta"
 import { creditAfterReading, decodeAccountingDelta, readingCount, sameAccountingPresentation, observeStateOnlyAccountingCommit, type AccountingDelta } from "./accounting-facts"
+import { IcmV2Superseded } from "./superseded"
 import { applicationPartition, applicationPrice, priceApplicationChange } from "./application-accounting"
 import { encodeIcmV2StateForSession, assertIcmReady, awaitIcmApplication, icmApplicationRunning, beginIcmApplication, settleIcmV2Normalization, icmApplication, commitIcmV2StateRebased, ICM_HOOK_WAIT_SHARE, IcmV2ReadinessDeclined } from "./state-commit"
 import { decodeIcmV2State, type IcmV2State } from "./state"
@@ -309,6 +310,10 @@ export function createIcmV2Floor(options: Accounting & {
     const floor: OwnerHooks["floor"] = async (input) => {
         if (!config.contextAwareness.overflowProtection.enabled) return {}
         const start = clock(), slot = getSlot(input.sessionID), live = policy(slot)
+        // fix4 review S1: a projection declined behind ICM's own application leaves this request no data, so a prepare
+        // floor can propose nothing (below). Answer at once: Core has opened its floor window for this call, and waiting
+        // inside it would refuse the application's own record commits. A late round keeps its wait (F1, below).
+        if (input.mode === "prepare" && !options.request(slot)?.view) return {}
         // An own application a late hook left running is awaited within half of this floor's budget,
         // which planning then shares, so the floor can still withhold on this request.
         if (icmApplicationRunning(options.context, input.sessionID, slot))
@@ -511,8 +516,19 @@ export function createIcmV2Floor(options: Accounting & {
             compiled = undefined; finished = undefined; plan = undefined; valued = undefined; appliedCount = undefined
             afterQuotes = quotes; projected = cloneStateForValuation(live)
         }
-        let commit = build(!!compiled)
-        const fallback = compiled ? build(false) : undefined
+        // fix4 review B2: a quote's restoration rechecks that quote's own budget, which can run out after the quote was
+        // taken (classification awaits above). Then the floor proposes nothing, as when a quote is refused: building writes
+        // nothing (installations are adopted only after Core accepts a batch), so the staged queue stays as it was.
+        let commit: OfferedBatch | undefined, fallback: OfferedBatch | undefined
+        try {
+            commit = build(!!compiled)
+            fallback = compiled ? build(false) : undefined
+        } catch (error) {
+            if (!(error instanceof IcmV2Superseded)) throw error
+            logger.debug("ICM floor quote expired before its proposal was built; the floor proposes nothing",
+                { sessionID: input.sessionID, error: String(error) })
+            return {}
+        }
         if (commit && !commit.batch.records.length && !commit.batch.retire?.length && !commit.batch.supersede?.length) {
             // Director 2242: this is a proved zero kernel result, not an unidentified
             // empty floor receipt. No record-bearing acceptance rule is relaxed.

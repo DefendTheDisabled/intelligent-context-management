@@ -11,6 +11,7 @@ import type { OrdinaryBodyCounterDescriptor } from "../../accounting/ordinary-bo
 import { ordinaryBodyCounterDescriptorsEqual } from "../../accounting/ordinary-body-counter"
 import { epochBodyDescriptor } from "../../state/ordinary-accounting"
 import { readHandoverBoundary, scopeToHandover } from "./handover"
+import { IcmV2Superseded } from "./superseded"
 
 type Commit = View["commits"][number]
 export type AccountingCommitFact = Pick<Commit, "revision" | "authorSeq" | "delta" | "deltaStale"> & {
@@ -53,9 +54,8 @@ export interface AccountingSlot {
     policy: SessionState | null
 }
 export type AccountingCore = Pick<ContextDomain, "view" | "readings" | "bodies">
-/** ICM's own timing, never a failure: a newer preparation or projection, or a presentation or basis that moved past
- * the work, or a read's budget spent. A hook answers neutrally on it (fix4); an uncaught one still fails as before. */
-export class IcmV2Superseded extends Error {}
+// fix4: ICM's own timing, never a failure (superseded.ts); re-exported for accounting's existing imports.
+export { IcmV2Superseded }
 export const knownWindow = (value: number): boolean => Number.isFinite(value) && value > 0
 /** A sent load may precede our own context-hook K8 write without its bytes changing. */
 export const sameAccountingPresentation = (facts: AccountingFacts | null | undefined, revision: number): facts is AccountingFacts =>

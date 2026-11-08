@@ -8,7 +8,7 @@ import { test } from "node:test"
 import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import { createIcmV2Accounting } from "../lib/host/v2/accounting"
 import type { ContextDomain } from "../lib/host/v2/owner-contract"
-import { beginIcmApplication } from "../lib/host/v2/state-commit"
+import { beginIcmApplication, markIcmHookStart } from "../lib/host/v2/state-commit"
 import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import type { RecordsSession } from "../lib/host/v2/policy-view"
 import { createSessionState } from "../lib/state/state"
@@ -63,8 +63,53 @@ test("fix4 superseded presentation: the burst's case is counted whole as sent an
     assert.equal(frame.figure, answer.figure)
     assert.equal(frame.queueQualified, false, "no queue installs on a whole figure")
     assert.equal(frame.canWithhold("prt_any"), false, "no withholding at a presentation the accounting no longer has")
-    assert.equal(slot.policy.nextRequestEstimate?.count, answer.figure)
-    assert.equal(slot.policy.nextRequestEstimate?.currency, frame.counter!.kind, "the whole count's currency, not a reading transaction's")
+    // Review S2: the whole estimate's full contract. The live transaction is the reading's (here requiring P-valuation):
+    // none of its terms may reach a figure that ignored the reading.
+    assert.deepEqual(slot.policy.nextRequestEstimate, { count: answer.figure, currency: frame.counter!.kind,
+        requiresPValuation: false, imageMediaTokens: frame.projection?.components.imageMediaTokens ?? 0 })
+})
+
+// Review B3: the established branch's reads are real awaits. Held past project's waiting share, the request is counted
+// whole while the read is still held, well inside Core's budget; the late work, once released, publishes nothing over it.
+test("fix4 B3: a refresh read held past project's waiting share is answered whole in time; its late work publishes nothing", async () => {
+    const t = await setup({ tokens: usage(BIG) }, "x".repeat(BIG))
+    const h = hold()
+    let reads = 0
+    const context: ContextDomain = { ...t.fake.domain,
+        view: async (...args) => { reads++; await h.pass(); return t.fake.domain.view(...args) },
+        bodies: async (...args) => { reads++; return t.fake.domain.bodies(...args) },
+        readings: async (...args) => { reads++; return t.fake.domain.readings(...args) } }
+    const accounting = createIcmV2Accounting({ context, getSlot: () => t.slot, config: t.config, logger })
+    await accounting.preRender(t.f)
+    const later = await moveRevision(t, t.f.revision)
+    h.arm()
+    const started = performance.now()
+    const projecting = accounting.project({ ...t.f, revision: later, assistantMessageID: id("held"), attempt: 0,
+        request: request([t.a, t.b, t.r]), sources: t.sources })
+    await h.inside
+    const answer = await Promise.race([projecting, new Promise<"held">((resolve) => setTimeout(resolve, 5_000, "held"))])
+    assert.notEqual(answer, "held", "answered while its read is still held")
+    if (answer === "held") return
+    assert.ok(performance.now() - started < 5_000)
+    assert.ok(answer.figure > 0, "counted whole, never 0")
+    const frame = accounting.getFrame(SESSION)!, estimate = t.slot.policy!.nextRequestEstimate
+    assert.equal(frame.figure, answer.figure, "its own preparation still current: the whole figure is published")
+    assert.equal(frame.queueQualified, false)
+    assert.equal(estimate?.count, answer.figure)
+    const data = accounting.request(t.slot)!, shown = data.view, facts = data.reading
+    assert.equal(shown, frame.view, "the floor's request data counts the same whole view")
+    const answeredReads = reads
+    h.release()
+    // Long enough for unfenced late work to finish its counting and pricing (review M22 shows it would write).
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.equal(accounting.getFrame(SESSION), frame, "the released late work installs no frame over the answer")
+    assert.equal(t.slot.policy!.nextRequestEstimate, estimate, "nor an estimate")
+    assert.equal(accounting.request(t.slot), data)
+    assert.equal(data.view, shown, "nor rewrites the floor's request view")
+    assert.equal(data.reading, facts, "nor its reading")
+    // Nor any further read. (Its expiry fence also stops it at its next check, saving CPU in a loaded process; in this
+    // fixture that is not observable, since its remaining work reads nothing and writes only what the frame shadows.)
+    assert.equal(reads, answeredReads, "the abandoned work reads nothing after its held read returns")
 })
 
 test("fix4 superseded by a newer preparation: answered whole, and the newer preparation's state is untouched", async () => {
@@ -76,8 +121,10 @@ test("fix4 superseded by a newer preparation: answered whole, and the newer prep
     const later = await moveRevision(t, t.f.revision)
     h.arm()
     // The older request's projection refreshes its facts for the moved revision and is held inside that read.
-    const older = accounting.project({ ...t.f, revision: later, assistantMessageID: id("older"), attempt: 0,
-        request: request([t.a, t.b, t.r]), sources: t.sources })
+    const olderInput = { ...t.f, revision: later, assistantMessageID: id("older"), attempt: 0, request: request([t.a, t.b, t.r]), sources: t.sources }
+    // Keep project's waiting share open, so the held projection is overtaken (this test), not timed out (B3's).
+    markIcmHookStart(olderInput, performance.now() + 60_000)
+    const older = accounting.project(olderInput)
     await h.inside
     await accounting.preRender({ ...t.f, revision: later })
     const sentinel = { count: 7, currency: "sentinel", requiresPValuation: false, imageMediaTokens: 0 }

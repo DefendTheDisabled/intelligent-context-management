@@ -104,7 +104,7 @@
                 "rowIndexPoolBytes": {
                     "oneOf": [
                         { "type": "string", "enum": ["auto"] },
-                        { "type": "integer", "minimum": 1048576 }
+                        { "type": "integer", "minimum": 1048576, "maximum": 9007199254740991 }
                     ],
                     "default": "auto",
                     "description": "Stored-row index pool: the decoded rows ICM keeps in memory across all sessions, so ordinary requests need no full history read. When full, the least recently used idle session's index is dropped and rebuilt from one full read when next needed"
@@ -112,7 +112,7 @@
                 "recoveryRetentionBytes": {
                     "oneOf": [
                         { "type": "string", "enum": ["auto"] },
-                        { "type": "integer", "minimum": 1048576 }
+                        { "type": "integer", "minimum": 1048576, "maximum": 9007199254740991 }
                     ],
                     "default": "auto",
                     "description": "Recovery-retention ceiling: the total of management-render reads ICM may hold at once so an overflow recovery can reuse them. A read that would exceed it is not held (one larger than 192 MiB never is), and that recovery reads for itself instead"
