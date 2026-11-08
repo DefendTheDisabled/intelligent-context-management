@@ -415,7 +415,7 @@ describe("CP-ctx-064 complete coordinate and corrected outward scope", () => {
         )
     })
 
-    it("leaves compress boundary refusal independent of the read-only coordinate", async () => {
+    it("normalizes a compress boundary naming the stored-only row, and still refuses an unavailable ID", async () => {
         const sessionID = nextSession()
         const before = userMessage(sessionID, "m_before", [
             textPart(sessionID, "m_before", "p_before", "BEFORE"),
@@ -427,16 +427,39 @@ describe("CP-ctx-064 complete coordinate and corrected outward scope", () => {
         const scene = capture([before, hidden, after])
         const search = buildSearchContext(scene.state, [before, hidden, after])
 
+        // CP-ctx-082 C1 superseded CP-064's "must not loosen" pin: the stored-only row is still
+        // never a boundary itself, but an endpoint naming it moves inward, within the named
+        // interval, to the first boundary-admitted row.
+        const normalized = resolveBoundaryIds(
+            search,
+            scene.state,
+            refFor(scene.state, "m_hidden"),
+            refFor(scene.state, "m_after"),
+        )
+        assert.equal(normalized.startReference.messageId, "m_after")
+        assert.deepEqual(normalized.normalized, [
+            {
+                side: "start",
+                named: refFor(scene.state, "m_hidden"),
+                used: refFor(scene.state, "m_after"),
+                skipped: 1,
+            },
+        ])
+        // The refusal control: a genuinely unavailable ID keeps today's refusal.
+        assert.throws(
+            () => resolveBoundaryIds(search, scene.state, "msg0099", refFor(scene.state, "m_after")),
+            /^Error: startId msg0099 is not available in the current conversation context\. Choose an injected ID visible in context\.$/,
+        )
+        // Naming only the stored-only row is an interval with nothing shown in it.
         assert.throws(
             () =>
                 resolveBoundaryIds(
                     search,
                     scene.state,
                     refFor(scene.state, "m_hidden"),
-                    refFor(scene.state, "m_after"),
+                    refFor(scene.state, "m_hidden"),
                 ),
-            /startId msg0001 is not available/,
-            "CP-064 must not loosen the correct boundary refusal",
+            /^Error: Compress failed: none of the messages from msg\d{4} to msg\d{4} is shown to you \(they are hidden records, such as ICM receipts\), so the range holds nothing to compress\./,
         )
         const positive = resolveBoundaryIds(
             search,

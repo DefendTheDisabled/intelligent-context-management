@@ -1,6 +1,6 @@
 import type { SessionState, WithParts, CompressSummary } from "../state"
 import { formatBlockRef, formatBlockIdTag, parseBoundaryId } from "../boundary-refs"
-import { isVisibleHostUserMessage } from "../messages/utils"
+import { isStoredOnlyUserRow, isVisibleHostUserMessage } from "../messages/utils"
 import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
 import type { CompressionSnapshot } from "../state/compress-journal"
 
@@ -215,17 +215,100 @@ export function buildSearchContext(
     }
 }
 
+/**
+ * CP-ctx-082 C1 — one compress endpoint that named a stored-only row (such as an ICM receipt) and was
+ * moved inward to the first boundary-admitted row of the named interval. `named` and `used` are
+ * canonical refs; `skipped` counts the stored-only rows passed over, the named row included.
+ */
+export interface BoundaryNormalization {
+    side: "start" | "end"
+    named: string
+    used: string
+    skipped: number
+}
+
+export interface ResolvedBoundaries {
+    startReference: BoundaryReference
+    endReference: BoundaryReference
+    /** Empty in the ordinary case, where both endpoints named admitted messages or blocks. */
+    normalized: BoundaryNormalization[]
+}
+
+/**
+ * CP-ctx-082 C1 — the refusal when every row from the start to the end is stored-only. It is true
+ * in the one case that reaches it: both endpoints are stored-only, in order, with only stored-only
+ * rows between them. `startRef` and `endRef` are the agent's refs.
+ */
+export const HIDDEN_ONLY_INTERVAL_REFUSAL = (startRef: string, endRef: string): string =>
+    `Compress failed: none of the messages from ${startRef} to ${endRef} is shown to you (they are hidden records, such as ICM receipts), so the range holds nothing to compress. No changes applied. Choose injected IDs visible in context.`
+
+/**
+ * Thrown with `HIDDEN_ONLY_INTERVAL_REFUSAL`'s text, so the compress tool can log the refusal. Its
+ * `name` stays "Error", so however a host renders a tool error it reads as every other refusal.
+ */
+export class HiddenOnlyIntervalError extends Error {
+    readonly startRef: string
+    readonly endRef: string
+
+    constructor(startRef: string, endRef: string) {
+        super(HIDDEN_ONLY_INTERVAL_REFUSAL(startRef, endRef))
+        this.startRef = startRef
+        this.endRef = endRef
+    }
+}
+
+const unavailableBoundaryIssue = (side: "start" | "end", ref: string): string =>
+    `${side}Id ${ref} is not available in the current conversation context. Choose an injected ID visible in context.`
+
+/** A classified endpoint: a lookup hit, or a `msgNNNN` miss naming a stored-only row. */
+type BoundaryEndpoint =
+    | { kind: "hit"; reference: BoundaryReference }
+    | { kind: "stored-only"; rawIndex: number }
+
+/**
+ * CP-ctx-082 C1 — receipt-boundary normalization (CP §3 steps 1–7).
+ *
+ * ICM numbers every stored message and keeps the numbers stable (context-management:1965), but
+ * the host never sends a stored-only row (`isStoredOnlyUserRow`: a stored user message ICM did not
+ * build with no part not marked `ignored`, such as an operator receipt) and ICM gives it no
+ * `<icm-id>` tag. An agent that computes "the message after my last execute" from the gaps in its
+ * own numbering therefore often names one, and the lookup refuses it. (That is the v1 line's
+ * history. On this line a native v2 history holds no stored-only row — CP-ctx-082 §4.2, see
+ * `isStoredOnlyUserRow` — so the walk never fires there; the resolver is carried so its logic stays
+ * shared across lines, and it allocates nothing on the ordinary path, DD-5.) When a `msgNNNN` endpoint
+ * misses the lookup and names such a row, the endpoint moves INWARD — a start toward later rows, an
+ * end toward earlier ones — to the first row of the named interval that is not stored-only.
+ *
+ * ORDER. Parse; classify each endpoint; check ordering on the NAMED rows (a reversed range gets
+ * today's ordering refusal even when a side is stored-only); walk only within the named interval.
+ *
+ * WHY THIS CANNOT CHANGE WHAT IS COMPRESSED (CP §4.1). `resolveRange` already skips every
+ * stored-only row inside a range, and such a row holds no tool part in any shape the host produces.
+ * A legacy-format block CAN be anchored at such a row and render visibly there
+ * (`legacyRecordsFromV3`), so the walk refuses to pass any row that anchors an active block.
+ *
+ * WHAT IT DOES NOT DO. It never crosses a row that is not stored-only (general nearest-ID snapping
+ * was rejected October 24: it can change what a summary stands for), never leaves the named
+ * interval, never normalizes a `bN`, and never substitutes a stopping row the lookup does not admit
+ * as a message. Each such case, and every unknown, malformed or row-less ID, keeps today's refusal,
+ * byte-identical. Only an interval made wholly of stored-only rows gets the new refusal.
+ *
+ * COST. The ordinary path is today's: the lookup, nothing more. The walk, the active-anchor set and
+ * the stopping row's ref (through `state.messageRefs.byRawId`) are computed only on a miss that
+ * names a stored-only row.
+ */
 export function resolveBoundaryIds(
     context: SearchContext,
     state: SessionState,
     startId: string,
     endId: string,
-): { startReference: BoundaryReference; endReference: BoundaryReference } {
+): ResolvedBoundaries {
     const lookup = buildBoundaryReferenceLookup(context, state)
     const issues: string[] = []
     const parsedStartId = parseBoundaryId(startId)
     const parsedEndId = parseBoundaryId(endId)
 
+    // 1. Parse.
     if (parsedStartId === null) {
         issues.push("startId is invalid. Use an injected message ID (msgNNNN) or block ID (bN).")
     }
@@ -241,19 +324,130 @@ export function resolveBoundaryIds(
     const validStartId = parsedStartId as NonNullable<typeof parsedStartId>
     const validEndId = parsedEndId as NonNullable<typeof parsedEndId>
 
-    const startReference = lookup.get(validStartId.ref)
-    const endReference = lookup.get(validEndId.ref)
+    // 2. Classify each endpoint.
+    const classify = (parsed: typeof validStartId): BoundaryEndpoint | undefined => {
+        const reference = lookup.get(parsed.ref)
+        if (reference) return { kind: "hit", reference }
+        if (parsed.kind !== "message") return undefined
+        const rawId = state.messageRefs.byRef.get(parsed.ref)
+        if (rawId === undefined) return undefined
+        const rawIndex = context.rawIndexById.get(rawId)
+        if (rawIndex === undefined) return undefined
+        const row = context.rawMessages[rawIndex]
+        if (!row || row.info.id !== rawId || !isStoredOnlyUserRow(row)) return undefined
+        return { kind: "stored-only", rawIndex }
+    }
 
-    if (!startReference) {
-        issues.push(
-            `startId ${validStartId.ref} is not available in the current conversation context. Choose an injected ID visible in context.`,
+    const start = classify(validStartId)
+    const end = classify(validEndId)
+
+    if (!start) {
+        issues.push(unavailableBoundaryIssue("start", validStartId.ref))
+    }
+
+    if (!end) {
+        issues.push(unavailableBoundaryIssue("end", validEndId.ref))
+    }
+
+    if (issues.length > 0) {
+        throwCombinedIssues(issues)
+    }
+
+    if (!start || !end) {
+        throw new Error("Failed to resolve boundary IDs")
+    }
+
+    // 3. Order, on the named rows, before any walk.
+    const namedStartIndex = start.kind === "hit" ? start.reference.rawIndex : start.rawIndex
+    const namedEndIndex = end.kind === "hit" ? end.reference.rawIndex : end.rawIndex
+    if (namedStartIndex > namedEndIndex) {
+        throw new Error(
+            `startId ${validStartId.ref} appears after endId ${validEndId.ref} in the conversation. Start must come before end.`,
         )
     }
 
-    if (!endReference) {
-        issues.push(
-            `endId ${validEndId.ref} is not available in the current conversation context. Choose an injected ID visible in context.`,
+    if (start.kind === "hit" && end.kind === "hit") {
+        return { startReference: start.reference, endReference: end.reference, normalized: [] }
+    }
+
+    // 4. Walk, bounded by the named interval [namedStartIndex, namedEndIndex].
+    const isStoredOnlyAt = (index: number): boolean => {
+        const row = context.rawMessages[index]
+        return row !== undefined && isStoredOnlyUserRow(row)
+    }
+    const walk = (from: number, direction: 1 | -1): number | undefined => {
+        for (
+            let index = from;
+            index >= namedStartIndex && index <= namedEndIndex;
+            index += direction
+        ) {
+            if (!isStoredOnlyAt(index)) return index
+        }
+        return undefined
+    }
+    const startStop = start.kind === "stored-only" ? walk(start.rawIndex, 1) : undefined
+    const endStop = end.kind === "stored-only" ? walk(end.rawIndex, -1) : undefined
+
+    // 5a. Every row of the interval is stored-only: nothing to compress.
+    if (
+        (start.kind === "stored-only" && startStop === undefined) ||
+        (end.kind === "stored-only" && endStop === undefined)
+    ) {
+        throw new HiddenOnlyIntervalError(validStartId.ref, validEndId.ref)
+    }
+
+    // 5b/5c, 6. Refuse a side whose walk would pass an active block's anchor or stop at a row the
+    // lookup does not admit as a message; otherwise substitute the stopping row's ref.
+    let activeAnchorIds: Set<string> | undefined
+    const anchorsActiveBlock = (index: number): boolean => {
+        activeAnchorIds ??= new Set(
+            Array.from(context.summaryByBlockId.values(), (summary) => summary.anchorMessageId),
         )
+        const row = context.rawMessages[index]
+        return row !== undefined && activeAnchorIds.has(row.info.id)
+    }
+    const normalized: BoundaryNormalization[] = []
+    const substitute = (
+        side: "start" | "end",
+        parsed: typeof validStartId,
+        namedIndex: number,
+        stopIndex: number,
+    ): BoundaryReference | undefined => {
+        const low = Math.min(namedIndex, stopIndex)
+        const high = Math.max(namedIndex, stopIndex)
+        for (let index = low; index <= high; index++) {
+            if (index !== stopIndex && anchorsActiveBlock(index)) return undefined
+        }
+        const stopRow = context.rawMessages[stopIndex]
+        const used = stopRow ? state.messageRefs.byRawId.get(stopRow.info.id) : undefined
+        const reference = used === undefined ? undefined : lookup.get(used)
+        if (
+            used === undefined ||
+            !reference ||
+            reference.kind !== "message" ||
+            reference.rawIndex !== stopIndex
+        ) {
+            return undefined
+        }
+        normalized.push({ side, named: parsed.ref, used, skipped: high - low })
+        return reference
+    }
+
+    const startReference =
+        start.kind === "hit"
+            ? start.reference
+            : substitute("start", validStartId, start.rawIndex, startStop as number)
+    const endReference =
+        end.kind === "hit"
+            ? end.reference
+            : substitute("end", validEndId, end.rawIndex, endStop as number)
+
+    if (!startReference) {
+        issues.push(unavailableBoundaryIssue("start", validStartId.ref))
+    }
+
+    if (!endReference) {
+        issues.push(unavailableBoundaryIssue("end", validEndId.ref))
     }
 
     if (issues.length > 0) {
@@ -264,13 +458,8 @@ export function resolveBoundaryIds(
         throw new Error("Failed to resolve boundary IDs")
     }
 
-    if (startReference.rawIndex > endReference.rawIndex) {
-        throw new Error(
-            `startId ${validStartId.ref} appears after endId ${validEndId.ref} in the conversation. Start must come before end.`,
-        )
-    }
-
-    return { startReference, endReference }
+    // 7. Return.
+    return { startReference, endReference, normalized }
 }
 
 function buildBoundaryReferenceLookup(

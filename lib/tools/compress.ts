@@ -74,6 +74,7 @@ import { compressedBlocksProtected } from "../messages/body-protected"
 import {
     addCompressedBlockHeader,
     buildSearchContext,
+    HiddenOnlyIntervalError,
     injectBlockPlaceholders,
     parseBlockPlaceholders,
     resolveAnchorMessageId,
@@ -211,13 +212,45 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // 4. Build search context
             const searchContext = buildSearchContext(state, rawMessages, compressionSnapshotForStage)
 
-            // 5. Resolve boundary IDs
-            const { startReference, endReference } = resolveBoundaryIds(
-                searchContext,
-                state,
-                compressArgs.content.startId,
-                compressArgs.content.endId,
-            )
+            // 5. Resolve boundary IDs. CP-ctx-082 C1: an endpoint naming a stored-only row (such
+            // as an ICM receipt) resolves to the first boundary-admitted row inward of it, within
+            // the named interval; `normalized` records each such side and is empty in the
+            // ordinary case.
+            // Both C1 log lines end with this invocation's own message and call IDs, so the field
+            // analyzer joins each line to its stored call exactly: the host can stamp a tool's
+            // start after ICM logs, so timing cannot pair them (CP-ctx-082 §3). A runtime without
+            // a call ID omits the field rather than guessing one.
+            const invocation = { messageID: toolCtx.messageID, callID: invocationCallId(toolCtx) }
+            let boundaries: ReturnType<typeof resolveBoundaryIds>
+            try {
+                boundaries = resolveBoundaryIds(
+                    searchContext,
+                    state,
+                    compressArgs.content.startId,
+                    compressArgs.content.endId,
+                )
+            } catch (error) {
+                if (error instanceof HiddenOnlyIntervalError) {
+                    logger.info("Compress refused - hidden-only interval", {
+                        start: error.startRef,
+                        end: error.endRef,
+                        ...invocation,
+                    })
+                }
+                throw error
+            }
+            const { startReference, endReference, normalized } = boundaries
+            // One line per normalized endpoint; the field analyzer counts calls and endpoints
+            // separately (CP-ctx-082 §3).
+            for (const normalization of normalized) {
+                logger.info("Compress boundary normalized past stored-only rows", {
+                    side: normalization.side,
+                    named: normalization.named,
+                    used: normalization.used,
+                    skipped: normalization.skipped,
+                    ...invocation,
+                })
+            }
 
             // 6. Resolve range
             const range = resolveRange(searchContext, startReference, endReference)
@@ -1106,7 +1139,19 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // messagesCompressed was endIndex−startIndex+1 (the whole range), which overstates
             // what was removed when the range contains protected/preserved/user messages.
             const messagesCompressed = manageableMessageIds.length
-            let compressResult = `Queued compress for message range ${compressArgs.content.startId} to ${compressArgs.content.endId}: ${messagesCompressed} message(s) (${manageableToolIds.length} tool call(s)) planned for summary replacement.`
+            // CP-ctx-082 C1 — a normalized side reports the ref actually used and says why; an
+            // unnormalized side echoes the agent's argument, so the ordinary result is unchanged.
+            const normalizedStart = normalized.find((n) => n.side === "start")
+            const normalizedEnd = normalized.find((n) => n.side === "end")
+            const usedStart = normalizedStart?.used ?? compressArgs.content.startId
+            const usedEnd = normalizedEnd?.used ?? compressArgs.content.endId
+            let compressResult = `Queued compress for message range ${usedStart} to ${usedEnd}: ${messagesCompressed} message(s) (${manageableToolIds.length} tool call(s)) planned for summary replacement.`
+            if (normalizedStart) {
+                compressResult += ` ${normalizedStart.named} is not shown to you (such as an ICM receipt); the range starts at ${usedStart}.`
+            }
+            if (normalizedEnd) {
+                compressResult += ` ${normalizedEnd.named} is not shown to you (such as an ICM receipt); the range ends at ${usedEnd}.`
+            }
             if (protectedToolIds.size > 0) {
                 compressResult += ` ${protectedToolIds.size} tool output(s) preserved within range.`
             }

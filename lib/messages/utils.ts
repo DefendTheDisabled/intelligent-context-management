@@ -377,6 +377,31 @@ export const isVisibleHostUserMessage = (message: WithParts): boolean => {
 }
 
 /**
+ * CP-ctx-064 / CP-ctx-082 C1 — a STORED-ONLY row: a stored user message ICM did not build that
+ * holds no part not marked `.ignored` (an empty one included, since `[].some()` is false).
+ *
+ * On the v1 line the host stores it and never sends it, ICM gives it no `<icm-id>` tag, yet ICM
+ * still numbers it, and every operator receipt ICM posts (`ui/notification.ts::sendIgnoredMessage`)
+ * is one. ON THIS LINE THE CLASS IS EMPTY FOR NATIVE v2 HISTORIES (CP-ctx-082 §4.2): that same call
+ * reaches `host/v2/activation-services.ts`, which routes it to `notices.report` rather than a
+ * session row, and an imported ignored-only v1 row arrives from Core as one synthetic, non-ignored
+ * text part (`host/v2/evidence.ts`). The predicate and its readers are kept as on the v1 line so the
+ * resolver logic stays shared (DD-5). The class is structural: no producer is named and no receipt
+ * text is matched (DD-6).
+ *
+ * ONE HOME, two readers: `observation-spine.ts` derives `storedOnlyUser` from it, and
+ * `compress-utils.ts::resolveBoundaryIds` walks a compress boundary inward past a run of such rows.
+ * Among user rows it is exactly the complement of `isVisibleHostUserMessage` minus ICM's own
+ * messages, which is why compress's range selector already skips every such row.
+ */
+export const isStoredOnlyUserRow = (message: WithParts): boolean => {
+    if (message.info.role !== "user") return false
+    if (isIcmGeneratedMessage(message)) return false
+    const parts = Array.isArray(message.parts) ? message.parts : []
+    return !parts.some((part: any) => !part.ignored)
+}
+
+/**
  * CP-040 §3.1 / DD-7 — is this a host prompt ICM may treat as the CURRENT TURN?
  *
  * A STRUCTURAL rule, deliberately carrying no persistence qualifier: visibility plus the

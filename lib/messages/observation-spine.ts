@@ -46,7 +46,7 @@ import {
     type ManagedContentProtection,
 } from "./body-protected"
 import type { ActiveAsyncRegion } from "./async-task-return"
-import { isIcmGeneratedMessage } from "./utils"
+import { isStoredOnlyUserRow } from "./utils"
 import {
     CHANNEL_COLUMN,
     valueObservedUnit,
@@ -473,12 +473,9 @@ export function buildObservationSpine(input: {
                 }
             ).parts ?? []
         partCountById.set(id, parts.length)
-        storedOnlyUserById.set(
-            id,
-            role === "user" &&
-                !isIcmGeneratedMessage(message) &&
-                !parts.some((part) => !part.ignored),
-        )
+        // The shared predicate (CP-ctx-082 C1), so compress's boundary walk and this row class
+        // cannot drift apart.
+        storedOnlyUserById.set(id, isStoredOnlyUserRow(message))
         const byPart = new Map<string, number>()
         const callIds: string[] = []
         parts.forEach((part, index) => {
