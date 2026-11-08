@@ -495,3 +495,72 @@ test("D3 budget recalibration: the pool charges the first index's fixed overhead
     assert.equal(processRowIndexPool().overheadBytes, ROW_INDEX_DEFAULTS.firstIndexOverheadBytes, "the process pool charges the measured overhead")
     plain.dispose(); charged.dispose()
 })
+/** Gap Phase 2 G5: a cold seed, as the cold restore makes one: the index's own ticket first, then the full read
+ * (rows, then view), then `seed` with the no-eviction option; returns whether it published. */
+async function coldSeeded(source: RowSource, input: Seeding, options: { evict?: boolean } = { evict: false }, between?: () => void) {
+    const ticket = await source.ticket(input.sessionID)
+    if (!ticket) return false
+    const raw = await input.full()
+    between?.()
+    source.seed(input.sessionID, raw, await input.view("latest"), ticket, options)
+    await source.pending(input.sessionID)
+    return source.published(input.sessionID)
+}
+
+test("G5: ticket() captures before the read; a row stored after the read reaches the seed; releaseTicket forgets an unused ticket", async () => {
+    const s = store(history(40)), { make } = managers(s), m = make(createRowIndexPool(1 << 30))
+    // Physically between the cold read and its view (the gap a capture-after-read ordering would lose).
+    assert.ok(await coldSeeded(m, s.input("g5"), { evict: false }, () => s.insert(assistant("late", 500))))
+    assert.ok(m.entries("g5")?.has("late"), "the catch-up since the capture delivered the later row")
+    // An unused ticket is released by identity: a later action captures afresh instead of reusing it.
+    const t1 = await m.ticket("g5b" as any)
+    assert.ok(t1)
+    assert.equal(await m.ticket("g5b" as any), t1, "a minted ticket is reused while unused")
+    m.releaseTicket("g5b", t1!)
+    const t2 = await m.ticket("g5b" as any)
+    assert.ok(t2 && t2 !== t1, "after release a new capture is minted")
+    assert.equal(await m.ticket("g5" as any), undefined, "no ticket for a published index")
+    m.dispose()
+})
+
+test("G5: a cold seed never evicts another index: with no room it declines at the estimate, at measured growth and at the catch-up", async () => {
+    // Initial estimate.
+    {
+        const s = store(history(120)), { make } = managers(s), bytes = await indexBytes(s)
+        const pool = createRowIndexPool(Math.ceil(bytes * 1.1 * 4)), m = make(pool)
+        for (const id of ["a1", "a2", "a3", "a4"]) assert.ok(await built(m, s.input(id)))
+        assert.equal(await coldSeeded(m, s.input("cold")), false, "no room: the cold seed declines")
+        assert.equal(m.stats().evictions, 0, "and evicts nothing")
+        for (const id of ["a1", "a2", "a3", "a4"]) assert.ok(m.entries(id), `${id} survives`)
+        assert.equal(await coldSeeded(m, s.input("ordinary"), {}), true, "control: an ordinary seed evicts to make room")
+        assert.equal(m.stats().evictions, 1)
+        m.dispose()
+    }
+    // Catch-up: a small seed fits, then rows stored before its catch-up need more room than is left (but stay
+    // within the per-index limit, a quarter of the budget). Four 120-row indexes hold the pool nearly full.
+    {
+        const s = store(history(120)), { make } = managers(s), bytes = await indexBytes(s)
+        for (const evict of [false, true]) {
+            const pool = createRowIndexPool(Math.ceil(bytes * 1.1 * 4)), m = make(pool)
+            for (const id of ["b1", "b2", "b3", "b4"]) assert.ok(await built(m, s.input(id)))
+            const small = store(history(10)), late = managers(small)
+            const n = late.make(pool)
+            let release!: () => void
+            late.finals.set("late", new Promise<void>((resolve) => { release = resolve }))
+            const pending = coldSeeded(n, small.input("late"), { evict })
+            await until(() => !!n.pending("late"))
+            for (let k = 0; k < 60; k++) small.insert(assistant(`grow_${k}`, 1000 + k))
+            release()
+            const published = await pending
+            const evictions = m.stats().evictions + n.stats().evictions
+            if (!evict) {
+                assert.equal(published, false, "the grown catch-up declines without eviction")
+                assert.equal(evictions, 0)
+                for (const id of ["b1", "b2", "b3", "b4"]) assert.ok(m.entries(id), `${id} survives`)
+            } else {
+                assert.equal(published, true, `control: an evicting seed publishes (${JSON.stringify(n.stats())})`)
+                assert.ok(evictions >= 1, "control: by evicting at its catch-up")
+            }
+            m.dispose(); n.dispose()
+        }
+    }})

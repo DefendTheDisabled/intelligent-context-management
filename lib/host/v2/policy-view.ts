@@ -417,6 +417,9 @@ export async function readPolicyView(
     /** Gap Phase 2 G4-A: the cold derive's offered decode, taken once by this full read when every decode input is
      * equal (cold-decode.ts). Undefined decodes as today. */
     sharedDecode?: () => ColdDecodeOffer | undefined,
+    /** Gap Phase 2 G5: seed the stored-row index from this full read (the cold restore's), with a ticket the caller
+     * minted before it. Used only when no index attempt supplied its own seed. */
+    coldSeed?: (raw: readonly unknown[], view: View) => void,
 ): Promise<PolicyRead> {
     let seedTicket: RowIndexSeedTicket | undefined
     if (rows?.available(sessionID)) {
@@ -449,7 +452,8 @@ export async function readPolicyView(
     // Seeding: an attempt that declined for want of an index captured S14 first; this full read, made
     // after that capture, seeds the index from the rows it reads anyway (row-index.ts header).
     const ticket = seedTicket
-    const seed = rows && ticket ? (raw: readonly unknown[], view: CoreView) => rows.seed(sessionID, raw, view as unknown as View, ticket) : undefined
+    const seed = rows && ticket ? (raw: readonly unknown[], view: CoreView) => rows.seed(sessionID, raw, view as unknown as View, ticket)
+        : coldSeed && ((raw: readonly unknown[], view: CoreView) => coldSeed(raw, view as unknown as View))
     return (await readOnce(core, sessionID, slot, config, logger, boundary, current, operation, pricing, admitSuspended, undefined, seed, fullRaw, sharedDecode)) as PolicyRead
 }
 
