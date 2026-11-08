@@ -279,6 +279,16 @@ async function fixture(same = false, unsettled = false, install = true, custom?:
     }
 }
 
+/**
+ * The v1 checkout whose presenter T-077 compares against. Canonical v1 by default. Set
+ * ICM_V1_PRESENTER_ORACLE to another v1 checkout's root to compare against a presentation change
+ * that canonical does not carry yet (CP-ctx-083: agent/icm2-cp083), so this line can merge first.
+ * Deliberately not ICM_V1_PHASE_ORACLE: other suites require that one to name the untouched,
+ * pinned canonical checkout and fail on any other root.
+ */
+const V1_PRESENTER_ORACLE =
+    process.env.ICM_V1_PRESENTER_ORACLE ?? "C:/ai-work/DTD/context-management/intelligent-context-management"
+
 test("T-077 quiescent records equal canonical v1 and unchanged generations write nothing", async () => {
     const f = await fixture()
     await f.quiesce()
@@ -288,9 +298,7 @@ test("T-077 quiescent records equal canonical v1 and unchanged generations write
     const mapped = mapRows(SESSION, bodies as unknown as StoredRow[], view.rows)
     const history = readRecordGraph(view, mapped)
     const oracle = await import(
-        pathToFileURL(
-            "C:/ai-work/DTD/context-management/intelligent-context-management/lib/messages/active-representation.ts",
-        ).href
+        pathToFileURL(`${V1_PRESENTER_ORACLE}/lib/messages/active-representation.ts`).href
     )
     const raw = structuredClone(mapped.messages)
     oracle.applyAppliedCallPlaceholders(
