@@ -234,8 +234,6 @@ export async function createA3Fixture(options: {
         promote?: boolean; reading?: Reading | null; finish?: boolean
         mutate?: (request: Omit<LLMRequest, "messages"> & { messages: Message[] }, sources: Map<Message, any>) => void
         preparedIdentity?: { row?: string; attempt?: number }
-        /** The presentation revision Core rendered this request at (default: the current one). */
-        revision?: number
     } = {}) => {
         if (extra.promote ?? previous !== id) promote()
         previous = id
@@ -265,7 +263,7 @@ export async function createA3Fixture(options: {
         const sources = new Map(request.messages.flatMap((message) => {
             const source = final.sources.get(message); return source ? [[message, source] as const] : []
         }))
-        const input = { ...f, revision: extra.revision ?? core.drive.snapshot().revision, assistantMessageID: id as any, attempt, request, sources }
+        const input = { ...f, revision: core.drive.snapshot().revision, assistantMessageID: id as any, attempt, request, sources }
         const projection = await core.drive.project(input)
         assert.ok(projection, `actual project failed: ${JSON.stringify(logs.slice(-3))}`)
         const preparedInput = { sessionID: sid, assistantMessageID: (extra.preparedIdentity?.row ?? id) as any,

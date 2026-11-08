@@ -111,8 +111,8 @@ test("own application still running at the bound: neutral answers, never a faili
             assert.ok(h.logs.some((log) => log.message === "ICM preparation skipped behind its own running application"))
             const projected = await h.core.drive.project({ ...facts, assistantMessageID: "msg_wait_next" as any, attempt: 0,
                 request: before.request, sources: before.sources })
-            assert.deepEqual(projected && { figure: projected.figure, overTrigger: projected.overTrigger }, { figure: 0, overTrigger: false },
-                "project answers Core's no-figure")
+            // fix4: declined behind ICM's own application, project answers the whole request as sent, never 0.
+            assert.ok(projected && projected.figure > 0, "project answers the whole request, never 0 with a known window")
             assert.equal(h.services.accounting.getFrame(h.sid), undefined, "and leaves no older frame for this request's floor")
             await h.core.drive.lifecycle({ type: "reconcile", sessionID: h.sid } as any)
             assert.equal(h.entry().reconcilePending, true, "D4: the declined reaction is owed")

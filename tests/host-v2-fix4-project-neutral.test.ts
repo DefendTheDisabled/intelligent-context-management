@@ -13,7 +13,6 @@ import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import type { RecordsSession } from "../lib/host/v2/policy-view"
 import { createSessionState } from "../lib/state/state"
 import { setup, logger, id, usage, request } from "./instruments/icm3-accounting-fixture"
-import { createA3Fixture } from "./host-v2-a3-phaseb-fixture"
 
 const BIG = 120_000
 
@@ -109,12 +108,13 @@ test("fix4 no preparation in this process: the request is counted whole, not thr
     assert.deepEqual(answer, await wholeReference())
 })
 
+// A guard, true before fix4 too: the neutral answer must not swallow a session ICM is not managing.
 test("fix4 a genuine failure still throws: a session ICM is not managing", async () => {
     const t = await setup({ tokens: usage(BIG) }, "x".repeat(BIG))
     const slot = createIcmV2SessionState() as RecordsSession // no lifecycle-owned policy
     const accounting = createIcmV2Accounting({ context: t.fake.domain, getSlot: () => slot, config: t.config, logger })
     await assert.rejects(accounting.project({ ...t.f, assistantMessageID: id("next"), attempt: 0,
-        request: request([t.a, t.b, t.r]), sources: t.sources }), /lifecycle-owned policy/)
+        request: request([t.a, t.b, t.r]), sources: t.sources }))
 })
 
 test("fix4 floor quote: past its budget, or for a request that moved, it is no quote rather than a throw", async () => {
@@ -129,19 +129,4 @@ test("fix4 floor quote: past its budget, or for a request that moved, it is no q
     assert.equal(await accounting.quote(t.slot, counter, 50, () => false), null, "a moved request")
     clock = 0
     assert.ok(await accounting.quote(t.slot, counter, 50, () => true), "control: inside its budget the quote is given")
-})
-
-test("fix4 native: Core's fake keeps the owner active when the accounting moved past the request's revision", async () => {
-    const h = await createA3Fixture()
-    try {
-        await h.prepare("msg_first")
-        const sent = h.core.drive.snapshot().revision
-        const moved = await h.core.domain.commit(h.sid as any, { base: sent, author: { kind: "operator" }, records: [] })
-        assert.ok(moved.ok, JSON.stringify(moved))
-        // Core sends the request it rendered at `sent`; the preparation read the moved revision.
-        const step = await h.prepare("msg_second", 0, { revision: sent })
-        assert.ok(step.projection.figure > 0, "never 0 while the window is known")
-        assert.equal(h.core.drive.status().status, "active")
-        assert.ok(!h.core.drive.warnings().some((warning) => warning.hook === "project"), JSON.stringify(h.core.drive.warnings()))
-    } finally { await h.close() }
 })

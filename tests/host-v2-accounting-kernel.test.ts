@@ -887,7 +887,8 @@ for (const newRow of [false, true]) test(`T-LATE held project cannot publish ove
     await accounting.preRender(t.f)
     const shell = canonical("user", shellID, [{ type: "text", text }]), sources = new Map(t.sources); sources.set(shell, { row: shellID })
     const old = accounting.project({ ...t.f, assistantMessageID: id("first_request"), attempt: 0, request: request([t.a, t.b, t.r, shell]), sources })
-    const rejected = assert.rejects(old, /superseded/)
+    // fix4: superseded, it is answered whole as sent and publishes nothing, rather than throwing into Core.
+    const rejected = old.then((late) => assert.ok(late.figure > 0, "the held request is counted whole, never 0 or a throw"))
     await started
     assert.equal(accounting.request(t.slot)!.figure, undefined)
     if (newRow) { t.fake.drive.append(native(t.fake.drive.snapshot().clock + 1, "second_request")); await accounting.preRender(t.f); assert.equal(accounting.request(t.slot), undefined) }

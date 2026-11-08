@@ -41,8 +41,8 @@ test(`F1: a late round from provider counts alone withholds after ${arm}`, { tim
         const step = await h.prepare("msg_f1_next", 0, { finish: false,
             mutate: () => { if (arm === "its project was declined behind ICM's own application") own = ownApplication(h) } })
         if (own) {
-            assert.deepEqual({ figure: step.projection.figure, overTrigger: step.projection.overTrigger }, { figure: 0, overTrigger: false },
-                "PREMISE: the projection was declined, neutrally")
+            // fix4: declined behind ICM's own application, project answers the whole request as sent, never 0.
+            assert.ok(step.projection.figure > 0, "PREMISE: the projection was declined and answered whole")
             assert.equal(h.services.accounting.request(h.entry())?.view, undefined, "no older attempt's request is left for this request's floor")
             own.app.finish()
         }
@@ -241,8 +241,8 @@ test(`F6: a late round reprojects on the rejected attempt's own facts when ${arm
         const own = arm === "its preparation ran (CONTROL)" ? undefined : ownApplication(h)
         const step = await h.prepare("msg_f6_c", 0, { finish: false })
         if (own) {
-            assert.deepEqual({ figure: step.projection.figure, overTrigger: step.projection.overTrigger }, { figure: 0, overTrigger: false },
-                "PREMISE: the projection was declined, neutrally")
+            // fix4: declined behind ICM's own application, project answers the whole request as sent, never 0.
+            assert.ok(step.projection.figure > 0, "PREMISE: the projection was declined and answered whole")
             own.app.finish()
         }
         const late = await lateRound(h, { input: 35000, limit: 30000 })
