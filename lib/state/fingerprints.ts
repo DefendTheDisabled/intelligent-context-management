@@ -145,9 +145,27 @@ export class CanonicalSerializationError extends Error {
  * `null` IS permitted and is distinct from absence.
  */
 export function stableCanonicalJson(value: unknown): string {
-    const seen = new Set<object>()
+    return canonicalAt(value, "")
+}
 
-    const encode = (node: unknown, path: string): string => {
+/**
+ * The canonical encoding of `value` as if it were found at `rootPath` inside a larger payload: the
+ * same text `stableCanonicalJson` writes for that member, and the same error (message and path)
+ * thrown at the same node. Gap study X2: the path of a node is kept as a stack of keys and turned
+ * into a string only when an error is thrown, so valid input allocates no path strings.
+ */
+function canonicalAt(value: unknown, rootPath: string): string {
+    const seen = new Set<object>()
+    const keys: (string | number)[] = []
+    // Exactly the path the eager form built: `${path}.${key}` (or `key` at an empty path) for an
+    // object member, `${path}[${index}]` for an array element.
+    const pathNow = (): string => {
+        let path = rootPath
+        for (const key of keys) path = typeof key === "number" ? `${path}[${key}]` : path ? `${path}.${key}` : key
+        return path
+    }
+
+    const encode = (node: unknown): string => {
         if (node === null) return "null"
 
         const type = typeof node
@@ -155,7 +173,7 @@ export function stableCanonicalJson(value: unknown): string {
             if (!Number.isFinite(node as number)) {
                 throw new CanonicalSerializationError(
                     `non-finite number ${String(node)} cannot be canonically serialized`,
-                    path,
+                    pathNow(),
                 )
             }
             return JSON.stringify(node)
@@ -164,31 +182,33 @@ export function stableCanonicalJson(value: unknown): string {
         if (type === "undefined" || type === "function" || type === "symbol" || type === "bigint") {
             throw new CanonicalSerializationError(
                 `value of type ${type} cannot be canonically serialized`,
-                path,
+                pathNow(),
             )
         }
 
         const obj = node as object
         if (seen.has(obj)) {
-            throw new CanonicalSerializationError("circular reference", path)
+            throw new CanonicalSerializationError("circular reference", pathNow())
         }
         seen.add(obj)
         try {
             if (Array.isArray(node)) {
-                // Array ORDER is significant and preserved — several CP-038 fields are
+                // Array ORDER is significant and preserved - several CP-038 fields are
                 // ordered sets (selectedSourceMessageIds, forkLineage, orderedIntentKeys).
                 //
                 // Holes are rejected rather than skipped: `Array.prototype.map` omits them,
                 // so a one-hole array would serialize as `[]` and collide with an empty one.
                 const encoded: string[] = []
                 for (let i = 0; i < node.length; i++) {
+                    keys.push(i)
                     if (!Object.prototype.hasOwnProperty.call(node, i)) {
                         throw new CanonicalSerializationError(
                             "sparse array hole cannot be canonically serialized",
-                            `${path}[${i}]`,
+                            pathNow(),
                         )
                     }
-                    encoded.push(encode(node[i], `${path}[${i}]`))
+                    encoded.push(encode(node[i]))
+                    keys.pop()
                 }
                 return `[${encoded.join(",")}]`
             }
@@ -200,21 +220,24 @@ export function stableCanonicalJson(value: unknown): string {
                 throw new CanonicalSerializationError(
                     `non-plain object (${(node as any)?.constructor?.name ?? "unknown prototype"}) ` +
                         `cannot be canonically serialized; convert it to plain data first`,
-                    path,
+                    pathNow(),
                 )
             }
             const record = node as Record<string, unknown>
-            const keys = Object.keys(record).sort()
-            const body = keys
-                .map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${path}.${key}` : key)}`)
-                .join(",")
-            return `{${body}}`
+            const sorted = Object.keys(record).sort()
+            const body: string[] = []
+            for (const key of sorted) {
+                keys.push(key)
+                body.push(`${JSON.stringify(key)}:${encode(record[key])}`)
+                keys.pop()
+            }
+            return `{${body.join(",")}}`
         } finally {
             seen.delete(obj)
         }
     }
 
-    return encode(value, "")
+    return encode(value)
 }
 
 /** sha256 over `${tag}\0${stableCanonicalJson(payload)}`, hex-encoded. */
@@ -397,6 +420,25 @@ export function computeCandidateRecordIntegrity(record: ExactCompressCommitRecor
     return tagged("icm-cp054-output-record-candidate-v1", {
         originProof, currentTopology, currentCommit: commit, forkLineage,
     })
+}
+
+/**
+ * Gap study X2: `computeCandidateRecordIntegrity` for one record under successive origin proofs,
+ * serializing the members the proofs do not change once. `hasher(origin)` returns exactly
+ * `computeCandidateRecordIntegrity({ ...record, originProof: origin })`: the payload's keys sort as
+ * currentCommit, currentTopology, forkLineage, originProof, so the shared prefix is serialized
+ * (and any of its errors thrown) first, in the same order and with the same paths.
+ */
+export function candidateRecordIntegrityHasher(record: ExactCompressCommitRecordCandidate): (originProof: unknown) => string {
+    const { recordIntegrityFingerprint, originProof, forkLineage, commit, ...currentTopology } = record
+    void recordIntegrityFingerprint
+    void originProof
+    const shared = `"currentCommit":${canonicalAt(commit, "currentCommit")},` +
+        `"currentTopology":${canonicalAt(currentTopology, "currentTopology")},` +
+        `"forkLineage":${canonicalAt(forkLineage, "forkLineage")}`
+    return (origin) => createHash("sha256")
+        .update(`icm-cp054-output-record-candidate-v1\0{${shared},"originProof":${canonicalAt(origin, "originProof")}}`, "utf8")
+        .digest("hex")
 }
 
 /**

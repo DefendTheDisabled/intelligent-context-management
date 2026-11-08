@@ -19,7 +19,7 @@ import {
     type AppliedCallGraph,
 } from "../../../messages/active-representation"
 import {
-    computeCandidateRecordIntegrity,
+    candidateRecordIntegrityHasher,
     computeOriginMigrationFingerprint,
     computeStoredSummaryFingerprint,
     computeOrderedPartIdsFingerprint,
@@ -505,11 +505,14 @@ function decodeRecordFacts(
                             reason: item.reason,
                         })),
                     }
+                    // Gap study X2: both digests from one serialization of the members the origin
+                    // proof does not change (each equals computeCandidateRecordIntegrity(exact)).
+                    const integrity = candidateRecordIntegrityHasher(exact)
                     exact.originProof = {
                         kind: "bound-candidate",
-                        originBoundFingerprint: computeCandidateRecordIntegrity(exact),
+                        originBoundFingerprint: integrity(exact.originProof),
                     }
-                    exact.recordIntegrityFingerprint = computeCandidateRecordIntegrity(exact)
+                    exact.recordIntegrityFingerprint = integrity(exact.originProof)
                     result = exact
                     if (destination === "history")
                         validateExactCompressCommitRecordCandidateTopology(exact, raw, "historical")
