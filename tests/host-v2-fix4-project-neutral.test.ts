@@ -7,6 +7,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import { createIcmV2Accounting } from "../lib/host/v2/accounting"
+import { ensureAccountingFacts } from "../lib/host/v2/accounting-facts"
 import type { ContextDomain } from "../lib/host/v2/owner-contract"
 import { beginIcmApplication, markIcmHookStart } from "../lib/host/v2/state-commit"
 import { createIcmV2SessionState } from "../lib/host/v2/session-state"
@@ -110,6 +111,33 @@ test("fix4 B3: a refresh read held past project's waiting share is answered whol
     // Nor any further read. (Its expiry fence also stops it at its next check, saving CPU in a loaded process; in this
     // fixture that is not observable, since its remaining work reads nothing and writes only what the frame shadows.)
     assert.equal(reads, answeredReads, "the abandoned work reads nothing after its held read returns")
+})
+
+// Review R2-S1: the expiry fence is what keeps an abandoned refresh, holding the older view it captured, from publishing
+// it after a later genuine refresh has advanced the live accounting.
+test("fix4 B3: an expired refresh's captured view never rolls back the live accounting a later refresh advanced", async () => {
+    const t = await setup({ tokens: usage(BIG) }, "x".repeat(BIG))
+    const h = hold()
+    const context: ContextDomain = { ...t.fake.domain, view: async (...args) => { const view = await t.fake.domain.view(...args); await h.pass(); return view } }
+    const accounting = createIcmV2Accounting({ context, getSlot: () => t.slot, config: t.config, logger })
+    await accounting.preRender(t.f)
+    const later = await moveRevision(t, t.f.revision)
+    h.arm()
+    const projecting = accounting.project({ ...t.f, revision: later, assistantMessageID: id("captured"), attempt: 0,
+        request: request([t.a, t.b, t.r]), sources: t.sources })
+    await h.inside
+    const answer = await Promise.race([projecting, new Promise<"held">((resolve) => setTimeout(resolve, 5_000, "held"))])
+    assert.notEqual(answer, "held", "premise: answered past the waiting share while its refresh is still held")
+    if (answer === "held") { h.release(); return }
+    assert.ok(answer.figure > 0, "premise: answered whole")
+    const newer = await t.fake.domain.commit(SESSION, { base: later, author: { kind: "preparation" }, records: [] })
+    assert.ok(newer.ok)
+    await ensureAccountingFacts(t.fake.domain, t.slot, { ...t.f, revision: newer.revision }, () => {}, () => true)
+    const advanced = t.slot.accounting!.expectedRevision
+    assert.ok(advanced >= newer.revision, "premise: a later genuine refresh advanced the live accounting")
+    h.release()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.equal(t.slot.accounting!.expectedRevision, advanced, "the released refresh does not roll the accounting back")
 })
 
 test("fix4 superseded by a newer preparation: answered whole, and the newer preparation's state is untouched", async () => {

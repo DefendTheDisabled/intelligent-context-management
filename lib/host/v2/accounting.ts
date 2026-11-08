@@ -23,6 +23,7 @@ import { deriveCurrentCompressionSnapshot } from "../../state/current-compressio
 import { bindCapacity, creditAfterReading, ensureAccountingFacts, knownWindow, observeAccountingCommit,
     pruneAccountingFacts, readingCount, refreshAccountingFacts, type AccountingDelta } from "./accounting-facts"
 import { pricedAccountingCommit, accountingPriceIndex, observeAccountingTemplate, sameAccountingPresentation, IcmV2Superseded } from "./accounting-facts"
+import { icmOwnTiming } from "./superseded"
 import { accountingDelta, correctedManagementState } from "./accounting-facts"
 import { pendingRestorations, restoreRetirementFacts } from "./restoration-facts"
 import { scopeOrderedHandoverBodies } from "./handover"
@@ -625,7 +626,7 @@ export function createIcmV2Accounting(options: {
             if (error instanceof IcmV2ReadinessDeclined && preparations.get(slot) === prep) {
                 prep.frame = undefined; prep.request = undefined; prep.declined = input
             }
-            if (error instanceof IcmV2ReadinessDeclined || error instanceof IcmV2Superseded) return whole(slot, input)
+            if (error instanceof IcmV2ReadinessDeclined || icmOwnTiming(error)) return whole(slot, input)
             throw error
         }
     }
@@ -706,7 +707,7 @@ export function createIcmV2Accounting(options: {
             // moved its accounting past the presentation Core rendered, a repair basis moved, or (review B3) its reads ran
             // past the waiting share. Core still sends this request, so it is counted whole as sent and published, as the
             // survival path does; its frame admits no queue, nor withholding at a presentation it no longer has.
-            if (!(error instanceof IcmV2Superseded) || !ownsRequest()) throw error
+            if (!icmOwnTiming(error) || !ownsRequest()) throw error
             ;({ view, result } = unestablished(slot, input))
             data.view = view; data.counter = result.counter; whole = true
         }

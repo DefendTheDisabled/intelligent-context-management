@@ -30,7 +30,7 @@ import type { CoreView, RecordCore, CoreRecordView } from "./records/types"
 import type { View } from "./owner-contract"
 import type { IcmV2SessionState, IcmV2Boundary, IcmV2PreparedPopulation } from "./session-state"
 import type { ShellResultSpan } from "./shell-rows"
-import { CorePreInstallRefusal, CoreRecordReadRefusal } from "./records/errors"
+import { CorePolicyReadOvertaken, CorePreInstallRefusal, CoreRecordReadRefusal } from "./records/errors"
 import { loadContextRuntime } from "./capability"
 import { applyPolicyHistory } from "./lifecycle"
 import { isSummaryCompaction } from "./source"
@@ -568,7 +568,7 @@ async function readOnce(
     // writer. Do not install an older graph/K-8 or lower its observation revision.
     // A fresh action retries; transport-floor callers retain their withholding path.
     if ((slot.latestViewRevision ?? -1) > view.revision)
-        throw new CorePreInstallRefusal(
+        throw new CorePolicyReadOvertaken(
             "ICM policy read was overtaken by a newer context change; retry the action",
         )
     if (current && !current()) throw new IcmV2Superseded("ICM policy preparation was superseded")

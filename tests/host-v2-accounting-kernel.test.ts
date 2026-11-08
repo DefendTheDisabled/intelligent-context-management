@@ -1118,6 +1118,38 @@ test("fix4 B1: a counter repair whose preparation is replaced during its policy 
     assert.equal(accounting.getFrame(SESSION), undefined, "and publishes no frame over the newer preparation")
 })
 
+// fix4 review R2-B1: a repair's policy read can be overtaken after it captured its view: a newer context change that a
+// second genuine policy read has seen. policy-view refuses it (CorePolicyReadOvertaken, still a pre-install refusal for
+// actions); project counts the request whole instead of failing Core's owner.
+test("fix4 R2-B1: a counter repair whose policy read a newer context change overtakes is answered whole, never thrown", async () => {
+    const { t, f } = await acceptedAppliedCallBatch(true)
+    let armed = false, release!: () => void, entered!: () => void, held = false
+    const gate = new Promise<void>((resolve) => { release = resolve }), inside = new Promise<void>((resolve) => { entered = resolve })
+    // The repair's policy read takes its view (the only view read naming a boundary, policy-view readOnce), then is
+    // held: that captured view is what a newer context change overtakes.
+    const context: ContextDomain = { ...t.fake.domain, view: async (...args) => {
+        const view = await t.fake.domain.view(...args)
+        if (armed && args[1]?.boundary !== undefined && args[1]?.bodies === true) { armed = false; held = true; entered(); await gate }
+        return view
+    } }
+    const accounting = createIcmV2Accounting({ context, getSlot: () => t.slot, config: t.config, logger })
+    await accounting.preRender(f)
+    armed = true
+    const input = { ...f, assistantMessageID: id("overtaken"), attempt: 0, request: request([t.a, t.b, t.r]), sources: t.sources }
+    markIcmHookStart(input, performance.now() + 60_000)
+    const projecting = accounting.project(input)
+    await Promise.race([inside, projecting.then(() => {}, () => {})])
+    assert.ok(held, "premise: the repair's policy read is held after capturing its view")
+    const newer = await t.fake.domain.commit(SESSION, { base: f.revision, author: { kind: "preparation" }, records: [] })
+    assert.ok(newer.ok)
+    await readPolicyView(t.fake.domain, SESSION, t.slot, t.config, logger)
+    assert.ok((t.slot.latestViewRevision ?? -1) > f.revision, "premise: a second genuine policy read has seen the newer revision")
+    release()
+    const answer = await projecting
+    assert.ok(answer.figure > 0, "the overtaken projection is counted whole, not thrown")
+    assert.equal(accounting.getFrame(SESSION)?.queueQualified, false)
+})
+
 for (const at of ["metadata", "bodies"] as const) test(`fix4 B1: an own state-only commit that moves the applied-call view at its ${at} read during pricing is answered whole, never thrown`, async () => {
     const { t, f } = await acceptedAppliedCallBatch(false)
     let armed = false, moved: number | undefined
