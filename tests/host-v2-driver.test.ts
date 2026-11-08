@@ -176,7 +176,7 @@ test("M2b cold lane: a late cold lifecycle cannot overwrite preRender's publishe
     })
     await h.owner.register()
     await h.core.drive.enroll(facts())
-    const render = h.owner.registration.hooks.preRender(facts())
+    const render = Promise.resolve(h.owner.registration.hooks.preRender(facts()))
     await reached.promise
     const reaction = h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
     await new Promise((resolve) => setImmediate(resolve))
@@ -206,7 +206,7 @@ test("M2b cold lane: preRender adopts a cold lifecycle's entry and initializes i
     await h.core.drive.enroll(facts())
     const reaction = h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })
     await reached.promise
-    const render = h.owner.registration.hooks.preRender(facts())
+    const render = Promise.resolve(h.owner.registration.hooks.preRender(facts()))
     await new Promise((resolve) => setImmediate(resolve))
     assert.equal(h.restores(), 1)
     release.resolve()
@@ -229,7 +229,7 @@ test("M2b cold lane: two cold preparations share one entry; a rejected initializ
     })
     await h.owner.register()
     await h.core.drive.enroll(facts())
-    await assert.rejects(h.owner.registration.hooks.preRender(facts()), /reader failed/)
+    await assert.rejects(Promise.resolve(h.owner.registration.hooks.preRender(facts())), /reader failed/)
     assert.equal(h.owner.sessions.size, 0)
     await Promise.all([
         h.owner.registration.hooks.preRender(facts()),
@@ -307,7 +307,7 @@ test("M2b runtime: handshake precedes load, every hook is gated during it, failu
             }),
         () => hooks.lifecycle({ type: "reconcile", sessionID: SESSION }),
     ]
-    for (const call of candidates) await assert.rejects(call(), /hooks unavailable/)
+    for (const call of candidates) await assert.rejects(Promise.resolve(call()), /hooks unavailable/)
     assert.equal(h.owner.sessions.size, 0)
     assert.equal(h.restores(), 0)
     pause.resolve()
@@ -369,7 +369,7 @@ test("M2b disposal: drains a cold publisher and clears even when registration di
     })
     const handle = await h.owner.register()
     await h.core.drive.enroll(facts())
-    const render = h.owner.registration.hooks.preRender(facts())
+    const render = Promise.resolve(h.owner.registration.hooks.preRender(facts()))
     const renderRejected = assert.rejects(render, /hooks unavailable|lost authority before publication/)
     await reached.promise
     const hooks = h.owner.registration.hooks
@@ -383,7 +383,7 @@ test("M2b disposal: drains a cold publisher and clears even when registration di
         () => hooks.prepared({ sessionID: SESSION, assistantMessageID: "msg_attempt" as any, attempt: 0,
             revision: view.revision, boundary: facts().model, population: view.population!, intervals: [], request }),
     ]
-    for (const call of calls) await assert.doesNotReject(call())
+    for (const call of calls) await assert.doesNotReject(Promise.resolve(call()))
     assert.deepEqual(delegated, ["project", "floor", "prepared"], "valid captured delegates are live before closing")
     const disposing = handle.dispose()
     const disposalRejected = assert.rejects(disposing, /handle cleanup failed/)
@@ -391,14 +391,14 @@ test("M2b disposal: drains a cold publisher and clears even when registration di
         await new Promise((resolve) => setImmediate(resolve))
         // The real cold publisher still blocks disposal's drain. runtimeReady has
         // not yet been cleared, so it cannot independently mask the closing gate.
-        for (const call of calls) await assert.rejects(call(), /hooks unavailable/)
+        for (const call of calls) await assert.rejects(Promise.resolve(call()), /hooks unavailable/)
         assert.deepEqual(delegated, ["project", "floor", "prepared"], "no request delegates run during closing")
     } finally {
         release.resolve()
         await Promise.all([renderRejected, disposalRejected])
     }
     assert.equal(h.owner.sessions.size, 0)
-    await assert.rejects(h.owner.registration.hooks.preRender(facts()), /hooks unavailable/)
+    await assert.rejects(Promise.resolve(h.owner.registration.hooks.preRender(facts())), /hooks unavailable/)
 })
 
 test("R12 budgets: ICM keeps no hook timer or warning above budget (Core logs it); values and failures pass through", async () => {
@@ -453,7 +453,7 @@ test("R12 budgets: ICM keeps no hook timer or warning above budget (Core logs it
     })
     await failing.owner.register()
     await assert.rejects(
-        failing.owner.registration.hooks.prepared({
+        async () => failing.owner.registration.hooks.prepared({
             sessionID: SESSION,
             assistantMessageID: "msg_attempt" as any,
             attempt: 0,
@@ -656,8 +656,8 @@ test("M2b disposal lane: an earlier settled callback cannot erase a newer pendin
     await first
     await reached[1].promise
     let thirdDone = false
-    const third = h.owner.registration.hooks
-        .lifecycle({ type: "retired", sessionID: SESSION, ids: [], reason: "content-changed" })
+    const third = Promise.resolve(h.owner.registration.hooks
+        .lifecycle({ type: "retired", sessionID: SESSION, ids: [], reason: "content-changed" }))
         .then(() => {
             thirdDone = true
         })

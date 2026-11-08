@@ -188,7 +188,7 @@ test("fix4 a genuine failure still throws: a session ICM is not managing", async
     const t = await setup({ tokens: usage(BIG) }, "x".repeat(BIG))
     const slot = createIcmV2SessionState() as RecordsSession // no lifecycle-owned policy
     const accounting = createIcmV2Accounting({ context: t.fake.domain, getSlot: () => slot, config: t.config, logger })
-    await assert.rejects(accounting.project({ ...t.f, assistantMessageID: id("next"), attempt: 0,
+    await assert.rejects(async () => accounting.project({ ...t.f, assistantMessageID: id("next"), attempt: 0,
         request: request([t.a, t.b, t.r]), sources: t.sources }))
 })
 

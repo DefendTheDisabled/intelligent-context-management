@@ -76,7 +76,7 @@ async function fixture(blockReader = false, retiredAtStart = false) {
         },
         register: (registration: Parameters<typeof core.domain.register>[0]) => core.domain.register({ ...registration,
             hooks: { ...registration.hooks, preRender: (input) => {
-                const call = registration.hooks.preRender(input); calls.push(call); return call
+                const call = Promise.resolve(registration.hooks.preRender(input)); calls.push(call); return call
             } },
         }),
     }

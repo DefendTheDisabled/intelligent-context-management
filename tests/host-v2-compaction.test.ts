@@ -234,7 +234,7 @@ test("R-46: rejected return-boundary commit preserves warm state; reconcile repa
     assert.equal(await h.core.drive.returned(), true)
     reject = true
     await assert.rejects(
-        h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION }),
+        Promise.resolve(h.owner.registration.hooks.lifecycle({ type: "reconcile", sessionID: SESSION })),
         IcmV2CommitRejected,
     )
     assert.equal(writes, 2)

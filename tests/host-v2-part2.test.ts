@@ -178,40 +178,53 @@ test("P2 W2: enabled:false registers only a no-label declining owner and hands o
     } finally { await result.dispose(); await result.dispose(); assert.equal(disposals, 1) }
 })
 
+const PARENT = "ses_owns_parent" as typeof SESSION
+
 test("P2 W3: a missing agent is owned without a parent lookup", async () => {
     const core = createFake([], { sessionID: SESSION })
     let calls = 0
     const cfg = config(); cfg.contextAwareness.disabledAgents = ["build"]
     const candidate = owner(core, cfg, async () => { calls++; return true })
-    assert.equal(await candidate.registration.owns(SESSION, "" as never, facts().model), true)
+    assert.equal(candidate.registration.owns(SESSION, "" as never, facts().model, { parentID: PARENT }), true)
     assert.equal(calls, 0)
 })
 
-test("P2 W6: successful primary and subagent parentage is memoized per session", async () => {
+test("P2 W6: owns decides a configured name from Core's parentage facts, with no lookup", async () => {
     for (const subagent of [false, true]) {
         const core = createFake([], { sessionID: SESSION }), cfg = config()
         cfg.contextAwareness.disabledAgents = ["build", "other"]
         let calls = 0
-        const candidate = owner(core, cfg, async () => { calls++; return subagent })
-        assert.equal(await candidate.registration.owns(SESSION, "build" as never, facts().model), !subagent)
-        assert.equal(await candidate.registration.owns(SESSION, "other" as never, facts().model), !subagent)
-        assert.equal(calls, 1)
+        const candidate = owner(core, cfg, async () => { calls++; throw new Error("owns must not look up parentage") })
+        const parentage = { parentID: subagent ? PARENT : undefined }
+        assert.equal(candidate.registration.owns(SESSION, "build" as never, facts().model, parentage), !subagent)
+        assert.equal(candidate.registration.owns(SESSION, "other" as never, facts().model, parentage), !subagent)
+        assert.equal(calls, 0)
     }
 })
 
-test("P2 W6 control: failed parentage is retried, not memoized as a decline", async () => {
-    const core = createFake([], { sessionID: SESSION }), cfg = config()
-    cfg.contextAwareness.disabledAgents = ["build"]
-    let calls = 0
-    const candidate = owner(core, cfg, async () => { if (++calls === 1) throw new Error("lookup unavailable"); return false })
-    await assert.rejects(candidate.registration.owns(SESSION, "build" as never, facts().model), /lookup unavailable/)
-    assert.equal(await candidate.registration.owns(SESSION, "build" as never, facts().model), true)
-    assert.equal(await candidate.registration.owns(SESSION, "build" as never, facts().model), true)
-    assert.equal(calls, 2)
+test("P2 W6: preRender's parentage lookup is memoized on success and retried after a failure", async () => {
+    const cfg = config(); cfg.contextAwareness.disabledAgents = ["other"]
+    for (const fail of [false, true]) {
+        const core = createFake(initialRows(), { sessionID: SESSION })
+        let calls = 0
+        const candidate = owner(core, cfg, async () => {
+            if (++calls === 1 && fail) throw new Error("lookup unavailable")
+            return false
+        })
+        const registration = await candidate.register()
+        try {
+            assert.equal(await core.drive.enroll(facts()), true)
+            if (fail) await assert.rejects(Promise.resolve(candidate.registration.hooks.preRender(facts())), /lookup unavailable/)
+            await candidate.registration.hooks.preRender(facts())
+            await candidate.registration.hooks.preRender({ ...facts(), revision: facts().revision })
+            assert.ok(candidate.sessions.get(SESSION)?.policy?.enrolledContextAwareness, "policy initialized")
+            assert.equal(calls, fail ? 2 : 1, fail ? "a failed lookup is retried, then memoized" : "one lookup per session")
+        } finally { await registration.dispose() }
+    }
 })
 
 test("P2 exclusion: an enrolled excluded subagent hands over, and returns on next registration", async () => {
-    const core = createFake(initialRows(), { sessionID: SESSION })
+    const core = createFake(initialRows(), { sessionID: SESSION, parentID: PARENT })
     const first = await owner(core).register()
     try {
         await core.drive.enroll(facts())

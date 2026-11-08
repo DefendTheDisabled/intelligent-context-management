@@ -25,7 +25,9 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
     config.contextAwareness.mode = "optimize"
     config.contextAwareness.disabledAgents = ["excluded-worker"]
     config.tools.settings.appliedCallPlaceholders = false
-    const core = createFake(fixtureRows().filter((row) => row.seq <= 7), { sessionID: SESSION, snapshot: options.snapshot })
+    // Core supplies parentage to owns (Q-AS); the subagent option is the same immutable fact for preRender's lookup.
+    const core = createFake(fixtureRows().filter((row) => row.seq <= 7), { sessionID: SESSION, snapshot: options.snapshot,
+        parentID: options.subagent ? ("ses_assembly_parent" as typeof SESSION) : undefined })
     const cores = new Map<Session.ID, typeof core>([[SESSION, core]])
     const coreFor = (id: Session.ID) => { const value = cores.get(id); assert.ok(value, `known fixture session ${id}`); return value }
     let ownerInput: Parameters<typeof core.domain.register>[0] | undefined
@@ -213,7 +215,7 @@ test("P2 admission: a consumed failed-cold receipt cannot supply another fallbac
     const h = await harness({ restore: async () => { throw new Error("owned cold read failed") } }), runtime = (await h.setup())!
     try {
         await h.core.drive.enroll(facts())
-        await assert.rejects(runtime.owner.registration.hooks.preRender(facts()), /owned cold read failed/)
+        await assert.rejects(Promise.resolve(runtime.owner.registration.hooks.preRender(facts())), /owned cold read failed/)
         const owned = h.makeEvent("msg_failed_owned")
         await h.context(owned)
         assert.equal(owned.system.length, 2, "known-system fallback remains valid for its owned preparation")
@@ -326,7 +328,7 @@ test("M2b assembly: a cold wait joins initialization; a rejected cold receipt st
     const h = await harness({ restore: async () => { reached.resolve(); await release.promise } })
     const runtime = (await h.setup())!
     await h.core.drive.enroll(facts())
-    const cold = runtime.owner.registration.hooks.preRender(facts())
+    const cold = Promise.resolve(runtime.owner.registration.hooks.preRender(facts()))
     await reached.promise
     const event = h.makeEvent("msg_cold")
     const context = h.context(event)
@@ -339,7 +341,7 @@ test("M2b assembly: a cold wait joins initialization; a rejected cold receipt st
     const failed = await harness({ restore: async () => { throw new Error("cold read failed") } })
     const other = (await failed.setup())!
     await failed.core.drive.enroll(facts())
-    await assert.rejects(other.owner.registration.hooks.preRender(facts()), /cold read failed/)
+    await assert.rejects(Promise.resolve(other.owner.registration.hooks.preRender(facts())), /cold read failed/)
     const fallback = failed.makeEvent("msg_fallback")
     await failed.context(fallback)
     assert.equal(failed.captures(), 0)
@@ -375,7 +377,7 @@ test("F1 assembly: a late cold failure after close adds no fallback system contr
     const h = await harness({ restore: async () => { entered.resolve(); await release.promise; throw new Error("cold failed after close") } })
     const runtime = (await h.setup())!
     await h.core.drive.enroll(facts())
-    const cold = runtime.owner.registration.hooks.preRender(facts())
+    const cold = Promise.resolve(runtime.owner.registration.hooks.preRender(facts()))
     const observedCold = cold.catch(() => {})
     await entered.promise
     const event = h.makeEvent("msg_f1_cold_closing"), system = [...event.system]
@@ -410,7 +412,7 @@ test("M2b assembly: operational warnings are immediate to admit and activation-o
     const h = await harness({ toast: () => toast.promise, restore: async () => { throw new Error("cold") } })
     const runtime = (await h.setup())!
     await h.core.drive.enroll(facts())
-    await assert.rejects(runtime.owner.registration.hooks.preRender(facts()))
+    await assert.rejects(Promise.resolve(runtime.owner.registration.hooks.preRender(facts())))
     await h.context(h.makeEvent("msg_warning"))
     let closed = false
     const disposing = runtime.dispose().then(() => { closed = true })
