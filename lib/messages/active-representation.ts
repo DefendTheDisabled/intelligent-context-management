@@ -75,9 +75,18 @@ export interface AppliedCallCounting {
 const appliedCallTokenDecisions = new Map<string, Map<string, boolean>>()
 export const appliedCallKey = (messageId: string, partId: string, callId: string): string =>
     `${messageId}\0${partId}\0${callId}`
-export const APPLIED_DISTILLATION_PLACEHOLDER = "[Applied to this target; distillation text omitted]"
+/**
+ * CP-ctx-083 — the stubs an applied call shows in place of its summary or distillation. Each says
+ * first that it is a stub, then where the text lives, so copying one into a new call stops making
+ * sense. Presentation is recomputed from application records on every render, so history applied
+ * under CP-ctx-077's earlier forms (`[Applied as block bN; summary text omitted]`,
+ * `[Applied to this target; distillation text omitted]`) shows these forms too; stored inputs are
+ * never edited. `compress-utils.ts::isAppliedCallPlaceholder` still recognizes both generations.
+ */
+export const APPLIED_DISTILLATION_PLACEHOLDER =
+    "[this text is a placeholder stub; the distillation was applied to this target]"
 export const appliedSummaryPlaceholder = (blockId: number): string =>
-    `[Applied as block b${blockId}; summary text omitted]`
+    `[this text is a placeholder stub; this call's summary was applied as block b${blockId}]`
 
 /** The historical evidence this index actually reads. The record reader can project
  * it without loading omitted source bodies or constructing a second policy graph. */

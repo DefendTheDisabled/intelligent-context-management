@@ -36,6 +36,7 @@ import {
 import { encodeIcmV2State } from "../lib/host/v2/state"
 import type { AppliedCallSelectionContext } from "../lib/host/v2/applied-call-policy"
 import { beginIcmApplication } from "../lib/host/v2/state-commit"
+import { ICM_RECORD_META_VERSION } from "../lib/host/v2/records/meta"
 
 const logger: any = { info() {}, debug() {}, error() {}, warn() {}, forSession: () => logger }
 // Tests use the current request; production passes Core's pinned project/floor facts.
@@ -2040,4 +2041,45 @@ test("R62: AP hard Core duplicate-id refusal stays blocked until a real invalida
     await f.pre()
     assert.equal(f.driver.status(SESSION).blocked, false)
     assert.equal((await f.live()).length, 1, "the public invalidation legitimately raises a new generation")
+})
+
+test("CP-083: a record an earlier build wrote with CP-077's stub is superseded by the self-describing stub; stored input unchanged", async (t) => {
+    const f = await fixture()
+    const OLD = "[Applied to this target; distillation text omitted]"
+    // What a build before CP-ctx-083 wrote at its preparation: an applied-call input replacement
+    // carrying the old stub, with this line's own record metadata.
+    const before = await f.view()
+    const written = await f.core.domain.commit(SESSION, {
+        base: before.revision,
+        author: { kind: "preparation" },
+        records: [{
+            id: "icm_applied_before_cp083",
+            kind: "replace",
+            field: "tool.input",
+            target: { messageID: mid("stage"), callID: "call_STAGE123" },
+            value: { targets: [{ id: input.targets[0].id, distillation: OLD }] },
+            meta: { v: ICM_RECORD_META_VERSION, kind: "applied-call", counter: "A", basis: "token" },
+        }],
+    })
+    assert.equal(written.ok, true, JSON.stringify(written))
+    assert.equal((await f.shownInput()).targets[0].distillation, OLD, "FIXTURE GUARD: Core presents the earlier build's stub")
+    // A restart into this build: a fresh reconciler, as a new process has.
+    f.restart()
+    // How many preparations until Core presents the new stub (this line stores presentation).
+    let preparations = 0
+    while ((await f.shownInput()).targets[0].distillation === OLD && preparations < 6) {
+        await f.pre()
+        await f.drain()
+        preparations++
+    }
+    t.diagnostic(`preparations until the new stub is presented: ${preparations}`)
+    await f.quiesce()
+    assert.equal((await f.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
+    const live = await f.live()
+    assert.equal(live.length, 1, "one live applied-call record")
+    assert.notEqual(live[0].id, "icm_applied_before_cp083", "the earlier record is superseded, not edited")
+    const stored = (await f.domain.bodies(SESSION, undefined, { presented: false }))
+        .find((row) => row.id === mid("stage")) as any
+    assert.deepEqual(stored.content.find((item: any) => item.id === "call_STAGE123").state.input, input,
+        "stored input is unchanged")
 })
