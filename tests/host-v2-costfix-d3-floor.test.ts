@@ -149,5 +149,5 @@ test("D3 F2: the test-only switch returns the counter itself; stats see misses a
     floorPricingStatsForTests(true)
     const priced = floorLocalPricing(counter)
     priced.countBatch(["x"]); priced.countBatch(["x"]); priced.countBatch(["y"])
-    assert.deepEqual(floorPricingStatsForTests(true), { hits: 1, misses: 2, distinct: 2 })
+    assert.deepEqual(floorPricingStatsForTests(true), { hits: 1, misses: 2, distinct: 2, countForms: 0, countHits: 0 })
 })

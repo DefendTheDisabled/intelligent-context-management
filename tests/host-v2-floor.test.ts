@@ -10,7 +10,7 @@ import { stageOperation } from "../lib/state/staged-queue"
 import { authoredAt, readRecordHistory } from "../lib/host/v2/records/read"
 import { mapRows, type StoredRow } from "../lib/host/v2/evidence"
 import { createIcmV2Accounting } from "../lib/host/v2/accounting"
-import { createIcmV2Floor, floorNeed, floorPricingStatsForTests, setFloorLocalPricingForTests } from "../lib/host/v2/floor"
+import { createIcmV2Floor, floorNeed, floorPricingHitsForTests, floorPricingStatsForTests, plantFloorCountForTests, setFloorLocalPricingForTests } from "../lib/host/v2/floor"
 import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
 import type { OwnerHooks, Reading, ContextDomain, PreRenderFacts } from "../lib/host/v2/owner-contract"
@@ -4106,7 +4106,7 @@ for (const mode of ["thrown-miss", "ordinary", "none"] as const)
 // Cost fix D3 first build item (review af8ab6ef S1/F2): the floor reads the active view through
 // the lazy per-call resolver and prices each exact counted form once per call. Differential: the
 // same floor with both fixes against neither, on separate equivalent setups.
-async function d3Floor(arm: "fixed" | "reference", scenario: "a2" | "t0") {
+async function d3Floor(arm: "fixed" | "reference", scenario: "a2" | "t0", counted?: Map<string, number>) {
     const spare = "recoverable spare ".repeat(70)
     const t = scenario === "a2" ? await setup({ body: "source ".repeat(200), spare }) : await setup()
     if (scenario === "a2") {
@@ -4124,17 +4124,23 @@ async function d3Floor(arm: "fixed" | "reference", scenario: "a2" | "t0") {
         return frame && { ...frame, resolveActive: () => { spy.eager++; return frame.resolveActive() },
             activeOutputs: arm === "reference" ? () => frame.resolveActive() : () => { spy.lazy++; return frame.activeOutputs() } }
     }
-    const floor = createIcmV2Floor({ ...t.accounting, getFrame, context: t.core.domain, getSlot: () => t.slot, config: t.c,
+    // Gap study G1-A: optionally count every single-text call the floor makes on the request's own counter.
+    const wrapped = new WeakMap<object, any>()
+    const wrap = (c: any) => { if (!counted || !c) return c; let w = wrapped.get(c); if (!w) { w = { kind: c.kind,
+        count: (text: string) => { counted.set(text, (counted.get(text) ?? 0) + 1); return c.count(text) }, countBatch: (texts: string[]) => c.countBatch(texts) }; wrapped.set(c, w) } return w }
+    const request = (slot: any) => { const d = t.accounting.request(slot); return d && { ...d, counter: wrap(d.counter) } }
+    const floor = createIcmV2Floor({ ...t.accounting, request, getFrame, context: t.core.domain, getSlot: () => t.slot, config: t.c,
         logger: { debug() {}, info() {}, warn() {} } as any })
     const input = scenario === "a2" ? { ...await t.inputFor("late", before.figure), tailSeq: 6 } : await t.inputFor()
     if (arm === "reference") setFloorLocalPricingForTests(false)
     floorPricingStatsForTests(true)
     try {
         const offered = await floor.floor(input)
+        const hitKeys = floorPricingHitsForTests()
         const stats = floorPricingStatsForTests(true)
         const text = JSON.stringify(offered, (_key, value) => value instanceof Map ? [...value] : value instanceof Set ? [...value] : value)
             .replace(/\b1[78]\d{11}\b/g, "<time>").replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<uuid>")
-        return { offered, text, spy, stats }
+        return { offered, text, spy, stats, hitKeys }
     } finally { setFloorLocalPricingForTests(true) }
 }
 for (const scenario of ["a2", "t0"] as const) test(`D3 first item (${scenario}): the lazy active view and local pricing leave the floor's proposal byte-identical`, async () => {
@@ -4149,5 +4155,32 @@ for (const scenario of ["a2", "t0"] as const) test(`D3 first item (${scenario}):
     assert.ok(fixed.spy.lazy >= 1, "it reads the active view through the per-call resolver")
     assert.ok(fixed.stats.hits > 0, "repeated counted forms were answered by the memo")
     assert.equal(fixed.stats.misses, fixed.stats.distinct, "one memo per counter for the whole call: each counted form is counted once")
-    assert.deepEqual(reference.stats, { hits: 0, misses: 0, distinct: 0 }, "calibration: the reference arm prices without the memo")
+    assert.deepEqual(reference.stats, { hits: 0, misses: 0, distinct: 0, countForms: 0, countHits: 0 }, "calibration: the reference arm prices without the memo")
+})
+test("Gap study G1-A: the candidate walk and each replacement count through the floor's call-local memo", async () => {
+    // The reach floor and collectCandidates count single texts (count) and replacement counts each
+    // candidate's body: with G1-A those single-text forms enter the same memo composition uses.
+    const counted = new Map<string, number>()
+    const fixed = await d3Floor("fixed", "a2", counted)
+    assert.ok(fixed.offered.commit, "calibration: a substantive floor")
+    const outputs = [...counted].filter(([text]) => text.includes("recoverable spare"))
+    assert.ok(outputs.length > 0, "calibration: the withheld outputs are counted as single texts")
+    assert.deepEqual(outputs.map(([, calls]) => calls), outputs.map(() => 1), "each withheld output reaches the counter once in the whole floor call")
+    assert.ok(fixed.stats.countForms > 0, "single-text counts (the candidate walk, replacements) are answered by the floor's memo")
+    const outputHits = [...fixed.hitKeys].filter(([key]) => key.startsWith("c") && key.includes("recoverable spare"))
+    assert.ok(fixed.stats.hits > 0, "and a repeated counted form is answered without recounting")
+    assert.equal(fixed.stats.misses, fixed.stats.distinct, "each counted form is counted once for the whole call")
+})
+test("Gap study guard: every count of the floor's synchronous build runs before any microtask, so build never awaits", async () => {
+    let first = true, fired = false, counts = 0, late = 0
+    plantFloorCountForTests(() => {
+        counts++
+        if (first) { first = false; queueMicrotask(() => { fired = true }) } else if (fired) late++
+    })
+    try {
+        const fixed = await d3Floor("fixed", "a2")
+        assert.ok(fixed.offered.commit, "calibration: a substantive floor")
+    } finally { plantFloorCountForTests(undefined) }
+    assert.ok(counts > 1, `calibration: the build counted through the floor's pricing (${counts} counts)`)
+    assert.equal(late, 0, "no count of the build ran after a microtask: nothing in build yielded to the event loop")
 })
