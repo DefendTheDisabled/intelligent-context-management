@@ -77,11 +77,19 @@ export const appliedCallKey = (messageId: string, partId: string, callId: string
     `${messageId}\0${partId}\0${callId}`
 /**
  * CP-ctx-083 — the stubs an applied call shows in place of its summary or distillation. Each says
- * first that it is a stub, then where the text lives, so copying one into a new call stops making
- * sense. Presentation is recomputed from application records on every render, so history applied
- * under CP-ctx-077's earlier forms (`[Applied as block bN; summary text omitted]`,
- * `[Applied to this target; distillation text omitted]`) shows these forms too; stored inputs are
- * never edited. `compress-utils.ts::isAppliedCallPlaceholder` still recognizes both generations.
+ * first that it is a stub, then where that text was applied, so copying one into a new call stops
+ * making sense. The stub identifies the historical application; it does not promise that the block
+ * or target still holds that text. A block can later be carried, replaced or pruned, and a target
+ * re-distilled or pruned; the old call stays stubbed regardless.
+ *
+ * Calls applied under CP-ctx-077's earlier forms (`[Applied as block bN; summary text omitted]`,
+ * `[Applied to this target; distillation text omitted]`) show these forms too, derived from the
+ * same application records; stored inputs are never edited. How the change reaches them depends on
+ * the host. On v1 (ICM 2.x) presentation is recomputed on every render. On native 3.x the presented
+ * input is a Core-stored replacement record, which generation-driven reconciliation
+ * (`host/v2/applied-calls.ts`) supersedes: a first preparation schedules or revalidates the work
+ * and a later one installs the ready change, so the new form appears at a later preparation, not on
+ * a fixed request. `compress-utils.ts::isAppliedCallPlaceholder` still recognizes both generations.
  */
 export const APPLIED_DISTILLATION_PLACEHOLDER =
     "[this text is a placeholder stub; the distillation was applied to this target]"
