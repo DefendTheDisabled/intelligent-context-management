@@ -1,0 +1,146 @@
+
+## floor:floor: windows=1 wall=383 sampled=360 icm=359
+inclusive:
+      356   99.0%  (anon):53985 [lib/host/v2/floor.ts] let commit = build(!!compiled);
+      295   82.1%  priced:53612 [lib/host/v2/floor.ts] return known ?? keep(key, count());
+      289   80.3%  (anon):40517 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      191   53.0%  tryCountBatch:23485 [lib/messages/overflow-currency.ts] const value = counter.countBatch(texts);
+      156   43.4%  applicationPrice:51520 [lib/host/v2/application-accounting.ts] const detail = priceDetailedProjectionView(state, messages, counter, partition, "after", u
+      137   38.0%  priceDetailedProjectionView:50891 [lib/tools/projection-queue-valuation.ts] const tokens = priceInP(counter, contribution.texts, `a part of the ${view}-view`) + contr
+      136   37.8%  priceInP:50810 [lib/tools/projection-queue-valuation.ts] const attempt = tryCountBatch(counter, [...texts]);
+      117   32.5%  build:53910 [lib/host/v2/floor.ts] const candidates = collectCandidates(local, config, view.messages, new Set, active, () => 
+      116   32.1%  build:53911 [lib/host/v2/floor.ts] const replacements = candidates.flatMap((candidate) => {
+      115   32.0%  (anon):53916 [lib/host/v2/floor.ts] return [replacement(candidate, view, counted, local)];
+      105   29.2%  build:53934 [lib/host/v2/floor.ts] const composed = counters.map((counter) => composition(local, quotes.get(counter.kind), sc
+      105   29.1%  composition:53625 [lib/host/v2/floor.ts] const priced = priceApplicationChange(state, before.view.messages, after.messages, pricer,
+       89   24.6%  priceApplicationChange:51548 [lib/host/v2/application-accounting.ts] before = price(beforeMessages);
+       59   16.3%  mass:53551 [lib/host/v2/floor.ts] const p = applicationPrice(state, view.messages, counter, applicationPartition(view.messag
+       59   16.3%  replacement:53554 [lib/host/v2/floor.ts] const netSaved = mass(one) - mass(changed);
+       56   15.4%  tryCount:23474 [lib/messages/overflow-currency.ts] const value = counter.count(text);
+       56   15.4%  collectCandidates:24000 [lib/messages/overflow-protection.ts] const outputAttempt = tryCount(counter, p.state.output);
+       56   15.4%  replacement:53543 [lib/host/v2/floor.ts] candidate = { ...candidate, outputTokens: counter.count(body) };
+       55   15.2%  estimateMessageTokensForReach:24144 [lib/messages/overflow-protection.ts] const counted = tryCountBatch(counter, contents);
+       55   15.2%  findReachFloorIndex:24114 [lib/messages/overflow-protection.ts] accumulated += estimateMessageTokensForReach(msg, counter, state.overflowBoundEffects?.tra
+       55   15.2%  collectCandidates:23972 [lib/messages/overflow-protection.ts] const floorIdx = findReachFloorIndex(state, overflowConfig, messages, compressionOmittedMe
+       16    4.3%  cloneView:53530 [lib/host/v2/floor.ts] return { ...view, messages: structuredClone(view.messages) };
+       16    4.3%  replaceIn:53579 [lib/host/v2/floor.ts] const after = cloneView(view);
+       15    4.0%  build:53931 [lib/host/v2/floor.ts] const chosen = replacements.filter((r) => selected.includes(r.candidate)), after = replace
+       12    3.2%  priceApplicationChange:51549 [lib/host/v2/application-accounting.ts] after = price(afterMessages);
+        8    2.1%  priceDetailedProjectionView:50883 [lib/tools/projection-queue-valuation.ts] const key = JSON.stringify([
+        6    1.7%  active:53908 [lib/host/v2/floor.ts] const active = () => activeView ??= matching ? frame.activeOutputs() : resolveManagementAc
+        6    1.7%  collectCandidates:23995 [lib/messages/overflow-protection.ts] const form = resolveActive().get(p.callID);
+        5    1.4%  priced:53600 [lib/host/v2/floor.ts] const known = memo.get(key);
+        5    1.4%  deriveCurrentCompressionSnapshot:20175 [lib/state/current-compression.ts] const raw = Array.isArray(messages) ? buildRawMessageIndex(messages) : messages;
+innermost:
+      289   80.3%  (anon):40517 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+       16    4.3%  cloneView:53530 [lib/host/v2/floor.ts] return { ...view, messages: structuredClone(view.messages) };
+        8    2.1%  priceDetailedProjectionView:50883 [lib/tools/projection-queue-valuation.ts] const key = JSON.stringify([
+        5    1.4%  priced:53600 [lib/host/v2/floor.ts] const known = memo.get(key);
+        4    1.1%  (anon):40493 [lib/accounting/wasm-body-counter.ts] const bytes = encoder.encode(text);
+        3    0.7%  isNativelyCompacted:138 [lib/shared-utils.ts] const seq = population.seqByMessageId.get(msg.info.id);
+        3    0.7%  priceDetailedProjectionView:50893 [lib/tools/projection-queue-valuation.ts] entries.set(key, { side: partSide, kind, tokens });
+        2    0.6%  buildRawMessageIndexFresh:17677 [lib/messages/active-representation.ts] indexedParts.ids.add(part.id);
+        2    0.4%  (anon):4294967295 [lib/host/v2/activation-services.ts] 
+        2    0.4%  (anon):40515 [lib/accounting/wasm-body-counter.ts] new Uint8Array(buffer, pointer, length).set(bytes);
+        2    0.4%  countBatch:53617 [lib/host/v2/floor.ts] countBatch: (texts) => priced(`b${texts.length}:${texts.map((text) => text.length).join(",
+        2    0.4%  priceDetailedProjectionView:50876 [lib/tools/projection-queue-valuation.ts] for (const [partIndex, part] of (msg.parts ?? []).entries()) {
+        2    0.4%  priceDetailedProjectionView:50863 [lib/tools/projection-queue-valuation.ts] entries.set(`${msg.info.id}:framing`, {
+        2    0.4%  applicationRemoval:51540 [lib/host/v2/application-accounting.ts] if (!before.entries.has(key))
+        1    0.3%  buildRawMessageIndexFresh:17687 [lib/messages/active-representation.ts] toolRankByCallId.set(callID, orderedToolCallIds.length);
+        1    0.3%  buildRawMessageIndexFresh:17672 [lib/messages/active-representation.ts] partsByMessageId.set(id, indexedParts);
+        1    0.3%  isNativelyCompacted:135 [lib/shared-utils.ts] const population = state.icmPopulation;
+        1    0.3%  viewSideOf:4294967295 [lib/host/v2/activation-services.ts] 
+        1    0.3%  applicationRemoval:51533 [lib/host/v2/application-accounting.ts] for (const [key, entry] of before.entries)
+        1    0.3%  applicationRemoval:51539 [lib/host/v2/application-accounting.ts] for (const [key, entry] of after.entries)
+        1    0.1%  quote:4294967295 [lib/host/v2/activation-services.ts] 
+        1    0.1%  (anon):52269 [lib/host/v2/accounting.ts] const callback = input.request.messages.some((message) => message.content.some((part) => p
+        1    0.1%  collectCandidates:4294967295 [lib/host/v2/activation-services.ts] 
+        1    0.1%  regionCandidateFor:4294967295 [lib/host/v2/activation-services.ts] 
+        1    0.1%  buildRawMessageIndexFresh:17669 [lib/messages/active-representation.ts] messageIndexById.set(id, messageIndex);
+        1    0.1%  admitCandidateTargets:4294967295 [lib/host/v2/activation-services.ts] 
+        1    0.1%  admitRepresentationForTarget:4294967295 [lib/host/v2/activation-services.ts] 
+        1    0.1%  resolveTargetIdentity:17728 [lib/messages/active-representation.ts] const rawParent = raw.messagesById.get(located.parentMessageId);
+        1    0.1%  (anon):52213 [lib/host/v2/accounting.ts] return sameAccountingPresentation(slot.accounting, data.revision) && address?.addressable 
+        1    0.1%  applicationPartition:4294967295 [lib/host/v2/activation-services.ts] 
+non-ICM near leaf:
+        1    0.1%  prepare@?:4294967295
+        1    0.1%  [prepareOwned]@bun:sqlite:330
+        1    0.1%  query@bun:sqlite:347
+        1    0.1%  (anon)@a4-icm.test.ts:221
+        1    0.1%  (anon)@sqlite.bun.ts:45
+        1    0.1%  runLoop@effect.js:476
+
+## floor:session.context: windows=2 wall=2874 sampled=2605 icm=2591
+inclusive:
+      404   15.5%  readOnce:47843 [lib/host/v2/policy-view.ts] applyManagement(target, logger, renderConfig, messages, {
+      325   12.5%  materializeCandidateActiveTable:19977 [lib/state/output-authority-candidate-render.ts] table.set(callID, materializeCandidateTarget(snapshot, callID, fingerprintOrderedPartIds, 
+      291   11.2%  readOnce:47735 [lib/host/v2/policy-view.ts] policyGraph = readPolicyRecordGraph(readable, mapped, ownerState.blockLabelHighWater, proj
+      280   10.7%  readRecordHistory:47276 [lib/host/v2/records/read.ts] return decodeRecordFacts(view, mapped, highWater, view.records, "history", applicable).dec
+      280   10.7%  readOnce:47734 [lib/host/v2/policy-view.ts] history = readRecordHistory(readable, mapped, ownerState.blockLabelHighWater, projectedRec
+      263   10.1%  (anon):40517 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      260   10.0%  (anon):55778 [lib/host/v2/driver-services.ts] bodies: options.rowIndexIO?.bodies ?? ((id, ids) => context.bodies(id, ids, { presented: f
+      260   10.0%  hydrate:44379 [lib/host/v2/row-index.ts] for (const row of await bodies(sessionID, wanted))
+      212    8.1%  (anon):56212 [lib/host/v2/driver-services.ts] fromRead(view, attempt.working);
+      204    7.8%  fromRead:56185 [lib/host/v2/driver-services.ts] const topology = buildTopologyView({
+      197    7.5%  readOnce:47706 [lib/host/v2/policy-view.ts] const mapped = mapRows(sessionID, scopeHandoverBodies(unscoped, bodies, handover), view.ro
+      181    6.9%  buildTopologyView:50712 [lib/messages/topology-adapter.ts] const observation = buildTopologyObservation({
+      180    6.9%  buildTopologyObservation:50370 [lib/messages/topology-observation.ts] value = valueObservedUnit(unit, decision);
+      177    6.8%  valueObservedUnit:30951 [lib/messages/context-observation.ts] const value = memoBodyCount(decision.counter, unit.text);
+      172    6.6%  count:19092 [lib/accounting/ordinary-body-counter.ts] return countPrimitive(text);
+      172    6.6%  count:20351 [lib/state/ordinary-accounting.ts] return counter.count(text);
+      172    6.6%  countBody:20280 [lib/state/ordinary-accounting.ts] const count = typeof text === "string" ? counter.count(text) : counter.countBatch(text);
+      164    6.3%  materializeWithSelection:19955 [lib/state/output-authority-candidate-render.ts] const active = renderActiveOutputForTarget(target, address, () => {
+      160    6.1%  encode:16946 [lib/state/fingerprints.ts] body.push(`${JSON.stringify(key)}:${encode(record[key])}`);
+      158    6.0%  hydrate:44375 [lib/host/v2/row-index.ts] const computed = demand(view, published.entries, input.demand, changed);
+      157    6.0%  certifyRecords:47279 [lib/host/v2/records/read.ts] const { decoded, raw } = decodeRecordFacts(view, mapped, highWater, entries, destination);
+      148    5.7%  demand:44499 [lib/host/v2/row-index.ts] if (row.type !== "assistant" || !indexed?.row || indexed.toolDemand || indexed.unsettled |
+      147    5.6%  mapRows:44903 [lib/host/v2/evidence.ts] const mapped = mapSourceRow(sessionID, row, span, options.ledger);
+      145    5.5%  (anon):47665 [lib/host/v2/policy-view.ts] view: async (selected) => await core.view(sessionID, { presented: false, boundary: selecte
+      145    5.5%  view:47665 [lib/host/v2/policy-view.ts] view: async (selected) => await core.view(sessionID, { presented: false, boundary: selecte
+      145    5.5%  hydrate:44360 [lib/host/v2/row-index.ts] view = await input.view(boundary);
+      145    5.5%  hydrate:44327 [lib/host/v2/row-index.ts] async hydrate(input) {
+      145    5.5%  readOnce:47663 [lib/host/v2/policy-view.ts] const hydrated = await index.rows.hydrate({
+      145    5.5%  readOnce:47642 [lib/host/v2/policy-view.ts] async function readOnce(core, sessionID, slot, config, logger, boundary, current, operatio
+      145    5.5%  readPolicyView:47614 [lib/host/v2/policy-view.ts] read = await readOnce(core, sessionID, slot, config, logger, boundary, current, operation,
+innermost:
+      263   10.1%  (anon):40517 [lib/accounting/wasm-body-counter.ts] result = wasm.count(pointer, length, family);
+      260   10.0%  (anon):55778 [lib/host/v2/driver-services.ts] bodies: options.rowIndexIO?.bodies ?? ((id, ids) => context.bodies(id, ids, { presented: f
+      145    5.5%  (anon):47665 [lib/host/v2/policy-view.ts] view: async (selected) => await core.view(sessionID, { presented: false, boundary: selecte
+      133    5.1%  withOutput:17816 [lib/messages/active-representation.ts] const next = cloneToolPart(part);
+       85    3.2%  demand:44499 [lib/host/v2/row-index.ts] if (row.type !== "assistant" || !indexed?.row || indexed.toolDemand || indexed.unsettled |
+       74    2.8%  buildRawMessageIndexFresh:17677 [lib/messages/active-representation.ts] indexedParts.ids.add(part.id);
+       73    2.8%  (anon):4294967295 [lib/host/v2/activation-services.ts] 
+       71    2.7%  resolveTargetIdentity:17725 [lib/messages/active-representation.ts] const located = raw.toolsByCallId.get(callID);
+       70    2.7%  (anon):47820 [lib/host/v2/policy-view.ts] const omitted = prepared ? new Set(view.rows.filter((row) => row.seq <= max && !prepared.i
+       53    2.0%  encode:16946 [lib/state/fingerprints.ts] body.push(`${JSON.stringify(key)}:${encode(record[key])}`);
+       43    1.6%  (anon):44492 [lib/host/v2/row-index.ts] const inside = (intervals, seq) => intervals.some((interval) => seq >= interval.lo && seq 
+       42    1.6%  (anon):29103 [lib/messages/apply-management.ts] const alreadyInjected = messages.some((m) => m.info.id === syntheticId);
+       39    1.5%  isNativelyCompacted:138 [lib/shared-utils.ts] const seq = population.seqByMessageId.get(msg.info.id);
+       36    1.4%  materializeCandidateActiveTable:19977 [lib/state/output-authority-candidate-render.ts] table.set(callID, materializeCandidateTarget(snapshot, callID, fingerprintOrderedPartIds, 
+       34    1.3%  buildRawMessageIndexFresh:17679 [lib/messages/active-representation.ts] indexedParts.toolPairs.add(JSON.stringify([part.id, part.callID]));
+       33    1.3%  skeletonTool:44543 [lib/host/v2/evidence.ts] const unloaded = new Set(missing);
+       30    1.2%  encode:16932 [lib/state/fingerprints.ts] encoded.push(encode(node[i]));
+       25    1.0%  buildRawMessageIndexFresh:17672 [lib/messages/active-representation.ts] partsByMessageId.set(id, indexedParts);
+       20    0.7%  buildRawMessageIndexFresh:17687 [lib/messages/active-representation.ts] toolRankByCallId.set(callID, orderedToolCallIds.length);
+       19    0.7%  (anon):16977 [lib/state/fingerprints.ts] return (origin) => createHash3("sha256").update(`icm-cp054-output-record-candidate-v1\x00{
+       19    0.7%  encode:16929 [lib/state/fingerprints.ts] if (!Object.prototype.hasOwnProperty.call(node, i)) {
+       19    0.7%  encode:16949 [lib/state/fingerprints.ts] return `{${body.join(",")}}`;
+       18    0.7%  lazyLeaf:43876 [lib/host/v2/row-index.ts] Object.defineProperty(target, key, {
+       18    0.7%  encode:16942 [lib/state/fingerprints.ts] const sorted = Object.keys(record).sort();
+       17    0.7%  buildRawMessageIndexFresh:17669 [lib/messages/active-representation.ts] messageIndexById.set(id, messageIndex);
+       16    0.6%  decodeRecordFacts:47005 [lib/host/v2/records/read.ts] logicalAnchors.set(row.id, nextLogical ?? row.id);
+       16    0.6%  (anon):46989 [lib/host/v2/records/read.ts] const orderedIDs = (ids) => [...new Set(ids)].sort((a, b) => (raw.messageIndexById.get(a) 
+       14    0.5%  copyContainer:47436 [lib/host/v2/policy-view.ts] copy = new Map([...value].map(([key, item]) => [key, copyContainer(item, originals, depth 
+       14    0.5%  skeletonTool:44567 [lib/host/v2/evidence.ts] Object.assign(mapped, { status: "completed", output: "", title: "", attachments: [] });
+       14    0.5%  encode:16935 [lib/state/fingerprints.ts] return `[${encoded.join(",")}]`;
+non-ICM near leaf:
+        8    0.3%  (anon)@SchemaAST.js:1679
+        8    0.3%  (anon)@SchemaAST.js:2093
+        4    0.1%  (anon)@interpreter.js:158
+        3    0.1%  runSequential@effect.js:2231
+        3    0.1%  (anon)@interpreter.js:12
+        3    0.1%  (anon)@interpreter.js:160
+        3    0.1%  (anon)@interpreter.js:176
+        2    0.1%  generatorResume@?:1
+        2    0.1%  next@?:1
+        2    0.1%  makeUnsafe@dateTime.js:186
