@@ -22,6 +22,7 @@ import type { CoreRecord } from "./types"
 import { beginIcmApplication, type IcmV2Application } from "../state-commit"
 import { planWithholdingRecovery, type WithholdingPublicationFence } from "../withholding"
 import { commitRefusalMessage } from "../handover"
+import type { ExecuteRecoveryCapture, ExecuteRecoveryTransition } from "../withholding-recovery"
 
 /** The accounting kernel prices the whole G/G' views with these ACTUAL input
  * overlays, not by re-running render-time CP-077 during its hiding lag. */
@@ -125,12 +126,30 @@ export function recordsToolBridge(
             revision: number,
             restoration?: AppliedCallRestore,
         ) => void
+        /** Gap Phase 2 P5-b: withholding recovery's handoff from a tool read to that application's installation. */
+        recovery?: {
+            capture(sessionID: Session.ID): Promise<string>
+            predecessor(sessionID: Session.ID): object | null
+            qualify(sessionID: Session.ID, capture: ExecuteRecoveryCapture, transition: ExecuteRecoveryTransition): void
+        }
     },
 ): Required<Pick<ManageToolContext, "readPolicyView" | "commitPolicyGraph">> {
+    // P5-b: each tool read's S14 capture, keyed by the basis it returned (only `execute` hands that basis to a commit).
+    const captures = new WeakMap<PolicyBasis, ExecuteRecoveryCapture>()
     return {
         async readPolicyView(sessionID) {
             const slot = getSlot(sessionID)
+            // P5-b: with live withholding, capture S14's revision (no rows) BEFORE the full read, and the
+            // qualification present now, so the installation can qualify recovery from this read.
+            let capture: ExecuteRecoveryCapture | undefined
+            if (options.recovery && slot.accounting?.withholdingIDs?.size) {
+                const predecessor = options.recovery.predecessor(sessionID as Session.ID)
+                try { capture = { slot, captured: await options.recovery.capture(sessionID as Session.ID), predecessor } } catch (error) {
+                    logger.forSession(sessionID).debug("ICM execute recovery capture unavailable; the next preparation reads", { error: String(error) })
+                }
+            }
             const view = await readPolicyView(core, sessionID as Session.ID, slot, config, logger, undefined, undefined, undefined, false, true)
+            if (capture) captures.set(view.basis, capture)
             return {
                 ...view,
                 retainQueueBasis() {
@@ -207,7 +226,7 @@ export function recordsToolBridge(
                     effects: valued.effects,
                 }
             })
-            const { result, correction, correctionRevision, normalizationError, notificationError, effects: acceptedEffects } =
+            const { result, compiled, correction, correctionRevision, normalizationError, notificationError, effects: acceptedEffects } =
                 await commitFinishedGraph(
                     core,
                     input.sessionID as Session.ID,
@@ -250,12 +269,25 @@ export function recordsToolBridge(
                 })
             if (result.normalized?.length && (correctionRevision === undefined || !acceptedEffects))
                 throw new Error("ICM application is durable but normalization is unsettled; live installation was withheld")
+            const capture = captures.get(basis)
+            captures.delete(basis)
             return { beforeInstall: () => { operation.check()
                 if (getSlot(input.sessionID) !== slot || Math.max(slot.latestViewRevision ?? 0, slot.accounting?.expectedRevision ?? 0) > (correctionRevision ?? result.revision)) {
                     operation.suspend()
                     throw new Error("ICM accepted application lost authority before live installation")
                 }
-            }, installed: operation.finish,
+            }, installed: () => {
+                operation.finish()
+                // P5-b: after the live installation, synchronously, with no await between: the accepted transition is
+                // this batch at the read's revision. The recovery coordinator proves the rest and never throws; a
+                // decline only leaves the next preparation's ordinary read.
+                if (capture && options.recovery) try {
+                    options.recovery.qualify(input.sessionID as Session.ID, capture, { basis, plan: finished.withholding, compiled,
+                        base: basis.revision, revision: result.revision, closure: result.closure, normalized: !!result.normalized?.length })
+                } catch (error) {
+                    logger.forSession(input.sessionID).debug("ICM execute recovery qualification failed; the next preparation reads", { error: String(error) })
+                }
+            },
             // F-79 on 3.x: an install that throws leaves this accepted application for the
             // settle step to restore from Core, exactly as a dispatched failure does above.
             abandon: () => { try { operation.suspend() } catch { operation.finish() } },

@@ -42,7 +42,7 @@ import { forkRegionCensus, retireForkRegions } from "./fork-regions"
 import { refreshAccountingFacts, observeAccountingTemplate } from "./accounting-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
 import { clearLanePoison, isLanePoisoned } from "../../state/mutation-lane"
-import { createWithholdingRecovery, type RecoveryCandidate, type SessionChanges } from "./withholding-recovery"
+import { createWithholdingRecovery, type ExecuteRecoveryCapture, type ExecuteRecoveryTransition, type RecoveryCandidate, type SessionChanges } from "./withholding-recovery"
 import { processRetentionBudget, recoveryRetainCap, reserveRetention, retainedReadEstimate, type RetentionBudget } from "./recovery-retention"
 import { createRowIndex, lateReadPoint, missedError, processRowIndexPool, type RowIndexChanges, type RowSource, type SessionChangesRevision } from "./row-index"
 import { testFreezeActive } from "../../state/test-freeze"
@@ -572,6 +572,12 @@ export function createIcmV2DriverServices(options: {
     const toolBridge = recordsToolBridge(context, getSlot, config, logger, {
         select, valueApplication: kernel.valueApplication, revalue: kernel.revalue, applied,
         publicationFence: withholding.publicationFence,
+        // Gap Phase 2 P5-b: an `execute` read's capture, qualified at that application's live installation.
+        ...(options.changes && options.changesRevision ? { recovery: {
+            capture: async (id: Session.ID) => (await options.changesRevision!({ sessionID: id })).revision,
+            predecessor: (id: Session.ID) => withholding.predecessor(id),
+            qualify: (id: Session.ID, capture: ExecuteRecoveryCapture, transition: ExecuteRecoveryTransition) => { withholding.qualifyExecute(id, capture, transition) },
+        } } : {}),
     })
 
     /** A row capture's figure precedes every decision it spends: declined behind ICM's own application, the
@@ -853,8 +859,12 @@ export function createIcmV2DriverServices(options: {
                 (record.meta as { kind?: unknown } | undefined)?.kind === "applied-call"
             const byID = new Map(view.records.map((entry) => [entry.id, entry.record]))
             if (batch.records.every(input) && (batch.retire ?? []).every((id) => input(byID.get(id))) &&
-                (batch.supersede ?? []).every((edge) => edge.ids.every((id) => input(byID.get(id)))))
+                (batch.supersede ?? []).every((edge) => edge.ids.every((id) => input(byID.get(id))))) {
                 restoreSelection.advance(id, base, revision, view)
+                // Gap Phase 2 P5-b: nor does it change what withholding recovery reads (those records are routed out
+                // of the product graph and are not withholding), so a qualification exactly at `base` stays current.
+                withholding.advanceInput(id, base, revision)
+            }
         },
         queueDropped: options.queueDropped,
         async reconcile(event, facts, entry, observation) {

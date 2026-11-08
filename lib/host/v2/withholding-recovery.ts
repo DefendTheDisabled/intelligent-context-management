@@ -14,7 +14,7 @@ import type { MappedRows } from "./evidence"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import { IcmV2LiveWriteViolation, readPolicyView, type PolicyBasis, type PolicyRead, type RecordsSession } from "./policy-view"
 import { commitFinishedGraph } from "./records/compile"
-import { liveWithholding, planWithholdingRecovery, storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
+import { liveWithholding, planWithholdingRecovery, storedWithholdingRegion, type WithholdingPlan, type WithholdingPublicationFence } from "./withholding"
 import type { ContextDomain, PreRenderFacts, View } from "./owner-contract"
 import type { CoreRecord } from "./records/types"
 import type { IcmV2Accounting } from "./accounting"
@@ -42,6 +42,30 @@ let fencePlant: (() => void) | undefined
 export function plantPublicationFenceForTests(plant?: () => void): void {
     if (process.env.ICM_TEST_RAW_FREEZE !== "1") throw new Error("plantPublicationFenceForTests is test-only")
     fencePlant = plant
+}
+let executeQualificationOff = false
+/** Test-only: turn gap Phase 2 P5-b off, so a test can compare its qualification with the ordinary path's. */
+export function setExecuteRecoveryQualificationForTests(enabled: boolean): void {
+    if (process.env.ICM_TEST_RAW_FREEZE !== "1") throw new Error("setExecuteRecoveryQualificationForTests is test-only")
+    executeQualificationOff = !enabled
+}
+/** Gap Phase 2 P5-b: what an `execute` tool read hands to its own installation. `captured` is S14's revision taken
+ * BEFORE that read's full raw read; `predecessor` is the qualification present at that capture (null for none). */
+export interface ExecuteRecoveryCapture {
+    readonly slot: RecordsSession
+    readonly captured: string
+    readonly predecessor: object | null
+}
+/** The accepted, unnormalized transition the installation made: the batch Core applied at the read's revision. */
+export interface ExecuteRecoveryTransition {
+    readonly basis: PolicyBasis
+    readonly plan: WithholdingPlan | undefined
+    readonly compiled: { readonly records: readonly CoreRecord[]; readonly retire?: readonly string[];
+        readonly supersede: readonly { readonly by: string; readonly ids: readonly string[] }[] }
+    readonly base: number
+    readonly revision: number
+    readonly closure?: readonly string[]
+    readonly normalized: boolean
 }
 let ownQualificationOff = false
 /** Test-only: turn cost fix D3 P2 off, so a test can compare its qualification with the ordinary path's. */
@@ -308,6 +332,74 @@ export function createWithholdingRecovery(options: {
                 if (error instanceof IcmV2LiveWriteViolation) throw error
                 return decline(missedError(error) ? "indexed miss" : `error: ${String(error)}`)
             }
+        },
+        /** Gap Phase 2 P5-b: the qualification an `execute` read's capture expects to find at installation. */
+        predecessor(id: Session.ID): object | null { return qualified.get(id) ?? null },
+        /** Gap Phase 2 P5-b (design c5605ef section 4.3; review 47ecc86e section 3): `execute` installed an accepted,
+         * unnormalized batch that Core applied at its tool read's revision. Qualify recovery at the installed revision
+         * from that full read, captured before its first source observation, instead of a fresh policy read and plan
+         * at the next preparation. This is the WHOLE post-install live withholding set, earlier withholding included:
+         * the batch touched no withholding record (so the set is the read's own live set) and the bridge's own plan
+         * over that read and the accepted products retires and rebinds nothing. Never throws; a decline only means
+         * the next preparation reads, exactly as before. Metadata only: IDs, digests and the cursor. */
+        qualifyExecute(id: Session.ID, capture: ExecuteRecoveryCapture, transition: ExecuteRecoveryTransition): boolean {
+            const decline = (reason: string) => {
+                logger.forSession(id).debug("ICM withholding recovery not qualified from execute's installation; the next preparation reads", { reason, revision: transition.revision })
+                return false
+            }
+            if (executeQualificationOff) return false
+            try {
+                const slot = options.getSlot(id), basis = transition.basis, earlier = basis.view
+                if (slot !== capture.slot) return decline("lifetime")
+                if (transition.normalized) return decline("normalized")
+                // Core accepted the batch with base = the read's revision (its CAS), so the records at the installed
+                // revision are exactly the read's plus this batch. Any later ICM write moves the slot's view revision.
+                // (The accounting facts may lag here, behind earlier unobserved state-only writes; the next
+                // preparation refreshes them from Core, and the quick path compares the record revision then.)
+                if (transition.base !== earlier.revision || basis.revision !== earlier.revision) return decline("base")
+                if (slot.latestViewRevision !== transition.revision) return decline("overtaken")
+                if ((qualified.get(id) ?? null) !== capture.predecessor) return decline("predecessor")
+                const served = slot.policy?.requestContext?.servingModel
+                if (!served) return decline("no serving model")
+                const kindOf = (entry: View["records"][number] | undefined) =>
+                    ((entry?.meta ?? (entry?.record as { meta?: unknown } | undefined)?.meta) as { kind?: unknown } | undefined)?.kind
+                // The census, on the read's complete record view: every surviving record's kind is proved.
+                for (const entry of earlier.records)
+                    if (!entry.retired && !entry.masked && kindOf(entry) === undefined) return decline("unproved record kind")
+                // The batch must not touch withholding: no new withholding record, no retirement, supersession or
+                // closure of one, and no retirement of a record that masks one (that would unmask it). Then the
+                // installed live set is exactly the read's, which the plan below enumerated.
+                if (transition.compiled.records.some((record) => (record.meta as { kind?: unknown } | undefined)?.kind === "withholding"))
+                    return decline("new withholding")
+                const byID = new Map(earlier.records.map((entry) => [entry.id, entry]))
+                const touched = [...transition.compiled.retire ?? [], ...transition.closure ?? [],
+                    ...transition.compiled.supersede.flatMap((edge) => edge.ids)]
+                if (touched.some((ref) => { const entry = byID.get(ref)
+                    return !entry || kindOf(entry) === "withholding" || entry.supersedes.some((masked) => kindOf(byID.get(masked)) === "withholding") }))
+                    return decline("withholding touched")
+                if (!transition.plan) return decline("no recovery plan")
+                if (transition.plan.retire.length || transition.plan.records.length) return decline("recovery owed")
+                const deps = dependencies(basis, id), links = new Set<string>()
+                for (const message of basis.mapped.messages)
+                    if (message.parts.some((part) => part.type === "tool" && asyncLaunchOf({ type: "tool", id: part.callID,
+                        name: part.tool, state: part.state } as Parameters<typeof asyncLaunchOf>[0]))) links.add(message.info.id)
+                const stamps = firstPullStamps(basis.mapped, new Set([...deps.rows, ...links]))
+                if (!stamps) return decline("held unmapped row")
+                qualified.set(id, { ...deps, cursor: capture.captured, metadata: retainedMetadata(deps, stamps, false),
+                    recordRevision: transition.revision, model: JSON.stringify([served.providerID, served.modelID]) })
+                logger.forSession(id).debug("ICM withholding recovery qualified from execute's installation", { revision: transition.revision, rows: deps.rows.size })
+                return true
+            } catch (error) {
+                return decline(`error: ${String(error)}`)
+            }
+        },
+        /** Gap Phase 2 P5-b: an accepted write made only of applied-call input replacements (D5's predicate, checked
+         * by the caller) changes nothing recovery reads: those records are routed out of the product graph and are
+         * not withholding. A qualification exactly at `base` stays current at `revision`; its raw cursor is unchanged,
+         * so every row change since its capture is still redelivered. */
+        advanceInput(id: Session.ID, base: number, revision: number): void {
+            const known = qualified.get(id)
+            if (known && known.recordRevision === base) qualified.set(id, { ...known, recordRevision: revision })
         },
         /** Test-only view of the qualification (D3 P2's oracle compares it with the ordinary path's). */
         qualification(id: string) {
