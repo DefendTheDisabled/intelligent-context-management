@@ -108,7 +108,8 @@ const contractTypes: [
 ]
 // Controls for the 91c3041c43 owns/hook forms: each check above discriminates the drift it guards.
 type Owns = Core.RegisterInput["owns"]
-type ThreeArgumentOwns = (...args: [Parameters<Owns>[0], Parameters<Owns>[1], Parameters<Owns>[2]]) => Promise<boolean>
+// Same return type, so only the missing fourth argument differs.
+type ThreeArgumentOwns = (...args: [Parameters<Owns>[0], Parameters<Owns>[1], Parameters<Owns>[2]]) => ReturnType<Owns>
 const ownsArity: Both<Owns, ThreeArgumentOwns> = [false, true]
 // @ts-expect-error The pre-pin three-argument Promise owns is not the contract's owns.
 const ownsArityWrong: Both<Owns, ThreeArgumentOwns> = [true, true]

@@ -204,21 +204,27 @@ test("P2 W6: owns decides a configured name from Core's parentage facts, with no
 
 test("P2 W6: preRender's parentage lookup is memoized on success and retried after a failure", async () => {
     const cfg = config(); cfg.contextAwareness.disabledAgents = ["other"]
-    for (const fail of [false, true]) {
-        const core = createFake(initialRows(), { sessionID: SESSION })
+    for (const subagent of [false, true]) for (const fail of [false, true]) {
+        const core = createFake(initialRows(), { sessionID: SESSION, parentID: subagent ? PARENT : undefined })
         let calls = 0
         const candidate = owner(core, cfg, async () => {
             if (++calls === 1 && fail) throw new Error("lookup unavailable")
-            return false
+            return subagent
         })
         const registration = await candidate.register()
         try {
             assert.equal(await core.drive.enroll(facts()), true)
             if (fail) await assert.rejects(Promise.resolve(candidate.registration.hooks.preRender(facts())), /lookup unavailable/)
             await candidate.registration.hooks.preRender(facts())
-            await candidate.registration.hooks.preRender({ ...facts(), revision: facts().revision })
-            assert.ok(candidate.sessions.get(SESSION)?.policy?.enrolledContextAwareness, "policy initialized")
-            assert.equal(calls, fail ? 2 : 1, fail ? "a failed lookup is retried, then memoized" : "one lookup per session")
+            const first = candidate.sessions.get(SESSION)
+            assert.ok(first?.policy?.enrolledContextAwareness, "policy initialized")
+            assert.equal(calls, fail ? 2 : 1, fail ? "a failed lookup is retried, not memoized" : "one lookup")
+            // A second initialization for the same session: a fresh entry whose policy must be initialized again.
+            candidate.setAside(SESSION)
+            await candidate.registration.hooks.preRender(facts())
+            const second = candidate.sessions.get(SESSION)
+            assert.ok(second && second !== first && second.policy?.enrolledContextAwareness, "the policy was initialized again")
+            assert.equal(calls, fail ? 2 : 1, "the successful answer is reused for the session, with no further lookup")
         } finally { await registration.dispose() }
     }
 })
