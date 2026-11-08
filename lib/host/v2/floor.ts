@@ -192,8 +192,9 @@ export function floorLocalPricing(counter: OverflowTokenCounter): OverflowTokenC
     const memo = new Map<string, number>(), stats = testFreezeActive() ? pricingStats : undefined
     const keep = (key: string, value: number) => { if (Number.isSafeInteger(value) && value >= 0) memo.set(key, value); return value }
     const priced = (key: string, count: () => number) => {
+        floorCountPlant?.()
         const known = memo.get(key)
-        if (stats) { if (known === undefined) { stats.misses++; stats.keys.add(`${counter.kind}:${key}`) } else stats.hits++ }
+        if (stats) { if (known === undefined) { stats.misses++; stats.keys.add(`${counter.kind}:${key}`) } else { stats.hits++; if (key.startsWith("c")) stats.countHits++; stats.hitKeys.set(key, (stats.hitKeys.get(key) ?? 0) + 1) } }
         return known ?? keep(key, count())
     }
     return { kind: counter.kind,
@@ -202,13 +203,25 @@ export function floorLocalPricing(counter: OverflowTokenCounter): OverflowTokenC
             () => counter.countBatch(texts)) }
 }
 let floorLocalPricingOn = true
-const pricingStats = { hits: 0, misses: 0, keys: new Set<string>() }
+let floorCountPlant: (() => void) | undefined
+/** Test-only (gap study never-await guard): called on every count the floor's local pricing answers, hit or miss. */
+export function plantFloorCountForTests(plant?: () => void): void {
+    if (!testFreezeActive()) throw new Error("plantFloorCountForTests is test-only")
+    floorCountPlant = plant
+}
+const pricingStats = { hits: 0, misses: 0, countHits: 0, keys: new Set<string>(), hitKeys: new Map<string, number>() }
 /** Test-only: the floor's local pricing memo since the last reset (misses, hits, distinct counted forms). */
 export function floorPricingStatsForTests(reset = false) {
     if (!testFreezeActive()) throw new Error("floorPricingStatsForTests is test-only")
-    const value = { hits: pricingStats.hits, misses: pricingStats.misses, distinct: pricingStats.keys.size }
-    if (reset) { pricingStats.hits = 0; pricingStats.misses = 0; pricingStats.keys.clear() }
+    const value = { hits: pricingStats.hits, misses: pricingStats.misses, distinct: pricingStats.keys.size,
+        countForms: [...pricingStats.keys].filter((key) => key.slice(key.indexOf(":") + 1).startsWith("c")).length, countHits: pricingStats.countHits }
+    if (reset) { pricingStats.hits = 0; pricingStats.misses = 0; pricingStats.countHits = 0; pricingStats.keys.clear(); pricingStats.hitKeys.clear() }
     return value
+}
+/** Test-only: each counted form the floor's memo answered since the last stats reset, with its hit count. */
+export function floorPricingHitsForTests(): ReadonlyMap<string, number> {
+    if (!testFreezeActive()) throw new Error("floorPricingHitsForTests is test-only")
+    return new Map(pricingStats.hitKeys)
 }
 /** Test-only: price without the floor's local memo (the differential's reference arm). */
 export function setFloorLocalPricingForTests(on: boolean): void {
@@ -466,11 +479,14 @@ export function createIcmV2Floor(options: Accounting & {
             let activeView: ReturnType<typeof resolveManagementActiveOutputs> | undefined
             const active = () => activeView ??= matching ? frame.activeOutputs() : resolveManagementActiveOutputs(local, view.messages,
                 view.messages.flatMap((m) => m.parts.flatMap((p) => p.type === "tool" ? [p.callID] : [])), new Set())
-            const candidates = collectCandidates(local, config, view.messages, new Set(), active, () => classifications, recovery)
+            // Gap study G1-A: the candidate walk, the reach floor and each replacement count through the SAME
+            // call-local exact memo as composition (F2), so every counted form is counted once per floor call.
+            const counted = pricing.get(recovery.kind) ?? recovery
+            const candidates = collectCandidates(local, config, view.messages, new Set(), active, () => classifications, counted)
             const replacements = candidates.flatMap((candidate) => {
                 const part = view.messages[candidate.messageIndex].parts[candidate.partIndex], address = view.addresses.get(part.id)
                 if (!address?.addressable || !data.canWithhold(part.id) || unavailable(entries, basis, address.row, address.callID)) return []
-                try { return [replacement(candidate, view, recovery, local)] } catch { return [] }
+                try { return [replacement(candidate, view, counted, local)] } catch { return [] }
             })
             const initial = tier0 ? decodeAccountingDelta(valued!.delta, recovery.kind)! : undefined
             const afterFigure = scopes.get(recovery.kind)!.figure
