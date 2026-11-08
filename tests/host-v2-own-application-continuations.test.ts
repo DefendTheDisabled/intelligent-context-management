@@ -41,8 +41,8 @@ test(`F1: a late round from provider counts alone withholds after ${arm}`, { tim
         const step = await h.prepare("msg_f1_next", 0, { finish: false,
             mutate: () => { if (arm === "its project was declined behind ICM's own application") own = ownApplication(h) } })
         if (own) {
-            assert.deepEqual({ figure: step.projection.figure, overTrigger: step.projection.overTrigger }, { figure: 0, overTrigger: false },
-                "PREMISE: the projection was declined, neutrally")
+            // fix4: declined behind ICM's own application, project answers the whole request as sent, never 0.
+            assert.ok(step.projection.figure > 0, "PREMISE: the projection was declined and answered whole")
             assert.equal(h.services.accounting.request(h.entry())?.view, undefined, "no older attempt's request is left for this request's floor")
             own.app.finish()
         }
@@ -51,6 +51,41 @@ test(`F1: a late round from provider counts alone withholds after ${arm}`, { tim
             rejected: { message: "fixture provider rejection" }, counts: { input: 25000, limit: 20000, unit: "tokens" } } as any)
         assert.equal(late.floor.accepted, "commit", JSON.stringify(late))
         assert.ok(await withheldBy(h, late), "the late round withheld")
+        assert.equal(h.core.drive.status().status, "active")
+    } finally { await h.close() }
+})
+
+// fix4 review S1: a projection declined behind ICM's own application is counted whole, so Core may open its floor
+// window and call a prepare floor. That request has no data, so the floor can propose nothing: it answers at once
+// rather than wait, inside Core's window, for the very application whose record commits the window refuses
+// (Core acf/context/commit.ts floor-window). The application's commit made at the floor's wait is accepted.
+test("fix4 S1: a prepare floor on a request declined behind ICM's own application answers at once, so the application's record commit is accepted", { timeout: 60_000 }, async () => {
+    const { h } = await nativeTerminalFloorScene({ initialTotal: 18200, stage: "none",
+        terminal: { total: 16000, reasoning: 3000 }, withholding: true, captureWaitMs: 40 })
+    try {
+        await h.complete("msg_voluntary_floor", undefined, [tool("call_s1_read", "new recoverable output ".repeat(3000), "read",
+            { filePath: "s1.txt" })])
+        let app: ReturnType<typeof beginIcmApplication> | undefined
+        const step = await h.prepare("msg_s1_next", 0, { finish: false, mutate: () => { app = beginIcmApplication(h.context, h.sid, h.entry()) } })
+        assert.ok(app, "premise: the application began before the projection")
+        assert.equal(step.projection.overTrigger, true, "premise: the declined request, counted whole, is over its trigger")
+        assert.equal(h.services.accounting.request(h.entry())?.view, undefined, "premise: the declined request left no data")
+        // The application commits a real record at its next waiter: the floor's wait, if the floor waits.
+        const own = () => h.core.domain.commit(h.sid, { base: h.core.drive.snapshot().revision, author: { kind: "preparation" },
+            records: [{ id: "rec_s1_own", kind: "replace", field: "tool.output",
+                target: { messageID: "msg_voluntary_floor" as any, callID: "call_s1_read" }, value: "own application output" }] } as any)
+        const stopped = Object.getOwnPropertyDescriptor(app!, "stopped")!.get!
+        let inWindow: ReturnType<typeof own> | undefined
+        Object.defineProperty(app!, "stopped", { get() {
+            if (!inWindow) { inWindow = own(); setTimeout(() => app!.finish(), 5) }
+            return stopped.call(app)
+        } })
+        const outcome = await h.floor(step)
+        assert.equal(outcome.floor.accepted, "none", "the declined request's floor proposes nothing")
+        assert.equal(inWindow, undefined, "the floor did not wait inside its window")
+        const committed = await (inWindow ?? own())
+        app!.finish()
+        assert.ok(committed.ok, `the application's record commit is accepted: ${JSON.stringify(committed)}`)
         assert.equal(h.core.drive.status().status, "active")
     } finally { await h.close() }
 })
@@ -241,8 +276,8 @@ test(`F6: a late round reprojects on the rejected attempt's own facts when ${arm
         const own = arm === "its preparation ran (CONTROL)" ? undefined : ownApplication(h)
         const step = await h.prepare("msg_f6_c", 0, { finish: false })
         if (own) {
-            assert.deepEqual({ figure: step.projection.figure, overTrigger: step.projection.overTrigger }, { figure: 0, overTrigger: false },
-                "PREMISE: the projection was declined, neutrally")
+            // fix4: declined behind ICM's own application, project answers the whole request as sent, never 0.
+            assert.ok(step.projection.figure > 0, "PREMISE: the projection was declined and answered whole")
             own.app.finish()
         }
         const late = await lateRound(h, { input: 35000, limit: 30000 })

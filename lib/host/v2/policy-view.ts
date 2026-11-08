@@ -30,11 +30,12 @@ import type { CoreView, RecordCore, CoreRecordView } from "./records/types"
 import type { View } from "./owner-contract"
 import type { IcmV2SessionState, IcmV2Boundary, IcmV2PreparedPopulation } from "./session-state"
 import type { ShellResultSpan } from "./shell-rows"
-import { CorePreInstallRefusal, CoreRecordReadRefusal } from "./records/errors"
+import { CorePolicyReadOvertaken, CorePreInstallRefusal, CoreRecordReadRefusal } from "./records/errors"
 import { loadContextRuntime } from "./capability"
 import { applyPolicyHistory } from "./lifecycle"
 import { isSummaryCompaction } from "./source"
 import { assertIcmReady, IcmV2ReadinessDeclined, type IcmV2Application } from "./state-commit"
+import { IcmV2Superseded } from "./superseded"
 import { forkRegionCensus } from "./fork-regions"
 import { attemptMissed, createMissLedger, missedError, unloadedLeaves, type MissLedger, type RowIndexSeedTicket, type RowSource } from "./row-index"
 
@@ -487,7 +488,7 @@ async function readOnce(
             demand: { prepared: demandedPrepared?.intervals, stagedBlockIds: demandedStaged },
             check: () => {
                 ready()
-                if (current && !current()) throw new Error("ICM policy preparation was superseded")
+                if (current && !current()) throw new IcmV2Superseded("ICM policy preparation was superseded")
             },
             onSeedTicket: (ticket) => { index.holder.seed = ticket },
         })
@@ -567,10 +568,10 @@ async function readOnce(
     // writer. Do not install an older graph/K-8 or lower its observation revision.
     // A fresh action retries; transport-floor callers retain their withholding path.
     if ((slot.latestViewRevision ?? -1) > view.revision)
-        throw new CorePreInstallRefusal(
+        throw new CorePolicyReadOvertaken(
             "ICM policy read was overtaken by a newer context change; retry the action",
         )
-    if (current && !current()) throw new Error("ICM policy preparation was superseded")
+    if (current && !current()) throw new IcmV2Superseded("ICM policy preparation was superseded")
     // From here to the return there is no await: admission, computation, the ledger check and the
     // publication form one synchronous section (S2/R3).
     let history: DecodedRecordHistory, policyGraph: RecordGraph
@@ -623,7 +624,7 @@ async function readOnce(
                 )
         }
     }
-    if (current && !current()) throw new Error("ICM policy preparation was superseded")
+    if (current && !current()) throw new IcmV2Superseded("ICM policy preparation was superseded")
     ready()
     // F2: the demand was computed before the awaits. If another action has since staged or unstaged a
     // plan, or a new preparation moved the prepared intervals, the prefetched set may not cover what

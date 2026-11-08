@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from "fs"
 import { join, dirname } from "path"
-import { homedir } from "os"
+import { homedir, totalmem } from "os"
 import { parse, parseTree, type Node as JsonNode } from "jsonc-parser"
 import { sendToast } from "./host/notifications"
 import type { EnrolledContextAwarenessPolicy, ManagementMode, SessionState } from "./state/types"
@@ -203,6 +203,23 @@ export interface HostAgentPermissions {
     agentToolPermissions: Map<string, { allow?: string[]; deny?: string[] }>
 }
 
+/** fix4: "auto" (see `memoryLimitBytes`) or a whole number of bytes, honoured as given. */
+export type MemoryLimit = "auto" | number
+
+const MEMORY_MiB = 1024 * 1024
+/** fix4: "auto" is a fixed fraction of total RAM, clamped; it does not follow free memory or session count. */
+export const MEMORY_LIMIT_AUTO = { percent: 1, minBytes: 256 * MEMORY_MiB, maxBytes: 2048 * MEMORY_MiB } as const
+/** fix4: the smallest explicit limit, so a figure meant as MiB is not silently taken as bytes. */
+export const MEMORY_LIMIT_MIN_BYTES = MEMORY_MiB
+
+/** fix4: a configured memory limit in bytes. "auto" is 1% of total RAM, clamped to 256 MiB-2 GiB. */
+export function memoryLimitBytes(limit: MemoryLimit | undefined, totalBytes = totalmem()): number {
+    if (typeof limit === "number") return limit
+    // Divided, not multiplied by 0.01, so an exact boundary (25 GiB, 200 GiB) is not one byte short.
+    const share = Math.floor(((Number.isFinite(totalBytes) ? totalBytes : 0) * MEMORY_LIMIT_AUTO.percent) / 100)
+    return Math.min(MEMORY_LIMIT_AUTO.maxBytes, Math.max(MEMORY_LIMIT_AUTO.minBytes, share))
+}
+
 export interface PluginConfig {
     enabled: boolean
     debug: boolean
@@ -223,6 +240,15 @@ export interface PluginConfig {
         plainDays: number
         /** Days a compressed debug log is kept: wall-clock AND active days. */
         retainDays: number
+    }
+    /**
+     * fix4: ICM 3.x's process-wide memory admissions on the OpenCode v2 host (unused by ICM 2.x). Global
+     * config only: one process holds one stored-row index pool and one recovery-retention ceiling, shared by
+     * every activation, and the first activation sizes them. They bound ICM's ESTIMATED retained bytes, not RSS.
+     */
+    memoryLimits: {
+        rowIndexPoolBytes: MemoryLimit
+        recoveryRetentionBytes: MemoryLimit
     }
     manageNotification: "off" | "minimal" | "detailed"
     manageNotificationType: "chat" | "toast"
@@ -310,6 +336,9 @@ export const VALID_CONFIG_KEYS = new Set([
     "dailyLogRetention",
     "dailyLogRetention.plainDays",
     "dailyLogRetention.retainDays",
+    "memoryLimits",
+    "memoryLimits.rowIndexPoolBytes",
+    "memoryLimits.recoveryRetentionBytes",
     "showUpdateToasts", // Deprecated but kept for backwards compatibility
     "manageNotification",
     "manageNotificationType",
@@ -733,6 +762,29 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                     expected: `plainDays (${plainDays}) <= retainDays (${retainDays})`,
                     actual: `plainDays (${plainDays}) > retainDays (${retainDays})`,
                 })
+            }
+        }
+    }
+    // fix4: each memory limit is "auto" or a whole number of bytes of at least 1 MiB.
+    if (config.memoryLimits !== undefined) {
+        const limits = config.memoryLimits
+        if (!isObjectRecord(limits)) {
+            errors.push({
+                key: "memoryLimits",
+                expected: "object",
+                actual: Array.isArray(limits) ? "array" : typeof limits,
+            })
+        } else {
+            for (const key of ["rowIndexPoolBytes", "recoveryRetentionBytes"] as const) {
+                if (!Object.hasOwn(limits, key)) continue
+                const value = limits[key]
+                if (value !== "auto" && !(Number.isSafeInteger(value) && value >= MEMORY_LIMIT_MIN_BYTES)) {
+                    errors.push({
+                        key: `memoryLimits.${key}`,
+                        expected: `"auto" or a whole number of bytes, at least ${MEMORY_LIMIT_MIN_BYTES} (1 MiB)`,
+                        actual: JSON.stringify(value) ?? String(value),
+                    })
+                }
             }
         }
     }
@@ -1362,6 +1414,10 @@ export const defaultConfig: PluginConfig = {
     dailyLogRetention: {
         plainDays: 7,
         retainDays: 45,
+    },
+    memoryLimits: {
+        rowIndexPoolBytes: "auto",
+        recoveryRetentionBytes: "auto",
     },
     manageNotification: "detailed",
     manageNotificationType: "chat",
@@ -2463,6 +2519,7 @@ export function deepCloneConfig(config: PluginConfig): PluginConfig {
         ...config,
         snapshotRetention: { ...config.snapshotRetention },
         dailyLogRetention: { ...config.dailyLogRetention },
+        memoryLimits: { ...config.memoryLimits },
         commands: {
             enabled: config.commands.enabled,
             protectedTools: [...config.commands.protectedTools],
@@ -2557,6 +2614,20 @@ function mergeDailyLogRetention(
     }
 }
 
+/** fix4: field-wise, and all-or-nothing on a validation error, like `dailyLogRetention`. */
+function mergeMemoryLimits(
+    current: PluginConfig["memoryLimits"],
+    candidate: unknown,
+): PluginConfig["memoryLimits"] {
+    if (!isObjectRecord(candidate)) return { ...current }
+    const errors = validateConfigTypes({ memoryLimits: candidate })
+    if (errors.some((error) => error.key.startsWith("memoryLimits"))) return { ...current }
+    return {
+        rowIndexPoolBytes: candidate.rowIndexPoolBytes ?? current.rowIndexPoolBytes,
+        recoveryRetentionBytes: candidate.recoveryRetentionBytes ?? current.recoveryRetentionBytes,
+    }
+}
+
 function globalOnlyRetentionWarning(configData: Record<string, any>): string[] {
     const warnings: string[] = []
     if (Object.hasOwn(configData, "snapshotRetention")) {
@@ -2567,6 +2638,11 @@ function globalOnlyRetentionWarning(configData: Record<string, any>): string[] {
     if (Object.hasOwn(configData, "dailyLogRetention")) {
         warnings.push(
             "dailyLogRetention is global config only; this configDir/project occurrence was ignored because the debug-log directory is shared",
+        )
+    }
+    if (Object.hasOwn(configData, "memoryLimits")) {
+        warnings.push(
+            "memoryLimits is global config only; this configDir/project occurrence was ignored because one OpenCode process shares these limits",
         )
     }
     return warnings
@@ -2614,6 +2690,7 @@ export function getConfig(ctx: ConfigInput): PluginConfig {
                     config.dailyLogRetention,
                     result.data.dailyLogRetention,
                 ),
+                memoryLimits: mergeMemoryLimits(config.memoryLimits, result.data.memoryLimits),
                 manageNotification: result.data.manageNotification ?? config.manageNotification,
                 manageNotificationType:
                     result.data.manageNotificationType ?? config.manageNotificationType,
@@ -2681,6 +2758,7 @@ export function getConfig(ctx: ConfigInput): PluginConfig {
                 snapshots: mergeSnapshotMode(config.snapshots, result.data.snapshots),
                 snapshotRetention: config.snapshotRetention,
                 dailyLogRetention: config.dailyLogRetention,
+                memoryLimits: config.memoryLimits,
                 manageNotification: result.data.manageNotification ?? config.manageNotification,
                 manageNotificationType:
                     result.data.manageNotificationType ?? config.manageNotificationType,
@@ -2737,6 +2815,7 @@ export function getConfig(ctx: ConfigInput): PluginConfig {
                 snapshots: mergeSnapshotMode(config.snapshots, result.data.snapshots),
                 snapshotRetention: config.snapshotRetention,
                 dailyLogRetention: config.dailyLogRetention,
+                memoryLimits: config.memoryLimits,
                 manageNotification: result.data.manageNotification ?? config.manageNotification,
                 manageNotificationType:
                     result.data.manageNotificationType ?? config.manageNotificationType,

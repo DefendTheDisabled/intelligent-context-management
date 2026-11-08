@@ -11,6 +11,7 @@ import type { OrdinaryBodyCounterDescriptor } from "../../accounting/ordinary-bo
 import { ordinaryBodyCounterDescriptorsEqual } from "../../accounting/ordinary-body-counter"
 import { epochBodyDescriptor } from "../../state/ordinary-accounting"
 import { readHandoverBoundary, scopeToHandover } from "./handover"
+import { IcmV2Superseded } from "./superseded"
 
 type Commit = View["commits"][number]
 export type AccountingCommitFact = Pick<Commit, "revision" | "authorSeq" | "delta" | "deltaStale"> & {
@@ -53,6 +54,8 @@ export interface AccountingSlot {
     policy: SessionState | null
 }
 export type AccountingCore = Pick<ContextDomain, "view" | "readings" | "bodies">
+// fix4: ICM's own timing, never a failure (superseded.ts); re-exported for accounting's existing imports.
+export { IcmV2Superseded }
 export const knownWindow = (value: number): boolean => Number.isFinite(value) && value > 0
 /** A sent load may precede our own context-hook K8 write without its bytes changing. */
 export const sameAccountingPresentation = (facts: AccountingFacts | null | undefined, revision: number): facts is AccountingFacts =>
@@ -163,7 +166,7 @@ export async function ensureAccountingFacts(
         const readings = (await core.readings(facts.sessionID, {})).map((reading) => admitIcmV2Reading(view, reading)!)
         draft.accounting!.reasoning = new Map(readings.map((reading) => [reading.assistantMessageID, reading.tokens.reasoning]))
     }
-    if (current && !current()) throw new Error("ICM accounting preparation was superseded")
+    if (current && !current()) throw new IcmV2Superseded("ICM accounting preparation was superseded")
     slot.accounting = draft.accounting
     return view
 }

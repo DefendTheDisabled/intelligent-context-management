@@ -9,7 +9,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createA3Fixture, model, usage, type A3Fixture } from "./host-v2-a3-phaseb-fixture"
-import { beginIcmApplication, IcmV2ReadinessDeclined } from "../lib/host/v2/state-commit"
+import { beginIcmApplication } from "../lib/host/v2/state-commit"
 import { STALE_EPOCH_REFUSAL } from "../lib/tools/execute"
 import { execFileSync } from "node:child_process"
 import { createIcmV2Accounting } from "../lib/host/v2/accounting"
@@ -161,8 +161,10 @@ test("epoch: with no prior preparation, a declined project still records the req
     const fresh = createIcmV2Accounting({ context: t.fake.domain, getSlot: () => t.slot, config: t.config, logger })
     const application = beginIcmApplication(t.fake.domain, t.f.sessionID, t.slot)
     try {
-        await assert.rejects(fresh.project({ ...t.f, assistantMessageID: id("cold"), attempt: 0, request: request([]), sources: new Map() }),
-            IcmV2ReadinessDeclined, "fixture: the request is declined")
+        // fix4: the declined request is answered whole as sent, never thrown into Core, and nothing is published.
+        const answer = await fresh.project({ ...t.f, assistantMessageID: id("cold"), attempt: 0, request: request([]), sources: new Map() })
+        assert.ok(answer.figure > 0, "fixture: the declined request is counted whole")
+        assert.equal(fresh.getFrame(t.f.sessionID), undefined, "fixture: the request is declined, with no frame")
     } finally { application.finish() }
     const expected = await v1Observation(t.f.sessionID, id("cold"), t.f)
     assert.ok(expected)

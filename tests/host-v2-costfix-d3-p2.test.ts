@@ -312,6 +312,40 @@ test("D3 review S3: an indexed read is retained only under the per-read cap; an 
     assert.ok(over.r.qualification, "and still qualifies the coordinator")
 })
 
+// fix4 item 3: with a configurable ceiling, the per-read cap is 192 MiB or the ceiling, whichever is smaller. A read
+// larger than the whole ceiling could never be reserved; it is refused, and logged, as over the per-read cap.
+test("fix4: a read larger than the whole retention ceiling is refused as over the per-read cap, which is then the ceiling", async () => {
+    const fresh = async () => {
+        const h = await createA3Fixture({ carrier: "allow", rowIndex: true, change: (config) => { config.tools.settings.appliedCallPlaceholders = true } })
+        await h.prepare("msg_p2_plain"); await h.complete("msg_p2_plain", 10100)
+        await h.primeIndex()
+        return h
+    }
+    const recovery = (h: Fixture, from: number) => h.logs.slice(from).find((log) => log.message.startsWith("ICM recovery candidate"))
+    let estimate!: number
+    const measure = await fresh()
+    try {
+        const from = measure.logs.length
+        await floorRequest(measure, "p2cap1")
+        const held = recovery(measure, from)
+        assert.equal(held?.message, "ICM recovery candidate retained", "calibration: under the default ceiling the read is held")
+        estimate = (held!.data as { estimate: number }).estimate
+    } finally { await measure.close() }
+    assert.ok(estimate < 192 * 1024 * 1024, "premise: the read is under the fixed 192 MiB cap")
+    const budget = processRetentionBudget(), ceiling = budget.ceilingBytes
+    budget.ceilingBytes = estimate - 1
+    const h = await fresh()
+    try {
+        const from = h.logs.length
+        const r = await floorRequest(h, "p2cap2")
+        const refused = recovery(h, from)
+        assert.equal(refused?.message, "ICM recovery candidate not retained; its read is over the per-read cap")
+        assert.equal((refused!.data as { cap: number }).cap, estimate - 1, "the per-read cap is the ceiling")
+        assert.equal(r.held, false, "nothing is held")
+        assert.equal(budget.usedBytes, 0, "and nothing was reserved")
+    } finally { budget.ceilingBytes = ceiling; await h.close() }
+})
+
 test("D3 P2 ceiling: a second session's read is refused at the process retention ceiling, and every release returns its bytes", async () => {
     const budget = processRetentionBudget(), ceiling = budget.ceilingBytes
     assert.equal(budget.usedBytes, 0, "every earlier test's held reads were returned to the process budget")

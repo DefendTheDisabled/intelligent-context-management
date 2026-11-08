@@ -281,15 +281,17 @@ test(`survival F3: completing after its request was projected, the preparation $
     } else assert.equal(policy.nextRequestEstimate, null, "a later count supersedes an estimate this projection did not publish")
 })
 
-// F4: a projection whose preparation was replaced while it waited writes nothing.
-test("survival F4: a projection whose preparation was replaced while it waited rejects before touching the replacement", async () => {
+// F4: a projection whose preparation was replaced while it waited writes nothing. Under fix4 it is
+// answered whole as sent (never thrown into Core), still without touching the replacement.
+test("survival F4: a projection whose preparation was replaced while it waited answers whole without touching the replacement", async () => {
     const h = await heldReading()
     const oldPreparation = h.accounting.preRender(h.t.f)
     const preparationRefusal = assert.rejects(oldPreparation, /superseded/)
     await h.inside
     const oldInput = { ...h.input(), assistantMessageID: id("old") }
     markIcmHookStart(oldInput, performance.now() + 60_000) // waits until its preparation ends
-    const projectRefusal = assert.rejects(h.accounting.project(oldInput), /superseded/)
+    const projectRefusal = h.accounting.project(oldInput).then((late) =>
+        assert.ok(late.figure > 0, "the superseded projection is counted whole, never 0 or a throw"))
     await new Promise((resolve) => setTimeout(resolve, 10))
     await h.accounting.preRender(h.t.f)
     const replacement = await h.accounting.project({ ...oldInput, assistantMessageID: id("replacement") })
