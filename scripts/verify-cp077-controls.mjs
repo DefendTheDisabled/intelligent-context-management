@@ -51,7 +51,9 @@ const controls = [
     { id: "T16-clone-logging", file: "lib/messages/apply-management.ts", test: application, pattern: "T-16 debug line", failures: 1,
         changes: [["if (authoritative) {\n            const previous", "if (!speculative) {\n            const previous"]] },
     { id: "T18-targetless-error", file: "lib/tools/distill.ts", test: application, pattern: "T-18 partial", failures: 1,
-        changes: [["Target ${ref} not staged: write the distillation itself;", "Write the distillation itself;"]] },
+        // CP-ctx-082 C2 moved the text into DISTILL_PLACEHOLDER_COPY_REFUSAL; the mutant drops the
+        // target at the call site, so it survives a later wording change.
+        changes: [["DISTILL_PLACEHOLDER_COPY_REFUSAL(ref)", "DISTILL_PLACEHOLDER_COPY_REFUSAL(\"\")"]] },
     { id: "T13-blank-corroboration", file: active, test: application, pattern: "T-13 whitespace-only", failures: 1,
         changes: [["if (target.distillation?.trim() &&", "if (target.distillation &&"]] },
     { id: "T20-all-survive-exclusion", file: "lib/messages/overflow-protection.ts", test: reversal, pattern: "T-20 U-1", failures: 4,

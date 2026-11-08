@@ -54,6 +54,15 @@ import { reRefinementGrantRequired, type ManagedContentProtection } from "../mes
 
 const EXTRACT_DISTILL_DESCRIPTION = loadPrompt("extract-distill-tool-spec")
 
+/**
+ * CP-ctx-082 C2 / DD-7 — the per-target refusal for a distillation that is wholly an applied-call
+ * placeholder, either form: compress's distinction (display, not input; write it in full on a
+ * retry) without the block-ID clause, since extract-distill allocates none. It quotes no
+ * placeholder. Valid sibling targets still stage, so the text carries no "No changes applied."
+ */
+export const DISTILL_PLACEHOLDER_COPY_REFUSAL = (ref: string): string =>
+    `Target ${ref} not staged: its distillation holds an applied-call placeholder. That bracketed form is how ICM displays an already-applied call's text; it is not input for a new call. Write this target's full distillation, including on retries.`
+
 // --- Boundary String Matching (SPEC §12.3) ---
 
 interface BoundaryMatch {
@@ -474,7 +483,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 for (const target of args.targets) {
                     const ref = target.id
                     if (typeof target.distillation === "string" && isAppliedCallPlaceholder(target.distillation)) {
-                        failures.push({ ref, message: `Target ${ref} not staged: write the distillation itself; \`[Applied to this target; distillation text omitted]\` is ICM's placeholder for an already-applied distillation.` })
+                        failures.push({ ref, message: DISTILL_PLACEHOLDER_COPY_REFUSAL(ref) })
                         continue
                     }
 
