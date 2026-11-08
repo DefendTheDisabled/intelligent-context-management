@@ -103,3 +103,18 @@ test("tiny cold: through the real assembly, a restarted tiny session prepares wh
         assert.ok(b.entry()?.policy, "and its full preparation ran")
     } finally { held.forEach((release) => release()); await b?.close(); await a.close() }
 })
+
+test("tiny cold (review 7d0f13d8 R3): with a slot free, a cold preparation takes it at once and reads no size", async () => {
+    const queue = createColdAdmission(2)
+    let views = 0
+    const admitter = createColdAdmitter({ queue: () => queue, tinyRows: 16, rows: async () => { views++; return 3 } })
+    const first = await admitter("a"), second = await admitter("b")
+    assert.equal(views, 0, "no metadata view while a slot was free")
+    assert.equal(queue.active, 2, "both took slots")
+    // Contended: now the size is read, and a tiny session bypasses.
+    const third = await admitter("c")
+    assert.equal(views, 1, "the size is read only when every slot is held")
+    assert.equal(queue.active, 2)
+    first(); second(); third()
+    assert.equal(queue.active, 0)
+})

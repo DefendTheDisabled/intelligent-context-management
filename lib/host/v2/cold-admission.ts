@@ -47,9 +47,11 @@ export async function admitCold(queue: ColdAdmission): Promise<() => void> {
  * concurrent HEAVY cold restorations (memory and main thread); a tiny one imposes neither, but behind two large
  * restorations it waited minutes (a Task fan-out of fresh subagent sessions has exactly that shape). The signal is
  * exact and read before any history: the stored-row count of one metadata view (`view({presented: false})`, no
- * bodies). At 16 rows a full cold read costs about 1 ms at the measured mean (53 us/row, 37-39 KB rows) and at most
- * ~40 ms if every row were the largest measured output (1.6 MB). The bypassed session runs its FULL preparation;
- * only the wait for a slot is skipped. A failed count takes a slot, as before. */
+ * bodies). It is read only when every slot is held (review 7d0f13d8 R3): with a slot free the preparation takes it at
+ * once and pays nothing. The count is an exact snapshot at decision time, not a lease on the history's later size and
+ * not a byte or work bound: at 16 rows a full cold read costs about 1 ms at the measured mean (53 us/row, 37-39 KB
+ * rows) and about 40 ms if every row were the largest measured output (1.6 MB). The bypassed session runs its FULL
+ * preparation; only the wait for a slot is skipped. A failed count waits for a slot, as before. */
 export const COLD_ADMISSION_TINY_ROWS = 16
 
 export interface ColdAdmitterOptions {
@@ -63,6 +65,9 @@ export interface ColdAdmitterOptions {
 export function createColdAdmitter(options: ColdAdmitterOptions): (sessionID: string) => Promise<() => void> {
     const tiny = options.tinyRows ?? COLD_ADMISSION_TINY_ROWS
     return async (sessionID) => {
+        const queue = options.queue()
+        // A free slot is claimed at once, with no size read.
+        if (queue.active < queue.slots) return admitCold(queue)
         let rows: number | undefined
         try { rows = await options.rows(sessionID) }
         catch (error) { options.debug?.(sessionID, "ICM cold admission size unavailable; the preparation takes a slot", { error: String(error) }) }
@@ -70,6 +75,6 @@ export function createColdAdmitter(options: ColdAdmitterOptions): (sessionID: st
             options.debug?.(sessionID, "ICM cold preparation takes no slot; its history is tiny", { rows, tiny })
             return () => {}
         }
-        return admitCold(options.queue())
+        return admitCold(queue)
     }
 }
