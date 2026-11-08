@@ -31,7 +31,8 @@ import { message, text } from "./cp054-production-fixture"
 import { renderSystemPrompt, processConditionals } from "../lib/prompts"
 import { MODE_OPTIMIZE } from "../lib/prompts/_codegen/mode-optimize.generated"
 import { ASSESSMENT_CHECKPOINT_PROTOCOL } from "../lib/prompts/_codegen/assessment-checkpoint-protocol.generated"
-import { validateCompressArgs, isAppliedCallPlaceholder } from "../lib/tools/compress-utils"
+import { COMPRESS_PLACEHOLDER_COPY_REFUSAL, validateCompressArgs, isAppliedCallPlaceholder } from "../lib/tools/compress-utils"
+import { DISTILL_PLACEHOLDER_COPY_REFUSAL } from "../lib/tools/distill"
 import { createPruneTool, createCompressTool } from "./kernel-tool-context"
 import { handleQueueClear } from "../lib/commands/queue-clear"
 import { closeOrdinaryManagementPhase } from "../lib/state/phase-lifecycle"
@@ -603,14 +604,27 @@ describe("CP077 E1 — application and presentation", () => {
 
     it("T-18 guards refuse literal markers, including whitespace, and accept substantive quotations", async () => {
         const args = (summary: string) => ({ topic: "evidence", content: { startId: "msg0001", endId: "msg0002", summary } })
+        // CP-ctx-082 C2: both marker forms x both tools get that tool's one refusal, with nothing
+        // staged, and neither refusal quotes a bracketed placeholder (no copyable example).
         for (const value of [cp, dp, `  ${cp}\n`, `\t${dp} `]) {
             assert.ok(isAppliedCallPlaceholder(value))
-            assert.throws(() => validateCompressArgs(args(value)), /Write the summary itself/)
+            assert.throws(() => validateCompressArgs(args(value)), (error: Error) => {
+                assert.equal(error.message, COMPRESS_PLACEHOLDER_COPY_REFUSAL)
+                assert.ok(!error.message.includes("[Applied"), error.message)
+                return true
+            })
             const f = fixture()
-            const result = await distill(f, [{ id: f.outputRef("bodyBB"), distillation: value }])
-            assert.match(String(result), /not staged: write the distillation itself/)
+            const target = f.outputRef("bodyBB")
+            const result = String(await distill(f, [{ id: target, distillation: value }]))
+            assert.ok(result.includes(`Failed: ${DISTILL_PLACEHOLDER_COPY_REFUSAL(target)}`), result)
+            assert.ok(!result.includes("[Applied"), result)
             assert.equal(f.state.stagedOps.length, 0)
         }
+        // The final wording, pinned verbatim (CP-ctx-082 Revision 2 §3 C2).
+        assert.equal(COMPRESS_PLACEHOLDER_COPY_REFUSAL,
+            "Compress failed: `content.summary` holds an applied-call placeholder. That bracketed form is how ICM displays an already-applied call's text; it is not input for a new call, and ICM assigns block IDs when the queue is applied. Write this range's full summary in `content.summary`, including on retries. No changes applied.")
+        assert.equal(DISTILL_PLACEHOLDER_COPY_REFUSAL("msg0003-abcdef"),
+            "Target msg0003-abcdef not staged: its distillation holds an applied-call placeholder. That bracketed form is how ICM displays an already-applied call's text; it is not input for a new call. Write this target's full distillation, including on retries.")
         for (const value of [`${cp} is a historical marker; actual evidence follows.`, `The agent applied as block b7 and retained the evidence. ${dp}`]) {
             assert.equal(isAppliedCallPlaceholder(value), false)
             assert.doesNotThrow(() => validateCompressArgs(args(value)))
@@ -625,7 +639,8 @@ describe("CP077 E1 — application and presentation", () => {
         const targets = [{ id: rejected, distillation: dp },
             { id: f.outputRef("bodyBB"), distillation: DISTILLATION }]
         const result = String(await distill(f, targets))
-        assert.ok(result.includes(`Target ${rejected} not staged: write the distillation itself; \`${dp}\` is ICM's placeholder for an already-applied distillation.`), result)
+        assert.ok(result.includes(`Failed: ${DISTILL_PLACEHOLDER_COPY_REFUSAL(rejected)}`), result)
+        assert.ok(result.includes(`Target ${rejected} not staged: `), result)
         assert.match(result, /Queued extract-distill for 1 target/)
         assert.doesNotMatch(result, /No changes applied\./)
         assert.equal(f.state.stagedOps.length, 1, "the valid sibling really staged")

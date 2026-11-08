@@ -187,9 +187,21 @@ export function validateCompressArgs(args: CompressToolArgs): void {
         throw new Error("content.summary is required and must be a non-empty string")
     }
     if (isAppliedCallPlaceholder(args.content.summary)) {
-        throw new Error("Write the summary itself; `[Applied as block bN; summary text omitted]` is ICM's placeholder for an already-applied summary. No changes applied.")
+        throw new Error(COMPRESS_PLACEHOLDER_COPY_REFUSAL)
     }
 }
+
+/**
+ * CP-ctx-082 C2 — compress's refusal for a summary that is wholly an applied-call placeholder,
+ * either form. It states what today's text leaves unsaid: the bracketed form is how ICM DISPLAYS
+ * an already-applied call, not input for a new one, and ICM assigns the block ID at application.
+ * Copied numbers mostly name a block not yet allocated (CP §6.2), which fits treating the display
+ * as input; whether this text changes behaviour is unmeasured. It quotes no placeholder, so it
+ * offers no copyable example. One string for both forms; extract-distill's
+ * `DISTILL_PLACEHOLDER_COPY_REFUSAL` carries the same distinction (DD-7).
+ */
+export const COMPRESS_PLACEHOLDER_COPY_REFUSAL =
+    "Compress failed: `content.summary` holds an applied-call placeholder. That bracketed form is how ICM displays an already-applied call's text; it is not input for a new call, and ICM assigns block IDs when the queue is applied. Write this range's full summary in `content.summary`, including on retries. No changes applied."
 
 /** Whole-value only: quoting a placeholder inside substantive text is legitimate. */
 export function isAppliedCallPlaceholder(text: string): boolean {
