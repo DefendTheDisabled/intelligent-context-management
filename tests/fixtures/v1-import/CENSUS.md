@@ -1,6 +1,6 @@
 # v1 sidecar writer census, 2026-10-03 to 2026-11-08
 Author: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T19:14-06:00
-Edited by: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T23:17-06:00 - M3e producers: S12 receipts, S13 init-open
+Edited by: Associate-Opus (ses_e4058fb7fffeeU7gba4KIKLJ0K) 2026-11-09T04:06-06:00 - historical v6 records: S14-S16
 
 Scope: canonical `feature/acf-optimization` (HEAD `7e205dda`, whose `lib/` equals `92e6c4f`).
 A *writer shape* is what `snapshotPersistedSessionState` + `serializeCandidateV7` put on disk:
@@ -67,3 +67,27 @@ number all six receipts at every pin.
 ignored text part (`agent` and `model` from the body). It is timed inside the tool call whose producer
 wrote it, and it parents the next assistant message, because the host's `MessageV2.latest` picks the
 latest non-notice user message (acf-main `f92dc8607a`).
+
+## Historical v6 records (S14 v6-records, S15 v6-mixed, S16 v6-preserve)
+
+A v6 sidecar (`PERSISTED_VERSION = 6`, writers `9b1b0490` 2026-08-27 to `74b40952` 2026-09-05)
+that a window build loaded is upgraded in memory and, at the next save, re-saved as v7 with each v6
+exact record kept in its frozen form, `{kind:"recorded-v6-exact-compress", record}`, and its induced
+output revisions below a `historicalOutputPrefix: "recorded-v6"` migration floor. All three pins
+do this (confirmed by generating S14 at each). S14/S15 start from a v6 file written by `a69608d2`
+(the producer `tests/cp054-source-overlay.mjs` pins) through its own compress, promote and
+execute-management tools: b1 has a two-run D around a configured-protected message, b2 replaces b1
+(D strictly inside O), b3 removes a message with a tool output. The v6 writer's old flat compress
+folding also pruned the held message's sibling output; the upgrade makes that a migration-barrier
+revision, which v1 presents (`journal-prune` in the oracle). S15 then resumes on the pin and adds a
+current exact record consuming v6 b3 and a current block-removal of v6 b2.
+
+**Reachability, from source.** `compressDraftFor` writes `preserveEvidence.reason: "authored-preserve"`
+(checked at `0fd5ce8e`, `9b1b0490`, `74b40952^`; `git log -S configured-protection` finds no commit
+adding another producer to `staged-queue.ts` or `bind.ts` in the v6 era). At `9b1b0490` and `a69608d2`
+it keeps a preserved parent retained only when that parent was itself selected, and
+`tests/cp054-historical-production.test.ts` records that the pinned producer's compound preserve fails.
+So `configured-protection` evidence was never written, and a v6 record with retained parents or
+induced outputs is admitted by the v6 grammar but probably never produced (not checked at every
+v6-era commit). S16 is a frozen bind-contract witness for those shapes (S14's file with b1
+and b3 re-stated and resealed by the v6 writer's own `recomputeRecordIntegrity`), not history.

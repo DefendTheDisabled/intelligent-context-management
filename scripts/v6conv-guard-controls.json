@@ -1,0 +1,48 @@
+[
+  {
+    "id": "V6conv-direct-from-omission",
+    "file": "lib/v1-import/extract.ts",
+    "from": "        commit: topology.commit as CommitBoundary,",
+    "to": "        commit: topology.commit as CommitBoundary, removableMessageIds: topology.omittedMessageIds, selectedSourceMessageIds: [...topology.omittedMessageIds, ...topology.retainedMessageIds],",
+    "tests": [
+      "tests/v1-import-window.test.ts",
+      "tests/v1-import-v6.test.ts"
+    ],
+    "pattern": "v6",
+    "expect": "killed"
+  },
+  {
+    "id": "V6conv-record-dropped",
+    "file": "lib/v1-import/extract.ts",
+    "from": "    const records = graph.records.filter((record) =>",
+    "to": "    const records = graph.records.filter((record) => record.kind !== \"recorded-v6-exact-compress\" &&",
+    "tests": [
+      "tests/v1-import-window.test.ts",
+      "tests/v1-import-v6.test.ts"
+    ],
+    "pattern": "v6",
+    "expect": "killed"
+  },
+  {
+    "id": "V6conv-preserve-mapping-removed",
+    "file": "lib/v1-import/extract.ts",
+    "from": "    const authored = preserveEvidence.filter((entry) => entry.reason === \"authored-preserve\")",
+    "to": "    const authored = preserveEvidence",
+    "tests": [
+      "tests/v1-import-window.test.ts"
+    ],
+    "pattern": "v6-preserve",
+    "expect": "killed"
+  },
+  {
+    "id": "V6review-F1-barrier-restamped-unanchored",
+    "file": "lib/v1-import/extract.ts",
+    "from": "                else out.push({ representation: revision.representation, commit: revision.commit })",
+    "to": "                else out.push({ representation: revision.representation, commit: { kind: \"legacy-unanchored\" } })",
+    "tests": [
+      "tests/v1-import-barrier.test.ts"
+    ],
+    "pattern": "anchored at its coarse origin",
+    "expect": "killed"
+  }
+]

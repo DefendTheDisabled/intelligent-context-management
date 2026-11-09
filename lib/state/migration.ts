@@ -362,7 +362,7 @@ function validateInitControlRecordShape(value: unknown): void {
  * is a legitimate state (§3.5.1 — "a target can be evidenced without yet being revised"), so
  * requiring the reverse direction would fail valid graphs.
  */
-function validateRegionGraphShape(rawEvidence: unknown, rawJournal: unknown): void {
+export function validateRegionGraphShape(rawEvidence: unknown, rawJournal: unknown): void {
     if (rawEvidence === undefined || rawJournal === undefined) {
         throw new Error("manage.regionEvidence/regionRevisions are required from v6")
     }
