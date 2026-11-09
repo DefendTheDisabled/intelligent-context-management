@@ -303,7 +303,7 @@ async function compareAsync(entry: Tier1Session, copy: Copy, packet: V1ImportPac
     check("receipts-are-unnumbered-notes", badReceipts, { receipts: receipts.length })
     // Active blocks.
     const hidden = new Set(view.records.filter((e: any) => !e.retired && e.record?.kind === "hideCarrier").map((e: any) => e.record.carrier))
-    const active = view.records.filter((e: any) => e.kind === "carrier" && !e.retired && !e.masked && !hidden.has(e.id)).map((e: any) => CarrierMeta.parse(e.meta).blockId as number)
+    const active: number[] = view.records.filter((e: any) => e.kind === "carrier" && !e.retired && !e.masked && !hidden.has(e.id)).map((e: any) => CarrierMeta.parse(e.meta).blockId as number)
     const want = new Set<number>(oracle.activeBlockIds)
     check("active-blocks-equal-v1", [...active.filter((b) => !want.has(b)), ...[...want].filter((b) => !active.includes(b))].map((b) => `b${b}`), { active: active.length, expected: want.size })
     // Managed output forms and regions, through ICM's own reader.
