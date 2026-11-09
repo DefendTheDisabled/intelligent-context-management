@@ -126,7 +126,7 @@ describe("M3d extractor (v1 domain)", () => {
         assert.ok(packet.state?.readingBinding)
     })
 
-    it("a consuming compress: O inherits the consumed block's omissions, D does not", async () => {
+    it("a consuming compress: O inherits the consumed block's omissions; D and O travel as v1 stored them", async () => {
         const { v1Session } = await import("./v1-import-session")
         const v = await v1Session({ registry: await createV1ImportCounterRegistry() })
         assert.ok(await v.compress())
@@ -139,7 +139,15 @@ describe("M3d extractor (v1 domain)", () => {
         assert.equal(exact.length, 2)
         const second = exact.find((r: any) => r.consumedBlocks.length === 1)
         assert.ok(second, "the second record consumes b1")
-        assert.ok(second.omittedMessageIds.length > second.removableMessageIds.length, "O strictly exceeds D")
+        const first = exact.find((r: any) => r.consumedBlocks.length === 0)
+        assert.ok(first.omittedMessageIds.length > 0)
+        assert.ok(first.omittedMessageIds.every((id: string) => second.omittedMessageIds.includes(id)), "O inherits b1's omissions")
+        assert.ok(second.removableMessageIds.every((id: string) => second.omittedMessageIds.includes(id)), "D is within O")
+        // v1's producer puts a consumed block's whole interior inside the new range, so here those rows
+        // are in D as well (D equals O). The packet carries both lists exactly as v1 stored them; D-from-O
+        // is caught where they differ: the apply suite's R-81 summary checkpoint, whose D keeps the
+        // compaction row the omit record excludes (mutant M3d-direct-from-omission).
+        assert.deepEqual([...second.removableMessageIds].sort(), [...second.omittedMessageIds].sort())
     })
 
     it("does not number untagged receipts", async () => {
