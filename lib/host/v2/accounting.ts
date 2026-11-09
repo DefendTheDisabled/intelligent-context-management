@@ -80,8 +80,8 @@ interface Preparation {
     /** The estimate this preparation's own projection published, so its late completion keeps it (survival). */
     estimate?: SessionState["nextRequestEstimate"]
 }
-/** One count's result. `degradation` is a whole count's own §5.4 record (F-3 review 1); absent on the reading path,
- * whose transaction is the step's bound one. */
+/** One count's result. `degradation` is the §5.4 record of the transaction it was counted in: a whole count's own
+ * (F-3 review 1), or on the reading path the valuation's copy of the step's bound one (its prior record kept). */
 interface Counted {
     counter: OverflowTokenCounter
     restoration: (messages: WithParts[]) => number
@@ -591,7 +591,10 @@ export function createIcmV2Accounting(options: {
             }
         }
         const projection = forecastView(valuation, view, counter, request, prep.fullViewRequired, view.anchorIndex)
-        return { counter, restoration: charge, figure: projection?.projected ?? 0, projection }
+        // CP-ctx-058 §5.4 on the reading path: a count failure in this walk is recorded on the valuation's own copy of
+        // the step's transaction (`cloneStateForValuation`), never on the live ledger, and reaches the estimate, the
+        // frame and the debug line through this result, as a whole count's does (`completeView`).
+        return { counter, restoration: charge, figure: projection?.projected ?? 0, projection, degradation: transaction?.degradation ?? null }
     }
     const adapt = (slot: RecordsSession, prep: Preparation, request: LLMRequest, sources: Sources | undefined, transport: boolean,
         shells: ReadonlyMap<string, import("./shell-rows").ShellResultSpan> = slot.shellResultSpans, evidence = new Map<string, WithParts>(),
