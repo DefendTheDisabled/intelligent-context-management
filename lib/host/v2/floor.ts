@@ -34,6 +34,7 @@ import { compileRecordChange, type FinishedGraph } from "./records/compile"
 import type { CoreRecord } from "./records/types"
 import { ICM_RECORD_META_VERSION } from "./records/meta"
 import { creditAfterReading, decodeAccountingDelta, readingCount, sameAccountingPresentation, observeStateOnlyAccountingCommit, type AccountingDelta } from "./accounting-facts"
+import { markedRestoration } from "./restoration-pricing"
 import { IcmV2Superseded } from "./superseded"
 import { replyRoomCeiling } from "../../shared-utils"
 import { applicationPartition, applicationPrice, priceApplicationChange } from "./application-accounting"
@@ -259,14 +260,17 @@ function composition(state: SessionState, before: Quote, valued: Quote, after: C
     reading: Reading | undefined, base: number | null, initial: AccountingDelta | undefined, retryUnchanged: () => boolean,
     pricer: OverflowTokenCounter = before.counter) {
     const first = initial ?? before.delta
+    // R-123: the quotes' restorations are non-strict and this delta is stored, so a failed count's bytes are marked.
+    const degraded: string[] = []
     const priced = priceApplicationChange(state, before.view.messages, after.messages, pricer,
-        applicationPartition(before.view.messages, reading, after.messages), valued.restoration, base,
-        { restorationBefore: before.restoration(before.view.messages), retryUnchanged })
+        applicationPartition(before.view.messages, reading, after.messages), markedRestoration(valued.restoration, degraded, "floor-composition"), base,
+        { restorationBefore: markedRestoration(before.restoration, degraded, "floor-composition")(before.view.messages), retryUnchanged })
     const pre = reading?.revision === undefined ? Math.min(0, priced.delta.pre) : priced.delta.pre
     const delta = { ...priced.delta, pre, post: priced.delta.total - pre }
     return { delta: { ...first, ...delta, counter: before.counter.kind,
         scopes: first.scopes?.map((scope) => ({ ...scope, pre, post: delta.post,
-            removal: priced.removal, beforePost: priced.before.post, restoration: delta.restoration })) },
+            removal: priced.removal, beforePost: priced.before.post, restoration: delta.restoration })),
+        ...(degraded.length ? { degraded } : {}) },
         guard: priced.guard }
 }
 function unavailable(records: readonly CoreRecord[], basis: PolicyBasis | null, row: string, call?: string): boolean {

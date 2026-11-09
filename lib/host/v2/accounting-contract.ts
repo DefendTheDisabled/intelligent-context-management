@@ -67,6 +67,8 @@ export interface AccountingInstallation {
     readonly counter: string
     readonly reading?: Reading
     readonly restoration: number
+    /** R-123: degraded terms of the delta and credit this HOLD was built from (`AccountingDelta.degraded`). */
+    readonly degraded?: readonly string[]
 }
 /** Observable from the SAME valuation, not a second render or a prediction of
  * co-tenants' next hook invocation. Core's second project is authoritative. */
