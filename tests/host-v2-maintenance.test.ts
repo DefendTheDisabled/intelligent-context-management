@@ -135,6 +135,12 @@ test("M3a: Activation.defer unreferences only a timer it is asked to; close clea
         timers.push(timer as any)
         return timer
     })
+    const cleared: unknown[] = []
+    const originalClear = globalThis.clearTimeout
+    const clearSpy = mock.method(globalThis, "clearTimeout", (timer: any) => {
+        cleared.push(timer)
+        return originalClear(timer)
+    })
     const activation = new Activation()
     try {
         activation.defer(() => assert.fail("closed"), 60_000, true)
@@ -143,9 +149,56 @@ test("M3a: Activation.defer unreferences only a timer it is asked to; close clea
             timers.map((timer) => timer.hasRef()),
             [false, true],
         )
+        activation.close()
+        assert.deepEqual(cleared, timers, "close cancels a pending due-check")
     } finally {
         spy.mock.restore()
+        clearSpy.mock.restore()
         activation.close()
+    }
+})
+
+test("M3a: with the real sweep, a due-check inside the spacing skips and one after it sweeps", async () => {
+    const root = rootPath()
+    await rm(join(root, SWEEP_STATE_FILENAME), { force: true })
+    const activation = new Activation()
+    const delays: number[] = [],
+        callbacks: Array<() => void> = [],
+        results: any[] = []
+    ;(activation as any).defer = (callback: () => void, ms: number) => {
+        delays.push(ms)
+        callbacks.push(callback)
+    }
+    const config = deepCloneConfig(defaultConfig)
+    startIcmV2Maintenance({
+        activation,
+        config,
+        logger: silent,
+        reporter: createDailyLogMaintenanceReporter(),
+        sweep: async (options) => {
+            const summary = await runMaintenanceSweep(options)
+            results.push(summary)
+            return summary
+        },
+    })
+    try {
+        await until(() => delays.length === 1, "activation sweep")
+        assert.equal(results[0].status, "swept")
+        callbacks[0]()
+        await until(() => delays.length === 2, "due-check inside the spacing")
+        assert.equal(results[1].status, "skipped")
+        assert.equal(results[1].reason, "debounced-precheck")
+        assert.equal(delays[1], DUE_CHECK_MS)
+        const path = join(root, SWEEP_STATE_FILENAME)
+        const state = JSON.parse(readFileSync(path, "utf8"))
+        const hours = config.snapshotRetention.sweepIntervalHours
+        state.lastCompletedAt = new Date(Date.now() - (hours + 1) * 60 * 60 * 1000).toISOString()
+        writeFileSync(path, JSON.stringify(state))
+        callbacks[1]()
+        await until(() => delays.length === 3, "due-check after the spacing")
+        assert.equal(results[2].status, "swept")
+    } finally {
+        await activation.dispose()
     }
 })
 
