@@ -389,7 +389,8 @@ const DEGRADED = { status: `bytelen-degraded-from-${QUALIFIED}`, profileId: QUAL
 /** The real process registry with its qualified profile instrumented; every other answer is the registry's own.
  * `fail` makes the full-view batch's count throw (`failAll`: every count in the profile), `delay` spends that many ms
  * of synchronous work inside it, and `calls` counts the full-view batches actually counted. */
-function instrumented(registry: any) {
+function instrumented(registry: any): { probe: { fail: boolean; failAll: boolean; delay: number; calls: number;
+    batches: { texts: string[]; value?: number }[] }; registry: any } {
     const probe = { fail: false, failAll: false, delay: 0, calls: 0, batches: [] as { texts: string[]; value?: number }[] }
     // The registry and its counters are frozen: copy each one's own members (methods bound to the original, so its
     // preparation state stays the original's) and replace only what is instrumented.
