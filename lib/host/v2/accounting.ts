@@ -16,7 +16,7 @@ import { armPostManagementBaseline, estimatePostAnchorGrowth, isAtOrBeforeAnchor
 import { prepareApplicationBaseline } from "../../tools/guarded-queue-accounting"
 import { cloneStateForValuation, ProjectionValuationError } from "../../tools/projection-queue-valuation"
 import { projectOverflow, resolveStepOverflowCounter, resolveOverflowCounterIdentity, enterOverflowPhase, type OverflowProjection } from "../../messages/overflow-protection"
-import { buildOverflowProjectionTransaction, degradedBatchTokens, degradedTokens, resolveTransactionCounter, tryCount, tryCountBatch } from "../../messages/overflow-currency"
+import { buildOverflowProjectionTransaction, degradedBatchTokens, degradedTokens, recordDegradation, resolveTransactionCounter, tryCount, tryCountBatch } from "../../messages/overflow-currency"
 import { classifyAsyncCallbacks } from "../../messages/async-task-return"
 import { buildManagementActiveView, resolveManagementActiveOutputs } from "../../messages/target-classification"
 import { deriveCurrentCompressionSnapshot } from "../../state/current-compression"
@@ -29,7 +29,7 @@ import { pendingRestorations, restoreRetirementFacts } from "./restoration-facts
 import { scopeOrderedHandoverBodies } from "./handover"
 import { canonicalCountingView, policyAnchor, transportAnchor, labelSuffix, type CountingView, type Sources } from "./canonical-counting"
 import { applicationCountingView, applicationPartition, applicationPrice, priceApplicationChange, applicationBasisAt, renderApplicationViews } from "./application-accounting"
-import { priceAppliedInputs, applicationInputPrices, restorationPricer, transitionKey, type PricedAppliedInputs, type RestorationCharge } from "./restoration-pricing"
+import { priceAppliedInputs, applicationInputPrices, markedRestoration, restorationPricer, transitionKey, type PricedAppliedInputs, type RestorationCharge } from "./restoration-pricing"
 import { readAppliedCallAccounting } from "./applied-call-restorations"
 import { readPolicyView, type RecordsSession, type PolicyBasis } from "./policy-view"
 import { mapRow, type StoredRow } from "./evidence"
@@ -425,16 +425,20 @@ export function createIcmV2Accounting(options: {
         }, policy(slot), config, logger))
         const [before, after, managementAfter = after] = rendered.map((value) => value.after)
         const inputPrices: Preparation["inputPrices"] = new Map()
+        // R-123: these pricers are non-strict and the delta is cached (repair) or stored (correction), so a failed
+        // count's bytes are marked on it.
+        const degraded: string[] = []
         const values = cuts.map((cut) => {
             const partition = applicationPartition(before, cut, after), key = inputPriceKey(cut, counter), cached = prep.inputPrices.get(key)!
             const afterInputs = applicationInputPrices(cached.values, activeInputs(pair[0]), activeInputs(pair[1]), after, counter, original.inputTransitions ?? [])
             const scope = { facts, pending: pending(slot, cut, counter), counter, reading: cut as Reading,
                 anchorMessageID: partition.anchorMessageId, covered: fullView ? null : partition.preAnchorMessageIds }
             const reading = prep.facts.reading, currentCut = reading?.assistantMessageID === cut.assistantMessageID && reading.revision === cut.revision
-            const price = (after: WithParts[]) => priceApplicationChange(policy(slot), before, after, counter, partition, restorationPricer({ ...scope, inputs: afterInputs }),
+            const price = (after: WithParts[]) => priceApplicationChange(policy(slot), before, after, counter, partition,
+                markedRestoration(restorationPricer({ ...scope, inputs: afterInputs }), degraded, "revision-price"),
                 currentCut ? readingCount(reading!) - creditAfterReading(facts, reading, counter.kind, undefined, undefined, revision,
                     enrollmentReading(facts, reading) ? "current" : "historical").pre : null,
-                { restorationBefore: restorationPricer({ ...scope, inputs: cached.values })(before) })
+                { restorationBefore: markedRestoration(restorationPricer({ ...scope, inputs: cached.values }), degraded, "revision-price")(before) })
             const priced = price(after)
             inputPrices.set(key, { ...cached, values: afterInputs })
             const delta = cut.revision === undefined ? { ...priced.delta, pre: Math.min(0, priced.delta.pre), post: priced.delta.total - Math.min(0, priced.delta.pre) } : priced.delta
@@ -444,7 +448,8 @@ export function createIcmV2Accounting(options: {
         })
         check(current)
         return { delta: { ...values[0].delta, counter: counter.kind, body: body ?? undefined, management: values[0].management,
-            inputTransitions: original.inputTransitions, scopes: values.map((value) => value.scope) }, inputPrices, before, beforeBasis: pair[0], rendered: rendered[1] }
+            inputTransitions: original.inputTransitions, scopes: values.map((value) => value.scope), ...(degraded.length ? { degraded } : {}) },
+            inputPrices, before, beforeBasis: pair[0], rendered: rendered[1] }
     }
     const reprice = async (slot: RecordsSession, prep: Preparation, shown: CountingView, counter: OverflowTokenCounter, current?: () => boolean) => {
         const reading = prep.facts.reading, facts = slot.accounting!
@@ -547,13 +552,23 @@ export function createIcmV2Accounting(options: {
         valuation.modelInputLimit ??= Infinity
         valuation.modelContextLimit ??= Infinity
         const transaction = valuation.overflowBoundEffects.transaction
+        // R-123: the degraded terms of the stored, cached or installed deltas this estimate is built from, recorded below
+        // on the valuation's copy (CP-ctx-058 §5.4), as v1 records a failed restoration count on its live transaction. An
+        // application's after-figure (`change`) records only its own counts, as before.
+        const marks = new Set<string>()
         if (transaction?.base !== null && transaction?.base !== undefined) {
-            if (view.anchorIndex >= 0) transaction.base = Math.max(0, transaction.base - credit.pre - (change?.delta.pre ?? 0))
+            if (view.anchorIndex >= 0) {
+                transaction.base = Math.max(0, transaction.base - credit.pre - (change?.delta.pre ?? 0))
+                for (const term of credit.degraded ?? []) marks.add(term)
+            }
             else if (change?.installedBase !== undefined) transaction.base = change.installedBase
         }
         valuation.overflowBoundEffects = { ...valuation.overflowBoundEffects,
             growthCharge: charge(view.messages, transaction), suppressionCharge: 0 }
         const absorbed = prep.absorbed, baseline = state.contextAwareness.postManagementBaseline
+        // A held figure stands on the HOLD its last adopted installation armed.
+        if (held && absorbed && baseline?.active && baseline.baselineCount === absorbed.adjustment.baselineCount)
+            for (const term of absorbed.degraded ?? []) marks.add(term)
         const proof = absorbed && pricedAccountingCommit(slot.accounting!, absorbed.revision, counter.kind)
         if (held && view.anchorIndex >= 0 && absorbed && baseline?.active && baseline.baselineCount === absorbed.adjustment.baselineCount &&
             absorbed.counter === counter.kind && absorbed.reading?.assistantMessageID === reading.assistantMessageID &&
@@ -600,6 +615,7 @@ export function createIcmV2Accounting(options: {
                 valuation.overflowBoundEffects.growthCharge += a.ok ? a.value : degradedTokens(transaction, "label-growth", current)
             }
         }
+        if (!change) for (const term of marks) recordDegradation(transaction, term)
         const projection = forecastView(valuation, view, counter, request, prep.fullViewRequired, view.anchorIndex)
         // CP-ctx-058 §5.4 on the reading path: a count failure in this walk is recorded on the valuation's own copy of
         // the step's transaction (`cloneStateForValuation`), never on the live ledger, and reaches the estimate, the
@@ -917,7 +933,10 @@ export function createIcmV2Accounting(options: {
         const anchor = after.messages.findLast((message) => message.info.role === "assistant")?.info
         if (!prep?.selected || !reading || !anchor) return
         const restored = delta.restoration?.after ?? 0
-        const base = Math.max(0, readingCount(reading) - creditAfterReading(slot.accounting!, reading, counter.kind, undefined, undefined, exceptRevision).pre - delta.pre)
+        const credit = creditAfterReading(slot.accounting!, reading, counter.kind, undefined, undefined, exceptRevision)
+        const base = Math.max(0, readingCount(reading) - credit.pre - delta.pre)
+        // R-123: the HOLD keeps the degraded terms of the delta and credit it is built from, for the figures built on it.
+        const degraded = [...new Set([...delta.degraded ?? [], ...credit.degraded ?? []])]
         const post = estimatePostAnchorGrowth(projected, after.messages, { active: true, baselineCount: 0,
             baselineUsagePct: 0, overflowReasoningCarry: 0, anchorMessageId: reading.assistantMessageID,
             anchorCreatedAt: prep.selected.info.time?.created ?? 0 }, new Set(), counter, true, after.anchorIndex)
@@ -929,7 +948,7 @@ export function createIcmV2Accounting(options: {
         armPostManagementBaseline(local, after.messages, adjustment.count, 0, adjustment)
         const effects = prepareApplicationBaseline({ representation: "bound-real", totalDelta: 0, preAnchorDelta: 0,
             postAnchorDelta: 0, credit: 0, perIntentSummaryAfter: new Map(), perIntentSiblingDelta: new Map(), removalGuard: adjustment }, local, after.messages, true)
-        return { anchor, adjustment: effects.removalGuard!, counter: counter.kind, reading, restoration: restored }
+        return { anchor, adjustment: effects.removalGuard!, counter: counter.kind, reading, restoration: restored, ...(degraded.length ? { degraded } : {}) }
     }
     const value = async (input: RecordApplicationValuation, observe?: (after: ApplicationCountingObservation) => void, floor = false,
         additional: readonly OverflowTokenCounter[] = [], current?: () => boolean, subject?: RecordsSession): Promise<RecordApplicationValued> => {
@@ -1308,8 +1327,11 @@ export function createIcmV2Accounting(options: {
                 const counter = { kind: body.profileId, count: (text: string) => body.count(text), countBatch: (texts: string[]) => body.countBatch(texts) }
                 await inputs(slot, prep, [prep.facts.reading], [counter], read.basis.view)
                 const view = applicationCountingView(undefined, [], read.messages, false, prep.facts.reading)
-                const charge = restoration(slot, prep, view, counter)(view.messages)
-                const count = installation(slot, view, state, { total: 0, pre: 0, post: 0, restoration: { before: charge, after: charge } }, counter, undefined, prep)
+                // R-123: priced with no step transaction and installed as the HOLD, so a failed count's bytes are marked.
+                const degraded: string[] = []
+                const charge = markedRestoration(restoration(slot, prep, view, counter), degraded, "restore-work")(view.messages)
+                const count = installation(slot, view, state, { total: 0, pre: 0, post: 0, restoration: { before: charge, after: charge },
+                    ...(degraded.length ? { degraded } : {}) }, counter, undefined, prep)
                 if (count) {
                     // The reconstructed E already absorbs all priced applications through
                     // this view. Adopt its existing HOLD/reading/restoration basis as well

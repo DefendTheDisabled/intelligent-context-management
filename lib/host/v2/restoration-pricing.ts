@@ -167,6 +167,20 @@ export function restorationPricer(scope: RestorationPricing): RestorationCharge 
     }
 }
 
+/** R-123 (CP-ctx-074 Rev 46 §2.24): `charge` priced outside any step's projection transaction, for a delta that is
+ * stored (the floor's composition), cached (the counter repair, `priceRevision`) or installed (`restoreWork`). A failed
+ * non-strict count substitutes bytes exactly as before; each term it did so for is added to `terms` as
+ * `<source>:<term>`, for the delta to carry (`AccountingDelta.degraded`) to the estimate later built from it. The
+ * transaction exists only to collect terms: `recordDegradation` reads its profile and writes its record, nothing else. */
+export function markedRestoration(charge: RestorationCharge, terms: string[], source: string): (messages: WithParts[]) => number {
+    return (messages) => {
+        const probe = { currency: { profile: null }, degradation: null } as unknown as OverflowProjectionTransaction
+        const value = charge(messages, probe)
+        for (const term of probe.degradation?.terms ?? []) if (!terms.includes(`${source}:${term}`)) terms.push(`${source}:${term}`)
+        return value
+    }
+}
+
 /** R-72. The total and raw pair remain reportable. The reading-relative pair is
  * the only pair a future projection may debit. All writers call this function. */
 export function composeReadingDelta(
