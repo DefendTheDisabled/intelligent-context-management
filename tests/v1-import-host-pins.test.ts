@@ -1,6 +1,6 @@
 // Author: Assistant-Sonnet 2026-11-08T23:26-06:00
 // ICM 3.x M3e, FX2: host-pin selection for the importer instrument (tests/instruments/icm3-m3d-host-import.ts),
-// and what the v2 importer's receipt fix (CP-ocp-106, Core 9094ae182a) changes against the default pin
+// and what the v2 importer's receipt fix (CP-ocp-106, landed as acf-main-v2 2e71d6f82a) changes against the default pin
 // (a801b90e10, the control). Every probe projects the same hand-made v1 rows through the REAL importer
 // projection at BOTH pins, in isolated Bun children, then reads them back through C0's own gates
 // (decodeRow, userOnly). The live suites skip with a stated reason when Bun, the C0 export or either host
@@ -56,8 +56,9 @@ import {
     type V2File,
 } from "./instruments/icm3-m3d-host-import"
 
-/** Core 9094ae182a: CP-ocp-106's receipt fix (branch cp106-importer; its later tip e600fe05 edits only a TUI test). */
-const PIN = "9094ae182adf037faedff9067d8f850959b8a8ad"
+/** Core 2e71d6f82a: acf-main-v2 with CP-ocp-106's receipt fix landed (a fast-forward from d449f7bc). Re-pinned from the
+ *  task-branch commit 2e71d6f82a: its importer projects all 24 window fixtures byte-identically (only `host` differs). */
+const PIN = "2e71d6f82affeae1a5ea04b6169c92b2ed7e533f"
 const PIN_SHORT = PIN.slice(0, 8)
 /** The acf-main commit whose session/content-filter-fallback.ts defines the part shapes probed below. */
 const FILTER_REF = "f92dc8607afbaf2b9d989bb2ad90d77d86de14b1"
@@ -243,13 +244,13 @@ describe("host-pin selection", { skip: noHosts }, () => {
     test("each pin has its own asset root and v2 directory, and the default pin keeps its existing names", () => {
         assert.equal(importerRoot(HOST_PIN), IMPORTER)
         assert.equal(importerRoot(HOST_PIN), join(ROOT, ".c0/m3d-importer"))
-        assert.equal(importerRoot(PIN), join(ROOT, ".c0", "m3d-importer-9094ae182a"))
+        assert.equal(importerRoot(PIN), join(ROOT, ".c0", "m3d-importer-2e71d6f82a"))
         assert.equal(v2DirName(HOST_PIN), "v2")
-        assert.equal(v2DirName(PIN), "v2-9094ae18")
+        assert.equal(v2DirName(PIN), "v2-2e71d6f8")
         const v1 = join(FIXTURES, "v1", "x.json")
         assert.equal(v2PathFor(v1), join(FIXTURES, "v2", "x.v2.json"))
         assert.equal(v2PathFor(v1, HOST_PIN), v2PathFor(v1), "the default pin is a801")
-        assert.equal(v2PathFor(v1, PIN), join(FIXTURES, "v2-9094ae18", "x.v2.json"))
+        assert.equal(v2PathFor(v1, PIN), join(FIXTURES, "v2-2e71d6f8", "x.v2.json"))
         for (const bad of ["", PIN_SHORT, PIN.toUpperCase(), `${PIN}0`, "../x"]) {
             assert.throws(() => importerRoot(bad), /full 40-hex/, JSON.stringify(bad))
             assert.throws(() => v2DirName(bad), /full 40-hex/, JSON.stringify(bad))
@@ -257,11 +258,11 @@ describe("host-pin selection", { skip: noHosts }, () => {
         const root = scratchDir("dirs")
         for (const name of [
             "v2",
-            "v2-9094ae18",
+            "v2-2e71d6f8",
             "v2-a801b90e",
             "v2-DEADBEEF",
-            "v2-9094ae1",
-            "v2-9094ae18x",
+            "v2-2e71d6f",
+            "v2-2e71d6f8x",
             "v2x",
             "v3",
             "v1",
@@ -271,7 +272,7 @@ describe("host-pin selection", { skip: noHosts }, () => {
         writeFileSync(join(root, "v2-00000000"), "a file, not a directory")
         assert.deepEqual(
             v2Dirs(root).map((dir) => basename(dir)),
-            ["v2", "v2-9094ae18", "v2-a801b90e"],
+            ["v2", "v2-2e71d6f8", "v2-a801b90e"],
         )
         assert.deepEqual(v2Dirs(join(root, "missing")), [])
     })
@@ -398,7 +399,7 @@ describe("importer projection at two host pins", { skip: live }, () => {
             for (const [name, item] of run) assert.deepEqual(item.normalized, [], name)
     })
 
-    test("(a) an ignored-only v1 message is an EMPTY synthetic row at a801 and the receipt itself at 9094: userOnly, same id and time", () => {
+    test("(a) an ignored-only v1 message is an EMPTY synthetic row at a801 and the receipt itself at 2e71: userOnly, same id and time", () => {
         const id = msgId("pin-receipt", "r1")
         const created = v1Time("pin-receipt", "r1")
         const old = message(at.a801, "pin-receipt", "r1")
@@ -458,7 +459,7 @@ describe("importer projection at two host pins", { skip: live }, () => {
 
         for (const label of ["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"]) {
             const fixed = message(at.cp106, slug, label)
-            assert.equal(marked(fixed), true, `${label}: userOnly at 9094`)
+            assert.equal(marked(fixed), true, `${label}: userOnly at 2e71`)
             assert.strictEqual(decodeRow(fixed).metadata.acf.userOnly, true, label)
             assert.equal(typeof fixed.description, "string", `${label}: has a description`)
             // control: the same v1 message at a801 is empty and unmarked
@@ -577,7 +578,7 @@ describe("importer projection at two host pins", { skip: live }, () => {
         assert.deepEqual(Object.keys(old.metadata), recoveryKeys(old))
         assert.equal(old.text, "")
         assert.equal(marked(old), false)
-        assert.deepEqual(recoveryKeys(fixed), recoveryKeys(old), "the same recovery record at 9094")
+        assert.deepEqual(recoveryKeys(fixed), recoveryKeys(old), "the same recovery record at 2e71")
         assert.equal(fixed.text, "Retry note")
         assert.equal(fixed.description, "Retry note")
         assert.deepEqual(fixed.metadata.content_filter_selection, {
@@ -610,7 +611,7 @@ describe("importer projection at two host pins", { skip: live }, () => {
         assert.equal(marked(message(at.a801, "user-shapes", "u3")), false)
     })
 
-    test("C0 reads the 9094 receipts like any stored rows: decodeRow, and a createFake bodies() that returns them in seq order", async () => {
+    test("C0 reads the 2e71 receipts like any stored rows: decodeRow, and a createFake bodies() that returns them in seq order", async () => {
         const { SESSION } = await import("../.c0/packages/core/test/acf/context/suite")
         const { createFake } = await import("../.c0/packages/core/test/acf/context/fake")
         const rows = result(at.cp106, "pin-receipt").rows.map((row) => ({
@@ -673,7 +674,7 @@ describe("importer projection at two host pins", { skip: live }, () => {
         assert.equal(wrong.failures.length, 9)
         assert.ok(
             wrong.failures.every((failure) =>
-                /written for host 9094ae18\w+, not a801b90e\w+/.test(failure),
+                /written for host 2e71d6f8\w+, not a801b90e\w+/.test(failure),
             ),
             wrong.failures[0],
         )
@@ -688,25 +689,25 @@ describe("importer projection at two host pins", { skip: live }, () => {
         mkdirSync(join(first, "v2"))
         writeFileSync(atA801, fresh.replace(PIN, HOST_PIN))
         let verdict = checkV2([atA801])
-        assert.equal(verdict.failures.length, 1, "9094's rows under a801's host record")
+        assert.equal(verdict.failures.length, 1, "2e71's rows under a801's host record")
         assert.match(verdict.failures[0], /not byte-identical/)
         writeFileSync(atA801, committed)
         assert.deepEqual(checkV2([atA801]).failures, [], "positive twin: a801's own file passes")
         writeFileSync(atPin, committed.replace(HOST_PIN, PIN))
         verdict = checkV2([atPin])
-        assert.equal(verdict.failures.length, 1, "a801's rows under 9094's host record")
+        assert.equal(verdict.failures.length, 1, "a801's rows under 2e71's host record")
         assert.match(verdict.failures[0], /not byte-identical/)
         writeFileSync(atPin, fresh)
-        assert.deepEqual(checkV2([atPin]).failures, [], "positive twin: 9094's own file passes")
+        assert.deepEqual(checkV2([atPin]).failures, [], "positive twin: 2e71's own file passes")
 
         // placement: a file belongs where its host and source put it
         writeFileSync(atA801, fresh)
-        assert.match(checkV2([atA801]).failures[0], /belongs at .*v2-9094ae18/, "9094 file in v2/")
+        assert.match(checkV2([atA801]).failures[0], /belongs at .*v2-2e71d6f8/, "2e71 file in v2/")
         writeFileSync(atPin, committed)
         assert.match(
             checkV2([atPin]).failures[0],
             /belongs at .*[\\/]v2[\\/]/,
-            "a801 file in v2-9094ae18/",
+            "a801 file in v2-2e71d6f8/",
         )
         writeFileSync(atPin, fresh)
 
@@ -747,7 +748,7 @@ describe("importer projection at two host pins", { skip: live }, () => {
         assert.match(out.stdout, /^9 v2 file\(s\) checked, 0 failure\(s\)/m)
         out = run("--check", v2, "--host", HOST_PIN)
         assert.equal(out.status, 1, "host after the paths, asserting the wrong pin")
-        assert.match(out.stderr, /written for host 9094ae18\w+, not a801b90e\w+/)
+        assert.match(out.stderr, /written for host 2e71d6f8\w+, not a801b90e\w+/)
         assert.match(out.stdout, /9 v2 file\(s\) checked, 9 failure\(s\)/)
         out = run("--check", "--host")
         assert.equal(out.status, 2)
