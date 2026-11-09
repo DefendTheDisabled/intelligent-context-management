@@ -400,7 +400,9 @@ function withSetupLock<T>(root: string, action: () => T): T {
             mkdirSync(lock)
             break
         } catch (error: any) {
-            if (error.code !== "EEXIST") throw error
+            // Windows answers EPERM (or EACCES) while another process's lock directory is still
+            // being removed (delete pending): that is the lock being busy, not a failure.
+            if (!["EEXIST", ...(process.platform === "win32" ? ["EPERM", "EACCES"] : [])].includes(error.code)) throw error
         }
         if (Date.now() > deadline)
             throw new Error(
