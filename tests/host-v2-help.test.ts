@@ -107,7 +107,8 @@ test("T-HELP: the help states 3.x's undo, sweep, compaction and switch-off behav
         "ICM replaces OpenCode's compaction in the sessions it manages, so /compact is disabled there.",
         'To use compaction instead, turn ICM off: remove every ICM plugin entry (and any auto-discovered installation), add "-icm" to a project\'s plugin list, or set "enabled": false in icm.jsonc; then restart OpenCode so it loads the change.',
         "Each managed session moves to compaction at its next use, though an unfinished reply can defer it.",
-        "If OpenCode cannot confirm the switch-off, the session stays managed and OpenCode's status notice says why.",
+        "If OpenCode cannot confirm the switch-off, the session stays managed.",
+        'Check any status notice for the cause, or restore a working ICM installation and set "enabled": false.',
         "Turning ICM back on returns the sessions it accepts at their next use.",
         "Compaction keeps earlier management recorded, and /undo back past a compaction restores it.",
     ]) {
