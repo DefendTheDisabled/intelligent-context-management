@@ -32,7 +32,7 @@ export interface ExternalManifest {
     runtime: { version: string; executable: string; sha256: string }
     files: PacketFile[]
     inPacketManifest: { path: string; sha256: string; schema: string; hostPin: string; sourceCommit: string }
-    notes: { relocation: string; dependencyInstallRecipe: string[] }
+    notes: { relocation: string; dependencyInstallRecipe: string[]; coTenancy: string }
 }
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
@@ -130,6 +130,7 @@ export function sealPacket(input: {
         notes: {
             relocation: "Plain-copy the whole directory; verify every file before loading. The packet carries its runtime dependencies (node_modules) and no OpenCode code; the host supplies @opencode/plugin.",
             dependencyInstallRecipe: [],
+            coTenancy: "H4 (owner assertions) is UNESTABLISHED: no owner manifest is supplied. An honest one needs in-process probes or a discovery channel ICM does not expose, and an all-na manifest would pass vacuously (porter guide 4.4). Source census: no conflict with SAMS 3.x, ISC v2, console or Interlink; ISC loads last. See INSTALL.md section 1.",
         },
     }
 }

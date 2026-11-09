@@ -43,6 +43,7 @@ describe("external manifest (seal and verify)", () => {
             const result = verifyPacket(root, manifest)
             assert.equal(result.files, 4)
             assert.equal(manifest.runtime.version, "1.4.2")
+    assert.match(manifest.notes.coTenancy, /H4 \(owner assertions\) is UNESTABLISHED/)
         } finally { rmSync(root, { recursive: true, force: true }) }
     })
     const broken: [string, (root: string, manifest: ExternalManifest) => void, RegExp][] = [

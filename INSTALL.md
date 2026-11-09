@@ -1,6 +1,7 @@
 # Installing the ICM 3.x packet on OpenCode v2 (acf-main-v2)
 
 Author: Partner-Opus 2026-11-09T12:33-06:00
+Edited by: Partner-Opus 2026-11-09T12:54-06:00 - the director's rulings: config-dir layer read once when it is the global file; exact converter commands; H4 skipped with its evidence; `compaction.buffer` and `!`-shell corrections; facts updated to `96c291fc` (re-pin `dc53`, C-51)
 
 For the v2 migration lead, who installs the packet (ISC 16692). Every claim cites its source. **`S`** below is this
 packet's ICM source commit: `sourceCommit` in the packet's `MANIFEST.json`. Other pins: Core acf-main-v2
@@ -12,11 +13,11 @@ ICM 2.x (v1) canonical `7e205dda`.
 | Fact | Value | Source |
 |---|---|---|
 | Minimum Core | acf-main-v2 at **`011c55d8ae`** or later: it contains Q-AT `d449f7bcef` (user-only notes) and Q-AW/Q-AX (per-hook status, separate output budget) | `git merge-base --is-ancestor d449f7bcef 011c55d8ae` (true); CP-ocp-097 v0.84 |
-| C0 contract the packet was tested against | `c0-pin.json` → `MANIFEST.json` `hostPin` (`b121056a9d` at `9675e6ae`; the re-pin to `dc53c8c2` adds Q-AW/Q-AX) | `scripts/v2/build.ts` (`hostPin`) |
+| C0 contract the packet was tested against | `c0-pin.json` → `MANIFEST.json` `hostPin`: **`dc53c8c2c5`** (Q-AW per-hook owner status, Q-AX `outputBudget`), re-pinned at `c8f15042` and in ICM common since `96c291fc` | `c0-pin.json`; `scripts/v2/build.ts` (`hostPin`) |
 | Context API | major **1**, registered without a feature list | `lib/host/v2/capability.ts:3,18-29` |
 | Runtime | Bun **1.4.2**, SHA-256 `15277C59…19CA4` (the launcher's `$OcV2Bun`) | `Start-OcV2.ps1` `$OcV2BunSha`; `scripts/v2/external-manifest.ts` |
-| ICM's Gemini separate-budget claim (C-51) | **not in `9675e6ae`**; when it lands it must run on Q-AX Core (on an older Core it leaves the 1,024-token minimum reply at the trigger) | CP-ctx-074 R-124; SAMS context-management:2791 |
-| Floor degradation mark (C-53, rpdeg2) | **not in `9675e6ae`** | CP-ctx-074 R-123 |
+| ICM's Gemini separate-budget claim (C-51) | **In the packet since `96c291fc`.** `project` answers `outputBudget: "separate"` only for first-party Gemini 3 and 2.5 on `google` whose API model ID names it. `antigravity-` routes never claim it and keep R-118's reserve (Sean's choice A, SAMS context-management:2802). It needs a Q-AX Core | `lib/shared-utils.ts` `separateOutputBudget`; `lib/host/v2/accounting.ts:684-685`; CP-ctx-074 R-124 |
+| Floor degradation mark (C-53, rpdeg2) | **not in `96c291fc`** | CP-ctx-074 R-123 |
 
 **Never pair ICM 3.x with an older Core.** ICM registers context API major 1 with no feature list
 (`capability.ts:18-29`), so a pre-`011c55d8ae` Core with API major 1 still activates it, with these losses:
@@ -25,7 +26,7 @@ ICM 2.x (v1) canonical `7e205dda`.
   still open, but the notes' text goes to the model as ordinary messages. Nothing stops it (SAMS context-management:2768;
   README *Requirements*). ICM itself falls back to toasts and warns once per activation (`lib/host/v2/activation-services.ts:198-212`).
 - **Before Q-AX (`011c55d8ae`):** Core ignores the `outputBudget: "separate"` claim, so a claimed Gemini route gets
-  the 1,024-token minimum reply at the trigger and 5,514 at recovery (CP-ctx-074 R-124). This matters once C-51 lands.
+  the 1,024-token minimum reply at the trigger and 5,514 at recovery (CP-ctx-074 R-124). C-51 is in this packet, so this applies.
 
 ## 1. The plugin entry
 
@@ -76,15 +77,33 @@ No planned co-tenant registers a context owner, edits or replaces a request mess
 
 None states an ordering requirement apart from ISC last.
 
+**H4 (owner assertions) is UNESTABLISHED: no owner manifest is supplied.** The co-tenancy harness reports it so (harness
+README:32). An honest manifest needs in-process probes registered in ICM's production code, or external scripts with
+a discovery channel ICM does not expose; an all-`{na}` manifest would pass vacuously and could not be shown failing
+against a broken variant, which the porter guide §4.4 requires. ICM's real H4 items, for a manifest if one is
+required:
+
+- **identity:** one `Activation` per load, disposed on reload;
+- **locks:** the log-sweep lock;
+- **singleton:** the process coordination holder `globalThis[Symbol.for("icm.coordination")]`, protocol 3
+  (`lib/host/coordination.ts`), which holds the log write chains, the row-index pool, cold admission and recovery
+  retention;
+- **resources:** the per-activation loopback IPC server, the maintenance due-check timer, and the tool and hook
+  registrations, each disposed with the activation;
+- **readiness:** the new activation's owner registration live after a reload.
+
+Building it is a separate slice of about 4-8 hours plus review [Est]: a probe module, six broken variants and a
+harness run through the host queue. The source census above is the evidence in its place.
+
 ## 2. Where ICM's settings live on v2
 
-Settings stay in **`icm.jsonc`**; v2 adds no OpenCode-side ICM setting. ICM reads, in order (`lib/config.ts:1498-1588,2657-2830`):
+Settings stay in **`icm.jsonc`**; v2 adds no OpenCode-side ICM setting. ICM reads, in order (`lib/config.ts:1498-1616,2685-2895`):
 
 1. **Global:** `$XDG_CONFIG_HOME/opencode/icm.jsonc`. On a launcher home that is **`<home>\config\opencode\icm.jsonc`**
    (`Start-OcV2.ps1:371-374` sets `XDG_CONFIG_HOME=<home>\config`).
 2. **Config dir:** `$OPENCODE_CONFIG_DIR/icm.jsonc`. The launcher sets `OPENCODE_CONFIG_DIR=<home>\config\opencode`,
-   **the same file**. See the known issue below.
-3. **Project:** the nearest `.opencode/icm.jsonc` walking up from the Location directory (`config.ts:1507-1519,1565-1586`).
+   **the same file**, so ICM skips this layer and reads the file once (below).
+3. **Project:** the nearest `.opencode/icm.jsonc` walking up from the Location directory (`config.ts:1507-1519,1593-1614`).
 
 Config is read at activation. Restart the service after a change.
 
@@ -98,15 +117,18 @@ Config is read at activation. Restart the service after a change.
 - Earlier mode names still run as `cyclic`, with a warning. A tool permission of `"ask"` behaves as `"allow"`
   (README *Modes*; `lib/host/v2/tools.ts:56-63`).
 
-**Known issue on launcher homes: a spurious config warning.** Because the global and config-dir paths name one file,
-ICM loads it twice. If the file contains `snapshotRetention`, `dailyLogRetention` or `memoryLimits`, ICM shows
-"ICM: Invalid project config … snapshotRetention is global config only; this configDir/project occurrence was ignored"
-once per activation, which means once per Location.
+**Launcher homes: the shared file is read once.** ICM skips the config-dir layer when it resolves to the same file as
+the global one: it compares the resolved real paths (so a junction or symlink to the global folder is the same file),
+without case on Windows (`lib/config.ts:1521-1541` `isSameConfigFile`; `:1586-1591`). Tests:
+`tests/host-v2-config-same-file.test.ts`.
 
-- The values still apply: the global pass set them.
-- Probe, with opposite arms: the shared launcher folder gives the toast with `plainDays: 3` applied; with
-  `OPENCODE_CONFIG_DIR` unset, as the v1 launcher clears it (`test-opencode-main.bat`), there is no toast.
-- The fix is ICM's: skip the config-dir layer when it is the global file.
+- Before this fix, the file was loaded twice, and a file containing `snapshotRetention`, `dailyLogRetention` or
+  `memoryLimits` produced "ICM: Invalid project config … is global config only; this configDir/project occurrence was
+  ignored" once per activation, although the values applied.
+- A different config-dir file still loads, and its global-only keys still warn. A project file's global-only keys
+  still warn.
+- ICM 2.x (v1) has the same two-layer read without this check (`lib/config.ts:1468-1491,2651-2671` @ `7e205dda`). The
+  v1 launcher clears `OPENCODE_CONFIG_DIR` (`C:\ai-work\DTD\test-home\test-opencode-main.bat:13`), so v1 does not show it.
 
 **Management tools run without a prompt.** This is the v2 half of CP-ctx-075, via S12/K-13. At activation ICM registers
 Core permission defaults `allow` (resource `*`) for `extract-distill`, `compress`, `prune` and `execute-management`
@@ -167,6 +189,9 @@ compaction fires in unmanaged sessions.
   - an agent's native shell tool (`source.type: "tool"`, with the call ID): Core passes the source and sets
     `OPENCODE_SESSION_ID`/`OPENCODE_TOOL_CALL_ID` (S3) (`packages/core/src/tool/plugin/shell.ts:320-343` @ `011c55d8ae`);
   - the user's `!` shell in that session (`source.type: "session"`) (`packages/core/src/session/shell.ts:19-25`).
+    This matches v1, which fired `shell.env` for the user's `!` shell as well as the Bash tool (v1 host `acf-main`
+    `9d75c7495e`: `packages/opencode/src/session/prompt.ts:1318-1322` and `tool/shell.ts:555-558`; ICM 2.x
+    `index.ts:208-237` @ `7e205dda` set its variables for any enrolled session; SAMS context-management:2411).
   - It prepends the packet's `bin/` to `PATH`.
 - **PTY terminals, and shells created without a source, receive nothing.** Core's `create.before` hook carries the
   source (`packages/core/src/shell.ts:300-302`).
@@ -190,10 +215,23 @@ compaction fires in unmanaged sessions.
 
 ## 5. Converting v1 sessions on switch day
 
-**The converter is not in the packet.** Run it from an ICM checkout at `S`, after
-`npm ci --ignore-scripts --legacy-peer-deps`, with Bun 1.4.2: Bun before 1.4.2 misparses ICM's TypeScript
-(`scripts/v2/build.ts:9-14`). It imports `lib/` and reads the checkout's `package.json`
-(`scripts/v2/v1-import-extract.ts:12-18,48`).
+**The converter's extractor is not in the packet; run it from an ICM checkout at `S`.** It imports `lib/` and reads the
+checkout's `package.json` (`scripts/v2/v1-import-extract.ts:12-18,48`). It needs Bun 1.4.2: Bun before 1.4.2 misparses
+ICM's TypeScript (`scripts/v2/build.ts:9-14`). It needs no build and no generated prompt files: in a fresh archive of
+the source with only `node_modules`, Bun 1.4.2 bundles it (202 modules) and runs it to its usage line.
+
+Set up the checkout once (a linked worktree of the canonical ICM repository, detached at `S`):
+
+```powershell
+$bun = "C:\ai-work\testing\runtime\bun-1.4.2\bun.exe"
+$S = (Get-Content <packet>\MANIFEST.json -Raw | ConvertFrom-Json).sourceCommit
+$wt = "C:\ai-work\DTD\_agent-worktrees\context-management\intelligent-context-management\icm3-convert\worktree"
+git -C C:\ai-work\DTD\context-management\intelligent-context-management worktree add --detach $wt $S
+Set-Location $wt
+npm ci --ignore-scripts --legacy-peer-deps
+```
+
+Remove it with `git worktree remove` when switch day is over.
 
 **Order, per session to be continued:**
 
@@ -202,13 +240,14 @@ compaction fires in unmanaged sessions.
    (`v1-import-extract.ts:2-11,33-42,56`):
 
    ```powershell
-   bun run scripts/v2/v1-import-extract.ts --session <id> `
+   & $bun run scripts/v2/v1-import-extract.ts --session <id> `
      --db C:\ai-work\DTD\test-home\share\opencode\opencode.db `
      --sidecar C:\ai-work\DTD\test-home\share\opencode\storage\plugin\icm\<id>.json `
      --out <home>\share\opencode\storage\plugin\icm\v1-import\<id>.json
    ```
 
-   `--out` above is the v2 process's default lookup path: `<XDG_DATA_HOME>\opencode\storage\plugin\icm\v1-import\`, with
+   It prints one JSON line naming the packet, the state file it used and any refusal. `--out` above is the v2
+   process's default lookup path: `<XDG_DATA_HOME>\opencode\storage\plugin\icm\v1-import\`, with
    `XDG_DATA_HOME=<home>\share` (`lib/v1-import/paths.ts`; `Start-OcV2.ps1:371`). Any other path works if passed to
    `/icm import`.
 2. **Run OpenCode's own v1 importer** (the native import). `/icm import` refuses with `no-rows` until the host has written
@@ -297,4 +336,6 @@ code and reason:
   - In assembled mode, an absolute packet directory needs `packet-manifest.json` in its parent directory, or a
     `set-bindings.json` entry naming the manifest path and its raw SHA-256, as SAMS uses (`set-files.ps1:21-37`;
     `set-bindings.json`).
-  - **No H4 owner manifest is supplied yet**, so the harness reports ICM's H4 as UNESTABLISHED (harness README:32; porter guide §4.4).
+  - **No H4 owner manifest is supplied**, so the harness reports ICM's H4 as UNESTABLISHED (harness README:32; porter
+    guide §4.4); §1 gives why and the source census in its place. The external manifest's `notes.coTenancy` says the
+    same.
