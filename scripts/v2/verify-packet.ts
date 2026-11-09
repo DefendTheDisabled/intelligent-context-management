@@ -1,11 +1,12 @@
 // Model/credential-free packet proof. This does not activate OpenCode or the plugin.
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { mkdtemp, mkdir, writeFile, readFile, cp, rename, rm } from "node:fs/promises"
-import { join, dirname, resolve } from "node:path"
+import { mkdtemp, mkdir, writeFile, readFile, readdir, cp, rename, rm } from "node:fs/promises"
+import { join, dirname, resolve, relative } from "node:path"
 import { tmpdir } from "node:os"
 import { pathToFileURL, fileURLToPath } from "node:url"
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
+import { INACTIVE_REPORT } from "../../lib/host/v2/capability"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const source = join(root, "packet/v2")
@@ -55,6 +56,59 @@ try {
         )
     }
     checks.push("all manifest sizes, SHA-256 and Git blob IDs match the copied packet")
+    // Review F-7: the packet is exactly what its manifest lists, for the claimed format and host pin, in
+    // the documented layout. OpenCode resolves a local plugin directory without a package.json through
+    // conventional root entries (host packages/plugin/src/host.ts resolve: "server", "tui", "rpc", then
+    // index); a root package.json with exports would replace that route, unchecked.
+    const pin = JSON.parse(await readFile(join(root, "c0-pin.json"), "utf8")).commit
+    assert.equal(manifest.schema, "icm-v2-packet-v2")
+    assert.equal(manifest.manifestSelfExcluded, true)
+    assert.equal(manifest.hostPin, pin, "the packet was built against this checkout's C0 pin")
+    const actual: string[] = []
+    const inventory = async (directory: string): Promise<void> => {
+        for (const entry of await readdir(directory, { withFileTypes: true })) {
+            const path = join(directory, entry.name)
+            assert.equal(entry.isSymbolicLink(), false, `packet holds a link: ${path}`)
+            if (entry.isDirectory()) await inventory(path)
+            else actual.push(relative(packet, path).replace(/\\/g, "/"))
+        }
+    }
+    await inventory(packet)
+    assert.deepEqual(
+        actual.filter((path) => path !== "MANIFEST.json").sort(),
+        manifest.files.map((entry: any) => entry.path).sort(),
+        "the packet holds exactly the files its manifest lists",
+    )
+    const rootFiles = actual.filter((path) => !path.includes("/"))
+    // Reserved names compare without case: on a case-insensitive filesystem (Windows) the host's
+    // lowercase lookup of package.json or a conventional entry reads `Package.json` or `Index.js` too.
+    assert.equal(
+        rootFiles.some((path) => path.toLowerCase() === "package.json"),
+        false,
+        "no root package.json, in any letter case: OpenCode resolves the packet's conventional root entries",
+    )
+    for (const name of ["server", "tui", "rpc", "index"])
+        assert.deepEqual(
+            rootFiles.filter((path) => path.split(".")[0].toLowerCase() === name),
+            name === "index" ? [] : [`${name}.js`],
+            `exactly one conventional root ${name} entry`,
+        )
+    checks.push(
+        `the packet holds exactly its ${manifest.files.length} listed files (format ${manifest.schema}, host pin ${pin.slice(0, 10)}); no root package.json in any letter case; one root server.js, tui.js and rpc.js, and no index entry`,
+    )
+    // The host boundary (C-23): no host package source is bundled, and the one runtime host import
+    // is the lazy acf-context capability. Bun marks each bundled module with its source path.
+    const hostImports = new Set<string>()
+    for (const entry of manifest.files.filter((file: any) => /^[^/]+\.js$/.test(file.path))) {
+        const code = await readFile(join(packet, entry.path), "utf8")
+        assert.equal(/\/\/ node_modules\/@opencode\//.test(code), false, `${entry.path} bundles host package source`)
+        for (const match of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)"(@opencode\/[^"]+)"/g)) {
+            hostImports.add(match[1])
+        }
+    }
+    assert.match(await readFile(join(packet, "server.js"), "utf8"), /\/\/ node_modules\/zod\//, "the module-path marker is present for a bundled package")
+    assert.deepEqual([...hostImports], ["@opencode/plugin/promise/acf-context"])
+    checks.push("bundles carry no host package source; the only runtime host import is @opencode/plugin/promise/acf-context")
     const counterCode = `import {createRequire} from "node:module";
         import {relative,isAbsolute} from "node:path";
         const url=${JSON.stringify(pathToFileURL(join(packet, "server.js")).href)};
@@ -131,10 +185,114 @@ try {
     checks.push(
         "packet's native platform shim and CLI ran against an owned loopback stub, v2 IDs forwarded",
     )
+    // A stock host and the packed ACF host, on the packed server.js (C-23). The host's plugin
+    // package is read at the C0 pin and packed as the host's pack step does
+    // (packages/script/src/pack.ts): TypeScript exports point at dist JavaScript, and null or
+    // workspace-only exports resolve nothing.
+    const hostRepo = process.env.ICM_HOST_REPO
+    assert.ok(hostRepo, "Set ICM_HOST_REPO to the OpenCode host repository; the packed-host check reads its plugin package at the C0 pin")
+    const show = (path: string) => execFileSync("git", ["-C", hostRepo, "show", `${pin}:${path}`], { encoding: "utf8" })
+    const hostPackage = JSON.parse(show("packages/plugin/package.json"))
+    const workspaceOnly: string[] = JSON.parse(/workspaceOnly:\s*(\[[^\]]*\])/.exec(show("packages/plugin/script/pack.ts"))![1])
+    const packedExports = Object.fromEntries(
+        Object.entries(hostPackage.exports as Record<string, string | null>).map(([key, value]) =>
+            value === null || workspaceOnly.includes(key)
+                ? [key, null]
+                : /\.tsx?$/.test(value)
+                  ? [key, { import: value.replace("./src/", "./dist/").replace(/\.tsx?$/, ".js") }]
+                  : [key, value],
+        ),
+    )
+    const hostPlugin = join(scratch, "node_modules", "@opencode", "plugin")
+    await mkdir(join(hostPlugin, "dist", "promise"), { recursive: true })
+    await writeFile(
+        join(hostPlugin, "package.json"),
+        JSON.stringify({ name: hostPackage.name, version: hostPackage.version, type: "module", exports: packedExports }),
+    )
+    const probeCode = (arm: string) => `const { default: plugin } = await import(${JSON.stringify(pathToFileURL(join(packet, "server.js")).href)});
+        const warnings = []; console.warn = (message) => warnings.push(String(message));
+        let registered = 0, rpcCalls = 0, rpcLive = 0, hookAttempts = 0; const rpcDefinitions = [];
+        // Review F-9: count every registration and its disposal, so a retained one is measured, not assumed.
+        const base = { location: { directory: ${JSON.stringify(scratch)} },
+            rpc: { register: async (definition) => { rpcCalls++; rpcLive++; rpcDefinitions.push(JSON.stringify(definition)); let open = true;
+                return { events: { emit: async () => {} }, dispose: async () => { if (open) { open = false; rpcLive-- } } } } },
+            tool: { transform: () => { hookAttempts++; throw new Error("no tools") } },
+            session: { hook: () => { hookAttempts++; throw new Error("no session hooks") } },
+            shell: { hook: () => { hookAttempts++; throw new Error("no shell hook") } } };
+        if (${JSON.stringify(arm)} === "stock") {
+            const cleanup = await plugin.setup(base); await cleanup();
+            console.log(JSON.stringify({ warnings, registered, rpcCalls, rpcLive, hookAttempts, rpcDefinitions }));
+        } else {
+            let error;
+            try {
+                const cleanup = await plugin.setup({ ...base, context: { register: async () => {
+                    registered++; return { dispose: async () => {} } } } });
+                await cleanup?.();
+            } catch (caught) { error = { code: caught?.code, message: String(caught?.message ?? caught).slice(0, 300) } }
+            console.log(JSON.stringify({ reached: globalThis.__icmPackedCapability === true, registered, error }));
+        }`
+    async function probe(arm: string) {
+        return run(probeCode(arm))
+    }
+    async function run(script: string) {
+        const child = Bun.spawn([process.execPath, "-e", script], { cwd: scratch, env, stdout: "pipe", stderr: "pipe" })
+        const stdout = new Response(child.stdout).text(),
+            stderr = new Response(child.stderr).text()
+        const code = await child.exited
+        assert.equal(code, 0, await stderr)
+        return JSON.parse((await stdout).trim().split("\n").at(-1)!)
+    }
+    const missing = /ERR_MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED|Cannot find module/
+    const stock = await probe("stock")
+    // The one legitimate registration is the report's temporary RPC carrier, disposed before setup returns.
+    const { rpcDefinitions, ...census } = stock
+    assert.deepEqual(census, { warnings: [INACTIVE_REPORT], registered: 0, rpcCalls: 1, rpcLive: 0, hookAttempts: 0 })
+    checks.push(
+        "stock host (no context subsystem): the packed server reports ICM inactive; its only registration, the report's RPC carrier, is disposed, and it attempts no tool, session or shell hook",
+    )
+    // Review F-8: the packed TUI and RPC entries load in a fresh process, and the server, TUI and RPC
+    // entries carry one RPC definition. The TUI subscribes, shows its own Location's events and disposes.
+    const entry = (name: string) => JSON.stringify(pathToFileURL(join(packet, name)).href)
+    const tuiCode = `const rpcModule = await import(${entry("rpc.js")}); const tui = (await import(${entry("tui.js")})).default;
+        const directory = ${JSON.stringify(scratch)}; const shown = [], alerts = [], offs = []; const handlers = new Map(); let definition;
+        const dispose = tui.setup({ location: { directory },
+            client: { rpc(value) { definition = value; return { events: { on(name, handler) { handlers.set(name, handler); return () => offs.push(name) } } } } },
+            ui: { toast: { show(input) { shown.push(input.message) } }, dialog: { alert: async (input) => { alerts.push(input.message) } } } });
+        handlers.get("toast")({ data: { directory, sessionID: "s", message: "toast here", variant: "warning" } });
+        handlers.get("toast")({ data: { directory: directory + "-other", sessionID: "s", message: "toast elsewhere" } });
+        handlers.get("report")({ data: { directory, sessionID: "s", text: "notice here", kind: "notice" } });
+        handlers.get("report")({ data: { directory, sessionID: "s", text: "command here", kind: "command" } });
+        await Promise.resolve(); dispose();
+        console.log(JSON.stringify({ id: tui.id, rpcId: rpcModule.default.id, sameExport: rpcModule.default === rpcModule.ICM_RPC,
+            rpc: JSON.stringify(rpcModule.default), tuiDefinition: JSON.stringify(definition), subscribed: [...handlers.keys()].sort(),
+            shown, alerts, offs: offs.sort() }));`
+    const tui = await run(tuiCode)
+    assert.deepEqual(
+        { id: tui.id, rpcId: tui.rpcId, sameExport: tui.sameExport, subscribed: tui.subscribed, shown: tui.shown, alerts: tui.alerts, offs: tui.offs },
+        { id: "icm", rpcId: "icm", sameExport: true, subscribed: ["report", "toast"], shown: ["toast here", "notice here"], alerts: ["command here"], offs: ["report", "toast"] },
+    )
+    assert.equal(tui.tuiDefinition, tui.rpc, "the TUI subscribes with the RPC entry's definition")
+    assert.deepEqual(rpcDefinitions, [tui.rpc], "the server registers the RPC entry's definition")
+    checks.push(
+        "packed tui.js and rpc.js load in a fresh process; server, TUI and RPC entries carry one RPC definition; the TUI shows its Location's toast, notice and command events, ignores another's, and unsubscribes on disposal",
+    )
+    const absent = await probe("acf")
+    assert.equal(absent.reached, false)
+    assert.ok(absent.error && missing.test(`${absent.error.code} ${absent.error.message}`), JSON.stringify(absent))
+    await writeFile(
+        join(hostPlugin, "dist", "promise", "acf-context.js"),
+        "globalThis.__icmPackedCapability = true\nexport const lineage = () => undefined\nexport const applies = () => false\nexport const contains = () => false\n",
+    )
+    const packed = await probe("acf")
+    assert.equal(packed.reached, true, JSON.stringify(packed))
+    assert.ok(!packed.error || !missing.test(`${packed.error.code} ${packed.error.message}`), JSON.stringify(packed))
+    checks.push(
+        `packed ACF host (plugin package at ${pin.slice(0, 10)}, packed exports): the bare acf-context import resolves to dist/promise/acf-context.js; without that file it fails as missing`,
+    )
     await writeFile(
         join(root, "packet/verification.json"),
         JSON.stringify(
-            { checks, counter: JSON.parse(positive.stdout), liveOpenCode: false, providerCalls: 0 },
+            { checks, counter: JSON.parse(positive.stdout), sourceCommit: manifest.sourceCommit, sourceDirty: manifest.sourceDirty, liveOpenCode: false, providerCalls: 0 },
             null,
             2,
         ) + "\n",

@@ -291,11 +291,16 @@ describe("CP-ctx-058 L6c — §5.6 population (e): the bound-fingerprint domain 
         // ⚠ THE LIVENESS CONTROL, AND IT IS LOAD-BEARING RATHER THAN DECORATIVE. Every "preserved"
         // assertion below is also satisfied by a writer that never ran, because the file would then
         // still hold the OLD bytes and the old digests would of course still be in them. So a
-        // distinctive value is put on the restored state first: it must be ABSENT from the bytes
-        // before the save and PRESENT after, which no no-op can produce.
+        // distinctive value is put on the restored state first: the stored counter must NOT hold it
+        // before the save and MUST after, which no no-op can produce. The premise reads the field,
+        // not the whole file: a short number searched in the bytes can occur by chance inside a
+        // millisecond timestamp or a hex digest (a four-digit sentinel did, once, in a Full run).
+        const SENTINEL = 987_654_321
         const before = await readFile(path, "utf8")
-        assert.ok(!before.includes("4242"), "PREMISE: the sentinel value is not already in the bytes")
-        ;(f.state.stats as any).manageTokenCounter = 4242
+        const storedBefore = JSON.parse(before).session.stats.manageTokenCounter
+        assert.equal(typeof storedBefore, "number", "PREMISE: the old sidecar stores the counter the sentinel replaces")
+        assert.notEqual(storedBefore, SENTINEL, "PREMISE: the stored counter is not already the sentinel")
+        ;(f.state.stats as any).manageTokenCounter = SENTINEL
 
         assert.equal(await saveSessionState(f.state, f.logger, f.raw), true)
         const afterBytes = await readFile(path, "utf8")
@@ -303,7 +308,7 @@ describe("CP-ctx-058 L6c — §5.6 population (e): the bound-fingerprint domain 
         const rewritten = JSON.parse(afterBytes)
         assert.equal(
             rewritten.session.stats.manageTokenCounter,
-            4242,
+            SENTINEL,
             "CONTROL: and the bytes came from the RESTORED state, not from the old file",
         )
         assert.equal(
