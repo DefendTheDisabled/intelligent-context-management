@@ -324,3 +324,95 @@ for (const times of [1, 2]) test(`AC-8 the deferred write refused ${times} time(
         assert.equal(io.unbounded, 2, "the race-free case's whole-session reads, no more")
     } finally { await h.close() }
 })
+
+// AC-9 (review F1). An undo deletes rows, and by author cascade the commits and records they authored, and still moves
+// the revision: absence of a newer record stamp is no proof that only state-only commits intervened. A placeholder plan
+// must never land over a staging input whose application an undo removed: (a) with the undo's lifecycle invalidation
+// delivered while the plan reads its head, (b) delivered only after the plan's write (the evidence check alone must
+// refuse the rebase), and (c) an invalidation that changes nothing in Core (the generation fence alone must hold it).
+const AP_SUMMARY = "Independently retained findings and rationale. ".repeat(80)
+async function undoScene() {
+    const h = await createA3Fixture()
+    await h.prepare("msg_review_warm"); await h.complete("msg_review_warm", 10100)
+    h.state().contextAwareness.managementPhaseActive = true
+    await h.stage(AP_SUMMARY)
+    assert.match(String(await h.execute()), /^Executed: 1 op/)
+    await h.complete("msg_execute", 10200, [a3Tool("call_execute", "done", "execute-management", {})])
+    const snapshot = structuredClone(h.core.drive.snapshot())
+    const executeSeq = snapshot.rows.find((row: any) => row.message.id === "msg_execute")!.seq
+    assert.ok(snapshot.entries.some((entry: any) => entry.record.kind === "carrier"), "the application's product")
+    assert.ok(!snapshot.entries.some((entry: any) => entry.record.meta?.kind === "applied-call"), "applied with placeholders off")
+    await h.close()
+    const g = await createA3Fixture({ snapshot, change })
+    const cold = await g.prepare("msg_review_cold")
+    await settle(g)
+    await g.complete("msg_review_cold", 10300)
+    assert.ok(g.runtime.appliedCalls.status(g.sid).ready, "a placeholder plan is ready")
+    // Hold the ready plan's metadata head read (the second unbounded metadata view of the next preparation).
+    let entered!: () => void, release: () => void = () => {}, reads = 0
+    const atRead = new Promise<void>((done) => { entered = done }), held = new Promise<void>((done) => { release = done })
+    g.faults.view = async (...args: any[]) => {
+        if (!args[1].bodies && args[1].boundary === undefined && ++reads === 2) { entered(); await held }
+        return (g.core.domain.view as any)(...args)
+    }
+    const facts = { ...cold.f, revision: g.core.drive.snapshot().revision, reading: await g.reading() }
+    const pending = Promise.resolve(g.runtime.owner.registration.hooks.preRender(facts))
+    await Promise.race([atRead, pending.then(() => { throw new Error(`never reached the ready head read (${reads})`) })])
+    const heads = async () => (await g.core.domain.view(g.sid, { presented: false, bodies: true })).records
+        .filter((entry: any) => !entry.retired && !entry.masked && entry.meta?.kind === "applied-call")
+    const stage = async () => JSON.stringify((await g.core.domain.bodies(g.sid, undefined, { presented: true, boundary: cold.f.model }))
+        .find((row: any) => row.id === "msg_stage"))
+    return { g, executeSeq, pending, release: () => release(), heads, stage }
+}
+const rawStage = async (s: Awaited<ReturnType<typeof undoScene>>) => {
+    const shown = await s.stage()
+    assert.ok(shown.includes(AP_SUMMARY.trim().slice(0, 60)), "the staging input is presented raw")
+    assert.ok(!shown.includes("placeholder stub"), "no placeholder over an undone application")
+}
+
+test("AC-9a an undo delivered while the plan reads its head leaves the staging input raw", async () => {
+    const s = await undoScene()
+    try {
+        // The optional branch already took the ready plan into a local, so `status().ready` cannot show delivery: spy on it.
+        const reconciler = s.g.runtime.appliedCalls as any, invalidate = reconciler.invalidate, seen: string[] = []
+        reconciler.invalidate = (...args: any[]) => { seen.push(args[1]); return invalidate.apply(reconciler, args) }
+        try { await s.g.core.drive.revert(s.executeSeq) } finally { reconciler.invalidate = invalidate }
+        assert.ok(seen.includes("revert"), "the undo's lifecycle event was delivered during the read")
+        s.release(); await s.pending; await settle(s.g)
+        assert.equal((await s.heads()).length, 0)
+        await rawStage(s)
+        await s.g.prepare("msg_review_after"); await settle(s.g); await s.g.complete("msg_review_after", 10400)
+        assert.equal((await s.heads()).length, 0); await rawStage(s)
+        assert.equal(failed(s.g), 0)
+    } finally { s.release(); await s.g.close() }
+})
+
+test("AC-9b an undo whose lifecycle event arrives after the plan's write still lands no placeholder", async () => {
+    const s = await undoScene()
+    const reconciler = s.g.runtime.appliedCalls as any, invalidate = reconciler.invalidate, late: any[][] = []
+    try {
+        reconciler.invalidate = (...args: any[]) => { late.push(args) }
+        await s.g.core.drive.revert(s.executeSeq)
+        assert.ok(late.some((args) => args[1] === "revert"), "the undo's event is held back, so the plan's generation is unchanged")
+        s.release(); await s.pending; await settle(s.g)
+        assert.equal((await s.heads()).length, 0, "the deleted commit refuses the rebase; Core refuses the old base")
+        reconciler.invalidate = invalidate
+        for (const args of late) invalidate.apply(reconciler, args)
+        await s.g.prepare("msg_review_after"); await settle(s.g); await s.g.complete("msg_review_after", 10400)
+        assert.equal((await s.heads()).length, 0); await rawStage(s)
+    } finally { reconciler.invalidate = invalidate; s.release(); await s.g.close() }
+})
+
+test("AC-9c a plan invalidated while it reads its head is not written; the next plan lands", async () => {
+    const s = await undoScene()
+    try {
+        s.g.runtime.appliedCalls.invalidate(s.g.sid, "reconcile") // changes nothing in Core
+        s.release(); await s.pending; await settle(s.g)
+        assert.equal((await s.heads()).length, 0, "the invalidated plan was not written")
+        await s.g.prepare("msg_review_after"); await settle(s.g); await s.g.complete("msg_review_after", 10400)
+        const after = await s.heads()
+        assert.equal(after.length, 1, "planned again and landed")
+        assert.ok(JSON.stringify((after[0].record as any).value).includes("placeholder stub"))
+        assert.equal(races(s.g), 0); assert.equal(failed(s.g), 0)
+    } finally { s.release(); await s.g.close() }
+})
