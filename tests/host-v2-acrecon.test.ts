@@ -12,6 +12,13 @@ import { createExecuteTool } from "../lib/tools/execute"
 import { appliedSummaryPlaceholder } from "../lib/messages/active-representation"
 import { createA3Fixture, model as a3Model, tool as a3Tool, type A3Fixture } from "./host-v2-a3-phaseb-fixture"
 import { accepted, fixture, importSource } from "./v1-import-lifetime-helpers"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { SESSION, facts as coreFacts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
+import { createAppliedCallReconciler } from "../lib/host/v2/applied-calls"
+import { defaultConfig } from "../lib/config"
+import { createIcmV2SessionState } from "../lib/host/v2/session-state"
+import { createSessionState } from "../lib/state/state"
 
 const change = (config: any) => { config.tools.settings.appliedCallPlaceholders = true }
 const OLD = "[Applied as block b1; summary text omitted]"
@@ -415,4 +422,64 @@ test("AC-9c a plan invalidated while it reads its head is not written; the next 
         assert.ok(JSON.stringify((after[0].record as any).value).includes("placeholder stub"))
         assert.equal(races(s.g), 0); assert.equal(failed(s.g), 0)
     } finally { s.release(); await s.g.close() }
+})
+
+// AC-10 (review round 2, from Associate-GPT ses_e3f77c554ffe's probe). Authorship does not follow revision order: the
+// application is authored by its own row (4), and a later state-only commit by the newest settled row (3, after Core
+// reopened row 4). An undo of row 4 deletes the application's commit while the plan's base commit survives, so only
+// the count of commits at or before the base shows it; a latest-commit-survives proof would rebase and land a stub.
+test("AC-10 a ready plan whose earlier application an undo deleted is not rebased, though its base commit survives", async () => {
+    const product = "Applied evidence must remain supported by its own surviving application. ".repeat(80)
+    const input = { targets: [{ id: "msg0001-body12", distillation: product }] }
+    const call = (id: string, name: string, args = {}) => ({ type: "tool", id, name,
+        state: { status: "completed", input: args, content: [{ type: "text", text: "done" }] }, time: { created: 1, completed: 2 } })
+    const row = (seq: number, id: string, type: string, extra: any = {}) => ({ seq, message: decodeRow({ id, type,
+        time: { created: seq, ...(type === "assistant" ? { completed: seq + 1 } : {}) },
+        ...(type === "assistant" ? { agent: "build", model: coreFacts().model, content: [] } : {}), ...extra } as any) })
+    const core: any = createFake([
+        row(1, "msg_user", "user", { text: "goal" }),
+        row(2, "msg_body", "assistant", { content: [call("call_body", "read")] }),
+        row(3, "msg_stage", "assistant", { content: [call("call_stage", "extract-distill", input)] }),
+        row(4, "msg_execute", "assistant", { content: [call("call_execute", "execute-management")] }),
+    ] as any, { sessionID: SESSION } as any)
+    const delayed: any[] = []
+    await core.domain.register({ ...FOUNDATION_OWNER, labels: null, owns: () => true,
+        hooks: { ...FOUNDATION_OWNER.hooks, lifecycle: async (event: any) => { delayed.push(event) } } })
+    await core.drive.enroll(coreFacts())
+    const initial = await core.domain.view(SESSION, { presented: false })
+    const applied = await core.domain.commit(SESSION, { base: initial.revision,
+        author: { kind: "tool-call", messageID: "msg_execute", callID: "call_execute" }, records: [{
+            id: "acrecon_product", kind: "replace", field: "tool.output", target: { messageID: "msg_body", callID: "call_body" }, value: product,
+            meta: { v: 2, kind: "tool", source: "extract-distill", form: "extract-distill", authored: { seq: 3, callId: "call_stage" } },
+        }] })
+    assert.ok(applied.ok)
+    core.drive.reopen("msg_execute") // Step.Started's abandoned-row behaviour: the newest settled row is now msg_stage.
+    const stateWrite = await core.domain.commit(SESSION, { base: applied.revision, author: { kind: "preparation" }, records: [], state: { version: 1, blob: {} } })
+    assert.ok(stateWrite.ok)
+    const planned = await core.domain.view(SESSION, { presented: false, bodies: true })
+    assert.equal(planned.commits.find((c: any) => c.revision === applied.revision).authorSeq, 4)
+    assert.equal(planned.commits.find((c: any) => c.revision === stateWrite.revision).authorSeq, 3)
+    const jobs: Promise<void>[] = [], attempts: any[] = []
+    const domain = { ...core.domain, commit: async (sid: any, batch: any) => { const result = await core.domain.commit(sid, batch); attempts.push({ batch, result }); return result } }
+    const slot: any = createIcmV2SessionState(); slot.policy = createSessionState(); slot.policy.sessionId = SESSION
+    const driver = createAppliedCallReconciler({ core: domain, config: structuredClone(defaultConfig),
+        select: () => ({ counter: { kind: "acrecon-characters", count: (s: string) => s.length, countBatch: (ss: string[]) => ss.join(" ").length }, suppressed: new Set<number>() }),
+        track: (job: Promise<void>) => jobs.push(job), restored() {}, log() {}, warn() {} } as any)
+    const drain = async () => { for (let i = 0; i < jobs.length; i++) await jobs[i] }
+    try {
+        await driver.preRender(coreFacts(planned.revision), slot); await drain()
+        assert.ok(driver.status(SESSION).ready, "a placeholder plan is ready")
+        await core.drive.revert(4)
+        assert.ok(delayed.some((event) => event.type === "revert"), "the undo's event is not given to the reconciler")
+        const reverted = await core.domain.view(SESSION, { presented: false, bodies: true })
+        assert.ok(reverted.commits.some((c: any) => c.revision === planned.revision), "the plan's base commit survives")
+        assert.equal(reverted.commits.filter((c: any) => c.revision <= planned.revision).length, planned.commits.length - 1)
+        assert.equal(reverted.records.length, 0, "the earlier application is gone and leaves no record stamp")
+        await driver.preRender(coreFacts(reverted.revision), slot); await drain()
+        const final = await core.domain.view(SESSION, { presented: false, bodies: true })
+        assert.equal(final.records.filter((r: any) => !r.retired && !r.masked && r.meta?.kind === "applied-call").length, 0)
+        assert.equal(attempts.filter((a) => a.result.ok && a.batch.records.some((r: any) => r.meta?.kind === "applied-call")).length, 0)
+        const presented = await core.domain.bodies(SESSION, undefined, { presented: true, boundary: coreFacts().model })
+        assert.ok(JSON.stringify(presented.find((r: any) => r.id === "msg_stage")).includes(product), "the staging input is presented raw")
+    } finally { driver.dispose() }
 })
