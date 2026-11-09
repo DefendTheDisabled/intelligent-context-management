@@ -1,5 +1,6 @@
 # Changelog
 
+Edited by: Partner-Opus 2026-11-09T01:18-06:00 - ICM 3.x section (M3f): OpenCode 2.x ownership, compaction replacement, the packet, v1 resume (with M3e's imported receipts), instruction refresh, receipts in chat, v2 log maintenance, memoryLimits, synchronous owns, zod 4.6.7 and the README refresh.
 Edited by: Partner-Opus 2026-11-07T14:17-06:00 - record CP-ctx-081 ICM 3.x snapshot header, allowlist redaction and reader commands (branch candidate, not merged).
 Edited by: Principal-Opus 2026-10-29T14:41-05:00 — record CP-ctx-079 (its entry was omitted when it landed with CP-ctx-077 at `92e6c4f`).
 Edited by: Partner-GPT 2026-10-26T05:14-05:00 — CP-ctx-077 Revision 6: counter-checked input forms, exact startup restoration charge and audit fixes; not deployed.
@@ -37,6 +38,28 @@ All notable changes to ICM (Intelligent Context Management) are documented in th
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ICM does not yet use semantic versioning — entries are organized by session date.
+
+---
+
+## [3.x — Unreleased] ICM 3.x for OpenCode 2.x
+
+Not published or deployed. Built and validated under CP-ctx-074; the ICM 2.x line for OpenCode v1 continues separately.
+
+### Added
+- **ICM 3.x on OpenCode 2.x (`acf-main-v2`)**: ICM registers once per Location as the context-management owner through Core's context subsystem (CP-ocp-097, context API major 1) and keeps its management policy and accounting. Core stores ICM's records and owner state and presents the managed view. On stock OpenCode 2.x ICM reports itself inactive and registers nothing.
+- **ICM replaces native compaction in the sessions it manages**: `/compact` answers "/compact is disabled while a context-management plugin is active." Removing ICM's plugin entry, a project `"-icm"` directive or `"enabled": false` hands sessions to native compaction at their next use; enabling ICM again returns them. Subagents named in `disabledAgents` use native compaction.
+- **The packet** (`scripts/v2/build.ts`, `scripts/v2/verify-packet.ts`): a self-contained build in `packet/v2`, installed by naming its directory in the global configuration. It carries no OpenCode source, and its one runtime OpenCode import is the context-subsystem module. Verification checks the manifest, loads the packet on a stock host (inactive report) and on a packed ACF host, and records `packet/verification.json`. Building needs Bun 1.4.2 or later; the packet runs on Bun 1.3.14.
+- **Resuming v1 sessions**: `scripts/v2/v1-import-extract.ts` extracts a v1 session's ICM state into a packet. `/icm import` dry-runs it, reporting numbered losses, and `/icm import --apply` converts the session; the import must come before ICM's first write in that session. Tested on state format 7 from the builds of October 3 to November 8, 2026; older state files convert best effort, labelled so. With an OpenCode importer carrying CP-ocp-106, v1's receipts arrive as user-only notes; the converter excludes them as ICM's view does and refuses by name (`receipt-anchor`) a v1 block or output anchored at one. Not yet qualified on a real host with OpenCode's importer.
+- **Instruction refresh**: `execute-management` takes an optional `refreshInstructions` argument on OpenCode builds with `session.refreshInstructions` (CP-ctx-080).
+- **Receipts in chat**: management receipts, `/icm` output and ICM's user-facing warnings are user-only chat notes where OpenCode has `session.note` (CP-ocp-097 Q-AT, acf-main-v2 `d449f7bcef` or later). Elsewhere they are toasts and dialogs, with one warning per activation. A session that holds notes must stay on a note-aware OpenCode: an older build sends the notes' text to the model. Roll back only with fresh sessions or sessions without notes.
+- **Log maintenance on OpenCode 2.x**: each activation sweeps when it starts and re-checks while running. Failures go to ICM's base daily log, `daily/<UTC date>.log`, whether or not `debug` is on; `icm-cmd log-sweep --status` names that destination.
+- **`memoryLimits`** (global config only): `rowIndexPoolBytes` and `recoveryRetentionBytes`, limits on ICM's estimated retained bytes (not on the process's memory), each `"auto"` (1.25% of RAM, clamped to 256 MiB–2 GiB) or a byte count.
+
+### Changed
+- **`owns` answers synchronously** from Core's parentage facts: a configured-disabled name declines only a subagent; a primary with that name stays managed.
+- **`/icm help`** states 3.x's undo, compaction replacement, switch-off and `/icm import`.
+- **zod 4.1.8 → 4.6.7**, past GHSA-mrhx-c7xc-m3w5 (high: memory exhaustion validating oversized constrained collections). Tool-argument descriptions now reach the model through zod's own Standard JSON Schema; the separate `toolInput` wrapper is removed.
+- **README**: 3.x requirements, packet installation, the v1 converter, and current modes, thresholds, tools, commands and owner hooks. The earlier line's `performance-plus-cache`-style modes, activation/nudge/performance-cap thresholds, manageable-items list and DCP always-on recipe are removed from the documentation; the old mode names still run as `cyclic`, with a warning.
 
 ---
 

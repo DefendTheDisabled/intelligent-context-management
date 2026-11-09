@@ -6,6 +6,12 @@ import { fileURLToPath } from "node:url"
 import { ARCHIVE_READER_FILES } from "../../lib/log-maintenance/_codegen/reader.generated"
 import { copyRuntimeAssets } from "../copy-runtime-assets.mjs"
 
+// Bun before 1.4.2 misparses ICM's TypeScript `declare?.(...)` calls ("Unexpected }"). The bundle it
+// produces is plain JavaScript and runs on the host's Bun 1.3.14; only building needs the newer Bun.
+const [major, minor, patch] = Bun.version.split(".").map(Number)
+if (major < 1 || (major === 1 && (minor < 4 || (minor === 4 && patch < 2)))) {
+    throw new Error(`Build the packet with Bun 1.4.2 or later; this is Bun ${Bun.version}. The built packet runs on Bun 1.3.14.`)
+}
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const packet = join(root, "packet/v2")
 // Requalify the current source assets, not a possibly stale dist. Only this
@@ -43,8 +49,10 @@ const result = await Bun.build({
     external: [
         "effect",
         "effect/*",
-        // Only plugin/effect are supplied by the host's runtime loader. Public
-        // value schemas (notably @opencode/ai/schema/messages) must be bundled.
+        // The host's loader supplies plugin/effect. ICM imports every other host package
+        // (@opencode/ai, @opencode/schema) as types only, so the bundle carries no host source;
+        // its one runtime host import, @opencode/plugin/promise/acf-context, stays external and
+        // lazy. verify-packet.ts checks that boundary and the import against the packed host.
         "@opencode/plugin",
         "@opencode/plugin/*",
         "@opentui/*",
@@ -129,15 +137,12 @@ await walk(packet)
 const git = (...args: string[]) =>
     execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim()
 const manifest = {
-    schema: "icm-v2-packet-v1",
+    // v2: no bundled host schema to record (the former runtimeSchema hashed a private path the
+    // published @opencode/ai does not ship); the host pin is the C0 contract ICM is tested against.
+    schema: "icm-v2-packet-v2",
     sourceCommit: git("rev-parse", "HEAD"),
     sourceDirty: git("status", "--porcelain", "--untracked-files=normal") !== "",
-    hostPin: "f4570e46c9ea5344c3cfab5b2e9df99a6180afd6",
-    runtimeSchema: {
-        sourcePin: "f4570e46c9ea5344c3cfab5b2e9df99a6180afd6",
-        sourcePath: "packages/ai/src/schema/messages.ts",
-        preparedSHA256: createHash("sha256").update(await readFile(join(root, "node_modules/@opencode/ai/src/schema/messages.ts"))).digest("hex"),
-    },
+    hostPin: JSON.parse(await readFile(join(root, "c0-pin.json"), "utf8")).commit,
     bun: Bun.version,
     manifestSelfExcluded: true,
     files,
