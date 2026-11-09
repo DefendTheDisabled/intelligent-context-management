@@ -1,4 +1,5 @@
 // Author: Partner-Opus 2026-11-08T19:08-06:00
+// Edited by: Associate-Opus (ses_e4058fb7fffeeU7gba4KIKLJ0K) 2026-11-09T04:05-06:00 - by-design heading covers re-encodings of what v1 presents
 /**
  * CP-ctx-074 §2.15 (M3d): `/icm import [--apply] [<packet path>]`. A dry run by default: it
  * reports what would convert and every numbered residual loss, and writes nothing. `--apply`
@@ -13,6 +14,7 @@ import type { OrdinaryCounterRegistry } from "../../accounting/ordinary-body-cou
 import { v1ImportPacketPath } from "../../v1-import/paths"
 import type { V1ImportResidual } from "../../v1-import/packet"
 import { importV1Session, type IcmImportFacts, type IcmImportReport } from "./import"
+import { IMPORT_USAGE, quoteImportPath } from "./import-arguments"
 import type { ContextDomain } from "./owner-contract"
 
 export interface IcmImportCommandOptions {
@@ -31,8 +33,7 @@ export function createIcmImportCommand(options: IcmImportCommandOptions) {
     return async (sessionID: string, args: readonly string[]): Promise<string> => {
         const apply = args.includes("--apply")
         const rest = args.filter((arg) => arg !== "--apply")
-        if (rest.length > 1 || rest.some((arg) => arg.startsWith("--")))
-            return "Usage: /icm import [--apply] [<packet path>]. Without --apply it is a dry run and changes nothing."
+        if (rest.length > 1 || rest.some((arg) => arg === "" || arg.startsWith("--"))) return IMPORT_USAGE
         const path = rest[0] ?? v1ImportPacketPath(sessionID)
         let packet: unknown
         try {
@@ -89,11 +90,13 @@ export function formatImportReport(report: IcmImportReport, path: string): strin
     lines.push(losses.length ? "RESIDUAL LOSSES (for your decision):" : "Residual losses: none.")
     losses.forEach((item, index) => lines.push(`  ${index + 1}. ${describe(item)}`))
     if (designed.length) {
-        lines.push("By design (v1 would do the same on restart):")
+        // Not losses: v1 itself presents the same after a restart, or the item only re-encodes what
+        // v1 presents (a historical v6 record in the current exact form).
+        lines.push("By design (what v1 presents is unchanged):")
         for (const item of designed) lines.push(`  - ${describe(item)}`)
     }
     if (report.status === "dry-run" && !losses.length)
-        lines.push(`To convert: /icm import --apply${path ? ` ${path}` : ""}`)
+        lines.push(`To convert: /icm import --apply${path ? ` ${quoteImportPath(path)}` : ""}`)
     else if (report.status === "dry-run")
         lines.push("Review the losses before converting; --apply accepts them for this session.")
     return lines.join("\n")

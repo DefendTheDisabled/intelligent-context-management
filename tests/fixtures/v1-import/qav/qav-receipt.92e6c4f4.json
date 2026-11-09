@@ -1,0 +1,159 @@
+{
+  "format": "icm.v1-import-fixture/1",
+  "scenario": "qav-receipt",
+  "pin": "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e",
+  "persistedVersion": 7,
+  "generator": "tests/fixtures/v1-import/qav/generate-qav.ts",
+  "session": {
+    "id": "ses_v1fx_q15",
+    "parentID": null,
+    "agent": "build",
+    "title": "Synthetic v1 import fixture q15"
+  },
+  "rows": {
+    "message": [
+      {
+        "id": "msg_v1fx_q15_0001",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562460000,
+        "time_updated": 1792562460000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1792562460000},\"agent\":\"build\",\"model\":{\"providerID\":\"openai\",\"modelID\":\"gpt-5.5\"}}"
+      },
+      {
+        "id": "msg_v1fx_q15_0002",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562520000,
+        "time_updated": 1792562550000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792562520000,\"completed\":1792562550000},\"parentID\":\"msg_v1fx_q15_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":12000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_q15_0003",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562580000,
+        "time_updated": 1792562610000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792562580000,\"completed\":1792562610000},\"parentID\":\"msg_v1fx_q15_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":12500,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      },
+      {
+        "id": "msg_v1fx_q15_0004",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562640000,
+        "time_updated": 1792562647000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792562640000},\"parentID\":\"msg_v1fx_q15_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "msg_v1fx_q15_0005",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562700000,
+        "time_updated": 1792562700000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1792562700000},\"agent\":\"build\",\"model\":{\"providerID\":\"openai\",\"modelID\":\"gpt-5.5\"}}"
+      }
+    ],
+    "part": [
+      {
+        "id": "prt_v1fx_q15_0001_01",
+        "message_id": "msg_v1fx_q15_0001",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562460000,
+        "time_updated": 1792562460000,
+        "data": "{\"type\":\"text\",\"text\":\"Synthetic task: read the receipt-settle modules.\"}"
+      },
+      {
+        "id": "prt_v1fx_q15_0002_01",
+        "message_id": "msg_v1fx_q15_0002",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562520000,
+        "time_updated": 1792562520000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_q15_0002_02",
+        "message_id": "msg_v1fx_q15_0002",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562520100,
+        "time_updated": 1792562520100,
+        "data": "{\"type\":\"text\",\"text\":\"Reading the receipt-settle module.\",\"time\":{\"start\":1792562520100,\"end\":1792562520150}}"
+      },
+      {
+        "id": "prt_v1fx_q15_0002_03",
+        "message_id": "msg_v1fx_q15_0002",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562523000,
+        "time_updated": 1792562523000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000203q15v1fx\",\"tool\":\"read\",\"state\":{\"status\":\"completed\",\"input\":{\"filePath\":\"/synthetic/project/src/rsettle-one.ts\"},\"output\":\"rsettle-one line 01: synthetic file content.\\nrsettle-one line 02: synthetic file content.\\nrsettle-one line 03: synthetic file content.\\nrsettle-one line 04: synthetic file content.\\nrsettle-one line 05: synthetic file content.\\nrsettle-one line 06: synthetic file content.\\nrsettle-one line 07: synthetic file content.\\nrsettle-one line 08: synthetic file content.\\nrsettle-one line 09: synthetic file content.\\nrsettle-one line 10: synthetic file content.\\nrsettle-one line 11: synthetic file content.\\nrsettle-one line 12: synthetic file content.\\nrsettle-one line 13: synthetic file content.\\nrsettle-one line 14: synthetic file content.\\nrsettle-one line 15: synthetic file content.\\nrsettle-one line 16: synthetic file content.\",\"title\":\"src/rsettle-one.ts\",\"metadata\":{},\"time\":{\"start\":1792562523000,\"end\":1792562523500}}}"
+      },
+      {
+        "id": "prt_v1fx_q15_0002_04",
+        "message_id": "msg_v1fx_q15_0002",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562550000,
+        "time_updated": 1792562550000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":12000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_q15_0003_01",
+        "message_id": "msg_v1fx_q15_0003",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562580000,
+        "time_updated": 1792562580000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_q15_0003_02",
+        "message_id": "msg_v1fx_q15_0003",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562580100,
+        "time_updated": 1792562580100,
+        "data": "{\"type\":\"text\",\"text\":\"rsettle-one parses.\",\"time\":{\"start\":1792562580100,\"end\":1792562580150}}"
+      },
+      {
+        "id": "prt_v1fx_q15_0003_03",
+        "message_id": "msg_v1fx_q15_0003",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562610000,
+        "time_updated": 1792562610000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"stop\",\"cost\":0,\"tokens\":{\"input\":12500,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_q15_0004_01",
+        "message_id": "msg_v1fx_q15_0004",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562640000,
+        "time_updated": 1792562640000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_q15_0004_02",
+        "message_id": "msg_v1fx_q15_0004",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562640100,
+        "time_updated": 1792562640100,
+        "data": "{\"type\":\"text\",\"text\":\"Reading the second receipt-settle module, then\",\"time\":{\"start\":1792562640100,\"end\":1792562640150}}"
+      },
+      {
+        "id": "prt_v1fx_q15_0005_01",
+        "message_id": "msg_v1fx_q15_0005",
+        "session_id": "ses_v1fx_q15",
+        "time_created": 1792562700000,
+        "time_updated": 1792562700000,
+        "data": "{\"type\":\"text\",\"text\":\"ICM receipt (synthetic): the queued work was discarded when the turn stopped.\",\"ignored\":true}"
+      }
+    ]
+  },
+  "sidecar": "{\n  \"persistedVersion\": 7,\n  \"outputRepresentationAuthority\": \"journal\",\n  \"graph\": {\n    \"records\": [],\n    \"outputs\": {\n      \"outputRepresentationAuthority\": \"journal\",\n      \"revisions\": {},\n      \"unresolvedLegacyOutputBaselines\": []\n    },\n    \"nextCompressBlockId\": 1,\n    \"legacyCompressedMessageIds\": []\n  },\n  \"session\": {\n    \"isSubAgent\": false,\n    \"agentName\": \"build\",\n    \"overflowWithheldCallIds\": [],\n    \"overflowWithheldOutputs\": {},\n    \"overflowWithheldRegionKeys\": [],\n    \"overflowWithheldRegions\": {},\n    \"stats\": {\n      \"manageTokenCounter\": 0,\n      \"totalManageTokens\": 0,\n      \"counterEpoch\": \"ordinary-delta:v1:[\\\"openai\\\",\\\"api:gpt-5.5\\\",\\\"o200kBaseLiteral\\\",\\\"o200k-base-literal-v1\\\",\\\"package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e\\\",\\\"structure-v3-guarded-reasoning\\\",\\\"none\\\"]\",\n      \"epochTotals\": {\n        \"ordinary-delta:v1:[\\\"openai\\\",\\\"api:gpt-5.5\\\",\\\"o200kBaseLiteral\\\",\\\"o200k-base-literal-v1\\\",\\\"package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e\\\",\\\"structure-v3-guarded-reasoning\\\",\\\"none\\\"]\": {\n          \"manageTokenCounter\": 0,\n          \"totalManageTokens\": 0\n        }\n      }\n    },\n    \"ordinaryCounterEpoch\": \"ordinary-delta:v1:[\\\"openai\\\",\\\"api:gpt-5.5\\\",\\\"o200kBaseLiteral\\\",\\\"o200k-base-literal-v1\\\",\\\"package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e\\\",\\\"structure-v3-guarded-reasoning\\\",\\\"none\\\"]\",\n    \"acceptedReadingBinding\": {\n      \"sessionId\": \"ses_v1fx_q15\",\n      \"reading\": {\n        \"messageId\": \"msg_v1fx_q15_0003\",\n        \"timeCreated\": 1792562580000,\n        \"stepFinishPartId\": \"prt_v1fx_q15_0003_03\"\n      },\n      \"identity\": {\n        \"providerId\": \"openai\",\n        \"modelId\": \"gpt-5.5\",\n        \"apiModelId\": \"gpt-5.5\"\n      }\n    },\n    \"contextAwareness\": {\n      \"usableCapacity\": 250000,\n      \"activated\": true,\n      \"criticalActive\": false,\n      \"managementPhaseActive\": false,\n      \"managementCycleCount\": 0,\n      \"lastManagementTimestamp\": null\n    },\n    \"checkpointEpoch\": 0,\n    \"resetCount\": 0,\n    \"capacityManagementOccurred\": false,\n    \"initManagementUsedThisEpoch\": false,\n    \"resetNoticeShown\": false,\n    \"lastUpdated\": \"2026-10-21T06:05:45.000Z\",\n    \"manage\": {\n      \"regionRevisions\": {},\n      \"regionEvidence\": {}\n    }\n  }\n}",
+  "oracle": {
+    "refs": {
+      "msg_v1fx_q15_0001": "msg0000",
+      "msg_v1fx_q15_0002": "msg0001",
+      "msg_v1fx_q15_0003": "msg0002",
+      "msg_v1fx_q15_0004": "msg0003",
+      "msg_v1fx_q15_0005": "msg0004"
+    },
+    "activeBlockIds": [],
+    "omittedMessageIds": [],
+    "activeManagedOutputs": {},
+    "notes": "Q-AV S15 qav-receipt: a cut-off assistant turn whose only later row is an ignored-only receipt. msg_v1fx_q15_0004 is cut off after msg_v1fx_q15_0002; its only later row is an ignored-only receipt; no v1 record"
+  },
+  "qav": {
+    "cutOff": "msg_v1fx_q15_0004"
+  }
+}

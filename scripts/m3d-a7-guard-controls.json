@@ -1,0 +1,90 @@
+[
+  {
+    "id": "A7F1-stamp-only-while-import-commit-survives",
+    "file": "lib/host/v2/records/read.ts",
+    "from": "if (commit?.authorKind === \"tool-call\" || executor !== undefined) {",
+    "to": "if (commit?.authorKind === \"tool-call\" || (commit?.authorKind === \"import\" && executor !== undefined)) {",
+    "tests": [
+      "tests/v1-import-a7-delta.test.ts"
+    ],
+    "pattern": "prefix fork before the import commit",
+    "expect": "killed"
+  },
+  {
+    "id": "A7F1-revert-collapses-to-request-tail",
+    "file": "lib/host/v2/records/read.ts",
+    "from": "if (commit?.authorKind === \"tool-call\" || executor !== undefined) {",
+    "to": "if (commit?.authorKind === \"tool-call\" || (commit !== undefined && executor !== undefined)) {",
+    "tests": [
+      "tests/v1-import-a7-delta.test.ts"
+    ],
+    "pattern": "suffix revert of the import commit",
+    "expect": "killed"
+  },
+  {
+    "id": "A7F2-no-source-admission",
+    "file": "lib/host/v2/import.ts",
+    "from": "        admitSource(packet)",
+    "to": "        void admitSource",
+    "tests": [
+      "tests/v1-import-a7-delta.test.ts"
+    ],
+    "pattern": "the changed record with its old fingerprint is refused",
+    "expect": "killed"
+  },
+  {
+    "id": "A7F2-graph-not-admitted",
+    "file": "lib/host/v2/import.ts",
+    "from": "        if (packet.graph !== null)",
+    "to": "        if (false)",
+    "tests": [
+      "tests/v1-import-a7-delta.test.ts"
+    ],
+    "pattern": "removal: the unchanged packet applies",
+    "expect": "killed"
+  },
+  {
+    "id": "A7F3-regions-not-admitted",
+    "file": "lib/host/v2/import.ts",
+    "from": "        validateRegionGraphShape(packet.regions.evidence, packet.regions.revisions)",
+    "to": "        void validateRegionGraphShape",
+    "tests": [
+      "tests/v1-import-a7-delta.test.ts"
+    ],
+    "pattern": "region list that is not a list",
+    "expect": "killed"
+  },
+  {
+    "id": "A7F4-dispatcher-whitespace-split",
+    "file": "lib/hooks.ts",
+    "from": "                const importArgs = splitImportArguments(remainder)",
+    "to": "                const importArgs: string[] | undefined = _subArgs",
+    "tests": [
+      "tests/v1-import-a7-delta.test.ts"
+    ],
+    "pattern": "the dispatcher passes the quoted path whole",
+    "expect": "killed"
+  },
+  {
+    "id": "A7F4-apply-line-unquoted",
+    "file": "lib/host/v2/import-command.ts",
+    "from": "        lines.push(`To convert: /icm import --apply${path ? ` ${quoteImportPath(path)}` : \"\"}`)",
+    "to": "        lines.push(`To convert: /icm import --apply${path ? ` ${path}` : \"\"}`)",
+    "tests": [
+      "tests/v1-import-a7-delta.test.ts"
+    ],
+    "pattern": "dry run's --apply line is a command",
+    "expect": "killed"
+  },
+  {
+    "id": "A7F4-open-quote-accepted",
+    "file": "lib/host/v2/import-arguments.ts",
+    "from": "            if (close < 0) return undefined",
+    "to": "            if (close < 0) return [text]",
+    "tests": [
+      "tests/v1-import-a7-delta.test.ts"
+    ],
+    "pattern": "an open quote, two paths or an empty path is Usage",
+    "expect": "killed"
+  }
+]
