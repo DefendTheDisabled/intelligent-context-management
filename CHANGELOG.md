@@ -59,7 +59,6 @@ Not published or deployed. Built and validated under CP-ctx-074; the ICM 2.x lin
 - **`owns` answers synchronously** from Core's parentage facts: a configured-disabled name declines only a subagent; a primary with that name stays managed.
 - **`/icm help`** states 3.x's undo, compaction replacement, switch-off and `/icm import`.
 - **zod 4.1.8 → 4.6.7**, past GHSA-mrhx-c7xc-m3w5 (high: memory exhaustion validating oversized constrained collections). Tool-argument descriptions now reach the model through zod's own Standard JSON Schema; the separate `toolInput` wrapper is removed.
-- **TUI development pins follow the host**: `@opentui/core` and `@opentui/solid` 0.8.0, `solid-js` 1.9.17. They are development dependencies only and do not ship.
 - **README**: 3.x requirements, packet installation, the v1 converter, and current modes, thresholds, tools, commands and owner hooks. The earlier line's `performance-plus-cache`-style modes, activation/nudge/performance-cap thresholds, manageable-items list and DCP always-on recipe are removed from the documentation; the old mode names still run as `cyclic`, with a warning.
 
 ---

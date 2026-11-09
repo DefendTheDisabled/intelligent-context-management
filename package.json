@@ -76,8 +76,8 @@
         "@opencode/plugin": "2.2.5",
         "@opencode/schema": "2.2.5",
         "@opencode/ai": "2.2.5",
-        "@opentui/core": "0.8.0",
-        "@opentui/solid": "0.8.0",
+        "@opentui/core": "0.6.8",
+        "@opentui/solid": "0.6.8",
         "@standard-schema/spec": "1.1.0",
         "@stryker-mutator/core": "^9.6.1",
         "@stryker-mutator/typescript-checker": "^9.6.1",
@@ -93,13 +93,13 @@
         "knip": "^6.14.2",
         "madge": "^8.0.0",
         "prettier": "^3.8.1",
-        "solid-js": "1.9.17",
+        "solid-js": "1.9.15",
         "ts-morph": "^28.0.0",
         "tsx": "^4.21.0",
         "typescript": "^5.9.3"
     },
     "overrides": {
-        "solid-js": "1.9.17"
+        "solid-js": "1.9.15"
     },
     "files": [
         "dist/",
