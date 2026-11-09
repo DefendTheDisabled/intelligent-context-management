@@ -173,7 +173,12 @@ function policyLine(config: PluginConfig, snapshotPlainDays: number | null): str
     )
 }
 
-function resultLines(summary: SweepSummary, elapsedMs: number): string[] {
+/** Where failure lines go: OpenCode's host log on v1 (CP-ctx-079); the reporter names v2's. */
+function deliveryName(destination: string | undefined): string {
+    return destination === undefined ? "host-log" : "failure-report"
+}
+
+function resultLines(summary: SweepSummary, elapsedMs: number, destination?: string): string[] {
     const lines = [
         `Done in ${formatAge(elapsedMs)}.`,
         snapshotLine(summary),
@@ -188,12 +193,12 @@ function resultLines(summary: SweepSummary, elapsedMs: number): string[] {
         lines.push(
             summary.stateSaved
                 ? `${summary.failures} failure(s); the first is recorded as lastError in .sweep-state.json (icm-cmd log-sweep --status shows it).`
-                : `${summary.failures} failure(s); host-log delivery was attempted (see --status for delivery failures).`,
+                : `${summary.failures} failure(s); ${deliveryName(destination)} delivery was attempted (see --status for delivery failures).`,
         )
     }
     if (!summary.stateSaved) {
         lines.push(
-            "Warning: this result could not be saved to .sweep-state.json (host-log delivery was attempted); this process's --status reports the save/delivery failure. The next automatic sweep is not deferred by it.",
+            `Warning: this result could not be saved to .sweep-state.json (${deliveryName(destination)} delivery was attempted); this process's --status reports the save/delivery failure. The next automatic sweep is not deferred by it.`,
         )
     }
     if (summary.backpressureActive) {
@@ -230,6 +235,8 @@ export interface LogSweepOptions {
     /** Required for a run; never defaults to raw console output. */
     channel?: (line: string) => void
     reportingFailure?: () => string | undefined
+    /** Where `channel` delivers, named by --status and run results. Absent: OpenCode's host log (v1). */
+    reportingDestination?: string
     /** Test seam: the sweeper's own hooks. */
     hooks?: SweepHooks
 }
@@ -239,6 +246,7 @@ async function statusReport(
     config: PluginConfig,
     clock: () => Date,
     deliveryFailure?: string,
+    destination?: string,
 ): Promise<CommandResult> {
     const now = clock()
     const lock = await readSweepLockOwner(logRoot, now)
@@ -249,8 +257,14 @@ async function statusReport(
         loadDetail = detail
     })
     const lines = [`ICM log sweep status (log root ${logRoot})`]
+    if (destination !== undefined)
+        lines.push(`Maintenance failures are reported to ${destination}; each line contains [ICM log-maintenance].`)
     if (deliveryFailure !== undefined)
-        lines.push(`Host-log delivery failed in this process: ${deliveryFailure}`)
+        lines.push(
+            destination === undefined
+                ? `Host-log delivery failed in this process: ${deliveryFailure}`
+                : `Failure-report delivery failed in this process: ${deliveryFailure}`,
+        )
 
     if (lock.kind === "owner" && lock.live) {
         const who = lock.pid === process.pid ? "this OpenCode process" : `process ${lock.pid}`
@@ -354,7 +368,13 @@ export async function handleLogSweep(options: LogSweepOptions): Promise<CommandR
         logRoot = root.path
     }
     if (parsed.mode === "status")
-        return statusReport(logRoot, options.config, clock, options.reportingFailure?.())
+        return statusReport(
+            logRoot,
+            options.config,
+            clock,
+            options.reportingFailure?.(),
+            options.reportingDestination,
+        )
 
     if (inFlight !== null) {
         const lines = [
@@ -502,7 +522,7 @@ export async function handleLogSweep(options: LogSweepOptions): Promise<CommandR
     }
     return {
         success: true,
-        message: [...header, ...resultLines(summary, clock().getTime() - startedAt.getTime())].join(
+        message: [...header, ...resultLines(summary, clock().getTime() - startedAt.getTime(), options.reportingDestination)].join(
             "\n",
         ),
     }
