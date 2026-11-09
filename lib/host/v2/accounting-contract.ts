@@ -1,5 +1,5 @@
 import type { LLMRequest } from "@opencode/ai/effect"
-import type { WithParts, ActiveRepresentationTable } from "../../state/types"
+import type { WithParts, ActiveRepresentationTable, OverflowCountDegradation } from "../../state/types"
 import type { ActiveOutputResolver } from "../../state/output-authority-candidate-render"
 import type { OverflowProjection } from "../../messages/overflow-protection"
 import type { OverflowTokenCounter } from "../../token-utils"
@@ -24,6 +24,9 @@ export interface AccountingRequestData {
     readonly view?: CountingView
     readonly figure?: number
     readonly projection?: OverflowProjection | null
+    /** CP-ctx-058 §5.4: a whole count's degradation (status, original P, affected terms), when a term of it failed and
+     * took byte length; `null` for a successful whole count, absent on the reading path (F-3 review 1). */
+    readonly degradation?: OverflowCountDegradation | null
     readonly canWithhold: (partID: string) => boolean
     /** Cost fix D3 B4: whether this frame's own preparation was established with its reading selected, so
      * a staged queue applied on it (tier zero) installs against this request's accounting basis. Accounting

@@ -14,6 +14,8 @@
  * below it; the test records that and would compare against any figure v1 did compute.
  *
  * Author: Associate-Opus (ses_e4053463affeDRXrIqiHftlXB1) 2026-11-09T04:03-06:00
+ * Edited by: Associate-Opus (ses_e4053463affeDRXrIqiHftlXB1) 2026-11-09T05:41-06:00 — review fixes: §5.4 degradation
+ * provenance, the qualified whole count's estimate gate, one count past the waiting share, and the quote fallback.
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
@@ -35,6 +37,8 @@ import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch"
 import { buildOverflowProjectionTransaction } from "../lib/messages/overflow-currency"
 import { markIcmHookStart } from "../lib/host/v2/state-commit"
 import { readPolicyView } from "../lib/host/v2/policy-view"
+import { stageOperation } from "../lib/state/staged-queue"
+import { buildQueuedProjectionLines } from "../lib/tools/queue-result"
 import type { ContextDomain } from "../lib/host/v2/owner-contract"
 
 const ROOT = join(import.meta.dirname, "..")
@@ -327,6 +331,11 @@ test("F-3 control: an unqualified route keeps its declared incumbent for the who
     assert.equal(frame.view.anchorIndex, -1)
     assert.equal(frame.counter.kind, "bytelen", "an unknown non-Claude route's incumbent")
     assert.equal(t.slot.policy!.nextRequestEstimate?.currency, "bytelen")
+    // Review 2's gate is scoped to a QUALIFIED whole count: this incumbent estimate's gate stays as it was, open.
+    assert.equal(activeOrdinaryCounter(t.slot.policy!).profileId, LEGACY_BODY_PROFILE_ID, "PREMISE: E legacy, P bytelen")
+    assert.equal(t.slot.policy!.nextRequestEstimate?.requiresPValuation, false)
+    assert.equal(await t.accounting.policyFigure(SESSION, request([t.a, t.b, t.r])) !== null, true)
+    assert.equal(t.slot.policy!.nextRequestEstimate?.requiresPValuation, false, "and at policyFigure")
 })
 
 test("F-3 control: the reading path keeps its bound P; under a legacy HOLD it is not the whole-request currency", async () => {
@@ -367,4 +376,206 @@ test("F-3 builder: a whole-request transaction takes Q from an empty base, recor
         heldLegacy: false, outgoingProfile: null, base: 0, outgoing })
     assert.equal(derived.origin, "ordinary-epoch")
     assert.deepEqual(derived.currency.profile, q, "P = E for an ordinary-derived base")
+})
+
+// ---------------------------------------------------------------------------------------------------------------
+// Review fixes (Associate-GPT, outer b2cba6ed): degradation provenance, the estimate gate, one count past the share.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** A system header that opens exactly one batch: the full view's (system parts lead its joined texts). */
+const HEADER = "F-3 review full-view header"
+const DEGRADED = { status: `bytelen-degraded-from-${QUALIFIED}`, profileId: QUALIFIED, terms: ["post-reading-growth"], droppedCandidates: [] }
+
+/** The real process registry with its qualified profile instrumented; every other answer is the registry's own.
+ * `fail` makes the full-view batch's count throw (`failAll`: every count in the profile), `delay` spends that many ms
+ * of synchronous work inside it, and `calls` counts the full-view batches actually counted. */
+function instrumented(registry: any) {
+    const probe = { fail: false, failAll: false, delay: 0, calls: 0, batches: [] as { texts: string[]; value?: number }[] }
+    // The registry and its counters are frozen: copy each one's own members (methods bound to the original, so its
+    // preparation state stays the original's) and replace only what is instrumented.
+    const copy = (target: any, replace: Record<string, unknown>) => Object.freeze(Object.fromEntries(Reflect.ownKeys(target).map((key) => {
+        const value = target[key]
+        return [key, key in replace ? replace[key as string] : typeof value === "function" ? value.bind(target) : value]
+    })))
+    const wrap = (resolved: any) => copy(resolved, {
+        countBatch: (texts: string[]) => {
+            if (probe.failAll) throw new Error("F-3 injected qualified count failure")
+            if (texts[0] !== HEADER) return resolved.countBatch(texts)
+            probe.calls++
+            const end = performance.now() + probe.delay
+            while (performance.now() < end) { /* synchronous tokenizer work */ }
+            const batch: { texts: string[]; value?: number } = { texts: [...texts] }
+            probe.batches.push(batch)
+            if (probe.fail) throw new Error("F-3 injected qualified count failure")
+            return batch.value = resolved.countBatch(texts)
+        },
+        count: (text: string) => {
+            if (probe.failAll) throw new Error("F-3 injected qualified count failure")
+            return resolved.count(text)
+        },
+    })
+    return { probe, registry: copy(registry, {
+        resolveDescriptor: (descriptor: any, ...rest: any[]) => {
+            const resolved = registry.resolveDescriptor(descriptor, ...rest)
+            return resolved && descriptor?.profileId === QUALIFIED ? wrap(resolved) : resolved
+        },
+    }) }
+}
+/** The kernel fixture after an unqualified-route reading (E legacy), with the instrumented registry, switching to Claude. */
+async function legacyThenClaude(body = "review evidence ".repeat(300)) {
+    const t = await setup({ tokens: usage(400) }, body)
+    const { probe, registry } = instrumented(await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger }))
+    t.slot.policy!.ordinaryCounters = registry
+    assert.equal(activeOrdinaryCounter(t.slot.policy!).profileId, LEGACY_BODY_PROFILE_ID, "PREMISE: E is legacy")
+    const claude = { ...t.f, model: CLAUDE, apiModelID: CLAUDE.id }
+    const sent = request([t.a, t.b, t.r], HEADER)
+    const input = { ...claude, reading: undefined, assistantMessageID: id("next"), attempt: 0, request: sent, sources: t.sources }
+    return { ...t, probe, claude, sent, input }
+}
+const lastProjectionLog = (logs: Array<{ message: string; data: any }>) => logs.filter((entry) => entry.message === "Overflow projection").at(-1)?.data
+
+test("F-3 review 1: a failed qualified whole count keeps its §5.4 provenance in the frame, the estimate and the debug log", async () => {
+    const utok = await loadClaudeUtokV5OpusCounter()
+    const h = await createA3Fixture({ model: CLAUDE })
+    try {
+        for (const input of contentRows(3000, utok)) h.append({ ...input, time: { created: (h.core.drive.snapshot().clock + 1) * 100,
+            completed: (h.core.drive.snapshot().clock + 1) * 100 + 1 } })
+        const { probe, registry } = instrumented(h.state().ordinaryCounters)
+        h.state().ordinaryCounters = registry
+        const mutate = (request: any) => { request.system = [{ type: "text", text: HEADER }]; request.tools = [] }
+        // HEALTHY ARM.
+        const healthy = await h.prepare("msg_f3_degrade", 0, { reading: null, mutate })
+        const good = h.services.accounting.getFrame(h.sid)!, goodBatch = probe.batches.at(-1)!
+        assert.ok(goodBatch?.value !== undefined, "PREMISE: the instrumented qualified counter counted the full view")
+        assert.equal(good.counter.kind, QUALIFIED)
+        assert.ok(!good.degradation, "a successful count records no degradation")
+        assert.equal(h.state().nextRequestEstimate?.currency, QUALIFIED)
+        assert.equal(h.state().nextRequestEstimate?.degradation, undefined)
+        const goodLog = lastProjectionLog(h.logs)
+        assert.equal(goodLog?.overflowTokenizer, QUALIFIED, "PREMISE: the debug producer saw this projection")
+        assert.equal(goodLog?.overflowDegradation, undefined)
+        // FAILING ARM: the same request, the full-view batch's qualified count throws.
+        probe.fail = true
+        const failed = await h.prepare("msg_f3_degrade", 1, { reading: null, mutate })
+        const bad = h.services.accounting.getFrame(h.sid)!, badBatch = probe.batches.at(-1)!
+        assert.deepEqual(badBatch.texts, goodBatch.texts, "PREMISE: the same batch")
+        // The fallback amount: byte length for the failed term only, structural allowances kept (§5.4 growth row).
+        const structural = good.projection!.components.postReadingGrowth - goodBatch.value!
+        assert.equal(bad.projection!.components.postReadingGrowth, Buffer.byteLength(badBatch.texts.join(" "), "utf8") + structural)
+        assert.ok(failed.projection.figure > healthy.projection.figure, "bytes over-charge the failed term")
+        // ...and its provenance reaches every consumer: the frame, the estimate, the debug log.
+        assert.deepEqual(bad.degradation, DEGRADED)
+        const estimate = h.state().nextRequestEstimate!
+        assert.equal(estimate.count, failed.projection.figure)
+        assert.equal(estimate.currency, DEGRADED.status, "no number from bytes is reported solely as the qualified profile")
+        assert.deepEqual(estimate.degradation, DEGRADED)
+        assert.equal(estimate.requiresPValuation, true, "a byte-substituted figure withholds its after amount")
+        assert.deepEqual(lastProjectionLog(h.logs)?.overflowDegradation, DEGRADED)
+        // A later healthy count is not left carrying the failure.
+        probe.fail = false
+        await h.prepare("msg_f3_degrade", 2, { reading: null, mutate })
+        assert.ok(!h.services.accounting.getFrame(h.sid)!.degradation)
+        assert.equal(h.state().nextRequestEstimate?.currency, QUALIFIED)
+    } finally { await h.close() }
+})
+
+test("F-3 review 1: survival's failed whole count reports its degradation and writes nothing to the live policy", async () => {
+    const BIG = 60_000
+    const t = await setup({ tokens: usage(BIG) }, "survival evidence row ".repeat(BIG / 4))
+    const { probe, registry } = instrumented(await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger }))
+    t.slot.policy!.ordinaryCounters = registry
+    const h = hold()
+    const context: ContextDomain = { ...t.fake.domain, view: async (...args) => {
+        await h.pass(typeof args[1].boundary === "object" && (args[1].boundary as any)?.id === CLAUDE.id)
+        return t.fake.domain.view(...args)
+    } }
+    const accounting = createIcmV2Accounting({ context, getSlot: () => t.slot, config: t.config, logger })
+    await accounting.preRender(t.f)
+    const live = t.slot.policy!.overflowBoundEffects.transaction
+    assert.ok(live, "PREMISE: the previous request's reading bound a live transaction")
+    const claude = { ...t.f, model: CLAUDE, apiModelID: CLAUDE.id }
+    h.arm()
+    const preparing = accounting.preRender(claude)
+    await h.inside
+    const input = { ...claude, assistantMessageID: id("switch"), attempt: 0, request: request([t.a, t.b, t.r], HEADER), sources: t.sources }
+    markIcmHookStart(input, performance.now() - 60) // past project's waiting share: counted whole (survival)
+    probe.fail = true
+    await accounting.project(input)
+    const frame = accounting.getFrame(SESSION)!, estimate = t.slot.policy!.nextRequestEstimate
+    // Before the held preparation publishes: the live policy is still the previous request's.
+    assert.equal(t.slot.policy!.overflowBoundEffects.transaction, live, "survival binds nothing to the live policy")
+    assert.equal(live!.degradation, null, "the live transaction gains no degradation from survival's count")
+    assert.ok(!t.slot.policy!.countedProjectionBasisIds.has(QUALIFIED), "nor any projection-basis use")
+    h.release(); await preparing
+    assert.equal(probe.calls, 1, "survival counted the request once")
+    assert.deepEqual(frame.degradation, DEGRADED)
+    assert.equal(estimate?.currency, DEGRADED.status)
+    assert.deepEqual(estimate?.degradation, DEGRADED)
+})
+
+test("F-3 review 2: a qualified whole count's estimate carries its own gate at both estimate sites; the queue report follows", async () => {
+    // P != E: the kernel fixture's E is legacy; R-88 on Claude counts in Q.
+    const t = await legacyThenClaude()
+    await t.accounting.preRender({ ...t.claude, reading: undefined })
+    await t.accounting.project(t.input)
+    const policy = t.slot.policy!
+    assert.equal(t.accounting.getFrame(SESSION)!.view.anchorIndex, -1, "PREMISE: R-88")
+    assert.deepEqual([policy.nextRequestEstimate?.currency, policy.nextRequestEstimate?.requiresPValuation], [QUALIFIED, true], "project: P = Q != E")
+    stageOperation(policy, { tool: "prune", callIDs: ["call_body"], plannedDelta: 200, origins: new Map() } as any)
+    const currently = /^Currently: ~\d+% \(~[\d.]+K before model input limit\)\.$/
+    const projected = /^Projected after execution: ~\d+% \(~[\d.]+K before model input limit\) — currently ~\d+%\.$/
+    let lines = buildQueuedProjectionLines(policy, t.config)
+    assert.equal(lines[0], "Queue: 1 operation, ~200 planned.")
+    assert.match(lines[1], currently, "E's plan is not subtracted from the P figure")
+    assert.equal(await t.accounting.policyFigure(SESSION, t.sent) !== null, true)
+    assert.deepEqual([policy.nextRequestEstimate?.currency, policy.nextRequestEstimate?.requiresPValuation], [QUALIFIED, true], "policyFigure: the same gate")
+    lines = buildQueuedProjectionLines(policy, t.config)
+    assert.match(lines[1], currently)
+    // P = E: the A3 fixture's retained epoch is the same qualified profile.
+    const utok = await loadClaudeUtokV5OpusCounter()
+    const h = await createA3Fixture({ model: CLAUDE })
+    try {
+        for (const input of contentRows(3000, utok)) h.append({ ...input, time: { created: (h.core.drive.snapshot().clock + 1) * 100,
+            completed: (h.core.drive.snapshot().clock + 1) * 100 + 1 } })
+        const step = await h.prepare("msg_f3_gate", 0, { reading: null })
+        assert.equal(activeOrdinaryCounter(h.state()).profileId, QUALIFIED, "PREMISE: E = Q")
+        assert.deepEqual([h.state().nextRequestEstimate?.currency, h.state().nextRequestEstimate?.requiresPValuation], [QUALIFIED, false], "project: P = E")
+        stageOperation(h.state(), { tool: "prune", callIDs: ["call_f3_0"], plannedDelta: 200, origins: new Map() } as any)
+        assert.match(buildQueuedProjectionLines(h.state(), h.config)[1], projected, "P = E: the plan is valued in the figure's currency")
+        assert.equal(await h.services.accounting.policyFigure(h.sid, step.request), step.projection.figure)
+        assert.deepEqual([h.state().nextRequestEstimate?.currency, h.state().nextRequestEstimate?.requiresPValuation], [QUALIFIED, false], "policyFigure: P = E")
+        assert.match(buildQueuedProjectionLines(h.state(), h.config)[1], projected)
+    } finally { await h.close() }
+})
+
+test("F-3 review 3: a whole count finished past project's waiting share is used, not counted whole again", async () => {
+    const counts: Record<string, { calls: number; figure: number; elapsed: number }> = {}
+    for (const delay of [0, 65]) {
+        const t = await legacyThenClaude()
+        await t.accounting.preRender({ ...t.claude, reading: undefined })
+        t.probe.delay = delay; t.probe.calls = 0
+        const input = { ...t.input }
+        const started = performance.now()
+        markIcmHookStart(input, started)
+        const answer = await t.accounting.project(input)
+        counts[delay] = { calls: t.probe.calls, figure: answer.figure, elapsed: performance.now() - started }
+        assert.equal(t.accounting.getFrame(SESSION)!.counter.kind, QUALIFIED)
+    }
+    assert.ok(counts[65].elapsed > 50, `PREMISE: the injected count consumed project's 50 ms waiting share (${counts[65].elapsed} ms)`)
+    assert.equal(counts[0].calls, 1)
+    assert.equal(counts[65].calls, 1, `one full-view count however long it took: ${JSON.stringify(counts)}`)
+    assert.equal(counts[65].figure, counts[0].figure)
+})
+
+test("F-3 review (open question 2): on a qualified R-88 frame with E != P the token quote prefers P, and labels its generic fallback", async () => {
+    const t = await legacyThenClaude()
+    await t.accounting.preRender({ ...t.claude, reading: undefined })
+    await t.accounting.project(t.input)
+    assert.equal(t.accounting.getFrame(SESSION)!.counter.kind, QUALIFIED, "PREMISE: R-88 in Q, E legacy")
+    const preferred = await t.accounting.tokenQuote(t.slot, 10_000)
+    assert.deepEqual([preferred?.basis, preferred?.counter.kind], ["profile", QUALIFIED], "the frame's qualified P is quoted first")
+    // The preferred profile now fails: its quote is refused, never degraded to bytes, and the generic quote is labelled.
+    t.probe.failAll = true
+    const fallback = await t.accounting.tokenQuote(t.slot, 10_000)
+    assert.deepEqual([fallback?.basis, fallback?.counter.kind], ["generic-token-estimate", "claude2"])
 })

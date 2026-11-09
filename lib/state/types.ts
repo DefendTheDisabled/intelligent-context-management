@@ -574,6 +574,9 @@ export interface NextRequestEstimate {
     /** Without proof of E/P agreement a staging result must withhold its after amount. */
     requiresPValuation: boolean
     imageMediaTokens: number
+    /** CP-ctx-058 §5.4: present when a term of this count failed and took byte length; `currency` then carries the
+     * degraded status, and this the original P and the affected terms (v2 whole counts, F-3 review 1). */
+    degradation?: OverflowCountDegradation
 }
 
 export interface OverflowWarning {
