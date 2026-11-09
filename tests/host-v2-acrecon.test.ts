@@ -289,3 +289,36 @@ for (const injected of [false, true]) test(`AC-7 the deferred placeholder lands 
         assert.deepEqual([io.bodyViews, io.unbounded], [6, 2], "the same reads as the race-free case")
     } finally { await h.close() }
 })
+
+/** Lands a state-only write just before each of the first `times` applied-call commits Core receives. */
+const interceptAppliedCommits = (h: A3Fixture, times: number) => {
+    const commit = h.core.domain.commit.bind(h.core.domain)
+    let fired = 0
+    ;(h.core.domain as any).commit = async (sid: any, input: any) => {
+        if (fired < times && (input.records ?? []).some((r: any) => r.meta?.kind === "applied-call")) { fired++; await stateOnly(h, commit) }
+        return commit(sid, input)
+    }
+    return () => fired
+}
+
+// AC-8. The deferred write refused by a write landing after its rebase (between its read and Core's check): once,
+// one rebased retry lands it in the same preparation; twice, it is kept and lands at the next. Neither re-reads.
+for (const times of [1, 2]) test(`AC-8 the deferred write refused ${times} time(s) after its rebase lands without a re-read`, async () => {
+    let fired = () => 0
+    const { h, io } = await applied(async (x) => { fired = interceptAppliedCommits(x, times) })
+    try {
+        assert.equal(fired(), times)
+        assert.equal(races(h), times)
+        assert.equal(failed(h), 0)
+        if (times === 1) {
+            assert.ok(await current(h), "the one rebased retry landed it in the same preparation")
+            assert.deepEqual([io.bodyViews, io.unbounded], [6, 2], "the race-free case's reads (AC-7)")
+        } else {
+            assert.ok(!(await current(h)), "refused twice: kept for the next preparation")
+            assert.equal(io.unbounded, 0, "kept, not re-planned")
+        }
+        await h.prepare("msg_ac_next"); await settle(h); await h.complete("msg_ac_next", 10400)
+        assert.ok(await current(h)); assert.equal((await live(h)).length, 1)
+        assert.equal(io.unbounded, 2, "the race-free case's whole-session reads, no more")
+    } finally { await h.close() }
+})
