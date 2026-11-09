@@ -34,6 +34,7 @@ import { armPostManagementBaseline } from "../lib/state/post-management-baseline
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch"
 import { buildOverflowProjectionTransaction } from "../lib/messages/overflow-currency"
 import { markIcmHookStart } from "../lib/host/v2/state-commit"
+import { readPolicyView } from "../lib/host/v2/policy-view"
 import type { ContextDomain } from "../lib/host/v2/owner-contract"
 
 const ROOT = join(import.meta.dirname, "..")
@@ -250,15 +251,19 @@ test("F-3 survival: an unfinished preparation's whole count uses this request's 
     const BIG = 60_000
     const t = await setup({ tokens: usage(BIG) }, "survival evidence row ".repeat(BIG / 4))
     t.slot.policy!.ordinaryCounters = await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger })
-    const h = hold(); h.arm()
-    const context: ContextDomain = { ...t.fake.domain, bodies: async (...args) => {
-        await h.pass(!!args[1]?.includes(t.f.reading!.assistantMessageID))
-        return t.fake.domain.bodies(...args)
+    const h = hold()
+    // Held at the population read for the new model's boundary: before this preparation binds the new request's
+    // model, so the live policy still names the previous request's (survival F1's discriminating position).
+    const context: ContextDomain = { ...t.fake.domain, view: async (...args) => {
+        await h.pass(typeof args[1].boundary === "object" && (args[1].boundary as any)?.id === CLAUDE.id)
+        return t.fake.domain.view(...args)
     } }
     const accounting = createIcmV2Accounting({ context, getSlot: () => t.slot, config: t.config, logger })
+    await accounting.preRender(t.f)
     // The session so far ran on an unqualified route: its retained epoch E is legacy arithmetic.
     assert.equal(activeOrdinaryCounter(t.slot.policy!).profileId, LEGACY_BODY_PROFILE_ID, "PREMISE: E is legacy")
     const claude = { ...t.f, model: CLAUDE, apiModelID: CLAUDE.id }
+    h.arm()
     const preparing = accounting.preRender(claude)
     await h.inside
     const input = { ...claude, assistantMessageID: id("switch"), attempt: 0, request: request([t.a, t.b, t.r]), sources: t.sources }
@@ -266,6 +271,7 @@ test("F-3 survival: an unfinished preparation's whole count uses this request's 
     const raced = await accounting.project(input), frame = accounting.getFrame(SESSION)!
     const estimate = t.slot.policy!.nextRequestEstimate
     assert.ok(!t.slot.policy!.countedProjectionBasisIds.has(QUALIFIED), "survival's valuation writes no live ledger")
+    assert.equal(t.slot.policy!.modelLimitsFor?.modelId, t.f.model.id, "PREMISE: the live policy still names the previous request's model")
     h.release(); await preparing
     assert.equal(frame.counter.kind, QUALIFIED, "survival counts in this request's own qualified counter")
     assert.equal(estimate?.currency, QUALIFIED)
@@ -278,6 +284,38 @@ test("F-3 survival: an unfinished preparation's whole count uses this request's 
     const header = request([]).system.map((part: any) => part.text)
     const reference = [...header, ...messageTexts(request([t.a, t.b, t.r]))].reduce((total, text) => total + utok.count(text), 0)
     assert.ok(raced.figure >= reference, `survival never below the qualified count (${raced.figure} < ${reference})`)
+})
+
+test("F-3 application: an explicit application priced on an R-88 frame records its qualified currency with its descriptor", async () => {
+    const t = await setup({ tokens: usage(400) }, "application evidence ".repeat(300))
+    t.slot.policy!.ordinaryCounters = await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger })
+    const claude = { ...t.f, model: CLAUDE, apiModelID: CLAUDE.id, reading: undefined }
+    await t.accounting.preRender(claude)
+    const sent = request([t.a, t.b, t.r])
+    await t.accounting.project({ ...claude, assistantMessageID: id("next"), attempt: 0, request: sent, sources: t.sources })
+    const frame = t.accounting.getFrame(SESSION)!
+    assert.equal(frame.counter.kind, QUALIFIED)
+    // The request's prepared cut is the application's scope (no reading exists).
+    await t.accounting.prepared({ sessionID: SESSION, assistantMessageID: id("next"), attempt: 0, revision: t.f.revision,
+        boundary: CLAUDE, request: sent } as any)
+    const ordinary = activeOrdinaryCounter(t.slot.policy!)
+    assert.equal(ordinary.profileId, LEGACY_BODY_PROFILE_ID, "PREMISE: E is legacy, so P is a second currency")
+    const current = await readPolicyView(t.fake.domain, SESSION, t.slot, t.config, logger)
+    const graph = structuredClone(t.slot.policy!.outputAuthority)
+    graph.outputs.revisions.call_body = { renderFrom: 0, revisions: [{ source: "extract-distill",
+        representation: { kind: "extract-distill", text: "distilled" }, commit: { kind: "legacy-unanchored" } }] } as any
+    const valued = await t.accounting.valueApplication({ basis: current.basis,
+        finished: { graph, regions: t.slot.policy!.manage.regionRevisions, state: t.slot.ownerState },
+        effects: { representation: "bound-real", totalDelta: 0, preAnchorDelta: 0, postAnchorDelta: 0, credit: 0,
+            perIntentSummaryAfter: new Map(), perIntentSiblingDelta: new Map() },
+        counter: { kind: ordinary.profileId, count: (text) => ordinary.count(text), countBatch: (texts) => ordinary.countBatch(texts) },
+        beforeInputs: [], afterInputs: [] })
+    const currencies = (valued.delta as any).currencies as any[]
+    const p = currencies.find((delta) => delta.counter === QUALIFIED)
+    assert.ok(p, "the R-88 frame's qualified currency is priced beside E")
+    assert.deepEqual(p.body, { profileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId,
+        algorithmRevision: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.algorithmRevision, assetId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.assetId },
+        "and carries the descriptor a later revaluation resolves it by")
 })
 
 test("F-3 control: an unqualified route keeps its declared incumbent for the whole count, as before", async () => {
