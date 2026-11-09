@@ -67,6 +67,12 @@ export async function v1Session(options: {
     /** A second compress call in msg_m3d_07 and a second execute in msg_m3d_08: two applications
      *  whose execute calls share one assistant row (several executes in one imported row). */
     sameRow?: boolean
+    /** M3e: two v1 receipts (standalone user messages with one ignored text part, as v1's
+     *  sendIgnoredMessage writes them): msg_m3d_02r inside the first compress range, msg_m3d_11r last. */
+    receipts?: boolean | "long"
+    /** M3e: the host fork's empty ignored replay marker (content-filter-fallback.ts replayMarker at
+     *  acf-main f92dc8607a) as a second part of the instruction message: a mixed message, not a receipt. */
+    replayMarker?: boolean
 }) {
     assert.equal(process.env.ICM_TEST_XDG_ISOLATED, "1")
     const sessionID = options.sessionID ?? `ses_m3d_${randomUUID().replace(/-/g, "").slice(0, 16)}`
@@ -94,7 +100,9 @@ export async function v1Session(options: {
         v1Assistant(s, "msg_m3d_02", 3000, "msg_m3d_00", [v1Tool("keepm3d01"), options.body === undefined ? v1Tool("bodym3d01") : v1Tool("bodym3d01", "read", options.body)]),
         v1Assistant(s, "msg_m3d_03", 4000, "msg_m3d_00", [v1Text("removable second note ".repeat(20))]),
         v1User(s, "msg_m3d_04", 5000, "current request",
-            options.companion ? [{ id: "prt_m3d_04_01", type: "text", text: "Generated context for the request.", synthetic: true }] : []),
+            [...(options.companion ? [{ id: "prt_m3d_04_01", type: "text", text: "Generated context for the request.", synthetic: true }] : []),
+                ...(options.replayMarker ? [{ id: "prt_m3d_04_02", type: "text", text: "", synthetic: true, ignored: true,
+                    metadata: { content_filter_replay: true } }] : [])]),
         v1Assistant(s, "msg_m3d_05", 6000, "msg_m3d_04", [v1Tool("distm3d01", "extract-distill", ""), v1Tool("prunm3d01", "prune", "")]),
         v1Assistant(s, "msg_m3d_06", 7000, "msg_m3d_04", [v1Tool("exe1m3d01", "execute-management", "")]),
         v1Assistant(s, "msg_m3d_07", 8000, "msg_m3d_04", [v1Tool("compm3d01", "compress", ""),
@@ -105,6 +113,18 @@ export async function v1Session(options: {
         v1Assistant(s, "msg_m3d_10", 11000, "msg_m3d_04", [v1Tool("cmp2m3d01", "compress", "")]),
         v1Assistant(s, "msg_m3d_11", 12000, "msg_m3d_04", [v1Tool("exe3m3d01", "execute-management", "")], options.lastInput ?? 10_000),
     ]
+    if (options.receipts) {
+        // "long" repeats each report's tail so a test can tell whether note text is ever counted.
+        const pad = options.receipts === "long" ? "\n" + "  detail line of the receipt report\n".repeat(200) : ""
+        const receipt = (id: string, created: number, text: string) => {
+            const message = v1User(s, id, created, text + pad)
+            Object.assign(message.parts[0] as object, { ignored: true })
+            return message
+        }
+        raw.splice(3, 0, receipt("msg_m3d_02r", 3500, "▣ ICM | Pruned 1 output\n\n  read keepm3d01 ~1.2K"))
+        // A leading blank line: the importer's title is the first NONBLANK line.
+        raw.push(receipt("msg_m3d_11r", 12500, "\n▣ ICM | Executed management queue: 1 op\n  total ~2.4K recovered"))
+    }
     if (options.compacted) {
         // A completed native compaction before this history (v1 shapes): v1's transform sees it,
         // and v1's first transform processed it (checkSession), as every later write records.
@@ -115,7 +135,7 @@ export async function v1Session(options: {
         raw = [compaction, summary, ...raw]
         state.lastCompaction = 200
     }
-    establishExactAcceptedReading(state, raw.at(-1)!, identity)
+    establishExactAcceptedReading(state, raw.find((message) => message.info.id === "msg_m3d_11")!, identity)
     const logger: any = { debug() {}, info() {}, warn() {}, error() {}, forSession() { return logger } }
     const client: any = { session: { messages: async () => ({ data: raw }), prompt: async () => {} }, tui: { showToast: async () => {} } }
     const context: KernelToolContext = {

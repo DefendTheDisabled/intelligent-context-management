@@ -155,9 +155,15 @@ async function convert(
         refuse("not-empty",
             "this session already holds context-management state, so v1 history cannot be imported into it. " +
             "Import runs before ICM's first write; resume this work in a fresh session instead")
-    const rows = view.rows.filter((row) => !String(row.id).startsWith("ctx_"))
+    // Q-AT (M3e): the host importer writes each v1 receipt (an ignored-only user message) as a
+    // user-only note. A note is never a model row: ICM's own policy view drops it with its body
+    // (handover.ts scopeToHandover/scopeHandoverBodies), so the converter maps, certifies and
+    // compiles over the same note-free rows a native preparation would.
+    const notes = new Set(view.rows.filter((row) => row.userOnly === true).map((row) => String(row.id)))
+    const rows = view.rows.filter((row) => !String(row.id).startsWith("ctx_") && row.userOnly !== true)
     if (!rows.length) refuse("no-rows", "the host import has not written this session's v1 rows")
-    const bodies = (await core.bodies(sessionID, undefined, { presented: false })) as unknown as StoredRow[]
+    const bodies = ((await core.bodies(sessionID, undefined, { presented: false })) as unknown as StoredRow[])
+        .filter((body) => !notes.has(String(body.id)))
     const companions = provenCompanions(rows, bodies, packet)
     // Imported rows are numbered only by the label map; a companion has no ordinal of its own.
     const metadata = rows.map(({ ordinal: _ordinal, ...row }) => row)
@@ -169,13 +175,43 @@ async function convert(
     if (packet.compaction) alias.set(packet.compaction.summaryMessageID, packet.compaction.userMessageID)
     const idOf = (v1: string): string => {
         const id = alias.get(v1) ?? v1
+        if (notes.has(id))
+            refuse("receipt-anchor",
+                `a v1 record is anchored at ${v1}, a receipt that imports as a user-only note; a note cannot hold ` +
+                "a block or an output, so this session cannot be converted")
         if (!messages.has(id))
             refuse("row-absent", `v1 message ${v1} has no v2 row; the host import dropped it`)
         return id
     }
-    const rebind = rebinder(messages, idOf, mapped.rowByID)
+    const receipts = new Set<string>()
+    const refs: ImportRefs = {
+        idOf,
+        // A selection or floor naming a receipt loses only that ID: a note is never model input.
+        ids: (list) => unique(list.flatMap((v1) => {
+            const id = alias.get(v1) ?? v1
+            if (!notes.has(id)) return [idOf(v1)]
+            receipts.add(id)
+            return []
+        })),
+        // A commit boundary at a receipt binds where Core binds an author: the newest earlier model row.
+        at: (v1) => {
+            const id = alias.get(v1) ?? v1
+            if (!notes.has(id)) return idOf(v1)
+            receipts.add(id)
+            const seq = view.rows.find((row) => String(row.id) === id)!.seq
+            const before = rows.findLast((row) => row.seq < seq)
+            if (!before) refuse("receipt-anchor", `a v1 commit boundary at receipt ${v1} has no earlier model row`)
+            return String(before!.id)
+        },
+    }
+    const rebind = rebinder(messages, refs, mapped.rowByID)
 
-    const graph = packet.graph ? rebindGraph(packet.graph as OutputAuthorityCandidateGraph, rebind, idOf) : emptyGraph(0)
+    const graph = packet.graph ? rebindGraph(packet.graph as OutputAuthorityCandidateGraph, rebind, refs) : emptyGraph(0)
+    note("receipt-notes", "by-design", notes.size,
+        "v1 receipts are user-only notes in v2: shown in chat with their original text, never model input, unnumbered")
+    note("receipt-references", "by-design", receipts.size,
+        "v1 records named these receipts inside a selection, floor or commit position; a note is never a record " +
+        "target, so the names are dropped and a commit position moves to the newest earlier model row, where Core binds")
     const regions = rebindRegions(packet, mapped.messages, rebind, idOf, note)
     // A legacy floor member Core keeps shown (the compaction checkpoint a v1 summary maps to) cannot
     // be hidden by a carrier-less omit; a summary hide needs a unit-bearing form (2.15). Report it.
@@ -294,6 +330,12 @@ const created = (body: StoredRow): number | undefined => {
     return typeof value === "number" ? value : value?.epochMilliseconds
 }
 
+/** How a v1 message ID resolves on the note-free v2 rows: strictly, in a list, or as a commit position. */
+interface ImportRefs {
+    readonly idOf: (id: string) => string
+    readonly ids: (list: readonly string[]) => string[]
+    readonly at: (id: string) => string
+}
 interface Rebinder {
     readonly key: (key: AuthoredMutationKey) => AuthoredMutationKey
     readonly commit: (commit: CommitBoundary) => CommitBoundary
@@ -302,9 +344,10 @@ interface Rebinder {
  *  part-level field is re-derived from the mapped v2 message, then v1's validator judges it. */
 function rebinder(
     messages: ReadonlyMap<string, WithParts>,
-    idOf: (id: string) => string,
+    refs: ImportRefs,
     rowByID: ReadonlyMap<string, { readonly seq: number }>,
 ): Rebinder {
+    const { idOf } = refs
     const tool = (messageId: string, callId: string) => {
         const id = idOf(messageId)
         const message = messages.get(id)!
@@ -329,14 +372,14 @@ function rebinder(
                 case "legacy-unanchored":
                     return commit
                 case "legacy-message":
-                    return { kind: "legacy-message", messageId: idOf(commit.messageId) }
+                    return { kind: "legacy-message", messageId: refs.at(commit.messageId) }
                 case "tool-call": {
                     const found = tool(commit.messageId, commit.callId)
                     return { kind: "tool-call", messageId: found.id, partId: found.part.id, callId: commit.callId }
                 }
                 case "after-part":
                 case "request-tail": {
-                    const id = idOf(commit.messageId)
+                    const id = refs.at(commit.messageId)
                     const parts = messages.get(id)!.parts
                     if (!parts.length) return { kind: "legacy-message", messageId: id }
                     if (commit.kind === "after-part") return { kind: "after-part", messageId: id, partId: parts.at(-1)!.id }
@@ -356,7 +399,8 @@ function rebinder(
 
 const unique = (ids: readonly string[]) => [...new Set(ids)]
 
-function rebindGraph(source: OutputAuthorityCandidateGraph, rebind: Rebinder, idOf: (id: string) => string): OutputAuthorityCandidateGraph {
+function rebindGraph(source: OutputAuthorityCandidateGraph, rebind: Rebinder, refs: ImportRefs): OutputAuthorityCandidateGraph {
+    const { idOf } = refs
     const graph = structuredClone(source)
     const edges = (list: readonly any[] | undefined) =>
         (list ?? []).map((edge) => ({ ...edge, anchorMessageId: idOf(edge.anchorMessageId) }))
@@ -395,7 +439,7 @@ function rebindGraph(source: OutputAuthorityCandidateGraph, rebind: Rebinder, id
             value.recordIntegrityFingerprint = recomputeRecordIntegrity(value)
             return value
         }
-        const ids = (list: readonly string[]) => unique(list.map(idOf))
+        const ids = refs.ids
         const exact: any = {
             ...record,
             authoredKey: rebind.key(record.authoredKey),
@@ -426,7 +470,7 @@ function rebindGraph(source: OutputAuthorityCandidateGraph, rebind: Rebinder, id
                 ...(value.authoredKey ? { authoredKey: rebind.key(value.authoredKey) } : {}),
             }
         })
-    graph.legacyCompressedMessageIds = unique(graph.legacyCompressedMessageIds.map(idOf))
+    graph.legacyCompressedMessageIds = refs.ids(graph.legacyCompressedMessageIds)
     return graph
 }
 
