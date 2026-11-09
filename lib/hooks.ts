@@ -62,6 +62,7 @@ import {
 } from "./state/post-management-baseline"
 import { sendIgnoredMessage } from "./ui/notification"
 import { observeAppliedCallFirstTransform } from "./token-utils"
+import { IMPORT_USAGE, splitImportArguments } from "./host/v2/import-arguments"
 
 export type TerminalAssistantGrade = "V" | "I" | null
 
@@ -1177,7 +1178,11 @@ export function createCommandExecuteHandler(
 
             // Not `managed`: the session is not ICM-enrolled until the import itself enrolls it.
             if (subcommand === "import" && host.importV1) {
-                const message = await host.importV1(input.sessionID, _subArgs)
+                // A7 delta F4: the import command's own grammar reads the text after `import`, so a
+                // quoted packet path keeps its spaces; other subcommands keep the whitespace split.
+                const remainder = (input.arguments || "").trim().replace(/^\S+/, "")
+                const importArgs = splitImportArguments(remainder)
+                const message = importArgs ? await host.importV1(input.sessionID, importArgs) : IMPORT_USAGE
                 await sendIgnoredMessage(client, input.sessionID, message, params, slog, "ICM · v1 import")
                 throw new Error("__ICM_IMPORT_HANDLED__")
             }
