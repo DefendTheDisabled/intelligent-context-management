@@ -86,6 +86,9 @@ type PricingPreparation = Pick<Preparation, "selected" | "inputPrices" | "reques
 interface RevaluationSubject { slot: RecordsSession; preparation: PricingPreparation; state: IcmV2State; operation?: IcmV2Application }
 const noJournal = () => ({ changes: [], postReadingOutputGrowth: 0, postReadingRegionGrowth: 0, compressionUndoGrowth: 0, restoredOutputGrowth: 0 })
 export interface IcmV2Accounting extends Pick<OwnerHooks, "preRender" | "project" | "prepared"> {
+    /** A7-05: `prepared`'s publication, bound to the preparation current when the hook begins; the
+     * returned continuation publishes after the caller's awaits. `prepared(input)` is `bindPrepared(input)()`. */
+    bindPrepared(input: Parameters<OwnerHooks["prepared"]>[0]): () => Promise<void>
     policyFigure(sessionID: string, request: LLMRequest): Promise<number | null>
     select: SelectAppliedCalls
     valueApplication: ValueIcmApplication
@@ -799,15 +802,30 @@ export function createIcmV2Accounting(options: {
             requiresPValuation: transaction?.requiresPValuation ?? false, imageMediaTokens: result.projection?.components.imageMediaTokens ?? 0 }
         return result.figure
     }
-    const prepared: OwnerHooks["prepared"] = async (input) => {
-        const slot = getSlot(input.sessionID), prep = preparations.get(slot)
-        assertIcmReady(context, input.sessionID, slot)
-        if (prep) prep.prepared = { assistantMessageID: input.assistantMessageID, revision: input.revision }
-        // Only a request project never observed, from a preparation that was not declined: a declined
-        // preparation keeps the previous request's facts, which must not label or conflict with this one.
-        if (prep && !policy(slot).ordinaryRequestObservations.has(input.assistantMessageID))
-            await observeRequest(slot, { ...prep.facts, assistantMessageID: input.assistantMessageID })
+    /** A7-05: a request's prepared cut belongs to the preparation that produced it. Bind it when the
+     * request's `prepared` hook begins, before any await (the floor's receipt read): a newer preparation,
+     * of another row or another attempt of the same row, that replaces it meanwhile keeps its own cut, and
+     * this request's no-project fallback observes with its own facts, never the newer request's. */
+    const bindPrepared = (input: Parameters<OwnerHooks["prepared"]>[0]) => {
+        // Capture only: an unmanaged session still fails where it always did, after the floor's read.
+        let bound: RecordsSession | undefined
+        try { bound = getSlot(input.sessionID) } catch { bound = undefined }
+        const producer = bound && preparations.get(bound)
+        return async () => {
+            const slot = getSlot(input.sessionID), prep = slot === bound ? producer : undefined
+            assertIcmReady(context, input.sessionID, slot)
+            if (prep && preparations.get(slot) === prep)
+                prep.prepared = { assistantMessageID: input.assistantMessageID, revision: input.revision }
+            else if (prep)
+                logger.debug("ICM prepared cut not published; a newer preparation replaced its request's", {
+                    sessionID: input.sessionID, assistantMessageID: input.assistantMessageID, attempt: input.attempt })
+            // Only a request project never observed, from a preparation that was not declined: a declined
+            // preparation keeps the previous request's facts, which must not label or conflict with this one.
+            if (prep && !policy(slot).ordinaryRequestObservations.has(input.assistantMessageID))
+                await observeRequest(slot, { ...prep.facts, assistantMessageID: input.assistantMessageID })
+        }
     }
+    const prepared: OwnerHooks["prepared"] = (input) => bindPrepared(input)()
     const select: SelectAppliedCalls = (sessionID, input) => {
         const state = input.kind === "application" ? input.projected : policy(getSlot(sessionID))
         const counter = activeOrdinaryCounter(state)
@@ -954,7 +972,7 @@ export function createIcmV2Accounting(options: {
         if (prep) { prep.heldThrough = revision; prep.absorbed = { ...installed, delta, revision } }
     }
     const api: IcmV2Accounting = {
-        preRender, project, prepared, policyFigure, select, valueApplication,
+        preRender, project, prepared, bindPrepared, policyFigure, select, valueApplication,
         valueFloorApplication: (input, observe, current) => value(input, observe, true, [], current),
         request: (slot: RecordsSession) => { const prep = preparations.get(slot); return prep?.frame ?? prep?.request },
         async reproject(slot: RecordsSession, alive: () => boolean = () => true) {
