@@ -92,6 +92,8 @@ export async function createA3Fixture(options: {
     mode?: Mode; carrier?: Carrier; sessionID?: typeof SESSION; snapshot?: Snapshot
     initialTotal?: number
     model?: PreRenderFacts["model"]
+    /** The served model's API ID Core binds into the facts (default: the model ID). */
+    apiModelID?: string
     capacityAuto?: boolean
     toast?: Parameters<typeof assembleIcmV2Driver>[2]["toast"]
     writeFault?: "throw" | "refuse"; floorFault?: "both" | "commit"
@@ -146,18 +148,33 @@ export async function createA3Fixture(options: {
     // `context` after assembly reaches only the services built from it, never the owner. A Core read refusal is
     // injected through this late-bound hook instead, which every holder of the original `view` observes.
     const faults: { view?: ContextDomain["view"] } = {}
+    // Q-AW (C0 dc53): one hook failure no longer makes Core's status failing, so status is no longer this fixture's
+    // per-call failure witness. Record every owner-hook throw or rejection here instead, by hook. Each hook is looked
+    // up at call time, so a test that later replaces a registration hook still reaches Core through this wrapper.
+    const hookFailures: Array<{ hook: string; error: string }> = []
+    type Registered = Parameters<ContextDomain["register"]>[0]
+    const witnessed = (input: Registered): Registered => !input.hooks ? input : { ...input,
+        hooks: Object.fromEntries(Object.keys(input.hooks).map((hook) => [hook, (...args: unknown[]) => {
+            const fail = (error: unknown): never => { hookFailures.push({ hook, error: String(error) }); throw error }
+            try {
+                const value = (input.hooks as any)[hook](...args)
+                return value && typeof value.then === "function" ? value.then(undefined, fail) : value
+            } catch (error) { return fail(error) }
+        }])) as unknown as Registered["hooks"] }
+    /** Owner-hook throws since `from`, for the named hooks. */
+    const failuresSince = (from: number, ...names: string[]) => hookFailures.slice(from).filter((entry) => names.includes(entry.hook))
     const context: ContextDomain = { ...core.domain,
         view: async (...args) => { calls.view++; return (faults.view ?? core.domain.view)(...args) },
         bodies: async (...args) => { calls.bodies++; if (args[1] === undefined) calls.allBodies++; return core.domain.bodies(...args) },
         readings: async (...args) => { calls.readings++; return core.domain.readings(...args) },
         commit: async (...args) => { commits.push(args[1]); return core.domain.commit(...args) },
-        register: async (input) => core.domain.register(!options.floorFault ? input : { ...input, hooks: {
+        register: async (input) => core.domain.register(witnessed(!options.floorFault ? input : { ...input, hooks: {
             ...input.hooks!, floor: async (f) => {
                 const offered = await input.hooks!.floor(f)
                 return { ...offered, ...(offered.commit ? { commit: poison(offered.commit) } : {}),
                     ...(offered.fallback && options.floorFault === "both" ? { fallback: poison(offered.fallback) } : {}) }
             },
-        } }),
+        } })),
     }
     const writes: Array<{ key: string; text: string; row?: string }> = []
     const inbox = new Map<string, { id: string; text: string; promoted: boolean }>()
@@ -208,7 +225,7 @@ export async function createA3Fixture(options: {
     assert.ok(runtime, "real assembly must install; missing assembly cannot pass")
     let carrier = options.carrier ?? "refuse", inputLimit = 1_000_000, usableCapacity = inputLimit, previous: string | undefined
     const baseFacts = (): PreRenderFacts => ({ ...facts(core.drive.snapshot().revision), sessionID: sid, model,
-        apiModelID: model.id, notices: { requestOnly: carrier, source: "user" },
+        apiModelID: options.apiModelID ?? model.id, notices: { requestOnly: carrier, source: "user" },
         capacity: { context: 1_000_000, input: inputLimit, output: inputLimit - usableCapacity,
             auto: options.capacityAuto ?? false, buffer: 0, ceiling: usableCapacity } })
     await core.drive.enroll(baseFacts())
@@ -247,7 +264,9 @@ export async function createA3Fixture(options: {
         if (extra.promote ?? previous !== id) promote()
         previous = id
         const f = { ...baseFacts(), reading: extra.reading === null ? undefined : extra.reading ?? await reading() }
+        const failuresBefore = hookFailures.length
         await core.drive.preRender(f)
+        assert.deepEqual(failuresSince(failuresBefore, "preRender"), [], `real C0 preRender failed: ${JSON.stringify(logs.slice(-3))}`)
         assert.equal(core.drive.status().status, "active", `real C0 preRender failed: ${JSON.stringify(logs.slice(-3))}`)
         const presented = core.drive.present({}, model)
         const converted = host.convert(presented.rows.map((row) => row.message), core.drive.snapshot().rows.map((row) => row.message),
@@ -280,6 +299,7 @@ export async function createA3Fixture(options: {
             boundary: model, request }
         const prepared = extra.finish === false ? undefined : await core.drive.prepared(preparedInput)
         if (extra.finish !== false) assert.ok(prepared)
+        assert.deepEqual(failuresSince(failuresBefore, "project", "prepared"), [], `actual prepared failed: ${JSON.stringify(logs.slice(-3))}`)
         assert.equal(core.drive.status().status, "active", `actual prepared failed: ${JSON.stringify(logs.slice(-3))}`)
         return { event, f, request, sources, projection, prepared, preparedInput, labels: presented.labels,
             rows: presented.rows, tail: texts(event.tail!), trace: phaseTrace(runtime.owner.sessions.get(sid)!.policy!) }
@@ -295,7 +315,7 @@ export async function createA3Fixture(options: {
     /** Cold fix: publish the lazily built stored-row index through its production path. */
     const primeIndex = () => primeRowIndex(services.rowIndex, sid, (boundary) => core.domain.view(sid, { presented: false, boundary: boundary as never, bodies: true }),
         () => core.domain.bodies(sid, undefined, { presented: false }))
-    return { core, context, faults, runtime, services, config, calls, selectionViews, commits, logs, writes, inbox, host, sid, state, entry, activation, primeIndex,
+    return { core, context, faults, hookFailures, runtime, services, config, calls, selectionViews, commits, logs, writes, inbox, host, sid, state, entry, activation, primeIndex,
         append, promote, reading, prepare, invocation, toolContext,
         carrier: (value: Carrier) => { carrier = value }, window: (value: number, input = value) => { inputLimit = input; usableCapacity = value },
         /** Diagnostic metadata only. Public Core facts are sampled independently of

@@ -292,14 +292,58 @@ test("R-46: a timed-out/lost callback is repaired by Core's next preRender recon
     const callback = core.drive.lifecycle({ type: "reconcile", sessionID: SESSION })
     await started
     await callback
-    assert.equal(core.drive.status().status, "failing")
+    assert.deepEqual(core.drive.warnings(), [{ hook: "lifecycle", budget: 5 }], "the reconcile callback really timed out")
+    assert.equal(core.drive.status().status, "active", "Q-AW: one lifecycle timeout is transient")
     assert.equal(entry.policy!.contextAwareness.managementPhaseActive, true)
+    // Q-AW per hook: a second consecutive lifecycle timeout stands failed.
+    await core.drive.lifecycle({ type: "reconcile", sessionID: SESSION })
+    assert.deepEqual(core.drive.warnings(), [{ hook: "lifecycle", budget: 5 }, { hook: "lifecycle", budget: 5 }],
+        "PREMISE: the second reconcile callback also timed out")
+    assert.equal(core.drive.status().status, "failing", "Q-AW: two consecutive lifecycle timeouts stand failed")
     unblock()
     await new Promise((resolve) => setImmediate(resolve))
     lose = false
     await core.drive.preRender(facts())
     assertReset(entry, handed.boundary.seq)
-    assert.equal(core.drive.status().status, "active")
+    assert.equal(core.drive.status().status, "active", "Q-AW: the repairing reconcile, a lifecycle success, clears it")
+})
+
+test("Q-AW per hook with a thrown reconcile (the assembly sites' lifecycle failure): one is transient, two in a row stand failed, prepared's success does not clear them, lifecycle's own does", async () => {
+    let failures = 0
+    const core = createFake(native(), { sessionID: SESSION })
+    const h = await enroll(
+        fixture(core, SESSION, (domain) => ({
+            ...domain,
+            commit: async (session, input) => {
+                if (input.state && failures > 0) {
+                    failures--
+                    throw new Error("injected reconcile commit failure")
+                }
+                return domain.commit(session, input)
+            },
+        })),
+    )
+    await save(h, policyHistory())
+    const entry = await start(h)
+    warm(entry)
+    const handed = await core.drive.handover({}, facts(0, SESSION))
+    assert.ok(handed)
+    assert.equal(await core.drive.returned(), true)
+    const status = () => core.drive.status().status
+    failures = 2
+    await core.drive.lifecycle({ type: "reconcile", sessionID: SESSION })
+    assert.equal(failures, 1, "PREMISE: the reconcile's state commit threw")
+    assert.equal(status(), "active", "Q-AW: one lifecycle failure is transient")
+    await core.drive.lifecycle({ type: "reconcile", sessionID: SESSION })
+    assert.equal(failures, 0, "PREMISE: it threw again")
+    assert.equal(status(), "failing", "Q-AW: two consecutive lifecycle failures stand failed")
+    await core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("msg_qaw_prepared"), attempt: 0,
+        revision: core.drive.snapshot().revision, boundary: facts().model, request: { system: [], messages: [], tools: [] } as any })
+    assert.deepEqual(core.drive.warnings(), [], "prepared returned within its budget")
+    assert.equal(status(), "failing", "Q-AW: another hook's success does not clear lifecycle's failure")
+    await core.drive.preRender(facts()) // delivers Core's scheduled reconcile, which now commits
+    assertReset(entry, handed.boundary.seq)
+    assert.equal(status(), "active", "Q-AW: the reconcile's own success clears it")
 })
 
 test("R-46: cold restart repairs an unprocessed return boundary before publishing state; failed first load retries", async () => {

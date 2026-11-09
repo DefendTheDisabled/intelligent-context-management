@@ -124,8 +124,9 @@ export function createIcmV2Owner(
         !icmApplicationRunning(context, sessionID, sessions.get(sessionID)) ||
         awaitIcmApplication(context, sessionID, sessions.get(sessionID),
             ICM_HOOK_BUDGETS[hook] * ICM_HOOK_WAIT_SHARE - (performance.now() - started))
-    // ICM's own unsettled application is transient, not a failed owner. Thrown into Core it marks the
-    // session failing, shows the inactive notice and drops overflow protection, so answer neutrally.
+    // ICM's own unsettled application is transient, not a failed owner. Thrown into Core it counts as that
+    // hook's failure: the request loses ICM's contribution (a thrown project leaves it no figure or floor),
+    // and under Q-AW a second in a row marks the session failing with the inactive notice. Answer neutrally.
     const declined = (hook: keyof OwnerHooks, sessionID: Session.ID, error: unknown) => {
         if (!(error instanceof IcmV2ReadinessDeclined)) throw error
         options.log("ICM hook deferred behind its own application", { sessionID, hook, reason: error.message })

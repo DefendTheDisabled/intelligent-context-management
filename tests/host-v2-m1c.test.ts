@@ -50,6 +50,9 @@ type Both<A, B> = [[A] extends [B] ? true : false, [B] extends [A] ? true : fals
 type SameKeys<A, B> = [Exclude<keyof A, keyof B> | Exclude<keyof B, keyof A>] extends [never] ? true : false
 type ViewRow<V extends { readonly rows: readonly unknown[] }> = V["rows"][number]
 type HookInput<H, K extends keyof H> = Parameters<Extract<NonNullable<H[K]>, (...args: any[]) => any>>[0]
+/** A hook's settled result. Q-AX (dc53): an optional key on a returned shape is assignable both ways, so neither
+ * `Both<>` nor the top-level and hook-input `SameKeys` can see it; these result-key checks can. */
+type HookOutput<H, K extends keyof H> = Awaited<ReturnType<Extract<NonNullable<H[K]>, (...args: any[]) => any>>>
 type ExtraEvent =
     | Core.LifecycleEvent
     | { readonly type: "invented"; readonly sessionID: Session.ID }
@@ -110,6 +113,10 @@ const contractTypes: [
     SameKeys<HookInput<Local.OwnerHooks, "prepared">, HookInput<Core.OwnerHooks, "prepared">>,
     Both<HookInput<Local.OwnerHooks, "project">, HookInput<Core.OwnerHooks, "project">>,
     SameKeys<HookInput<Local.OwnerHooks, "project">, HookInput<Core.OwnerHooks, "project">>,
+    Both<HookOutput<Local.OwnerHooks, "project">, HookOutput<Core.OwnerHooks, "project">>,
+    SameKeys<HookOutput<Local.OwnerHooks, "project">, HookOutput<Core.OwnerHooks, "project">>,
+    Both<HookOutput<Local.OwnerHooks, "floor">, HookOutput<Core.OwnerHooks, "floor">>,
+    SameKeys<HookOutput<Local.OwnerHooks, "floor">, HookOutput<Core.OwnerHooks, "floor">>,
 ] = [
     [true, true], true,
     [true, true], true,
@@ -136,7 +143,17 @@ const contractTypes: [
     [true, true], true,
     [true, true], true,
     [true, true], true,
+    [true, true], true,
+    [true, true], true,
 ]
+// Control for the hook-result checks: the project answer before Q-AX (dc53) still passes `Both` and fails only
+// `SameKeys`, so a local contract without `outputBudget` cannot pass the result-key check above.
+type PreQaxProjection = Omit<HookOutput<Core.OwnerHooks, "project">, "outputBudget">
+const resultBoth: Both<PreQaxProjection, HookOutput<Core.OwnerHooks, "project">> = [true, true]
+const resultKeys: SameKeys<PreQaxProjection, HookOutput<Core.OwnerHooks, "project">> = false
+// @ts-expect-error The pre-Q-AX project answer lacks Core's `outputBudget` key.
+const resultKeysWrong: SameKeys<PreQaxProjection, HookOutput<Core.OwnerHooks, "project">> = true
+void [resultBoth, resultKeys, resultKeysWrong]
 // Control for the nested checks: the row shape before Q-AT still passes `Both` (an optional key
 // is assignable both ways) and fails only `SameKeys`, the check that now guards it.
 type PreQatRow = Omit<ViewRow<Core.View>, "userOnly">

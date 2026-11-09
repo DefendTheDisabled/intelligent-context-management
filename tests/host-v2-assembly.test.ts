@@ -729,7 +729,7 @@ async function coldForkNoticeWorld(race: boolean, copiedNotice: boolean, transit
         await child.core.drive.lifecycle(child.event) // captures the REAL warm-parent completion
         assert.equal(moved, race)
         if (race) {
-            assert.equal(child.core.drive.status().status, "failing")
+            assert.equal(child.core.drive.status().status, "active", "Q-AW: one failed lifecycle callback is transient; Core still schedules reconcile")
             assert.equal(runtime.owner.sessions.has(childID), false, "the cold target was never published")
         }
         if (transition === "drop") {
@@ -813,7 +813,7 @@ async function coldRevertNoticeWorld(race: boolean) {
         assert.ok(!h.core.drive.snapshot().rows.some((row) => row.message.id === notice.id), "Core really deleted the stored notice")
         assert.equal(moved, race)
         if (race) {
-            assert.equal(h.core.drive.status().status, "failing")
+            assert.equal(h.core.drive.status().status, "active", "Q-AW: one failed lifecycle callback is transient; Core still schedules reconcile")
             assert.equal(runtime.owner.sessions.has(SESSION), false, "failed cold publication exposes no entry")
         }
         await h.core.drive.preRender(facts(h.core.drive.snapshot().revision)) // Core's actual generic-reconcile retry
