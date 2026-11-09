@@ -29,6 +29,7 @@ import { appendNativeShellReset } from "./reset"
 import { ICM_NOT_MANAGING } from "./handover"
 import { registerTextCompletion, type TextCompletionHost } from "./text"
 import { runNativeSweep, SWEEP_BEFORE_PREPARATION } from "./sweep"
+import { createDailyLogMaintenanceReporter, startIcmV2Maintenance } from "./maintenance"
 import { createCommandExecuteHandler } from "../../hooks"
 
 // Multiple Location activations share this semantic table. Restore only after the last
@@ -77,6 +78,8 @@ export async function activateIcmV2Services(
         toast(body: ToastMessage): Promise<void>
         createServices?: typeof createIcmV2DriverServices
         loadRuntime?: typeof loadContextRuntime
+        /** Test seam: replaces only the schedule's constructor. */
+        startMaintenance?: typeof startIcmV2Maintenance
     },
 ) {
     const { activation, config, logger } = options
@@ -322,11 +325,14 @@ export async function activateIcmV2Services(
                                     : output!.commands.report)),
                 })))
         }
+        // D-1: v2 has no host log, so maintenance failures go to ICM's base daily log.
+        const maintenanceReporter = createDailyLogMaintenanceReporter()
         ipc = createIcmIpcServer({
             client,
             config,
             logger,
             activation,
+            maintenanceReporter,
             native,
             runSession: (_id, work) => activation.track(work()),
         })
@@ -345,6 +351,8 @@ export async function activateIcmV2Services(
                 }),
         )
         shell = await ctx.shell.hook("create.before", env)
+        // Last, so a failed setup never waits on a sweep it started (M3a, 2605 item 9).
+        ;(options.startMaintenance ?? startIcmV2Maintenance)({ activation, config, logger, reporter: maintenanceReporter })
         return { dispose, assembly, services, client, ipc }
     } catch (error) {
         await dispose().catch((cleanupError) =>

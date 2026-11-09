@@ -13,6 +13,7 @@ import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context
 import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { Activation } from "../lib/host/v2/activation"
 import { activateIcmV2Services } from "../lib/host/v2/activation-services"
+import { DAILY_LOG_DESTINATION } from "../lib/host/v2/maintenance"
 import { loadContextRuntime } from "../lib/host/v2/capability"
 import { hostToolBinding } from "../lib/host/tool-binding"
 import { currentLogRoot } from "../lib/log-root"
@@ -80,7 +81,9 @@ async function harness(
         assertions: any[] = [],
         definitions = new Map<string, any>(),
         commands = new Map<string, any>(),
-        toasts: any[] = []
+        toasts: any[] = [],
+        // M3a: the activation's maintenance schedule, recorded instead of sweeping the shared root.
+        maintenance: any[] = []
     const hooks = new Map<string, (...args: any[]) => any>()
     const defaults = new Set<Array<{ action: string; resource: string; effect: string }>>()
     const log: any = { forSession: () => log, info() {}, debug() {}, warn() {}, error() {} }
@@ -258,6 +261,10 @@ async function harness(
                 if (options.lazyFailure) throw new Error("runtime failure")
                 return loadContextRuntime()
             },
+            startMaintenance: (input) => {
+                trace.push("maintenance")
+                maintenance.push(input)
+            },
         }))
     return {
         ctx,
@@ -269,6 +276,7 @@ async function harness(
         assertions,
         definitions,
         commands,
+        maintenance,
         defaults,
         hooks,
         logger: log,
@@ -671,79 +679,77 @@ test("activation: all staging denied installs neither tools nor permission defau
     }
 })
 
-test("native activation IPC: missing public host-log sink refuses before maintenance IO", async (t) => {
+test("native activation IPC: maintenance starts last, reporting to ICM's base daily log (M3a, D-1)", async () => {
     __resetLogSweepForTests()
     const h = await harness()
-    let probes: Array<{ mock: { restore(): void } }> = []
-    let control!: string
+    const root = currentLogRoot()
+    assert.ok(root.available)
+    const daily = join(root.path, "daily", `${new Date().toISOString().split("T")[0]}.log`)
+    const state = join(root.path, ".sweep-state.json")
     try {
         const result = await h.start()
-        const root = currentLogRoot()
-        assert.ok(root.available)
-        await flushLogs()
-        control = join(root.path, "guard-control.txt")
-        await writeFile(control, "owned control")
-        const io: string[] = []
-        for (const name of [
-            "mkdir",
-            "open",
-            "readFile",
-            "writeFile",
-            "appendFile",
-            "readdir",
-            "opendir",
-            "stat",
-            "lstat",
-            "realpath",
-            "readlink",
-            "link",
-            "rename",
-            "unlink",
-            "rm",
-            "rmdir",
-            "copyFile",
-            "truncate",
-        ] as const) {
-            const original = fs.promises[name] as (...args: any[]) => any
-            probes.push(
-                t.mock.method(fs.promises, name, (...args: any[]) => {
-                    const path = args[0] instanceof URL ? fileURLToPath(args[0]) : args[0]
-                    if (typeof path === "string") {
-                        const part = relative(root.path, resolve(path))
-                        if (part === "" || (!part.startsWith("..") && !part.includes(":")))
-                            io.push(name)
-                    }
-                    return Reflect.apply(original, fs.promises, args)
-                }) as any,
+        assert.equal(h.maintenance.length, 1, "one schedule per operational activation")
+        assert.equal(h.trace.at(-1), "maintenance", "started after every other setup step")
+        const [started] = h.maintenance
+        assert.equal(started.activation, h.activation)
+        assert.equal(started.config, h.config)
+        assert.equal(started.logger, h.logger)
+        assert.equal(started.reporter.destination, DAILY_LOG_DESTINATION)
+        const invoke = async (args: string[]) => {
+            const reply = await h.fetch(
+                new Request(`${result.ipc!.url}/command`, {
+                    method: "POST",
+                    headers: { authorization: `Bearer ${result.ipc!.token}` },
+                    body: JSON.stringify({ command: "log-sweep", args, sessionId: "ses_unknown" }),
+                }),
             )
+            return (await reply.json()) as { success: boolean; message: string }
         }
-        syncBuiltinESMExports()
-        await readFile(control)
-        assert.ok(io.includes("readFile"), "same-path positive proves the IO instrument is active")
-        io.length = 0
-        await readFile(new URL("../scripts/v2/build.ts", import.meta.url))
-        assert.equal(io.length, 0, "another root is not maintenance IO")
-        const reply = await h.fetch(
-            new Request(`${result.ipc!.url}/command`, {
-                method: "POST",
-                headers: { authorization: `Bearer ${result.ipc!.token}` },
-                body: JSON.stringify({ command: "log-sweep", args: [], sessionId: "ses_unknown" }),
-            }),
+        assert.equal(h.config.debug, false)
+        const status = await invoke(["--status"])
+        assert.equal(status.success, true, status.message)
+        assert.match(status.message, /Maintenance failures are reported to ICM's base daily log/)
+        // The IPC's reporter is v2's: a failed run lands in the daily log with debug off.
+        await rm(daily, { force: true })
+        await writeFile(state, "not json")
+        const run = await invoke([])
+        assert.equal(run.success, true, run.message)
+        await flushLogs()
+        const lines = (await readFile(daily, "utf8")).split("\n").filter(Boolean)
+        assert.ok(lines.some((line) => /failure\(s\) this sweep/.test(line)), lines.join("\n"))
+        assert.ok(
+            lines.every((line) => / ERROR log-maintenance: \[ICM log-maintenance\] /.test(line)),
+            lines.join("\n"),
         )
-        const body: any = await reply.json()
-        assert.equal(reply.status, 400)
-        assert.equal(body.success, false)
-        assert.match(
-            body.message,
-            /No host-safe maintenance reporting channel; no sweep was started/,
-        )
-        assert.deepEqual(io, [])
     } finally {
-        for (const probe of probes) probe.mock.restore()
-        syncBuiltinESMExports()
-        if (control) await rm(control, { force: true })
+        await rm(state, { force: true })
         await h.dispose()
         __resetLogSweepForTests()
+    }
+})
+
+test("activation: maintenance does not start for a missing, incompatible, failed or disabled activation", async () => {
+    for (const options of [{ absent: true }, { incompatible: true }, { lazyFailure: true }, { toolFailure: true }]) {
+        const h = await harness(options)
+        try {
+            await h.start().catch(() => {})
+            assert.equal(h.maintenance.length, 0, JSON.stringify(options))
+        } finally {
+            await h.dispose()
+        }
+    }
+    const off = await harness()
+    off.config.enabled = false
+    off.ctx.context.register = async () => {
+        off.trace.push("register-declining")
+        return { dispose: async () => {} }
+    }
+    try {
+        await off.start()
+        assert.ok(off.trace.includes("register-declining"), "control: the declining owner registered")
+        assert.equal(off.maintenance.length, 0, "v1 swept nothing when disabled")
+    } finally {
+        await off.dispose()
     }
 })
 
