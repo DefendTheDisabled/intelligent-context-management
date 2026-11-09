@@ -69,11 +69,13 @@ const result = await Bun.build({
 if (!result.success) throw new AggregateError(result.logs, "v2 bundle failed")
 const lf = (text: string) => text.replace(/\r\n/g, "\n")
 for (const file of result.outputs) await writeFile(file.path, lf(await file.text()))
-for (const name of ["LICENSE", "bin/icm-cmd", "bin/icm-cmd.cmd"]) {
+for (const name of ["LICENSE", "INSTALL.md", "bin/icm-cmd", "bin/icm-cmd.cmd"]) {
     const target = join(packet, name)
     await mkdir(dirname(target), { recursive: true })
     await writeFile(target, lf(await readFile(join(root, name), "utf8")))
 }
+// The external-manifest verifier travels with the packet (SAMS ships its verifier the same way); builtins only.
+await writeFile(join(packet, "external-manifest.ts"), lf(await readFile(join(root, "scripts/v2/external-manifest.ts"), "utf8")))
 await chmod(join(packet, "bin/icm-cmd"), 0o755)
 // Existing v1 build performs the full inventory, closure and license qualification.
 // Preserve those qualified bytes and the bundle's root-relative import.meta.url paths.
