@@ -1220,3 +1220,37 @@ test("Q-AT failure: a failed note write never fails the command or the receipt, 
         await h.dispose()
     }
 })
+
+/** Every node of a zod schema that carries a description, by its JSON-Schema-like path. */
+function describedPaths(schema: any, path = "$", out = new Map<string, string>()): Map<string, string> {
+    if (typeof schema?.description === "string") out.set(path, schema.description)
+    const def = schema?.def ?? schema?._zod?.def
+    if (def?.type === "object") for (const [key, value] of Object.entries(def.shape)) describedPaths(value, `${path}.properties.${key}`, out)
+    else if (def?.type === "array") describedPaths(def.element, `${path}.items`, out)
+    else if (def?.innerType) describedPaths(def.innerType, path, out)
+    return out
+}
+
+test("A7-04: each registered ICM tool input lowers through its own Standard JSON Schema, keeping every parameter description", async () => {
+    // Core lowers a plugin tool's Standard Schema input with the schema's own ~standard.jsonSchema
+    // when present (acf-main-v2 packages/core/src/tool/runtime.ts:168-172), else with Core's zod,
+    // which cannot read a description another zod copy registered privately (zod 4.1.8 did).
+    const h = await harness()
+    try {
+        await h.start()
+        assert.ok(h.definitions.has("compress"), "the management tools are registered")
+        for (const [name, definition] of h.definitions) {
+            const standard = definition.input["~standard"]
+            assert.ok("jsonSchema" in standard, `${name}: Core lowers this input with its own converter`)
+            const lowered = standard.jsonSchema.input({ target: "draft-2020-12" })
+            const expected = describedPaths(definition.input)
+            for (const [path, description] of expected) {
+                const node = path.split(".").slice(1).reduce((value: any, key) => value?.[key], lowered)
+                assert.equal(node?.description, description, `${name} ${path}`)
+            }
+            if (name === "compress") assert.ok(expected.size >= 4, "control: compress describes its parameters")
+        }
+    } finally {
+        await h.dispose()
+    }
+})

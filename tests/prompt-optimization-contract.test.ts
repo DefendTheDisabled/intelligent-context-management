@@ -33,7 +33,9 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { tool } from "@opencode-ai/plugin"
+// ICM's own helper and zod (the packet bundles this zod); the v1 SDK carries its own zod copy, whose
+// private registry cannot see descriptions ICM's zod registered.
+import { tool } from "../lib/host/tool.js"
 
 import {
     loadPrompt as loadCurrentPrompt,

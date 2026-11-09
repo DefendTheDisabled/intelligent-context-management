@@ -5,7 +5,8 @@ import { mkdtemp, mkdir, writeFile, readFile, cp, rename, rm } from "node:fs/pro
 import { join, dirname, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import { pathToFileURL, fileURLToPath } from "node:url"
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
+import { INACTIVE_REPORT } from "../../lib/host/v2/capability"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const source = join(root, "packet/v2")
@@ -55,6 +56,19 @@ try {
         )
     }
     checks.push("all manifest sizes, SHA-256 and Git blob IDs match the copied packet")
+    // The host boundary (C-23): no host package source is bundled, and the one runtime host import
+    // is the lazy acf-context capability. Bun marks each bundled module with its source path.
+    const hostImports = new Set<string>()
+    for (const entry of manifest.files.filter((file: any) => /^[^/]+\.js$/.test(file.path))) {
+        const code = await readFile(join(packet, entry.path), "utf8")
+        assert.equal(/\/\/ node_modules\/@opencode\//.test(code), false, `${entry.path} bundles host package source`)
+        for (const match of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)"(@opencode\/[^"]+)"/g)) {
+            hostImports.add(match[1])
+        }
+    }
+    assert.match(await readFile(join(packet, "server.js"), "utf8"), /\/\/ node_modules\/zod\//, "the module-path marker is present for a bundled package")
+    assert.deepEqual([...hostImports], ["@opencode/plugin/promise/acf-context"])
+    checks.push("bundles carry no host package source; the only runtime host import is @opencode/plugin/promise/acf-context")
     const counterCode = `import {createRequire} from "node:module";
         import {relative,isAbsolute} from "node:path";
         const url=${JSON.stringify(pathToFileURL(join(packet, "server.js")).href)};
@@ -130,6 +144,76 @@ try {
     assert.equal(request.invokerCallId, "packet-call")
     checks.push(
         "packet's native platform shim and CLI ran against an owned loopback stub, v2 IDs forwarded",
+    )
+    // A stock host and the packed ACF host, on the packed server.js (C-23). The host's plugin
+    // package is read at the C0 pin and packed as the host's pack step does
+    // (packages/script/src/pack.ts): TypeScript exports point at dist JavaScript, and null or
+    // workspace-only exports resolve nothing.
+    const hostRepo = process.env.ICM_HOST_REPO
+    assert.ok(hostRepo, "Set ICM_HOST_REPO to the OpenCode host repository; the packed-host check reads its plugin package at the C0 pin")
+    const pin = JSON.parse(await readFile(join(root, "c0-pin.json"), "utf8")).commit
+    const show = (path: string) => execFileSync("git", ["-C", hostRepo, "show", `${pin}:${path}`], { encoding: "utf8" })
+    const hostPackage = JSON.parse(show("packages/plugin/package.json"))
+    const workspaceOnly: string[] = JSON.parse(/workspaceOnly:\s*(\[[^\]]*\])/.exec(show("packages/plugin/script/pack.ts"))![1])
+    const packedExports = Object.fromEntries(
+        Object.entries(hostPackage.exports as Record<string, string | null>).map(([key, value]) =>
+            value === null || workspaceOnly.includes(key)
+                ? [key, null]
+                : /\.tsx?$/.test(value)
+                  ? [key, { import: value.replace("./src/", "./dist/").replace(/\.tsx?$/, ".js") }]
+                  : [key, value],
+        ),
+    )
+    const hostPlugin = join(scratch, "node_modules", "@opencode", "plugin")
+    await mkdir(join(hostPlugin, "dist", "promise"), { recursive: true })
+    await writeFile(
+        join(hostPlugin, "package.json"),
+        JSON.stringify({ name: hostPackage.name, version: hostPackage.version, type: "module", exports: packedExports }),
+    )
+    const probeCode = (arm: string) => `const { default: plugin } = await import(${JSON.stringify(pathToFileURL(join(packet, "server.js")).href)});
+        const warnings = []; console.warn = (message) => warnings.push(String(message));
+        let registered = 0;
+        const base = { location: { directory: ${JSON.stringify(scratch)} },
+            rpc: { register: async () => ({ events: { emit: async () => {} }, dispose: async () => {} }) },
+            tool: { transform: () => { throw new Error("no tools") } },
+            session: { hook: () => { throw new Error("no session hooks") } },
+            shell: { hook: () => { throw new Error("no shell hook") } } };
+        if (${JSON.stringify(arm)} === "stock") {
+            const cleanup = await plugin.setup(base); await cleanup();
+            console.log(JSON.stringify({ warnings, registered }));
+        } else {
+            let error;
+            try {
+                const cleanup = await plugin.setup({ ...base, context: { register: async () => {
+                    registered++; return { dispose: async () => {} } } } });
+                await cleanup?.();
+            } catch (caught) { error = { code: caught?.code, message: String(caught?.message ?? caught).slice(0, 300) } }
+            console.log(JSON.stringify({ reached: globalThis.__icmPackedCapability === true, registered, error }));
+        }`
+    async function probe(arm: string) {
+        const child = Bun.spawn([process.execPath, "-e", probeCode(arm)], { cwd: scratch, env, stdout: "pipe", stderr: "pipe" })
+        const stdout = new Response(child.stdout).text(),
+            stderr = new Response(child.stderr).text()
+        const code = await child.exited
+        assert.equal(code, 0, await stderr)
+        return JSON.parse((await stdout).trim().split("\n").at(-1)!)
+    }
+    const missing = /ERR_MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED|Cannot find module/
+    const stock = await probe("stock")
+    assert.deepEqual(stock, { warnings: [INACTIVE_REPORT], registered: 0 })
+    checks.push("stock host (no context subsystem): the packed server reports ICM inactive and registers nothing")
+    const absent = await probe("acf")
+    assert.equal(absent.reached, false)
+    assert.ok(absent.error && missing.test(`${absent.error.code} ${absent.error.message}`), JSON.stringify(absent))
+    await writeFile(
+        join(hostPlugin, "dist", "promise", "acf-context.js"),
+        "globalThis.__icmPackedCapability = true\nexport const lineage = () => undefined\nexport const applies = () => false\nexport const contains = () => false\n",
+    )
+    const packed = await probe("acf")
+    assert.equal(packed.reached, true, JSON.stringify(packed))
+    assert.ok(!packed.error || !missing.test(`${packed.error.code} ${packed.error.message}`), JSON.stringify(packed))
+    checks.push(
+        `packed ACF host (plugin package at ${pin.slice(0, 10)}, packed exports): the bare acf-context import resolves to dist/promise/acf-context.js; without that file it fails as missing`,
     )
     await writeFile(
         join(root, "packet/verification.json"),
