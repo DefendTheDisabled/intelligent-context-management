@@ -1,0 +1,487 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/state.92e6c4f4.json",
+  "sourceSha256": "24b71806a6b25386dc6642c928dea484273e37a1d1dd7957891ce9c7eca530d3",
+  "host": "9094ae182adf037faedff9067d8f850959b8a8ad",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_v1fx_s07_0001",
+        "time": {
+          "created": 1792533660000
+        },
+        "text": "Synthetic task: long session with several management cycles.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_v1fx_s07_0002",
+        "time": {
+          "created": 1792533720000,
+          "completed": 1792533750000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-opus-5",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Reading the first modules."
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000203s07v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/one.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "one line 01: synthetic file content for the v1 import fixture.\none line 02: synthetic file content for the v1 import fixture.\none line 03: synthetic file content for the v1 import fixture.\none line 04: synthetic file content for the v1 import fixture.\none line 05: synthetic file content for the v1 import fixture.\none line 06: synthetic file content for the v1 import fixture.\none line 07: synthetic file content for the v1 import fixture.\none line 08: synthetic file content for the v1 import fixture.\none line 09: synthetic file content for the v1 import fixture.\none line 10: synthetic file content for the v1 import fixture.\none line 11: synthetic file content for the v1 import fixture.\none line 12: synthetic file content for the v1 import fixture.\none line 13: synthetic file content for the v1 import fixture.\none line 14: synthetic file content for the v1 import fixture.\none line 15: synthetic file content for the v1 import fixture.\none line 16: synthetic file content for the v1 import fixture.\none line 17: synthetic file content for the v1 import fixture.\none line 18: synthetic file content for the v1 import fixture.\none line 19: synthetic file content for the v1 import fixture.\none line 20: synthetic file content for the v1 import fixture.\none line 21: synthetic file content for the v1 import fixture.\none line 22: synthetic file content for the v1 import fixture.\none line 23: synthetic file content for the v1 import fixture.\none line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792533723000,
+              "completed": 1792533723500
+            }
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000204s07v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/two.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "two line 01: synthetic file content for the v1 import fixture.\ntwo line 02: synthetic file content for the v1 import fixture.\ntwo line 03: synthetic file content for the v1 import fixture.\ntwo line 04: synthetic file content for the v1 import fixture.\ntwo line 05: synthetic file content for the v1 import fixture.\ntwo line 06: synthetic file content for the v1 import fixture.\ntwo line 07: synthetic file content for the v1 import fixture.\ntwo line 08: synthetic file content for the v1 import fixture.\ntwo line 09: synthetic file content for the v1 import fixture.\ntwo line 10: synthetic file content for the v1 import fixture.\ntwo line 11: synthetic file content for the v1 import fixture.\ntwo line 12: synthetic file content for the v1 import fixture.\ntwo line 13: synthetic file content for the v1 import fixture.\ntwo line 14: synthetic file content for the v1 import fixture.\ntwo line 15: synthetic file content for the v1 import fixture.\ntwo line 16: synthetic file content for the v1 import fixture.\ntwo line 17: synthetic file content for the v1 import fixture.\ntwo line 18: synthetic file content for the v1 import fixture.\ntwo line 19: synthetic file content for the v1 import fixture.\ntwo line 20: synthetic file content for the v1 import fixture.\ntwo line 21: synthetic file content for the v1 import fixture.\ntwo line 22: synthetic file content for the v1 import fixture.\ntwo line 23: synthetic file content for the v1 import fixture.\ntwo line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792533724000,
+              "completed": 1792533724500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 150000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "message": {
+        "id": "msg_v1fx_s07_0003",
+        "time": {
+          "created": 1792533780000,
+          "completed": 1792533810000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-opus-5",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000302s07v1fx",
+            "name": "prune",
+            "state": {
+              "status": "completed",
+              "input": {
+                "ids": [
+                  "msg0001-000203"
+                ]
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued prune for 1 target(s): [read: src/one.ts]\nPlanned reduction: ~514.\nQueue: 1 operation, ~514 planned."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792533782000,
+              "completed": 1792533782500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 236000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 3,
+      "message": {
+        "id": "msg_v1fx_s07_0004",
+        "time": {
+          "created": 1792533840000,
+          "completed": 1792533870000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-opus-5",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000402s07v1fx",
+            "name": "execute-management",
+            "state": {
+              "status": "completed",
+              "input": {},
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Executed: 1 op, ~514 → ~0."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792533842000,
+              "completed": 1792533842500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 235000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 4,
+      "message": {
+        "id": "msg_v1fx_s07_0005",
+        "time": {
+          "created": 1792533900000,
+          "completed": 1792533930000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-opus-5",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "More modules."
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000503s07v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/three.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "three line 01: synthetic file content for the v1 import fixture.\nthree line 02: synthetic file content for the v1 import fixture.\nthree line 03: synthetic file content for the v1 import fixture.\nthree line 04: synthetic file content for the v1 import fixture.\nthree line 05: synthetic file content for the v1 import fixture.\nthree line 06: synthetic file content for the v1 import fixture.\nthree line 07: synthetic file content for the v1 import fixture.\nthree line 08: synthetic file content for the v1 import fixture.\nthree line 09: synthetic file content for the v1 import fixture.\nthree line 10: synthetic file content for the v1 import fixture.\nthree line 11: synthetic file content for the v1 import fixture.\nthree line 12: synthetic file content for the v1 import fixture.\nthree line 13: synthetic file content for the v1 import fixture.\nthree line 14: synthetic file content for the v1 import fixture.\nthree line 15: synthetic file content for the v1 import fixture.\nthree line 16: synthetic file content for the v1 import fixture.\nthree line 17: synthetic file content for the v1 import fixture.\nthree line 18: synthetic file content for the v1 import fixture.\nthree line 19: synthetic file content for the v1 import fixture.\nthree line 20: synthetic file content for the v1 import fixture.\nthree line 21: synthetic file content for the v1 import fixture.\nthree line 22: synthetic file content for the v1 import fixture.\nthree line 23: synthetic file content for the v1 import fixture.\nthree line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792533903000,
+              "completed": 1792533903500
+            }
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000504s07v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/four.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "four line 01: synthetic file content for the v1 import fixture.\nfour line 02: synthetic file content for the v1 import fixture.\nfour line 03: synthetic file content for the v1 import fixture.\nfour line 04: synthetic file content for the v1 import fixture.\nfour line 05: synthetic file content for the v1 import fixture.\nfour line 06: synthetic file content for the v1 import fixture.\nfour line 07: synthetic file content for the v1 import fixture.\nfour line 08: synthetic file content for the v1 import fixture.\nfour line 09: synthetic file content for the v1 import fixture.\nfour line 10: synthetic file content for the v1 import fixture.\nfour line 11: synthetic file content for the v1 import fixture.\nfour line 12: synthetic file content for the v1 import fixture.\nfour line 13: synthetic file content for the v1 import fixture.\nfour line 14: synthetic file content for the v1 import fixture.\nfour line 15: synthetic file content for the v1 import fixture.\nfour line 16: synthetic file content for the v1 import fixture.\nfour line 17: synthetic file content for the v1 import fixture.\nfour line 18: synthetic file content for the v1 import fixture.\nfour line 19: synthetic file content for the v1 import fixture.\nfour line 20: synthetic file content for the v1 import fixture.\nfour line 21: synthetic file content for the v1 import fixture.\nfour line 22: synthetic file content for the v1 import fixture.\nfour line 23: synthetic file content for the v1 import fixture.\nfour line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792533904000,
+              "completed": 1792533904500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 118000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 5,
+      "message": {
+        "id": "msg_v1fx_s07_0006",
+        "time": {
+          "created": 1792533960000,
+          "completed": 1792533990000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-opus-5",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000602s07v1fx",
+            "name": "bash",
+            "state": {
+              "status": "completed",
+              "input": {
+                "command": "icm-cmd init-management",
+                "description": "Enter management"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Management phase initiated."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792533962000,
+              "completed": 1792533962500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 118500,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 6,
+      "message": {
+        "id": "msg_v1fx_s07_0007",
+        "time": {
+          "created": 1792534020000,
+          "completed": 1792534050000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-opus-5",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000702s07v1fx",
+            "name": "prune",
+            "state": {
+              "status": "completed",
+              "input": {
+                "ids": [
+                  "msg0004-000503"
+                ]
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued prune for 1 target(s): [read: src/three.ts]\nPlanned reduction: ~514.\nQueue: 1 operation, ~514 planned.\nProjected after execution: ~43% (~132.5K before model input limit) — currently ~43%."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792534022000,
+              "completed": 1792534022500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 119000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 7,
+      "message": {
+        "id": "msg_v1fx_s07_0008",
+        "time": {
+          "created": 1792534080000,
+          "completed": 1792534110000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-opus-5",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000802s07v1fx",
+            "name": "execute-management",
+            "state": {
+              "status": "completed",
+              "input": {},
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Executed: 1 op, ~514 → ~0."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792534082000,
+              "completed": 1792534082500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 118000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 8,
+      "message": {
+        "id": "msg_v1fx_s07_0008_1",
+        "time": {
+          "created": 1792534080000
+        },
+        "type": "system",
+        "text": "The available tools have changed.\n\nThe `bash` tool is now `shell` and must be called by that name.\n\nThe `read` tool now takes `path` instead of `filePath`."
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "claude-opus-5",
+        "providerID": "anthropic",
+        "variant": "default"
+      },
+      "cost": 0,
+      "tokens_input": 1094500,
+      "tokens_output": 2800,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 8,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 8,
+        "parts": 26
+      },
+      "output": 9,
+      "counts": {
+        "message-mode-not-projected": 7,
+        "message-path-not-projected": 7,
+        "per-prompt-agent-model-not-projected": 1,
+        "per-step-accounting-not-projected": 7,
+        "text-timing-not-projected": 2,
+        "tool-title-raw-not-projected": 9
+      },
+      "examples": [],
+      "total": 33,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}
