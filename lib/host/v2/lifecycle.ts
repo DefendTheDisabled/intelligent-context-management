@@ -46,6 +46,24 @@ export function restorePolicyHistory(state: IcmV2State, sessionID: Session.ID): 
     return policy
 }
 
+/** A7-02, v1 CP-ctx-068 R4 (V `lib/state/state.ts:820-851`): return the init opportunity a restart
+ * cut short, not its phase. A fresh entry never restores a phase, so a current-epoch record whose
+ * saved diagnostic says its phase was open beside a spent latch is the opportunity of a phase that
+ * no longer exists: reinstate the record's pre-command latch. A normally closed record (no
+ * diagnostic) stays spent; a stale-epoch record proves nothing. Phase, queue and grants never revive.
+ * The K-8 record is left for revert repair (`repairInvoker`); the policy-event writer stores the
+ * returned latch and clears the diagnostic at the next row, as v1's pending persist does.
+ * Fresh entries only: valuation clones and warm reads keep the stored latch. */
+export function returnInterruptedInitOpportunity(policy: SessionState, state: IcmV2State): boolean {
+    const record = state.initControlRecord
+    if (!record || record.phaseOpen !== true || record.epoch !== state.checkpointEpoch ||
+        !state.initManagementUsedThisEpoch || policy.contextAwareness.managementPhaseActive ||
+        policy.checkpointEpoch !== state.checkpointEpoch)
+        return false
+    policy.initManagementUsedThisEpoch = record.used
+    return true
+}
+
 /** R-92: v1's restore ingress for the saved binding and its epoch (V lib/state/state.ts:548-581), then v1's
  * anchor gate (V :782-791). A saved anchor is derived from only when that binding, its epoch and this build's
  * counter agree. Otherwise v1 keeps no numeric continuity from it: no counted work, no anchor, and a re-anchor
@@ -378,6 +396,10 @@ export function createIcmV2Lifecycle<
         entry.labelEnrollmentPending = view.state === undefined
         entry.latestViewRevision = revision
         entry.policy = restorePolicyHistory(entry.ownerState, sessionID)
+        if (returnInterruptedInitOpportunity(entry.policy, entry.ownerState))
+            options.log("Init latch restored - the phase it opened did not survive the restart", {
+                sessionID, restoredLatch: entry.policy.initManagementUsedThisEpoch,
+            })
         if (resetOwed) resetCompactedPolicy(entry.policy)
         await reader.restore(sessionID, entry, view)
         return entry
@@ -529,7 +551,13 @@ export function createIcmV2Lifecycle<
             }
             dropDeadQueue(sessionID, target, dead?.operations)
             target.ownerState = next
-            if (target.policy) applyPolicyHistory(target.policy, next, held)
+            if (target.policy) {
+                applyPolicyHistory(target.policy, next, held)
+                // A7-02: a cold entry's publication rewrites every history slot from K-8 (no `held`),
+                // which puts back the spent latch newEntry returned. Return it again from the same K-8,
+                // by the same test, so the published entry keeps the repair (logged once, by newEntry).
+                if (cold) returnInterruptedInitOpportunity(target.policy, next)
+            }
             dropPopulation(target)
             publishObservation?.()
             target.reconcilePending = false
