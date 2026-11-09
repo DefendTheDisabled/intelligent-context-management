@@ -28,6 +28,9 @@ const legacyFixtureFiles = new Set([
     "tests/session-delete.test.ts",
     "tests/state-persistence.test.ts",
     "tests/v4-migration.test.ts",
+    // M3d (CP-ctx-074 2.15): the version-window fixture generator reads the v3 pin's own loaded
+    // `manage.messageIds` floor as that pin's oracle - historical decode input, never a live field.
+    "tests/fixtures/v1-import/generate-v1.ts",
 ])
 
 function violations(path: string, source: string): string[] {

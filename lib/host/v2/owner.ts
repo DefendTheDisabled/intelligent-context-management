@@ -28,6 +28,16 @@ import { awaitIcmApplication, icmApplication, icmApplicationRunning, IcmV2Readin
 export type IcmV2OwnerSession = IcmV2SessionState<PolicyBasis, ShellResultSpan>
 export type IcmV2RequestHooks = Omit<OwnerHooks, "lifecycle">
 
+/** The enabled owner's per-session answer: configured agent names are exempt only for a subagent.
+ * Shared with the v1 importer (M3d), which must decline exactly what `owns` would decline. */
+export function icmOwnsSession(
+    disabled: readonly string[],
+    agent: string | undefined,
+    parentID: string | undefined,
+): boolean {
+    return !agent || !disabled.includes(agent) || parentID === undefined
+}
+
 /** The caller passes ONLY the ctx of this plugin's activation. No global domain,
  * raw session.context, or captured sibling-plugin context is used by any closure.
  * All request hooks (including C-13's event-time notice handling) must be installed
@@ -127,7 +137,7 @@ export function createIcmV2Owner(
     // Core supplies the immutable parentage, so no lookup is needed. Total: a throw would leave a
     // fresh session gated on every load, so absent facts (a Core before Q-AS) count as a primary.
     const owns = (_sessionID: Session.ID, agent: Agent.ID, _model: Model.Ref, facts: OwnsFacts): boolean =>
-        !agent || !disabled.includes(agent) || facts?.parentID === undefined
+        icmOwnsSession(disabled, agent, facts?.parentID)
     const hooks: OwnerHooks = {
         preRender: (facts) => {
             const started = performance.now()

@@ -1,0 +1,196 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/probe-compaction-pair.json",
+  "sourceSha256": "96b3754ac1f6566901ba2e74e5aa797e9eb729fbdc07d510ee96aee3f39f0a13",
+  "host": "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_probe_compactionpair_u1",
+        "time": {
+          "created": 1000
+        },
+        "text": "First request.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_probe_compactionpair_a1",
+        "time": {
+          "created": 2000,
+          "completed": 2500
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-probe",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "First reply."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0.01,
+        "tokens": {
+          "input": 10,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "message": {
+        "id": "msg_probe_compactionpair_u2",
+        "time": {
+          "created": 3000
+        },
+        "text": "Second request.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 3,
+      "message": {
+        "id": "msg_probe_compactionpair_a2",
+        "time": {
+          "created": 4000,
+          "completed": 4500
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-probe",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Second reply."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0.01,
+        "tokens": {
+          "input": 10,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 4,
+      "message": {
+        "type": "compaction",
+        "id": "msg_probe_compactionpair_c1",
+        "metadata": {
+          "recent": "[User]: Second request.\n\n[Assistant]: Second reply."
+        },
+        "time": {
+          "created": 5000
+        },
+        "status": "completed",
+        "reason": "manual",
+        "summary": "Earlier: two requests and replies."
+      }
+    },
+    {
+      "seq": 5,
+      "message": {
+        "id": "msg_probe_compactionpair_u3",
+        "time": {
+          "created": 8000
+        },
+        "text": "Third request.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 6,
+      "message": {
+        "id": "msg_probe_compactionpair_a3",
+        "time": {
+          "created": 9000,
+          "completed": 9500
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-probe",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Third reply."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0.01,
+        "tokens": {
+          "input": 10,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "claude-probe",
+        "providerID": "anthropic",
+        "variant": "default"
+      },
+      "cost": 0.04,
+      "tokens_input": 40,
+      "tokens_output": 20,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 6,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 8,
+        "parts": 8
+      },
+      "output": 7,
+      "counts": {
+        "message-mode-not-projected": 4,
+        "message-path-not-projected": 4,
+        "per-prompt-agent-model-not-projected": 4
+      },
+      "examples": [],
+      "total": 12,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}

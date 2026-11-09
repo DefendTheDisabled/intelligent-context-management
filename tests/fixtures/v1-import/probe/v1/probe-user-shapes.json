@@ -1,0 +1,121 @@
+{
+  "format": "icm.v1-import-fixture/1",
+  "scenario": "probe-user-shapes",
+  "pin": null,
+  "persistedVersion": null,
+  "generator": "tests/fixtures/v1-import/probe/generate-probe.ts",
+  "session": {
+    "id": "ses_probe_usershapes",
+    "parentID": null,
+    "agent": "build",
+    "title": "probe: user message shapes"
+  },
+  "rows": {
+    "message": [
+      {
+        "id": "msg_probe_usershapes_u1",
+        "session_id": "ses_probe_usershapes",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_usershapes_a1",
+        "session_id": "ses_probe_usershapes",
+        "time_created": 2000,
+        "time_updated": 2500,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":2000,\"completed\":2500},\"parentID\":\"msg_probe_usershapes_u1\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      },
+      {
+        "id": "msg_probe_usershapes_u2",
+        "session_id": "ses_probe_usershapes",
+        "time_created": 3000,
+        "time_updated": 3000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":3000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_usershapes_a2",
+        "session_id": "ses_probe_usershapes",
+        "time_created": 4000,
+        "time_updated": 4500,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":4000,\"completed\":4500},\"parentID\":\"msg_probe_usershapes_u2\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      },
+      {
+        "id": "msg_probe_usershapes_u3",
+        "session_id": "ses_probe_usershapes",
+        "time_created": 5000,
+        "time_updated": 5000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":5000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_usershapes_a3",
+        "session_id": "ses_probe_usershapes",
+        "time_created": 6000,
+        "time_updated": 6500,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":6000,\"completed\":6500},\"parentID\":\"msg_probe_usershapes_u3\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      }
+    ],
+    "part": [
+      {
+        "id": "prt_probe_usershapes_u1_00",
+        "message_id": "msg_probe_usershapes_u1",
+        "session_id": "ses_probe_usershapes",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"type\":\"text\",\"text\":\"Run the tests.\"}"
+      },
+      {
+        "id": "prt_probe_usershapes_u1_01",
+        "message_id": "msg_probe_usershapes_u1",
+        "session_id": "ses_probe_usershapes",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"type\":\"text\",\"text\":\"Environment: CI mode.\",\"synthetic\":true}"
+      },
+      {
+        "id": "prt_probe_usershapes_a1_00",
+        "message_id": "msg_probe_usershapes_a1",
+        "session_id": "ses_probe_usershapes",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"text\",\"text\":\"Running.\"}"
+      },
+      {
+        "id": "prt_probe_usershapes_u2_00",
+        "message_id": "msg_probe_usershapes_u2",
+        "session_id": "ses_probe_usershapes",
+        "time_created": 3000,
+        "time_updated": 3000,
+        "data": "{\"type\":\"text\",\"text\":\"<system-reminder>Mind the budget.</system-reminder>\",\"synthetic\":true}"
+      },
+      {
+        "id": "prt_probe_usershapes_a2_00",
+        "message_id": "msg_probe_usershapes_a2",
+        "session_id": "ses_probe_usershapes",
+        "time_created": 4000,
+        "time_updated": 4000,
+        "data": "{\"type\":\"text\",\"text\":\"Understood.\"}"
+      },
+      {
+        "id": "prt_probe_usershapes_u3_00",
+        "message_id": "msg_probe_usershapes_u3",
+        "session_id": "ses_probe_usershapes",
+        "time_created": 5000,
+        "time_updated": 5000,
+        "data": "{\"type\":\"text\",\"text\":\"hidden note\",\"ignored\":true}"
+      },
+      {
+        "id": "prt_probe_usershapes_a3_00",
+        "message_id": "msg_probe_usershapes_a3",
+        "session_id": "ses_probe_usershapes",
+        "time_created": 6000,
+        "time_updated": 6000,
+        "data": "{\"type\":\"text\",\"text\":\"Continuing.\"}"
+      }
+    ]
+  },
+  "sidecar": null,
+  "oracle": {
+    "notes": "u1 mixes ordinary and synthetic text (user row + <id>_1 synthetic companion); u2 is synthetic-only; u3 is ignored-only (empty synthetic row)."
+  }
+}

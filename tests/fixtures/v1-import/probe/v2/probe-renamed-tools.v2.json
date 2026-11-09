@@ -1,0 +1,142 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/probe-renamed-tools.json",
+  "sourceSha256": "1bbb1800fdd618eec223149bf62b82c9fb1c13dacf78daa6025b54ecdacb8351",
+  "host": "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_probe_renamedtools_u1",
+        "time": {
+          "created": 1000
+        },
+        "text": "Read the file and run it.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_probe_renamedtools_a1",
+        "time": {
+          "created": 2000,
+          "completed": 3000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-probe",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "call_probe_renamed_1",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "/probe/a.txt"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "contents"
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 2100,
+              "completed": 2200
+            }
+          },
+          {
+            "type": "tool",
+            "id": "call_probe_renamed_2",
+            "name": "bash",
+            "state": {
+              "status": "completed",
+              "input": {
+                "command": "echo hi"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "hi"
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 2300,
+              "completed": 2400
+            }
+          }
+        ],
+        "finish": "stop",
+        "cost": 0.01,
+        "tokens": {
+          "input": 10,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "message": {
+        "id": "msg_probe_renamedtools_a1_1",
+        "time": {
+          "created": 2000
+        },
+        "type": "system",
+        "text": "The available tools have changed.\n\nThe `bash` tool is now `shell` and must be called by that name.\n\nThe `read` tool now takes `path` instead of `filePath`."
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "claude-probe",
+        "providerID": "anthropic",
+        "variant": "default"
+      },
+      "cost": 0.01,
+      "tokens_input": 10,
+      "tokens_output": 5,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 2,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 2,
+        "parts": 3
+      },
+      "output": 3,
+      "counts": {
+        "message-mode-not-projected": 1,
+        "message-path-not-projected": 1,
+        "per-prompt-agent-model-not-projected": 1,
+        "tool-title-raw-not-projected": 2
+      },
+      "examples": [],
+      "total": 5,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}

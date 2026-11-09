@@ -174,6 +174,12 @@ for (const path of [
     "tsconfig.v2.json",
 ])
     if (existsSync(join(source, path))) copy(path)
+// M3d: the FX2 importer root's owner marker names its checkout. Every source file under it is
+// re-verified against the host pin's git blobs on each use, so re-binding the marker to this copy
+// lends no trust; it only spares an offline copy a networked reinstall.
+const importerOwner = join(root, ".c0", "m3d-importer", "owner.json")
+if (existsSync(importerOwner))
+    writeFileSync(importerOwner, JSON.stringify({ ...JSON.parse(readFileSync(importerOwner, "utf8")), worktree: root }) + "\n")
 writeFileSync(join(root, "source-manifest.json"), JSON.stringify(manifest, null, 2) + "\n")
 function command(executable, args, receipt) {
     const result = spawnSync(executable, args, {
@@ -219,7 +225,8 @@ function test(item, name) {
         ],
         name,
     )
-    const names = [...result.text.matchAll(/^# Subtest: (.+)$/gm)].map((match) => match[1])
+    // Subtests nested in a describe suite are indented; their names count too.
+        const names = [...result.text.matchAll(/^ *# Subtest: (.+)$/gm)].map((match) => match[1])
     return {
         ...result,
         passes: Number(result.text.match(/^# pass (\d+)$/m)?.[1] ?? 0),

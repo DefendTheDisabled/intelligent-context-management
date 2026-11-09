@@ -18,7 +18,6 @@ import {
     normalizeLegacyPersisted,
     decodeLegacySessionBytes,
     withSessionPersistenceQueue,
-    fenceV6WritesAfterCandidatePublication,
     type PersistedSessionState,
     type LegacyPersistedSessionState,
 } from "./persistence"
@@ -586,20 +585,16 @@ export class CandidateSidecarTransaction {
                     try {
                         disk = await storage.readCanonical()
                     } catch {
-                        fenceV6WritesAfterCandidatePublication(sessionId)
                         return { status: "publication-indeterminate", backup, installable: false }
                     }
                     if (!Buffer.from(disk).equals(this.#bytes)) {
                         if (Buffer.from(disk).equals(this.#original))
                             return { status: "refused", stage, backup, installable: false }
-                        fenceV6WritesAfterCandidatePublication(sessionId)
                         return { status: "publication-indeterminate", backup, installable: false }
                     }
-                    fenceV6WritesAfterCandidatePublication(sessionId)
                     this.#memory = this.#install
                     return { status: "published-after-error", backup, installable: false }
                 }
-                fenceV6WritesAfterCandidatePublication(sessionId)
                 this.#memory = this.#install
                 return { status: "published", backup, installable: false }
             } catch {

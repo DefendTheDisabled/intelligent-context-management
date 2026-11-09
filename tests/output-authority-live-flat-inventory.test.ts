@@ -90,7 +90,9 @@ test("block scratch direct/literal accesses are limited to historical APIs, init
         // bytes before they are silently filtered — so the count moves rather than the site.
         "lib/state/persistence.ts:decodeLegacySessionBytes:compressSummaries": 8,
         "lib/state/state.ts:resetSessionState:compressSummaries": 1,
-        "lib/state/state.ts:restoreFromPersistence:compressSummaries": 1,
+        // M3d (CP-ctx-074 2.15): the same clearing moved, unchanged, from restoreFromPersistence into the
+        // shared I/O-free projectRestoredEnvelope that both restoreFromPersistence and the v1 converter use.
+        "lib/state/state.ts:projectRestoredEnvelope:compressSummaries": 1,
         "lib/state/utils.ts:resetOnCompaction:compressSummaries": 1,
         "lib/state/staged-queue.ts:installQueueApplication:compressSummaries": 2,
         "lib/state/staged-queue.ts:buildDegradedRecords:compressSummaries": 1,

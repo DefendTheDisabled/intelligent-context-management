@@ -193,9 +193,19 @@ const isTerminalState = (value: string): value is AsyncCallbackState =>
  * makes persistence-membership a SEPARATE gate that runs before actionable addressability is
  * granted — never a precondition of this step. OpenCode mints part IDs as `prt` + descending
  * identifier (`opencode/src/id/id.ts:10`).
+ *
+ * CP-ctx-074 §2.15 (M3d): a v2 row has no host part IDs. A v1 callback imported into v2 is a
+ * synthetic row whose one text part carries the ID ICM's own row mapper gave it and recorded as
+ * that row's `textPartID` (host/v2/evidence.ts `mapSourceRow`). Only that exact ID, on a message
+ * carrying those host facts for its own row, is admitted; the v1 host path is unchanged, and
+ * correlation (step 2) still requires the matching background launch.
  */
-const hasWellFormedPartId = (value: unknown): value is string =>
-    typeof value === "string" && value.startsWith("prt_") && value.length > "prt_".length
+const hasWellFormedPartId = (value: unknown, message?: WithParts): value is string =>
+    typeof value === "string" &&
+    ((value.startsWith("prt_") && value.length > "prt_".length) ||
+        (message?.host?.row.type === "synthetic" &&
+            message.host.row.id === message.info.id &&
+            value === message.host.row.textPartID))
 
 /**
  * Match a candidate's whole text against ONE template, END-ANCHORED, and return the single body
@@ -250,7 +260,7 @@ export const admitStructuralCandidate = (message: WithParts, part: any): Structu
     if (parts.length === 0 || parts[0] !== part) return { kind: "rejected", reason: "not-first-part" }
 
     if (part?.type !== "text") return { kind: "rejected", reason: "not-text-part" }
-    if (!hasWellFormedPartId(part.id)) return { kind: "rejected", reason: "malformed-part-id" }
+    if (!hasWellFormedPartId(part.id, message)) return { kind: "rejected", reason: "malformed-part-id" }
     if (part.synthetic !== true) return { kind: "rejected", reason: "not-synthetic" }
     if (part.ignored) return { kind: "rejected", reason: "ignored-part" }
 
