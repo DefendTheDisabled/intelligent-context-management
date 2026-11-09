@@ -1,4 +1,4 @@
-// Author: Partner-Opus 2026-11-08T19:40-06:00
+// Author: Partner-Opus 2026-11-08T19:08-06:00
 /**
  * CP-ctx-074 §2.15 (M3d): v1's raw transcript, rebuilt from the v1 database rows exactly as v1
  * OpenCode handed it to ICM. Pure: no file, database or network access. The extractor (Bun CLI)

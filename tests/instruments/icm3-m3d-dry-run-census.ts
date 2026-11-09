@@ -1,4 +1,4 @@
-// Author: Partner-Opus 2026-11-09T00:40-06:00
+// Author: Partner-Opus 2026-11-08T19:48-06:00
 /**
  * M3d (CP-ctx-074 2.15): the converter's DRY RUN over a sample of real v1 sessions, within the bounds the
  * director set for Sean's grant. NOT to be run on real data until that grant is confirmed.

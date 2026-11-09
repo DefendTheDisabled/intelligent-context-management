@@ -1,4 +1,4 @@
-// Author: Partner-Opus 2026-11-08T21:35-06:00
+// Author: Partner-Opus 2026-11-08T19:08-06:00
 /** M3d test harness: v1 database rows from a v1 transcript, as v1 OpenCode stored them. */
 import type { WithParts } from "../lib/state/types"
 import type { V1SessionRows } from "../lib/v1-import/raw"

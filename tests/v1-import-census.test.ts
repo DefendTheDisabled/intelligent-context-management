@@ -1,4 +1,4 @@
-// Author: Partner-Opus 2026-11-09T00:55-06:00
+// Author: Partner-Opus 2026-11-08T19:48-06:00
 // M3d: the real-session dry-run census instrument, proved on synthetic FX1 fixtures only. It must read the
 // source read-only, convert in memory, write counts/codes/IDs and never content, and clean its copies.
 import assert from "node:assert/strict"

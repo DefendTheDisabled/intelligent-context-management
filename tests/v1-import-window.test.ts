@@ -1,4 +1,4 @@
-// Author: Partner-Opus 2026-11-08T23:10-06:00
+// Author: Partner-Opus 2026-11-08T19:36-06:00
 // M3d (CP-ctx-074 §2.15, T-IMPORT): the supported version window. Every FX1 fixture (v1 rows and a
 // sidecar written by its pin's own v1 writer: d2d3d133, 54e39f49, 92e6c4f4, plus the v3 file) is
 // projected by the REAL host importer (FX2, committed v2 files), extracted, dry-run and applied

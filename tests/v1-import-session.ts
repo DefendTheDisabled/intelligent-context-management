@@ -1,4 +1,4 @@
-// Author: Partner-Opus 2026-11-08T22:00-06:00
+// Author: Partner-Opus 2026-11-08T19:08-06:00
 /**
  * M3d test fixture: a v1 session the real host importer accepts (v1 schema shapes, `msg_`/`prt_`
  * IDs in storage order), managed by the real kernel tools exactly as cp054-production-fixture

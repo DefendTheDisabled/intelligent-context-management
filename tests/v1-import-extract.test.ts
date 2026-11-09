@@ -1,4 +1,4 @@
-// Author: Partner-Opus 2026-11-08T21:40-06:00
+// Author: Partner-Opus 2026-11-08T19:08-06:00
 // M3d (CP-ctx-074 §2.15): the v1-domain extractor over real v1 management made by the real tools.
 import assert from "node:assert/strict"
 import { readFileSync, statSync, writeFileSync } from "node:fs"

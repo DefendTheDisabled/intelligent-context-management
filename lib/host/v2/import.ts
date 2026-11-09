@@ -1,4 +1,4 @@
-// Author: Partner-Opus 2026-11-08T20:40-06:00
+// Author: Partner-Opus 2026-11-08T19:08-06:00
 /**
  * CP-ctx-074 §2.15 (M3d): the v2 half of the v1 converter. It turns one v1 import packet into
  * Core records, frozen v1 labels and ICM's K-8 owner state, and commits them through Core's

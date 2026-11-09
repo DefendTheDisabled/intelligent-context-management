@@ -1,4 +1,4 @@
-// Author: Partner-Opus 2026-11-08T19:50-06:00
+// Author: Partner-Opus 2026-11-08T19:08-06:00
 /**
  * CP-ctx-074 §2.15 (M3d): the v1 import packet — what the v1-domain extractor hands the v2
  * importer. Identities are v1 message IDs and tool call IDs only: the v2 rows a host importer

@@ -1,4 +1,4 @@
-// Author: Partner-Opus 2026-11-09T00:20-06:00
+// Author: Partner-Opus 2026-11-08T19:36-06:00
 // M3d (CP-ctx-074 §2.15): an imported v1 Task callback is a v2 synthetic row. The v1 envelope
 // classifier admits it by the text part ID ICM's own mapper records for that row, so its region
 // revisions import and it stays manageable as a region. Native v2 callbacks are unchanged
