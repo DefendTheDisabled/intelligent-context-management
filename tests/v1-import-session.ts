@@ -55,7 +55,16 @@ export const v1Text = (text: string) => ({ type: "text", text })
 
 /** Nine messages: an opening request, two compressible notes around a two-output step, the
  *  instruction, then staging and execute steps. IDs and part IDs sort in creation order. */
-export async function v1Session(options: { registry: OrdinaryCounterRegistry; sessionID?: string; compacted?: boolean }) {
+export async function v1Session(options: {
+    registry: OrdinaryCounterRegistry
+    sessionID?: string
+    compacted?: boolean
+    /** The body output of call bodym3d01, and the input tokens of the final (accepted) reading. */
+    body?: string
+    lastInput?: number
+    /** Add a generated (synthetic) text part to the instruction message: the host importer splits it off as a companion row. */
+    companion?: boolean
+}) {
     assert.equal(process.env.ICM_TEST_XDG_ISOLATED, "1")
     const sessionID = options.sessionID ?? `ses_m3d_${randomUUID().replace(/-/g, "").slice(0, 16)}`
     const state = createSessionState(options.registry)
@@ -78,16 +87,17 @@ export async function v1Session(options: { registry: OrdinaryCounterRegistry; se
     let raw: WithParts[] = [
         v1User(s, "msg_m3d_00", 1000, "earlier request"),
         v1Assistant(s, "msg_m3d_01", 2000, "msg_m3d_00", [v1Text("removable first note ".repeat(20))]),
-        v1Assistant(s, "msg_m3d_02", 3000, "msg_m3d_00", [v1Tool("keepm3d01"), v1Tool("bodym3d01")]),
+        v1Assistant(s, "msg_m3d_02", 3000, "msg_m3d_00", [v1Tool("keepm3d01"), options.body === undefined ? v1Tool("bodym3d01") : v1Tool("bodym3d01", "read", options.body)]),
         v1Assistant(s, "msg_m3d_03", 4000, "msg_m3d_00", [v1Text("removable second note ".repeat(20))]),
-        v1User(s, "msg_m3d_04", 5000, "current request"),
+        v1User(s, "msg_m3d_04", 5000, "current request",
+            options.companion ? [{ id: "prt_m3d_04_01", type: "text", text: "Generated context for the request.", synthetic: true }] : []),
         v1Assistant(s, "msg_m3d_05", 6000, "msg_m3d_04", [v1Tool("distm3d01", "extract-distill", ""), v1Tool("prunm3d01", "prune", "")]),
         v1Assistant(s, "msg_m3d_06", 7000, "msg_m3d_04", [v1Tool("exe1m3d01", "execute-management", "")]),
         v1Assistant(s, "msg_m3d_07", 8000, "msg_m3d_04", [v1Tool("compm3d01", "compress", "")]),
         v1Assistant(s, "msg_m3d_08", 9000, "msg_m3d_04", [v1Tool("exe2m3d01", "execute-management", "")]),
         v1Assistant(s, "msg_m3d_09", 10000, "msg_m3d_04", [v1Text("removable third note ".repeat(20))]),
         v1Assistant(s, "msg_m3d_10", 11000, "msg_m3d_04", [v1Tool("cmp2m3d01", "compress", "")]),
-        v1Assistant(s, "msg_m3d_11", 12000, "msg_m3d_04", [v1Tool("exe3m3d01", "execute-management", "")], 10_000),
+        v1Assistant(s, "msg_m3d_11", 12000, "msg_m3d_04", [v1Tool("exe3m3d01", "execute-management", "")], options.lastInput ?? 10_000),
     ]
     if (options.compacted) {
         // A completed native compaction before this history (v1 shapes): v1's transform sees it,

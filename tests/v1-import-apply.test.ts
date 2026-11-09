@@ -19,6 +19,10 @@ import { readRecordHistory } from "../lib/host/v2/records/read"
 import { extractV1Session, createV1ImportCounterRegistry } from "../lib/v1-import/extract"
 import type { V1ImportPacket } from "../lib/v1-import/packet"
 import { projectV1 } from "./instruments/icm3-m3d-host-import"
+import { canonical, request } from "./instruments/icm3-accounting-fixture"
+import { createIcmV2SessionState } from "../lib/host/v2/session-state"
+import { createIcmV2Accounting } from "../lib/host/v2/accounting"
+import type { RecordsSession } from "../lib/host/v2/policy-view"
 import { v1Session } from "./v1-import-session"
 
 const registry = await createV1ImportCounterRegistry()
@@ -51,8 +55,10 @@ async function hosted(v: Built, options: { owns?: () => boolean; prior?: "labels
         hooks: { ...FOUNDATION_OWNER.hooks, lifecycle: async (event: unknown) => { lifecycle.push(event) } },
     } as any)
     if (options.prior === "labels") {
+        // ICM's first preparation: Core enrolls it, then its label template write lands.
+        assert.equal(await fake.drive.enroll(facts(0, v.sessionID as any)), true)
         const view = await fake.domain.view(v.sessionID as any, { presented: false })
-        const result = await fake.domain.commit(v.sessionID as any, { base: view.revision, author: { kind: "operator" }, records: [],
+        const result = await fake.domain.commit(v.sessionID as any, { base: view.revision, author: { kind: "preparation" }, records: [],
             labels: { emit: true, separator: "\n", open: "<icm-id>", prefix: "msg", blockPrefix: "b", minDigits: 4, close: "</icm-id>" } } as any)
         assert.ok(result.ok, JSON.stringify(result))
     }
@@ -187,8 +193,8 @@ describe("M3d importer (v2, C0 import fake, real host-importer rows)", () => {
         ok(await run(v, fake, packet, true))
         const state = decodeIcmV2State((await fake.domain.view(v.sessionID as any, { presented: false })).state)
         assert.equal(state.readingBinding?.epoch, packet.state!.readingBinding!.epoch)
-        assert.equal(state.readingBinding?.binding.reading.messageId, "msg_m3d_08")
-        assert.equal(state.readingBinding?.binding.reading.stepFinishPartId, "msg_m3d_08#step-finish")
+        assert.equal(state.readingBinding?.binding.reading.messageId, "msg_m3d_11")
+        assert.equal(state.readingBinding?.binding.reading.stepFinishPartId, "msg_m3d_11#step-finish")
         assert.equal(state.accumulationAnchor, packet.state!.accumulationAnchor)
 
         const foreign = structuredClone(packet) as V1ImportPacket
@@ -215,6 +221,42 @@ describe("M3d importer (v2, C0 import fake, real host-importer rows)", () => {
         for (const reading of readings)
             assert.equal(enrollmentReading(view, reading), undefined, `imported reading ${reading.assistantMessageID} is not credited`)
         assert.ok(rows.length)
+    })
+
+    it("F6 subsumed by R-88: an imported child's under-counting inherited reading is not its first figure", async () => {
+        // v1's reduced-carry fork shape: the child's only reading is its parent's (4,030 tokens)
+        // while its history holds a ~40K-token body. v1 guarded this with inheritedReadingCutoff.
+        const body = "inherited body content ".repeat(8_000)
+        const v = await v1Session({ registry, body, lastInput: 4_030 })
+        v.session.parentID = "ses_m3d_parent"
+        const packet = await extractV1Session({ sessionID: v.sessionID, rows: v.rows(), sidecar: null, icmVersion: "test" })
+        const { fake } = await hosted(v)
+        ok(await run(v, fake, packet, true))
+        const sid = v.sessionID as any
+        const view = await fake.domain.view(sid, { presented: false })
+        const state = decodeIcmV2State(view.state)
+        const slot = createIcmV2SessionState() as RecordsSession
+        slot.ownerState = state
+        slot.policy = restorePolicyHistory(state, sid)
+        slot.policy.agentName = "build"
+        const config = deepCloneConfig(defaultConfig)
+        config.compactionAuto = false
+        const accounting = createIcmV2Accounting({ context: fake.domain as any, getSlot: () => slot, config, logger })
+        const inherited = (await fake.domain.readings(sid, {})).find((reading) => reading.assistantMessageID === "msg_m3d_11")!
+        assert.equal(inherited.tokens.input, 4_030)
+        const f = { ...facts(view.revision, sid), reading: inherited,
+            capacity: { ...facts().capacity, auto: false, input: 200_000, context: 200_000, ceiling: 180_000 } }
+        await accounting.preRender(f)
+        const a = canonical("assistant", "msg_m3d_02", [{ type: "tool-call", id: "bodym3d01", name: "read", input: { path: "bodym3d01" } }])
+        const b = canonical("tool", undefined, [{ type: "tool-result", id: "bodym3d01", name: "read", result: { type: "text", value: body } }])
+        const r = canonical("assistant", "msg_m3d_11", [{ type: "text", text: "done" }])
+        const sources = new Map([[a, { row: "msg_m3d_02", item: 1 }], [b, { row: "msg_m3d_02", item: 1 }], [r, { row: "msg_m3d_11" }]]) as any
+        const result = await accounting.project({ ...f, assistantMessageID: "msg_m3d_next" as any, attempt: 0,
+            request: request([a, b, r]), sources })
+        const frame = accounting.getFrame(sid)!
+        assert.equal(frame.reading, undefined, "the inherited reading is not credited")
+        assert.equal(frame.view.anchorIndex, -1, "the first projection counts the full view")
+        assert.ok(result.figure > 30_000, `full-view figure ${result.figure}, not the inherited 4,030`)
     })
 
     it("item 7: stored D travels as exact direct runs; never inferred from O", async () => {
@@ -253,6 +295,70 @@ describe("M3d importer (v2, C0 import fake, real host-importer rows)", () => {
             const row = view.rows.find((item) => item.id === label.messageID)
             assert.equal(row?.ordinal, label.ordinal, `ordinal of ${label.messageID}`)
         }
+    })
+
+    it("item 7 / R-81: a compressed summary checkpoint stays in D while Core keeps its row shown", async () => {
+        const v = await v1Session({ registry, compacted: true })
+        assert.ok(await v.compress("msg_m3c_01", "msg_m3d_03"))
+        await v.execute(2)
+        const packet = await extract(v)
+        const exact = (packet.graph as any).records[0]
+        assert.ok(exact.removableMessageIds.includes("msg_m3c_01"), "v1's D holds its summary message")
+        const { fake } = await hosted(v)
+        const report = ok(await run(v, fake, packet, true))
+        assert.ok(report.residuals.some((r) => r.code === "labels-without-row"), "the summary message's own label has no row")
+        const view = await fake.domain.view(v.sessionID as any, { presented: false, bodies: true })
+        const compaction = view.rows.find((row) => row.id === "msg_m3c_00")!
+        assert.equal(compaction.type, "compaction")
+        const meta = CarrierMeta.parse(view.records.find((entry) => entry.kind === "carrier")!.meta)
+        assert.ok(meta.kind === "exact-compress" && meta.direct.some(([lo, hi]) => lo <= compaction.seq && compaction.seq <= hi),
+            "D keeps the summary checkpoint row (R-81)")
+        const omits = view.records.filter((entry) => entry.kind === "omit")
+        assert.ok(omits.every((entry) => !entry.targets.includes("msg_m3c_00" as any)), "Core's omission never covers its kept row")
+        assert.ok(view.records.some((entry) => entry.kind === "replace" && entry.targets.includes("msg_m3c_00" as any)),
+            "the summary is hidden by its linked text replacement")
+        const bodies = await fake.domain.bodies(v.sessionID as any, undefined, { presented: false })
+        const state = decodeIcmV2State(view.state)
+        assert.equal(state.compactionProcessedSeq, compaction.seq)
+        const mapped = mapRows(v.sessionID, bodies as any, view.rows, state.importedCompanions)
+        const read = readRecordHistory(view as any, mapped, state.blockLabelHighWater).graph.records[0] as any
+        assert.deepEqual(read.removableMessageIds, ["msg_m3c_00", "msg_m3d_01", "msg_m3d_02", "msg_m3d_03"])
+    })
+
+    it("a consuming compress imports as one lineage: its carrier supersedes the consumed block", async () => {
+        const v = await v1Session({ registry })
+        assert.ok(await v.compress())
+        await v.execute(2)
+        assert.ok(await v.compressOver("b1"))
+        await v.execute(3)
+        const { fake } = await hosted(v)
+        const report = ok(await run(v, fake, await extract(v), true))
+        assert.equal(report.summary.blocks, 2)
+        const view = await fake.domain.view(v.sessionID as any, { presented: false, bodies: true })
+        const carriers = view.records.filter((entry) => entry.kind === "carrier")
+        const second = carriers.find((entry) => CarrierMeta.parse(entry.meta).blockId === 2)!
+        const first = carriers.find((entry) => CarrierMeta.parse(entry.meta).blockId === 1)!
+        assert.deepEqual(second.supersedes, [first.id])
+        assert.equal(first.masked, true)
+        assert.equal(decodeIcmV2State(view.state).blockLabelHighWater, 2)
+        // Each block's records are authored by their own historical application.
+        assert.equal(first.authorMessageID, "msg_m3d_08")
+        assert.equal(second.authorMessageID, "msg_m3d_11")
+    })
+
+    it("a v1 user message with generated text: its companion row folds back and keeps no label", async () => {
+        const v = await v1Session({ registry, companion: true })
+        assert.ok(await v.compress())
+        await v.execute(2)
+        const { fake, rows } = await hosted(v)
+        const companion = rows.find((row) => row.message.id === "msg_m3d_04_1")
+        assert.ok(companion, "the host importer split the generated text into a companion row")
+        const report = ok(await run(v, fake, await extract(v), true))
+        assert.equal(report.summary.companions, 1)
+        const view = await fake.domain.view(v.sessionID as any, { presented: false })
+        assert.deepEqual(decodeIcmV2State(view.state).importedCompanions, [companion!.seq])
+        assert.equal(view.rows.find((row) => row.id === "msg_m3d_04_1")?.ordinal, undefined)
+        assert.equal(view.rows.find((row) => row.id === "msg_m3d_04")?.ordinal, 4)
     })
 
     it("refuses a packet for another session and a packet v1 itself refused", async () => {
