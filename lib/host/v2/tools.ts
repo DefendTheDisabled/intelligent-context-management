@@ -33,6 +33,12 @@ export function registeredEffect(effect: ToolEffect): boolean {
  * description (the argument contracts CP-ctx-062 placed there, and CP-ctx-080's refreshInstructions text).
  */
 type JsonSchemaConverter = (options?: { readonly target?: string }) => Record<string, unknown>
+/** Standard JSON Schema's target names, as this zod spells them. Any other target throws, as the standard asks. */
+const JSON_SCHEMA_TARGETS: Readonly<Record<string, "draft-2020-12" | "draft-7" | "openapi-3.0">> = {
+    "draft-2020-12": "draft-2020-12",
+    "draft-07": "draft-7",
+    "openapi-3.0": "openapi-3.0",
+}
 export interface DescribedToolInput {
     readonly "~standard": Pick<z.ZodObject<z.ZodRawShape>["~standard"], "version" | "vendor" | "validate"> & {
         readonly jsonSchema: { readonly input: JsonSchemaConverter; readonly output: JsonSchemaConverter }
@@ -41,11 +47,12 @@ export interface DescribedToolInput {
 export function toolInput(args: z.ZodRawShape): DescribedToolInput {
     const schema = z.object(args)
     const standard = schema["~standard"]
-    const convert = (io: "input" | "output"): JsonSchemaConverter => (options) =>
-        z.toJSONSchema(schema, {
-            target: (options?.target ?? "draft-2020-12") as "draft-2020-12",
-            io,
-        }) as Record<string, unknown>
+    const convert = (io: "input" | "output"): JsonSchemaConverter => (options) => {
+        const requested = options?.target ?? "draft-2020-12"
+        const target = Object.hasOwn(JSON_SCHEMA_TARGETS, requested) ? JSON_SCHEMA_TARGETS[requested] : undefined
+        if (!target) throw new Error(`ICM tool input: unsupported JSON Schema target ${JSON.stringify(requested)}`)
+        return z.toJSONSchema(schema, { target, io }) as Record<string, unknown>
+    }
     return {
         "~standard": {
             version: standard.version,

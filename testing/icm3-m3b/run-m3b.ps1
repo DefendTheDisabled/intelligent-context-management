@@ -50,4 +50,6 @@ $so = $p.StandardOutput.ReadToEndAsync(); $se = $p.StandardError.ReadToEndAsync(
 $p.WaitForExit()
 [IO.File]::WriteAllText("$root\$Arm.stdout.log", $so.GetAwaiter().GetResult())
 [IO.File]::WriteAllText("$root\$Arm.stderr.log", $se.GetAwaiter().GetResult())
-"exit $($p.ExitCode)"
+"child exit $($p.ExitCode)"
+# The launcher's own status is the walk's result, so a caller's $LASTEXITCODE or && sees a failed walk.
+exit $p.ExitCode

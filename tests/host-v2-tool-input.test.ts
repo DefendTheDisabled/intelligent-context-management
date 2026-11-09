@@ -57,6 +57,29 @@ describe("v2 tool input: argument descriptions reach Core's JSON Schema", () => 
         assert.equal(execute.properties.refreshInstructions.description, INSTRUCTION_REFRESH_DESCRIPTION)
     })
 
+    it("Standard JSON Schema targets: draft-07 and openapi-3.0 render their dialects in both directions; others throw", () => {
+        const input = (toolInput(tools()["execute-management"].args) as any)["~standard"].jsonSchema
+        const warn = console.warn
+        const warnings: unknown[] = []
+        console.warn = (...args: unknown[]) => { warnings.push(args) }
+        try {
+            for (const io of ["input", "output"] as const) {
+                assert.equal(input[io]({ target: "draft-2020-12" }).$schema, "https://json-schema.org/draft/2020-12/schema", io)
+                assert.equal(input[io]().$schema, "https://json-schema.org/draft/2020-12/schema", io)
+                assert.equal(input[io]({ target: "draft-07" }).$schema, "http://json-schema.org/draft-07/schema#", io)
+                const openapi = input[io]({ target: "openapi-3.0" })
+                assert.equal(openapi.$schema, undefined, io)
+                assert.equal(openapi.properties.refreshInstructions.description, INSTRUCTION_REFRESH_DESCRIPTION, io)
+                for (const unsupported of ["draft-7", "draft-04", "draft-2019-09", "", "toString", "__proto__"])
+                    assert.throws(() => input[io]({ target: unsupported }), /unsupported JSON Schema target/, `${io} ${unsupported}`)
+            }
+        } finally {
+            console.warn = warn
+        }
+        // zod's own "Invalid target" warning would mean a target was passed through untranslated.
+        assert.deepEqual(warnings, [])
+    })
+
     it("validation stays ICM's zod: valid input passes, invalid input reports issues", async () => {
         const input = toolInput(tools().prune.args) as any
         assert.equal(input["~standard"].vendor, "zod")
