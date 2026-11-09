@@ -68,7 +68,11 @@ function configure(config: typeof defaultConfig, c: Case) {
     return config
 }
 function seed(state: SessionState, c: Case) {
-    state.modelContextLimit = state.modelInputLimit = 1_000_000
+    // An input-limited route that CP-ctx-074 R-118's reply-room ceiling leaves unaffected (floor(0.99 x 1,050,000)
+    // - 32,000 = 1,007,500 > 1,000,000): R-118 deliberately departs from v1 where it binds, and this compares v1's
+    // notice payloads. Both sides show and bound at the 1,000,000 input limit, as before.
+    state.modelContextLimit = 1_050_000
+    state.modelInputLimit = 1_000_000
     state.contextAwareness.usableCapacity = 1_000_000
     state.contextAwareness.lastTokenCount = 1000
     state.contextAwareness.activated = true
@@ -173,7 +177,7 @@ async function assembled(c: Case) {
         }),
     }))!
     const f = () => ({ ...facts(core.drive.snapshot().revision), notices: { requestOnly: c.carrier, source: "user" as const },
-        capacity: { context: 1_000_000, input: 1_000_000, output: 0, auto: false, buffer: 0, ceiling: 1_000_000 } })
+        capacity: { context: 1_050_000, input: 1_000_000, output: 0, auto: false, buffer: 0, ceiling: 1_000_000 } })
     await core.drive.preRender(f())
     const state = runtime.owner.sessions.get(SESSION)!.policy!
     seed(state, c)

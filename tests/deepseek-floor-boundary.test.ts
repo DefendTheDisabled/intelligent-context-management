@@ -1,18 +1,19 @@
 /**
- * ICM 3.x DeepSeek output reserve, carrying v1 655efe00/5bc8eb33 (DeepSeek audit F2) onto OpenCode v2.
+ * ICM 3.x reply room per route (CP-ctx-074 R-118), whose strict case is the DeepSeek output reserve (R-108, carrying
+ * v1 655efe00/5bc8eb33, DeepSeek audit F2) onto OpenCode v2.
  *
- * DeepSeek rejects input plus `max_tokens` past the context window. On v2, Core picks `max_tokens`
- * (`outputLimit`, frozen below verbatim from d449f7bc `packages/core/src/session/model-request.ts:120-128`),
- * and Q-AU (CP-ocp-097 v0.77 §17.36) refits a managed primary request to ICM's projected figure with
- * nothing estimated. ICM's boundary on a DeepSeek-family SERVING request is therefore
- * floor(0.99 × context) − min(output, 32_000), so the refit leaves at least that output at the line.
+ * On v2 Core picks `max_tokens` (`outputLimit`, frozen below verbatim from 4fcd959559
+ * `packages/core/src/session/model-request.ts:120-128`, identical at d449f7bc). Q-AU2 (CP-ocp-097 v0.79 §17.38)
+ * fits a managed primary request to ICM's figure F with nothing estimated, so at ICM's line the reply gets
+ * min(requested, floor(0.99 × context) − F). R-118: each route's 3.x line must leave at least the reply room v1 left at
+ * its own line, lowered only where it would leave less, by exactly the shortfall.
  *
- * Route limits are the host catalog's (`models.json`, read 2026-11-09). Expected ceilings are literals.
- * Every non-DeepSeek route is compared with the pre-change helpers, frozen below verbatim from
- * 8b75c1d4 `lib/shared-utils.ts` and `lib/host/v2/floor.ts:382`, so "unchanged" is an equality with the
- * code that shipped, not a restatement of the new code. v1's hydration cases (`hydrateCurrentModelLimits`)
- * have no v2 counterpart: v2 binds limits from Core's preRender facts (`bindCapacity`), and the
- * stale-identity paths it can leave are rebuilt here as the states those paths leave.
+ * v1's reply room is rebuilt here independently of the helper (`v1Room`, `expectedLine`): v1's host requested
+ * min(catalog output, 32,000) (acf-main `provider/transform.ts:1507-1508` at its code default `OUTPUT_TOKEN_MAX`);
+ * on a lenient route the provider ended the reply at the window, otherwise v1 left (or, strict, asked for) the whole
+ * request. Route limits are the host's configuration (`opencode.json`) or catalog (`models.json`), read 2026-11-09.
+ * Every unaffected route is compared with the pre-change helpers, frozen below verbatim from 8b75c1d4
+ * `lib/shared-utils.ts` and `lib/host/v2/floor.ts:382`, so "unchanged" is an equality with the code that shipped.
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
@@ -23,11 +24,13 @@ import { floorNeed, floorWindow } from "../lib/host/v2/floor.js"
 import { formatContextFigure } from "../lib/messages/inject.js"
 import { formatTopologyTokens } from "../lib/messages/topology-surface.js"
 import {
-    deepSeekOutputReserve,
-    deepSeekRequestCeiling,
     getDisplayCeiling,
     getEffectiveInputBoundary,
     isDeepSeekFamilyRoute,
+    replyRoomCeiling,
+    replyRoomFamily,
+    replyRoomReserve,
+    type ReplyRoomFamily,
 } from "../lib/shared-utils.js"
 
 // ---------------------------------------------------------------- frozen bases (8b75c1d4)
@@ -58,14 +61,14 @@ const positive = (n: number | undefined): n is number => typeof n === "number" &
 const baseFloorWindow = (live: any): number | undefined =>
     positive(live.modelInputLimit) ? live.modelInputLimit : live.modelContextLimit ?? undefined
 
-// ---------------------------------------------------------------- Core d449 `outputLimit`, frozen
+// ---------------------------------------------------------------- Core 4fcd `outputLimit`, frozen
 
 const OUTPUT_TOKEN_FALLBACK = 32_000
 const OUTPUT_TOKEN_MAX = 256_000
 const ESTIMATE_ERROR = 0.15
 const WINDOW_HEADROOM = 0.01
 const OUTPUT_TOKEN_MIN = 1_024
-/** Verbatim from d449f7bc `session/model-request.ts:120-128` but for its types. */
+/** Verbatim from 4fcd959559 `session/model-request.ts:120-128` (identical at d449f7bc) but for its types. */
 const outputLimit = (limit: { context: number; output: number }, inputTokens?: { measured: number; estimated: number }, headroom = 0) => {
     const requested = Math.min(limit.output > 0 ? limit.output : OUTPUT_TOKEN_FALLBACK, OUTPUT_TOKEN_MAX)
     if (inputTokens === undefined || limit.context <= 0) return requested
@@ -75,17 +78,42 @@ const outputLimit = (limit: { context: number; output: number }, inputTokens?: {
         Math.ceil(inputTokens.estimated * (1 + ESTIMATE_ERROR))
     return Math.min(requested, Math.max(OUTPUT_TOKEN_MIN, room))
 }
-/** Q-AU's refit (§17.36): the owner's figure as measured, nothing estimated, Core's 1% headroom. */
-const qau = (route: Route, figure: number) => outputLimit({ context: route.context, output: route.output }, { measured: figure, estimated: 0 }, WINDOW_HEADROOM)
+/** Q-AU2's default fit (§17.38): the owner's figure as measured, nothing estimated, Core's 1% headroom. */
+const qau2 = (route: Route, figure: number) => outputLimit({ context: route.context, output: route.output }, { measured: figure, estimated: 0 }, WINDOW_HEADROOM)
+
+// ---------------------------------------------------------------- v1's reply room, rebuilt independently
+
+/** v1's host request (acf-main `provider/transform.ts:1507-1508`, `OUTPUT_TOKEN_MAX` 32,000). */
+const v1Request = (route: Route) => Math.min(route.output, 32_000) || 32_000
+/** v1's boundary with compaction off (`getDisplayCeiling`): the input limit, else the context. */
+const v1Line = (route: Route) => route.input || route.context
+/** The reply room v1 left at input `at`: lenient ends the reply at the window; otherwise the whole request. */
+const v1Room = (route: Route, family: ReplyRoomFamily, at: number) =>
+    family === "lenient" ? Math.min(v1Request(route), Math.max(0, route.context - at)) : v1Request(route)
+/** ICM's line offsets below its boundary: the boundary, the trigger (safety 4,000) and the recovery target (+12,000). */
+const OFFSETS = [0, 4_000, 16_000]
+/**
+ * R-118's line by definition: the base line lowered by the largest shortfall of Q-AU2's room (before Core's 1,024
+ * minimum) against v1's at the same offset below each line, never raised. The boundary is checked with the trigger
+ * and recovery target: it keeps R-108's 32,000 on DeepSeek for a request sent at the boundary (a partial or late
+ * outcome); with the two lines alone DeepSeek's line would be 962,000.
+ */
+const expectedLine = (route: Route, family: ReplyRoomFamily) => {
+    const base = coreInput(route), headroomed = Math.floor(route.context * 0.99)
+    const shortfall = Math.max(0, ...OFFSETS.map((offset) => v1Room(route, family, v1Line(route) - offset) - (headroomed - (base - offset))))
+    return base - shortfall
+}
 
 // ---------------------------------------------------------------- states as v2 binds them
 
 type Route = { providerId: string; modelId: string; apiModelId?: string | null; context: number; input?: number; output: number }
 
-/** Core's `inputWindow` (d449 `session/compaction.ts`): the capacity.input preRender reports. */
+/** Core's `inputWindow` (`session/compaction.ts`): the capacity.input preRender reports. */
 const coreInput = (route: Route) => route.input && route.context ? Math.min(route.input, route.context) : (route.input || route.context)
 
-const identity = (route: Route) => ({ providerId: route.providerId, modelId: route.modelId, apiModelId: route.apiModelId ?? route.modelId })
+/** The identity `prepare` binds: Core's `apiModelID` is the served model's API ID (the model ID when none is set). */
+const identity = (route: Route) => ({ providerId: route.providerId, modelId: route.modelId,
+    apiModelId: route.apiModelId === undefined ? route.modelId : route.apiModelId })
 
 /**
  * A policy state as `accounting.ts` `prepare` leaves it: capacity bound from Core's facts for `route`, and
@@ -120,104 +148,206 @@ function config(compactionAuto?: boolean): any {
 
 const DS_GO: Route = { providerId: "opencode-go", modelId: "deepseek-v4.1-flash", context: 1_000_000, output: 384_000 }
 const DS_DIRECT: Route = { providerId: "deepseek", modelId: "deepseek-flash", context: 1_048_576, output: 393_216 }
-const CLAUDE_GO: Route = { providerId: "opencode-go", modelId: "claude-haiku-5-5", context: 1_000_000, output: 128_000 }
 const CLAUDE: Route = { providerId: "anthropic", modelId: "claude-opus-5-5", context: 1_000_000, output: 128_000 }
+const CLAUDE_GO: Route = { providerId: "opencode-go", modelId: "claude-haiku-5-5", context: 1_000_000, output: 128_000 }
+const GLM: Route = { providerId: "opencode-go", modelId: "glm-5.3-flash", context: 1_000_000, output: 131_072 }
+/** The roster's configured GPT route (input-limited; unaffected). */
+const GPT_CONFIG: Route = { providerId: "openai", modelId: "gpt-6.1-sol", context: 628_000, input: 500_000, output: 128_000 }
+/** The catalog's GPT row (input-limited; unaffected). */
+const GPT: Route = { providerId: "openai", modelId: "gpt-6.1-sol", context: 1_050_000, input: 922_000, output: 128_000 }
 
-/** [route, expected ceiling]: floor(0.99 × context) − min(output || 32_000, 32_000), or the input limit when lower. */
-const DEEPSEEK: Array<[Route, number]> = [
-    [DS_GO, 958_000],
-    [DS_DIRECT, 1_006_090],
-    [{ providerId: "deepseek", modelId: "deepseek-v4-pro", context: 1_048_576, output: 393_216 }, 1_006_090],
-    [{ providerId: "openrouter", modelId: "deepseek/deepseek-v4.1-flash", context: 1_048_576, output: 943_718 }, 1_006_090],
-    [{ providerId: "nebius", modelId: "deepseek-ai/DeepSeek-V4.1-Flash", context: 1_048_000, output: 1_048_000 }, 1_005_520],
-    [{ providerId: "moark", modelId: "DeepSeek-V4-Flash", context: 1_000_000, output: 384_000 }, 958_000],
-    [{ providerId: "opencode", modelId: "deepseek-v4.1-flash-free", context: 200_000, output: 32_000 }, 166_000],
-    // A custom provider alias recognized only through the request's API model ID.
-    [{ providerId: "my-gateway", modelId: "fast", apiModelId: "deepseek-flash", context: 1_048_576, output: 393_216 }, 1_006_090],
-    // The provider name alone, in any case.
-    [{ providerId: "DEEPSEEK", modelId: "fast", context: 1_048_576, output: 393_216 }, 1_006_090],
-    // Catalog output below 32K: Core requests only that, so only that is reserved.
-    [{ providerId: "deepinfra", modelId: "deepseek-ai/DeepSeek-V4-Pro", context: 1_048_576, output: 16_384 }, 1_021_706],
-    [{ providerId: "vercel", modelId: "deepseek/deepseek-v3.2", context: 128_000, output: 8_000 }, 118_720],
-    // Unknown catalog output (0): Core's 32K fallback.
-    [{ providerId: "poe", modelId: "novita/deepseek-v3.2", context: 128_000, output: 0 }, 94_720],
-    // v2 departure from v1: an input limit equal to the context is narrowed, because Core fits output against the context.
-    [{ providerId: "nano-gpt", modelId: "deepseek/deepseek-v4-flash", context: 1_048_576, input: 1_048_576, output: 384_000 }, 1_006_090],
-    // An input limit below the reserved ceiling stays the boundary.
-    [{ providerId: "standardcompute", modelId: "deepseek/deepseek-v4.1-flash", context: 1_000_000, input: 850_000, output: 50_000 }, 850_000],
+const label = (route: Route) => `${route.providerId}/${route.modelId}${route.apiModelId !== undefined ? ` (api ${route.apiModelId})` : ""}`
+
+/**
+ * [route, family, expected 3.x line, source]. Roster routes first (the agents' configured models), then the registry
+ * routes no agent uses (`lib/accounting/model-registrations.ts`), then catalog routes that exercise each rule.
+ */
+const TABLE: Array<[Route, ReplyRoomFamily, number, string]> = [
+    [{ providerId: "anthropic", modelId: "opus-5-5", apiModelId: "claude-opus-5-5", context: 1_000_000, output: 128_000 }, "lenient", 990_000, "roster, config"],
+    [{ providerId: "anthropic", modelId: "opus-5", apiModelId: "claude-opus-5", context: 1_000_000, output: 128_000 }, "lenient", 990_000, "roster, config"],
+    [{ providerId: "anthropic", modelId: "fable-5-1", apiModelId: "claude-fable-5-1", context: 1_000_000, output: 128_000 }, "lenient", 990_000, "roster, config"],
+    [{ providerId: "anthropic", modelId: "claude-sonnet-5-5", context: 1_000_000, output: 128_000 }, "lenient", 990_000, "roster, catalog"],
+    [{ providerId: "anthropic", modelId: "opus-4-8", apiModelId: "claude-opus-4-8", context: 1_000_000, output: 128_000 }, "lenient", 990_000, "config"],
+    [{ providerId: "anthropic", modelId: "sonnet-5", apiModelId: "claude-sonnet-5", context: 1_000_000, output: 128_000 }, "lenient", 990_000, "config"],
+    [GPT_CONFIG, "unknown", 500_000, "roster, config"],
+    [{ providerId: "openai", modelId: "gpt-6-astra", context: 628_000, input: 500_000, output: 128_000 }, "unknown", 500_000, "roster, config"],
+    [{ providerId: "openai", modelId: "gpt-5.6-sol", context: 400_000, input: 272_000, output: 128_000 }, "unknown", 272_000, "roster, config"],
+    [DS_GO, "strict", 958_000, "roster, catalog"],
+    [GLM, "unknown", 958_000, "roster, catalog"],
+    [{ providerId: "google", modelId: "antigravity-gemini-3.8-flash-high", context: 1_048_576, output: 65_536 }, "separate", 1_006_090, "roster, config"],
+    [{ providerId: "google", modelId: "antigravity-gemini-4-argon-high", context: 1_048_576, output: 65_536 }, "lenient", 1_038_090, "roster, config"],
+    [{ providerId: "opencode", modelId: "kimi-k3", context: 1_048_576, output: 131_072 }, "unknown", 1_006_090, "roster (disabled), config"],
+    [{ providerId: "openai", modelId: "gpt-5.6-terra", context: 400_000, input: 272_000, output: 128_000 }, "unknown", 272_000, "registry, config"],
+    [{ providerId: "opencode-go", modelId: "glm-5.3", context: 1_000_000, output: 131_072 }, "unknown", 958_000, "registry, catalog"],
+    [{ providerId: "opencode-go", modelId: "deepseek-v4-pro", context: 1_000_000, output: 384_000 }, "strict", 958_000, "registry, catalog"],
+    [{ providerId: "github-copilot", modelId: "claude-opus-5.5", context: 1_000_000, output: 128_000 }, "unknown", 958_000, "catalog"],
+    [{ providerId: "github-copilot", modelId: "claude-opus-5", context: 1_000_000, input: 936_000, output: 64_000 }, "unknown", 936_000, "catalog"],
+    [CLAUDE_GO, "unknown", 958_000, "catalog"],
+    [{ providerId: "google", modelId: "gemini-3.8-flash", context: 1_048_576, output: 65_536 }, "separate", 1_006_090, "catalog"],
+    [{ providerId: "google", modelId: "gemini-4-argon", context: 1_048_576, output: 32_768 }, "lenient", 1_038_090, "catalog"],
+    [{ providerId: "anthropic", modelId: "claude-sonnet-4-5", context: 200_000, output: 64_000 }, "lenient", 198_000, "catalog"],
+    [GPT, "unknown", 922_000, "catalog"],
+    // The config alias without the API ID that names its model: the family is not established, so conservative.
+    [{ providerId: "anthropic", modelId: "opus-5-5", apiModelId: null, context: 1_000_000, output: 128_000 }, "unknown", 958_000, "constructed"],
+    // A lenient route with an input limit: v1's room at its boundary was min(32,000, 1,000,000 − 960,000).
+    [{ providerId: "anthropic", modelId: "claude-opus-5-5", context: 1_000_000, input: 960_000, output: 128_000 }, "lenient", 958_000, "constructed"],
+    // The C0 fixture route: Core's 1% headroom alone takes 1,000 of v1's 10,000 at the 90,000 input limit.
+    [{ providerId: "test", modelId: "model", context: 100_000, input: 90_000, output: 10_000 }, "unknown", 89_000, "C0 fixture"],
+    [{ providerId: "standardcompute", modelId: "deepseek/deepseek-v4.1-flash", context: 1_000_000, input: 850_000, output: 50_000 }, "strict", 850_000, "catalog"],
 ]
 
-const label = (route: Route) => `${route.providerId}/${route.modelId}`
+describe("ICM 3.x reply room per route (CP-ctx-074 R-118)", () => {
+    it("each route's line meets v1's reply room at its boundary, trigger and recovery target under Q-AU2, lowered by exactly the shortfall", (t) => {
+        const cfg = config(false).contextAwareness.overflowProtection
+        assert.deepEqual([cfg.safetyMargin, cfg.operationalRoom], [4_000, 12_000], "PREMISE: default floor margins")
+        const rows: unknown[] = []
+        for (const [route, family, expected, source] of TABLE) {
+            const at = label(route)
+            assert.equal(replyRoomFamily(identity(route)), family, `family ${at}`)
+            const state = bound(route), line = getDisplayCeiling(state), base = coreInput(route)
+            assert.equal(line, expected, `line ${at}`)
+            assert.equal(line, expectedLine(route, family), `line ${at} against v1's rebuilt reply room`)
+            assert.equal(getEffectiveInputBoundary(state, config(false)), line, `boundary ${at}`)
+            assert.equal(floorWindow(state), line, `late-floor window ${at}`)
+            assert.equal(replyRoomCeiling(state), line < base ? line : null, `the ceiling binds only where it lowers ${at}`)
+            for (const offset of OFFSETS)
+                assert.ok(qau2(route, line - offset) >= v1Room(route, family, v1Line(route) - offset),
+                    `${at}: Core leaves ${qau2(route, line - offset)} at ${line - offset}, v1 left ${v1Room(route, family, v1Line(route) - offset)}`)
+            // Exactly the shortfall: one token higher, some line leaves less than v1 did.
+            if (line < base) assert.ok(OFFSETS.some((offset) => qau2(route, line + 1 - offset) < v1Room(route, family, v1Line(route) - offset)), `minimal ${at}`)
+            rows.push({ route: at, family, source, context: route.context, input: route.input ?? null, output: route.output,
+                v1: { boundary: v1Line(route), trigger: v1Line(route) - 4_000, recovery: v1Line(route) - 16_000,
+                    roomTrigger: v1Room(route, family, v1Line(route) - 4_000), roomRecovery: v1Room(route, family, v1Line(route) - 16_000) },
+                unlowered: { roomTrigger: qau2(route, base - 4_000), roomRecovery: qau2(route, base - 16_000) },
+                icm3: { boundary: line, trigger: line - 4_000, recovery: line - 16_000, lowered: base - line,
+                    roomBoundary: qau2(route, line), roomTrigger: qau2(route, line - 4_000), roomRecovery: qau2(route, line - 16_000) } })
+        }
+        t.diagnostic(`R-118 table ${JSON.stringify(rows)}`)
+    })
 
-describe("ICM 3.x DeepSeek reserve — the ceiling on a DeepSeek-family serving request", () => {
+    it("Claude 4.5+ on anthropic: Core leaves v1's 4,000 and 16,000 at the 986,000/974,000 lines; the unlowered line left 1,024 and 6,000", () => {
+        assert.equal(getDisplayCeiling(bound(CLAUDE)), 990_000)
+        assert.deepEqual([qau2(CLAUDE, 986_000), qau2(CLAUDE, 974_000)], [4_000, 16_000])
+        assert.deepEqual([v1Room(CLAUDE, "lenient", 996_000), v1Room(CLAUDE, "lenient", 984_000)], [4_000, 16_000])
+        assert.equal(qau2(CLAUDE, 990_000), 1_024, "at the boundary, Core's minimum (v1 left nothing there)")
+        assert.deepEqual([qau2(CLAUDE, 996_000), qau2(CLAUDE, 984_000)], [1_024, 6_000], "the unlowered 3.x lines")
+    })
+
+    it("DeepSeek (strict): the R-108 reserve is R-118's strict case, 32,000, 36,000 and 48,000 at its lines", () => {
+        assert.deepEqual([qau2(DS_GO, 958_000), qau2(DS_GO, 954_000), qau2(DS_GO, 942_000)], [32_000, 36_000, 48_000])
+        assert.deepEqual([qau2(DS_GO, 996_000), qau2(DS_GO, 984_000)], [1_024, 6_000], "the unlowered 3.x lines")
+    })
+
+    it("the reserve is the reference reply room plus Core's 1% headroom, as Core floors it", () => {
+        for (const family of ["strict", "separate", "unknown"] as const) {
+            assert.equal(replyRoomReserve(family, 1_000_000, 1_000_000, 384_000), 42_000)
+            assert.equal(replyRoomReserve(family, 1_048_576, 1_048_576, 393_216), 42_486)
+            assert.equal(replyRoomReserve(family, 200_000, 200_000, 32_000), 34_000)
+            assert.equal(replyRoomReserve(family, 1_000_000, 1_000_000, 8_000), 18_000, "a catalog output below 32,000 is all Core requests")
+            assert.equal(replyRoomReserve(family, 1_000_000, 1_000_000, undefined), 42_000, "unknown output takes Core's 32,000 fallback")
+            assert.equal(replyRoomReserve(family, 1_000_000, 1_000_000, 0), 42_000)
+        }
+        assert.equal(replyRoomReserve("lenient", 1_000_000, 1_000_000, 128_000), 10_000, "v1 left nothing at the window")
+        assert.equal(replyRoomReserve("lenient", 1_000_000, 960_000, 128_000), 42_000, "v1 left min(32,000, 40,000)")
+        assert.equal(replyRoomReserve("lenient", 1_000_000, 990_000, 128_000), 20_000, "v1 left 10,000")
+        assert.equal(replyRoomReserve("lenient", 200_000, 200_000, 64_000), 2_000)
+    })
+
+    it("families come from the established provider behaviours; anything else is unknown (conservative)", () => {
+        const family = (providerId: string, modelId: string, apiModelId?: string | null) => replyRoomFamily({ providerId, modelId, apiModelId })
+        assert.equal(family("anthropic", "claude-opus-5-5"), "lenient")
+        assert.equal(family("anthropic", "opus-5-5", "claude-opus-5-5"), "lenient", "the API ID names the model")
+        assert.equal(family("anthropic", "opus-5-5", null), "unknown")
+        assert.equal(family("anthropic", "claude-sonnet-4-5-20250929"), "lenient")
+        assert.equal(family("anthropic", "claude-haiku-4-5"), "lenient")
+        assert.equal(family("Anthropic", "CLAUDE-OPUS-4-8"), "lenient")
+        assert.equal(family("anthropic", "claude-opus-4-1"), "strict", "earlier Claude returns a validation error")
+        assert.equal(family("anthropic", "claude-opus-4-20250514"), "strict", "a release date is not read as a minor")
+        assert.equal(family("anthropic", "claude-3-7-sonnet-latest"), "strict")
+        assert.equal(family("github-copilot", "claude-opus-5.5"), "unknown", "Claude through another provider's route")
+        assert.equal(family("google", "gemini-4-argon"), "lenient")
+        assert.equal(family("google", "antigravity-gemini-4-argon-high"), "lenient")
+        assert.equal(family("google", "gemini-3.8-flash"), "separate")
+        assert.equal(family("google", "antigravity-gemini-3.8-flash-high"), "separate")
+        assert.equal(family("google", "gemini-2.5-pro"), "separate")
+        assert.equal(family("google", "gemini-2.0-flash"), "unknown")
+        assert.equal(family("google", "gemini-5-pro"), "unknown", "not established")
+        assert.equal(family("opencode", "gemini-3.1-pro"), "unknown")
+        assert.equal(family("opencode-go", "deepseek-v4.1-flash"), "strict")
+        assert.equal(family("my-gateway", "fast", "deepseek-flash"), "strict")
+        assert.equal(family("deepseek", "anything"), "strict")
+        assert.equal(family("openai", "gpt-6.1-sol"), "unknown")
+        assert.equal(replyRoomFamily(null), "unknown")
+    })
+
+    it("Q-AU alone left Core's estimate fit binding below ICM's figure; Q-AU2 fits the figure itself (frozen formula)", () => {
+        // room_e = floor(0.99W) − M − ceil(1.15 E); with M + E = F at DeepSeek's boundary 958,000: 32,000 − ceil(0.15 E).
+        const fit = (measured: number, estimated: number) => outputLimit({ context: 1_000_000, output: 384_000 }, { measured, estimated }, WINDOW_HEADROOM)
+        assert.equal(fit(958_000 - 20_000, 20_000), 29_000)
+        assert.equal(fit(958_000 - 100_000, 100_000), 17_000)
+        assert.equal(fit(958_000 - 200_000, 200_000), 2_000)
+        assert.equal(fit(0, 958_000), 1_024, "no measured anchor (first request after a provider switch, or after an errored turn)")
+        // Q-AU2: the owner's figure replaces Core's default, whatever the estimate.
+        assert.equal(qau2(DS_GO, 958_000), 32_000)
+    })
+})
+
+describe("ICM 3.x reply room — the DeepSeek reserve (R-108), every DeepSeek-family route", () => {
+    /** [route, expected line]: floor(0.99 × context) − min(output || 32_000, 32_000), or the input limit when lower. */
+    const DEEPSEEK: Array<[Route, number]> = [
+        [DS_GO, 958_000],
+        [DS_DIRECT, 1_006_090],
+        [{ providerId: "deepseek", modelId: "deepseek-v4-pro", context: 1_048_576, output: 393_216 }, 1_006_090],
+        [{ providerId: "openrouter", modelId: "deepseek/deepseek-v4.1-flash", context: 1_048_576, output: 943_718 }, 1_006_090],
+        [{ providerId: "nebius", modelId: "deepseek-ai/DeepSeek-V4.1-Flash", context: 1_048_000, output: 1_048_000 }, 1_005_520],
+        [{ providerId: "moark", modelId: "DeepSeek-V4-Flash", context: 1_000_000, output: 384_000 }, 958_000],
+        [{ providerId: "opencode", modelId: "deepseek-v4.1-flash-free", context: 200_000, output: 32_000 }, 166_000],
+        // A custom provider alias recognized only through the request's API model ID.
+        [{ providerId: "my-gateway", modelId: "fast", apiModelId: "deepseek-flash", context: 1_048_576, output: 393_216 }, 1_006_090],
+        // The provider name alone, in any case.
+        [{ providerId: "DEEPSEEK", modelId: "fast", context: 1_048_576, output: 393_216 }, 1_006_090],
+        // Catalog output below 32K: Core requests only that, so only that is reserved.
+        [{ providerId: "deepinfra", modelId: "deepseek-ai/DeepSeek-V4-Pro", context: 1_048_576, output: 16_384 }, 1_021_706],
+        [{ providerId: "vercel", modelId: "deepseek/deepseek-v3.2", context: 128_000, output: 8_000 }, 118_720],
+        // Unknown catalog output (0): Core's 32K fallback.
+        [{ providerId: "poe", modelId: "novita/deepseek-v3.2", context: 128_000, output: 0 }, 94_720],
+        // v2 departure from v1: an input limit equal to the context is narrowed, because Core fits output against the context.
+        [{ providerId: "nano-gpt", modelId: "deepseek/deepseek-v4-flash", context: 1_048_576, input: 1_048_576, output: 384_000 }, 1_006_090],
+        // An input limit below the reserved ceiling stays the boundary.
+        [{ providerId: "standardcompute", modelId: "deepseek/deepseek-v4.1-flash", context: 1_000_000, input: 850_000, output: 50_000 }, 850_000],
+    ]
+
     it("is floor(0.99 × context) − min(output, 32K) for display, the compaction-off boundary and the late-floor window", () => {
         for (const [route, expected] of DEEPSEEK) {
             const state = bound(route)
             assert.equal(isDeepSeekFamilyRoute(state.modelLimitsFor), true, `PREMISE: ${label(route)} is DeepSeek-family`)
+            assert.equal(replyRoomFamily(identity(route)), "strict", label(route))
             assert.equal(getDisplayCeiling(state), expected, `ceiling ${label(route)}`)
             assert.equal(getEffectiveInputBoundary(state, config(false)), expected, `boundary ${label(route)}`)
             assert.equal(floorWindow(state), expected, `late-floor window ${label(route)}`)
             assert.equal(baseBoundary(state, config(false)), coreInput(route), `PREMISE: the base boundary was the host window for ${label(route)}`)
         }
     })
-
-    it("the reserve is min(output, 32K) plus Core's 1% headroom, as Core floors it", () => {
-        assert.equal(deepSeekOutputReserve(1_000_000, 384_000), 42_000)
-        assert.equal(deepSeekOutputReserve(1_048_576, 393_216), 42_486)
-        assert.equal(deepSeekOutputReserve(200_000, 32_000), 34_000)
-        assert.equal(deepSeekOutputReserve(1_000_000, 8_000), 18_000)
-        assert.equal(deepSeekOutputReserve(1_000_000, undefined), 42_000, "unknown output takes Core's 32K fallback")
-        assert.equal(deepSeekOutputReserve(1_000_000, 0), 42_000)
-    })
-
-    it("Q-AU's refit leaves at least min(output, 32K) at ICM's boundary, trigger and recovery target; the old line did not", () => {
-        const cfg = config(false).contextAwareness.overflowProtection
-        assert.deepEqual([cfg.safetyMargin, cfg.operationalRoom], [4_000, 12_000], "PREMISE: default floor margins")
-        for (const [route, ceiling] of DEEPSEEK) {
-            if (ceiling !== Math.floor(route.context * 0.99) - Math.min(route.output > 0 ? route.output : 32_000, 32_000)) continue
-            const owed = Math.min(route.output > 0 ? route.output : 32_000, 32_000)
-            assert.equal(qau(route, ceiling), owed, `boundary ${label(route)}`)
-            assert.equal(qau(route, ceiling - cfg.safetyMargin), Math.min(owed + 4_000, route.output > 0 ? route.output : 32_000), `trigger ${label(route)}`)
-            assert.ok(qau(route, ceiling - cfg.safetyMargin - cfg.operationalRoom) >= owed, `recovery target ${label(route)}`)
-        }
-        assert.equal(qau(DS_GO, 958_000), 32_000)
-        assert.equal(qau(DS_GO, 954_000), 36_000)
-        assert.equal(qau(DS_GO, 942_000), 48_000)
-        // The old line on the same route: boundary 1,000,000, trigger 996,000, recovery target 984,000.
-        assert.equal(qau(DS_GO, 984_000), 6_000)
-        assert.equal(qau(DS_GO, 996_000), 1_024)
-    })
-
-    it("DOCUMENTED RESIDUAL: Core's own estimate fit (+15% on growth since its measured anchor) can leave less at the line", () => {
-        // room_e = floor(0.99W) − M − ceil(1.15 E); with M + E = F at ICM's boundary B: 32,000 − ceil(0.15 E).
-        const fit = (measured: number, estimated: number) => outputLimit({ context: 1_000_000, output: 384_000 }, { measured, estimated }, WINDOW_HEADROOM)
-        assert.equal(fit(958_000 - 20_000, 20_000), 29_000)
-        assert.equal(fit(958_000 - 100_000, 100_000), 17_000)
-        assert.equal(fit(954_000 - 100_000, 100_000), 21_000, "at the trigger")
-        assert.equal(fit(942_000 - 100_000, 100_000), 33_000, "at the recovery target")
-        assert.equal(fit(958_000 - 200_000, 200_000), 2_000)
-        assert.equal(fit(0, 958_000), 1_024, "no measured anchor (first request after a provider switch, or after an errored turn)")
-        // The same estimates on the old line were 26,000 lower, down to Core's minimum.
-        assert.equal(fit(1_000_000 - 20_000, 20_000), 1_024)
-    })
 })
 
-describe("ICM 3.x DeepSeek reserve — the serving model governs (CP-ctx-074 N-3)", () => {
-    it("a stale DeepSeek modelLimitsFor never narrows a Claude serving request on the same provider", () => {
-        // As the context hook or assembly fallback leaves it: serving set, capacity and modelLimitsFor still DeepSeek's.
-        const state = bound(DS_GO, { serving: CLAUDE_GO })
-        assert.equal(deepSeekRequestCeiling(state), null)
-        assert.equal(getDisplayCeiling(state), 1_000_000)
-        assert.equal(getEffectiveInputBoundary(state, config(false)), 1_000_000)
-        assert.equal(floorWindow(state), 1_000_000)
-        state.contextAwareness.lastTokenCount = 970_000
-        assert.equal(floorNeed({ mode: "late", projected: 970_000 } as any, config(false), floorWindow(state)), 16_000,
-            "the Claude request's late floor recovers only its margins")
+describe("ICM 3.x reply room — the serving model governs (CP-ctx-074 N-3)", () => {
+    const OPUS55_ALIAS: Route = { providerId: "anthropic", modelId: "opus-5-5", apiModelId: "claude-opus-5-5", context: 1_000_000, output: 128_000 }
+    const OPUS5_ALIAS: Route = { providerId: "anthropic", modelId: "opus-5", apiModelId: "claude-opus-5", context: 1_000_000, output: 128_000 }
+
+    it("the serving request's family decides, never a stale modelLimitsFor", () => {
+        // As the context hook or assembly fallback leaves it: serving set, modelLimitsFor still the other model's.
+        const claude = bound(DS_GO, { serving: CLAUDE })
+        assert.equal(getDisplayCeiling(claude), 990_000, "Claude serving: lenient, not DeepSeek's strict")
+        assert.equal(getEffectiveInputBoundary(claude, config(false)), 990_000)
+        assert.equal(floorWindow(claude), 990_000)
+        assert.equal(floorNeed({ mode: "late", projected: 990_000 } as any, config(false), floorWindow(claude)), 16_000,
+            "the Claude request's late floor recovers to its own target, 974,000")
+        const deepSeek = bound(CLAUDE, { serving: DS_GO })
+        assert.equal(getDisplayCeiling(deepSeek), 958_000, "DeepSeek serving: strict, not Claude's lenient")
+        assert.equal(floorNeed({ mode: "late", projected: 990_000 } as any, config(false), floorWindow(deepSeek)), 48_000)
     })
 
     it("a stale non-DeepSeek modelLimitsFor does not hide a named DeepSeek serving request", () => {
-        // Capacity and serving model rebound from this request, modelLimitsFor not (as the survival clone left it before
-        // review D-1; every producer now binds all three, tested below): the serving model's own name still counts.
         const state = bound(DS_GO, { limitsFor: CLAUDE_GO })
         assert.equal(getDisplayCeiling(state), 958_000)
         assert.equal(getEffectiveInputBoundary(state, config(false)), 958_000)
@@ -226,113 +356,113 @@ describe("ICM 3.x DeepSeek reserve — the serving model governs (CP-ctx-074 N-3
     })
 
     it("the helper trusts a cached API model ID only for its own tuple; producers bind the current one", () => {
+        assert.equal(getDisplayCeiling(bound(OPUS55_ALIAS)), 990_000, "the alias is lenient through its API ID")
+        // An API ID cached for another tuple belongs to that request, so the helper does not borrow it: the alias alone
+        // establishes no family, which is the conservative line. Recognizing this request's API ID is each producer's
+        // duty: `prepare`, cold selection and (review D-1) the survival clone bind modelLimitsFor from this attempt.
+        assert.equal(getDisplayCeiling(bound(OPUS55_ALIAS, { limitsFor: OPUS5_ALIAS })), 958_000)
+        // The safety direction: an unmatched API ID only ever costs room. A DeepSeek alias stays reserved either way.
         const alias: Route = { providerId: "my-gateway", modelId: "fast", apiModelId: "deepseek-flash", context: 1_048_576, output: 393_216 }
+        const other: Route = { providerId: "my-gateway", modelId: "other", apiModelId: "claude-opus-5-5", context: 1_048_576, output: 393_216 }
         assert.equal(getDisplayCeiling(bound(alias)), 1_006_090)
-        // An API ID cached for another tuple belongs to that request, so the helper does not borrow it. Recognizing this
-        // request's alias is therefore each producer's duty: `prepare`, cold selection and (review D-1) the survival
-        // clone bind modelLimitsFor from this attempt's facts, as the producer-path tests below establish.
-        const other: Route = { providerId: "my-gateway", modelId: "other", apiModelId: "deepseek-flash", context: 1_048_576, output: 393_216 }
-        assert.equal(getDisplayCeiling(bound(alias, { limitsFor: other })), 1_048_576)
-        // The safety direction: a stale DeepSeek alias tuple never narrows another model on the same gateway.
-        const claudeOnGateway: Route = { providerId: "my-gateway", modelId: "claude-x", context: 1_000_000, output: 128_000 }
-        assert.equal(getDisplayCeiling(bound(claudeOnGateway, { limitsFor: alias })), 1_000_000)
-        assert.equal(floorWindow(bound(claudeOnGateway, { limitsFor: alias })), 1_000_000)
+        assert.equal(getDisplayCeiling(bound(alias, { limitsFor: other })), 1_006_090)
     })
 
-    it("with no serving model, modelLimitsFor is the identity, as on v1; with neither, nothing narrows", () => {
-        assert.equal(getDisplayCeiling(bound(DS_GO, { serving: null })), 958_000)
+    it("with no serving model nothing narrows: v2 binds the limits and the serving model together", () => {
+        for (const route of [DS_GO, CLAUDE, GLM]) {
+            const state = bound(route, { serving: null })
+            assert.equal(replyRoomCeiling(state), null, label(route))
+            assert.equal(getDisplayCeiling(state), coreInput(route), label(route))
+        }
         assert.equal(getDisplayCeiling(bound(DS_GO, { serving: null, limitsFor: null })), 1_000_000)
-        assert.equal(getDisplayCeiling(bound(CLAUDE, { serving: null })), 1_000_000)
     })
 
     it("an unknown, non-finite or exhausted context leaves the base ceiling", () => {
         const unknown = bound(DS_GO)
         unknown.modelContextLimit = undefined
         unknown.modelInputLimit = undefined
-        assert.equal(deepSeekRequestCeiling(unknown), null)
+        assert.equal(replyRoomCeiling(unknown), null)
         assert.equal(getDisplayCeiling(unknown), 0)
         const infinite = bound(DS_GO)
         infinite.modelContextLimit = Number.POSITIVE_INFINITY
-        assert.equal(deepSeekRequestCeiling(infinite), null)
+        assert.equal(replyRoomCeiling(infinite), null)
         // An OCR route whose output equals its context: no positive ceiling, so the base stands.
         const ocr = bound({ providerId: "regolo-ai", modelId: "deepseek-ocr-2", context: 4_000, output: 4_000 })
-        assert.equal(deepSeekRequestCeiling(ocr), null)
+        assert.equal(replyRoomCeiling(ocr), null)
         assert.equal(getDisplayCeiling(ocr), 4_000)
     })
 
-    it("compaction on or unset: the boundary never exceeds the DeepSeek ceiling", () => {
+    it("compaction on or unset: the boundary never exceeds the route's reply-room line", () => {
         for (const compactionAuto of [true, undefined]) {
-            assert.equal(getEffectiveInputBoundary(bound(DS_GO, { ceiling: 850_000 }), config(compactionAuto)), 850_000, "Core's ceiling is lower")
-            assert.equal(getEffectiveInputBoundary(bound(DS_GO), config(compactionAuto)), 958_000, "unknown Core ceiling (Infinity)")
-            const noUsable = bound(DS_GO)
-            noUsable.contextAwareness.usableCapacity = null
-            assert.equal(getEffectiveInputBoundary(noUsable, config(compactionAuto)), 958_000)
+            for (const [route, line] of [[DS_GO, 958_000], [CLAUDE, 990_000]] as const) {
+                assert.equal(getEffectiveInputBoundary(bound(route, { ceiling: 850_000 }), config(compactionAuto)), 850_000, "Core's ceiling is lower")
+                assert.equal(getEffectiveInputBoundary(bound(route), config(compactionAuto)), line, "unknown Core ceiling (Infinity)")
+                const noUsable = bound(route)
+                noUsable.contextAwareness.usableCapacity = null
+                assert.equal(getEffectiveInputBoundary(noUsable, config(compactionAuto)), line)
+            }
         }
     })
 })
 
-describe("ICM 3.x DeepSeek reserve — the status line agrees with the floor", () => {
+describe("ICM 3.x reply room — the status line agrees with the floor", () => {
     const parse = (line: string) => {
         const match = /\[context: ~?([\d.]+)K\/([\d.]+)K tokens \(~?(\d+)%\) \| ~([\d.]+)K before model input limit/.exec(line)
         assert.ok(match, `status line: ${line}`)
         return match!.slice(1).map(Number)
     }
 
-    it("DeepSeek shows the ceiling a prompt can reach; used + headroom = limit; Claude is unchanged", () => {
-        const [used, limit, pct, headroom] = parse(formatContextFigure(bound(DS_GO, { tokens: 900_000 }), config(false)))
-        assert.equal(limit, 958)
-        assert.equal(pct, 94)
-        assert.equal(Math.round((used + headroom) * 10), Math.round(limit * 10))
-        const [cUsed, cLimit, cPct, cHeadroom] = parse(formatContextFigure(bound(CLAUDE, { tokens: 900_000 }), config(false)))
-        assert.deepEqual([cLimit, cPct], [1000, 90])
-        assert.equal(Math.round((cUsed + cHeadroom) * 10), Math.round(cLimit * 10))
+    it("each route shows the line a prompt can reach, and used + headroom = limit", () => {
+        for (const [route, limit, pct] of [[DS_GO, 958, 94], [CLAUDE, 990, 91], [GLM, 958, 94], [GPT, 922, 98]] as const) {
+            const [used, shown, shownPct, headroom] = parse(formatContextFigure(bound(route, { tokens: 900_000 }), config(false)))
+            assert.deepEqual([shown, shownPct], [limit, pct], label(route))
+            assert.equal(Math.round((used + headroom) * 10), Math.round(shown * 10), label(route))
+        }
     })
 
-    it("with the production config (v2 activation captures compaction off), used + headroom = the shown 958K whatever Core's ceiling", () => {
-        // The real activation path is tested in host-v2-activation.test.ts (CP-ctx-074 §2.8), DeepSeek included.
-        for (const ceiling of [850_000, Number.POSITIVE_INFINITY]) {
-            const [used, limit, , headroom] = parse(formatContextFigure(bound(DS_GO, { tokens: 800_000, ceiling }), config(false)))
-            assert.equal(limit, 958, `Core ceiling ${ceiling}`)
-            assert.equal(Math.round((used + headroom) * 10), Math.round(limit * 10), `used + headroom = limit (Core ceiling ${ceiling})`)
+    it("with the production config (v2 activation captures compaction off), used + headroom = the shown line whatever Core's ceiling", () => {
+        // The real activation path is tested in host-v2-activation.test.ts (CP-ctx-074 §2.8), each family included.
+        for (const [route, limit] of [[DS_GO, 958], [CLAUDE, 990]] as const) for (const ceiling of [850_000, Number.POSITIVE_INFINITY]) {
+            const [used, shown, , headroom] = parse(formatContextFigure(bound(route, { tokens: 800_000, ceiling }), config(false)))
+            assert.equal(shown, limit, `${label(route)} Core ceiling ${ceiling}`)
+            assert.equal(Math.round((used + headroom) * 10), Math.round(shown * 10), `used + headroom = limit (${label(route)}, Core ceiling ${ceiling})`)
         }
     })
 })
 
-describe("ICM 3.x DeepSeek reserve — every other route equals the frozen base", () => {
-    const routes: Route[] = [
-        // Claude: no input ceiling on Anthropic and most Copilot rows; one Copilot row has one.
-        CLAUDE,
-        { providerId: "anthropic", modelId: "claude-fable-5-1", context: 1_000_000, output: 128_000 },
-        { providerId: "anthropic", modelId: "claude-sonnet-5-5", context: 1_000_000, output: 128_000 },
-        { providerId: "github-copilot", modelId: "claude-opus-5.5", context: 1_000_000, output: 128_000 },
-        { providerId: "github-copilot", modelId: "claude-opus-5", context: 1_000_000, input: 936_000, output: 64_000 },
-        CLAUDE_GO,
-        // GPT: every route carries an input ceiling.
-        { providerId: "openai", modelId: "gpt-6.1-sol", context: 1_050_000, input: 922_000, output: 128_000 },
+describe("ICM 3.x reply room — every unaffected route equals the frozen base", () => {
+    /** Routes where Core's fit already leaves v1's reply room at ICM's lines: their input limit is low enough. */
+    const unaffected: Route[] = [
+        GPT, GPT_CONFIG,
         { providerId: "openai", modelId: "gpt-5.5", context: 1_050_000, input: 922_000, output: 128_000 },
         { providerId: "github-copilot", modelId: "gpt-6-astra", context: 1_050_000, input: 922_000, output: 128_000 },
         { providerId: "opencode-go", modelId: "gpt-6-luna", context: 1_050_000, input: 922_000, output: 128_000 },
-        // Other families, with and without input ceilings, small and large windows.
-        { providerId: "google", modelId: "gemini-3.8-flash", context: 1_048_576, output: 65_536 },
-        { providerId: "opencode-go", modelId: "glm-5.3-flash", context: 1_000_000, output: 131_072 },
-        { providerId: "opencode-go", modelId: "kimi-k3", context: 1_048_576, output: 131_072 },
-        { providerId: "opencode-go", modelId: "qwen3.8-max", context: 1_000_000, output: 131_072 },
+        { providerId: "openai", modelId: "gpt-5.6-sol", context: 400_000, input: 272_000, output: 128_000 },
         { providerId: "openai", modelId: "gpt-5.5-mini", context: 400_000, input: 272_000, output: 128_000 },
-        { providerId: "test", modelId: "model", context: 100_000, input: 90_000, output: 10_000 },
+        { providerId: "github-copilot", modelId: "claude-opus-5", context: 1_000_000, input: 936_000, output: 64_000 },
+        { providerId: "anthropic", modelId: "claude-opus-5-5", context: 1_000_000, input: 950_000, output: 128_000 },
+        { providerId: "standardcompute", modelId: "deepseek/deepseek-v4.1-flash", context: 1_000_000, input: 850_000, output: 50_000 },
     ]
+    /** Affected routes, compared only where no request is serving (nothing to reserve for). */
+    const affected: Route[] = [CLAUDE, CLAUDE_GO, GLM, DS_GO, DS_DIRECT,
+        { providerId: "google", modelId: "gemini-3.8-flash", context: 1_048_576, output: 65_536 },
+        { providerId: "opencode-go", modelId: "kimi-k3", context: 1_048_576, output: 131_072 },
+        { providerId: "test", modelId: "model", context: 100_000, input: 90_000, output: 10_000 }]
     const usables = [850_000, Number.POSITIVE_INFINITY, null] as const
     const servings = ["same", "absent", "stale-deepseek-limits"] as const
 
-    it("display ceiling, boundary (compaction off, on, unset) and late-floor window, across Core ceilings and serving states", () => {
+    it("display ceiling, boundary (compaction off, on, unset), late-floor window and status, across Core ceilings and serving states", () => {
         let compared = 0
-        for (const route of routes) for (const usable of usables) for (const serving of servings) {
+        const cases = [...unaffected.flatMap((route) => servings.map((serving) => [route, serving] as const)),
+            ...affected.map((route) => [route, "absent"] as const)]
+        for (const [route, serving] of cases) for (const usable of usables) {
             const state = serving === "same" ? bound(route)
                 : serving === "absent" ? bound(route, { serving: null })
                 : bound(route, { limitsFor: DS_GO }) // a stale DeepSeek tuple: the serving model governs
             if (usable === null) state.contextAwareness.usableCapacity = null
             else state.contextAwareness.usableCapacity = usable
             const at = `${label(route)} usable=${usable} serving=${serving}`
-            if (serving !== "stale-deepseek-limits") assert.equal(isDeepSeekFamilyRoute(state.modelLimitsFor), false, `PREMISE: ${at}`)
+            assert.equal(replyRoomCeiling(state), null, `PREMISE: unaffected ${at}`)
             assert.equal(getDisplayCeiling(state), baseDisplayCeiling(state), `ceiling ${at}`)
             assert.equal(floorWindow(state), baseFloorWindow(state), `late-floor window ${at}`)
             for (const compactionAuto of [false, true, undefined]) {
@@ -350,24 +480,23 @@ describe("ICM 3.x DeepSeek reserve — every other route equals the frozen base"
             const pct = Math.round(tokens / baseDisplayCeiling(state) * 100)
             assert.equal(line.slice(line.indexOf("[context:")), `[context: ${formatTopologyTokens(tokens)}/${formatTopologyTokens(baseDisplayCeiling(state))} tokens (${pct}%)` +
                 ` | ~${formatTopologyTokens(baseBoundary(state, config(false))! - tokens)} before model input limit]`, `status ${at}`)
-            assert.equal(baseBoundary(state, config(false)), baseDisplayCeiling(state), `PREMISE: headroom runs to the shown limit ${at}`)
         }
-        assert.equal(compared, routes.length * usables.length * servings.length * 3)
-        // The two the brief names, as literals: Claude keeps the whole window, GPT its input ceiling.
-        assert.equal(getEffectiveInputBoundary(bound(CLAUDE), config(false)), 1_000_000)
-        assert.equal(getEffectiveInputBoundary(bound(routes[6]), config(false)), 922_000)
+        assert.equal(compared, cases.length * usables.length * 3)
+        assert.equal(getEffectiveInputBoundary(bound(GPT), config(false)), 922_000)
+        assert.equal(getEffectiveInputBoundary(bound(GPT_CONFIG), config(false)), 500_000)
     })
 })
 
-describe("ICM 3.x DeepSeek reserve — through the real v2 owner (A3 fixture)", () => {
+describe("ICM 3.x reply room — through the real v2 owner (A3 fixture)", () => {
     const DS_MODEL = { providerID: "opencode-go", id: "deepseek-v4.1-flash" } as any
     /** Same provider, same token counter as DeepSeek: identical history gives an identical figure. */
     const GLM_MODEL = { providerID: "opencode-go", id: "glm-5.3-flash" } as any
     const CLAUDE_MODEL = { providerID: "anthropic", id: "claude-opus-5-5" } as any
     /** Recoverable read output of roughly `tokens` tokens under the fixture's legacy counter (~2 per repeat). */
     const text = (tokens: number) => "overflow output ".repeat(Math.ceil(tokens / 2))
+    const lines = (projection: any) => [projection.effectiveBoundary, projection.triggerThreshold, projection.recoveryTarget]
 
-    /** A reading at 938,000 plus one newer ~22K read: a figure between DeepSeek's trigger (954,000) and the old one (996,000). */
+    /** A reading at 938,000 plus one newer ~22K read: above the 954,000 trigger, below the old 996,000 one. */
     async function inGap(model: any) {
         const { createA3Fixture, tool } = await import("./host-v2-a3-phaseb-fixture")
         const h = await createA3Fixture({ carrier: "allow", initialTotal: 938_000, model })
@@ -380,7 +509,7 @@ describe("ICM 3.x DeepSeek reserve — through the real v2 owner (A3 fixture)", 
         const { h, step, projection } = await inGap(DS_MODEL)
         try {
             assert.equal(h.state().modelOutputLimit, undefined, "PREMISE: the fixture's Core reports output 0 (unknown)")
-            assert.deepEqual([projection.effectiveBoundary, projection.triggerThreshold, projection.recoveryTarget], [958_000, 954_000, 942_000])
+            assert.deepEqual(lines(projection), [958_000, 954_000, 942_000])
             assert.ok(step.projection.figure > 954_000 && step.projection.figure < 996_000,
                 `PREMISE: the figure ${step.projection.figure} sits between the new and old triggers`)
             assert.equal(step.projection.overTrigger, true)
@@ -391,24 +520,29 @@ describe("ICM 3.x DeepSeek reserve — through the real v2 owner (A3 fixture)", 
         } finally { await h.close() }
     })
 
-    it("CONTROLS: GLM (same counter, same figure) and Claude keep the whole window and do not withhold", async () => {
-        for (const model of [GLM_MODEL, CLAUDE_MODEL]) {
-            const { h, step, projection } = await inGap(model)
+    it("GLM (family unknown, the same counter and figure) gets DeepSeek's line; Claude (lenient) keeps 990,000 and is under its trigger", async () => {
+        {
+            const { h, step, projection } = await inGap(GLM_MODEL)
             try {
-                assert.deepEqual([projection.effectiveBoundary, projection.triggerThreshold], [1_000_000, 996_000], model.id)
-                assert.ok(step.projection.figure > 954_000 && step.projection.figure < 996_000, `PREMISE: ${model.id} figure ${step.projection.figure}`)
-                assert.equal(step.projection.overTrigger, false, model.id)
-                assert.equal((await h.floor(step)).floor.accepted, "none", model.id)
-                const after = await h.prepare("msg_ds_request", 0, { promote: false, finish: false })
-                assert.equal(h.state().overflowWithheldCallIds.size, 0, model.id)
-                assert.equal(after.projection.figure, step.projection.figure, model.id)
+                assert.deepEqual(lines(projection), [958_000, 954_000, 942_000])
+                assert.ok(step.projection.figure > 954_000 && step.projection.figure < 986_000, `PREMISE: GLM figure ${step.projection.figure}`)
+                assert.equal(step.projection.overTrigger, true)
             } finally { await h.close() }
         }
+        const { h, step, projection } = await inGap(CLAUDE_MODEL)
+        try {
+            assert.deepEqual(lines(projection), [990_000, 986_000, 974_000])
+            assert.ok(step.projection.figure > 954_000 && step.projection.figure < 986_000, `PREMISE: Claude figure ${step.projection.figure}`)
+            assert.equal(step.projection.overTrigger, false, "Core calls no floor: nothing is withheld")
+            const after = await h.prepare("msg_ds_request", 0, { promote: false, finish: false })
+            assert.equal(h.state().overflowWithheldCallIds.size, 0)
+            assert.equal(after.projection.figure, step.projection.figure)
+        } finally { await h.close() }
     })
 
-    it("the status line from the real producer shows DeepSeek's ceiling; GLM's and Claude's are unchanged", async () => {
+    it("the status line from the real producer shows each route's line", async () => {
         const { createA3Fixture } = await import("./host-v2-a3-phaseb-fixture")
-        for (const [model, limit] of [[DS_MODEL, "958.0K"], [GLM_MODEL, "1000.0K"], [CLAUDE_MODEL, "1000.0K"]] as const) {
+        for (const [model, limit] of [[DS_MODEL, "958.0K"], [GLM_MODEL, "958.0K"], [CLAUDE_MODEL, "990.0K"]] as const) {
             const h = await createA3Fixture({ carrier: "allow", initialTotal: 600_000, model })
             try {
                 await h.prepare("msg_status_request", 0, { finish: false })
@@ -423,33 +557,35 @@ describe("ICM 3.x DeepSeek reserve — through the real v2 owner (A3 fixture)", 
         }
     })
 
-    it("the late floor recovers a DeepSeek request to its own target; GLM's recovers only its margins", async () => {
+    it("the late floor recovers each request to its own target: DeepSeek and GLM to 942,000, Claude to 974,000", async () => {
         const { createA3Fixture, tool } = await import("./host-v2-a3-phaseb-fixture")
-        const result: Record<string, { figure: number; after: number }> = {}
-        for (const model of [DS_MODEL, GLM_MODEL]) {
+        const result: Record<string, { figure: number; after: number; window: number | undefined }> = {}
+        for (const model of [DS_MODEL, GLM_MODEL, CLAUDE_MODEL]) {
             const h = await createA3Fixture({ carrier: "allow", initialTotal: 930_000, model })
             try {
                 // Five ~12K reads in separate rows, so withholding can stop at whatever its need requires.
                 for (const n of [1, 2, 3, 4, 5]) await h.complete(`msg_late_${n}`, undefined, [tool(`call_late_${n}`, text(12_000))])
                 const step = await h.prepare("msg_late_request", 0, { finish: false })
-                assert.equal(floorWindow(h.state()), model === DS_MODEL ? 958_000 : 1_000_000, model.id)
+                const window = floorWindow(h.state())
                 assert.equal((await h.floor(step, "late")).floor.accepted, "commit", model.id)
                 const again = await h.prepare("msg_late_request", 1, { promote: false, finish: false })
-                result[model.id] = { figure: step.projection.figure, after: again.projection.figure }
+                result[model.id] = { figure: step.projection.figure, after: again.projection.figure, window }
             } finally { await h.close() }
         }
-        const ds = result[DS_MODEL.id], glm = result[GLM_MODEL.id]
-        assert.ok(Math.abs(ds.figure - glm.figure) < 100 && ds.figure > 975_000 && ds.figure < 1_000_000,
-            `PREMISE: the same declined figure on both routes, well above 958,000 (${ds.figure}, ${glm.figure})`)
-        assert.ok(ds.after <= 942_000, `DeepSeek recovered to ${ds.after} (its target 942,000)`)
-        assert.ok(glm.after > 958_000, `GLM recovered only its 16,000 margins, to ${glm.after}`)
+        const ds = result[DS_MODEL.id], glm = result[GLM_MODEL.id], claude = result[CLAUDE_MODEL.id]
+        assert.deepEqual([ds.window, glm.window, claude.window], [958_000, 958_000, 990_000])
+        assert.ok(Math.abs(ds.figure - glm.figure) < 100 && ds.figure > 975_000, `PREMISE: one declined figure (${ds.figure}, ${glm.figure})`)
+        assert.ok(claude.figure > 990_000, `PREMISE: Claude declined above its line (${claude.figure})`)
+        assert.ok(ds.after <= 942_000 && glm.after <= 942_000, `DeepSeek ${ds.after} and GLM ${glm.after} recovered to 942,000`)
+        assert.ok(claude.after <= 974_000 && claude.after > 942_000, `Claude recovered to its own target 974,000 (${claude.after}), keeping more`)
     })
 })
 
-describe("ICM 3.x DeepSeek reserve — producers bind this request's API identity (review D-1)", () => {
+describe("ICM 3.x reply room — producers bind this request's API identity (review D-1)", () => {
     const CAPACITY = { context: 1_000_000, input: 1_000_000, output: 384_000, auto: false, buffer: 0, ceiling: 850_000 }
     type Facts = { model: { providerID: string; id: string }; apiModelID: string }
-    const ALIAS: Facts = { model: { providerID: "my-gateway", id: "fast" }, apiModelID: "deepseek-flash" }
+    /** Lenient only through its API ID (Gemini 4); an unregistered Google model uses the legacy counter. */
+    const GEMINI4_ALIAS: Facts = { model: { providerID: "google", id: "gem-b" }, apiModelID: "gemini-4-argon" }
 
     /**
      * The actual `project` path when Core stops waiting for this request's preparation (ordpath2 survival): the
@@ -485,21 +621,21 @@ describe("ICM 3.x DeepSeek reserve — producers bind this request's API identit
         } finally { release(); await preparing }
     }
 
-    it("an unfinished preparation after a switch to a DeepSeek API alias projects to the reserved boundary", async () => {
+    it("an unfinished preparation after a switch to an API-only lenient alias projects to its own line", async () => {
         const { live, boundary } = await unestablished(
-            { model: { providerID: "my-gateway", id: "claude-x" }, apiModelID: "claude-haiku-5-5" }, ALIAS)
-        assert.deepEqual(live, { providerId: "my-gateway", modelId: "claude-x", apiModelId: "claude-haiku-5-5" },
+            { model: { providerID: "google", id: "gem-a" }, apiModelID: "gemini-3.8-flash" }, GEMINI4_ALIAS)
+        assert.deepEqual(live, { providerId: "google", modelId: "gem-a", apiModelId: "gemini-3.8-flash" },
             "PREMISE: the live cached identity is still the previous request's")
+        assert.deepEqual(boundary, [990_000, 986_000, 974_000], "Gemini 4 through its API ID, not an unknown alias's 958,000")
+    })
+
+    it("CONTROL: a switch from a lenient alias to an unrecognized one takes the conservative line", async () => {
+        const { live, boundary } = await unestablished(GEMINI4_ALIAS, { model: { providerID: "google", id: "gem-c" }, apiModelID: "custom-model" })
+        assert.equal(live?.apiModelId, "gemini-4-argon", "PREMISE: the live cached API identity is lenient")
         assert.deepEqual(boundary, [958_000, 954_000, 942_000])
     })
 
-    it("CONTROL: a switch from a DeepSeek alias to a non-DeepSeek alias keeps the whole window", async () => {
-        const { live, boundary } = await unestablished(ALIAS, { model: { providerID: "my-gateway", id: "fast-2" }, apiModelID: "fast-v2" })
-        assert.equal(live?.apiModelId, "deepseek-flash", "PREMISE: the live cached API identity is DeepSeek's")
-        assert.deepEqual(boundary, [1_000_000, 996_000, 984_000])
-    })
-
-    it("no preparation at all: project counts an alias request whole against DeepSeek's trigger; a non-DeepSeek alias is not narrowed", async () => {
+    it("no preparation at all: project counts an alias request whole against its own family's trigger", async () => {
         // The review's reproduction (2026-11-09T02-05 review, D-1): a fresh accounting instance on a slot bound to Claude.
         const { createA3Fixture } = await import("./host-v2-a3-phaseb-fixture")
         const { createIcmV2Accounting } = await import("../lib/host/v2/accounting")
@@ -508,22 +644,22 @@ describe("ICM 3.x DeepSeek reserve — producers bind this request's API identit
         try {
             const step = await h.prepare("msg_previous", 0, { finish: false })
             const accounting = createIcmV2Accounting({ context: h.context, getSlot: h.entry, config: h.config, logger, now: () => 0 })
+            // Word text: Claude's counter, which both aliases select, is linear on it.
             const input = { ...step.f, capacity: CAPACITY, assistantMessageID: "msg_survival" as any, attempt: 0,
-                request: { ...step.request, system: [{ type: "text", text: "x".repeat(960_000) }] } as any, sources: step.sources }
+                request: { ...step.request, system: [{ type: "text", text: "overflow output ".repeat(357_000) }] } as any, sources: step.sources }
             const answer = async (facts: Facts) => accounting.project({ ...input, ...facts } as any)
-            const alias = await answer(ALIAS)
-            const named = await answer({ model: { providerID: "my-gateway", id: "deepseek-fast" }, apiModelID: "deepseek-fast" })
-            const other = await answer({ model: { providerID: "my-gateway", id: "fast" }, apiModelID: "fast-v2" })
-            assert.ok(alias.figure > 954_000 && alias.figure < 996_000, `PREMISE: figure ${alias.figure} between the new and old triggers`)
-            assert.deepEqual([named.figure, other.figure], [alias.figure, alias.figure], "PREMISE: one request, one figure")
-            assert.deepEqual([alias.overTrigger, named.overTrigger, other.overTrigger], [true, true, false])
+            const alias = await answer({ model: { providerID: "anthropic", id: "opus-5-5" }, apiModelID: "claude-opus-5-5" })
+            const custom = await answer({ model: { providerID: "anthropic", id: "opus-5-5" }, apiModelID: "custom-model" })
+            assert.ok(alias.figure > 954_000 && alias.figure < 986_000, `PREMISE: figure ${alias.figure} between the two triggers`)
+            assert.equal(custom.figure, alias.figure, "PREMISE: one request, one figure")
+            assert.deepEqual([alias.overTrigger, custom.overTrigger], [false, true], "the alias's API ID makes it lenient (986,000)")
             assert.deepEqual(h.state().modelLimitsFor, { providerId: "anthropic", modelId: "claude-opus-5-5", apiModelId: "claude-opus-5-5" },
                 "the valuation clone publishes nothing to the live policy")
         } finally { await h.close() }
     })
 })
 
-describe("ICM 3.x DeepSeek reserve — native-count late recovery (review D-3)", () => {
+describe("ICM 3.x reply room — native-count late recovery (review D-3)", () => {
     /** Core d449f7bc `acf/context/overflow.ts:13`, verbatim: a generic grammar, not provider-gated. */
     const GENERIC = /`inputs` tokens \+ `max_new_tokens` must be <= (?<limit>\d+)\. Given: (?<input>\d+) `inputs` tokens/i
     const rejection = (input: number, limit = 1_000_000) =>
@@ -546,9 +682,7 @@ describe("ICM 3.x DeepSeek reserve — native-count late recovery (review D-3)",
     }
     /** `floorNeed` as the late floor calls it. */
     const need = (state: any, projected: number, message: string) =>
-        floorNeed({ mode: "late", projected, counts: counts(message) } as any, config(false), floorWindow(state), deepSeekRequestCeiling(state) ?? undefined)
-    const GPT: Route = { providerId: "openai", modelId: "gpt-6.1-sol", context: 1_050_000, input: 922_000, output: 128_000 }
-    const GLM: Route = { providerId: "opencode-go", modelId: "glm-5.3-flash", context: 1_000_000, output: 131_072 }
+        floorNeed({ mode: "late", projected, counts: counts(message) } as any, config(false), floorWindow(state), replyRoomCeiling(state) ?? undefined)
 
     it("the source-matched generic rejection parses to native counts", () => {
         assert.deepEqual(counts(rejection(990_000)), { input: 990_000, limit: 1_000_000, unit: "tokens" })
@@ -557,9 +691,9 @@ describe("ICM 3.x DeepSeek reserve — native-count late recovery (review D-3)",
     it("DeepSeek: native counts recover to the reserved target, with a known and an unknown projection", () => {
         const state = bound(DS_GO)
         const base = baseFloorNeed({ mode: "late", projected: 990_000, counts: counts(rejection(990_000)) }, config(false), baseFloorWindow(state))
-        assert.equal(base, 16_000, "PREMISE: before, the native target was 974,000, leaving Q-AU 16,000 of output")
-        assert.equal(need(state, 990_000, rejection(990_000)), 48_000, "target 942,000: Q-AU leaves 48,000")
-        assert.equal(qau(DS_GO, 990_000 - 48_000), 48_000)
+        assert.equal(base, 16_000, "PREMISE: before, the native target was 974,000, leaving Core 16,000 of output")
+        assert.equal(need(state, 990_000, rejection(990_000)), 48_000, "target 942,000: Core leaves 48,000")
+        assert.equal(qau2(DS_GO, 990_000 - 48_000), 48_000)
         assert.equal(need(state, 0, rejection(990_000)), 48_000, "unknown projection: the need in native tokens")
         // The native-to-local conversion stands: ICM counts 900,000 where the provider counts 990,000.
         assert.equal(need(state, 900_000, rejection(990_000)), Math.ceil(900_000 - 900_000 * 942_000 / 990_000))
@@ -569,37 +703,46 @@ describe("ICM 3.x DeepSeek reserve — native-count late recovery (review D-3)",
             baseFloorNeed({ mode: "late", projected: 990_000, counts: counts(rejection(990_000, 900_000)) }, config(false), baseFloorWindow(state)))
     })
 
-    it("every other route keeps the frozen native arithmetic, including a host window below the native counts", () => {
+    it("every affected route bounds native counts by its own line: Claude at 990,000, GLM at 958,000", () => {
+        assert.equal(need(bound(CLAUDE), 995_000, rejection(995_000)), 21_000, "Claude's target 974,000")
+        assert.equal(need(bound(CLAUDE), 0, rejection(995_000)), 21_000)
+        assert.equal(need(bound(GLM), 995_000, rejection(995_000)), 53_000, "GLM's target 942,000")
+        assert.equal(baseFloorNeed({ mode: "late", projected: 995_000, counts: counts(rejection(995_000)) }, config(false), 1_000_000), 16_000,
+            "PREMISE: unbounded, both targets were 979,000")
+    })
+
+    it("every unaffected route keeps the frozen native arithmetic, including a host window below the native counts", () => {
         let compared = 0
-        for (const route of [CLAUDE, CLAUDE_GO, GPT, GLM]) for (const stale of [false, true]) {
+        const routes: Array<[Route, number, number]> = [[GPT, 990_000, 1_050_000], [GPT_CONFIG, 600_000, 628_000],
+            [{ providerId: "github-copilot", modelId: "claude-opus-5", context: 1_000_000, input: 936_000, output: 64_000 }, 990_000, 1_000_000]]
+        for (const [route, input, limit] of routes) for (const stale of [false, true]) {
             const state = stale ? bound(route, { limitsFor: DS_GO }) : bound(route)
-            for (const projected of [990_000, 900_000, 0]) for (const message of [rejection(990_000), rejection(990_000, 1_050_000), rejection(990_000, 900_000)]) {
+            assert.equal(replyRoomCeiling(state), null, `PREMISE: ${label(route)} unaffected`)
+            for (const projected of [input, Math.round(input * 0.9), 0]) for (const message of [rejection(input, limit), rejection(input, Math.round(input * 0.9))]) {
                 assert.equal(need(state, projected, message),
                     baseFloorNeed({ mode: "late", projected, counts: counts(message) }, config(false), baseFloorWindow(state)),
                     `${label(route)} stale=${stale} p=${projected} ${message}`)
                 compared++
             }
         }
-        assert.equal(compared, 4 * 2 * 3 * 3)
+        assert.equal(compared, 3 * 2 * 3 * 2)
         assert.equal(need(bound(GPT), 990_000, rejection(990_000, 1_050_000)), 16_000, "GPT's 922,000 input window does not bound native counts")
+        assert.equal(need(bound(GPT_CONFIG), 600_000, rejection(600_000, 628_000)), 16_000, "nor does the configured route's 500,000")
     })
 
-    it("through the real late floor with source-matched counts: DeepSeek recovers to 942,000; GLM's recovery is unchanged", async () => {
+    it("through the real late floor with source-matched counts: DeepSeek and GLM recover to 942,000, Claude to 974,000", async () => {
         const { createA3Fixture, tool } = await import("./host-v2-a3-phaseb-fixture")
         const { eligibleFloorTail } = await import("./host-v2-c0-sessions")
-        const DS_MODEL = { providerID: "opencode-go", id: "deepseek-v4.1-flash" } as any
-        const GLM_MODEL = { providerID: "opencode-go", id: "glm-5.3-flash" } as any
+        const models = { ds: { providerID: "opencode-go", id: "deepseek-v4.1-flash" }, glm: { providerID: "opencode-go", id: "glm-5.3-flash" },
+            claude: { providerID: "anthropic", id: "claude-opus-5-5" } } as any
         const text = (tokens: number) => "overflow output ".repeat(Math.ceil(tokens / 2))
         const result: Record<string, { figure: number; after: number }> = {}
-        // GLM twice: on the whole window and on a 960,000 input window, below the native counts the floor receives.
         // The unknown-projection arm is the helper case above: at this size this fixture's late round with projected 0
-        // proposes nothing on every route, DeepSeek or GLM, because the token quote's budget lapses before its proposal is
-        // built (floor.ts "quote expired before its proposal was built", fix4 review B2), whatever the need.
-        for (const [key, model, window] of [["ds", DS_MODEL, 1_000_000],
-            ["glm", GLM_MODEL, 1_000_000], ["glm-960", GLM_MODEL, 960_000]] as const) {
-            const h = await createA3Fixture({ carrier: "allow", initialTotal: 930_000, model })
+        // proposes nothing on every route, because the token quote's budget lapses before its proposal is built
+        // (floor.ts "quote expired before its proposal was built", fix4 review B2), whatever the need.
+        for (const key of ["ds", "glm", "claude"]) {
+            const h = await createA3Fixture({ carrier: "allow", initialTotal: 930_000, model: models[key] })
             try {
-                if (window !== 1_000_000) h.window(window, window)
                 for (const n of [1, 2, 3, 4, 5]) await h.complete(`msg_native_${n}`, undefined, [tool(`call_native_${n}`, text(12_000))])
                 const step = await h.prepare("msg_native_request", 0, { finish: false })
                 const message = rejection(Math.round(step.projection.figure))
@@ -611,12 +754,9 @@ describe("ICM 3.x DeepSeek reserve — native-count late recovery (review D-3)",
                 result[key] = { figure: step.projection.figure, after: again.projection.figure }
             } finally { await h.close() }
         }
-        for (const key of ["glm", "glm-960"])
-            assert.ok(Math.abs(result[key].figure - result.ds.figure) < 100, `PREMISE: one declined figure (${key} ${result[key].figure}, ds ${result.ds.figure})`)
-        assert.ok(result.ds.figure > 975_000 && result.ds.figure < 1_000_000, `PREMISE: declined at ${result.ds.figure}`)
-        assert.ok(result.ds.after <= 942_000, `DeepSeek recovered to ${result.ds.after} (target 942,000)`)
-        for (const key of ["glm", "glm-960"])
-            assert.ok(result[key].after > 958_000 && result[key].after <= result[key].figure - 16_000,
-                `${key} recovered its 16,000 margins only, to ${result[key].after}`)
+        assert.ok(Math.abs(result.glm.figure - result.ds.figure) < 100 && result.ds.figure > 975_000, `PREMISE: one declined figure (${result.ds.figure}, ${result.glm.figure})`)
+        assert.ok(result.claude.figure > 990_000, `PREMISE: Claude declined above its line (${result.claude.figure})`)
+        assert.ok(result.ds.after <= 942_000 && result.glm.after <= 942_000, `DeepSeek ${result.ds.after} and GLM ${result.glm.after} recovered to 942,000`)
+        assert.ok(result.claude.after <= 974_000 && result.claude.after > 942_000, `Claude recovered to its own target 974,000 (${result.claude.after})`)
     })
 })

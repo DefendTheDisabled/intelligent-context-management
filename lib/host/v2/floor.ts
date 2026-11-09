@@ -35,7 +35,7 @@ import type { CoreRecord } from "./records/types"
 import { ICM_RECORD_META_VERSION } from "./records/meta"
 import { creditAfterReading, decodeAccountingDelta, readingCount, sameAccountingPresentation, observeStateOnlyAccountingCommit, type AccountingDelta } from "./accounting-facts"
 import { IcmV2Superseded } from "./superseded"
-import { deepSeekRequestCeiling } from "../../shared-utils"
+import { replyRoomCeiling } from "../../shared-utils"
 import { applicationPartition, applicationPrice, priceApplicationChange } from "./application-accounting"
 import { encodeIcmV2StateForSession, assertIcmReady, awaitIcmApplication, icmApplicationRunning, beginIcmApplication, settleIcmV2Normalization, icmApplication, commitIcmV2StateRebased, ICM_HOOK_WAIT_SHARE, IcmV2ReadinessDeclined } from "./state-commit"
 import { decodeIcmV2State, type IcmV2State } from "./state"
@@ -121,22 +121,22 @@ const equal = (a: unknown, b: unknown) => {
 }
 
 /**
- * The window `floorNeed` targets when Core supplies no native counts: the host input window, or, on a DeepSeek-family
- * serving request, its output-reserved ceiling when that is lower (`deepSeekRequestCeiling`). The prepare floor reaches
- * the same ceiling through the kernel's projection. Every other route keeps the host window unchanged. When Core does
- * supply native counts, `floorNeed` bounds them by the same ceiling (its `reserved` argument).
+ * The window `floorNeed` targets when Core supplies no native counts: the host input window, or the serving request's
+ * reply-room ceiling where that binds (`replyRoomCeiling`, CP-ctx-074 R-118). The prepare floor reaches the same
+ * ceiling through the kernel's projection. A route where it does not bind keeps the host window unchanged. When Core
+ * does supply native counts, `floorNeed` bounds them by the same ceiling (its `reserved` argument).
  */
 export const floorWindow = (live: SessionState): number | undefined => {
     const hostWindow = positive(live.modelInputLimit) ? live.modelInputLimit : live.modelContextLimit ?? undefined
-    const deepSeek = deepSeekRequestCeiling(live)
-    return deepSeek !== null && !(positive(hostWindow) && hostWindow < deepSeek) ? deepSeek : hostWindow
+    const ceiling = replyRoomCeiling(live)
+    return ceiling !== null && !(positive(hostWindow) && hostWindow < ceiling) ? ceiling : hostWindow
 }
 
 /**
- * D28's new late arithmetic, not a v1 late handler or exact provider calibration. `reserved` is a DeepSeek-family
- * request's output-reserved ceiling (`deepSeekRequestCeiling`), absent on every other route. Core's overflow grammars
- * are not provider-gated (d449 `acf/context/overflow.ts:7-33`; e.g. "`inputs` tokens + `max_new_tokens` must be <=
- * 1000000. Given: 990000 `inputs` tokens"), so a DeepSeek-family request can arrive with native counts. Their limit is
+ * D28's new late arithmetic, not a v1 late handler or exact provider calibration. `reserved` is the request's
+ * reply-room ceiling where it binds (`replyRoomCeiling`), absent on every route where it does not. Core's overflow
+ * grammars are not provider-gated (d449 `acf/context/overflow.ts:7-33`; e.g. "`inputs` tokens + `max_new_tokens` must
+ * be <= 1000000. Given: 990000 `inputs` tokens"), so any such request can arrive with native counts. Their limit is
  * the provider's whole window, which the output Core will request also comes out of, so the ceiling bounds the native
  * target too: in the provider's tokens, beside the provider's own limit (the stricter wins), and converted to ICM's
  * count by the same p / native.input as before. With the ceiling absent the arithmetic is exactly the previous one.
@@ -401,7 +401,7 @@ export function createIcmV2Floor(options: Accounting & {
         let failure: Offer["failure"]
         let beforeStats = { ...live.stats }
         const remaining = () => Math.max(0, 100 - (clock() - start))
-        const window = floorWindow(live), reserved = deepSeekRequestCeiling(live) ?? undefined
+        const window = floorWindow(live), reserved = replyRoomCeiling(live) ?? undefined
         const need = input.mode === "prepare" && data?.projection ? Math.max(0, input.projected - data.projection.recoveryTarget) : floorNeed(input, config, window, reserved)
         if (need === null || need <= 0 || !data?.view) return {}
         const current = () => { const next = options.request(slot)

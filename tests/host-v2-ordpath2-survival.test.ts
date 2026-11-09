@@ -178,7 +178,9 @@ test(`survival F1: an unfinished preparation is counted against this request's w
     h.release(); await preparing
     const reference = await noReadingReference(accounting, input)
     assert.equal(racedFrame.counter.kind, reference.frame.counter.kind, "the counter is unchanged: this isolates the window")
-    assert.equal(racedFrame.projection!.effectiveBoundary, 100_000)
+    // This request's own window: 100,000 less its reply-room reserve (CP-ctx-074 R-118; catalog output 10,000 plus
+    // Core's 1% headroom 1,000), never the previous request's (90,000 would give 79,100; 1,000,000 would give 980,000).
+    assert.equal(racedFrame.projection!.effectiveBoundary, 89_000)
     assert.deepEqual(raced, reference.answer)
 })
 

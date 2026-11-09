@@ -557,8 +557,9 @@ export function createIcmV2Accounting(options: {
         const valuation = cloneStateForValuation(policy(slot)), model = { providerID: input.model.providerID, modelID: input.model.id }
         bindCapacity(valuation, input.capacity)
         // The tuple that produced these limits is this request's, API identity included, as `prepare` binds it: an
-        // earlier request's cached identity would hide an API-only DeepSeek alias from the output reserve
-        // (shared-utils.ts deepSeekRequestCeiling), which recognizes a cached API ID only for its own tuple.
+        // earlier request's cached identity would hide an API-only identity (a DeepSeek gateway alias, or an `anthropic`
+        // config alias such as `opus-5-5` for `claude-opus-5-5`) from the reply-room family (shared-utils.ts
+        // servingRouteIdentity), which recognizes a cached API ID only for its own tuple.
         valuation.modelLimitsFor = { providerId: input.model.providerID, modelId: input.model.id, apiModelId: input.apiModelID }
         valuation.replayedRequestModel = model
         valuation.requestContext = { ...valuation.requestContext, sessionID: input.sessionID, servingModel: model, requestOnly: input.notices.requestOnly }

@@ -2,85 +2,157 @@ import { SessionState, WithParts } from "./state"
 import type { PluginConfig } from "./config"
 import { isIcmTurnBoundaryMessage } from "./messages/utils"
 
-/** A request identity for the DeepSeek family test; `null` when no identity is known. */
-export type DeepSeekRouteIdentity = { providerId: string; modelId: string; apiModelId?: string | null } | null
+/** A request's route identity; `null` when no identity is known. */
+export type RouteIdentity = { providerId: string; modelId: string; apiModelId?: string | null } | null
 
 /**
  * DeepSeek-family route (DeepSeek audit F2, v1 655efe00): provider `deepseek`, or a model or API
  * model ID naming DeepSeek, case-insensitive. A non-DeepSeek ID containing "deepseek" costs room,
  * never a request; a custom route that names DeepSeek nowhere is not recognized.
  */
-export const isDeepSeekFamilyRoute = (identity: DeepSeekRouteIdentity): boolean => {
+export const isDeepSeekFamilyRoute = (identity: RouteIdentity): boolean => {
     if (!identity) return false
     return identity.providerId.toLowerCase() === "deepseek" ||
         identity.modelId.toLowerCase().includes("deepseek") ||
         (identity.apiModelId ?? "").toLowerCase().includes("deepseek")
 }
 
-/** Core's default requested output (`OUTPUT_TOKEN_FALLBACK`), which is also v1's host default. */
-export const DEEPSEEK_HOST_DEFAULT_OUTPUT = 32_000
-/** Core's primary-request window headroom (`WINDOW_HEADROOM`) in its output fit. */
-export const DEEPSEEK_CORE_WINDOW_HEADROOM = 0.01
-
 /**
- * The input room ICM leaves a DeepSeek-family request for its output (ICM 3.x, carrying v1
- * 655efe00/5bc8eb33).
- *
- * DeepSeek rejects a request whose input plus `max_tokens` exceeds the context window (HTTP 400);
- * Anthropic accepts that on Claude 4.5+, so Claude is not narrowed. On OpenCode v2, Core chooses
- * `max_tokens` (`session/model-request.ts` `outputLimit`, d449f7bc):
- *   requested = min(limit.output > 0 ? limit.output : 32_000, 256_000)
- *   room      = floor(context × (1 − 0.01)) − measured − ceil(estimated × 1.15)
- *   maxTokens = min(requested, max(1_024, room))
- * Q-AU (CP-ocp-097 v0.77 §17.36) refits a managed primary request to the owner's projected figure F
- * with nothing estimated: room = floor(0.99 × context) − F.
- *
- * Reserve R = min(output, 32_000) + (context − floor(0.99 × context)), so the boundary
- * B = context − R = floor(0.99 × context) − min(output, 32_000), and at B the refit leaves exactly
- * min(output, 32_000): v1's host default, or the catalog output when that is smaller. Below B it
- * leaves more. At 1,000,000 / output 384,000: R = 42,000, B = 958,000; with the default floor
- * margins (safety 4,000, operational 12,000) the trigger 954,000 leaves 36,000 and the recovery
- * target 942,000 leaves 48,000. The old line (B = 1,000,000) left 6,000 at its 984,000 recovery
- * target and Core's 1,024 minimum at its 996,000 trigger.
- *
- * The output term is the catalog output when it is below 32,000: Core never requests more than the
- * catalog output, so reserving 32,000 there would only cost room. An unknown output (absent or 0)
- * takes Core's 32,000 fallback. This covers Core's DEFAULT request only; a hook or configuration
- * that raises `max_tokens` above it is not covered. Core's own estimate fit (the 15% on growth
- * since its last measured reading) can still leave less than this at the line; that residual is
- * Core's, not this reserve's.
+ * How a route's provider treats input plus `max_tokens` past the context window (CP-ctx-074 R-118):
+ * - `lenient`: accepts the request and ends the reply at the window. Claude 4.5 and newer on
+ *   `anthropic` (Claude API "Context windows", overflow behavior: stop_reason
+ *   `model_context_window_exceeded`; earlier Claude returns a validation error), and Gemini 4 on
+ *   `google` (Gemini API "Long context": one window shared by input and output, the output capped to
+ *   what remains).
+ * - `strict`: rejects it with HTTP 400. DeepSeek ("maximum context length is N tokens. However, you
+ *   requested X tokens (A in the messages, B in the completion)"), and Claude before 4.5.
+ * - `separate`: the output budget does not come out of the input window. Gemini 3 and 2.5 on `google`
+ *   (Gemini API "Long context": separate 1M input and 64K output budgets).
+ * - `unknown`: none of these is established, including Claude or Gemini reached through another
+ *   provider's route. Treated as `strict`/`separate`, the conservative case: ICM then keeps the whole
+ *   reference reply at its boundary whatever the provider does.
  */
-export const deepSeekOutputReserve = (context: number, output: number | undefined): number => {
-    const requested = output !== undefined && output > 0 ? output : DEEPSEEK_HOST_DEFAULT_OUTPUT
-    return Math.min(requested, DEEPSEEK_HOST_DEFAULT_OUTPUT) +
-        (context - Math.floor(context * (1 - DEEPSEEK_CORE_WINDOW_HEADROOM)))
+export type ReplyRoomFamily = "lenient" | "strict" | "separate" | "unknown"
+
+/** A Claude model ID's version: v1's parse (acf-main `provider/transform.ts` `anthropicModernAdaptive`). */
+const claudeVersion = (id: string): { major: number; minor: number } | null => {
+    const version = /(?:^|[./_-])claude-(?:[a-z]+-)?(\d+)(?=([.-](\d{1,2})(?!\d))?)\2(?:[.@-]|$)/i.exec(id)
+    return version ? { major: Number(version[1]), minor: Number(version[3] ?? 0) } : null
+}
+/** A Gemini model ID's version, for example `gemini-3.8-flash` or `antigravity-gemini-4-argon-high`. */
+const geminiVersion = (id: string): { major: number; minor: number } | null => {
+    const version = /(?:^|[./_-])gemini-(\d+)(?:\.(\d+))?(?:[.-]|$)/i.exec(id)
+    return version ? { major: Number(version[1]), minor: Number(version[2] ?? 0) } : null
+}
+
+/** The route's `ReplyRoomFamily`. The API model ID is read first, since it names the backing model. */
+export const replyRoomFamily = (identity: RouteIdentity): ReplyRoomFamily => {
+    if (!identity) return "unknown"
+    if (isDeepSeekFamilyRoute(identity)) return "strict"
+    const provider = identity.providerId.toLowerCase()
+    if (provider === "anthropic") {
+        const claude = claudeVersion(identity.apiModelId ?? "") ?? claudeVersion(identity.modelId)
+        if (claude) return claude.major > 4 || (claude.major === 4 && claude.minor >= 5) ? "lenient" : "strict"
+    }
+    if (provider === "google") {
+        const gemini = geminiVersion(identity.apiModelId ?? "") ?? geminiVersion(identity.modelId)
+        if (gemini?.major === 4) return "lenient"
+        if (gemini && (gemini.major === 3 || (gemini.major === 2 && gemini.minor === 5))) return "separate"
+    }
+    return "unknown"
 }
 
 /**
- * The DeepSeek request ceiling for THIS request, or null when it does not apply.
- *
- * The serving model governs (CP-ctx-074 N-3): the family test reads `requestContext.servingModel`,
- * set from the same serving resolution as the bound capacity. A switch away from DeepSeek, or a
- * stale `modelLimitsFor` left by a path that did not refresh it, therefore never narrows another
- * model. The API model ID is used only while `modelLimitsFor` describes the serving model. With no
- * serving model (no request seen yet), `modelLimitsFor` is the identity, as on v1. An unknown or
- * non-finite context, or a reserve that leaves nothing, gives null: the base ceiling stands.
+ * The reference reply (R-108, R-118): v1's host default request, min(catalog output, 32,000), which
+ * is also Core's fallback (`OUTPUT_TOKEN_FALLBACK`). v1's code default is `OUTPUT_TOKEN_MAX` 32,000;
+ * the v1 launcher raises it with OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX, which this does not follow.
  */
-export const deepSeekRequestCeiling = (state: SessionState): number | null => {
+export const REPLY_ROOM_REFERENCE_OUTPUT = 32_000
+/** Core's primary-request window headroom (`WINDOW_HEADROOM`) in its output fit. */
+export const CORE_WINDOW_HEADROOM = 0.01
+
+/**
+ * The reply room v1 left at its own boundary on this route, which ICM 3.x keeps (CP-ctx-074 R-118).
+ * v1's host requested `reply` = min(catalog output, 32,000), or 32,000 with no output known. On a
+ * `lenient` route the provider ended the reply at the window, so v1 left min(reply, context − window)
+ * at its boundary `window` (the input limit, else the context). On every other route v1 left, or
+ * meant to leave, the whole `reply`: a `separate` budget gives it at any input, and on a `strict`
+ * route it is what v1 asked for (v1's DeepSeek floor, 655efe00, reserves it). The catalog output
+ * counts when it is below 32,000, since Core never requests more than the catalog output.
+ */
+export const referenceReplyRoom = (
+    family: ReplyRoomFamily, context: number, window: number, output: number | undefined,
+): number => {
+    const reply = Math.min(output !== undefined && output > 0 ? output : REPLY_ROOM_REFERENCE_OUTPUT,
+        REPLY_ROOM_REFERENCE_OUTPUT)
+    return family === "lenient" ? Math.min(reply, Math.max(0, context - window)) : reply
+}
+
+/**
+ * The input room ICM leaves for the reply: the reference reply room plus Core's 1% window headroom.
+ *
+ * On OpenCode v2 Core chooses `max_tokens` (`session/model-request.ts` `outputLimit`, 4fcd9595):
+ *   requested = min(limit.output > 0 ? limit.output : 32_000, 256_000)
+ *   room      = floor(context × (1 − 0.01)) − measured − ceil(estimated × 1.15)
+ *   maxTokens = min(requested, max(1_024, room))
+ * Q-AU2 (CP-ocp-097 v0.79 §17.38) fits a managed primary request to the owner's figure F with
+ * nothing estimated, so at ICM's line F the reply gets min(requested, floor(0.99 × context) − F).
+ * With the boundary B = context − reserve = floor(0.99 × context) − reference, Core leaves exactly
+ * the reference at B, 4,000 more at the trigger (B − safetyMargin) and 16,000 more at the recovery
+ * target (B − safetyMargin − operationalRoom), the same margins v1's lines sat below its boundary.
+ * On a lenient route v1's room grew by those same margins below its boundary until it reached
+ * `reply`, never faster, so meeting it at B meets it at both lines; on every other route v1's room
+ * was flat, so B is the binding line. Examples, each at context 1,000,000 with no input limit:
+ * Claude 4.5+ on `anthropic` (lenient), reserve 10,000, B 990,000, trigger 986,000 (4,000 left, as
+ * v1 at 996,000) and recovery 974,000 (16,000, as v1 at 984,000); DeepSeek (strict), reserve 42,000,
+ * B 958,000, leaving 32,000, 36,000 and 48,000.
+ */
+export const replyRoomReserve = (
+    family: ReplyRoomFamily, context: number, window: number, output: number | undefined,
+): number => referenceReplyRoom(family, context, window, output) +
+    (context - Math.floor(context * (1 - CORE_WINDOW_HEADROOM)))
+
+/**
+ * The route identity of THIS request, or null with no serving request. The serving model governs
+ * (CP-ctx-074 N-3): it reads `requestContext.servingModel`, set from the same serving resolution as
+ * the bound capacity, so a stale `modelLimitsFor` left by a path that did not refresh it never
+ * decides another model's family. The API model ID is used only while `modelLimitsFor` describes the
+ * serving model. On v2 every path that binds the limits sets the serving model with them (`prepare`,
+ * cold selection and the survival clone in `lib/host/v2`), and reset clears both, so without a
+ * serving model there is no request to reserve for. v1's fallback to `modelLimitsFor` served v1's
+ * hydration before the first request, which 3.x does not have.
+ */
+export const servingRouteIdentity = (state: SessionState): RouteIdentity => {
     const serving = state.requestContext?.servingModel
     const cached = state.modelLimitsFor
-    const identity: DeepSeekRouteIdentity = !serving ? cached : {
+    return !serving ? null : {
         providerId: serving.providerID,
         modelId: serving.modelID,
         apiModelId: cached && cached.providerId === serving.providerID && cached.modelId === serving.modelID
             ? cached.apiModelId
             : null,
     }
-    if (!isDeepSeekFamilyRoute(identity)) return null
+}
+
+/**
+ * THIS request's reply-room ceiling (CP-ctx-074 R-118; R-108 is its DeepSeek case, v1
+ * 655efe00/5bc8eb33), or null where it does not bind. The ceiling is context − `replyRoomReserve`;
+ * it binds only when it is below the host window (the input limit, else the context). Otherwise
+ * Core's fit already leaves at least v1's reply room at ICM's lines, the route is unaffected, and
+ * null keeps every consumer's base value. Null too with no route identity, or an unknown or
+ * non-finite context.
+ *
+ * This covers Core's DEFAULT request only; a hook or configuration that sets `max_tokens` itself is
+ * not covered. Core's 1,024 output minimum is not reached at ICM's lines on a bound route.
+ */
+export const replyRoomCeiling = (state: SessionState): number | null => {
+    const identity = servingRouteIdentity(state)
+    if (!identity) return null
     const context = state.modelContextLimit
     if (context === undefined || !Number.isFinite(context) || context <= 0) return null
-    const ceiling = context - deepSeekOutputReserve(context, state.modelOutputLimit)
-    return ceiling > 0 ? ceiling : null
+    const window = state.modelInputLimit && state.modelInputLimit > 0 ? state.modelInputLimit : context
+    const ceiling = context - replyRoomReserve(replyRoomFamily(identity), context, window, state.modelOutputLimit)
+    return ceiling > 0 && ceiling < window ? ceiling : null
 }
 
 /**
@@ -100,18 +172,18 @@ export const deepSeekRequestCeiling = (state: SessionState): number | null => {
  * Callers always gate on modelContextLimit > 0 before calling, so the `?? 0`
  * (type-completeness only) never reaches a live division.
  *
- * On a DeepSeek-family serving request the ceiling is the lower of that and
- * `deepSeekRequestCeiling` (v1 5bc8eb33): the limit shown, the percentage and, with compaction
- * off, the overflow floor's boundary then agree. On v2 the input limit is always set when the
- * context is known (`bindCapacity`), so the narrowing is a minimum, not v1's no-input-limit
- * fallback. Every other route returns the base value unchanged.
+ * Where the serving request's reply-room ceiling binds (`replyRoomCeiling`, CP-ctx-074 R-118; v1
+ * 5bc8eb33 for its DeepSeek case), the ceiling is the lower of that and the base: the limit shown,
+ * the percentage and, with compaction off, the overflow floor's boundary then agree. On v2 the input
+ * limit is always set when the context is known (`bindCapacity`), so the narrowing is a minimum, not
+ * v1's no-input-limit fallback. Every route where it does not bind returns the base value unchanged.
  */
 export const getDisplayCeiling = (state: SessionState): number => {
     const base = state.modelInputLimit && state.modelInputLimit > 0
         ? state.modelInputLimit
         : (state.modelContextLimit ?? 0)
-    const deepSeek = deepSeekRequestCeiling(state)
-    return deepSeek !== null && deepSeek < base ? deepSeek : base
+    const ceiling = replyRoomCeiling(state)
+    return ceiling !== null && ceiling < base ? ceiling : base
 }
 
 /**
@@ -130,9 +202,9 @@ export const getEffectiveInputBoundary = (
         const boundary = state.modelInputLimit && state.modelInputLimit > 0
             ? Math.min(usable, state.modelInputLimit)
             : usable
-        // A DeepSeek request's boundary never exceeds its output-reserved ceiling here either.
-        const deepSeek = deepSeekRequestCeiling(state)
-        return deepSeek !== null ? Math.min(boundary, deepSeek) : boundary
+        // A request's boundary never exceeds its reply-room ceiling here either.
+        const ceiling = replyRoomCeiling(state)
+        return ceiling !== null ? Math.min(boundary, ceiling) : boundary
     }
 
     const boundary = getDisplayCeiling(state)

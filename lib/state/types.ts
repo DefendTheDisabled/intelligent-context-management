@@ -913,8 +913,8 @@ export interface SessionState {
      *  (CP-ICM-displaypct-input-ceiling) — matches the TUI's `limit.input || limit.context`. */
     modelInputLimit: number | undefined
     /** Cached catalog output limit (`model.limit.output`) of the bound request, process-local like
-     *  the limits above (CP-046 T-8: never persisted). Read only for a DeepSeek-family serving
-     *  request's output reserve (`deepSeekOutputReserve`). */
+     *  the limits above (CP-046 T-8: never persisted). Read only for the serving request's
+     *  reply-room reserve (`replyRoomReserve`, CP-ctx-074 R-118). */
     modelOutputLimit: number | undefined
     /** Exact request tuple that produced modelContextLimit/modelInputLimit/usableCapacity.
      *  Process-local only: enrollment identity remains in modelId and is never overwritten. */

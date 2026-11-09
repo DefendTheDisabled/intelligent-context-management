@@ -1295,14 +1295,14 @@ test("Q-AT failure: a failed note write never fails the command or the receipt, 
 // runtime capture, and unset reads as ON. Through the real activation, IPC and command handler: the headroom
 // the status line shows reaches the limit it shows, on any route.
 const STATUS_FIGURE = /\[context: ([\d.]+)K\/([\d.]+)K tokens \((\d+)%\) \| ~([\d.]+)K before model input limit\]/
-async function statusThroughActivation(model: { providerID: string; id: string }) {
+async function statusThroughActivation(model: { providerID: string; id: string }, context = 1_000_000) {
     const h = await harness()
     try {
         assert.equal(h.config.compactionAuto, undefined, "the config arrives with the runtime capture unset")
         const result = await h.start()
         assert.equal(h.config.compactionAuto, false, "operational v2 activation captures native compaction off")
         const f = { ...facts(), model: { ...facts().model, ...model }, apiModelID: model.id,
-            capacity: { ...facts().capacity, context: 1_000_000, input: 1_000_000, output: 128_000, auto: false, ceiling: 850_000 } }
+            capacity: { ...facts().capacity, context, input: 1_000_000, output: 128_000, auto: false, ceiling: 850_000 } }
         assert.equal(await h.core.drive.enroll(f as never), true)
         await h.core.drive.preRender(f as never)
         // The preparation publishes its bound facts at `prepared`, as the A3 fixture's first request does.
@@ -1346,17 +1346,24 @@ test("CP-ctx-074 §2.8: the production loader leaves the native-compaction captu
     }
 })
 
-for (const model of [{ providerID: "anthropic", id: "claude-opus-5-5" }, { providerID: "opencode-go", id: "glm-5.3-flash" }])
+// CP-ctx-074 R-118 sets the shown limit per route: unaffected (input-limited GPT at 1,050,000 / 1,000,000) keeps
+// 1,000,000; Claude 4.5+ on `anthropic` (lenient) is floor(0.99 x 1M) = 990,000; GLM (family unknown, conservative)
+// is 990,000 - 32,000 = 958,000. Every case: the headroom shown reaches the limit shown.
+for (const [model, context, limit, pct] of [
+    [{ providerID: "openai", id: "gpt-6.1-sol" }, 1_050_000, 1000, 24],
+    [{ providerID: "anthropic", id: "claude-opus-5-5" }, 1_000_000, 990, 24],
+    [{ providerID: "opencode-go", id: "glm-5.3-flash" }, 1_000_000, 958, 25],
+] as const)
     test(`CP-ctx-074 §2.8: with Core's 850K compaction ceiling, status headroom reaches the shown limit (${model.providerID}/${model.id})`, async () => {
-        const status = await statusThroughActivation(model)
-        assert.equal(status.limit, 1000)
+        const status = await statusThroughActivation(model, context)
+        assert.equal(status.limit, limit)
         assert.equal(status.used + status.headroom, status.limit, status.message)
-        assert.equal(status.headroom, 760)
-        assert.equal(status.boundary, 1_000_000, "tool and directive boundaries use the same compaction-off arithmetic")
+        assert.equal(status.headroom, limit - 240)
+        assert.equal(status.boundary, limit * 1000, "tool and directive boundaries use the same compaction-off arithmetic")
         assert.equal(status.boundary, status.display)
         // Before this capture: the same state reported Core's compaction ceiling as the input limit's headroom.
         assert.equal(status.unset, 850_000)
-        assert.match(status.unsetStatus, /240\.0K\/1000\.0K tokens \(24%\) \| ~610\.0K before model input limit\]/)
+        assert.match(status.unsetStatus, new RegExp(`240\\.0K/${limit}\\.0K tokens \\(${pct}%\\) \\| ~610\\.0K before model input limit\\]`))
     })
 
 test("DeepSeek output reserve through activation: with Core's 850K ceiling, status shows the reserved 958K limit and its headroom reaches it", async () => {
