@@ -126,6 +126,22 @@ describe("M3d extractor (v1 domain)", () => {
         assert.ok(packet.state?.readingBinding)
     })
 
+    it("a consuming compress: O inherits the consumed block's omissions, D does not", async () => {
+        const { v1Session } = await import("./v1-import-session")
+        const v = await v1Session({ registry: await createV1ImportCounterRegistry() })
+        assert.ok(await v.compress())
+        await v.execute(2)
+        assert.ok(await v.compressOver("b1"))
+        await v.execute(3)
+        const packet = await extractV1Session({ sessionID: v.sessionID, rows: v.rows(), sidecar: v.sidecar(), icmVersion: "test" })
+        assert.equal(packet.refusal, null, JSON.stringify(packet.refusal))
+        const exact = (packet.graph as any).records.filter((r: any) => r.kind === "exact-compress")
+        assert.equal(exact.length, 2)
+        const second = exact.find((r: any) => r.consumedBlocks.length === 1)
+        assert.ok(second, "the second record consumes b1")
+        assert.ok(second.omittedMessageIds.length > second.removableMessageIds.length, "O strictly exceeds D")
+    })
+
     it("does not number untagged receipts", async () => {
         const f = await managed({})
         const receipt = message("receipt", 100, [{ id: "receipt-text", type: "text", text: "ICM report", ignored: true }], "user")

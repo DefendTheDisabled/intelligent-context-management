@@ -55,7 +55,7 @@ export const v1Text = (text: string) => ({ type: "text", text })
 
 /** Nine messages: an opening request, two compressible notes around a two-output step, the
  *  instruction, then staging and execute steps. IDs and part IDs sort in creation order. */
-export async function v1Session(options: { registry: OrdinaryCounterRegistry; sessionID?: string }) {
+export async function v1Session(options: { registry: OrdinaryCounterRegistry; sessionID?: string; compacted?: boolean }) {
     assert.equal(process.env.ICM_TEST_XDG_ISOLATED, "1")
     const sessionID = options.sessionID ?? `ses_m3d_${randomUUID().replace(/-/g, "").slice(0, 16)}`
     const state = createSessionState(options.registry)
@@ -84,8 +84,21 @@ export async function v1Session(options: { registry: OrdinaryCounterRegistry; se
         v1Assistant(s, "msg_m3d_05", 6000, "msg_m3d_04", [v1Tool("distm3d01", "extract-distill", ""), v1Tool("prunm3d01", "prune", "")]),
         v1Assistant(s, "msg_m3d_06", 7000, "msg_m3d_04", [v1Tool("exe1m3d01", "execute-management", "")]),
         v1Assistant(s, "msg_m3d_07", 8000, "msg_m3d_04", [v1Tool("compm3d01", "compress", "")]),
-        v1Assistant(s, "msg_m3d_08", 9000, "msg_m3d_04", [v1Tool("exe2m3d01", "execute-management", "")], 10_000),
+        v1Assistant(s, "msg_m3d_08", 9000, "msg_m3d_04", [v1Tool("exe2m3d01", "execute-management", "")]),
+        v1Assistant(s, "msg_m3d_09", 10000, "msg_m3d_04", [v1Text("removable third note ".repeat(20))]),
+        v1Assistant(s, "msg_m3d_10", 11000, "msg_m3d_04", [v1Tool("cmp2m3d01", "compress", "")]),
+        v1Assistant(s, "msg_m3d_11", 12000, "msg_m3d_04", [v1Tool("exe3m3d01", "execute-management", "")], 10_000),
     ]
+    if (options.compacted) {
+        // A completed native compaction before this history (v1 shapes): v1's transform sees it,
+        // and v1's first transform processed it (checkSession), as every later write records.
+        const compaction = v1User(s, "msg_m3c_00", 100, "What did we do so far?")
+        compaction.parts = [{ id: "prt_m3c_00_00", type: "compaction", auto: false } as any]
+        const summary = v1Assistant(s, "msg_m3c_01", 200, "msg_m3c_00", [v1Text("EARLIER WORK SUMMARY ".repeat(10))])
+        Object.assign(summary.info as any, { summary: true })
+        raw = [compaction, summary, ...raw]
+        state.lastCompaction = 200
+    }
     establishExactAcceptedReading(state, raw.at(-1)!, identity)
     const logger: any = { debug() {}, info() {}, warn() {}, error() {}, forSession() { return logger } }
     const client: any = { session: { messages: async () => ({ data: raw }), prompt: async () => {} }, tui: { showToast: async () => {} } }
@@ -132,10 +145,18 @@ export async function v1Session(options: { registry: OrdinaryCounterRegistry; se
             return createCompressTool(context).execute({ topic: "m3d", content: { startId: ref(start), endId: ref(end), summary } },
                 call("msg_m3d_07", "compm3d01"))
         },
-        async execute(second = true) {
-            const owner = second ? "msg_m3d_08" : "msg_m3d_06"
+        /** A second compress over block b1 and the third note: it consumes b1, so its O (which
+         *  inherits b1's omissions) is strictly larger than its own D. */
+        async compressOver(start: string, end = "msg_m3d_09", summary = "M3D SECOND SUMMARY\n(b1)") {
+            ready(); await own("msg_m3d_10")
+            return createCompressTool(context).execute({ topic: "m3d-2", content: { startId: start.startsWith("b") ? start : ref(start),
+                endId: ref(end), summary } }, call("msg_m3d_10", "cmp2m3d01"))
+        },
+        async execute(which: boolean | 1 | 2 | 3 = true) {
+            const step = which === false ? 1 : which === true ? 2 : which
+            const owner = `msg_m3d_${["06", "08", "11"][step - 1]}`
             await own(owner)
-            return createExecuteTool(context).execute({}, call(owner, second ? "exe2m3d01" : "exe1m3d01"))
+            return createExecuteTool(context).execute({}, call(owner, `exe${step}m3d01`))
         },
         rows() { return v1RowsFrom(raw) },
         sidecar() {
