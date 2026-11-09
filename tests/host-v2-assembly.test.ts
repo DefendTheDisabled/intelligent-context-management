@@ -17,12 +17,14 @@ import type { Session } from "@opencode/schema/session"
 import { decodeIcmV2State } from "../lib/host/v2/state"
 
 function deferred() { let resolve!: () => void; const promise = new Promise<void>((done) => resolve = done); return { promise, resolve } }
-async function harness(options: { restore?: () => Promise<void>; runtimeFailure?: boolean; toast?: () => Promise<void>; disabled?: boolean; figure?: (event: IcmV2ContextEvent) => number; beforeCapture?: () => Promise<void>; subagent?: boolean; nativeNotices?: boolean; snapshot?: Snapshot } = {}) {
+async function harness(options: { restore?: () => Promise<void>; runtimeFailure?: boolean; toast?: () => Promise<void>; disabled?: boolean; figure?: (event: IcmV2ContextEvent) => number; beforeCapture?: () => Promise<void>; subagent?: boolean; nativeNotices?: boolean; snapshot?: Snapshot
+    /** CP-ctx-080: Core's refresh seam on the host session, and the configured mode. */
+    refreshSeam?: (input: unknown) => Promise<unknown>; mode?: "optimize" | "compact" } = {}) {
     const config = deepCloneConfig(defaultConfig)
     config.enabled = !options.disabled
     config.snapshots = "off"
     config.contextAwareness.modelModes = {}
-    config.contextAwareness.mode = "optimize"
+    config.contextAwareness.mode = options.mode ?? "optimize"
     config.contextAwareness.disabledAgents = ["excluded-worker"]
     config.tools.settings.appliedCallPlaceholders = false
     // Core supplies parentage to owns (Q-AS); the subagent option is the same immutable fact for preRender's lookup.
@@ -61,6 +63,7 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
             return { ...owner, dispose: async () => { trace.push("dispose-owner"); await owner.dispose() } }
         } },
         session: {
+            ...(options.refreshSeam ? { refreshInstructions: options.refreshSeam } : {}),
             hook: async (name: string, cb: typeof context) => { assert.equal(name, "context"); trace.push("context"); context = cb; return { dispose: async () => { trace.push("dispose-context") } } },
             synthetic: async (input: any) => {
                 synthetic++
@@ -827,4 +830,24 @@ test("M2fix F3 cold revert: the original completion restores actual reset-availa
     assert.equal(clean, true, "the undisturbed actual producer rearms the genuinely deleted notice")
     assert.equal(await coldRevertNoticeWorld(true), clean,
         "F3: loss of the cold completion suppresses a real operator/agent availability notice, not merely a private callback count")
+})
+
+test("CP-ctx-080 I-4: the cold-failure fallback's known system text carries the compact refresh sentence only on a seam-bearing host", async () => {
+    const { CP080_SENTENCE } = await import("./cp080-prompt-fences")
+    for (const seam of [true, false]) {
+        const h = await harness({ mode: "compact", restore: async () => { throw new Error("cold read failed") },
+            ...(seam ? { refreshSeam: async () => ({ status: "unchanged" }) } : {}) })
+        const runtime = (await h.setup())!
+        try {
+            assert.equal(runtime.instructionRefresh !== undefined, seam, "assembly's one detection")
+            await h.core.drive.enroll(facts())
+            await assert.rejects(Promise.resolve(runtime.owner.registration.hooks.preRender(facts())), /cold read failed/)
+            const event = { ...h.makeEvent("msg_fallback"), notices: { requestOnly: "refuse" as const, source: "user" as const } }
+            await h.context(event)
+            assert.equal(event.system.length, 2)
+            const text = event.system[1].type === "text" ? event.system[1].text : ""
+            assert.match(text, /mode-compact|Structured Context Renewal|compact/i, "fixture: the compact prompt rendered")
+            assert.equal(text.includes(CP080_SENTENCE), seam)
+        } finally { await runtime.dispose() }
+    }
 })

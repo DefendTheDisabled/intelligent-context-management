@@ -8,6 +8,7 @@ import type { SessionState } from "../../state/types"
 import { applyEnrollmentContextAwarenessPolicy } from "../../enrollment"
 import { resolveRequestMode } from "../../request-mode"
 import { renderIcmSystemPrompt } from "../../hooks"
+import { createInstructionRefresh } from "./instruction-refresh"
 import { observeManagementTools } from "./management-capabilities"
 import { createActivationWarning } from "./operator"
 import type { ToastMessage } from "../notifications"
@@ -76,14 +77,15 @@ export async function assembleIcmV2Driver(
         loadRuntime?: typeof loadContextRuntime
         /** Test seam for the request driver's ICM_CAPTURE_WAIT_MS. */
         captureWaitMs?: number
-        /** CP-ctx-080 I-4: activation detected the host's instruction-refresh seam; omitted, absent. */
-        instructionRefresh?: boolean
     },
 ) {
     if (!options.config.enabled) return undefined
     const { config, logger } = options
     const warning = createActivationWarning(activation, options.toast, (error) => logger.error("ICM operator warning failed", { error: String(error) }))
     const warn = (message: string) => warning({ title: "ICM", message, variant: "warning" })
+    // CP-ctx-080 I-1: the one detection of Core's refresh seam. It gates the prompt text here and, through
+    // the returned adapter, execute-management's argument and activation's absent-seam report.
+    const instructionRefresh = createInstructionRefresh(ctx.session, logger)
     let owner!: ReturnType<typeof createIcmV2Owner>
     const getSlot = (id: Session.ID) => owner?.sessions.get(id)
     const context = observeHandoverContext(ctx.context, (id) => {
@@ -122,7 +124,7 @@ export async function assembleIcmV2Driver(
         return activation.track(job)
     }
     const driver = createIcmV2RequestDriver({
-        config, logger, getSlot, warn, captureWaitMs: options.captureWaitMs, instructionRefresh: options.instructionRefresh,
+        config, logger, getSlot, warn, captureWaitMs: options.captureWaitMs, instructionRefresh: instructionRefresh !== undefined,
         prepareSkipped: (id) => owner.prepareSkipped(id),
         beginContext: (event) => services.beginContext?.(event),
         storedRows: (id, ids) => context.bodies(id, ids as readonly SessionMessage.ID[], { presented: false }),
@@ -265,7 +267,7 @@ export async function assembleIcmV2Driver(
                         servingModel: { providerID: event.model.providerID, modelID: event.model.id } })
                     observeManagementTools(event, fallback, config)
                     resolveRequestMode(fallback, config)
-                    const text = renderIcmSystemPrompt(fallback, config, { instructionRefresh: options.instructionRefresh })
+                    const text = renderIcmSystemPrompt(fallback, config, { instructionRefresh: instructionRefresh !== undefined })
                     if (text !== undefined) event.system.push({ type: "text", text })
                     return
                 }
@@ -283,5 +285,5 @@ export async function assembleIcmV2Driver(
         await dispose().catch((cleanupError) => logger.error("ICM setup cleanup failed", { error: String(cleanupError) }))
         throw error
     }
-    return { owner, driver, appliedCalls, observation, dispose }
+    return { owner, driver, appliedCalls, observation, dispose, instructionRefresh }
 }

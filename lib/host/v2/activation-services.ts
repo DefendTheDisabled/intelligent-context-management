@@ -29,7 +29,7 @@ import { ICM_NOT_MANAGING } from "./handover"
 import { registerTextCompletion, type TextCompletionHost } from "./text"
 import { runNativeSweep, SWEEP_BEFORE_PREPARATION } from "./sweep"
 import { createDailyLogMaintenanceReporter, startIcmV2Maintenance } from "./maintenance"
-import { createInstructionRefresh, INSTRUCTION_REFRESH_ABSENT } from "./instruction-refresh"
+import { INSTRUCTION_REFRESH_ABSENT } from "./instruction-refresh"
 import { createCommandExecuteHandler } from "../../hooks"
 
 // Multiple Location activations share this semantic table. Restore only after the last
@@ -146,13 +146,10 @@ export async function activateIcmV2Services(
             legacyCounter: LEGACY_BODY_COUNTER,
             logger,
         })
-        // CP-ctx-080 I-1: one detection gates the argument, the prompt text and the activation report.
-        const refreshInstructions = createInstructionRefresh(ctx.session, logger)
         assembly = await assembleIcmV2Driver({ ...ctx, context }, activation, {
             config,
             logger,
             toast: options.toast,
-            instructionRefresh: refreshInstructions !== undefined,
             loadRuntime: options.loadRuntime,
             isSubagent: async (sessionID) => !!(await ctx.session.get({ sessionID })).parentID,
             services: (getSlot, context) => {
@@ -181,6 +178,8 @@ export async function activateIcmV2Services(
             },
         })
         if (!assembly || !services) throw new Error("ICM operational services were not assembled")
+        // CP-ctx-080 I-1: assembly's one detection gates the argument and the activation report below.
+        const refreshInstructions = assembly.instructionRefresh
         releaseBinding = acquireBinding()
         output = await createOperatorOutput(ctx)
         const native = createIcmV2CommandServices({

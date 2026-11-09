@@ -8,6 +8,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import {
     createInstructionRefresh,
+    INSTRUCTION_REFRESH_ABSENT,
     INSTRUCTION_REFRESH_DESCRIPTION,
     INSTRUCTION_REFRESH_LINES,
     type InstructionRefresh,
@@ -287,6 +288,18 @@ describe("CP-ctx-080 I2: an application whose every operation was dropped makes 
         })
 })
 
+describe("CP-ctx-080 I-4a, I-5 and I-1: the shipped strings are CP-ctx-080 Revision 5's exact text", () => {
+    it("argument description, result lines and the absent-seam drawback", () => {
+        assert.equal(INSTRUCTION_REFRESH_DESCRIPTION, 'Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the "Date is now" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.')
+        assert.deepEqual({ ...INSTRUCTION_REFRESH_LINES }, {
+            refreshed: "OpenCode refreshed its instruction sources; your next request carries the current copy.",
+            unchanged: "No non-date instruction updates to consolidate; nothing refreshed.",
+            failed: "Instruction refresh did not report success.",
+        })
+        assert.ok(INSTRUCTION_REFRESH_ABSENT.endsWith("Without this OpenCode patch, instruction changes keep arriving as separate updates and agents cannot consolidate them."))
+    })
+})
+
 describe("CP-ctx-080 I-2: the adapter", () => {
     const logger: any = { forSession: () => logger, info() {}, warn() {}, debug() {}, error() {} }
     it("is absent without the seam, so nothing registers", () => {
@@ -353,8 +366,9 @@ describe("CP-ctx-080 I-4 and I11: the rendered prompt corpus", () => {
         assert.doesNotMatch(text, /\bBash\b/)
     })
     for (const [mode, refresh] of [["compact", true], ["compact", false], ["optimize", true]] as const)
-        it(`the context hook appends the flag activation detected (${mode}, seam ${refresh ? "present" : "absent"})`, async () => {
-            const h = await createA3Fixture({ mode, carrier: mode === "compact" ? "refuse" : "allow", instructionRefresh: refresh })
+        it(`the context hook renders what assembly detected on the host (${mode}, seam ${refresh ? "present" : "absent"})`, async () => {
+            const h = await createA3Fixture({ mode, carrier: mode === "compact" ? "refuse" : "allow",
+                ...(refresh ? { refreshSeam: async () => ({ status: "unchanged" }) } : {}) })
             try {
                 const step = await h.prepare("msg_render")
                 const icm = step.event.system[1]
