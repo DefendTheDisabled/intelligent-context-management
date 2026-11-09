@@ -90,7 +90,7 @@ describe("A2 test 2: a count-less late round on an OpenAI route also withholds 1
             ["another row prepared", lateReasoningExcess(late(), frame(50_000), { ...prepared, assistantMessageID: "msg_b" }, live(GPT))],
             ["another revision prepared", lateReasoningExcess(late(), frame(50_000), { ...prepared, revision: 8 }, live(GPT))],
             ["the frame has no projection", lateReasoningExcess(late(), frame(undefined), prepared, live(GPT))],
-            ["the step reported no reasoning", lateReasoningExcess(late(), frame(0), prepared, live(GPT))],
+            ["zero reasoning carry", lateReasoningExcess(late(), frame(0), prepared, live(GPT))],
         ]
         for (const [why, excess] of cases) assert.equal(excess, 0, why)
     })
