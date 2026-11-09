@@ -221,6 +221,11 @@ export interface AccountingDelta {
     readonly raw?: { readonly total: number; readonly pre: number; readonly post: number }
     readonly inputTransitions?: readonly string[]
     readonly restoration?: { readonly before: number; readonly after: number }
+    /** R-123 (CP-ctx-074 Rev 46 §2.24): the restoration terms this delta's own pricing substituted bytes for after a
+     * failed count, as `<source>:<term>` (`markedRestoration`). The arithmetic keeps the conservative byte fallback; an
+     * estimate built from the delta records the terms (CP-ctx-058 §5.4), as v1 records them on its live transaction.
+     * Absent: nothing degraded, so deltas written before the mark stay valid. */
+    readonly degraded?: readonly string[]
     readonly currencies?: readonly AccountingDelta[]
     readonly scopes?: readonly {
         readonly assistantMessageID: string; readonly revision?: number; readonly pre: number; readonly post: number
@@ -320,7 +325,7 @@ export function pruneAccountingFacts(facts: AccountingFacts, reading: Reading | 
 /** Corrections replace the original valuation at its revision; never add a second credit. */
 export function creditAfterReading(facts: AccountingFacts, reading: Reading | undefined, counter?: string, afterRevision?: number, base?: number, exceptRevision?: number, scope: "current" | "historical" = "current"): AccountingDelta {
     assertAccountingReading(facts, reading)
-    const result = { total: 0, pre: 0, post: 0 }
+    const result: { total: number; pre: number; post: number; degraded?: string[] } = { total: 0, pre: 0, post: 0 }
     if (reading?.revision === undefined) return result
     const enrollment = scope === "current" ? facts.enrolledSeq : undefined
     for (const [revision, { value }] of accountingPriceIndex(facts, counter)) {
@@ -340,6 +345,8 @@ export function creditAfterReading(facts: AccountingFacts, reading: Reading | un
             scoped?.pre ?? (value.scopes ? Math.min(0, value.pre) : value.pre)
         result.pre += pre
         result.post += value.total - pre
+        // R-123: a credited delta's degraded terms travel with the credit to the figure it adjusts.
+        for (const term of value.degraded ?? []) if (!(result.degraded ??= []).includes(term)) result.degraded.push(term)
     }
     return result
 }
