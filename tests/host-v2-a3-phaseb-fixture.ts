@@ -92,6 +92,8 @@ export async function createA3Fixture(options: {
     mode?: Mode; carrier?: Carrier; sessionID?: typeof SESSION; snapshot?: Snapshot
     initialTotal?: number
     model?: PreRenderFacts["model"]
+    /** The served model's API ID Core binds into the facts (default: the model ID). */
+    apiModelID?: string
     capacityAuto?: boolean
     toast?: Parameters<typeof assembleIcmV2Driver>[2]["toast"]
     writeFault?: "throw" | "refuse"; floorFault?: "both" | "commit"
@@ -223,7 +225,7 @@ export async function createA3Fixture(options: {
     assert.ok(runtime, "real assembly must install; missing assembly cannot pass")
     let carrier = options.carrier ?? "refuse", inputLimit = 1_000_000, usableCapacity = inputLimit, previous: string | undefined
     const baseFacts = (): PreRenderFacts => ({ ...facts(core.drive.snapshot().revision), sessionID: sid, model,
-        apiModelID: model.id, notices: { requestOnly: carrier, source: "user" },
+        apiModelID: options.apiModelID ?? model.id, notices: { requestOnly: carrier, source: "user" },
         capacity: { context: 1_000_000, input: inputLimit, output: inputLimit - usableCapacity,
             auto: options.capacityAuto ?? false, buffer: 0, ceiling: usableCapacity } })
     await core.drive.enroll(baseFacts())

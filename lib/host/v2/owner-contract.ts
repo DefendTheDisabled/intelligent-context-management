@@ -233,8 +233,9 @@ export type LifecycleEvent =
     | { readonly type: "import"; readonly sessionID: Session.ID; readonly revision: Revision }
     | { readonly type: "reconcile"; readonly sessionID: Session.ID }
 /** A project answer. `outputBudget: "separate"` (C0 dc53, CP-ocp-097 §17.42 Q-AX) claims the route bills output
- * separately from input, so Core fits the primary request's output without subtracting input; ICM sets it nowhere,
- * so the shared-window fit governs every ICM request. Mirrored for the contract key checks. */
+ * separately from input, so Core fits the primary request's output without subtracting input. ICM states it only
+ * where `separateOutputBudget` holds (first-party Gemini 3 and 2.5 on `google`, not Antigravity); every other ICM
+ * request keeps the shared-window fit. Mirrored for the contract key checks. */
 export interface Projection {
     readonly figure: number
     readonly overTrigger: boolean
