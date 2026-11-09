@@ -101,8 +101,8 @@
   {
     "id": "M3d-readback-import-executor",
     "file": "lib/host/v2/records/read.ts",
-    "from": "(commit?.authorKind === \"import\" && executor !== undefined)",
-    "to": "false",
+    "from": "if (commit?.authorKind === \"tool-call\" || executor !== undefined) {",
+    "to": "if (commit?.authorKind === \"tool-call\") {",
     "tests": [
       "tests/v1-import-apply.test.ts"
     ],

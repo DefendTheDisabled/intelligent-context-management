@@ -1,5 +1,5 @@
 // Author: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T19:14-06:00
-// Edited by: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T23:17-06:00 - M3e: S12 receipts (opt-in pin chat receipts), S13 init-open
+// Edited by: Associate-Opus (ses_e4058fb7fffeeU7gba4KIKLJ0K) 2026-11-09T04:05-06:00 - S14-S16: v6 sidecars from the pinned v6 writer a69608d2, upgraded by each window pin
 // M3d fixtures: synthetic v1 sessions whose ICM sidecars are written by the PINNED canonical v1
 // writers. Run (from the ICM root):
 //   node --import tsx --import ./tests/xdg-isolate.mjs tests/fixtures/v1-import/generate-v1.ts --write|--check [scenario...]
@@ -21,6 +21,7 @@ import {
     releasePinnedV1At,
     type PinnedV1AtEngine,
 } from "../../instruments/icm3-pinned-v1-at"
+import { makePreCutoverOutputSidecar } from "../../output-authority-fixtures"
 
 export const FIXTURE_DIR = dirname(fileURLToPath(import.meta.url))
 export const V1_DIR = join(FIXTURE_DIR, "v1")
@@ -33,11 +34,14 @@ export const PINS = {
     "54e39f49": "54e39f494f2f6b59ce1933a9db2274dd296e62db",
     "92e6c4f4": "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e",
     f864e26c: "f864e26c4ef984e808eb0d48c7ca5152a4076bbb",
+    /** The pinned v6 producer cp054-source-overlay.mjs runs (CP-ctx-054, the day of the v7 cutover). */
+    a69608d2: "a69608d2a80152a20810079a74a2218d81dd64d6",
 } as const
 export type Pin8 = keyof typeof PINS
 export const V7_PINS: Pin8[] = ["d2d3d133", "54e39f49", "92e6c4f4"]
 const LATEST: Pin8[] = ["92e6c4f4"]
 export const V3_PIN: Pin8 = "f864e26c"
+export const V6_PIN: Pin8 = "a69608d2"
 
 export const MODULES = [
     "lib/state/state.ts",
@@ -79,8 +83,24 @@ const V3_MODULES = [
     "lib/state/phase-lifecycle.ts",
 ] as const
 
+/** The v6 writer's own staging/promote/apply/save path (its tools fetch, restore and number). */
+const V6_MODULES = [
+    "lib/state/state.ts",
+    "lib/config.ts",
+    "lib/message-ids.ts",
+    "lib/tools/compress.ts",
+    "lib/tools/execute.ts",
+    "lib/commands/promote.ts",
+    "lib/state/persistence.ts",
+    "lib/state/phase-lifecycle.ts",
+    "lib/state/migration.ts",
+] as const
+
 export const engineFor = (pin8: Pin8) =>
-    pinnedV1At(PINS[pin8], pin8 === V3_PIN ? V3_MODULES : MODULES)
+    pinnedV1At(
+        PINS[pin8],
+        pin8 === V3_PIN ? V3_MODULES : pin8 === V6_PIN ? V6_MODULES : MODULES,
+    )
 
 /** The process counter registry exactly as the pin's plugin entry builds it (`index.ts`:
  * `createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger })`), one per pin.
@@ -1749,7 +1769,142 @@ const SCENARIOS: Scenario[] = [
             }
         },
     },
+    {
+        name: "v6-records",
+        tag: "s14",
+        title: "S14 v6-records: a v6 sidecar (three exact records) loaded by the pin's loader and re-saved by the pin's writer",
+        pins: V7_PINS,
+        async build(v1, t) {
+            const v6 = await historicalV6(t)
+            const { sidecar } = await upgradeUnderPin(v1, t, v6.sidecar)
+            const records = JSON.parse(sidecar).graph.records
+            assert.deepEqual(
+                records.map((r: any) => r.kind),
+                ["recorded-v6-exact-compress", "recorded-v6-exact-compress", "recorded-v6-exact-compress"],
+                "the pin keeps each v6 exact record in its frozen historical form",
+            )
+            return {
+                transcript: t,
+                sidecar,
+                notes:
+                    `The input is a v6 sidecar written by the v6 writer's own compress, promote and execute-management ` +
+                    `tools at a69608d2 (the producer cp054-source-overlay.mjs pins). Application 1 (executed in ` +
+                    `${v6.app1.executeMessage}) compresses ${v6.a1}..${v6.a4} into b1; ${v6.a3}'s only output ` +
+                    `${v6.held.callID} is configured-protected, so v6 leaves that message out of the selection and b1's D ` +
+                    `is two runs. Application 2 (executed in ${v6.app2.executeMessage}) replaces b1 inside b2 (b1..b1, D ` +
+                    `strictly inside O) and compresses ${v6.w1}..${v6.w2} into b3. The pin's loader upgraded the file to v7, ` +
+                    `keeping each record as recorded-v6-exact-compress, and the pin's writer re-saved it.`,
+            }
+        },
+    },
+    {
+        name: "v6-mixed",
+        tag: "s15",
+        title: "S15 v6-mixed: S14's v6 history upgraded by the pin, then a current application consuming one v6 block and removing the other",
+        pins: V7_PINS,
+        async build(v1, t) {
+            const v6 = await historicalV6(t)
+            const { state } = await upgradeUnderPin(v1, t, v6.sidecar)
+            // The session resumes on the pin: its harness over the state the pin's loader restored.
+            const h = await Harness.start(v1, t)
+            Object.assign(state, {
+                agentName: t.session.agent,
+                isSubAgent: false,
+                modelContextLimit: 400_000,
+                modelInputLimit: 272_000,
+            })
+            Object.assign(state.contextAwareness, {
+                activated: true,
+                lastTokenCount: 12_000,
+                usableCapacity: 250_000,
+            })
+            h.state = state
+            const later = await work(h, t, "cache-two trace: entries carry a version stamp.", ["cache-three"], 13_000)
+            t.user([{ text: "Fold the trace into the write-path summary and drop the cache block." }])
+            const app = await application(h, t, async (m) => {
+                await h.manage(m, "compress", {
+                    topic: "Write path, traced",
+                    content: {
+                        startId: "b3",
+                        endId: h.ref(later.id),
+                        summary: "(b3)\nCache entries also carry a version stamp.",
+                    },
+                })
+                await h.manage(m, "prune", { ids: ["b2"] })
+            })
+            const sidecar = await h.save()
+            const records = JSON.parse(sidecar).graph.records
+            assert.deepEqual(
+                records.map((r: any) => r.kind),
+                [
+                    "recorded-v6-exact-compress",
+                    "recorded-v6-exact-compress",
+                    "recorded-v6-exact-compress",
+                    "exact-compress",
+                    "block-removal",
+                ],
+                "the historical records stay frozen beside the current ones",
+            )
+            return {
+                transcript: t,
+                sidecar,
+                notes:
+                    `S14's v6 history (b1 consumed by b2, b3; real v6 tools at a69608d2), upgraded by the pin's loader and ` +
+                    `re-saved; the session then resumed on the pin. Its application (staged in ${app.stagingMessage}, executed ` +
+                    `in ${app.executeMessage}) compresses b3..${later.id} carrying (b3) into b4, a current exact record that ` +
+                    `consumes the v6 block b3 and inherits its omission, and prunes b2, a current block-removal of the v6 ` +
+                    `block b2 (which consumed b1). Reverting from ${app.stagingMessage} restores b2 and b3.`,
+            }
+        },
+    },
+    {
+        name: "v6-preserve",
+        tag: "s16",
+        title: "S16 v6-preserve: frozen v6 records with configured-protection and authored-preserve evidence, upgraded by the pin",
+        pins: V7_PINS,
+        async build(v1, t) {
+            const v6 = await historicalV6(t)
+            const frozen = await frozenV6Preserve(v6)
+            const { sidecar } = await upgradeUnderPin(v1, t, frozen.sidecar)
+            const graph = JSON.parse(sidecar).graph
+            const [b1, , b3] = graph.records.map((r: any) => r.record)
+            assert.deepEqual(b1.preserveEvidence.map((e: any) => e.reason), ["configured-protection"])
+            assert.deepEqual(b3.preserveEvidence.map((e: any) => e.reason), ["authored-preserve"])
+            assert.equal(graph.historicalOutputPrefix, "recorded-v6")
+            return {
+                transcript: t,
+                sidecar,
+                notes:
+                    `S14's v6 file (real v6 tools at a69608d2) with b1 and b3 re-stated as frozen bind-contract records the v6 ` +
+                    `grammar admits but the pinned producer cannot reach, resealed with the v6 writer's own digest: b1 also ` +
+                    `selects ${v6.a3} and retains it on configured-protection evidence for ${v6.held.callID}, inducing a ` +
+                    `prune of its sibling ${v6.heldSibling.callID}; b3 retains ${v6.w1} on authored-preserve evidence for ` +
+                    `${frozen.w1Read} and removes only ${v6.w2}. The pin's loader upgraded the file to v7 and its writer ` +
+                    `re-saved it; the induced prune is a migration-barrier revision.`,
+            }
+        },
+    },
 ]
+
+/** Load a historical sidecar through the pin's own loader (which publishes its v7 conversion)
+ *  and re-save the restored state with the pin's own writer, as S3 does for v3. */
+async function upgradeUnderPin(v1: PinnedV1AtEngine, t: Transcript, historical: string) {
+    const raw = t.view()
+    setClock(t.now + 120_000)
+    const { state, after } = await loadUnderPin(v1, t.session, raw, historical)
+    assert.ok(
+        after !== null && JSON.parse(after).persistedVersion === 7,
+        "the loader published its v7 conversion",
+    )
+    const path = v1.getSessionFilePath(t.session.id)
+    rmSync(path, { force: true })
+    try {
+        assert.equal(await v1.saveSessionState(state, silentLogger, raw), true)
+        return { state, sidecar: readFileSync(path, "utf8") }
+    } finally {
+        rmSync(path, { force: true })
+    }
+}
 
 /** S3/S3b's shared input: a v3 sidecar produced by the v3 writer's own tools at f864e26c. */
 async function legacyV3(t: Transcript): Promise<{ sidecar: string }> {
@@ -1838,6 +1993,190 @@ async function legacyV3(t: Transcript): Promise<{ sidecar: string }> {
     assert.equal(parsed.persistedVersion, 3)
     assert.equal(parsed.compressSummaries.length, 2)
     return { sidecar }
+}
+
+/** S14/S15's shared input: a v6 sidecar written by the v6 writer's own tools at a69608d2, the
+ *  producer `cp054-source-overlay.mjs` pins. Application 1 compresses a1..a4 around a message
+ *  whose only output is configured-protected, so v6 leaves it out of the selection (D is two
+ *  runs). Application 2 replaces b1 inside b2 (D strictly inside O) and compresses w1..w2 (a
+ *  removed message with a tool output) into b3. */
+async function historicalV6(t: Transcript) {
+    const v6 = await engineFor(V6_PIN)
+    t.user([{ text: "Synthetic task: trace the cache layers." }])
+    const a1 = t.beginAssistant()
+    read(t, a1, "cache-one")
+    t.finish(a1, 9_000)
+    const a2 = t.beginAssistant()
+    t.text(a2, "cache-one evicts entries by age.")
+    t.finish(a2, 9_200, "stop")
+    const a3 = t.beginAssistant()
+    const held = t.tool(
+        a3,
+        "todowrite",
+        { todos: [{ content: "trace cache-two", status: "pending" }] },
+        "1 todo pending: trace cache-two",
+        "todowrite",
+    )
+    const heldSibling = read(t, a3, "cache-notes")
+    t.finish(a3, 9_400)
+    const a4 = t.beginAssistant()
+    read(t, a4, "cache-two")
+    t.finish(a4, 9_600)
+    t.user([{ text: "Fold the cache notes." }])
+    const state = v6.createSessionState()
+    state.sessionId = t.session.id
+    state.agentName = t.session.agent
+    state.contextAwareness.activated = true
+    const config = structuredClone(v6.defaultConfig)
+    config.manageNotification = "off"
+    config.contextAwareness.stepProtection = 0
+    config.stepProtection.enabled = false
+    config.tools.compress.protectedTools = ["todowrite"]
+    const client = {
+        session: { messages: async () => ({ data: t.view() }), prompt: async () => {} },
+        tui: { showToast: async () => {} },
+    }
+    const context = { client, config, logger: silentLogger, workingDirectory: CWD, getState: () => state }
+    const ctx = (call: CallRef) => ({
+        sessionID: t.session.id,
+        messageID: call.messageId,
+        callID: call.callID,
+        agent: t.session.agent,
+        directory: CWD,
+        worktree: CWD,
+        abort: new AbortController().signal,
+        metadata() {},
+        ask: async () => {},
+    })
+    const ref = (id: string) => {
+        v6.assignMessageRefs(state, t.view())
+        const value = state.messageRefs.byRawId.get(id)
+        assert.ok(value, `v6 numbered ${id}`)
+        return value as string
+    }
+    const compress = async (m: string, args: any) => {
+        const call = t.call(m, "compress", args)
+        const out = String(await v6.createCompressTool(context).execute(args, ctx(call)))
+        t.complete(call, out, "compress")
+        assert.ok(state.stagedOps.length > 0, `v6 compress staged: ${out}`)
+    }
+    const apply = async (stage: (m: string) => Promise<void>, input: number) => {
+        const m = t.beginAssistant()
+        setClock(t.now)
+        state.contextAwareness.managementPhaseActive = true
+        await stage(m)
+        t.finish(m, input)
+        const e = t.beginAssistant()
+        setClock(t.now)
+        const exec = t.call(e, "execute-management", {})
+        const out = String(await v6.createExecuteTool(context).execute({}, ctx(exec)))
+        t.complete(exec, out, "execute-management")
+        assert.equal(state.stagedOps.length, 0, `v6 execute applied: ${out}`)
+        t.finish(e, input - 500)
+        if (state.phaseHadManagementTool) state.contextAwareness.managementCycleCount++
+        v6.exitManagementPhase(state)
+        return { stagingMessage: m, executeMessage: e }
+    }
+    const app1 = await apply(async (m) => {
+        await compress(m, {
+            topic: "Cache layers",
+            content: {
+                startId: ref(a1),
+                endId: ref(a4),
+                summary: "cache-one evicts entries by age; cache-two is read next.",
+            },
+        })
+    }, 11_000)
+    t.user([{ text: "Now the write path." }])
+    const w1 = t.beginAssistant()
+    const w1Read = read(t, w1, "write-path")
+    t.finish(w1, 10_800)
+    const w2 = t.beginAssistant()
+    t.text(w2, "Writes go through the journal before the cache.")
+    t.finish(w2, 11_000, "stop")
+    t.user([{ text: "Tighten the cache summary and fold the write path." }])
+    const app2 = await apply(async (m) => {
+        setClock(t.now)
+        const promoted = await v6.handlePromote({
+            client,
+            state,
+            config,
+            logger: silentLogger,
+            sessionId: t.session.id,
+            messages: t.view(),
+            args: ["b1"],
+        })
+        assert.equal(promoted.success, true, promoted.message)
+        await compress(m, {
+            topic: "Cache layers, tightened",
+            content: { startId: "b1", endId: "b1", summary: "Caches evict by age; cache-two is next." },
+            replace: ["b1"],
+        })
+        await compress(m, {
+            topic: "Write path",
+            content: { startId: ref(w1), endId: ref(w2), summary: "Writes go through the journal first." },
+        })
+    }, 12_000)
+    t.user([{ text: "Continue." }])
+    const z = t.beginAssistant()
+    t.text(z, "Continuing with the cache-two trace.")
+    t.finish(z, 12_500, "stop")
+    setClock(t.now + 45_000)
+    const path = v6.getSessionFilePath(t.session.id)
+    rmSync(path, { force: true })
+    assert.equal(await v6.saveSessionState(state, silentLogger), true, "v6 writer saved")
+    const sidecar = readFileSync(path, "utf8")
+    rmSync(path, { force: true })
+    const parsed = JSON.parse(sidecar)
+    assert.equal(parsed.persistedVersion, 6)
+    assert.deepEqual(
+        parsed.compressJournal.map((r: any) => r.kind),
+        ["exact-compress", "exact-compress", "exact-compress"],
+    )
+    return { sidecar, a1, a2, a3, a4, held, heldSibling, w1, w1Read, w2, z, app1, app2 }
+}
+
+/** S16's input: S14's v6 file with two records re-stated in shapes the v6 GRAMMAR admits but the
+ *  pinned v6 producer cannot reach (its compound preserve fails, and a protected output keeps its
+ *  whole message out of the selection), resealed with the v6 writer's own record digest. A frozen
+ *  bind-contract witness like output-authority-historical-v6.test.ts's, not operational history:
+ *   - b1 selects a3 and retains it on configured-protection evidence for its held output; v6
+ *     induces a prune of the held output's sibling (a compress-induced revision plus the flat
+ *     toolIds entry the old writer kept);
+ *   - b3 retains w1 on authored-preserve evidence for its read output, removing only w2. */
+async function frozenV6Preserve(v6: Awaited<ReturnType<typeof historicalV6>>) {
+    const engine = await engineFor(V6_PIN)
+    const file = JSON.parse(v6.sidecar)
+    const [b1, , b3] = file.compressJournal
+    const w1Read = v6.w1Read.callID
+    assert.ok((file.manage.toolIds as string[]).includes(w1Read), "the v6 writer's flat state names w1's folded read")
+    Object.assign(b1, {
+        selectedSourceMessageIds: [v6.a1, v6.a2, v6.a3, v6.a4],
+        retainedMessageIds: [v6.a3],
+        inducedOutputIds: [v6.heldSibling.callID],
+        preserveEvidence: [{ callId: v6.held.callID, parentMessageId: v6.a3, reason: "configured-protection" }],
+    })
+    b1.recordIntegrityFingerprint = engine.recomputeRecordIntegrity(b1)
+    file.manage.revisions[v6.heldSibling.callID] = [
+        { source: "compress-induced", representation: { kind: "prune" }, commit: b1.commit, authoredKey: b1.authoredKey },
+    ]
+    // The old writer's flat folding already lists the held sibling; b3's preserved read is not folded.
+    assert.ok((file.manage.toolIds as string[]).includes(v6.heldSibling.callID), "the v6 writer folded the held sibling")
+    Object.assign(b3, {
+        removableMessageIds: [v6.w2],
+        omittedMessageIds: [v6.w2],
+        marginallyNewlyOmittedMessageIds: [v6.w2],
+        retainedMessageIds: [v6.w1],
+        anchorMessageId: v6.w2,
+        preserveEvidence: [{ callId: w1Read, parentMessageId: v6.w1, reason: "authored-preserve" }],
+    })
+    b3.recordIntegrityFingerprint = engine.recomputeRecordIntegrity(b3)
+    file.manage.toolIds = makePreCutoverOutputSidecar({
+        toolIds: (file.manage.toolIds as string[]).filter((id) => id !== w1Read),
+    }).manage!.toolIds
+    for (const summary of file.compressSummaries ?? [])
+        if (summary.blockId === 3) summary.anchorMessageId = v6.w2
+    return { sidecar: JSON.stringify(file, null, 2), w1Read }
 }
 
 // ---------------------------------------------------------------------------------------------

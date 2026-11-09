@@ -1,4 +1,5 @@
 // Author: Partner-Opus 2026-11-08T19:08-06:00
+// Edited by: Associate-Opus (ses_e4058fb7fffeeU7gba4KIKLJ0K) 2026-11-09T04:05-06:00 - historical v6 exact records convert to the current exact form instead of refusing
 /**
  * CP-ctx-074 §2.15 (M3d): the v1-domain half of the converter. Pure apart from the caller's
  * supplied bytes: it decodes a v1 sidecar with v1's own loader chain (never publishing a
@@ -20,10 +21,20 @@ import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import { classifyAsyncCallbacks, reconcileRestoredRegionEvidence } from "../messages/async-task-return"
 import { bindingMatchesMessage } from "../state/reading-provenance"
 import {
+    candidateCompressionProjection,
     validateOutputAuthorityCandidateGraph,
+    type CandidateCompressionRecord,
     type OutputAuthorityCandidateGraph,
 } from "../state/output-authority-candidate-graph"
-import type { CommitBoundary, SessionState, ToolRevision, WithParts } from "../state/types"
+import { computeCandidateRecordIntegrity } from "../state/fingerprints"
+import { validateExactCompressCommitRecordCandidateTopology } from "../state/output-authority-candidate-validators"
+import type {
+    CommitBoundary,
+    ExactCompressCommitRecordCandidate,
+    SessionState,
+    ToolRevision,
+    WithParts,
+} from "../state/types"
 import { isV1IgnoredOnly, v1FilterCompacted, v1RawFromRows, type V1SessionRows } from "./raw"
 import {
     V1_IMPORT_PACKET_SCHEMA,
@@ -238,14 +249,26 @@ function survivingGraph(
     )
     note("dead-records", "by-design", graph.records.length - records.length,
         "compress records whose authoring call was undone; v1 no longer presents them")
-    const historical = records.filter((record) => record.kind === "recorded-v6-exact-compress")
-    if (historical.length)
-        return {
-            refusal: {
-                code: "historical-v6-record",
-                detail: `${historical.length} historical v6 compress record(s) have no v2 record form; converting them would drop their exact selection`,
-            },
-        }
+    // A surviving v6 exact record travels in the current exact form (currentFormOfV6Record).
+    let converted = 0, configuredEvidence = 0, inducedOutputs = 0
+    for (const [index, record] of records.entries()) {
+        if (record.kind !== "recorded-v6-exact-compress") continue
+        const result = currentFormOfV6Record(record, raw)
+        if ("refusal" in result) return result
+        records[index] = result.record
+        converted++
+        configuredEvidence += result.configuredEvidence
+        inducedOutputs += result.inducedOutputs
+    }
+    note("historical-v6-converted", "by-design", converted,
+        "historical v6 exact compress records travel in the current exact form with the same D, O, retained set, block, " +
+        "summary and consumed blocks; v1 presents them by that message topology")
+    note("v6-induced-outputs", "by-design", inducedOutputs,
+        "outputs a v6 record pruned in a retained parent; v1 renders them from the migration-barrier revision, which " +
+        "travels as an unanchored revision, so the converted record does not own them (as v1's barrier does not)")
+    note("v6-configured-protection-evidence", "by-design", configuredEvidence,
+        "v6 preserve evidence with reason configured-protection; the current record form has no such reason, so the " +
+        "entry is not carried. Its parent stays retained and its output raw, exactly as v1 shows it")
     const kept = new Set(records.map(blockOf))
     for (const record of records)
         for (const edge of "consumedBlocks" in record ? record.consumedBlocks ?? [] : [])
@@ -275,9 +298,12 @@ function survivingGraph(
                 continue
             }
             if (revision.source === "migration-barrier") {
-                // The barrier's own representation is what v1 presents from the cutover; raw is raw.
+                // The barrier's own representation is what v1 presents from the cutover; raw is raw. It keeps its
+                // own boundary: v1's migration anchors a barrier at `legacy-message` when one coarse origin proves
+                // it (output-authority-migration-candidate.ts:481-500) and stops presenting it once that row is
+                // gone, so a revert or fork past the author restores the output; unanchored stays unanchored.
                 if (revision.representation.kind === "raw-baseline") prefix++
-                else out.push({ representation: revision.representation, commit: { kind: "legacy-unanchored" } })
+                else out.push({ representation: revision.representation, commit: revision.commit })
                 continue
             }
             // v1 renders a natively cleared output as cleared whatever its representation. A
@@ -311,5 +337,81 @@ function survivingGraph(
             },
             legacyCompressedMessageIds: floor,
         },
+    }
+}
+
+/**
+ * A historical v6 exact record (CP-ctx-054: kept in its frozen v6 form inside a v7 graph) in the
+ * current exact form, so the importer can compile it like any exact record.
+ *
+ * What v1 presents from such a record is its message topology only: `compression-projection.ts`
+ * decodes the wrapper to the inner record and replay reads selected/removable/omitted/retained,
+ * the block, anchor, summary and consumed edges; nothing reads `inducedOutputIds`. Those fields
+ * travel unchanged, and D is the record's own `removableMessageIds`, never derived from O
+ * (2605 item 7, R-78). The two v6-only fields are re-encoded:
+ *  - `inducedOutputIds` → `outputEffects: []`. A v6 induced output lies in a RETAINED parent and
+ *    its induced revision sits below the migration floor; v1 renders it from the barrier
+ *    revision, which the extractor carries as an unanchored revision. A surviving-revision effect
+ *    would need an exact compress-induced revision (the graph's bijection) and would make undo
+ *    restore what v1 keeps pruned; a subsumed effect would assert a claim the v6 record never made
+ *    and no presenter reads.
+ *  - `preserveEvidence`: "authored-preserve" entries travel; "configured-protection" entries (a
+ *    reason the current form retired, DD-1B) do not. Their parent stays in `retainedMessageIds`,
+ *    so it is never omitted, and its held output has no revision, so it stays raw, as in v1.
+ * The inner record is taken through the decode v1's own presenter uses (the message-scale
+ * projection, which re-verifies the frozen v6 grammar and digest; the codec itself stays closed to
+ * new importers). A record that fails it, or whose current form fails v1's current exact-record
+ * validator, is refused rather than guessed at.
+ */
+export function currentFormOfV6Record(
+    wrapper: Extract<CandidateCompressionRecord, { kind: "recorded-v6-exact-compress" }>,
+    raw: ReturnType<typeof buildRawMessageIndex>,
+):
+    | { record: ExactCompressCommitRecordCandidate; configuredEvidence: number; inducedOutputs: number }
+    | { refusal: { code: string; detail: string } } {
+    let record
+    try {
+        const [inner] = candidateCompressionProjection([wrapper])
+        if (inner?.kind !== "exact-compress") throw new Error("the v6 projection is not an exact record")
+        record = inner
+    } catch (error) {
+        // The codec's own error class (output-authority-historical-v6.ts HistoricalV6RecordError).
+        if (!(error instanceof Error) || error.name !== "HistoricalV6RecordError") throw error
+        return {
+            refusal: {
+                code: "historical-v6-record",
+                detail: `a historical v6 compress record does not verify under its frozen v6 grammar and digest (${error.message}); it cannot be shown equal to what v1 presents`,
+            },
+        }
+    }
+    const {
+        inducedOutputIds,
+        preserveEvidence,
+        recordIntegrityFingerprint: _digest,
+        ...topology
+    } = record
+    const authored = preserveEvidence.filter((entry) => entry.reason === "authored-preserve")
+    const current: ExactCompressCommitRecordCandidate = {
+        ...topology,
+        commit: topology.commit as CommitBoundary,
+        outputEffects: [],
+        preserveEvidence: authored.map((entry) => ({ ...entry, reason: "authored-preserve" as const })),
+        recordIntegrityFingerprint: "",
+    }
+    current.recordIntegrityFingerprint = computeCandidateRecordIntegrity(current)
+    try {
+        validateExactCompressCommitRecordCandidateTopology(current, raw, "historical")
+    } catch (error) {
+        return {
+            refusal: {
+                code: "historical-v6-record",
+                detail: `historical v6 block b${record.createdBlockId} does not validate in the current exact form: ${String(error)}`,
+            },
+        }
+    }
+    return {
+        record: current,
+        configuredEvidence: preserveEvidence.length - authored.length,
+        inducedOutputs: inducedOutputIds.length,
     }
 }
