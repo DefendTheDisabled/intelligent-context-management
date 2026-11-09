@@ -1,0 +1,46 @@
+[
+  {
+    "id": "QAW-witness-preRender-throws-every-other-call",
+    "file": "lib/host/v2/owner.ts",
+    "from": "            return call",
+    "to": "            return call.then((value) => { const g = globalThis as any; g.__icmQawWitness = (g.__icmQawWitness ?? 0) + 1; if (g.__icmQawWitness % 2 === 1) throw new Error(\"Q-AW witness mutant: preRender failed after its work\"); return value })",
+    "tests": [
+      "tests/host-v2-a3-phaseb.test.ts"
+    ],
+    "pattern": "A3 real M2a differential",
+    "expect": "killed"
+  },
+  {
+    "id": "QAW-receipt-read-failure-swallowed",
+    "file": "lib/host/v2/floor.ts",
+    "from": "        const view = cached && cached.revision >= Math.max(revision, known) ? cached : await options.context.view(sessionID as any, { presented: false, since: Math.min(...pending.map((o) => o.base)) })",
+    "to": "        const view = cached && cached.revision >= Math.max(revision, known) ? cached : await options.context.view(sessionID as any, { presented: false, since: Math.min(...pending.map((o) => o.base)) }).catch(() => undefined); if (!view) return",
+    "tests": [
+      "tests/host-v2-a7-fixes.test.ts"
+    ],
+    "pattern": "Q-AW per hook with A7-05",
+    "expect": "killed"
+  },
+  {
+    "id": "QAW-reconcile-throw-swallowed",
+    "file": "lib/host/v2/owner.ts",
+    "from": "                    if (!(error instanceof IcmV2ReadinessDeclined) || !sessions.get(event.sessionID)?.reconcilePending) throw error",
+    "to": "                    if (false) throw error",
+    "tests": [
+      "tests/host-v2-compaction.test.ts"
+    ],
+    "pattern": "Q-AW per hook with a thrown reconcile",
+    "expect": "killed"
+  },
+  {
+    "id": "QAW-project-counting-read-failure-swallowed",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "        const raw = ids.length ? await context.bodies(prep.facts.sessionID, ids, { presented: false }) : []",
+    "to": "        const raw = ids.length ? await context.bodies(prep.facts.sessionID, ids, { presented: false }).catch(() => []) : []",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "P0 \\+ counts with a real throw",
+    "expect": "killed"
+  }
+]

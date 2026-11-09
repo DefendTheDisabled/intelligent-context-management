@@ -1341,9 +1341,9 @@ for (const failure of ["active", "throw", "timeout"] as const) test(`P0 + counts
     t.core.drive.append({ seq: 6, message: decodeRow({ id: shell, type: "synthetic", time: { created: 600 },
         text: 'The following shell command was executed by the user:\n<shell id="sh" state="completed" command="echo hi">\nresult\n</shell>',
         metadata: { source: "shell", shellID: "sh", state: "completed" } }) })
-    let release: (() => void) | undefined
+    let release: (() => void) | undefined, faulting = true
     const context: ContextDomain = { ...t.core.domain, bodies: async (...args) => {
-        if (failure !== "active" && args[1]?.includes(shell)) {
+        if (faulting && failure !== "active" && args[1]?.includes(shell)) {
             if (failure === "throw") throw new Error("injected counting read failure")
             await new Promise<void>((resolve) => { release = resolve })
         }
@@ -1358,7 +1358,8 @@ for (const failure of ["active", "throw", "timeout"] as const) test(`P0 + counts
     const projected = await t.core.drive.project({ ...t.f(), assistantMessageID: id("next"), attempt: 0, ...sent })
     // fix4 review B3: a counting read held past project's waiting share no longer times Core's project out; the
     // request is counted whole within the budget and that frame is published. A genuine read failure still fails.
-    assert.equal(t.core.drive.status().status, failure === "throw" ? "failing" : "active")
+    assert.equal(t.core.drive.status().status, "active", "Q-AW: one project failure is transient")
+    assert.equal(t.core.drive.warnings().some((warning) => warning.hook === "project"), false, "Core never timed project out")
     assert.equal(!!projected, failure !== "throw")
     if (failure === "throw") { assert.equal(accounting.getFrame(SESSION), undefined); assert.ok(accounting.request(t.slot)?.view) }
     if (failure === "timeout") {
@@ -1374,6 +1375,18 @@ for (const failure of ["active", "throw", "timeout"] as const) test(`P0 + counts
     assert.ok(records.every((record) => (record.meta as any)?.counter !== "bytelen"))
     if (release) { await accounting.preRender(t.f()); release(); await new Promise((resolve) => setImmediate(resolve))
         assert.equal(accounting.getFrame(SESSION), undefined, "a timed-out prior project cannot publish into its successor") }
+    if (failure === "throw") {
+        // Q-AW per hook: the late floor's success above did not clear project's standing failure, so a second
+        // consecutive project failure marks the owner failing; only project's own success clears it.
+        assert.equal(t.core.drive.status().status, "active", "the floor success left one transient project failure")
+        const again = await t.core.drive.project({ ...t.f(), assistantMessageID: id("next_again"), attempt: 0, ...await t.shown() })
+        assert.equal(again, undefined, "PREMISE: the counting read failed project again")
+        assert.equal(t.core.drive.status().status, "failing", "Q-AW: two consecutive project failures stand failed")
+        faulting = false
+        const recovered = await t.core.drive.project({ ...t.f(), assistantMessageID: id("next_recovered"), attempt: 0, ...await t.shown() })
+        assert.ok(recovered, "project succeeds once the read recovers")
+        assert.equal(t.core.drive.status().status, "active", "Q-AW: project's own success clears its failure")
+    }
     // Fake admitted-hook consumption, not a claim that this test owns Core's native status gate.
 })
 
