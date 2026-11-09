@@ -190,7 +190,7 @@ describe("CP-ctx-051 lane E — truthful human surfaces", () => {
         )
         assert.match(
             text,
-            /  \/undo removes management \(compress, prune, extract-distill, \/icm sweep\)\n  applied after the point you undo to, and keeps management applied before\n  it\. A sweep belongs to the newest finished message when it ran, so \/undo\n  back past that message removes the sweep\./,
+            /  \/undo removes management \(compress, prune, extract-distill, \/icm sweep\)\n  together with the message it is attached to; management attached to\n  messages you keep stays\. Edits that execute-management applies attach to\n  its tool call\. A sweep attaches to the newest stored message that is not\n  an unfinished reply or a user-only note; queued edits that overflow\n  protection applies attach to the newest such message the request had\n  loaded\. Undo through the attached message to remove them\./,
         )
     })
 

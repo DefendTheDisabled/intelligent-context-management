@@ -415,7 +415,7 @@ describe("CP-038 4.15.8 - help surfaces and the SF6 channel split", () => {
         const h = src("lib/commands/help.ts")
         assert.ok(h.includes("/icm help"))
         assert.ok(h.includes("/undo removes management (compress, prune, extract-distill, /icm sweep)"))
-        assert.ok(h.includes("A sweep belongs to the newest finished message when it ran"))
+        assert.ok(h.includes("together with the message it is attached to; management attached to"))
         // v1's journal-era claims are false on 3.x, where Core's records carry undo (CP-ctx-074 2.12).
         for (const retired of ["coarse undo only", "journal-backed output revisions", "Full compaction retires",
             "no-commit path", "may keep source messages omitted"]) {

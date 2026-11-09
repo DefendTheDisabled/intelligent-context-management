@@ -2,11 +2,16 @@
  * T-HELP (CP-ctx-074 2.12, C-27, S03): `/icm help` names every subcommand the dispatcher routes,
  * each listed one reaches its own handler through the operator's handled set, and the text
  * states 3.x's undo, sweep, compaction and switch-off behaviour instead of v1's journal-era
- * claims. The sweep claim is also checked against the behaviour on Core's fake: Core binds an
- * `operator` author to the newest finished row and a revert removes records with their author
- * row (CP-ocp-097 3.7). The undo and compaction claims rest on the same rule, exercised through
- * ICM's policy view in `host-v2-records.test.ts` (successive reverts; T-PV-9's revert past a
- * compaction).
+ * claims.
+ *
+ * The undo claim is Core's record lifecycle (CP-ocp-097 3.7): management goes with the message it
+ * is attached to. The sweep's attachment is checked here on Core's fake, against rival rules (the
+ * newest raw row, an unfinished reply, a user-only note). The overflow-applied queue uses Core's
+ * `preparation` author, the same predicate pinned to the loaded tail (C0 `acf-context-types.d.ts`
+ * Author; `lib/host/v2/floor.ts` compiles its batch with it); its undo is exercised in
+ * `host-v2-floor.test.ts` (FLAG C undo, exact and degraded). Execute's tool-call attachment and the
+ * compaction claim are exercised through ICM's policy view in `host-v2-records.test.ts`
+ * (successive reverts; T-PV-9) and `host-v2-part2.test.ts` (handover, return, revert past it).
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
@@ -59,8 +64,18 @@ function dispatcher() {
     return { handler, notes, outcome }
 }
 
-test("T-HELP: /icm help names exactly the subcommands the dispatcher routes, and each reaches its own handler", async () => {
-    assert.deepEqual(listed(), ROUTED, "every routed subcommand is listed, in order, and nothing else")
+type Services = Awaited<ReturnType<typeof harness>>
+const sweep = (h: Services, args: string[]) =>
+    runNativeSweep({ sessionID: SESSION, live: h.owner.sessions.get(SESSION)!.policy!, args, config: h.config,
+        logger: h.logger, workingDirectory: "C:/repo", bridge: h.services.toolBridge })
+/** The sweep's live record for the fixture's one swept output. */
+const swept = async (h: Services) =>
+    (await h.core.domain.view(SESSION, { presented: false, bodies: true })).records.find(
+        (entry: any) => !entry.retired && entry.record?.target?.callID === "call_read",
+    ) as any
+
+test("T-HELP: /icm help names exactly the supported subcommands, and each reaches its own handler", async () => {
+    assert.deepEqual(listed(), ROUTED, "every supported subcommand is listed, in order, and nothing else")
     const d = dispatcher()
     for (const name of ROUTED) {
         assert.equal(await d.outcome(name), `__ICM_${name.toUpperCase()}_HANDLED__`, `${name} reaches its own handler`)
@@ -85,48 +100,65 @@ test.todo("T-HELP (M3d): /icm help names import; /icm import's dry run and --app
 test("T-HELP: the help states 3.x's undo, sweep, compaction and switch-off behaviour, and none of v1's retired claims", () => {
     const text = prose()
     for (const claim of [
-        "/undo removes management (compress, prune, extract-distill, /icm sweep) applied after the point you undo to, and keeps management applied before it.",
-        "A sweep belongs to the newest finished message when it ran, so /undo back past that message removes the sweep.",
+        "/undo removes management (compress, prune, extract-distill, /icm sweep) together with the message it is attached to; management attached to messages you keep stays.",
+        "Edits that execute-management applies attach to its tool call.",
+        "A sweep attaches to the newest stored message that is not an unfinished reply or a user-only note; queued edits that overflow protection applies attach to the newest such message the request had loaded.",
+        "Undo through the attached message to remove them.",
         "ICM replaces OpenCode's compaction in the sessions it manages, so /compact is disabled there.",
-        'To use compaction instead, turn ICM off: remove it from your plugin list, add "-icm" to a project\'s plugin list, or set "enabled": false in icm.jsonc.',
-        "Each managed session moves to compaction at its next use; turning ICM back on returns the session to ICM at its next use.",
+        'To use compaction instead, turn ICM off: remove every ICM plugin entry (and any auto-discovered installation), add "-icm" to a project\'s plugin list, or set "enabled": false in icm.jsonc; then restart OpenCode so it loads the change.',
+        "Each managed session moves to compaction at its next use, though an unfinished reply can defer it.",
+        "If OpenCode cannot confirm the switch-off, the session stays managed and OpenCode's status notice says why.",
+        "Turning ICM back on returns the sessions it accepts at their next use.",
         "Compaction keeps earlier management recorded, and /undo back past a compaction restores it.",
     ]) {
         assert.ok(text.includes(claim), claim)
     }
-    for (const retired of ["coarse undo", "journal", "Full compaction retires", "undo history", "After your next message"]) {
-        assert.equal(text.includes(retired), false, `retired v1 claim: ${retired}`)
+    // v1's journal-era claims, and this slice's earlier time-based undo wording (review F1).
+    for (const retired of ["coarse undo", "journal", "Full compaction retires", "undo history", "After your next message",
+        "applied after the point", "newest finished message"]) {
+        assert.equal(text.includes(retired), false, `retired claim: ${retired}`)
     }
 })
 
-test("T-HELP behaviour: a sweep belongs to the newest finished message; /undo past newer messages keeps it, past that message removes it", async () => {
+test("T-HELP behaviour: a sweep attached to a completed reply stays when newer messages are undone and goes with its own", async () => {
     const h = await harness()
-    const live = async () =>
-        (await h.core.domain.view(SESSION, { presented: false, bodies: true })).records.find(
-            (entry: any) => !entry.retired && entry.record?.target?.callID === "call_read",
-        ) as any
     try {
         await h.prepare()
-        const newest = Math.max(...h.core.drive.snapshot().rows.map((entry) => entry.seq))
-        const report = await runNativeSweep({
-            sessionID: SESSION,
-            live: h.owner.sessions.get(SESSION)!.policy!,
-            args: [],
-            config: h.config,
-            logger: h.logger,
-            workingDirectory: "C:/repo",
-            bridge: h.services.toolBridge,
-        })
-        assert.match(report, /Swept 1 tool\(s\)/)
-        const swept = await live()
-        assert.ok(swept, "the sweep's record is live")
-        assert.equal(swept.authorSeq, newest, "Core bound the operator author to the newest finished message")
+        const tail = h.core.drive.snapshot().rows.at(-1)!
+        assert.equal(tail.message.type, "assistant", "control: the fixture ends on a completed reply")
+        assert.match(await sweep(h, []), /Swept 1 tool\(s\)/)
+        assert.equal((await swept(h)).authorSeq, tail.seq, "attached to the completed reply")
         const later = h.core.drive.snapshot().clock + 1
         h.core.drive.append(row(later, "later", "user", { text: "a newer message" }))
         await h.core.drive.revert(later)
-        assert.ok(await live(), "undoing only newer messages keeps the sweep")
-        await h.core.drive.revert(newest)
-        assert.equal(await live(), undefined, "undoing back past its message removes the sweep")
+        assert.ok(await swept(h), "undoing only newer messages keeps the sweep")
+        await h.core.drive.revert(tail.seq)
+        assert.equal(await swept(h), undefined, "undoing its message removes the sweep")
+    } finally {
+        await h.close()
+    }
+})
+
+test("T-HELP behaviour: a sweep attaches past an unfinished reply and a user-only note to the newest other message (review F3)", async () => {
+    const h = await harness()
+    try {
+        await h.prepare()
+        // Rival rules: the newest raw row (the note), an unfinished reply, or the newest completed
+        // reply would each attach elsewhere; only Core's predicate names the user message.
+        const user = row(h.core.drive.snapshot().clock + 1, "newer", "user", { text: "a newer request" })
+        h.core.drive.append(user)
+        const running = row(h.core.drive.snapshot().clock + 1, "running", "assistant", { content: [{ type: "text", text: "working" }] })
+        ;(running.message as any).time = { created: running.seq * 100 }
+        h.core.drive.append(running)
+        const note = row(h.core.drive.snapshot().clock + 1, "receipt", "synthetic", {
+            description: "ICM · Queued prune", text: "receipt", metadata: { acf: { userOnly: true } } })
+        h.core.drive.append(note)
+        assert.match(await sweep(h, ["1"]), /Swept the last 1 tool/)
+        assert.equal((await swept(h)).authorSeq, user.seq, "attached to the user message")
+        await h.core.drive.revert(running.seq)
+        assert.ok(await swept(h), "undoing the unfinished reply and the note keeps the sweep")
+        await h.core.drive.revert(user.seq)
+        assert.equal(await swept(h), undefined, "undoing its message removes the sweep")
     } finally {
         await h.close()
     }

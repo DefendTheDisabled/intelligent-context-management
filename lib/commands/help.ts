@@ -17,11 +17,14 @@ export interface HelpCommandContext {
 }
 
 /**
- * The 3.x text (CP-ctx-074 2.12, C-27). Each claim is Core's record lifecycle (CP-ocp-097 3.7):
- * a revert deletes rows from its boundary on and every record whose author row went; an
- * `operator` author (a sweep) is bound to the newest finished row; a completed compaction leaves
- * earlier records recorded and unshown until a revert past it. The switch-off forms and
- * "next use" are Part 2's handover and return (2.20; context-management:2482).
+ * The 3.x text (CP-ctx-074 2.12, C-27). Undo follows Core's record lifecycle (CP-ocp-097 3.7): a
+ * revert deletes rows from its boundary on and every record whose author row went, so management
+ * goes with the message it is attached to, not with the time it was applied. execute-management
+ * attaches to its tool call; a sweep (`operator`) and an overflow-applied queue (`preparation`,
+ * the loaded tail) attach to the newest row that is neither an unfinished assistant nor a
+ * user-only note. A completed compaction leaves earlier records recorded and unshown until a
+ * revert past it. The switch-off forms are Part 2's handover and return (2.20;
+ * context-management:2482); ICM's configuration is read at setup, hence the restart.
  */
 export function formatHelpMessage(): string {
     const lines: string[] = []
@@ -39,17 +42,23 @@ export function formatHelpMessage(): string {
     // list with its dispatcher route; T-HELP's import case is a todo until then.
     lines.push("")
     lines.push("  /undo removes management (compress, prune, extract-distill, /icm sweep)")
-    lines.push("  applied after the point you undo to, and keeps management applied before")
-    lines.push("  it. A sweep belongs to the newest finished message when it ran, so /undo")
-    lines.push("  back past that message removes the sweep.")
+    lines.push("  together with the message it is attached to; management attached to")
+    lines.push("  messages you keep stays. Edits that execute-management applies attach to")
+    lines.push("  its tool call. A sweep attaches to the newest stored message that is not")
+    lines.push("  an unfinished reply or a user-only note; queued edits that overflow")
+    lines.push("  protection applies attach to the newest such message the request had")
+    lines.push("  loaded. Undo through the attached message to remove them.")
     lines.push("")
     lines.push("  ICM replaces OpenCode's compaction in the sessions it manages, so /compact")
-    lines.push("  is disabled there. To use compaction instead, turn ICM off: remove it from")
-    lines.push("  your plugin list, add \"-icm\" to a project's plugin list, or set")
-    lines.push("  \"enabled\": false in icm.jsonc. Each managed session moves to compaction at")
-    lines.push("  its next use; turning ICM back on returns the session to ICM at its next")
-    lines.push("  use. Compaction keeps earlier management recorded, and /undo back past a")
-    lines.push("  compaction restores it.")
+    lines.push("  is disabled there. To use compaction instead, turn ICM off: remove every")
+    lines.push("  ICM plugin entry (and any auto-discovered installation), add \"-icm\" to a")
+    lines.push("  project's plugin list, or set \"enabled\": false in icm.jsonc; then restart")
+    lines.push("  OpenCode so it loads the change. Each managed session moves to compaction")
+    lines.push("  at its next use, though an unfinished reply can defer it. If OpenCode")
+    lines.push("  cannot confirm the switch-off, the session stays managed and OpenCode's")
+    lines.push("  status notice says why. Turning ICM back on returns the sessions it")
+    lines.push("  accepts at their next use. Compaction keeps earlier management recorded,")
+    lines.push("  and /undo back past a compaction restores it.")
     lines.push("")
 
     return lines.join("\n")

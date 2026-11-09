@@ -869,7 +869,7 @@ async function commandHarness() {
     return { h, emitted, run }
 }
 
-test("C-33 /icm: one native command with v1's description; help, CLI-only and context match pinned v1 on the command channel", async () => {
+test("C-33 /icm: one native command with v1's description; 3.x help, pinned-v1 refusals and context on the command channel", async () => {
     const v1 = await v1Oracle()
     const { h, run } = await commandHarness()
     try {
@@ -1126,7 +1126,7 @@ function storeNotes(h: Awaited<ReturnType<typeof harness>>, fail = false) {
 }
 const warnings = (h: Awaited<ReturnType<typeof harness>>) => h.toasts.filter((toast) => toast.variant === "warning")
 
-test("Q-AT /icm: each command output is one titled user-only note with pinned v1's text; no operator report, no warning", async () => {
+test("Q-AT /icm: each command output is one titled user-only note; 3.x help and pinned-v1 refusals; no operator report or warning", async () => {
     const v1 = await v1Oracle()
     const { h, run } = await commandHarness()
     const notes = storeNotes(h)
@@ -1141,7 +1141,7 @@ test("Q-AT /icm: each command output is one titled user-only note with pinned v1
             // 3.x's help differs from v1's by design (C-27, T-HELP); the refusals stay v1's.
             const [expected] = args === "help" || args === "" ? [formatHelpMessage()] : await v1.slash(args, fresh, [], h.config)
             assert.equal(notes.at(-1)!.sessionID, SESSION)
-            assert.equal(notes.at(-1)!.body, expected, `${args}: v1's chat text`)
+            assert.equal(notes.at(-1)!.body, expected, `${args}: expected command text`)
             if (args === "help" || args === "") assert.equal(notes.at(-1)!.title, "ICM · Commands")
             else {
                 assert.equal(expected.includes("\n"), false, "a one-line refusal")
