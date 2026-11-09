@@ -61,30 +61,22 @@ type PlanBasis = { readonly base: number; readonly commits?: number }
  * raises the generation, which `commit` checks before each write). Core also moves the revision on enrollment,
  * content-changed retirement and revert; a revert deletes the rows from its boundary on and, by author cascade, the
  * commits and records they authored, and un-retires what those commits retired (Core lifecycle.ts `revert`), leaving
- * no stamp on what survives. Authorship does not follow revision order (a preparation commit is authored by the newest
- * settled row, a tool call by its own row), so it takes all of: no enrollment and no record created or retired after
- * `base`; the same commits at or before `base` (their count, or where only an application's revision is known, that
- * application's own commit); and every row the plan targets (a revert after `base` deletes only later rows). */
-const unchangedSince = (
-    basis: PlanBasis,
-    current: Pick<CoreView, "enrolledSeq" | "commits" | "records" | "rows">,
-    records: readonly CoreRecord[] = [],
-) => {
+ * no stamp on what survives. So: no record created or retired after `base`, and the same commits at or before it (their
+ * count in `read()`'s handover scope; where only an application's revision is known, that application's own commit).
+ * Authorship does not follow revision order (a preparation commit is authored by the newest settled row, a tool call by
+ * its own row), so the latest commit surviving would not do. A target row precedes its application's author row (the
+ * execute row, or an import's last row), so a revert reaching it deletes a counted commit; a new enrollment's handover
+ * cut drops counted commits from the scope. */
+const unchangedSince = (basis: PlanBasis, current: Pick<CoreView, "commits" | "records">) => {
     const base = basis.base
-    if ((current.enrolledSeq ?? 0) > base) return false
     if (basis.commits === undefined
         ? !current.commits.some((commit) => commit.revision === base)
         : current.commits.filter((commit) => commit.revision <= base).length !== basis.commits) return false
-    if (current.records.some((entry) => entry.createdSeq > base || (entry.retired !== undefined && entry.retired.rev > base)))
-        return false
-    const targets = records.flatMap((record) => record.kind === "replace" ? [record.target.messageID as string] : [])
-    if (!targets.length) return true
-    const rows = new Set<string>(current.rows.map((row) => row.id))
-    return targets.every((id) => rows.has(id))
+    return !current.records.some((entry) => entry.createdSeq > base || (entry.retired !== undefined && entry.retired.rev > base))
 }
 /** A plan moved onto the current revision when only commits that changed no record intervened, instead of a CAS refusal. */
 const rebased = (batch: CoreCommit, current: CoreView, basis: PlanBasis): CoreCommit =>
-    batch.base !== current.revision && unchangedSince(basis, current, batch.records) ? { ...batch, base: current.revision } : batch
+    batch.base !== current.revision && unchangedSince(basis, current) ? { ...batch, base: current.revision } : batch
 /** The bodies of the records a ready plan retires or supersedes, from the full read that built it. A record's body
  * never changes under its ID, so the restoration detector and D5's input-only proof need no second full read. */
 const knownBodies = (view: CoreView, plan: AppliedCallPlan): ReadonlyMap<string, CoreRecord> => {
@@ -1072,7 +1064,7 @@ export function createAppliedCallReconciler(options: {
                             if (stale(result)) view = undefined
                             const latest = stale(result) ? await read() : undefined
                             // A write that changed no record landed between this read and Core's check: one rebased retry.
-                            if (latest && batch.records.length && unchangedSince(basis, latest, batch.records))
+                            if (latest && batch.records.length && unchangedSince(basis, latest))
                                 result = await write(latest, { ...batch, base: latest.revision }, "deferred-reconcile", undefined, deferredGeneration)
                             else if (stale(result)) {
                                 // A record changed since the application: plan these calls again from the current evidence.
@@ -1116,7 +1108,7 @@ export function createAppliedCallReconciler(options: {
                                 checked()
                                 return
                             }
-                            if (stale(result) && phase === "optional" && latest && unchangedSince(basis, latest, batch.records) &&
+                            if (stale(result) && phase === "optional" && latest && unchangedSince(basis, latest) &&
                                 !state.deferred && state.generation === deferredGeneration) {
                                 state.deferred = deferred // Refused twice, no record changed: the next preparation retries it.
                                 retained = true
@@ -1202,14 +1194,14 @@ export function createAppliedCallReconciler(options: {
                                 // plan's read drops it, and a new job plans again.
                                 view = undefined
                                 const latest = await read()
-                                if (unchangedSince(basis, latest, batch.records) && !state.ready && state.generation === ready.generation) {
+                                if (unchangedSince(basis, latest) && !state.ready && state.generation === ready.generation) {
                                     state.ready = ready
                                     retained = true
                                 }
                             } else if (stale(result) && phase === "restoring") {
                                 view = undefined
                                 if (
-                                    !(await restore(async (latest) => unchangedSince(basis, latest, batch.records)
+                                    !(await restore(async (latest) => unchangedSince(basis, latest)
                                         ? { records: batch.records, retire: batch.retire, supersede: batch.supersede }
                                         : await (async () => {
                                         // A record changed since the plan's read: plan these calls again from current evidence.
