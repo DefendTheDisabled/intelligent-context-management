@@ -1175,7 +1175,7 @@ export function createCommandExecuteHandler(
             // Not `managed`: the session is not ICM-enrolled until the import itself enrolls it.
             if (subcommand === "import" && host.importV1) {
                 const message = await host.importV1(input.sessionID, _subArgs)
-                await sendIgnoredMessage(client, input.sessionID, message, params, slog)
+                await sendIgnoredMessage(client, input.sessionID, message, params, slog, "ICM · v1 import")
                 throw new Error("__ICM_IMPORT_HANDLED__")
             }
 

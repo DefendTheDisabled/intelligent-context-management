@@ -210,14 +210,12 @@ describe("M3d T-IMPORT: imported lifetimes and legacy shapes", () => {
         },
     )
 
-    // The in-flight readback fix (meta.executor + import-commit readback): until it lands, every
-    // imported call-authored record reads back as its row's request-tail, so two applications in
-    // one row become one boundary and S1's records lose their execute call.
+    // Imported call-authored records carry their execute call (meta.executor) and read back as that
+    // tool-call boundary: two applications in one row stay two (review M3D-01).
     it(
         "2. S-5 readback: ICM's reader recovers each imported group's v1 call boundary",
         {
             skip: skipPinned,
-            todo: 'imported records carry no execute call ID (import.ts:184 compiles with author {kind:"operator"}, so compile.ts:160-161 adds no meta.executor); readRecordHistory returns request-tail at the author row for every imported call-authored record',
         },
         async () => {
             const { twoInOne: s, rows } = await sessions()
@@ -509,7 +507,6 @@ describe("M3d T-IMPORT: imported lifetimes and legacy shapes", () => {
         it(
             `7. R35-F2 (${what}): the refusal states the certifier's reason`,
             {
-                todo: "extract.ts:92-99 reports decodeSessionStateBytes' generic \"invalid or unreadable canonical saved state\": persistence.ts:776 replaces the certifier's CompressionGraphError, so the CP's \"with the certifier's reason\" (2.15, R35-F2) is not carried",
             },
             async () => {
                 const { source, sidecar } = tampered()

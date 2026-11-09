@@ -773,7 +773,13 @@ export function decodeSessionStateBytes(
                 : error
         if (error instanceof DuplicateHistoricalBlockIdsError)
             throw new PersistedStateError(error.message, sessionId, path)
-        throw new PersistedStateError("invalid or unreadable canonical saved state", sessionId, path)
+        // M3d (R35-F2): the converter reports WHY v1's certifier refuses, e.g. a consumed block that
+        // is missing or whose summary fingerprint differs. v1's own loader keeps its generic message.
+        throw new PersistedStateError(
+            `invalid or unreadable canonical saved state: ${error instanceof Error ? error.message : String(error)}`,
+            sessionId,
+            path,
+        )
     }
 }
 
