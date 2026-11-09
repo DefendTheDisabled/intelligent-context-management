@@ -48,7 +48,7 @@ import type { AppliedCallRestore } from "./applied-call-restorations"
 import { accumulationAnchorFor, readingBindingFor, type IcmV2State } from "./state"
 import type { ProviderReadingSelection } from "../../messages/sync"
 import { createIcmV2SessionState } from "./session-state"
-import { restorePolicyHistory, restoreSavedCurrency } from "./lifecycle"
+import { enrollColdPolicy, restorePolicyHistory, restoreSavedCurrency } from "./lifecycle"
 import { assertIcmReady, icmApplication, IcmV2ReadinessDeclined, icmHookWaitRemaining, settledWithin, type IcmV2Application } from "./state-commit"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { WithholdingPlan } from "./withholding"
@@ -1190,6 +1190,8 @@ export function createIcmV2Accounting(options: {
             if (options.ordinaryCounters) slot.policy.ordinaryCounters = options.ordinaryCounters
             // R-92: the cold valuation restores the saved binding and epoch as the live entry does.
             if (!warm?.policy) await restoreSavedCurrency(slot.policy, saved, facts.sessionID)
+            // F-1 (review F1-R1): a cold valuation is detached from the owner, which enrolls only its own entry.
+            if (!warm?.policy) enrollColdPolicy(slot.policy, config.contextAwareness, facts)
             await prepare(facts, { slot, view: basis.view, operation })
             const counter = activeOrdinaryCounter(slot.policy)
             const overlays = basis.view.records.flatMap((entry) => !entry.retired && !entry.masked && entry.record &&

@@ -1,6 +1,6 @@
 import type { Session } from "@opencode/schema/session"
 import type { PluginConfig } from "../../config"
-import { resolveEnrolledContextAwarenessPolicy } from "../../config"
+
 import type { Logger } from "../../logger"
 import type { OrdinaryCounterRegistry } from "../../accounting/ordinary-body-counter"
 import { ordinaryBodyCounterDescriptorsEqual } from "../../accounting/ordinary-body-counter"
@@ -15,7 +15,7 @@ import { currencyEvidence, readAccountingReading } from "./accounting"
 import { mapRows, type StoredRow } from "./evidence"
 import { loadContextRuntime } from "./capability"
 import { enrollmentReading, loadIcmV2State } from "./loaded-state"
-import { applyPolicyHistory, resetCompactedPolicy, restorePolicyHistory, restoreSavedCurrency } from "./lifecycle"
+import { applyPolicyHistory, enrollColdPolicy, resetCompactedPolicy, restorePolicyHistory, restoreSavedCurrency } from "./lifecycle"
 import { readPolicyRecordGraph, readRecordHistory, policyRecords } from "./records/read"
 import { CorePreInstallRefusal } from "./records/errors"
 import { suppressedBlocks, type AppliedCallSelection, type SelectAppliedCalls } from "./applied-call-policy"
@@ -116,14 +116,8 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     Object.assign(state.requestContext, { sessionID: facts.sessionID, servingModel: state.replayedRequestModel,
         requestOnly: facts.notices.requestOnly })
     bindCapacity(state, facts.capacity)
-    // F-1: K-8 saves no enrolled policy (v1's sidecar saved none either); the owner resolves it per process at its
-    // first preRender (owner.ts applyEnrollmentContextAwarenessPolicy). This unpublished read-model is built before
-    // that, so a cold one never has a policy: resolving it here is expected, not the missing-invariant repair that
-    // ensureEnrolledContextAwarenessPolicy warns about. Resolve it from the identity the owner enrolls (agent and
-    // serving model ID), so the read-model's policy is the owner's rather than a model-less reconstruction. A warm
-    // read-model is the owner's clone and already carries it.
-    state.enrolledContextAwareness ??= resolveEnrolledContextAwarenessPolicy(config.contextAwareness, facts.agent, facts.model.id)
-    const policy = state.enrolledContextAwareness
+    // F-1: this unpublished read-model is built before the owner enrolls; a warm one is the owner's clone.
+    const policy = enrollColdPolicy(state, config.contextAwareness, facts)
     // S2: when the record branch below will run on a session that already has a published stored-row
     // index, its serving view comes from that index's warm action read. Cold fix: restore selection never
     // STARTS a build (a cold first request reads in full, as before S2); the index is built lazily, by the
