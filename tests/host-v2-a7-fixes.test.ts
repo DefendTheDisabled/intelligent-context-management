@@ -279,6 +279,53 @@ test("A7-02 fork controls: a child forked during an open init phase gets the opp
     }
 })
 
+// Recheck RECHECK-01: a cold entry can also be published by a lifecycle reaction (reconcile, or a
+// delivered fork) before any preparation. That publication rewrites every history slot from K-8, so
+// these arms deliver the actual callback first; the cold-preRender arms are the opposing route.
+test("A7-02 cold lifecycle ingress: a reconcile or delivered fork callback first keeps the returned opportunity; a normal close stays spent on every route", async () => {
+    const outcomes: unknown[] = []
+    for (const closed of [false, true]) {
+        const { h } = await openedInit()
+        let snapshot: ReturnType<A3Fixture["core"]["drive"]["snapshot"]>
+        let fork: ReturnType<A3Fixture["core"]["drive"]["fork"]>
+        const childID = `ses_a7_ingress_child_${closed}` as typeof SESSION
+        try {
+            if (closed) await closeNormally(h, "_ingress_close")
+            snapshot = h.core.drive.snapshot()
+            assert.equal(decodeIcmV2State(snapshot.state).initControlRecord?.phaseOpen, closed ? undefined : true)
+            fork = h.core.drive.fork({ sessionID: childID, eventID: `evt_a7_ingress_${closed}`, through: snapshot.rows.at(-1)!.seq })
+        } finally { await h.close() }
+        for (const child of [false, true]) {
+            for (const callback of [false, true]) {
+                const copy = await createA3Fixture({ mode: "optimize", snapshot: structuredClone(child ? fork.snapshot : snapshot),
+                    ...(child ? { sessionID: childID } : {}) })
+                try {
+                    assert.equal(copy.runtime.owner.sessions.size, 0, "premise: a cold entry, not a warm slot")
+                    if (callback) {
+                        await copy.core.drive.lifecycle(child ? fork.event : { type: "reconcile", sessionID: copy.sid })
+                        assert.equal(copy.core.drive.status().status, "active", "the actual lifecycle callback succeeded")
+                        assert.equal(copy.runtime.owner.sessions.size, 1, "the reaction published the cold entry")
+                        assert.equal(copy.state().initManagementUsedThisEpoch, closed,
+                            closed ? "a normal close stays spent after cold publication" : "cold publication keeps the returned opportunity")
+                    }
+                    await copy.prepare(`msg_a7_ingress_${closed}_${child}_${callback}`)
+                    assert.equal(restoredLog(copy).length, closed ? 0 : 1, "returned once, by the entry that was published")
+                    assert.equal(copy.state().contextAwareness.managementPhaseActive, false, "no phase is restored on any route")
+                    assert.equal(copy.state().stagedOps.length, 0)
+                    assert.equal(copy.state().promotedCallIds.size, 0)
+                    assert.equal(copy.state().initManagementUsedThisEpoch, closed)
+                    if (!closed) assert.equal(durable(copy).initManagementUsedThisEpoch, false, "the writer stored the returned latch")
+                    const retry = await initCommand(copy, `ingress_${closed}_${child}_${callback}`)
+                    assert.equal(retry.result.success, !closed, retry.result.message)
+                    if (closed) assert.match(retry.result.message, spent)
+                    outcomes.push({ closed, child, callback, retry: retry.result.success })
+                } finally { await copy.close() }
+            }
+        }
+    }
+    assert.equal(outcomes.length, 8)
+})
+
 test("A7-02 return control: after a handover and return the session starts without the lost phase or its spent opportunity", async () => {
     const { h } = await openedInit()
     try {

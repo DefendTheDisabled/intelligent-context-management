@@ -551,7 +551,13 @@ export function createIcmV2Lifecycle<
             }
             dropDeadQueue(sessionID, target, dead?.operations)
             target.ownerState = next
-            if (target.policy) applyPolicyHistory(target.policy, next, held)
+            if (target.policy) {
+                applyPolicyHistory(target.policy, next, held)
+                // A7-02: a cold entry's publication rewrites every history slot from K-8 (no `held`),
+                // which puts back the spent latch newEntry returned. Return it again from the same K-8,
+                // by the same test, so the published entry keeps the repair (logged once, by newEntry).
+                if (cold) returnInterruptedInitOpportunity(target.policy, next)
+            }
             dropPopulation(target)
             publishObservation?.()
             target.reconcilePending = false
