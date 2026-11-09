@@ -80,15 +80,21 @@ try {
         "the packet holds exactly the files its manifest lists",
     )
     const rootFiles = actual.filter((path) => !path.includes("/"))
-    assert.equal(rootFiles.includes("package.json"), false, "no root package.json: OpenCode resolves the packet's conventional root entries")
+    // Reserved names compare without case: on a case-insensitive filesystem (Windows) the host's
+    // lowercase lookup of package.json or a conventional entry reads `Package.json` or `Index.js` too.
+    assert.equal(
+        rootFiles.some((path) => path.toLowerCase() === "package.json"),
+        false,
+        "no root package.json, in any letter case: OpenCode resolves the packet's conventional root entries",
+    )
     for (const name of ["server", "tui", "rpc", "index"])
         assert.deepEqual(
-            rootFiles.filter((path) => path.split(".")[0] === name),
+            rootFiles.filter((path) => path.split(".")[0].toLowerCase() === name),
             name === "index" ? [] : [`${name}.js`],
             `exactly one conventional root ${name} entry`,
         )
     checks.push(
-        `the packet holds exactly its ${manifest.files.length} listed files (format ${manifest.schema}, host pin ${pin.slice(0, 10)}); no root package.json; one root server.js, tui.js and rpc.js`,
+        `the packet holds exactly its ${manifest.files.length} listed files (format ${manifest.schema}, host pin ${pin.slice(0, 10)}); no root package.json in any letter case; one root server.js, tui.js and rpc.js, and no index entry`,
     )
     // The host boundary (C-23): no host package source is bundled, and the one runtime host import
     // is the lazy acf-context capability. Bun marks each bundled module with its source path.
