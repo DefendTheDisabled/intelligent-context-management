@@ -1,8 +1,12 @@
 // Author: Assistant-Sonnet 2026-11-08T18:56-06:00
+// Edited by: Assistant-Sonnet 2026-11-08T23:14-06:00 - host-pin selection (M3e FX2): `--host <commit>`, a per-pin
+// asset root and v2 output directory, and an optional host on the projection API; a801b90e10 stays the default.
 // ICM 3.x M3d fixtures, FX2 (relay 2026-11-08T18-45_delegation_icm3-m3d-fixtures.md).
 //
 // Turns v1 session rows (the FX1 fixture row form) into the v2 rows OpenCode v2's REAL v1->v2 importer
-// projection produces at Core a801b90e10 and Core's own row decode returns from raw `bodies()`:
+// projection produces at a Core commit of the host repository (default a801b90e10; `--host` / an explicit
+// host argument selects another, e.g. 9094ae182a, the CP-ocp-106 receipt fix) and Core's own row decode
+// returns from raw `bodies()`:
 //
 //   1. projection  packages/core/src/database/v1-migration.bun.ts :: transformSession   (pure, no I/O)
 //   2. read decode packages/core/src/session/history.ts :: decodeMessageRowSync          (SessionLegacy.message
@@ -12,19 +16,26 @@
 //                  fixtures use (`decodeRow` = decode + lossless re-encode).
 //
 // The host sources are materialized by `git show` at the pin (the host repository is only ever read through
-// git ls-tree / git show) into the owned asset root `.c0/m3d-importer/`, every file checked against its
-// immutable git blob on each setup. The projection runs in an isolated Bun child (own HOME/XDG/TEMP, tripwires
-// on fetch/spawn/sockets, `--no-install`), only the pure projection: no database, no service start.
+// git ls-tree / git show / git rev-parse) into an owned asset root, every file checked against its immutable
+// git blob on each setup. The default pin's root is `.c0/m3d-importer/`; any other pin gets its own sibling
+// `.c0/m3d-importer-<pin10>/` (sources, receipt, install), so two pins never share a file. The projection runs
+// in an isolated Bun child (own HOME/XDG/TEMP, tripwires on fetch/spawn/sockets, `--no-install`), only the
+// pure projection: no database, no service start.
 //
 // Imports only Node builtins at load time (`typescript` is required lazily, for source discovery during a
 // fresh materialization only).
 //
-// CLI (from the repository root):
+// CLI (from the repository root). `--host <commit>` / `--host=<commit>` may appear anywhere: a commit-ish of
+// the host repository, resolved to its full SHA (default a801b90e10):
 //   node --import tsx --import ./tests/xdg-isolate.mjs tests/instruments/icm3-m3d-host-import.ts \
-//        --write <v1 fixture files or dirs...>     writes <root>/v2/<name>.v2.json beside <root>/v1/<name>.json
-//   node ... --check [<v2 files or dirs...>]       re-projects each v2 file from its source (default
-//                                                  tests/fixtures/v1-import/v2); verifies sourceSha256 + bytes
-//   node ... --setup                               materialize + install only, print the receipt summary
+//        --write [--host C] <v1 fixture files or dirs...>
+//                                                  writes <root>/v2/<name>.v2.json (default pin) or
+//                                                  <root>/v2-<pin8>/<name>.v2.json beside <root>/v1/<name>.json
+//   node ... --check [--host C] [<v2 files or dirs...>]
+//                                                  re-projects each v2 file against the host RECORDED in it and
+//                                                  verifies sourceSha256 + bytes (default: tests/fixtures/v1-import
+//                                                  v2/ and every v2-<pin8>/; with --host, each file must record it)
+//   node ... --setup [--host C]                    materialize + install only, print the receipt summary
 //
 // Not covered (only `transformSession` and the row decode run):
 //   - the orchestration around the projection in `run()`: permission translation, session/project/directory
@@ -51,10 +62,12 @@ import { basename, dirname, join, posix, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 export const HOST = "C:/ai-work/DTD/opencode-pr/opencode_main"
+/** The default host pin (Core a801b90e10): every call that names no host projects at this commit. */
 export const HOST_PIN = "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6"
 export const BUN = "C:/ai-work/testing/runtime/bun-1.4.2/bun.exe"
 export const BUN_VERSION = "1.4.2"
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
+/** The asset root of the default pin; another pin's is `importerRoot(pin)`. */
 export const IMPORTER = join(ROOT, ".c0/m3d-importer")
 export const FIXTURES = join(ROOT, "tests/fixtures/v1-import")
 export const V1_FORMAT = "icm.v1-import-fixture/1"
@@ -79,13 +92,62 @@ export const gitBlobId = (bytes: Buffer) =>
 const hostGit = (...args: string[]) =>
     execFileSync("git", ["-C", HOST, ...args], { maxBuffer: 512 * 1024 * 1024 })
 
+const FULL_SHA = /^[0-9a-f]{40}$/
+
+/**
+ * The full SHA of a commit-ish in the host repository, or undefined when it names no commit there. Read-only
+ * (`git rev-parse --verify --quiet <x>^{commit}`); an empty, option-like or whitespace-bearing argument is
+ * refused rather than passed to git. A branch or tag name resolves to its CURRENT tip: pin a SHA to stay put.
+ */
+export function tryResolveHost(commitish: string): string | undefined {
+    if (!commitish || /^-|[\s\0]/.test(commitish)) return undefined
+    try {
+        const full = hostGit("rev-parse", "--verify", "--quiet", `${commitish}^{commit}`)
+            .toString("utf8")
+            .trim()
+        return FULL_SHA.test(full) ? full : undefined
+    } catch {
+        return undefined
+    }
+}
+export function resolveHost(commitish: string): string {
+    const full = tryResolveHost(commitish)
+    assert.ok(full, `host commit not found in ${HOST}: ${JSON.stringify(commitish)}`)
+    return full
+}
+
+/**
+ * Asset root of a pin: the default pin keeps `.c0/m3d-importer` (existing roots stay valid); any other pin gets
+ * the sibling `.c0/m3d-importer-<pin10>`. Its owner.json records the full SHA, so a prefix collision is refused.
+ */
+export function importerRoot(pin: string): string {
+    assert.match(pin, FULL_SHA, "a host pin is a full 40-hex commit SHA")
+    return pin === HOST_PIN ? IMPORTER : join(ROOT, ".c0", `m3d-importer-${pin.slice(0, 10)}`)
+}
+
+/** Directory beside v1/ holding a pin's v2 files: `v2` for the default pin, `v2-<pin8>` for any other. */
+export function v2DirName(pin: string): string {
+    assert.match(pin, FULL_SHA, "a host pin is a full 40-hex commit SHA")
+    return pin === HOST_PIN ? "v2" : `v2-${pin.slice(0, 8)}`
+}
+
+/** The committed v2 directories under `root` (default FIXTURES): `v2` and every `v2-<pin8>`, sorted. */
+export function v2Dirs(root: string = FIXTURES): string[] {
+    if (!existsSync(root)) return []
+    return readdirSync(root, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && /^v2(-[0-9a-f]{8})?$/.test(entry.name))
+        .map((entry) => join(root, entry.name))
+        .sort()
+}
+
 /** Blob IDs of every file the importer asset root may need, one `git ls-tree` call at the pin. */
-export function hostTree(): Map<string, string> {
+export function hostTree(pin: string = HOST_PIN): Map<string, string> {
+    assert.match(pin, FULL_SHA, "a host pin is a full 40-hex commit SHA")
     const listing = hostGit(
         "ls-tree",
         "-r",
         "-z",
-        HOST_PIN,
+        pin,
         "--",
         ...MANIFESTS,
         ...PACKAGES.map((name) => `packages/${name}/src`),
@@ -330,8 +392,8 @@ type Receipt = {
     workspace: Discovery["workspace"]
 }
 
-function withSetupLock<T>(action: () => T): T {
-    const lock = join(IMPORTER, ".setup.lock")
+function withSetupLock<T>(root: string, action: () => T): T {
+    const lock = join(root, ".setup.lock")
     const deadline = Date.now() + 15 * 60_000
     for (;;) {
         try {
@@ -355,8 +417,8 @@ function withSetupLock<T>(action: () => T): T {
 
 const progress = (message: string) => process.stderr.write(`[m3d-importer] ${message}\n`)
 
-export function importerEnv() {
-    const runtime = join(IMPORTER, "runtime")
+export function importerEnv(root: string = IMPORTER) {
+    const runtime = join(root, "runtime")
     const env: NodeJS.ProcessEnv = {
         SystemRoot: process.env.SystemRoot,
         ComSpec: process.env.ComSpec,
@@ -373,7 +435,7 @@ export function importerEnv() {
         XDG_CACHE_HOME: join(runtime, "cache"),
         XDG_STATE_HOME: join(runtime, "state"),
         XDG_DATA_HOME: join(runtime, "data"),
-        BUN_INSTALL_CACHE_DIR: join(IMPORTER, "install-cache"),
+        BUN_INSTALL_CACHE_DIR: join(root, "install-cache"),
         NODE_ENV: "test",
         CI: "true",
     }
@@ -392,48 +454,56 @@ export function importerEnv() {
 }
 
 export type Prepared = {
+    /** The full host commit these sources were materialized from. */
+    pin: string
+    /** The pin's asset root, `importerRoot(pin)`. */
+    root: string
     env: NodeJS.ProcessEnv
     source: string
     receipt: Receipt
 }
 
 /**
- * Materialize (or re-verify) the pinned host sources and the isolated dependency install. Re-verification is
- * against the immutable blob IDs from `git ls-tree` on every call: a marker alone is never trusted.
+ * Materialize (or re-verify) the pinned host sources and the isolated dependency install of one host commit
+ * (`host`: any commit-ish of the host repository, resolved to its full SHA; default the a801 pin). Each pin has
+ * its own asset root. Re-verification is against the immutable blob IDs from `git ls-tree` on every call: a
+ * marker alone is never trusted.
  */
-export function importerSetup(): Prepared {
+export function importerSetup(host?: string): Prepared {
+    const pin = host === undefined ? HOST_PIN : resolveHost(host)
+    const root = importerRoot(pin)
     const parent = join(ROOT, ".c0")
     assert.ok(
         existsSync(parent) && !lstatSync(parent).isSymbolicLink(),
         "export C0 into this checkout first (npm run c0:export, then git checkout -- c0-pin.json)",
     )
     assert.ok(existsSync(BUN), `Bun runtime absent: ${BUN}`)
-    mkdirSync(IMPORTER, { recursive: true })
-    assert.ok(!lstatSync(IMPORTER).isSymbolicLink(), "refuse a linked importer asset root")
+    mkdirSync(root, { recursive: true })
+    assert.ok(!lstatSync(root).isSymbolicLink(), "refuse a linked importer asset root")
     const owner = {
         producer: "ICM M3d FX2 importer instrument",
         worktree: ROOT,
-        commit: HOST_PIN,
+        commit: pin,
         entries: ENTRIES,
     }
-    const ownerPath = join(IMPORTER, "owner.json")
+    const ownerPath = join(root, "owner.json")
     if (!existsSync(ownerPath)) writeFileSync(ownerPath, JSON.stringify(owner) + "\n")
     assert.deepEqual(
         JSON.parse(readFileSync(ownerPath, "utf8")),
         owner,
-        "importer asset root was built for another worktree, pin or entry set: delete .c0/m3d-importer and retry",
+        `importer asset root was built for another worktree, pin or entry set: delete ${root} and retry`,
     )
-    return withSetupLock(() => {
-        const tree = hostTree()
-        const source = join(IMPORTER, "source")
+    return withSetupLock(root, () => {
+        const tree = hostTree(pin)
+        const source = join(root, "source")
         mkdirSync(source, { recursive: true })
         assert.ok(!lstatSync(source).isSymbolicLink())
-        const receiptPath = join(IMPORTER, "source-sha256.json")
+        const receiptPath = join(root, "source-sha256.json")
         const blobs = new Map<string, Buffer>()
         const fetchBlob = (path: string) => {
             if (!blobs.has(path)) {
                 assert.ok(safePath(path), `unsafe source path: ${path}`)
-                const blob = hostGit("show", `${HOST_PIN}:${path}`)
+                const blob = hostGit("show", `${pin}:${path}`)
                 assert.equal(
                     gitBlobId(blob),
                     tree.get(path),
@@ -446,7 +516,7 @@ export function importerSetup(): Prepared {
         let receipt: Receipt
         if (existsSync(receiptPath)) {
             receipt = JSON.parse(readFileSync(receiptPath, "utf8")) as Receipt
-            assert.equal(receipt.commit, HOST_PIN)
+            assert.equal(receipt.commit, pin)
             assert.deepEqual(receipt.entries, ENTRIES)
             // A deleted file is re-pulled; a changed one is refused below, never repaired in place.
             for (const file of receipt.files) {
@@ -458,7 +528,7 @@ export function importerSetup(): Prepared {
             }
         } else {
             progress(
-                `discovering the import closure of ${ENTRIES.length} host entries at ${HOST_PIN.slice(0, 10)}`,
+                `discovering the import closure of ${ENTRIES.length} host entries at ${pin.slice(0, 10)}`,
             )
             const found = discover(tree, fetchBlob)
             const files = [...new Set([...MANIFESTS, ...found.files])].sort()
@@ -470,7 +540,7 @@ export function importerSetup(): Prepared {
                 if (!existsSync(target)) writeFileSync(target, bytes)
             }
             receipt = {
-                commit: HOST_PIN,
+                commit: pin,
                 entries: ENTRIES,
                 files: files.map((path) => ({
                     path,
@@ -493,8 +563,8 @@ export function importerSetup(): Prepared {
 
         // Isolated dependency install: exactly the bare packages the closure imports, at the versions the host
         // manifests declare. patchedDependencies are not applied: no patched package executes in the projection.
-        const root = JSON.parse(readFileSync(join(source, "package.json"), "utf8")) as Manifest
-        const catalog = root.workspaces?.catalog ?? {}
+        const hostRoot = JSON.parse(readFileSync(join(source, "package.json"), "utf8")) as Manifest
+        const catalog = hostRoot.workspaces?.catalog ?? {}
         const manifest = {
             name: "icm3-m3d-importer",
             private: true,
@@ -503,7 +573,7 @@ export function importerSetup(): Prepared {
                 Object.entries(receipt.externals).map(([name, entry]) => [name, entry.version]),
             ),
             overrides: Object.fromEntries(
-                Object.entries(root.overrides ?? {}).map(([name, value]) => [
+                Object.entries(hostRoot.overrides ?? {}).map(([name, value]) => [
                     name,
                     value === "catalog:" ? catalog[name] : value,
                 ]),
@@ -525,13 +595,13 @@ export function importerSetup(): Prepared {
             ["package.json", manifestBytes],
             ["tsconfig.json", aliasBytes],
         ] as const) {
-            const target = join(IMPORTER, name)
+            const target = join(root, name)
             if (existsSync(target))
                 assert.equal(readFileSync(target, "utf8"), bytes, `${name} drifted`)
             else writeFileSync(target, bytes)
         }
-        const env = importerEnv()
-        const installed = join(IMPORTER, "install-complete.json")
+        const env = importerEnv(root)
+        const installed = join(root, "install-complete.json")
         const stamp =
             JSON.stringify({ bun: BUN_VERSION, manifestSha256: sha(manifestBytes) }) + "\n"
         if (!existsSync(installed) || readFileSync(installed, "utf8") !== stamp) {
@@ -539,7 +609,7 @@ export function importerSetup(): Prepared {
                 execFileSync(BUN, ["--version"], { env, encoding: "utf8" }).trim(),
                 BUN_VERSION,
             )
-            rmSync(join(IMPORTER, "node_modules"), { recursive: true, force: true })
+            rmSync(join(root, "node_modules"), { recursive: true, force: true })
             progress(
                 `bun install of ${Object.keys(manifest.dependencies).length} packages (network, once)`,
             )
@@ -547,19 +617,23 @@ export function importerSetup(): Prepared {
                 BUN,
                 ["install", "--ignore-scripts", "--backend=copyfile", "--no-env-file"],
                 {
-                    cwd: IMPORTER,
+                    cwd: root,
                     env,
                     stdio: ["ignore", 2, 2],
                     timeout: 10 * 60 * 1000,
                 },
             )
             // Only the download cache; node_modules holds the copied packages (and is outside the backups).
-            rmSync(join(IMPORTER, "install-cache"), { recursive: true, force: true })
+            rmSync(join(root, "install-cache"), { recursive: true, force: true })
             writeFileSync(installed, stamp)
         }
-        return { env, source, receipt }
+        return { pin, root, env, source, receipt }
     })
 }
+
+/** A prepared importer, or the host commit-ish to prepare one for (undefined: the default pin). */
+export type HostRef = Prepared | string | undefined
+const prepare = (host: HostRef): Prepared => (typeof host === "object" ? host : importerSetup(host))
 
 // --- the child ---------------------------------------------------------------------------------------------
 
@@ -617,7 +691,7 @@ function childProgram(prepared: Prepared) {
             legacy: url("packages/schema/src/session-legacy.ts"),
         },
         source: prepared.source,
-        nodeModulesUrl: pathToFileURL(join(IMPORTER, "node_modules")).href.toLowerCase(),
+        nodeModulesUrl: pathToFileURL(join(prepared.root, "node_modules")).href.toLowerCase(),
         specifiers: Object.values(prepared.receipt.externals).flatMap((entry) => entry.specifiers),
     }
     // String.raw: the child text is plain JavaScript without backticks or template placeholders.
@@ -737,7 +811,7 @@ function runChild(jobs: object[], prepared: Prepared): ChildOutput {
             BUN,
             ["--no-env-file", "--no-install", "--eval", childProgram(prepared)],
             {
-                cwd: IMPORTER,
+                cwd: prepared.root,
                 env: prepared.env,
                 input: JSON.stringify({ jobs }),
                 encoding: "utf8",
@@ -770,16 +844,16 @@ function runChild(jobs: object[], prepared: Prepared): ChildOutput {
             else if (/\.(db|sqlite3?)(-wal|-shm)?$/i.test(entry.name)) databases.push(path)
         }
     }
-    walk(join(IMPORTER, "runtime"))
+    walk(join(prepared.root, "runtime"))
     assert.deepEqual(databases, [], "the projection must not create a database")
     return output
 }
 
-/** Project v1 rows through the real importer and Core's row decode. One child serves the whole batch. */
-export function projectV1(
-    jobs: readonly ProjectionJob[],
-    prepared = importerSetup(),
-): ProjectionResult[] {
+/**
+ * Project v1 rows through the real importer and Core's row decode. One child serves the whole batch. `host` is
+ * a prepared importer (`importerSetup(...)`) or the host commit-ish to project at; absent, the default a801 pin.
+ */
+export function projectV1(jobs: readonly ProjectionJob[], host?: HostRef): ProjectionResult[] {
     const output = runChild(
         jobs.map((job) => ({
             kind: "project",
@@ -788,25 +862,25 @@ export function projectV1(
             messages: job.rows.message,
             parts: job.rows.part,
         })),
-        prepared,
+        prepare(host),
     )
     return output.results as ProjectionResult[]
 }
 
 /** What each tripwire (network fetch, process spawn) answered when the child attempted it. */
-export function probeTripwires(prepared = importerSetup()): Record<string, string> {
-    const [result] = runChild([{ kind: "tripwire", name: "tripwire" }], prepared).results
+export function probeTripwires(host?: HostRef): Record<string, string> {
+    const [result] = runChild([{ kind: "tripwire", name: "tripwire" }], prepare(host)).results
     return (result as unknown as { tripwires: Record<string, string> }).tripwires
 }
 
 /** Run stored v2 rows (already in the importer's output form) through only Core's read decode. */
 export function decodeStored(
     batches: readonly { name: string; rows: StoredMessageRow[] }[],
-    prepared = importerSetup(),
+    host?: HostRef,
 ): DecodeResult[] {
     return runChild(
         batches.map((batch) => ({ kind: "decode", ...batch })),
-        prepared,
+        prepare(host),
     ).results as DecodeResult[]
 }
 
@@ -863,8 +937,8 @@ export function readV1Fixture(path: string) {
     return { fixture, bytes }
 }
 
-/** <root>/v1/<name>.json -> <root>/v2/<name>.v2.json */
-export function v2PathFor(v1Path: string) {
+/** <root>/v1/<name>.json -> <root>/v2/<name>.v2.json (default pin) or <root>/v2-<pin8>/<name>.v2.json */
+export function v2PathFor(v1Path: string, pin: string = HOST_PIN) {
     const absolute = resolve(v1Path)
     assert.equal(
         basename(dirname(absolute)),
@@ -872,15 +946,24 @@ export function v2PathFor(v1Path: string) {
         `${v1Path}: a v1 fixture lives in a directory named v1`,
     )
     assert.match(absolute, /\.json$/)
-    return join(dirname(dirname(absolute)), "v2", basename(absolute).replace(/\.json$/, ".v2.json"))
+    return join(
+        dirname(dirname(absolute)),
+        v2DirName(pin),
+        basename(absolute).replace(/\.json$/, ".v2.json"),
+    )
 }
 
-export function buildV2(v1Path: string, bytes: Buffer, result: ProjectionResult): V2File {
+export function buildV2(
+    v1Path: string,
+    bytes: Buffer,
+    result: ProjectionResult,
+    pin: string = HOST_PIN,
+): V2File {
     return {
         format: V2_FORMAT,
         source: `v1/${basename(v1Path)}`,
         sourceSha256: sha(bytes),
-        host: HOST_PIN,
+        host: pin,
         rows: result.rows,
         importer: result.importer,
     }
@@ -898,10 +981,15 @@ const jsonFilesIn = (inputs: readonly string[], suffix: RegExp) =>
             : [path]
     })
 
-export function writeV2(inputs: readonly string[], prepared = importerSetup()) {
+/**
+ * Write the v2 files of v1 fixtures projected at one host: `<root>/v2/` for the default pin, `<root>/v2-<pin8>/`
+ * for another, each file recording the full host SHA. `host` is a prepared importer or a host commit-ish.
+ */
+export function writeV2(inputs: readonly string[], host?: HostRef) {
     const files = jsonFilesIn(inputs, /\.json$/).filter((path) => !/\.v2\.json$/.test(path))
     assert.ok(files.length > 0, "no v1 fixture files to project")
     const loaded = files.map((path) => ({ path, ...readV1Fixture(path) }))
+    const prepared = prepare(host)
     const results = projectV1(
         loaded.map(({ fixture }) => ({
             name: fixture.scenario,
@@ -911,55 +999,115 @@ export function writeV2(inputs: readonly string[], prepared = importerSetup()) {
         prepared,
     )
     return loaded.map(({ path, bytes }, index) => {
-        const out = v2PathFor(path)
+        const out = v2PathFor(path, prepared.pin)
         mkdirSync(dirname(out), { recursive: true })
-        writeFileSync(out, serializeV2(buildV2(path, bytes, results[index])))
+        writeFileSync(out, serializeV2(buildV2(path, bytes, results[index], prepared.pin)))
         return {
             v1: path,
             v2: out,
+            host: prepared.pin,
             rows: results[index].rows.length,
             normalized: results[index].normalized,
         }
     })
 }
 
-export function checkV2(inputs: readonly string[], prepared = importerSetup()) {
+/**
+ * Re-project every v2 file against the host RECORDED in it (one setup and one child per distinct host) and
+ * require the file to be byte-identical, to sit where its host and source place it, and to name its source's
+ * SHA-256. An explicit `host` is an assertion: a file recorded for another host fails instead of being
+ * re-projected. A recorded host that is not a full SHA, or not a commit of the host repository, fails.
+ */
+export function checkV2(inputs: readonly string[], host?: HostRef) {
     const files = jsonFilesIn(inputs, /\.v2\.json$/)
-    const loaded = files.map((path) => {
+    const expected =
+        host === undefined ? undefined : typeof host === "object" ? host.pin : resolveHost(host)
+    const failures: string[] = []
+    type Loaded = {
+        path: string
+        committed: string
+        file: V2File
+        v1: string
+        fixture: V1Fixture
+        bytes: Buffer
+    }
+    const byHost = new Map<string, Loaded[]>()
+    for (const path of files) {
         const committed = readFileSync(path, "utf8")
         const file = JSON.parse(committed) as V2File
         assert.equal(file.format, V2_FORMAT, `${path}: not a v2 rows file`)
         assert.match(file.source, /^v1\/[^/\\]+\.json$/, `${path}: source must be v1/<name>.json`)
+        if (typeof file.host !== "string" || !FULL_SHA.test(file.host)) {
+            failures.push(`${path}: host must be a full 40-hex commit SHA, found ${file.host}`)
+            continue
+        }
+        if (expected !== undefined && file.host !== expected) {
+            failures.push(`${path}: written for host ${file.host}, not ${expected}`)
+            continue
+        }
         const v1 = join(dirname(dirname(path)), file.source)
-        assert.equal(v2PathFor(v1), resolve(path), `${path}: name does not follow its source`)
-        return { path, committed, file, v1, ...readV1Fixture(v1) }
-    })
-    const results = projectV1(
-        loaded.map(({ fixture }) => ({
-            name: fixture.scenario,
-            session: fixture.session,
-            rows: fixture.rows,
-        })),
-        prepared,
-    )
-    const failures: string[] = []
-    loaded.forEach(({ path, committed, file, v1, bytes }, index) => {
-        if (file.host !== HOST_PIN)
-            failures.push(`${path}: written for host ${file.host}, not ${HOST_PIN}`)
-        if (file.sourceSha256 !== sha(bytes))
-            failures.push(`${path}: sourceSha256 does not match ${v1}`)
-        if (serializeV2(buildV2(v1, bytes, results[index])) !== committed)
-            failures.push(`${path}: re-projection is not byte-identical`)
-    })
+        const placed = v2PathFor(v1, file.host)
+        if (placed !== resolve(path)) {
+            failures.push(`${path}: a file written for host ${file.host} belongs at ${placed}`)
+            continue
+        }
+        const group = byHost.get(file.host) ?? []
+        group.push({ path, committed, file, v1, ...readV1Fixture(v1) })
+        byHost.set(file.host, group)
+    }
+    for (const [pin, group] of byHost) {
+        if (tryResolveHost(pin) !== pin) {
+            for (const { path } of group)
+                failures.push(`${path}: host ${pin} is not a commit of ${HOST}`)
+            continue
+        }
+        const prepared = typeof host === "object" ? host : importerSetup(pin)
+        const results = projectV1(
+            group.map(({ fixture }) => ({
+                name: fixture.scenario,
+                session: fixture.session,
+                rows: fixture.rows,
+            })),
+            prepared,
+        )
+        group.forEach(({ path, committed, file, v1, bytes }, index) => {
+            if (file.sourceSha256 !== sha(bytes))
+                failures.push(`${path}: sourceSha256 does not match ${v1}`)
+            if (serializeV2(buildV2(v1, bytes, results[index], pin)) !== committed)
+                failures.push(`${path}: re-projection is not byte-identical`)
+        })
+    }
     return { checked: files.length, failures }
 }
 
 // --- CLI ---------------------------------------------------------------------------------------------------
 
+const USAGE =
+    "usage: --setup [--host C] | --write [--host C] <v1 files|dirs...> | --check [--host C] [v2 files|dirs...]"
+
 function main(argv: string[]) {
-    const [mode, ...rest] = argv
+    // `--host <commit>` / `--host=<commit>` may appear anywhere among the arguments.
+    const args: string[] = []
+    let host: string | undefined
+    for (let index = 0; index < argv.length; index++) {
+        const arg = argv[index]
+        if (arg !== "--host" && !arg.startsWith("--host=")) {
+            args.push(arg)
+            continue
+        }
+        const value = arg === "--host" ? argv[++index] : arg.slice("--host=".length)
+        if (host !== undefined || !value || value.startsWith("-")) {
+            console.error(
+                `${host !== undefined ? "--host given twice" : "--host needs a commit"}\n${USAGE}`,
+            )
+            process.exitCode = 2
+            return
+        }
+        host = value
+    }
+    const [mode, ...rest] = args
     if (mode === "--setup") {
-        const prepared = importerSetup()
+        const prepared = importerSetup(host)
         console.log(
             JSON.stringify({
                 commit: prepared.receipt.commit,
@@ -970,11 +1118,11 @@ function main(argv: string[]) {
                         entry.version,
                     ]),
                 ),
-                receipt: join(IMPORTER, "source-sha256.json"),
+                receipt: join(prepared.root, "source-sha256.json"),
             }),
         )
     } else if (mode === "--write") {
-        for (const item of writeV2(rest)) {
+        for (const item of writeV2(rest, host)) {
             console.log(
                 `${item.v2}: ${item.rows} rows` +
                     (item.normalized.length
@@ -985,17 +1133,25 @@ function main(argv: string[]) {
                 console.log(`  ${row.id} [${row.type}] ${row.differences.join("; ")}`)
         }
     } else if (mode === "--check") {
-        const defaults = join(FIXTURES, "v2")
-        if (rest.length === 0 && !existsSync(defaults)) {
-            console.log(`0 v2 file(s) checked (${defaults} does not exist yet)`)
-            return
+        let inputs = rest
+        if (inputs.length === 0) {
+            // No paths: every committed v2 directory, or only the one the --host selects.
+            const wanted = host === undefined ? undefined : v2DirName(resolveHost(host))
+            const dirs = v2Dirs().filter((dir) => wanted === undefined || basename(dir) === wanted)
+            if (dirs.length === 0) {
+                console.log(
+                    `0 v2 file(s) checked (${join(FIXTURES, wanted ?? "v2")} does not exist yet)`,
+                )
+                return
+            }
+            inputs = dirs
         }
-        const { checked, failures } = checkV2(rest.length ? rest : [defaults])
+        const { checked, failures } = checkV2(inputs, host)
         for (const failure of failures) console.error(failure)
         console.log(`${checked} v2 file(s) checked, ${failures.length} failure(s)`)
         if (failures.length) process.exitCode = 1
     } else {
-        console.error("usage: --setup | --write <v1 files|dirs...> | --check [v2 files|dirs...]")
+        console.error(USAGE)
         process.exitCode = 2
     }
 }
