@@ -613,6 +613,6 @@
     "activeManagedOutputs": {
       "toolu_000403s15v1fx": "journal-prune"
     },
-    "notes": "S15 v6-mixed: S14's v6 history upgraded by the pin, then a current application consuming both v6 blocks. S14's v6 history (b1 consumed by b2, b3; real v6 tools at a69608d2), upgraded by the pin's loader and re-saved; the session then resumed on the pin. Its application (staged in msg_v1fx_s15_0019, executed in msg_v1fx_s15_0020) compresses b3..msg_v1fx_s15_0017 carrying (b3) into b4, a current exact record that consumes the v6 block b3 and inherits its omission, and prunes b2, a current block-removal of the v6 block b2 (which consumed b1). Reverting from msg_v1fx_s15_0019 restores b2 and b3."
+    "notes": "S15 v6-mixed: S14's v6 history upgraded by the pin, then a current application consuming one v6 block and removing the other. S14's v6 history (b1 consumed by b2, b3; real v6 tools at a69608d2), upgraded by the pin's loader and re-saved; the session then resumed on the pin. Its application (staged in msg_v1fx_s15_0019, executed in msg_v1fx_s15_0020) compresses b3..msg_v1fx_s15_0017 carrying (b3) into b4, a current exact record that consumes the v6 block b3 and inherits its omission, and prunes b2, a current block-removal of the v6 block b2 (which consumed b1). Reverting from msg_v1fx_s15_0019 restores b2 and b3."
   }
 }

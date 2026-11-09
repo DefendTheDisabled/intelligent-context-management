@@ -21,6 +21,7 @@ import {
     releasePinnedV1At,
     type PinnedV1AtEngine,
 } from "../../instruments/icm3-pinned-v1-at"
+import { makePreCutoverOutputSidecar } from "../../output-authority-fixtures"
 
 export const FIXTURE_DIR = dirname(fileURLToPath(import.meta.url))
 export const V1_DIR = join(FIXTURE_DIR, "v1")
@@ -1799,7 +1800,7 @@ const SCENARIOS: Scenario[] = [
     {
         name: "v6-mixed",
         tag: "s15",
-        title: "S15 v6-mixed: S14's v6 history upgraded by the pin, then a current application consuming both v6 blocks",
+        title: "S15 v6-mixed: S14's v6 history upgraded by the pin, then a current application consuming one v6 block and removing the other",
         pins: V7_PINS,
         async build(v1, t) {
             const v6 = await historicalV6(t)
@@ -2159,7 +2160,8 @@ async function frozenV6Preserve(v6: Awaited<ReturnType<typeof historicalV6>>) {
     file.manage.revisions[v6.heldSibling.callID] = [
         { source: "compress-induced", representation: { kind: "prune" }, commit: b1.commit, authoredKey: b1.authoredKey },
     ]
-    file.manage.toolIds.push(v6.heldSibling.callID)
+    // The old writer's flat folding already lists the held sibling; b3's preserved read is not folded.
+    assert.ok((file.manage.toolIds as string[]).includes(v6.heldSibling.callID), "the v6 writer folded the held sibling")
     Object.assign(b3, {
         removableMessageIds: [v6.w2],
         omittedMessageIds: [v6.w2],
@@ -2169,7 +2171,9 @@ async function frozenV6Preserve(v6: Awaited<ReturnType<typeof historicalV6>>) {
         preserveEvidence: [{ callId: w1Read, parentMessageId: v6.w1, reason: "authored-preserve" }],
     })
     b3.recordIntegrityFingerprint = engine.recomputeRecordIntegrity(b3)
-    file.manage.toolIds = (file.manage.toolIds as string[]).filter((id) => id !== w1Read)
+    file.manage.toolIds = makePreCutoverOutputSidecar({
+        toolIds: (file.manage.toolIds as string[]).filter((id) => id !== w1Read),
+    }).manage!.toolIds
     for (const summary of file.compressSummaries ?? [])
         if (summary.blockId === 3) summary.anchorMessageId = v6.w2
     return { sidecar: JSON.stringify(file, null, 2), w1Read }

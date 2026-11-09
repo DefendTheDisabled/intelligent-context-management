@@ -5,7 +5,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { describe, it } from "node:test"
+import { after, describe, it } from "node:test"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
@@ -16,6 +16,14 @@ import { v1FilterCompacted, v1RawFromRows } from "../lib/v1-import/raw"
 import { buildRawMessageIndex } from "../lib/messages/active-representation"
 import { computeHistoricalV6RecordIntegrity } from "../lib/state/output-authority-historical-v6"
 import { computeCandidateRecordIntegrity } from "../lib/state/fingerprints"
+import * as lifetime from "./v1-import-lifetime-helpers"
+import { releaseClock } from "./fixtures/v1-import/generate-v1"
+import { releasePinnedV1At } from "./instruments/icm3-pinned-v1-at"
+
+after(() => {
+    releaseClock()
+    releasePinnedV1At()
+})
 
 const ROOT = join(import.meta.dirname, "fixtures", "v1-import")
 const registry = await createV1ImportCounterRegistry()
@@ -108,6 +116,36 @@ describe("v1 converter: historical v6 exact records", () => {
         assert.equal(packet.residuals.find((r) => r.code === "historical-v6-converted")?.count, 3)
         assert.equal(packet.residuals.some((r) => r.kind === "loss"), false)
     })
+
+    // Lifetimes: a converted v6 record keeps its own author group, so a revert removes exactly
+    // what v1 stops presenting after the same revert (the pin's restore over the truncated history).
+    for (const pin of ["d2d3d133", "54e39f49", "92e6c4f4"] as const)
+        it(`v6-records.${pin}: a revert between the two v6 applications presents what v1 presents after it`, async () => {
+            const { source, rows } = lifetime.fixture(`v6-records.${pin}`)
+            const r = await lifetime.importSource(source, rows)
+            lifetime.accepted(r.report)
+            const id = (n: string) => `msg_v1fx_s14_${n}`
+            const authors = r.batch.groups.map((group: any) => group.author.messageID)
+            assert.ok(authors.includes(id("0008")) && authors.includes(id("0014")), "each v6 application is its own group, authored by its execute")
+            assert.deepEqual(await lifetime.presented(r.fake, r.sessionID), await lifetime.v1Presents(source), "unreverted import presents v1")
+            await r.fake.drive.revert(await lifetime.seqOf(r.fake, r.sessionID, id("0013")))
+            const v1 = await lifetime.v1Presents(source, await lifetime.survivingV1Ids(r.fake, r.sessionID, r.packet), lifetime.aliasOf(r.packet))
+            assert.deepEqual(await lifetime.presented(r.fake, r.sessionID), v1)
+            assert.deepEqual(v1.active, [1], "v1 presents b1 again once b2 is undone")
+            assert.notDeepEqual(v1, await lifetime.v1Presents(source))
+        })
+
+    for (const [revertAt, active] of [["0019", [2, 3]], ["0013", [1]]] as const)
+        it(`v6-mixed.92e6c4f4: a revert from ${revertAt} presents what v1 presents after it (blocks ${active.join(", ")})`, async () => {
+            const { source, rows } = lifetime.fixture("v6-mixed.92e6c4f4")
+            const r = await lifetime.importSource(source, rows)
+            lifetime.accepted(r.report)
+            assert.deepEqual(await lifetime.presented(r.fake, r.sessionID), await lifetime.v1Presents(source), "unreverted import presents v1")
+            await r.fake.drive.revert(await lifetime.seqOf(r.fake, r.sessionID, `msg_v1fx_s15_${revertAt}`))
+            const v1 = await lifetime.v1Presents(source, await lifetime.survivingV1Ids(r.fake, r.sessionID, r.packet), lifetime.aliasOf(r.packet))
+            assert.deepEqual(await lifetime.presented(r.fake, r.sessionID), v1)
+            assert.deepEqual(v1.active, [...active])
+        })
 
     it("the importer refuses a packet that still carries a frozen v6 record", async () => {
         const v1 = fixture(NAME)
