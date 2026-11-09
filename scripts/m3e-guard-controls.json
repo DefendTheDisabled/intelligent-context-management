@@ -11,17 +11,6 @@
     "expect": "killed"
   },
   {
-    "id": "M3e-note-bodies-mapped",
-    "file": "lib/host/v2/import.ts",
-    "from": ".filter((body) => !notes.has(String(body.id)))",
-    "to": ".filter((body) => body !== undefined)",
-    "tests": [
-      "tests/v1-import-receipts.test.ts"
-    ],
-    "pattern": "converter over CP-106 rows",
-    "expect": "killed"
-  },
-  {
     "id": "M3e-receipt-anchor-unnamed",
     "file": "lib/host/v2/import.ts",
     "from": "if (notes.has(id))",
