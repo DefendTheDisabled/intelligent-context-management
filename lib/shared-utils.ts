@@ -29,10 +29,13 @@ export const isDeepSeekFamilyRoute = (identity: RouteIdentity): boolean => {
  * - `separate`: the output budget does not come out of the input window. Gemini 3 and 2.5 on `google`
  *   (Gemini API "Long context": separate 1M input and 64K output budgets). ICM states this in its
  *   `project` answer (`separateOutputBudget`, Q-AX), so Core fits the reply without subtracting input
- *   and the route needs no reply-room reserve. PREMISE, ASSUMED rather than established for every
- *   `google` route: Google's first-party documentation describes its own Gemini API. That Antigravity's
- *   `antigravity-gemini-3.8-flash-high` accepts a full input window plus the full requested output is
- *   taken from it, not confirmed; only a real-account probe could confirm it.
+ *   and the route needs no reply-room reserve, except on Antigravity: Google's first-party
+ *   documentation describes its own Gemini API, and that Antigravity's `antigravity-gemini-3.8-*`
+ *   accepts a full input window plus the full requested output is ASSUMED, not established. If it
+ *   did not, every request above about the window minus 65,536 plus the late floor's 16K would fail
+ *   its turn (one late round withholds about 16K; the retry asks the full reply again). So an
+ *   Antigravity route makes no claim and keeps R-118's reserve until the premise is established
+ *   (director decision, option (a)).
  * - `unknown`: none of these is established, including Claude or Gemini reached through another
  *   provider's route. Treated as `strict`/`separate`, the conservative case: ICM then keeps the whole
  *   reference reply at its boundary whatever the provider does.
@@ -47,7 +50,13 @@ export type ReplyRoomFamily = "lenient" | "strict" | "separate" | "unknown"
  * ICM's. If the provider in fact counts the reply against the input window, a request whose figure is
  * above about the window minus the requested output is rejected (see `replyRoomFamily`'s premise).
  */
-export const separateOutputBudget = (identity: RouteIdentity): boolean => replyRoomFamily(identity) === "separate"
+export const separateOutputBudget = (identity: RouteIdentity): boolean =>
+    replyRoomFamily(identity) === "separate" && !isAntigravityRoute(identity)
+
+/** A model reached through Antigravity, named so in its model or API model ID (`antigravity-gemini-3.8-flash-high`). */
+const ANTIGRAVITY = /(?:^|[./_-])antigravity-/i
+const isAntigravityRoute = (identity: RouteIdentity): boolean =>
+    !!identity && (ANTIGRAVITY.test(identity.modelId) || ANTIGRAVITY.test(identity.apiModelId ?? ""))
 
 /** A Claude model ID's version: v1's parse (acf-main `provider/transform.ts` `anthropicModernAdaptive`). */
 const claudeVersion = (id: string): { major: number; minor: number } | null => {
@@ -103,7 +112,7 @@ export const referenceReply = (output: number | undefined): number =>
  * reference reply (`REPLY_ROOM_REFERENCE_OUTPUT`). On a `lenient` route the provider ends the reply at
  * the window, so v1's request left min(reply, context − window) at its boundary `window` (the input
  * limit, else the context). On every other route the whole `reply` is kept: a `separate` budget gives
- * it at any input (with Q-AX Core fits it whatever the input, so `replyRoomReserve` needs none), and
+ * it at any input (where ICM states it, Q-AX, Core fits it whatever the input and `replyRoomReserve` needs none), and
  * on a `strict` route it is the reserve v1's DeepSeek floor (655efe00) adopts.
  * The catalog output counts when it is below 32,000, since Core never requests more than that.
  */
@@ -134,12 +143,13 @@ export const referenceReplyRoom = (
  * reference exceeds 1,024 then binds, at the same line. The reserve is that room plus Core's 1%
  * headroom, context − S.
  *
- * A `separate` route needs no reserve at any output (null): ICM states the separate budget in its
- * `project` answer (Q-AX), and Core then fits the requested output without subtracting input, so the
- * line stays at the window, input limit first.
+ * A `separate` route whose budget ICM states in its `project` answer (`separateClaimed`, Q-AX) needs
+ * no reserve at any output (null): Core then fits the requested output without subtracting input, so
+ * the line stays at the window, input limit first. Unclaimed (Antigravity), it keeps R-118's reserve
+ * below: the whole reference reply plus Core's headroom.
  *
  * Where the reference reply is 1,024 or less, Core asks for all of it at every figure, so the fitted
- * reply never falls short. A `lenient` route then needs no reserve (null). A `strict`
+ * reply never falls short. A `lenient` or `separate` route then needs no reserve (null). A `strict`
  * route, and an `unknown` one, treated as strict, still need input plus the reply to fit the context,
  * so the reserve is the reply itself, with no headroom.
  *
@@ -149,14 +159,14 @@ export const referenceReplyRoom = (
  * 36,000 and 48,000. With a catalog output of 512: Claude unchanged (null); DeepSeek reserve 512.
  */
 export const replyRoomReserve = (
-    family: ReplyRoomFamily, context: number, window: number, output: number | undefined,
+    family: ReplyRoomFamily, context: number, window: number, output: number | undefined, separateClaimed = false,
 ): number | null => {
-    if (family === "separate") return null
+    if (family === "separate" && separateClaimed) return null
     const reply = referenceReply(output)
     if (reply > CORE_OUTPUT_MINIMUM)
         return referenceReplyRoom(family, context, window, output) +
             (context - Math.floor(context * (1 - CORE_WINDOW_HEADROOM)))
-    return family === "lenient" ? null : reply
+    return family === "lenient" || family === "separate" ? null : reply
 }
 
 /**
@@ -200,7 +210,7 @@ export const replyRoomCeiling = (state: SessionState): number | null => {
     const context = state.modelContextLimit
     if (context === undefined || !Number.isFinite(context) || context <= 0) return null
     const window = state.modelInputLimit && state.modelInputLimit > 0 ? state.modelInputLimit : context
-    const reserve = replyRoomReserve(replyRoomFamily(identity), context, window, state.modelOutputLimit)
+    const reserve = replyRoomReserve(replyRoomFamily(identity), context, window, state.modelOutputLimit, separateOutputBudget(identity))
     if (reserve === null) return null
     const ceiling = context - reserve
     return ceiling > 0 && ceiling < window ? ceiling : null
