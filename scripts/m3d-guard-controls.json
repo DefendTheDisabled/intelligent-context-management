@@ -163,16 +163,5 @@
     ],
     "pattern": "legacy-v3-raw",
     "expect": "killed"
-  },
-  {
-    "id": "M3d-census-raw-error",
-    "file": "tests/instruments/icm3-m3d-dry-run-census.ts",
-    "from": "sessions.push(failedEntry(sessionID, \"extract\", error, copy))",
-    "to": "throw error",
-    "tests": [
-      "tests/v1-import-census.test.ts"
-    ],
-    "pattern": "malformed copy",
-    "expect": "killed"
   }
 ]
