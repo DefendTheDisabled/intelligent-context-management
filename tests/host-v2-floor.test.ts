@@ -1559,15 +1559,27 @@ test("birth still proves a subsequently retired accepted record, but cannot rein
     assert.equal(t.slot.queueBasis, null)
 })
 
+/** The three tests below pause the floor inside its basis read. The floor gives its quotes and that read
+ * 100 ms of its own clock (floor.ts `remaining`), and the accounting checks them against its clock, so on a
+ * loaded machine the floor could run out first, answer nothing and never reach the pause: the test then
+ * hung until the 300 s timeout. Each test freezes both clocks, because budgets are not what it tests, and
+ * fails at once if the floor finishes first. */
+const frozen = () => 0
+function reachesPause(paused: Promise<void>, floor: unknown): Promise<void> {
+    return Promise.race([paused, Promise.resolve(floor).then((result) => {
+        throw new Error(`the floor finished before its paused basis read: ${JSON.stringify(result)}`)
+    })])
+}
+
 test("a superseded floor cannot publish its old offer after an admitted asynchronous basis read", async () => {
-    const t = await setup(); const op = await t.stage(); t.slot.queueBasis = null; t.slot.lastPolicyReadMs = 1
+    const t = await setup({ accountingNow: frozen }); const op = await t.stage(); t.slot.queueBasis = null; t.slot.lastPolicyReadMs = 1
     let release!: () => void, entered!: () => void
     const ready = new Promise<void>((resolve) => { entered = resolve }), wait = new Promise<void>((resolve) => { release = resolve })
     const floor = createIcmV2Floor({ ...t.accounting, readBasis: async (...args) => {
         const basis = await t.accounting.readBasis(...args); entered(); await wait; return basis
-    }, context: t.core.domain, getSlot: () => t.slot, config: t.c, logger: { debug() {}, info() {} } as any })
+    }, context: t.core.domain, getSlot: () => t.slot, config: t.c, logger: { debug() {}, info() {} } as any, now: frozen })
     const pending = floor.floor(await t.inputFor())
-    await ready; await t.project("new_preparation", 1); release()
+    await reachesPause(ready, pending); await t.project("new_preparation", 1); release()
     assert.deepEqual(await pending, {})
     assert.equal(t.slot.policy!.stagedOps[0], op)
     assert.equal(floor.facts(SESSION), undefined)
@@ -1796,10 +1808,10 @@ test("F3B the underlying stale policy-view read cannot overwrite newer warm stat
         return view
     } }
     const logger = { debug() {}, info() {}, warn() {} } as any
-    const accounting = createIcmV2Accounting({ context, getSlot: () => t.slot, config: t.c, logger })
+    const accounting = createIcmV2Accounting({ context, getSlot: () => t.slot, config: t.c, logger, now: frozen })
     await accounting.preRender(t.f()); await accounting.project({ ...t.f(), assistantMessageID: id("next"), attempt: 0, ...await t.shown() })
-    const floor = createIcmV2Floor({ ...accounting, context, getSlot: () => t.slot, config: t.c, logger })
-    const old = floor.floor(await t.inputFor()); await ready
+    const floor = createIcmV2Floor({ ...accounting, context, getSlot: () => t.slot, config: t.c, logger, now: frozen })
+    const old = floor.floor(await t.inputFor()); await reachesPause(ready, old)
     const changed = await commitIcmV2StateRebased(t.core.domain, SESSION, { base: t.f().revision,
         author: { kind: "preparation" }, state: { ...t.slot.ownerState, checkpointEpoch: 99 },
         rebase: ({ state }) => ({ ...state, checkpointEpoch: 99 }) })
@@ -1834,7 +1846,7 @@ test("F3B a same-head superseded basis read cannot overwrite the next genuine pr
         return view
     } }
     const logger = { debug() {}, info() {}, warn() {} } as any
-    const accounting = createIcmV2Accounting({ context, getSlot: () => t.slot, config: t.c, logger })
+    const accounting = createIcmV2Accounting({ context, getSlot: () => t.slot, config: t.c, logger, now: frozen })
     await accounting.preRender(t.f()); await accounting.project({ ...t.f(), assistantMessageID: id("next"), attempt: 0, ...await t.shown() })
     const admitted = await accounting.readBasis(t.slot, 10_000)
     assert.ok(admitted, "the unpaused reader must admit an actual basis before testing its publication fence")
@@ -1842,9 +1854,11 @@ test("F3B a same-head superseded basis read cannot overwrite the next genuine pr
     assert.equal(t.slot.queueBasis, admitted)
     assert.equal(t.slot.policy!.outputAuthority, admitted.policyGraph.graph)
     const head = admitted.revision, oldRequest = accounting.request(t.slot)!
-    t.slot.queueBasis = null; pause = true
-    const floor = createIcmV2Floor({ ...accounting, context, getSlot: () => t.slot, config: t.c, logger })
-    const old = floor.floor(await t.inputFor()); await ready
+    // The admitted read recorded its wall-clock cost; a loaded machine could make that exceed the floor's
+    // budget and skip the read this test pauses. Its cost is not under test, as in the two tests above.
+    t.slot.queueBasis = null; pause = true; t.slot.lastPolicyReadMs = 1
+    const floor = createIcmV2Floor({ ...accounting, context, getSlot: () => t.slot, config: t.c, logger, now: frozen })
+    const old = floor.floor(await t.inputFor()); await reachesPause(ready, old)
     t.core.drive.append({ seq: 6, message: decodeRow({ id: id("same_head_shell"), type: "synthetic", time: { created: 600 },
         text: 'The following shell command was executed by the user:\n<shell id="same-head" state="completed" command="echo hi">\nnew output\n</shell>',
         metadata: { source: "shell", shellID: "same-head", state: "completed" } }) })
