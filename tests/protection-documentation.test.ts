@@ -20,7 +20,9 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
                 "| `/icm sweep` | Prune all tool outputs since the last user message. Optional count: `/icm sweep 10` prunes the last 10. Honors `commands.protectedTools`, `protectedFilePatterns`, `protectedUserMessages`, and step protection. Known bodyless or nonterminal outputs are skipped as inoperable; missing protection metadata is reported separately as unknown. Each output counts under its first matching skip category |",
             ),
         )
-        assert.ok(source.includes("| `/icm stats` | Active managed tool-output and currently omitted-message counts, separately from cumulative managed-token estimates. Saved-session counts sum only readable histories with available host raw; excluded sessions are reported and contribute to none of the totals |"))
+        // ICM 3.x (M3f review F-4): v2 passes loadAllTime: null (lib/hooks.ts), so /icm stats has no saved-session total.
+        assert.ok(source.includes("| `/icm stats` | This session's figures: cumulative tokens managed (an estimate), active managed tool outputs, messages omitted now, and when management last ran. On OpenCode 2.x there is no saved-session total: each session keeps its counters in its own Core state |"))
+        assert.doesNotMatch(source, /Saved-session counts sum only readable histories/)
     })
 
     it("documents replacement lists, the protect-a-tool example, per-relation parity, and additive file patterns", () => {

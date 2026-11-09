@@ -98,7 +98,7 @@ ICM shares DCP's tools but replaces its automatic strategies with deliberate, in
 | **Philosophy** | Context as overhead to minimize | Context as cognitive architecture to refine |
 | **Management triggers** | Nudge counter (fires frequently) | Management phases: capacity, assessment checkpoints, or the agent's own choice |
 | **Reminders** | Nudge every ~10 tool calls | No nudges; checkpoints after a set amount of accumulated work (optimize, compact) |
-| **System prompt** | Present when active | Static from turn 1 (zero system-tier cache invalidation) |
+| **System prompt** | Present when active | Present from turn 1 and fixed for the mode, so it stays in the cacheable prefix |
 | **Cache awareness** | Not designed for cache economics | Optimized for Anthropic prompt cache (cache.read is free on MAX) |
 | **Mode system** | Single behavior | Selectable modes that differ in when management opens |
 | **Management style** | Prescriptive (mandatory triggers) | Judgment-based (no mandatory triggers or schedules) |
@@ -113,7 +113,7 @@ Some features need a further OpenCode change. Without one, the rest of ICM still
 |---|---|---|
 | Instruction refresh (`refreshInstructions` on `execute-management`) | OpenCode acf-main-v2 at or after `42a5a07612` (CP-ocp-094 `session.refreshInstructions`) | Without this OpenCode patch, instruction changes keep arriving as separate updates and agents cannot consolidate them. |
 | Management receipts, `/icm` output and ICM's warnings kept in chat | Sessions with `session.note` (CP-ocp-097 Q-AT user-only notes) | They appear as toasts and dialogs, and ICM says once per activation: "This OpenCode build cannot keep ICM receipts in chat, so they appear as toasts and dialogs. Update OpenCode to keep them in chat." |
-| Resuming a v1 session (`/icm import`) | OpenCode's own v1 session importer, which brings the session into OpenCode 2.x first | Start a fresh session. |
+| Resuming a v1 session (`/icm import`) | OpenCode's own v1 session importer, which brings the session into OpenCode 2.x first; the pair is not yet qualified on a real host | Start a fresh session. |
 
 **Bun.** OpenCode runs ICM under Bun. The packet loads and passes its checks under Bun 1.3.14. Building it needs Bun 1.4.2 or later, because Bun 1.3.14's parser rejects TypeScript syntax ICM's source uses; `scripts/v2/build.ts` stops with a message naming both versions.
 
@@ -193,7 +193,9 @@ Without the supported context API, ICM reports that it needs the Part 2 context 
 
 ### Resuming v1 sessions
 
-An unfinished session from a recent ICM 2.x build (OpenCode v1) can continue under ICM 3.x with its management intact. The supported window is ICM's state format 7, written by the builds of October 3 to November 8, 2026. Older sessions are not converted; start a fresh session instead.
+An unfinished session from a recent ICM 2.x build (OpenCode v1) can continue under ICM 3.x with its management intact. What is tested is ICM's state format 7 as written by the builds from October 3, 2026 (12:40 CDT, CP-ctx-068) to November 8. An older state file still converts, best effort, through v1's own loader, and the report labels it so.
+
+**Convert before ICM writes to the session.** Run the import in the imported session before sending anything there. Once ICM has written its own state to a session, `/icm import` refuses it, and nothing clears that state for a retry; continue that work in a fresh session.
 
 1. Bring the session into OpenCode 2.x with OpenCode's own v1 importer.
 2. Extract ICM's v1 state into a packet:
@@ -207,7 +209,7 @@ An unfinished session from a recent ICM 2.x build (OpenCode v1) can continue und
 
 Both commands default to `<XDG data home>/opencode/storage/plugin/icm/v1-import/<session>.json`. If OpenCode 2.x runs with a different data home from the one the extractor used, pass the packet path to `/icm import`.
 
-A session with no ICM state file imports its message labels only, so `msgNNNN` references keep their v1 numbering. The report numbers each loss: for example, a Task callback region that cannot be re-identified shows its raw text again, and a token anchor that does not revalidate starts accounting afresh. Read them before applying; `--apply` accepts them for that session. A refused import leaves the session unconverted. The converter has not yet been qualified against a real OpenCode 2.x host.
+A session with no ICM state file imports its message labels only, so `msgNNNN` references keep their v1 numbering. The report numbers each loss: for example, a Task callback region that cannot be re-identified shows its raw text again, and a token anchor that does not revalidate starts accounting afresh. Read them before applying; `--apply` accepts them for that session. A refused import leaves the session unconverted. The converter has not yet been qualified against a real OpenCode 2.x host, together with OpenCode's importer.
 
 ### Linux
 
@@ -230,24 +232,9 @@ of the optional template.
 
 ### For Development / Local Testing
 
-Clone the repo and link locally:
+Build and verify the packet as described under *Building and installing the packet*, and point the **global** entry at your checkout's `packet/v2` once paired-Core qualification and deployment are authorized. After a source change, rebuild and reverify it, then restart OpenCode.
 
-```bash
-cd intelligent-context-management
-npm ci --ignore-scripts --legacy-peer-deps
-npm run build
-```
-
-After the paired-Core qualification and deployment authorization, reference an explicit absolute local path in the **global** configuration:
-
-```jsonc
-// GLOBAL opencode.jsonc
-{
-    "plugins": ["file:///absolute/path/to/intelligent-context-management"]
-}
-```
-
-This loads the unbundled `dist/` build through the checkout's `package.json`, with the checkout's `node_modules`. The packet above is the self-contained form `verify-packet.ts` checks.
+The checkout root is not an installable ICM 3.x plugin, although its `package.json` names `dist/server.js`. The server finds `icm-cmd` and its shim beside itself (`./cli.js`, `./bin/`), which only the packet's flat layout provides, and only the packet build marks the CLI as the OpenCode 2.x client.
 
 ## Modes of Management
 
@@ -284,7 +271,7 @@ Thresholds are percentages of **usable capacity**, the context ceiling OpenCode 
 | `contextAwareness.assessmentStepLimit` | Steps an assessment checkpoint may stay open | `6` |
 | `contextAwareness.stepProtection` | Steps before a tool output or Task callback can be managed | `4` |
 
-Management tools work only during a management phase. A phase opened by capacity stays open while context is at or above the threshold. Below it, a phase closes when the agent executes its staged queue (an empty one included), and can close when its turn ends. A queue still staged at that point is discarded, not applied.
+Management tools work only during a management phase. A phase opened by capacity stays open while context is at or above the threshold. Below it, a phase closes when the agent executes its staged queue, and can close when its turn ends. Executing an empty queue closes the phase only in compact; in the other modes it reports that there is nothing to execute. A queue still staged at that point is discarded, not applied.
 
 **Overflow protection** is separate from all of these. If the next request would exceed the model's input limit, ICM applies any staged queue first, then withholds recent recoverable tool output until the request fits. It replaces each withheld output with a short notice; the original stays in session storage. It ranks outputs by how safely they can be recovered, never by their content, and it can withhold output that is otherwise protected. `contextAwareness.overflowProtection` configures it.
 
@@ -318,7 +305,7 @@ Apply the staged queue as one transformation. The optional `continuity` argument
 
 ## No Automatic Strategies
 
-ICM does not run automatic pruning strategies. All context management is deliberate and occurs in management phases: ICM shows where context sits, by band, in `<context-topology>`, `icm-cmd enumerate` names individual outputs, regions and blocks, and the agent manages them with the tools above. Duplicate reads and errored tool calls are not auto-pruned; they stay for the agent to assess.
+ICM does not run automatic pruning strategies. Every decision about content is the agent's, made deliberately in a management phase: ICM shows where context sits, by band, in `<context-topology>`, `icm-cmd enumerate` names individual outputs, regions and blocks, and the agent manages them with the tools above. Duplicate reads and errored tool calls are not auto-pruned; they stay for the agent to assess. The one autonomous action is overflow protection, which keeps a request sendable by applying the staged queue and withholding recoverable output; it ranks outputs by how safely they can be recovered, not by their content (see *Thresholds and phases*).
 
 > DCP's inherited `deduplication`, `supersedeWrites`, and `purgeErrors` strategies were removed in ICM (CP-ICM-remove-automatic-strategies): they adjudicated agent content outside management phases, and deduplication was content-blind. The manual `prune` tool retains the errored-input-stripping capability.
 
@@ -332,7 +319,7 @@ These are for you, the operator. Their output appears in chat as user-only notes
 |---------|-------------|
 | `/icm`, `/icm help` | Show the commands, what undo restores, and how to switch ICM off and on |
 | `/icm context` | Token usage breakdown by category (system, user, assistant, tools), management savings, and the effective protection configuration (`Protection (effective)`: the three protected-tool lists, user-message protection, compressed-block and distilled-output protection, file patterns, the governing step hold, promotion) |
-| `/icm stats` | Active managed tool-output and currently omitted-message counts, separately from cumulative managed-token estimates. Saved-session counts sum only readable histories with available host raw; excluded sessions are reported and contribute to none of the totals |
+| `/icm stats` | This session's figures: cumulative tokens managed (an estimate), active managed tool outputs, messages omitted now, and when management last ran. On OpenCode 2.x there is no saved-session total: each session keeps its counters in its own Core state |
 | `/icm sweep` | Prune all tool outputs since the last user message. Optional count: `/icm sweep 10` prunes the last 10. Honors `commands.protectedTools`, `protectedFilePatterns`, `protectedUserMessages`, and step protection. Known bodyless or nonterminal outputs are skipped as inoperable; missing protection metadata is reported separately as unknown. Each output counts under its first matching skip category |
 | `/icm import [--apply] [<packet>]` | Convert this session's v1 ICM state; a dry run unless `--apply` (see *Resuming v1 sessions*) |
 
@@ -373,12 +360,12 @@ Core stores ICM's management records and owner state, presents the managed view 
 
 ### Cache-Aware Design
 
-ICM is designed to minimize cache invalidation — zero at the system tier, minimal at the message tier:
+A provider can reuse cached input only as far as the request is unchanged, so ICM keeps what changes rarely ahead of what changes often. This is placement that makes reuse possible, not a guaranteed cache hit:
 
 - **System prompt**: Stable for the current mode/delivery/history render, not a guarantee of constant bytes across a serving-model mode change, a build/instruction change or the first stored-notice legend. Reset's method is no longer a system-tier mutation.
-- **Tool definitions**: Static from turn 1, part of the cached prefix.
-- **Notices and status lines**: Arrive at the newest end of the conversation, so content before them stays cached.
-- **Management operations**: Only cause message-tier invalidation from the modification point forward. Tools + system + earlier messages remain cached.
+- **Tool definitions**: Fixed from turn 1, part of the stable prefix.
+- **Notices and status lines**: Arrive at the newest end of the conversation.
+- **Applying management**: Applying a queue, by `execute-management` or by overflow protection, can make the next request reprocess the whole conversation, wherever the changes sit. One plan applied once costs that at most once; splitting it across closely spaced applications can pay it again.
 
 ### Subagents
 
@@ -640,7 +627,7 @@ On OpenCode 2.x, Core passes each session's agent to `owns`. A session whose age
 
 The three modes share the threshold defaults (`managementPhase` 90, `critical` 94, `advisory` 0) and differ in their checkpoint interval (`accumulationInterval`: cyclic 0, optimize 150,000, compact 250,000). Compact can set its own capacity threshold with `compactThreshold`.
 
-Setting `contextAwareness.enabled: false` turns off context-awareness tracking, threshold notices and management phases; recency protection then comes from the top-level `stepProtection` object instead of `contextAwareness.stepProtection`.
+Setting `contextAwareness.enabled: false` turns off context-awareness tracking, assessment checkpoints, threshold notices and capacity phases. Overflow protection still runs and can still open an overflow management phase. Recency protection then comes from the top-level `stepProtection` object instead of `contextAwareness.stepProtection`.
 
 ### Protected Tools
 
