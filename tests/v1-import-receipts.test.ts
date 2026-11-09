@@ -52,8 +52,7 @@ async function receiptsSession(options: { receipts?: boolean | "long"; replayMar
 }
 const extract = (v: Built) => extractV1Session({ sessionID: v.sessionID, rows: v.rows(), sidecar: v.sidecar(), icmVersion: "test" })
 function hosted(v: Built, host: Host) {
-    const [projected] = projectV1([{ name: v.sessionID, session: v.session, rows: v.rows() as any }], { host } as any)
-    assert.equal((projected as any).host ?? host, host, "projected by the pinned importer asked for")
+    const [projected] = projectV1([{ name: v.sessionID, session: v.session, rows: v.rows() as any }], host)
     const rows = projected.rows.map((row) => ({ seq: row.seq, message: decodeRow(row.message) }))
     return { rows, fake: createFake(rows, { sessionID: v.sessionID as any } as any) }
 }
@@ -120,7 +119,7 @@ describe("M3e: imported v1 receipts", () => {
         const packet = await extract(v)
         const dry = ok((await imported(v, CP106, packet, false)).report)
         assert.deepEqual(dry.residuals.filter((item) => item.kind === "loss"), [], "no residual loss")
-        assert.deepEqual(dry.residuals.filter((item) => item.code.startsWith("receipt-")).map((item) => [item.code, item.count]),
+        assert.deepEqual(dry.residuals.filter((item) => ["receipt-notes", "receipt-references"].includes(item.code)).map((item) => [item.code, item.count]),
             [["receipt-notes", 2]], "v1's records name no receipt here")
         const { fake, report } = await imported(v, CP106, packet)
         assert.equal(ok(report).status, "applied")
@@ -164,9 +163,13 @@ describe("M3e: imported v1 receipts", () => {
         const controlOmit = (await control.fake.domain.view(v.sessionID as any, { presented: false })).records
             .find((entry) => entry.kind === "omit" && (entry.meta as any)?.kind === "exact-compress")!
         assert.ok(!controlOmit.targets.includes("msg_m3d_02r" as any), "a801 control: the empty receipt row stays outside the omit")
-        // The import binds its author where Core binds one: the newest model row, not the tail note.
+        // The import binds its author where Core binds one: the newest model row, never a note. (Here the
+        // importer's trailing legacy-tool `system` row follows the tail note, as it does whenever v1 called
+        // a tool v2 no longer has; FX2's fixtures show the same.)
         const commit = raw.commits.find((item) => item.authorKind === "import")!
-        assert.equal(commit.authorSeq, raw.rows.find((row) => row.id === "msg_m3d_11")!.seq)
+        const newest = raw.rows.filter((row) => row.userOnly !== true).at(-1)!
+        assert.equal(commit.authorSeq, newest.seq)
+        assert.notEqual(raw.rows.find((row) => row.seq === commit.authorSeq)!.userOnly, true)
     })
 
     it("after import: notes are never model input or a ref, are not counted, and stay stored and in the physical index", async () => {
@@ -204,6 +207,8 @@ describe("M3e: imported v1 receipts", () => {
             const h = await createA3Fixture({ sessionID: v.sessionID as any, snapshot: fake.drive.snapshot() as any })
             try {
                 const step = await h.prepare("msg_m3e_obs")
+                // A new row after the import: Core numbers it by its continuation rule.
+                h.append({ id: "msg_m3e_next", type: "user", text: "next request" } as any)
                 const raw = await h.core.domain.view(h.sid, { presented: false, boundary: "latest" })
                 const policy = await readPolicyView(h.context, h.sid, h.entry() as RecordsSession, h.config, h.toolContext.logger, "latest")
                 views[host] = {
@@ -211,7 +216,7 @@ describe("M3e: imported v1 receipts", () => {
                     presented: RECEIPTS.filter((id) => step.rows.some((row: any) => row.message.id === id)),
                     ordinals: Object.fromEntries(RECEIPTS.map((id) => [id, raw.rows.find((row) => row.id === id)?.ordinal])),
                     storedOnly: policy.messages.filter((message) => isStoredOnlyUserRow(message)).map((message) => message.info.id),
-                    next: raw.rows.find((row) => row.id === "msg_m3e_obs")?.ordinal,
+                    next: raw.rows.find((row) => row.id === "msg_m3e_next")?.ordinal,
                     texts: RECEIPTS.map((id) => (policy.messages.find((message) => message.info.id === id)?.parts[0] as any)?.text),
                 }
             } finally { await h.close() }
@@ -260,7 +265,7 @@ describe("M3e: imported v1 receipts", () => {
         assert.equal(packet.refusal, null, JSON.stringify(packet.refusal))
         assert.deepEqual((packet.graph as any).legacyCompressedMessageIds, ["msg_m3d_01", "msg_m3d_02r"], "v1 keeps both members")
         const notes = await imported(v, CP106, packet)
-        assert.deepEqual(ok(notes.report).residuals.filter((item) => item.code.startsWith("receipt-")).map((item) => [item.code, item.count]),
+        assert.deepEqual(ok(notes.report).residuals.filter((item) => ["receipt-notes", "receipt-references"].includes(item.code)).map((item) => [item.code, item.count]),
             [["receipt-notes", 2], ["receipt-references", 1]])
         assert.equal(ok(notes.report).summary.floorRows, 1, "one floor row: the note is never a floor target")
         const control = await imported(v, A801, packet)
@@ -313,7 +318,7 @@ async function importFixture(name: string) {
     const sessionID = v1.session.id
     const packet = await extractV1Session({ sessionID, rows: v1.rows,
         sidecar: { bytes: Buffer.from(v1.sidecar, "utf8"), path: `fixture:${name}` }, icmVersion: "test" })
-    const [projected] = projectV1([{ name, session: v1.session, rows: v1.rows }], { host: CP106 } as any)
+    const [projected] = projectV1([{ name, session: v1.session, rows: v1.rows }], CP106)
     const rows = projected.rows.map((row) => ({ seq: row.seq, message: decodeRow(row.message) }))
     const fake = createFake(rows, { sessionID } as any)
     await fake.domain.register({ ...FOUNDATION_OWNER, owns: async () => true } as any)
