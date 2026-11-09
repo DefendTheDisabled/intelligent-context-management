@@ -34,6 +34,7 @@ import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
 import { handleInitManagement } from "../lib/commands/init-management"
 import { snapshotPersistedSessionState } from "../lib/state/persistence"
 import { resolveRequestTailBoundary } from "../lib/state/bind"
+import { candidateIntegrity } from "../lib/state/output-authority-candidate-graph"
 
 const registry = await createV1ImportCounterRegistry()
 const A801 = "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6"
@@ -276,7 +277,11 @@ describe("M3e: imported v1 receipts", () => {
     it("a v1 record anchored at a receipt refuses by name instead of re-anchoring", async () => {
         const v = await receiptsSession()
         const packet = structuredClone(await extract(v))
-        ;(packet.graph as any).records.find((record: any) => record.kind === "exact-compress").anchorMessageId = "msg_m3d_02r"
+        const record = (packet.graph as any).records.find((record: any) => record.kind === "exact-compress")
+        record.anchorMessageId = "msg_m3d_02r"
+        // A record v1 itself wrote anchored there carries its own integrity fingerprint: the import's
+        // source admission (A7 F2) refuses an edited record with its old one as packet-invalid.
+        record.recordIntegrityFingerprint = candidateIntegrity(record)
         const { report } = await imported(v, CP106, packet, false)
         assert.equal(report.status, "refused")
         assert.equal(report.status === "refused" && report.code, "receipt-anchor")

@@ -178,7 +178,10 @@ export function boundaryAt(
     // M3d: a v1 import commit is one Core commit holding many historical groups. A group v1 applied
     // by an execute call stamps that call as `executor`; the group's author row is the entry's own.
     // Never guess among a row's execute calls: without the stamp it is the row's request tail.
-    if (commit?.authorKind === "tool-call" || (commit?.authorKind === "import" && executor !== undefined)) {
+    // The stamp, not the creating commit, names the boundary: Core keeps a group's records while
+    // their own author row survives, after a fork or revert has removed the outer import commit's
+    // row (A7 delta F1). A stamp must still resolve to exactly one call in that row, or the read refuses.
+    if (commit?.authorKind === "tool-call" || executor !== undefined) {
         const author = mapped.bySeq.get(entry.authorSeq!)
         const candidates =
             author?.parts.filter(

@@ -1,5 +1,5 @@
 // Author: Partner-Opus 2026-11-08T19:08-06:00
-// Edited by: Partner-Opus 2026-11-08T21:21-06:00 - decline uses owner.ts icmOwnsSession, so both decide the same
+// Edited by: Associate-Opus (ses_e4058fb7fffeeU7gba4KIKLJ0K) 2026-11-09T04:05-06:00 - a frozen v6 record in a packet refuses as not produced by this extractor
 /**
  * CP-ctx-074 §2.15 (M3d): the v2 half of the v1 converter. It turns one v1 import packet into
  * Core records, frozen v1 labels and ICM's K-8 owner state, and commits them through Core's
@@ -25,8 +25,12 @@ import {
     computeOrderedPartIdsFingerprint,
     computeOriginMigrationFingerprint,
 } from "../../state/fingerprints"
-import { recomputeRecordIntegrity } from "../../state/migration"
-import type { OutputAuthorityCandidateGraph } from "../../state/output-authority-candidate-graph"
+import { recomputeRecordIntegrity, validateRegionGraphShape } from "../../state/migration"
+import {
+    validateOutputAuthorityCandidateGraph,
+    type OutputAuthorityCandidateGraph,
+} from "../../state/output-authority-candidate-graph"
+import { buildRawMessageIndex } from "../../messages/active-representation"
 import type { AuthoredMutationKey, CommitBoundary, ToolRevision, WithParts } from "../../state/types"
 import {
     asyncRegionKey,
@@ -91,6 +95,39 @@ const refuse = (code: string, detail: string): never => {
     throw new ImportRefusal(code, detail)
 }
 
+/** A7 delta F2/F3: admit the packet's ORIGINAL v1 content with v1's own validators before any
+ *  identity is rebound or proof replaced, so a record changed after extraction is refused rather
+ *  than re-fingerprinted (rebindGraph mints new proofs from what it is given). The graph check is
+ *  v1's certifier in its historical, raw-free form: every record's own integrity fingerprint,
+ *  grammar, edges, output revisions and ownership. The extractor already ran its raw topology
+ *  checks against the v1 rows, and the converted history is certified again on the v2 rows
+ *  (compileRecordChange). The regions use v1's loader gate for the same journal. An input-boundary
+ *  check only: it authenticates nothing against someone who recomputes every fingerprint. */
+function admitSource(packet: V1ImportPacket): void {
+    try {
+        if (packet.graph !== null)
+            validateOutputAuthorityCandidateGraph(packet.graph as OutputAuthorityCandidateGraph,
+                buildRawMessageIndex([]), { rawMode: "historical" })
+        validateRegionGraphShape(packet.regions.evidence, packet.regions.revisions)
+    } catch (error) {
+        refuse("packet-invalid",
+            `the packet's v1 content does not validate as v1 extracted it (${String(error)}); it may have been changed ` +
+            "or damaged since extraction. Extract it again")
+    }
+}
+
+/** A7 delta F3: the converter's own transforms run before Core sees a batch; a fault in them is a
+ *  named refusal with nothing written, never an untyped exception. Core reads and the commits stay
+ *  outside: their failures do not prove that nothing was written. */
+function transform<T>(what: string, run: () => T): T {
+    try {
+        return run()
+    } catch (error) {
+        if (error instanceof ImportRefusal) throw error
+        return refuse("not-certified", `the converter cannot ${what}: ${String(error)}`)
+    }
+}
+
 /** The owner predicate ICM registers (owner.ts `icmOwnsSession`), evaluated on the session's own facts;
  * `enabled: false` registers an owner that declines every session. */
 export function icmWouldOwn(config: PluginConfig, facts: IcmImportFacts): boolean {
@@ -115,6 +152,7 @@ export async function importV1Session(input: IcmImportInput): Promise<IcmImportR
         // 2605 item 2: a session ICM would decline is never imported.
         if (!icmWouldOwn(input.config, input.facts))
             refuse("declined", "ICM does not manage this session (disabled, or an excluded subagent); nothing is imported")
+        admitSource(packet)
         return await convert(input, packet, residuals)
     } catch (error) {
         if (error instanceof ImportRefusal)
@@ -211,13 +249,15 @@ async function convert(
     }
     const rebind = rebinder(messages, refs, mapped.rowByID)
 
-    const graph = packet.graph ? rebindGraph(packet.graph as OutputAuthorityCandidateGraph, rebind, refs) : emptyGraph(0)
+    const graph = packet.graph
+        ? transform("rebind the v1 graph to the v2 rows", () => rebindGraph(packet.graph as OutputAuthorityCandidateGraph, rebind, refs))
+        : emptyGraph(0)
     note("receipt-notes", "by-design", notes.size,
         "v1 receipts are user-only notes in v2: shown in chat with their original text, never model input, unnumbered")
     note("receipt-references", "by-design", receipts.size,
         "v1 records named these receipts inside a selection, floor or commit position; a note is never a record " +
         "target, so the names are dropped and a commit position moves to the newest earlier model row, where Core binds")
-    const regions = rebindRegions(packet, mapped.messages, rebind, idOf, note)
+    const regions = transform("rebind the callback regions", () => rebindRegions(packet, mapped.messages, rebind, idOf, note))
     // A legacy floor member Core keeps shown (the compaction checkpoint a v1 summary maps to) cannot
     // be hidden by a carrier-less omit; a summary hide needs a unit-bearing form (2.15). Report it.
     const keepOnly = new Set(rows.filter((row) => row.keepOnly).map((row) => String(row.id)))
@@ -256,8 +296,9 @@ async function convert(
     } catch (error) {
         return refuse("not-certified", `v1's validator or the record compiler refuses the converted history: ${String(error)}`)
     }
-    const grouped = regroup(compiled.records, compiled.units, graph, regions.order, rows)
-    const labelMap = labelsFor(packet, rows, note)
+    const grouped = transform("group the records by their v1 application",
+        () => regroup(compiled.records, compiled.units, graph, regions.order, rows))
+    const labelMap = transform("map the v1 labels", () => labelsFor(packet, rows, note))
     const batch = {
         base: view.revision,
         author: { kind: "import" as const, anchor: rows.at(-1)!.id as SessionMessage.ID },
@@ -410,8 +451,13 @@ function rebindGraph(source: OutputAuthorityCandidateGraph, rebind: Rebinder, re
     const edges = (list: readonly any[] | undefined) =>
         (list ?? []).map((edge) => ({ ...edge, anchorMessageId: idOf(edge.anchorMessageId) }))
     graph.records = graph.records.map((record): any => {
+        // The extractor converts every surviving v6 record to the current exact form in v1's own
+        // domain (v1-import/extract.ts currentFormOfV6Record); a packet still carrying the frozen
+        // wrapper was not produced by that extractor, and its exact selection is not proven here.
         if (record.kind === "recorded-v6-exact-compress")
-            return refuse("historical-v6-record", "a historical v6 compress record has no v2 record form")
+            return refuse("historical-v6-record",
+                "the packet carries a historical v6 compress record in its frozen form, which this build's extractor " +
+                "converts before the packet is written; extract the session again with this build")
         if (record.kind === "legacy-compress") {
             const value: any = {
                 ...record,
