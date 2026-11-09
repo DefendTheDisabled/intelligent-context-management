@@ -8,6 +8,8 @@ import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { Context } from "@opencode-v2/plugin"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { sessionRows, poolRows } from "./host-v2-c0-sessions"
+import { userOnly } from "../.c0/packages/plugin/src/promise/acf-context"
 import {
     facts,
     fixtureRows,
@@ -39,12 +41,15 @@ import { commitIcmV2State } from "../lib/host/v2/state-commit"
 import type { StagedOperation } from "../lib/state/types"
 import { stripIcmMessageIdTags } from "../lib/messages/utils"
 import * as Local from "../lib/host/v2/owner-contract"
+import type { CoreViewRow } from "../lib/host/v2/records/types"
 import type * as Core from "../.c0/packages/plugin/src/promise/acf-context"
 import { HOOK_BUDGETS } from "../.c0/packages/plugin/src/promise/acf-context"
 import type * as Public from "@opencode/plugin/promise/acf-context"
 
 type Both<A, B> = [[A] extends [B] ? true : false, [B] extends [A] ? true : false]
 type SameKeys<A, B> = [Exclude<keyof A, keyof B> | Exclude<keyof B, keyof A>] extends [never] ? true : false
+type ViewRow<V extends { readonly rows: readonly unknown[] }> = V["rows"][number]
+type HookInput<H, K extends keyof H> = Parameters<Extract<NonNullable<H[K]>, (...args: any[]) => any>>[0]
 type ExtraEvent =
     | Core.LifecycleEvent
     | { readonly type: "invented"; readonly sessionID: Session.ID }
@@ -87,6 +92,24 @@ const contractTypes: [
     SameKeys<typeof Public.lineage, typeof Core.lineage>,
     Both<Local.OwnsFacts, Core.OwnsFacts>,
     SameKeys<Local.OwnsFacts, Core.OwnsFacts>,
+    // Nested element types (e492, Q-AT): a top-level check cannot see a new optional key on an
+    // element, which is how View.rows' `userOnly` passed the typecheck unchanged.
+    Both<ViewRow<Local.View>, ViewRow<Core.View>>,
+    SameKeys<ViewRow<Local.View>, ViewRow<Core.View>>,
+    Both<CoreViewRow, ViewRow<Core.View>>,
+    SameKeys<CoreViewRow, ViewRow<Core.View>>,
+    Both<Local.View["records"][number], Core.View["records"][number]>,
+    SameKeys<Local.View["records"][number], Core.View["records"][number]>,
+    Both<Local.View["commits"][number], Core.View["commits"][number]>,
+    SameKeys<Local.View["commits"][number], Core.View["commits"][number]>,
+    Both<NonNullable<Local.View["population"]>, NonNullable<Core.View["population"]>>,
+    SameKeys<NonNullable<Local.View["population"]>, NonNullable<Core.View["population"]>>,
+    Both<HookInput<Local.OwnerHooks, "floor">, HookInput<Core.OwnerHooks, "floor">>,
+    SameKeys<HookInput<Local.OwnerHooks, "floor">, HookInput<Core.OwnerHooks, "floor">>,
+    Both<HookInput<Local.OwnerHooks, "prepared">, HookInput<Core.OwnerHooks, "prepared">>,
+    SameKeys<HookInput<Local.OwnerHooks, "prepared">, HookInput<Core.OwnerHooks, "prepared">>,
+    Both<HookInput<Local.OwnerHooks, "project">, HookInput<Core.OwnerHooks, "project">>,
+    SameKeys<HookInput<Local.OwnerHooks, "project">, HookInput<Core.OwnerHooks, "project">>,
 ] = [
     [true, true], true,
     [true, true], true,
@@ -105,7 +128,23 @@ const contractTypes: [
     [true, true], true,
     [true, true], true,
     [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
+    [true, true], true,
 ]
+// Control for the nested checks: the row shape before Q-AT still passes `Both` (an optional key
+// is assignable both ways) and fails only `SameKeys`, the check that now guards it.
+type PreQatRow = Omit<ViewRow<Core.View>, "userOnly">
+const nestedBoth: Both<PreQatRow, ViewRow<Core.View>> = [true, true]
+const nestedKeys: SameKeys<PreQatRow, ViewRow<Core.View>> = false
+// @ts-expect-error The pre-Q-AT row lacks Core's `userOnly` key.
+const nestedKeysWrong: SameKeys<PreQatRow, ViewRow<Core.View>> = true
+void [nestedBoth, nestedKeys, nestedKeysWrong]
 // Controls for the 91c3041c43 owns/hook forms: each check above discriminates the drift it guards.
 type Owns = Core.RegisterInput["owns"]
 // Same return type, so only the missing fourth argument differs.
@@ -190,7 +229,7 @@ const sid = (value: string) => value as Session.ID
 const config = () => deepCloneConfig(defaultConfig)
 const label = () => icmLabelTemplate(config())
 const row = (name: string) => structuredClone(fixtureRows().find((row) => row.message.id === name)!)
-const nativeRows = () => fixtureRows().filter((row) => row.seq <= 7)
+const nativeRows = () => sessionRows((row) => row.seq <= 7)
 const plainRow = (seq: number, text = "raw"): StoredRow => ({
     seq,
     message: decodeRow({ id: `msg_test_${seq}`, type: "synthetic", text, time: { created: seq } }),
@@ -314,13 +353,14 @@ test("T-LAB: numbered types, background/incomplete consume ordinals but no label
         "assistant",
         "compaction",
     ])
-    const rows = fixtureRows().filter((row) => row.seq <= 15)
+    const rows = sessionRows((row) => row.seq <= 15)
     const numbers = ordinals(rows)
     const labels = plan(present(rows, [], { template: label() }), numbers, label())
+    // Q-AT: a numbered type takes an ordinal unless it is a user-only note.
     for (const row of rows) {
         assert.equal(
             numbers.get(row.message.id) !== undefined,
-            (NUMBERED_TYPES as readonly string[]).includes(row.message.type),
+            (NUMBERED_TYPES as readonly string[]).includes(row.message.type) && !userOnly(row.message),
         )
     }
     for (const name of ["msg_shell", "msg_background", "msg_compacting"]) {
@@ -468,7 +508,7 @@ test("T-LAB: strip grammar exactly matches v1, with no preceding separator remov
 test("T-LAB: compress deny suppresses labels but strips source classes, never products/hosted/reasoning/input", async () => {
     const cfg = config()
     cfg.tools.compress.permission = "deny"
-    const h = await enrolled(harness(createFake(fixtureRows(), { sessionID: SESSION }), { cfg }))
+    const h = await enrolled(harness(createFake(poolRows(), { sessionID: SESSION }), { cfg }))
     const shown = h.core.drive.present()
     assert.deepEqual(shown.labels, [])
     const user = shown.rows.find((row) => row.message.id === "msg_user")!.message

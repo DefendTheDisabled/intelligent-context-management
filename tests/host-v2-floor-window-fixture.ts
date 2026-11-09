@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import type { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
+import { eligibleFloorTail } from "./host-v2-c0-sessions"
 import type { RegisterInput } from "../lib/host/v2/owner-contract"
 
 /** Hold Core's REAL prepare-floor computation, before it returns any batch.
@@ -18,7 +19,7 @@ export async function holdFakeFloorWindow(
     } })
     const view = await core.domain.view(sessionID, { presented: false })
     const pending = core.drive.floor({ sessionID, revision: view.revision, mode: "prepare",
-        projected: 1_000_000, tailSeq: Math.max(0, ...view.rows.map((row) => row.seq)) })
+        projected: 1_000_000, tailSeq: Math.max(0, eligibleFloorTail(core.drive.snapshot().rows)) })
     await Promise.race([started, pending.then(() => { throw new Error("Core did not enter the held floor") })])
     const close = async () => {
         release()

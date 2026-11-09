@@ -229,10 +229,18 @@ export async function fakeRun(data: A1Export, runExternal = false) {
         external: string[] = [],
         realCoreOnly: { name: string; steps: number[] }[] = []
     try {
-        packs.forEach((pack, index) => {
-            pack.rows = index === 0 ? data.rows : []
+        packs.forEach((pack) => {
+            pack.rows = []
         })
         for (const fixture of data.cases) {
+            // C0 F-1 (b121056a9d): the suite reads ONE session-shaped pool with unique seqs and IDs.
+            // A1 holds many independent sessions, so each case runs on exactly the rows it selects
+            // and appends, in packet order; IDs are unique packet-wide, so the suite's selections are
+            // the same rows as before.
+            const own = new Set([...fixture.rows, ...fixture.steps.flatMap((step) => step.op === "append" ? [step.id as string] : [])])
+            assert.ok(!own.has("*"), `${fixture.name}: a whole-pool selection has no single-session A1 pool`)
+            packs[0].rows = data.rows.filter((row) => own.has(row.message.id as string))
+            assert.equal(packs[0].rows.length, own.size, `${fixture.name}: every selected or appended row is in the packet`)
             const converts = fixture.steps.flatMap((step, index) =>
                 step.op === "convert" ? [index] : [],
             )

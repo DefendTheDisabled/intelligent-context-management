@@ -29,6 +29,7 @@ import { reconcileIcmV2Phases } from "../lib/host/v2/phases"
 import type { IcmV2OwnerSession } from "../lib/host/v2/owner"
 import type { ContextDomain, OwnerHooks, PreRenderFacts } from "../lib/host/v2/owner-contract"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { sessionRows } from "./host-v2-c0-sessions"
 import { facts, fixtureRows, SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import { createAppliedCallReconciler } from "../lib/host/v2/applied-calls"
 import { recordTestPolicy } from "./host-v2-record-test-policy"
@@ -89,7 +90,7 @@ async function harness(
     config.contextAwareness.thresholds = { advisory: 0, managementPhase: 80, critical: 0 }
     config.contextAwareness.assessmentStepLimit = 3
     const core = createFake(
-        fixtureRows().filter((row) => row.seq <= 7),
+        sessionRows((row) => row.seq <= 7),
         { sessionID: SESSION },
     )
     const entry = createIcmV2SessionState() as IcmV2OwnerSession

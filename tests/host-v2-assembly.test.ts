@@ -12,6 +12,7 @@ import { reconcileIcmV2Phases } from "../lib/host/v2/phases"
 import { setContextCount } from "../lib/state/context-count"
 import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { createFake, type Snapshot } from "../.c0/packages/core/test/acf/context/fake"
+import { sessionRows } from "./host-v2-c0-sessions"
 import { fixtureRows, facts, SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import type { Session } from "@opencode/schema/session"
 import { decodeIcmV2State } from "../lib/host/v2/state"
@@ -28,7 +29,7 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
     config.contextAwareness.disabledAgents = ["excluded-worker"]
     config.tools.settings.appliedCallPlaceholders = false
     // Core supplies parentage to owns (Q-AS); the subagent option is the same immutable fact for preRender's lookup.
-    const core = createFake(fixtureRows().filter((row) => row.seq <= 7), { sessionID: SESSION, snapshot: options.snapshot,
+    const core = createFake(sessionRows((row) => row.seq <= 7), { sessionID: SESSION, snapshot: options.snapshot,
         parentID: options.subagent ? ("ses_assembly_parent" as typeof SESSION) : undefined })
     const cores = new Map<Session.ID, typeof core>([[SESSION, core]])
     const coreFor = (id: Session.ID) => { const value = cores.get(id); assert.ok(value, `known fixture session ${id}`); return value }

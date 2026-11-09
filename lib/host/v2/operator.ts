@@ -23,6 +23,29 @@ export function createActivationWarning(
     }
 }
 
+/** Q-AT (CP-ocp-097 v0.73 §17.32): Core's durable user-only note, Promise form. Core marks it;
+ * it is never model input, an ordinal, a target, an anchor or an author. */
+export type SessionNoteWriter = (input: { sessionID: string; title: string; body: string }) => Promise<unknown>
+
+/** Core's note writer, or undefined on an older Core, where ICM keeps its operator reports. */
+export function sessionNoteWriter(session: unknown): SessionNoteWriter | undefined {
+    const note = (session as { note?: unknown } | null | undefined)?.note
+    return typeof note === "function" ? (note as SessionNoteWriter).bind(session) : undefined
+}
+
+/** ICM's chat receipt (SAMS context-management:2718): one titled note per report. Core refuses a
+ * blank title, so none is sent. A failed write is reported to `failed` and never fails the
+ * management action or command that produced it. */
+export function createReceiptNote(note: SessionNoteWriter, failed: (sessionID: string, error: unknown) => void) {
+    return async (input: { sessionID: string; title: string; body: string }): Promise<void> => {
+        try {
+            await note({ ...input, title: input.title.trim() || "ICM receipt" })
+        } catch (error) {
+            try { failed(input.sessionID, error) } catch {}
+        }
+    }
+}
+
 export async function createOperatorOutput(
     ctx: Context,
     warn: (error: unknown) => void = (error) =>

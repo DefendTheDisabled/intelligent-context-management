@@ -21,7 +21,8 @@ import { FOUNDATION_OWNER, INACTIVE_REPORT, inactiveRegistrationReport, type loa
 import { assembleIcmV2Driver } from "./assembly"
 import { createIcmV2DriverServices, type IcmV2ComposedDriverServices } from "./driver-services"
 import { createIcmV2CommandServices } from "./command-services"
-import { createActivationWarning, createOperatorOutput, runNativeCommand } from "./operator"
+import { createActivationWarning, createOperatorOutput, createReceiptNote, runNativeCommand, sessionNoteWriter } from "./operator"
+import { receiptTitle } from "../../ui/notification"
 import { registerManagementTools } from "./tools"
 import { createShellEnvironment, shellMayReceiveIpc } from "./shell"
 import { appendNativeShellReset } from "./reset"
@@ -54,6 +55,8 @@ export interface IcmV2KernelClient {
     notifications: NotificationSink
     session: {
         messages(input: { path: { id: string } }): Promise<WithParts[]>
+        /** Present only where Core stores user-only notes (Q-AT); receipts then go to chat. */
+        note?(input: { sessionID: string; title: string; body: string }): Promise<void>
         prompt(input: {
             path: { id: string }
             body: { parts: Array<{ type: string; text?: string; ignored?: boolean }> }
@@ -182,6 +185,24 @@ export async function activateIcmV2Services(
         const refreshInstructions = assembly.instructionRefresh
         releaseBinding = acquireBinding()
         output = await createOperatorOutput(ctx)
+        // Q-AT (SAMS context-management:2718): receipts and /icm reports stay in chat as user-only
+        // notes. An older Core has no writer; its reports keep today's toast and dialog.
+        const coreNote = sessionNoteWriter(ctx.session)
+        const note = coreNote && createReceiptNote(coreNote, (sessionID, error) =>
+            logger.forSession(sessionID).warn("ICM receipt note failed; the management action is unaffected", { error: String(error) }))
+        if (!note) {
+            logger.warn("ICM receipts use operator reports: this OpenCode build has no session.note")
+            const warning = createActivationWarning(activation, options.toast,
+                (error) => logger.error("ICM operator warning failed", { error: String(error) }))
+            // An activation-time warning waits as config warnings do (config.ts:1394-1405), so the
+            // TUI is there to show it; once per activation.
+            activation.defer(() => void warning({
+                title: "ICM",
+                variant: "warning",
+                duration: 7000,
+                message: "This OpenCode build cannot keep ICM receipts in chat, so they appear as toasts and dialogs. Update OpenCode to keep them in chat.",
+            }), 7000)
+        }
         const native = createIcmV2CommandServices({
             context: assembly.owner.context,
             getSlot: (id) => assembly!.owner.sessions.get(id),
@@ -193,6 +214,7 @@ export async function activateIcmV2Services(
             notifications: output.notices,
             session: {
                 messages: ({ path }) => native.readMessages(path.id),
+                ...(note ? { note } : {}),
                 // Retained ignored notification output is operator-only, not session input.
                 prompt: async ({ path, body }) => {
                     if (body.parts.some((part) => part.type !== "text" || part.ignored !== true))
@@ -256,9 +278,11 @@ export async function activateIcmV2Services(
             logger.warn("ICM storage stripping unavailable: text.completed not registered", { error: String(error) })
         }
         if (config.commands.enabled) {
-            // A command report, not a session prompt: the TUI shows it as a dialog.
+            // A command report, not a session prompt: a user-only note in chat, as v1's chat
+            // line was; on an older Core, the TUI's dialog.
             const commandClient = {
                 session: {
+                    ...(note ? { note } : {}),
                     prompt: async ({ path, body }: { path: { id: string }; body: { parts: Array<{ type: string; text?: string; ignored?: boolean }> } }) =>
                         output!.commands.report(path.id, body.parts.map((part) => part.text ?? "").join("\n")),
                 },
@@ -300,7 +324,9 @@ export async function activateIcmV2Services(
                         activation.closed
                             ? Promise.resolve()
                             : activation.track(runNativeCommand(handler, invocation.sessionID, invocation.prompt.text,
-                                output!.commands.report)),
+                                note
+                                    ? (sessionID, text) => note({ sessionID, title: receiptTitle(text), body: text })
+                                    : output!.commands.report)),
                 })))
         }
         // D-1: v2 has no host log, so maintenance failures go to ICM's base daily log.

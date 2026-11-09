@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url"
 import { readFileSync } from "node:fs"
 import ts from "typescript"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { eligibleFloorTail } from "./host-v2-c0-sessions"
 import { SESSION, decodeRow, facts } from "../.c0/packages/core/test/acf/context/suite"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
 import { createIcmV2SessionState } from "../lib/host/v2/session-state"
@@ -966,7 +967,7 @@ test(`R89 publication ${tier0 ? "real T0" : "public execute"}${field === "descri
         const before = await h.context.view(SESSION, { presented: false, bodies: true })
         frameFacts.revision = before.revision
         const beforeExecute = h.core.drive.snapshot(), executeSeq = beforeExecute.clock + 1
-        const tailSeq = Math.max(...beforeExecute.rows.map((row) => row.seq))
+        const tailSeq = eligibleFloorTail(beforeExecute.rows)
         const sent = converted()
         await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("r89_execute"), attempt: 0,
             revision: before.revision, boundary: f.model, request: sent.request })

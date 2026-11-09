@@ -1169,7 +1169,7 @@ export function createCommandExecuteHandler(
 
             if (subcommand === "sweep") {
                 const message = await host.sweep(input.sessionID, state!, _subArgs)
-                await sendIgnoredMessage(client, input.sessionID, message, params, slog)
+                await sendIgnoredMessage(client, input.sessionID, message, params, slog, "ICM · Sweep")
                 throw new Error("__ICM_SWEEP_HANDLED__")
             }
 

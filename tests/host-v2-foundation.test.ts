@@ -10,6 +10,7 @@ import { createS14Fixture } from "./instruments/icm3-s14-fixture"
 import type { LLMRequest, Message } from "@opencode/ai/effect"
 import { verifyC0Export } from "../scripts/c0-export.mjs"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { sessionRows } from "./host-v2-c0-sessions"
 import { fakeAdapter } from "../.c0/packages/core/test/acf/context/fake-adapter"
 import {
     facts,
@@ -104,7 +105,7 @@ void [
 test("C0 smoke: construct exported fake, register trivial owner and read a view", async () => {
     assert.equal(ICM_CONTEXT_API_VERSION, CONTEXT_API_VERSION)
     const core = createFake(
-        fixtureRows().filter((row) => row.seq <= 25),
+        sessionRows((row) => row.seq <= 25),
         { sessionID: SESSION },
     )
     const registration = await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
@@ -274,7 +275,7 @@ test("entry: a rejected deferred config toast leaves no unhandled rejection", as
         location: { directory },
         context: core.domain,
         // The target host carries CP-ocp-094's seam, so this activation owes no absent-seam report.
-        session: { get: async () => ({}), synthetic: async () => ({ id: "msg_notice" }),
+        session: { get: async () => ({}), synthetic: async () => ({ id: "msg_notice" }), note: async () => ({ id: "msg_note" }),
             refreshInstructions: async () => ({ status: "unchanged" }),
             changes: createS14Fixture(() => core.drive.snapshot().rows), hook: async () => handle() },
         model: { transform: async () => handle() },

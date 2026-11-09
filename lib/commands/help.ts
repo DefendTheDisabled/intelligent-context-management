@@ -46,7 +46,7 @@ export async function handleHelpCommand(ctx: HelpCommandContext): Promise<void> 
     const message = formatHelpMessage()
 
     const params = getCurrentParams(state, messages, logger)
-    await sendIgnoredMessage(client, sessionId, message, params, logger)
+    await sendIgnoredMessage(client, sessionId, message, params, logger, "ICM · Commands")
 
     logger.info("Help command executed")
 }

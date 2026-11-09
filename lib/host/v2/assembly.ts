@@ -10,7 +10,8 @@ import { resolveRequestMode } from "../../request-mode"
 import { renderIcmSystemPrompt } from "../../hooks"
 import { createInstructionRefresh } from "./instruction-refresh"
 import { observeManagementTools } from "./management-capabilities"
-import { createActivationWarning } from "./operator"
+import { createActivationWarning, createReceiptNote, sessionNoteWriter } from "./operator"
+import { receiptTitle } from "../../ui/notification"
 import type { ToastMessage } from "../notifications"
 import type { Activation } from "./activation"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, LifecycleEvent, View } from "./owner-contract"
@@ -86,6 +87,15 @@ export async function assembleIcmV2Driver(
     // CP-ctx-080 I-1: the one detection of Core's refresh seam. It gates the prompt text here and, through
     // the returned adapter, execute-management's argument and activation's absent-seam report.
     const instructionRefresh = createInstructionRefresh(ctx.session, logger)
+    // Q-AT: v1's chat warnings stay in chat as user-only notes where Core stores them. Admission is
+    // immediate and the write is the activation's, as for operator warnings: never awaited in a hook.
+    const coreNote = sessionNoteWriter(ctx.session)
+    const chatNote = coreNote && createReceiptNote(coreNote, (sessionID, error) =>
+        logger.forSession(sessionID).warn("ICM warning note failed", { error: String(error) }))
+    const chat = chatNote && ((sessionID: Session.ID, message: string) => {
+        if (!activation.closed) void activation.track(chatNote({ sessionID, title: receiptTitle(message), body: message }))
+        return Promise.resolve()
+    })
     let owner!: ReturnType<typeof createIcmV2Owner>
     const getSlot = (id: Session.ID) => owner?.sessions.get(id)
     const context = observeHandoverContext(ctx.context, (id) => {
@@ -124,7 +134,7 @@ export async function assembleIcmV2Driver(
         return activation.track(job)
     }
     const driver = createIcmV2RequestDriver({
-        config, logger, getSlot, warn, captureWaitMs: options.captureWaitMs, instructionRefresh: instructionRefresh !== undefined,
+        config, logger, getSlot, warn, ...(chat ? { chat } : {}), captureWaitMs: options.captureWaitMs, instructionRefresh: instructionRefresh !== undefined,
         prepareSkipped: (id) => owner.prepareSkipped(id),
         beginContext: (event) => services.beginContext?.(event),
         storedRows: (id, ids) => context.bodies(id, ids as readonly SessionMessage.ID[], { presented: false }),
