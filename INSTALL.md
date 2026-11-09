@@ -1,7 +1,7 @@
 # Installing the ICM 3.x packet on OpenCode v2 (acf-main-v2)
 
 Author: Partner-Opus 2026-11-09T12:33-06:00
-Edited by: Partner-Opus 2026-11-09T13:44-06:00 - review fixes (Associate-GPT, outer 9698800d): the harness locator, the trusted manifest SHA-256 and the harness's name/ancestor rules, the launcher's Core pin and a credential-free scratch check, the apply command with a path, authority-only invocation proof, citation and formula corrections, config-layer residuals
+Edited by: Partner-Opus 2026-11-09T14:28-06:00 - recheck fixes: the launcher's scratch-config guard is a second prepared-host prerequisite (it refuses `icm.jsonc`, which ICM also writes at first activation); the expected SHA-256 and the parsed manifest are one read
 
 For the v2 migration lead, who installs the packet (ISC 16692). Every claim cites its source. **`S`** below is this
 packet's ICM source commit: `sourceCommit` in the packet's `MANIFEST.json`. Other pins: Core acf-main-v2
@@ -351,7 +351,7 @@ code and reason:
   ```
 
   Verification passes only when all of these hold:
-  - the manifest file's SHA-256 is the recorded one;
+  - the manifest file's SHA-256 is the recorded one, and the bytes checked are the bytes verified (one read);
   - the packet holds exactly the listed files, byte for byte;
   - no member path breaks the co-tenancy harness's rule (no control or Windows-invalid character, no `.`/`..` or
     trailing-dot/space segment, no device name, no `.env*`, `.git`, `auth.json`, `service-local.json`, `accounts.json`
@@ -384,8 +384,16 @@ This packet does not build or launch OpenCode. Native activation is a separate s
   there pairs it with an older Core; move the launcher's run checkout and pin to `011c55d8ae` or later first.
 - **Scratch homes** are the launcher's: only `C:\ai-work\testing\_test-runs\<name>`, with `<name>` matching
   `[a-z][a-z0-9]{0,8}`, in the single layout (`Start-OcV2.ps1:53-63`).
-- **Minimal settings** in the scratch home, with no production file: `config\opencode\icm.jsonc` containing
-  `{ "debug": true }`, and `config\opencode\opencode.json` with the §1 plugin entry and `"compaction": { "buffer": 20000 }`.
+- **The launcher's scratch-config guard must admit ICM's settings file, also first.** At `1c27feaf`,
+  `Assert-OcV2ScratchConfig` (`Start-OcV2.ps1:150-166`, called at `:380` before a scratch launch) admits only
+  `opencode.json`, `cli.json`, `cli.json.tmp` and `service-local.json` in the scratch config folder, plus one flat
+  `reviewed-plugins\<fixture>`, and refuses anything else. It refuses `icm.jsonc`. Leaving the file out does not help:
+  when the global folder has none, ICM writes a schema-only `icm.jsonc` there at its first activation
+  (`lib/config.ts:1695`, called at `:2757`; CP-ctx-072 D4), so the next scratch launch would be refused. Admitting it
+  is a launcher change for its owner (opencode-pr).
+- **Minimal settings** in the scratch home, once the guard admits them, with no production file:
+  `config\opencode\icm.jsonc` containing `{ "debug": true }`, and `config\opencode\opencode.json` with the §1 plugin
+  entry and `"compaction": { "buffer": 20000 }`.
 - **What a credential-free launch can show:** that ICM loads without "ICM is inactive in this Location" (the report for
   an incompatible Core or a second owner, `lib/host/v2/capability.ts:31-42`) and without an ICM config warning.
 - **What it cannot show:** enrollment, shell coordinates and management start at a session's first preparation, which

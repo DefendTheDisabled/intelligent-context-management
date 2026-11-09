@@ -9,7 +9,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, rmdirSync, readFileSync,
 import { basename, dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 import {
-    assertMemberPath, sealPacket, verifyExternal, verifyPacket, PACKET_BUN_SHA256, type ExternalManifest,
+    assertMemberPath, sealPacket, verifyExternal, verifyExternalBytes, verifyPacket, PACKET_BUN_SHA256, type ExternalManifest,
 } from "../scripts/v2/external-manifest"
 
 const COMMIT = "a".repeat(40)
@@ -138,6 +138,20 @@ describe("external manifest (seal and verify)", () => {
         } finally {
             rmSync(out, { force: true })
             rmSync(root, { recursive: true, force: true })
+        }
+    })
+    it("hashes and verifies the same manifest bytes: A's receipt never admits packet B (review R-S1)", () => {
+        const a = packet(), b = packet({ sourceCommit: COMMIT }, { "server.js": "export default { b: true }\n" })
+        try {
+            const rawA = Buffer.from(JSON.stringify({ manifest: seal(a) }, null, 2) + "\n")
+            const rawB = Buffer.from(JSON.stringify({ manifest: seal(b) }, null, 2) + "\n")
+            const shaA = sha(rawA)
+            assert.equal(verifyExternalBytes(rawA, a, shaA).expectedManifestSha256, "matched", "A, A's manifest, A's receipt")
+            assert.throws(() => verifyExternalBytes(rawA, b, shaA), /drift|closure differs/, "B against A's manifest")
+            assert.throws(() => verifyExternalBytes(rawB, b, shaA), /not the expected/, "B's manifest against A's receipt")
+        } finally {
+            rmSync(a, { recursive: true, force: true })
+            rmSync(b, { recursive: true, force: true })
         }
     })
 })

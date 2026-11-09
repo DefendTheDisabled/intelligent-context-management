@@ -188,15 +188,25 @@ export function verifyPacket(rootArg: string, manifest: ExternalManifest, option
  * trusted receipt names: agreement between a packet and its manifests alone does not show where they came from.
  */
 export function verifyExternal(manifestPath: string, packetDir: string, expectSha256?: string) {
-    const manifestSha256 = sha256(readFileSync(manifestPath))
+    return verifyExternalBytes(readFileSync(manifestPath), packetDir, expectSha256)
+}
+
+/** The manifest is read once: the bytes whose SHA-256 is checked are the bytes parsed and verified (review R-S1). */
+export function verifyExternalBytes(raw: Uint8Array, packetDir: string, expectSha256?: string) {
+    const manifestSha256 = sha256(raw)
     if (expectSha256 !== undefined && (!/^[0-9a-f]{64}$/i.test(expectSha256) || expectSha256.toLowerCase() !== manifestSha256))
         throw new Error(`The external manifest's SHA-256 is ${manifestSha256}, not the expected ${expectSha256}`)
     return { verified: true, manifestSha256, expectedManifestSha256: expectSha256 === undefined ? "not given" : "matched",
-        ...verifyPacket(packetDir, readExternalManifest(manifestPath)) }
+        ...verifyPacket(packetDir, parseExternalManifest(raw)) }
 }
 
 export function readExternalManifest(path: string): ExternalManifest {
-    const value = JSON.parse(readFileSync(path, "utf8"))
+    return parseExternalManifest(readFileSync(path))
+}
+
+/** A sealed receipt (`{ ..., manifest }`) or a bare manifest, from its bytes. */
+export function parseExternalManifest(raw: Uint8Array): ExternalManifest {
+    const value = JSON.parse(Buffer.from(raw).toString("utf8"))
     return value.manifest ?? value
 }
 
