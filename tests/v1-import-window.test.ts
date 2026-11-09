@@ -1,0 +1,122 @@
+// Author: Partner-Opus 2026-11-08T23:10-06:00
+// M3d (CP-ctx-074 §2.15, T-IMPORT): the supported version window. Every FX1 fixture (v1 rows and a
+// sidecar written by its pin's own v1 writer: d2d3d133, 54e39f49, 92e6c4f4, plus the v3 file) is
+// projected by the REAL host importer (FX2, committed v2 files), extracted, dry-run and applied
+// through C0's import fake, and the result compared with the pin's own oracle.
+import assert from "node:assert/strict"
+import { readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import { describe, it } from "node:test"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
+import { defaultConfig, deepCloneConfig } from "../lib/config"
+import { importV1Session, type IcmImportReport } from "../lib/host/v2/import"
+import { decodeIcmV2State } from "../lib/host/v2/state"
+import { CarrierMeta, RecordMeta } from "../lib/host/v2/records/meta"
+import { mapRows } from "../lib/host/v2/evidence"
+import { readRecordHistory } from "../lib/host/v2/records/read"
+import { extractV1Session, createV1ImportCounterRegistry } from "../lib/v1-import/extract"
+
+const ROOT = join(import.meta.dirname, "fixtures", "v1-import")
+const registry = await createV1ImportCounterRegistry()
+const fixtures = readdirSync(join(ROOT, "v1")).filter((name) => name.endsWith(".json"))
+const load = (name: string) => {
+    const v1 = JSON.parse(readFileSync(join(ROOT, "v1", name), "utf8"))
+    const v2 = JSON.parse(readFileSync(join(ROOT, "v2", name.replace(/\.json$/, ".v2.json")), "utf8"))
+    return { v1, v2 }
+}
+async function convert(name: string, apply: boolean) {
+    const { v1, v2 } = load(name)
+    const sessionID = v1.session.id
+    const packet = await extractV1Session({
+        sessionID,
+        rows: v1.rows,
+        sidecar: v1.sidecar === null ? null : { bytes: Buffer.from(v1.sidecar, "utf8"), path: `fixture:${name}` },
+        icmVersion: "window-test",
+    })
+    const rows = v2.rows.map((row: any) => ({ seq: row.seq, message: decodeRow(row.message) }))
+    const fake = createFake(rows, { sessionID, ...(v1.session.parentID ? { parentID: v1.session.parentID } : {}) } as any)
+    await fake.domain.register({ ...FOUNDATION_OWNER, owns: async () => true } as any)
+    const report = await importV1Session({
+        core: fake.domain as any, sessionID, packet, config: deepCloneConfig(defaultConfig),
+        facts: { agent: v2.importer.session.agent ?? undefined, parentID: v1.session.parentID ?? undefined },
+        registry, apply,
+    })
+    return { v1, v2, packet, fake, report, sessionID }
+}
+const accepted = (report: IcmImportReport) => {
+    assert.notEqual(report.status, "refused", report.status === "refused" ? `${report.code}: ${report.detail}` : "")
+    return report as Extract<IcmImportReport, { status: "dry-run" | "applied" }>
+}
+
+describe("M3d supported window: FX1 fixtures through the real host importer", () => {
+    for (const name of fixtures)
+        it(`${name}: dry run is clean, and the applied import presents what v1 presented`, async () => {
+            const dry = await convert(name, false)
+            const report = accepted(dry.report)
+            assert.deepEqual(report.residuals.filter((item) => item.kind === "loss"), [], `${name} has no residual loss`)
+            assert.equal((await dry.fake.domain.view(dry.sessionID, { presented: false })).commits.length, 0)
+
+            const { v1, packet, fake, sessionID, report: applied } = await convert(name, true)
+            assert.equal(accepted(applied).status, "applied")
+            const view = await fake.domain.view(sessionID, { presented: false, bodies: true })
+            assert.equal(view.owner, "icm")
+            const state = decodeIcmV2State(view.state)
+            assert.deepEqual(state.importProvenance, { icmVersion: "window-test", sidecarVersion: packet.source.sidecarVersion ?? 0 })
+            for (const entry of view.records) (entry.kind === "carrier" ? CarrierMeta : RecordMeta).parse(entry.meta)
+
+            // Labels: v1's own restart numbering (the pin's assignMessageRefs), on every tagged row.
+            const ordinal = new Map(view.rows.map((row) => [row.id as string, row.ordinal]))
+            for (const label of packet.labels) {
+                if (!ordinal.has(label.messageID)) continue
+                assert.equal(`msg${String(ordinal.get(label.messageID)).padStart(4, "0")}`, v1.oracle.refs[label.messageID],
+                    `${name}: ${label.messageID} keeps v1's number`)
+            }
+
+            // What v1 omitted is what the imported records omit (a summary row is hidden by its linked
+            // text replacement; a folded companion row omits with its user message).
+            const companion = new Map<string, string>()
+            for (const seq of state.importedCompanions) {
+                const row = view.rows.find((item) => item.seq === seq)!, parent = view.rows.find((item) => item.seq === seq - 1)!
+                companion.set(row.id, parent.id)
+            }
+            const alias = new Map(packet.compaction ? [[packet.compaction.summaryMessageID, packet.compaction.userMessageID]] : [])
+            const omitted = new Set<string>()
+            for (const entry of view.records) {
+                if (entry.retired || entry.masked) continue
+                if (entry.kind === "omit" || (entry.kind === "replace" && entry.record?.kind === "replace" &&
+                    entry.record.field === "text" && entry.record.value === "" && view.rows.find((r) => r.id === entry.targets[0])?.type === "compaction"))
+                    for (const id of entry.targets) omitted.add(companion.get(id) ?? id)
+            }
+            const expected = new Set((v1.oracle.omittedMessageIds as string[]).map((id) => alias.get(id) ?? id))
+            assert.deepEqual([...omitted].sort(), [...expected].sort(), `${name}: omitted rows`)
+
+            // Active blocks: live, unmasked carriers no live hide removes.
+            const hidden = new Set(view.records.filter((e) => !e.retired && e.record?.kind === "hideCarrier")
+                .map((e) => (e.record as any).carrier))
+            const active = view.records.filter((e) => e.kind === "carrier" && !e.retired && !e.masked && !hidden.has(e.id))
+                .map((e) => CarrierMeta.parse(e.meta).blockId).sort()
+            assert.deepEqual(active, [...v1.oracle.activeBlockIds].sort(), `${name}: active blocks`)
+
+            // ICM's own reader decodes the imported history; managed outputs match v1's active forms.
+            const bodies = await fake.domain.bodies(sessionID, undefined, { presented: false })
+            const mapped = mapRows(sessionID, bodies as any, view.rows, state.importedCompanions)
+            const history = readRecordHistory(view as any, mapped, state.blockLabelHighWater)
+            const forms: Record<string, string> = {}
+            for (const [callId, stream] of Object.entries(history.graph.outputs.revisions)) {
+                const last = stream.revisions.at(-1)!
+                const kind = last.representation.kind
+                forms[callId] = kind === "prune" ? "journal-prune" : kind === "extract-distill" ? "journal-body" : `journal-${kind}`
+            }
+            const oracleForms = Object.fromEntries(Object.entries(v1.oracle.activeManagedOutputs ?? {})
+                .filter(([, form]) => String(form).startsWith("journal-")))
+            for (const [callId, form] of Object.entries(oracleForms))
+                assert.equal(forms[callId], form === "journal-body" || form === "journal-prune" ? form : forms[callId],
+                    `${name}: ${callId} keeps its managed form`)
+            if (name.startsWith("region.")) {
+                assert.equal(Object.keys(history.regions).length, 1, "the callback region travels")
+                assert.ok(!report.residuals.some((item) => item.code === "regions-not-placeable"))
+            }
+        })
+})

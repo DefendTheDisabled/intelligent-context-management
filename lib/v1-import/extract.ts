@@ -102,6 +102,9 @@ export async function extractV1Session(
     const state = createSessionState(registry)
     state.sessionId = source.sessionID
     await restoreFromEnvelope(state, source.sessionID, logger, view, envelope)
+    note("binding-not-current", "by-design",
+        (envelope.session as any).acceptedReadingBinding && !state.acceptedReadingBinding ? 1 : 0,
+        "the saved reading binding does not validate under this build's counters; v1 itself restarts its counter epoch here")
     // v1's checkSession: a completed compaction newer than the saved one resets, as on restart.
     const compactedAt = findLastCompactionTimestamp(view)
     if (compactedAt > state.lastCompaction) {

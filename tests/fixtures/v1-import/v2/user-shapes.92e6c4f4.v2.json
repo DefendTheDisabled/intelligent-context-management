@@ -1,0 +1,415 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/user-shapes.92e6c4f4.json",
+  "sourceSha256": "8257c7a5646e3c3db9e2ea5e717f652a3c977f1f4813bf8cb55327f31ae47042",
+  "host": "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_v1fx_s06_0001",
+        "time": {
+          "created": 1792530060000
+        },
+        "text": "Synthetic task: summarize the attached notes.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_v1fx_s06_0002",
+        "time": {
+          "created": 1792530120000,
+          "completed": 1792530150000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Reading the notes file."
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000203s06v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/notes.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "notes line 01: synthetic file content for the v1 import fixture.\nnotes line 02: synthetic file content for the v1 import fixture.\nnotes line 03: synthetic file content for the v1 import fixture.\nnotes line 04: synthetic file content for the v1 import fixture.\nnotes line 05: synthetic file content for the v1 import fixture.\nnotes line 06: synthetic file content for the v1 import fixture.\nnotes line 07: synthetic file content for the v1 import fixture.\nnotes line 08: synthetic file content for the v1 import fixture.\nnotes line 09: synthetic file content for the v1 import fixture.\nnotes line 10: synthetic file content for the v1 import fixture.\nnotes line 11: synthetic file content for the v1 import fixture.\nnotes line 12: synthetic file content for the v1 import fixture.\nnotes line 13: synthetic file content for the v1 import fixture.\nnotes line 14: synthetic file content for the v1 import fixture.\nnotes line 15: synthetic file content for the v1 import fixture.\nnotes line 16: synthetic file content for the v1 import fixture.\nnotes line 17: synthetic file content for the v1 import fixture.\nnotes line 18: synthetic file content for the v1 import fixture.\nnotes line 19: synthetic file content for the v1 import fixture.\nnotes line 20: synthetic file content for the v1 import fixture.\nnotes line 21: synthetic file content for the v1 import fixture.\nnotes line 22: synthetic file content for the v1 import fixture.\nnotes line 23: synthetic file content for the v1 import fixture.\nnotes line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792530123000,
+              "completed": 1792530123500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 12000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "message": {
+        "id": "msg_v1fx_s06_0003",
+        "time": {
+          "created": 1792530180000
+        },
+        "text": "Also consider this follow-up.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 3,
+      "message": {
+        "id": "msg_v1fx_s06_0003_1",
+        "time": {
+          "created": 1792530180000
+        },
+        "text": "<system-reminder>Synthetic reminder text appended by the host.</system-reminder>",
+        "type": "synthetic"
+      }
+    },
+    {
+      "seq": 4,
+      "message": {
+        "id": "msg_v1fx_s06_0004",
+        "time": {
+          "created": 1792530240000,
+          "completed": 1792530270000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Noted the follow-up."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 13000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 5,
+      "message": {
+        "id": "msg_v1fx_s06_0005",
+        "time": {
+          "created": 1792530300000
+        },
+        "text": "Synthetic continuation prompt inserted by the host.",
+        "type": "synthetic"
+      }
+    },
+    {
+      "seq": 6,
+      "message": {
+        "id": "msg_v1fx_s06_0006",
+        "time": {
+          "created": 1792530360000,
+          "completed": 1792530390000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Continuing."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 13500,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 7,
+      "message": {
+        "id": "msg_v1fx_s06_0007",
+        "time": {
+          "created": 1792530420000
+        },
+        "text": "",
+        "type": "synthetic"
+      }
+    },
+    {
+      "seq": 8,
+      "message": {
+        "id": "msg_v1fx_s06_0008",
+        "time": {
+          "created": 1792530480000,
+          "completed": 1792530510000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Acknowledged."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 14000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 9,
+      "message": {
+        "id": "msg_v1fx_s06_0009",
+        "time": {
+          "created": 1792530540000
+        },
+        "text": "Fold the notes discussion.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 10,
+      "message": {
+        "id": "msg_v1fx_s06_0010",
+        "time": {
+          "created": 1792530600000,
+          "completed": 1792530630000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_001002s06v1fx",
+            "name": "bash",
+            "state": {
+              "status": "completed",
+              "input": {
+                "command": "icm-cmd promote msg0002",
+                "description": "Promote the follow-up message"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Promoted for management:\nmsg0002: user-authored message"
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792530602000,
+              "completed": 1792530602500
+            }
+          },
+          {
+            "type": "tool",
+            "id": "toolu_001003s06v1fx",
+            "name": "compress",
+            "state": {
+              "status": "completed",
+              "input": {
+                "topic": "Notes discussion",
+                "content": {
+                  "startId": "msg0001",
+                  "endId": "msg0005",
+                  "summary": "Read the notes, took the follow-up and the host continuation into account."
+                }
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued compress for message range msg0001 to msg0005: 5 message(s) (1 tool call(s)) planned for summary replacement.\nPlanned reduction: ~529.\nQueue: 1 operation, ~529 planned."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792530603000,
+              "completed": 1792530603500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 14000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 11,
+      "message": {
+        "id": "msg_v1fx_s06_0011",
+        "time": {
+          "created": 1792530660000,
+          "completed": 1792530690000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_001102s06v1fx",
+            "name": "execute-management",
+            "state": {
+              "status": "completed",
+              "input": {},
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Executed: 1 op, ~561 → ~31."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792530662000,
+              "completed": 1792530662500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 13000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 12,
+      "message": {
+        "id": "msg_v1fx_s06_0011_1",
+        "time": {
+          "created": 1792530660000
+        },
+        "type": "system",
+        "text": "The available tools have changed.\n\nThe `bash` tool is now `shell` and must be called by that name.\n\nThe `read` tool now takes `path` instead of `filePath`."
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "gpt-5.5",
+        "providerID": "openai",
+        "variant": "default"
+      },
+      "cost": 0,
+      "tokens_input": 79500,
+      "tokens_output": 2400,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 12,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 11,
+        "parts": 26
+      },
+      "output": 13,
+      "counts": {
+        "ignored-only-user-converted": 1,
+        "ignored-text-not-projected": 1,
+        "message-mode-not-projected": 6,
+        "message-path-not-projected": 6,
+        "per-prompt-agent-model-not-projected": 5,
+        "per-step-accounting-not-projected": 6,
+        "text-timing-not-projected": 4,
+        "tool-title-raw-not-projected": 4
+      },
+      "examples": [],
+      "total": 33,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}

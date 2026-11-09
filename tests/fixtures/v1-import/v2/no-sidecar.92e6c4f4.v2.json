@@ -1,0 +1,171 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/no-sidecar.92e6c4f4.json",
+  "sourceSha256": "a14f1218262a530a9ba1548f2e055f47c056fced9503ecff22f3872c11b9cbc9",
+  "host": "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_v1fx_s11_0001",
+        "time": {
+          "created": 1792548060000
+        },
+        "text": "Synthetic task: a short question.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_v1fx_s11_0002",
+        "time": {
+          "created": 1792548120000,
+          "completed": 1792548150000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Reading."
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000203s11v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/short.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "short line 01: synthetic file content for the v1 import fixture.\nshort line 02: synthetic file content for the v1 import fixture.\nshort line 03: synthetic file content for the v1 import fixture.\nshort line 04: synthetic file content for the v1 import fixture.\nshort line 05: synthetic file content for the v1 import fixture.\nshort line 06: synthetic file content for the v1 import fixture.\nshort line 07: synthetic file content for the v1 import fixture.\nshort line 08: synthetic file content for the v1 import fixture.\nshort line 09: synthetic file content for the v1 import fixture.\nshort line 10: synthetic file content for the v1 import fixture.\nshort line 11: synthetic file content for the v1 import fixture.\nshort line 12: synthetic file content for the v1 import fixture.\nshort line 13: synthetic file content for the v1 import fixture.\nshort line 14: synthetic file content for the v1 import fixture.\nshort line 15: synthetic file content for the v1 import fixture.\nshort line 16: synthetic file content for the v1 import fixture.\nshort line 17: synthetic file content for the v1 import fixture.\nshort line 18: synthetic file content for the v1 import fixture.\nshort line 19: synthetic file content for the v1 import fixture.\nshort line 20: synthetic file content for the v1 import fixture.\nshort line 21: synthetic file content for the v1 import fixture.\nshort line 22: synthetic file content for the v1 import fixture.\nshort line 23: synthetic file content for the v1 import fixture.\nshort line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792548123000,
+              "completed": 1792548123500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 12000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "message": {
+        "id": "msg_v1fx_s11_0003",
+        "time": {
+          "created": 1792548180000
+        },
+        "text": "Thanks.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 3,
+      "message": {
+        "id": "msg_v1fx_s11_0004",
+        "time": {
+          "created": 1792548240000,
+          "completed": 1792548270000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Done."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 12200,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 4,
+      "message": {
+        "id": "msg_v1fx_s11_0004_1",
+        "time": {
+          "created": 1792548240000
+        },
+        "type": "system",
+        "text": "The available tools have changed.\n\nThe `read` tool now takes `path` instead of `filePath`."
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "gpt-5.5",
+        "providerID": "openai",
+        "variant": "default"
+      },
+      "cost": 0,
+      "tokens_input": 24200,
+      "tokens_output": 800,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 4,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 4,
+        "parts": 9
+      },
+      "output": 5,
+      "counts": {
+        "message-mode-not-projected": 2,
+        "message-path-not-projected": 2,
+        "per-prompt-agent-model-not-projected": 2,
+        "per-step-accounting-not-projected": 2,
+        "text-timing-not-projected": 2,
+        "tool-title-raw-not-projected": 1
+      },
+      "examples": [],
+      "total": 11,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}

@@ -1,56 +1,90 @@
 [
-    {
-        "id": "M3d-warm-continuation",
-        "file": "lib/host/v2/import-command.ts",
-        "from": "if (report.status === \"applied\") options.applied(id)",
-        "to": "if (false) options.applied(id)",
-        "tests": ["tests/v1-import-apply.test.ts"],
-        "pattern": "item 1: the command drops any warm entry after applying",
-        "expect": "killed"
-    },
-    {
-        "id": "M3d-declined-imported",
-        "file": "lib/host/v2/import.ts",
-        "from": "if (!icmWouldOwn(input.config, input.facts))",
-        "to": "if (false)",
-        "tests": ["tests/v1-import-apply.test.ts"],
-        "pattern": "item 2: never imports a session ICM would decline",
-        "expect": "killed"
-    },
-    {
-        "id": "M3d-binding-unvalidated",
-        "file": "lib/host/v2/import.ts",
-        "from": "if (state.readingBinding && !(await validatedBinding(state.readingBinding, sessionID, input.registry)))",
-        "to": "if (false)",
-        "tests": ["tests/v1-import-apply.test.ts"],
-        "pattern": "item 5: carries v1's validated binding and epoch",
-        "expect": "killed"
-    },
-    {
-        "id": "M3d-credit-imported-readings",
-        "file": "lib/host/v2/loaded-state.ts",
-        "from": "reading && reading.seq > view.enrolledSeq",
-        "to": "reading && reading.seq >= 0",
-        "tests": ["tests/v1-import-apply.test.ts"],
-        "pattern": "R-88 subsumes",
-        "expect": "killed"
-    },
-    {
-        "id": "M3d-refused-load-imported-as-labels",
-        "file": "lib/v1-import/extract.ts",
-        "from": "refusal: { code: \"sidecar-refused\", detail: `v1's loader refuses this sidecar: ${error.detail ?? error.message}` },",
-        "to": "",
-        "tests": ["tests/v1-import-extract.test.ts"],
-        "pattern": "refuses, rather than importing labels alone",
-        "expect": "killed"
-    },
-    {
-        "id": "M3d-not-empty-precondition",
-        "file": "lib/host/v2/import.ts",
-        "from": "if (view.commits.length > 0 || view.records.some((entry) => !entry.retired))",
-        "to": "if (false)",
-        "tests": ["tests/v1-import-apply.test.ts"],
-        "pattern": "item 3: refuses after ICM's first write",
-        "expect": "killed"
-    }
+  {
+    "id": "M3d-warm-continuation",
+    "file": "lib/host/v2/import-command.ts",
+    "from": "if (report.status === \"applied\") options.applied(id)",
+    "to": "if (false) options.applied(id)",
+    "tests": [
+      "tests/v1-import-apply.test.ts"
+    ],
+    "pattern": "item 1: the command drops any warm entry after applying",
+    "expect": "killed"
+  },
+  {
+    "id": "M3d-declined-imported",
+    "file": "lib/host/v2/import.ts",
+    "from": "if (!icmWouldOwn(input.config, input.facts))",
+    "to": "if (false)",
+    "tests": [
+      "tests/v1-import-apply.test.ts"
+    ],
+    "pattern": "item 2: never imports a session ICM would decline",
+    "expect": "killed"
+  },
+  {
+    "id": "M3d-binding-unvalidated",
+    "file": "lib/host/v2/import.ts",
+    "from": "if (state.readingBinding && !(await validatedBinding(state.readingBinding, sessionID, input.registry)))",
+    "to": "if (false)",
+    "tests": [
+      "tests/v1-import-apply.test.ts"
+    ],
+    "pattern": "item 5: carries v1's validated binding and epoch",
+    "expect": "killed"
+  },
+  {
+    "id": "M3d-credit-imported-readings",
+    "file": "lib/host/v2/loaded-state.ts",
+    "from": "reading && reading.seq > view.enrolledSeq",
+    "to": "reading && reading.seq >= 0",
+    "tests": [
+      "tests/v1-import-apply.test.ts"
+    ],
+    "pattern": "subsumed by R-88|R-88 subsumes",
+    "expect": "killed"
+  },
+  {
+    "id": "M3d-refused-load-imported-as-labels",
+    "file": "lib/v1-import/extract.ts",
+    "from": "refusal: { code: \"sidecar-refused\", detail: `v1's loader refuses this sidecar: ${error.detail ?? error.message}` },",
+    "to": "",
+    "tests": [
+      "tests/v1-import-extract.test.ts"
+    ],
+    "pattern": "refuses, rather than importing labels alone",
+    "expect": "killed"
+  },
+  {
+    "id": "M3d-not-empty-precondition",
+    "file": "lib/host/v2/import.ts",
+    "from": "if (view.commits.length > 0 || view.records.some((entry) => !entry.retired))",
+    "to": "if (false)",
+    "tests": [
+      "tests/v1-import-apply.test.ts"
+    ],
+    "pattern": "item 3: refuses after ICM's first write",
+    "expect": "killed"
+  },
+  {
+    "id": "M3d-callback-any-part-id",
+    "file": "lib/messages/async-task-return.ts",
+    "from": "((value.startsWith(\"prt_\") && value.length > \"prt_\".length) ||",
+    "to": "(true ||",
+    "tests": [
+      "tests/v1-import-callback.test.ts"
+    ],
+    "pattern": "negatives: no launch",
+    "expect": "killed"
+  },
+  {
+    "id": "M3d-direct-from-omission",
+    "file": "lib/host/v2/records/compile.ts",
+    "from": "const directSeqs = new Set(record.removableMessageIds.map(seq))",
+    "to": "const directSeqs = new Set(record.omittedMessageIds.filter((id) => !summaries.has(id)).map(seq))",
+    "tests": [
+      "tests/v1-import-apply.test.ts"
+    ],
+    "pattern": "R-81: a compressed summary checkpoint",
+    "expect": "killed"
+  }
 ]

@@ -40,7 +40,7 @@ async function managedSession(options: { parentID?: string; second?: boolean } =
 }
 /** Real importer rows in C0's fake, with an ICM-named owner registered as Core would hold it. */
 async function hosted(v: Built, options: { owns?: () => boolean; prior?: "labels"; invalidations?: { count: number } } = {}) {
-    const [projected] = projectV1([{ name: v.sessionID, session: v.session, rows: v.rows() }])
+    const [projected] = projectV1([{ name: v.sessionID, session: v.session, rows: v.rows() as any }])
     const rows = projected.rows.map((row) => ({ seq: row.seq, message: decodeRow(row.message) }))
     const lifecycle: unknown[] = []
     let asked = 0
@@ -274,7 +274,7 @@ describe("M3d importer (v2, C0 import fake, real host-importer rows)", () => {
         const direct = new Set(meta.kind === "exact-compress" ? meta.direct.flatMap(([lo, hi]) =>
             view.rows.filter((row) => row.seq >= lo && row.seq <= hi).map((row) => row.id)) : [])
         assert.deepEqual([...direct].sort(), [...exact.removableMessageIds].sort(), "D is v1's stored removableMessageIds")
-        assert.ok(exact.removableMessageIds.every((id: string) => seqOf.has(id)))
+        assert.ok(exact.removableMessageIds.every((id: string) => seqOf.has(id as any)))
         // Readback through ICM's own decoder certifies the same D.
         const bodies = await fake.domain.bodies(v.sessionID as any, undefined, { presented: false })
         const state = decodeIcmV2State(view.state)
