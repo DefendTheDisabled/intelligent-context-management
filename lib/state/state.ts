@@ -386,20 +386,6 @@ export async function restoreFromPersistence(
     logger: Logger,
     raw: readonly WithParts[],
 ): Promise<CandidateV7Envelope | null> {
-    const state = { ...target, contextAwareness: { ...target.contextAwareness } }
-    // MERGE DEFECT, fixed here. This isolated projection executes CP-ctx-053 arithmetic below
-    // (`setContextCount` on the restored baseline), and `createSessionState` states the contract
-    // this must honour: the counter registry is deliberately non-enumerable, absent from snapshots
-    // and structuredClone, so "production projections that execute arithmetic copy it explicitly".
-    // A spread copies enumerable properties only, so without this the registry is silently dropped
-    // and the paired-legacy read throws on every cold restore carrying a baseline. Neither CP had
-    // the defect alone: CP-ctx-053's restore made no such copy, CP-ctx-054's ran no such arithmetic.
-    Object.defineProperty(state, "ordinaryCounters", {
-        value: target.ordinaryCounters,
-        writable: true,
-        configurable: true,
-        enumerable: false,
-    })
     target.persistedStateUnreadable = "ICM saved-state restore is pending"
     let envelope: CandidateV7Envelope | null
     try {
@@ -422,6 +408,60 @@ export async function restoreFromPersistence(
         target.persistedStateUnreadable = null
         return null
     }
+    const state = await projectRestoredEnvelope(target, sessionId, logger, raw, envelope)
+    try {
+        await completeLoadedStatePublication(sessionId, envelope)
+    } catch (error) {
+        target.persistedStateUnreadable = error instanceof Error ? error.message : "Authority publication failed"
+        target.persistFailedOutstanding = true
+        throw error
+    }
+    // All validation, allocation and I/O finished. SessionState is an owned plain object;
+    // no extension callback or allocation is allowed after publication.
+    Object.assign(target, state)
+    return envelope
+}
+
+/**
+ * CP-ctx-074 §2.15 (M3d): v1's restore rules over an envelope the caller already decoded,
+ * with no file read and no publication. The v1 converter decodes a sidecar's bytes itself
+ * (never publishing a historical migration back to disk) and installs it through exactly the
+ * rules `restoreFromPersistence` applies, so the two cannot drift. Assigns `target` only after
+ * every rule has run, as the disk path does after publication.
+ */
+export async function restoreFromEnvelope(
+    target: SessionState,
+    sessionId: string,
+    logger: Logger,
+    raw: readonly WithParts[],
+    envelope: CandidateV7Envelope,
+): Promise<void> {
+    const state = await projectRestoredEnvelope(target, sessionId, logger, raw, envelope)
+    Object.assign(target, state)
+}
+
+/** The shared restore rules: returns the owned installation object; assigns nothing to `target`. */
+async function projectRestoredEnvelope(
+    target: SessionState,
+    sessionId: string,
+    logger: Logger,
+    raw: readonly WithParts[],
+    envelope: CandidateV7Envelope,
+): Promise<SessionState> {
+    const state = { ...target, contextAwareness: { ...target.contextAwareness } }
+    // MERGE DEFECT, fixed here. This isolated projection executes CP-ctx-053 arithmetic below
+    // (`setContextCount` on the restored baseline), and `createSessionState` states the contract
+    // this must honour: the counter registry is deliberately non-enumerable, absent from snapshots
+    // and structuredClone, so "production projections that execute arithmetic copy it explicitly".
+    // A spread copies enumerable properties only, so without this the registry is silently dropped
+    // and the paired-legacy read throws on every cold restore carrying a baseline. Neither CP had
+    // the defect alone: CP-ctx-053's restore made no such copy, CP-ctx-054's ran no such arithmetic.
+    Object.defineProperty(state, "ordinaryCounters", {
+        value: target.ordinaryCounters,
+        writable: true,
+        configurable: true,
+        enumerable: false,
+    })
     // Metadata uses the established restore rules, not the legacy output stores.
     const persisted = envelope.session as CurrentSessionMetadata
 
@@ -808,15 +848,5 @@ export async function restoreFromPersistence(
     }
 
     state.persistedStateUnreadable = null
-    try {
-        await completeLoadedStatePublication(sessionId, envelope)
-    } catch (error) {
-        target.persistedStateUnreadable = error instanceof Error ? error.message : "Authority publication failed"
-        target.persistFailedOutstanding = true
-        throw error
-    }
-    // All validation, allocation and I/O finished. SessionState is an owned plain object;
-    // no extension callback or allocation is allowed after publication.
-    Object.assign(target, state)
-    return envelope
+    return state
 }

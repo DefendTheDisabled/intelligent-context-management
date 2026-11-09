@@ -103,8 +103,12 @@ export async function createA3Fixture(options: {
     floorReprojectionMs?: number
     /** Cost fix S2: run the stored-row index (default: ICM_TEST_ROW_INDEX=1). */
     rowIndex?: boolean
+    /** CP-ctx-080: Core's `session.refreshInstructions` on the fixture host (default absent, a stock-seam host). */
+    refreshSeam?: (input: unknown) => Promise<unknown>
     /** Q-AT: Core's session.note writer, present on a note-aware Core. */
     note?: (input: { sessionID: string; title: string; body: string }) => Promise<unknown>
+    /** The ordinary counter registry (default: the legacy counter alone, no qualified route). */
+    ordinaryCounters?: Awaited<ReturnType<typeof createOrdinaryCounterRegistry>>
 } = {}) {
     const model = options.model ?? facts().model
     const config = deepCloneConfig(defaultConfig), sid = options.sessionID ?? SESSION
@@ -160,9 +164,10 @@ export async function createA3Fixture(options: {
     const hooks = new Map<string, (event: any) => Promise<void>>()
     let services!: ReturnType<typeof createIcmV2DriverServices>
     let runtime!: NonNullable<Awaited<ReturnType<typeof assembleIcmV2Driver>>>
-    const ordinaryCounters = await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger })
+    const ordinaryCounters = options.ordinaryCounters ?? await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger })
     const activation = new Activation()
     runtime = (await assembleIcmV2Driver({ context, session: {
+        ...(options.refreshSeam ? { refreshInstructions: options.refreshSeam } : {}),
         ...(options.note ? { note: options.note } : {}),
         hook: async (name: string, callback: any) => { hooks.set(name, callback); return { async dispose() {} } },
         synthetic: async (input: any) => {

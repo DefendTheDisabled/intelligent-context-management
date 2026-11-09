@@ -29,7 +29,9 @@ import { appendNativeShellReset } from "./reset"
 import { ICM_NOT_MANAGING } from "./handover"
 import { registerTextCompletion, type TextCompletionHost } from "./text"
 import { runNativeSweep, SWEEP_BEFORE_PREPARATION } from "./sweep"
+import { createIcmImportCommand } from "./import-command"
 import { createDailyLogMaintenanceReporter, startIcmV2Maintenance } from "./maintenance"
+import { INSTRUCTION_REFRESH_ABSENT } from "./instruction-refresh"
 import { createCommandExecuteHandler } from "../../hooks"
 
 // Multiple Location activations share this semantic table. Restore only after the last
@@ -180,6 +182,8 @@ export async function activateIcmV2Services(
             },
         })
         if (!assembly || !services) throw new Error("ICM operational services were not assembled")
+        // CP-ctx-080 I-1: assembly's one detection gates the argument and the activation report below.
+        const refreshInstructions = assembly.instructionRefresh
         releaseBinding = acquireBinding()
         output = await createOperatorOutput(ctx)
         // Q-AT (SAMS context-management:2718): receipts and /icm reports stay in chat as user-only
@@ -231,6 +235,7 @@ export async function activateIcmV2Services(
             logger,
             workingDirectory: ctx.location.directory,
             ...services.toolBridge,
+            refreshInstructions,
         }
         tools = await registerManagementTools(
             ctx,
@@ -308,6 +313,21 @@ export async function activateIcmV2Services(
                             workingDirectory: ctx.location.directory,
                             bridge: services!.toolBridge as Parameters<typeof runNativeSweep>[0]["bridge"],
                         }),
+                    // M3d (CP-ctx-074 §2.15): ICM's own import gets no lifecycle callback (CP-097 R2).
+                    importV1: createIcmImportCommand({
+                        core: assembly.owner.context,
+                        session: async (id) => {
+                            const info = await ctx.session.get({ sessionID: id })
+                            return { agent: info.agent, parentID: info.parentID }
+                        },
+                        config,
+                        logger,
+                        registry: async () => ordinaryCounters,
+                        applied: (id) => {
+                            assembly!.owner.setAside(id, "v1 import")
+                            assembly!.appliedCalls.invalidate(id, "import")
+                        },
+                    }),
                 },
                 logger,
                 config,
@@ -353,6 +373,13 @@ export async function activateIcmV2Services(
         shell = await ctx.shell.hook("create.before", env)
         // Last, so a failed setup never waits on a sweep it started (M3a, 2605 item 9).
         ;(options.startMaintenance ?? startIcmV2Maintenance)({ activation, config, logger, reporter: maintenanceReporter })
+        // CP-ctx-080 I-1: an operational activation on an ACF host without the seam reports it once.
+        if (!refreshInstructions) {
+            logger.warn(INSTRUCTION_REFRESH_ABSENT)
+            void createActivationWarning(activation, options.toast, (error) =>
+                logger.error("ICM operator warning failed", { error: String(error) }),
+            )({ title: "ICM", message: INSTRUCTION_REFRESH_ABSENT, variant: "warning" })
+        }
         return { dispose, assembly, services, client, ipc }
     } catch (error) {
         await dispose().catch((cleanupError) =>

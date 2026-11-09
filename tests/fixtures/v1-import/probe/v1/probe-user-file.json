@@ -1,0 +1,61 @@
+{
+  "format": "icm.v1-import-fixture/1",
+  "scenario": "probe-user-file",
+  "pin": null,
+  "persistedVersion": null,
+  "generator": "tests/fixtures/v1-import/probe/generate-probe.ts",
+  "session": {
+    "id": "ses_probe_userfile",
+    "parentID": null,
+    "agent": "build",
+    "title": "probe: user file attachment"
+  },
+  "rows": {
+    "message": [
+      {
+        "id": "msg_probe_userfile_u1",
+        "session_id": "ses_probe_userfile",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_userfile_a1",
+        "session_id": "ses_probe_userfile",
+        "time_created": 2000,
+        "time_updated": 2500,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":2000,\"completed\":2500},\"parentID\":\"msg_probe_userfile_u1\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      }
+    ],
+    "part": [
+      {
+        "id": "prt_probe_userfile_u1_00",
+        "message_id": "msg_probe_userfile_u1",
+        "session_id": "ses_probe_userfile",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"type\":\"text\",\"text\":\"Summarize the attachment.\"}"
+      },
+      {
+        "id": "prt_probe_userfile_u1_01",
+        "message_id": "msg_probe_userfile_u1",
+        "session_id": "ses_probe_userfile",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"type\":\"file\",\"mime\":\"text/plain\",\"filename\":\"note.txt\",\"url\":\"data:text/plain;base64,aGVsbG8=\",\"source\":{\"type\":\"file\",\"path\":\"note.txt\",\"text\":{\"value\":\"@note.txt\",\"start\":0,\"end\":9}}}"
+      },
+      {
+        "id": "prt_probe_userfile_a1_00",
+        "message_id": "msg_probe_userfile_a1",
+        "session_id": "ses_probe_userfile",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"text\",\"text\":\"It says hello.\"}"
+      }
+    ]
+  },
+  "sidecar": null,
+  "oracle": {
+    "notes": "An inline data: file part becomes a user file attachment with its mention."
+  }
+}

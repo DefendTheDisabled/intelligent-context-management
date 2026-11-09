@@ -1,0 +1,443 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/legacy.92e6c4f4.json",
+  "sourceSha256": "ea14355b7c0c887b667937eb24c66a302a37ec27d7d070c1a98bd4b26ba058a2",
+  "host": "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_v1fx_s03_0001",
+        "time": {
+          "created": 1792519260000
+        },
+        "text": "Synthetic task: map the legacy modules.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_v1fx_s03_0002",
+        "time": {
+          "created": 1792519320000,
+          "completed": 1792519350000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000202s03v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/legacy-one.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "legacy-one line 01: synthetic file content for the v1 import fixture.\nlegacy-one line 02: synthetic file content for the v1 import fixture.\nlegacy-one line 03: synthetic file content for the v1 import fixture.\nlegacy-one line 04: synthetic file content for the v1 import fixture.\nlegacy-one line 05: synthetic file content for the v1 import fixture.\nlegacy-one line 06: synthetic file content for the v1 import fixture.\nlegacy-one line 07: synthetic file content for the v1 import fixture.\nlegacy-one line 08: synthetic file content for the v1 import fixture.\nlegacy-one line 09: synthetic file content for the v1 import fixture.\nlegacy-one line 10: synthetic file content for the v1 import fixture.\nlegacy-one line 11: synthetic file content for the v1 import fixture.\nlegacy-one line 12: synthetic file content for the v1 import fixture.\nlegacy-one line 13: synthetic file content for the v1 import fixture.\nlegacy-one line 14: synthetic file content for the v1 import fixture.\nlegacy-one line 15: synthetic file content for the v1 import fixture.\nlegacy-one line 16: synthetic file content for the v1 import fixture.\nlegacy-one line 17: synthetic file content for the v1 import fixture.\nlegacy-one line 18: synthetic file content for the v1 import fixture.\nlegacy-one line 19: synthetic file content for the v1 import fixture.\nlegacy-one line 20: synthetic file content for the v1 import fixture.\nlegacy-one line 21: synthetic file content for the v1 import fixture.\nlegacy-one line 22: synthetic file content for the v1 import fixture.\nlegacy-one line 23: synthetic file content for the v1 import fixture.\nlegacy-one line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792519322000,
+              "completed": 1792519322500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 9000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "message": {
+        "id": "msg_v1fx_s03_0003",
+        "time": {
+          "created": 1792519380000,
+          "completed": 1792519410000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "legacy-one maps ids to rows."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 9200,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 3,
+      "message": {
+        "id": "msg_v1fx_s03_0004",
+        "time": {
+          "created": 1792519440000
+        },
+        "text": "Keep going.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 4,
+      "message": {
+        "id": "msg_v1fx_s03_0005",
+        "time": {
+          "created": 1792519500000,
+          "completed": 1792519530000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000502s03v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/legacy-two.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "legacy-two line 01: synthetic file content for the v1 import fixture.\nlegacy-two line 02: synthetic file content for the v1 import fixture.\nlegacy-two line 03: synthetic file content for the v1 import fixture.\nlegacy-two line 04: synthetic file content for the v1 import fixture.\nlegacy-two line 05: synthetic file content for the v1 import fixture.\nlegacy-two line 06: synthetic file content for the v1 import fixture.\nlegacy-two line 07: synthetic file content for the v1 import fixture.\nlegacy-two line 08: synthetic file content for the v1 import fixture.\nlegacy-two line 09: synthetic file content for the v1 import fixture.\nlegacy-two line 10: synthetic file content for the v1 import fixture.\nlegacy-two line 11: synthetic file content for the v1 import fixture.\nlegacy-two line 12: synthetic file content for the v1 import fixture.\nlegacy-two line 13: synthetic file content for the v1 import fixture.\nlegacy-two line 14: synthetic file content for the v1 import fixture.\nlegacy-two line 15: synthetic file content for the v1 import fixture.\nlegacy-two line 16: synthetic file content for the v1 import fixture.\nlegacy-two line 17: synthetic file content for the v1 import fixture.\nlegacy-two line 18: synthetic file content for the v1 import fixture.\nlegacy-two line 19: synthetic file content for the v1 import fixture.\nlegacy-two line 20: synthetic file content for the v1 import fixture.\nlegacy-two line 21: synthetic file content for the v1 import fixture.\nlegacy-two line 22: synthetic file content for the v1 import fixture.\nlegacy-two line 23: synthetic file content for the v1 import fixture.\nlegacy-two line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792519502000,
+              "completed": 1792519502500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 10000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 5,
+      "message": {
+        "id": "msg_v1fx_s03_0006",
+        "time": {
+          "created": 1792519560000,
+          "completed": 1792519590000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "legacy-two caches rows."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 10200,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 6,
+      "message": {
+        "id": "msg_v1fx_s03_0007",
+        "time": {
+          "created": 1792519620000
+        },
+        "text": "Fold both explorations.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 7,
+      "message": {
+        "id": "msg_v1fx_s03_0008",
+        "time": {
+          "created": 1792519680000,
+          "completed": 1792519710000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000802s03v1fx",
+            "name": "compress",
+            "state": {
+              "status": "completed",
+              "input": {
+                "topic": "Legacy map",
+                "content": {
+                  "startId": "msg0001",
+                  "endId": "msg0002",
+                  "summary": "legacy-one maps ids to rows."
+                }
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued compress for message range msg0001 to msg0002: 2 message(s) (1 tool call(s)) planned for summary replacement.\nPlanned reduction: ~502.\nQueue: 1 operations, ~502 planned."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792519682000,
+              "completed": 1792519682500
+            }
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000803s03v1fx",
+            "name": "compress",
+            "state": {
+              "status": "completed",
+              "input": {
+                "topic": "Legacy map",
+                "content": {
+                  "startId": "msg0004",
+                  "endId": "msg0005",
+                  "summary": "legacy-two caches rows."
+                }
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued compress for message range msg0004 to msg0005: 2 message(s) (1 tool call(s)) planned for summary replacement.\nPlanned reduction: ~502.\nQueue: 2 operations, ~1K planned."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792519683000,
+              "completed": 1792519683500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 11000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 8,
+      "message": {
+        "id": "msg_v1fx_s03_0009",
+        "time": {
+          "created": 1792519740000,
+          "completed": 1792519770000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000902s03v1fx",
+            "name": "execute-management",
+            "state": {
+              "status": "completed",
+              "input": {},
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Executed management queue — 2 operations applied as one transformation:\n- compress ×2: ~1.1K → ~58 (blocks b1, b2)\nSession total managed: ~1K tokens."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792519742000,
+              "completed": 1792519742500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 10500,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 9,
+      "message": {
+        "id": "msg_v1fx_s03_0010",
+        "time": {
+          "created": 1792519800000
+        },
+        "text": "Continue.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 10,
+      "message": {
+        "id": "msg_v1fx_s03_0011",
+        "time": {
+          "created": 1792519860000,
+          "completed": 1792519890000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Continuing with the mapped modules."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 10800,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 11,
+      "message": {
+        "id": "msg_v1fx_s03_0011_1",
+        "time": {
+          "created": 1792519860000
+        },
+        "type": "system",
+        "text": "The available tools have changed.\n\nThe `read` tool now takes `path` instead of `filePath`."
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "gpt-5.5",
+        "providerID": "openai",
+        "variant": "default"
+      },
+      "cost": 0,
+      "tokens_input": 70700,
+      "tokens_output": 2800,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 11,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 11,
+        "parts": 26
+      },
+      "output": 12,
+      "counts": {
+        "message-mode-not-projected": 7,
+        "message-path-not-projected": 7,
+        "per-prompt-agent-model-not-projected": 4,
+        "per-step-accounting-not-projected": 7,
+        "text-timing-not-projected": 3,
+        "tool-title-raw-not-projected": 5
+      },
+      "examples": [],
+      "total": 33,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}

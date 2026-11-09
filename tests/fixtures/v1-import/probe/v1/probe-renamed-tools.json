@@ -1,0 +1,61 @@
+{
+  "format": "icm.v1-import-fixture/1",
+  "scenario": "probe-renamed-tools",
+  "pin": null,
+  "persistedVersion": null,
+  "generator": "tests/fixtures/v1-import/probe/generate-probe.ts",
+  "session": {
+    "id": "ses_probe_renamedtools",
+    "parentID": null,
+    "agent": "build",
+    "title": "probe: renamed tools notice"
+  },
+  "rows": {
+    "message": [
+      {
+        "id": "msg_probe_renamedtools_u1",
+        "session_id": "ses_probe_renamedtools",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_renamedtools_a1",
+        "session_id": "ses_probe_renamedtools",
+        "time_created": 2000,
+        "time_updated": 3000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":2000,\"completed\":3000},\"parentID\":\"msg_probe_renamedtools_u1\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      }
+    ],
+    "part": [
+      {
+        "id": "prt_probe_renamedtools_u1_00",
+        "message_id": "msg_probe_renamedtools_u1",
+        "session_id": "ses_probe_renamedtools",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"type\":\"text\",\"text\":\"Read the file and run it.\"}"
+      },
+      {
+        "id": "prt_probe_renamedtools_a1_00",
+        "message_id": "msg_probe_renamedtools_a1",
+        "session_id": "ses_probe_renamedtools",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"tool\",\"callID\":\"call_probe_renamed_1\",\"tool\":\"read\",\"state\":{\"status\":\"completed\",\"input\":{\"filePath\":\"/probe/a.txt\"},\"output\":\"contents\",\"title\":\"probe\",\"metadata\":{},\"time\":{\"start\":2100,\"end\":2200}}}"
+      },
+      {
+        "id": "prt_probe_renamedtools_a1_01",
+        "message_id": "msg_probe_renamedtools_a1",
+        "session_id": "ses_probe_renamedtools",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"tool\",\"callID\":\"call_probe_renamed_2\",\"tool\":\"bash\",\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"echo hi\"},\"output\":\"hi\",\"title\":\"probe\",\"metadata\":{},\"time\":{\"start\":2300,\"end\":2400}}}"
+      }
+    ]
+  },
+  "sidecar": null,
+  "oracle": {
+    "notes": "Calls to renamed v1 tools leave the names intact and append a trailing system notice row <lastID>_1."
+  }
+}

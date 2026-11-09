@@ -1,0 +1,147 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/probe-assistant-errors.json",
+  "sourceSha256": "5699fcaf827aa298dd2159166672eb5819d67b2f59cbc83021552b2cf371a4e9",
+  "host": "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_probe_assistanterrors_u1",
+        "time": {
+          "created": 1000
+        },
+        "text": "Try something.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_probe_assistanterrors_a1",
+        "metadata": {
+          "v1_abort": "The operation was aborted."
+        },
+        "time": {
+          "created": 2000,
+          "completed": 2500
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-probe",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Starting"
+          }
+        ],
+        "finish": "unknown",
+        "cost": 0.01,
+        "tokens": {
+          "input": 10,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "error": {
+          "type": "aborted",
+          "message": "Step interrupted"
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "message": {
+        "id": "msg_probe_assistanterrors_u2",
+        "time": {
+          "created": 3000
+        },
+        "text": "Again.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 3,
+      "message": {
+        "id": "msg_probe_assistanterrors_a2",
+        "time": {
+          "created": 4000,
+          "completed": 4500
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-probe",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [],
+        "finish": "error",
+        "cost": 0.01,
+        "tokens": {
+          "input": 10,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "error": {
+          "type": "provider.error",
+          "message": "Overloaded"
+        }
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "claude-probe",
+        "providerID": "anthropic",
+        "variant": "default"
+      },
+      "cost": 0.02,
+      "tokens_input": 20,
+      "tokens_output": 10,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 3,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 4,
+        "parts": 3
+      },
+      "output": 4,
+      "counts": {
+        "error-details-not-projected": 1,
+        "message-mode-not-projected": 2,
+        "message-path-not-projected": 2,
+        "per-prompt-agent-model-not-projected": 2
+      },
+      "examples": [
+        {
+          "reason": "error-details-not-projected",
+          "messageID": "msg_probe_assistanterrors_a2"
+        }
+      ],
+      "total": 7,
+      "attention": 1,
+      "truncated": false
+    }
+  }
+}

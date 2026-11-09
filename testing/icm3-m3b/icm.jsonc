@@ -1,0 +1,117 @@
+// M3b native walk: the A4 copy of production icm.jsonc (read 2026-11-06), unchanged; production config untouched.
+{
+    "$schema": "https://raw.githubusercontent.com/DefendTheDisabled/intelligent-context-management/main/icm.schema.json",
+    // ICM v2.0 Configuration
+    "enabled": true,
+    "debug": true,
+    "snapshots": "all",
+    "snapshotRetention": {
+        "plainDays": 3,
+        "retainDays": 45,
+        "sweepIntervalHours": 24,
+        "sessionCapGiB": 4
+    },
+    "manageNotification": "detailed",
+    "manageNotificationType": "chat",
+
+    // === Protection (CP-ctx-067 Part A) ===
+    // Every protection is stated here. Protected content needs `icm-cmd promote` before it is managed;
+    // unprotected content is managed directly. Only user messages are protected. The 4-step hold
+    // (contextAwareness.stepProtection) is separate and stays on.
+    // Rolling back to a build without CP-ctx-067 Part A: remove the two boolean keys below, or that
+    // build warns "Unknown keys".
+    "protectedUserMessages": true,
+    "protectedCompressedBlocks": false,
+    "protectedDistilledOutputs": false,
+    "protectedFilePatterns": [],
+
+    "commands": {
+        "enabled": true,
+        "protectedTools": []
+    },
+
+    // === Context Awareness ===
+    "contextAwareness": {
+        "enabled": true,
+        // "auto" resolves to optimize (>=300K window) or cyclic (<300K)
+        "mode": "auto",  // "auto" resolves to optimize (>=300K window) or cyclic (<300K)
+        "modeAutoThreshold": 300000,
+
+        // CP-ctx-065 (field test from 2026-10-08; Sonnet 5.5 and Haiku 5.5 added 2026-10-10T22:47-05:00;
+        // production since 2026-10-12, when CP065 ICM 9acf6b1 and the CP-ocp-048 host landed in canonical).
+        // RULE (Sean, 2026-10-10): every Claude model whose earlier thinking Anthropic discards when
+        // earlier history changes ("preserved thinking": Fable 5.1, Opus 5.5, Sonnet 5.5, Haiku 5.5) and
+        // every later Claude version runs compact, until Anthropic removes or fixes preserved thinking;
+        // then Claude can return to optimize. Keys are EXACT, with no wildcards: a new Claude model is
+        // covered only once it is added here under every id it is served by (its opencode.json key, if
+        // any, and its catalog id). Until then it silently runs optimize (SAMS context-management:1893).
+        // It takes effect only with the CP065 ICM on a CP-ocp-048 host (acf-main 39cedef22d or later),
+        // where ICM also defaults these models to notices.requestOnly "refuse". On the FALLBACK host
+        // (acf-fallback af853a1ce9, pre-notice) the CP065 ICM runs them in optimize, with one warning;
+        // the pre-CP065 rollback ICM (aad5a65) ignores "compact" values.
+        // To end compact: delete this block and start new windows.
+        "modelModes": {
+            "anthropic/opus-5-5": "compact",
+            "anthropic/claude-opus-5-5": "compact",
+            "anthropic/fable-5-1": "compact",
+            "anthropic/claude-fable-5-1": "compact",
+            "anthropic/claude-sonnet-5-5": "compact",  // catalog id only; assistant-sonnet's model
+            "anthropic/claude-haiku-5-5": "compact"    // catalog id only; no agent uses it today
+        },
+
+        // Per-agent policy is selected at session enrollment; changes require an OpenCode restart.
+        "agentOverrides": {
+            "state-manager": {
+                "mode": "cyclic",
+                "accumulationInterval": {
+                    "cyclic": 0
+                }
+            }
+        },
+
+        "thresholds": {
+            "advisory": 0,
+            "managementPhase": 90,  // production (perf+cache; capacity-list-refresh feat-verify 2026-06-15)
+            "critical": 94         // production
+        },
+
+        // Accumulation-based quality checkpoints
+        "accumulationInterval": {
+            "cyclic": 0,        // disabled in cyclic mode by default
+            "optimize": 200000   // production (ICM reads config at INIT only — change requires OpenCode restart)
+        },
+        "assessmentStepLimit": 6,
+
+        // Agent promotion of protected items
+        "promotion": {
+            "enabled": true
+        },
+
+        // In-session reset
+        "reset": {
+            "enabled": true,
+            "cyclicTriggerCount": 4
+        },
+
+        "sunsetSteps": 6,
+        "stepProtection": 4
+    },
+
+    "tools": {
+        "settings": {
+            "protectedTools": []
+        },
+        "prune": {
+            "permission": "allow"
+        },
+        "distill": {
+            "permission": "allow",
+            "showDistillation": false
+        },
+        "compress": {
+            "permission": "allow",
+            "showCompression": false,
+            "protectedTools": []
+        }
+    }
+}

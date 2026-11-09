@@ -47,6 +47,7 @@ import { formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { loadPrompt } from "../prompts"
 import { policyReadSnapshot } from "../state/current-compression"
 import { hasStaleOrdinaryEpochOperation } from "../state/ordinary-counter-epoch"
+import { INSTRUCTION_REFRESH_DESCRIPTION, INSTRUCTION_REFRESH_LINES } from "../host/v2/instruction-refresh"
 import {
     hasKnownOwningRequestMismatch,
     owningRequestMatchesReading,
@@ -82,6 +83,8 @@ interface ExplicitQueueCandidate {
 }
 
 export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof tool> {
+    // CP-ctx-080 I-1: the argument exists only on a host with the refresh seam.
+    const refresh = ctx.refreshInstructions
     return tool({
         description: EXECUTE_MANAGEMENT_DESCRIPTION,
         args: {
@@ -91,12 +94,20 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 .describe(
                     "Optional addendum to your staged operations: corrections, clarifications or additions that reviewing your queue shows they need, and understanding from this management pass that the work ahead needs but your retained content and summaries do not state. Hold it to **Summary quality**; it stays in your context as part of this call.",
                 ),
+            ...(refresh
+                ? { refreshInstructions: tool.schema.boolean().optional().describe(INSTRUCTION_REFRESH_DESCRIPTION) }
+                : {}),
         },
         async execute(args, toolCtx) {
             const { client, config } = ctx
             const sessionId = toolCtx.sessionID
             const logger = ctx.logger.forSession(sessionId)
             const state = ctx.getState(sessionId)
+            // I-3: one awaited call, only when the agent asks, after the queue applies or with an empty queue.
+            // Never automatic: overflow's tier 0, projection and phase exit do not come through here.
+            const requested = refresh !== undefined && args?.refreshInstructions === true
+            const withRefresh = async (result: string) =>
+                requested ? `${result}\n\n${INSTRUCTION_REFRESH_LINES[await refresh!(sessionId)]}` : result
 
             if (!state.contextAwareness.managementPhaseActive) {
                 throw new Error("Invalid ICM tool use; respect phase boundaries.")
@@ -119,9 +130,9 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 ) {
                     closeEmptyCompactPhase(state)
                     markPersistPending(state, "compact-empty-execute-close")
-                    return "Queue is empty — management phase closed."
+                    return withRefresh("Queue is empty — management phase closed.")
                 }
-                return "Queue is empty — nothing to execute."
+                return withRefresh("Queue is empty — nothing to execute.")
             }
 
             if (state.ordinaryCounterEpoch === null) {
@@ -552,6 +563,10 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     await runWithExplicitQueueApplicationFence(state, () =>
                         runDurableMutation(sessionId, durableMutation),
                     )
+                // I-3: after the accepted commit and install, before the operator's notification. An application
+                // whose every operation was dropped applied nothing, so it makes no call (CP-ctx-080 I2).
+                const refreshed =
+                    requested && applied.opCount > 0 ? INSTRUCTION_REFRESH_LINES[await refresh!(sessionId)] : undefined
 
                 await sendExecuteNotification(
                     client,
@@ -571,7 +586,8 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 // `execute-management` is its SOLE arming path (overflow preflight deliberately
                 // does not arm). Removing the call to tidy an unused binding would change
                 // behaviour well outside this CP's scope; §7 T-10 pins the call.
-                return buildExecuteResult(applied, completedReset)
+                const result = buildExecuteResult(applied, completedReset)
+                return refreshed === undefined ? result : `${result}\n\n${refreshed}`
             } catch (error) {
                 // RULING 4 — a persist failure settles §4.7 obligation 3 in FULL, through the
                 // same single-homed transition every other failure site uses. It is a failed

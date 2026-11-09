@@ -404,14 +404,6 @@ export function withSessionPersistenceQueue<T>(
     return result
 }
 
-// Kept with the v1 loader publication for the M3 converter. It fenced v1's serialized saves
-// against a candidate publication; the 3.x line has no sidecar save (necessity N1/N3), so nothing
-// reads it now. The converter, which reads sidecars, disposes of it with the publication.
-const candidatePublishedSessions = new Set<string>()
-export function fenceV6WritesAfterCandidatePublication(sessionId: string): void {
-    candidatePublishedSessions.add(sessionId)
-}
-
 // Process-local handoff from the decode boundary to live restore. Conversion is pure and the
 // returned object is fresh, so identity records exactly which restore owes the coalesced marker
 // write without adding a persisted field or weakening the decode union.
@@ -757,6 +749,40 @@ export async function loadSessionState(
     }
 }
 
+/**
+ * CP-ctx-074 §2.15 (M3d): `loadSessionState`'s decode over bytes the caller already read, with
+ * no file access and NO publication. A historical (pre-v7) sidecar is upgraded in memory by the
+ * same `CandidateSidecarTransaction` the loader uses; its transaction is discarded, so the v1
+ * file is never rewritten. Refusals surface as `PersistedStateError`, as the loader's do.
+ */
+export function decodeSessionStateBytes(
+    bytes: Uint8Array,
+    raw: readonly WithParts[],
+    sessionId: string,
+    path: string,
+): CandidateV7Envelope {
+    try {
+        const version = JSON.parse(Buffer.from(bytes).toString("utf8"))?.persistedVersion
+        const buffer = Buffer.from(bytes)
+        if (version === 7) return structuredClone(decodeCandidateV7(buffer, raw))
+        return new CandidateSidecarTransaction(buffer, raw).snapshot().candidate
+    } catch (error) {
+        if (error instanceof PersistedStateError)
+            throw error.filePath === "injected-sidecar" || error.filePath === "original-sidecar"
+                ? new PersistedStateError(error.detail, sessionId, path)
+                : error
+        if (error instanceof DuplicateHistoricalBlockIdsError)
+            throw new PersistedStateError(error.message, sessionId, path)
+        // M3d (R35-F2): the converter reports WHY v1's certifier refuses, e.g. a consumed block that
+        // is missing or whose summary fingerprint differs. v1's own loader keeps its generic message.
+        throw new PersistedStateError(
+            `invalid or unreadable canonical saved state: ${error instanceof Error ? error.message : String(error)}`,
+            sessionId,
+            path,
+        )
+    }
+}
+
 /** Called only after restore has prepared the owned installation object. No caller hook
  * runs after publication; the caller performs only its prepared plain-field swap. */
 export async function completeLoadedStatePublication(
@@ -773,9 +799,6 @@ export async function completeLoadedStatePublication(
         )
     }
     pendingLoadedMigrations.delete(envelope)
-    // Positive publication retires the in-flight fence; indeterminate publication does not.
-    // Non-v7 snapshots remain independently refused by the current writer.
-    candidatePublishedSessions.delete(sessionId)
 }
 
 /** Named legacy decoder; never the current startup/serializer route. */

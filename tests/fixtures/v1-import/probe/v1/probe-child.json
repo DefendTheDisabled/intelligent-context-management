@@ -1,0 +1,53 @@
+{
+  "format": "icm.v1-import-fixture/1",
+  "scenario": "probe-child",
+  "pin": null,
+  "persistedVersion": null,
+  "generator": "tests/fixtures/v1-import/probe/generate-probe.ts",
+  "session": {
+    "id": "ses_probe_child",
+    "parentID": "ses_probe_parent",
+    "agent": null,
+    "title": "probe: child session without a stored agent"
+  },
+  "rows": {
+    "message": [
+      {
+        "id": "msg_probe_child_u1",
+        "session_id": "ses_probe_child",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1000},\"agent\":\"explore\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_child_a1",
+        "session_id": "ses_probe_child",
+        "time_created": 2000,
+        "time_updated": 2500,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":2000,\"completed\":2500},\"parentID\":\"msg_probe_child_u1\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"explore\",\"agent\":\"explore\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      }
+    ],
+    "part": [
+      {
+        "id": "prt_probe_child_u1_00",
+        "message_id": "msg_probe_child_u1",
+        "session_id": "ses_probe_child",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"type\":\"text\",\"text\":\"Locate the parser.\"}"
+      },
+      {
+        "id": "prt_probe_child_a1_00",
+        "message_id": "msg_probe_child_a1",
+        "session_id": "ses_probe_child",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"text\",\"text\":\"Found it in src/parser.ts.\"}"
+      }
+    ]
+  },
+  "sidecar": null,
+  "oracle": {
+    "notes": "The session row carries no agent: the importer takes the latest user message's agent (explore)."
+  }
+}

@@ -26,4 +26,9 @@ export interface ManageToolContext {
             readonly effects: import("../state/types").AppliedEffectsRecord; beforeInstall?: () => void; installed?: () => void
             /** The install threw: leave the accepted application to recovery (never throws). */
             abandon?: () => void }>
+    /**
+     * CP-ctx-080 I-1/I-2: present only on a host with Core's instruction-refresh seam. Its presence registers
+     * `execute-management`'s optional `refreshInstructions` argument; absent, the argument does not exist.
+     */
+    refreshInstructions?: import("../host/v2/instruction-refresh").InstructionRefresh
 }

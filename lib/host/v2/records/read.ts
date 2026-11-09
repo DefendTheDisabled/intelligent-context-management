@@ -175,7 +175,10 @@ export function boundaryAt(
     executor?: string,
 ): CommitBoundary {
     const commit = view.commits.find((item) => item.revision === entry.createdSeq)
-    if (commit?.authorKind === "tool-call") {
+    // M3d: a v1 import commit is one Core commit holding many historical groups. A group v1 applied
+    // by an execute call stamps that call as `executor`; the group's author row is the entry's own.
+    // Never guess among a row's execute calls: without the stamp it is the row's request tail.
+    if (commit?.authorKind === "tool-call" || (commit?.authorKind === "import" && executor !== undefined)) {
         const author = mapped.bySeq.get(entry.authorSeq!)
         const candidates =
             author?.parts.filter(
