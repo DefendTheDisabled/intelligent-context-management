@@ -1,4 +1,5 @@
 // Author: Assistant-Sonnet 2026-11-08T18:59-06:00
+// Edited by: Assistant-Sonnet 2026-11-08T23:32-06:00 - the builders are exported for the M3e pin probes; output unchanged
 // Hand-made v1 rows (the FX1 fixture row form) used to prove the FX2 importer instrument. Synthetic: every ID,
 // time and text is invented; none of it is session data. Each scenario is one small v1 session exercising one
 // importer behaviour. `data` is the message/part JSON without its id/sessionID/messageID, which live in columns
@@ -13,9 +14,11 @@ import { fileURLToPath } from "node:url"
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const PROBE_V1 = join(HERE, "v1")
 
-type Json = Record<string, unknown>
-type Ids = (label: string) => string
-type Spec = {
+// The builders below are exported so a test can assemble one-off v1 sessions in memory (the M3e pin probes);
+// nothing exported here changes what the generator writes.
+export type Json = Record<string, unknown>
+export type Ids = (label: string) => string
+export type Spec = {
     label: string
     at: number
     updated?: number
@@ -26,7 +29,7 @@ type Spec = {
 const MODEL = { providerID: "anthropic", modelID: "claude-probe" }
 const TOKENS = { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } }
 
-const user = (
+export const user = (
     label: string,
     at: number,
     parts: Json[] | ((id: Ids) => Json[]),
@@ -37,7 +40,7 @@ const user = (
     info: () => ({ role: "user", time: { created: at }, agent, model: MODEL }),
     parts,
 })
-const assistant = (
+export const assistant = (
     label: string,
     at: number,
     done: number,
@@ -66,7 +69,11 @@ const assistant = (
     parts,
 })
 
-const text = (value: string, extra: Json = {}): Json => ({ type: "text", text: value, ...extra })
+export const text = (value: string, extra: Json = {}): Json => ({
+    type: "text",
+    text: value,
+    ...extra,
+})
 const completed = (input: Json, output: string, start: number, end: number): Json => ({
     status: "completed",
     input,
@@ -82,9 +89,9 @@ const tool = (callID: string, name: string, state: Json): Json => ({
     state,
 })
 
-type Built = { name: string; text: string }
+export type Built = { name: string; text: string }
 
-function scenario(
+export function scenario(
     slug: string,
     session: { parentID?: string | null; agent?: string | null; title: string },
     specs: Spec[],

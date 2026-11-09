@@ -1,4 +1,6 @@
 // Author: Assistant-Sonnet 2026-11-08T19:02-06:00
+// Edited by: Assistant-Sonnet 2026-11-08T23:31-06:00 - the committed-files gate covers every v2-<pin8>/ directory
+// (host-pin selection, M3e FX2); the pin probes live in tests/v1-import-host-pins.test.ts.
 // ICM 3.x M3d, FX2: the host-importer instrument, proven on small hand-made v1 sessions
 // (tests/fixtures/v1-import/probe/v1). The committed probe v2 files need no Bun or git to check; the live
 // tests run the REAL v1->v2 importer projection (Core a801b90e10) in an isolated Bun child and skip with a
@@ -33,6 +35,8 @@ import {
     readV1Fixture,
     ROOT,
     sha,
+    v2DirName,
+    v2Dirs,
     verifySourceFiles,
     writeV2,
     type Prepared,
@@ -73,9 +77,10 @@ test("probe fixtures are exactly what their generator writes", () => {
         assert.equal(readFileSync(join(PROBE_V1, name), "utf8"), text, name)
 })
 
-// The real fixture set (v2/, written by `--write` over FX1's v1/ files) gets the same gates once it exists.
+// The real fixture set (v2/ at the default pin, v2-<pin8>/ at any other, written by `--write` over FX1's v1/
+// files) gets the same gates once it exists.
 const MAIN_V2 = join(FIXTURES, "v2")
-const committedV2 = () => [PROBE_V2, MAIN_V2].filter((dir) => existsSync(dir))
+const committedV2 = () => [PROBE_V2, ...v2Dirs()].filter((dir) => existsSync(dir))
 
 describe("committed v2 files", { skip: noC0 }, () => {
     test("name their source and host, and load as C0 stored rows through C0's own gates", async () => {
@@ -88,7 +93,12 @@ describe("committed v2 files", { skip: noC0 }, () => {
         for (const { dir, name } of files) {
             const file = JSON.parse(readFileSync(join(dir, name), "utf8")) as V2File
             assert.equal(file.format, "icm.v1-import-v2rows/1")
-            assert.equal(file.host, HOST_PIN)
+            assert.match(file.host, /^[0-9a-f]{40}$/, `${dir}/${name}: host is a full SHA`)
+            assert.equal(
+                basename(dir),
+                v2DirName(file.host),
+                `${dir}/${name}: sits in the directory its host names`,
+            )
             assert.equal(file.source, `v1/${name.replace(/\.v2\.json$/, ".json")}`)
             assert.equal(
                 file.sourceSha256,
