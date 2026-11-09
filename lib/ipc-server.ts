@@ -51,7 +51,8 @@ export interface IcmIpcServerOptions {
     }
     config: PluginConfig
     logger: Logger
-    maintenanceReporter?: MaintenanceReporter
+    /** `destination` names where the channel delivers (v2: ICM's base daily log, D-1). */
+    maintenanceReporter?: MaintenanceReporter & { destination?: string }
 }
 
 export interface IpcPayload {
@@ -151,8 +152,9 @@ function getIpcUrl(server: BunServer): string {
 
 export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
     const { client, config, logger } = options
-    // Native Context exposes no public host-log sink. Leave the channel absent so
-    // log-sweep's existing guard refuses; never manufacture a dead v1 app.log client.
+    // Native Context exposes no public host-log sink; the activation supplies ICM's base
+    // daily log (M3a, D-1). Without a reporter log-sweep's guard refuses; never manufacture
+    // a dead v1 app.log client.
     const reporter = options.maintenanceReporter
     const token = randomUUID()
     const validCommands = ICM_CLI_COMMANDS as readonly string[]
@@ -205,6 +207,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                         args: payload.args,
                         channel: reporter?.channel,
                         reportingFailure: reporter?.failure,
+                        reportingDestination: reporter?.destination,
                         activation: options.activation,
                     })
                     return jsonResponse(result, result.success ? 200 : 400)

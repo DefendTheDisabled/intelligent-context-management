@@ -103,6 +103,28 @@ export async function openPartRecreatingFolder(
 }
 
 /**
+ * CP-ctx-074 M3a (D-1): append one ERROR line to the base daily log
+ * (`daily/<UTC date>.log`) whether or not `debug` is on. OpenCode v2 gives plugins no
+ * host log, so v2 maintenance failures are recorded here; nothing else may use it to
+ * bypass `debug`. The line joins the same per-file chain as Logger writes, so it cannot
+ * interleave with them, and `flushLogs` drains it. Unlike Logger writes it rejects when
+ * the append fails, so the caller can report that delivery failed.
+ */
+export function appendBaseDailyLine(component: string, message: string): Promise<void> {
+    const root = currentLogRoot()
+    if (!root.available) return Promise.reject(new Error(`ICM log root unavailable: ${root.reason}`))
+    const now = new Date().toISOString()
+    // One record per line, so a grep for the caller's prefix returns whole records.
+    const line = `${now} ${"ERROR".padEnd(5)} ${component}: ${message.replace(/\r?\n/g, "\\n")}\n`
+    const logFile = join(root.path, "daily", `${now.split("T")[0]}.log`)
+    const appended = (writeChains.get(logFile) ?? Promise.resolve())
+        .then(() => ensureLogFileDir(dirname(logFile)))
+        .then(() => appendRecreatingFolder(logFile, line))
+    writeChains.set(logFile, appended.catch(() => {}))
+    return appended
+}
+
+/**
  * Drain all pending per-file write chains. Exported for tests and used by the
  * best-effort exit drain. Resolves once every currently-queued append settles.
  */
