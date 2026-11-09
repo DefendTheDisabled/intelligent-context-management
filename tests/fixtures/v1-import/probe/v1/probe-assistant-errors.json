@@ -1,0 +1,75 @@
+{
+  "format": "icm.v1-import-fixture/1",
+  "scenario": "probe-assistant-errors",
+  "pin": null,
+  "persistedVersion": null,
+  "generator": "tests/fixtures/v1-import/probe/generate-probe.ts",
+  "session": {
+    "id": "ses_probe_assistanterrors",
+    "parentID": null,
+    "agent": "build",
+    "title": "probe: assistant errors"
+  },
+  "rows": {
+    "message": [
+      {
+        "id": "msg_probe_assistanterrors_u1",
+        "session_id": "ses_probe_assistanterrors",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_assistanterrors_a1",
+        "session_id": "ses_probe_assistanterrors",
+        "time_created": 2000,
+        "time_updated": 2500,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":2000,\"completed\":2500},\"parentID\":\"msg_probe_assistanterrors_u1\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"unknown\",\"error\":{\"name\":\"MessageAbortedError\",\"data\":{\"message\":\"The operation was aborted.\"}}}"
+      },
+      {
+        "id": "msg_probe_assistanterrors_u2",
+        "session_id": "ses_probe_assistanterrors",
+        "time_created": 3000,
+        "time_updated": 3000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":3000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_assistanterrors_a2",
+        "session_id": "ses_probe_assistanterrors",
+        "time_created": 4000,
+        "time_updated": 4500,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":4000,\"completed\":4500},\"parentID\":\"msg_probe_assistanterrors_u2\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"error\",\"error\":{\"name\":\"APIError\",\"data\":{\"message\":\"Overloaded\",\"statusCode\":529,\"isRetryable\":true}}}"
+      }
+    ],
+    "part": [
+      {
+        "id": "prt_probe_assistanterrors_u1_00",
+        "message_id": "msg_probe_assistanterrors_u1",
+        "session_id": "ses_probe_assistanterrors",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"type\":\"text\",\"text\":\"Try something.\"}"
+      },
+      {
+        "id": "prt_probe_assistanterrors_a1_00",
+        "message_id": "msg_probe_assistanterrors_a1",
+        "session_id": "ses_probe_assistanterrors",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"text\",\"text\":\"Starting\"}"
+      },
+      {
+        "id": "prt_probe_assistanterrors_u2_00",
+        "message_id": "msg_probe_assistanterrors_u2",
+        "session_id": "ses_probe_assistanterrors",
+        "time_created": 3000,
+        "time_updated": 3000,
+        "data": "{\"type\":\"text\",\"text\":\"Again.\"}"
+      }
+    ]
+  },
+  "sidecar": null,
+  "oracle": {
+    "notes": "An aborted and a provider-errored assistant row must survive Core's own read decode."
+  }
+}

@@ -1,0 +1,167 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/probe-plain.json",
+  "sourceSha256": "3a7630af4749b619ed3bcdb2911e0b4c94911e22100eb8a626df239f7772cbce",
+  "host": "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_probe_plain_u1",
+        "time": {
+          "created": 1000
+        },
+        "text": "Find where the config is loaded.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_probe_plain_a1",
+        "time": {
+          "created": 2000,
+          "completed": 3000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-probe",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "Look for the loader.",
+            "time": {
+              "created": 2010,
+              "completed": 2050
+            }
+          },
+          {
+            "type": "text",
+            "text": "Searching the repository."
+          },
+          {
+            "type": "tool",
+            "id": "call_probe_plain_1",
+            "name": "grep",
+            "state": {
+              "status": "completed",
+              "input": {
+                "pattern": "config"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "src/a.ts:1: config"
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 2100,
+              "completed": 2200
+            }
+          }
+        ],
+        "finish": "stop",
+        "cost": 0.01,
+        "tokens": {
+          "input": 10,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "message": {
+        "id": "msg_probe_plain_u2",
+        "time": {
+          "created": 4000
+        },
+        "text": "Thanks, that is enough.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 3,
+      "message": {
+        "id": "msg_probe_plain_a2",
+        "time": {
+          "created": 5000,
+          "completed": 6000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-probe",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Done."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0.01,
+        "tokens": {
+          "input": 10,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "claude-probe",
+        "providerID": "anthropic",
+        "variant": "default"
+      },
+      "cost": 0.02,
+      "tokens_input": 20,
+      "tokens_output": 10,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 3,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 4,
+        "parts": 8
+      },
+      "output": 4,
+      "counts": {
+        "message-mode-not-projected": 2,
+        "message-path-not-projected": 2,
+        "per-prompt-agent-model-not-projected": 2,
+        "per-step-accounting-not-projected": 1,
+        "tool-title-raw-not-projected": 1
+      },
+      "examples": [],
+      "total": 8,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}

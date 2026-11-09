@@ -1,0 +1,135 @@
+{
+  "format": "icm.v1-import-fixture/1",
+  "scenario": "probe-compaction-incomplete",
+  "pin": null,
+  "persistedVersion": null,
+  "generator": "tests/fixtures/v1-import/probe/generate-probe.ts",
+  "session": {
+    "id": "ses_probe_compactionincomplete",
+    "parentID": null,
+    "agent": "build",
+    "title": "probe: unpaired and failed compactions"
+  },
+  "rows": {
+    "message": [
+      {
+        "id": "msg_probe_compactionincomplete_u1",
+        "session_id": "ses_probe_compactionincomplete",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_compactionincomplete_a1",
+        "session_id": "ses_probe_compactionincomplete",
+        "time_created": 2000,
+        "time_updated": 2500,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":2000,\"completed\":2500},\"parentID\":\"msg_probe_compactionincomplete_u1\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      },
+      {
+        "id": "msg_probe_compactionincomplete_c1",
+        "session_id": "ses_probe_compactionincomplete",
+        "time_created": 3000,
+        "time_updated": 3000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":3000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_compactionincomplete_u2",
+        "session_id": "ses_probe_compactionincomplete",
+        "time_created": 4000,
+        "time_updated": 4000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":4000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_compactionincomplete_a2",
+        "session_id": "ses_probe_compactionincomplete",
+        "time_created": 5000,
+        "time_updated": 5500,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":5000,\"completed\":5500},\"parentID\":\"msg_probe_compactionincomplete_u2\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      },
+      {
+        "id": "msg_probe_compactionincomplete_c2",
+        "session_id": "ses_probe_compactionincomplete",
+        "time_created": 6000,
+        "time_updated": 6000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":6000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_compactionincomplete_s2",
+        "session_id": "ses_probe_compactionincomplete",
+        "time_created": 7000,
+        "time_updated": 7500,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":7000,\"completed\":7500},\"parentID\":\"msg_probe_compactionincomplete_c2\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\",\"summary\":true,\"error\":{\"name\":\"UnknownError\",\"data\":{\"message\":\"boom\"}}}"
+      },
+      {
+        "id": "msg_probe_compactionincomplete_u3",
+        "session_id": "ses_probe_compactionincomplete",
+        "time_created": 8000,
+        "time_updated": 8000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":8000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      }
+    ],
+    "part": [
+      {
+        "id": "prt_probe_compactionincomplete_u1_00",
+        "message_id": "msg_probe_compactionincomplete_u1",
+        "session_id": "ses_probe_compactionincomplete",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"type\":\"text\",\"text\":\"One.\"}"
+      },
+      {
+        "id": "prt_probe_compactionincomplete_a1_00",
+        "message_id": "msg_probe_compactionincomplete_a1",
+        "session_id": "ses_probe_compactionincomplete",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"text\",\"text\":\"Reply.\"}"
+      },
+      {
+        "id": "prt_probe_compactionincomplete_c1_00",
+        "message_id": "msg_probe_compactionincomplete_c1",
+        "session_id": "ses_probe_compactionincomplete",
+        "time_created": 3000,
+        "time_updated": 3000,
+        "data": "{\"type\":\"compaction\",\"auto\":true}"
+      },
+      {
+        "id": "prt_probe_compactionincomplete_u2_00",
+        "message_id": "msg_probe_compactionincomplete_u2",
+        "session_id": "ses_probe_compactionincomplete",
+        "time_created": 4000,
+        "time_updated": 4000,
+        "data": "{\"type\":\"text\",\"text\":\"Two.\"}"
+      },
+      {
+        "id": "prt_probe_compactionincomplete_a2_00",
+        "message_id": "msg_probe_compactionincomplete_a2",
+        "session_id": "ses_probe_compactionincomplete",
+        "time_created": 5000,
+        "time_updated": 5000,
+        "data": "{\"type\":\"text\",\"text\":\"Reply two.\"}"
+      },
+      {
+        "id": "prt_probe_compactionincomplete_c2_00",
+        "message_id": "msg_probe_compactionincomplete_c2",
+        "session_id": "ses_probe_compactionincomplete",
+        "time_created": 6000,
+        "time_updated": 6000,
+        "data": "{\"type\":\"compaction\",\"auto\":false}"
+      },
+      {
+        "id": "prt_probe_compactionincomplete_u3_00",
+        "message_id": "msg_probe_compactionincomplete_u3",
+        "session_id": "ses_probe_compactionincomplete",
+        "time_created": 8000,
+        "time_updated": 8000,
+        "data": "{\"type\":\"text\",\"text\":\"Three.\"}"
+      }
+    ]
+  },
+  "sidecar": null,
+  "oracle": {
+    "notes": "Negative control for the pair: a compaction message with no summary, and one whose summary failed, project to no compaction row."
+  }
+}

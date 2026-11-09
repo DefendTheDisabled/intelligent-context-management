@@ -1,0 +1,185 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/probe-tool-states.json",
+  "sourceSha256": "5b72fd8a47e76d10c8a5799089fa5faa9f014c291341757c78f7679b872457f9",
+  "host": "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_probe_toolstates_u1",
+        "time": {
+          "created": 1000
+        },
+        "text": "Run the checks.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_probe_toolstates_a1",
+        "time": {
+          "created": 2000,
+          "completed": 3000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-probe",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "call_probe_tools_done",
+            "name": "grep",
+            "state": {
+              "status": "completed",
+              "input": {
+                "pattern": "x"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "hit"
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 2100,
+              "completed": 2200
+            }
+          },
+          {
+            "type": "tool",
+            "id": "call_probe_tools_error",
+            "name": "glob",
+            "state": {
+              "status": "error",
+              "input": {
+                "pattern": "*.nope"
+              },
+              "error": {
+                "type": "tool.execution",
+                "message": "no such directory"
+              },
+              "metadata": {}
+            },
+            "time": {
+              "created": 2300,
+              "completed": 2400
+            }
+          },
+          {
+            "type": "tool",
+            "id": "call_probe_tools_interrupted",
+            "name": "list",
+            "state": {
+              "status": "error",
+              "input": {
+                "path": "."
+              },
+              "error": {
+                "type": "tool.interrupted",
+                "message": "stopped"
+              },
+              "metadata": {
+                "interrupted": true
+              }
+            },
+            "time": {
+              "created": 2450,
+              "completed": 2460
+            }
+          },
+          {
+            "type": "tool",
+            "id": "call_probe_tools_running",
+            "name": "grep",
+            "state": {
+              "status": "error",
+              "input": {
+                "pattern": "y"
+              },
+              "error": {
+                "type": "tool.interrupted",
+                "message": "Tool execution was interrupted before V2 migration"
+              }
+            },
+            "time": {
+              "created": 2500
+            }
+          },
+          {
+            "type": "tool",
+            "id": "call_probe_tools_pending",
+            "name": "grep",
+            "state": {
+              "status": "error",
+              "input": {},
+              "error": {
+                "type": "tool.interrupted",
+                "message": "Tool execution was interrupted before V2 migration"
+              }
+            },
+            "time": {
+              "created": 2000
+            }
+          }
+        ],
+        "finish": "stop",
+        "cost": 0.01,
+        "tokens": {
+          "input": 10,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "claude-probe",
+        "providerID": "anthropic",
+        "variant": "default"
+      },
+      "cost": 0.01,
+      "tokens_input": 10,
+      "tokens_output": 5,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 1,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 2,
+        "parts": 6
+      },
+      "output": 2,
+      "counts": {
+        "message-mode-not-projected": 1,
+        "message-path-not-projected": 1,
+        "per-prompt-agent-model-not-projected": 1,
+        "tool-title-raw-not-projected": 2
+      },
+      "examples": [],
+      "total": 5,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}

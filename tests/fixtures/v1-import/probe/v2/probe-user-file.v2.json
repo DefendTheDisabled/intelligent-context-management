@@ -1,0 +1,106 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/probe-user-file.json",
+  "sourceSha256": "05324a2fb5b8917bde2c72685dceddce5ff659a1f0df2231fc73e1763f925d9b",
+  "host": "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_probe_userfile_u1",
+        "time": {
+          "created": 1000
+        },
+        "text": "Summarize the attachment.",
+        "files": [
+          {
+            "data": "aGVsbG8=",
+            "mime": "text/plain",
+            "source": {
+              "type": "inline"
+            },
+            "name": "note.txt",
+            "mention": {
+              "start": 0,
+              "end": 9,
+              "text": "@note.txt"
+            }
+          }
+        ],
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_probe_userfile_a1",
+        "time": {
+          "created": 2000,
+          "completed": 2500
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-probe",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "It says hello."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0.01,
+        "tokens": {
+          "input": 10,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "claude-probe",
+        "providerID": "anthropic",
+        "variant": "default"
+      },
+      "cost": 0.01,
+      "tokens_input": 10,
+      "tokens_output": 5,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 1,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 2,
+        "parts": 3
+      },
+      "output": 2,
+      "counts": {
+        "file-source-details-not-projected": 1,
+        "message-mode-not-projected": 1,
+        "message-path-not-projected": 1,
+        "per-prompt-agent-model-not-projected": 1
+      },
+      "examples": [],
+      "total": 4,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}
