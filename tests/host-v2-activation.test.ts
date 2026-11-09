@@ -1135,7 +1135,8 @@ test("Q-AT /icm: each command output is one titled user-only note with pinned v1
             if (args === "help" || args === "") assert.equal(notes.at(-1)!.title, "ICM · Commands")
             else {
                 assert.equal(expected.includes("\n"), false, "a one-line refusal")
-                assert.equal(notes.at(-1)!.title, `ICM · ${expected}`, `${args}: the refusal is its own title`)
+                assert.equal(notes.at(-1)!.title, `ICM · ${args} is a CLI command for agents.`, `${args}: the refusal's first sentence`)
+                assert.ok(expected.startsWith(`${args} is a CLI command for agents. `), "taken from v1's own sentence")
             }
         }
         for (const args of ["context", "stats", "sweep"]) {

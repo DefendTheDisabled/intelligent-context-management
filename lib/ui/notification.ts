@@ -373,15 +373,17 @@ export async function sendExecuteNotification(
     return true
 }
 
-/** A receipt's one-line chat title (Q-AT, SAMS context-management:2719): its own headline, about
- * what it holds. Frame lines are skipped and `▣ ICM | X` reads `ICM · X`; a sentence that already
- * names ICM stands as written. Producers whose first line is a frame pass their own title. */
+/** A receipt's one-line chat title (Q-AT, SAMS context-management:2719): the first sentence of its
+ * own headline, about what it holds. Frame lines are skipped; `▣ ICM | X` and `[ICM] X` read
+ * `ICM · X`; a sentence that already names ICM stands as written. The body keeps the full text. */
 export function receiptTitle(text: string): string {
+    const first = (line: string) => /^.*?[.!?](?=\s|$)/.exec(line)?.[0] ?? line
     for (const raw of text.split("\n")) {
         const line = raw.replace(/[\u2500-\u257F]/g, "").replace(/^\s*▣\s*/, "").trim()
         if (!/\p{L}/u.test(line)) continue
-        if (line.startsWith("ICM | ")) return `ICM · ${line.slice("ICM | ".length)}`
-        return /^ICM\b/.test(line) ? line : `ICM · ${line}`
+        const tagged = /^(?:ICM \||\[ICM\]) /.exec(line)
+        if (tagged) return `ICM · ${first(line.slice(tagged[0].length))}`
+        return /^ICM\b/.test(line) ? first(line) : `ICM · ${first(line)}`
     }
     return "ICM receipt"
 }

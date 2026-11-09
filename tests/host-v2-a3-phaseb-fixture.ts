@@ -103,6 +103,8 @@ export async function createA3Fixture(options: {
     floorReprojectionMs?: number
     /** Cost fix S2: run the stored-row index (default: ICM_TEST_ROW_INDEX=1). */
     rowIndex?: boolean
+    /** Q-AT: Core's session.note writer, present on a note-aware Core. */
+    note?: (input: { sessionID: string; title: string; body: string }) => Promise<unknown>
 } = {}) {
     const model = options.model ?? facts().model
     const config = deepCloneConfig(defaultConfig), sid = options.sessionID ?? SESSION
@@ -161,6 +163,7 @@ export async function createA3Fixture(options: {
     const ordinaryCounters = await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger })
     const activation = new Activation()
     runtime = (await assembleIcmV2Driver({ context, session: {
+        ...(options.note ? { note: options.note } : {}),
         hook: async (name: string, callback: any) => { hooks.set(name, callback); return { async dispose() {} } },
         synthetic: async (input: any) => {
             const key = input.metadata.stored_notice.key
