@@ -1106,7 +1106,7 @@ export function createIcmV2Accounting(options: {
             const current = () => (!valid || valid()) && getSlot(prep.facts.sessionID) === slot && preparations.get(slot) === prep && prep.request === data &&
                 sameAccountingPresentation(slot.accounting, data.revision) && now() - start <= remaining
             // fix4: a quote past its floor budget, or for a request or presentation that moved, is no quote, as for
-            // tokenQuote and readBasis: the floor then proposes nothing rather than failing the owner.
+            // tokenQuote and readBasis: the floor then proposes nothing rather than counting a floor failure.
             try { await inputs(slot, prep, [prep.facts.reading], [counter], undefined, current); check(current) }
             catch (error) { if (error instanceof IcmV2Superseded) return null; throw error }
             return { view: data.view, restoration: restoration(slot, prep, data.view, counter), delta: { total: 0, pre: 0, post: 0, counter: counter.kind } }

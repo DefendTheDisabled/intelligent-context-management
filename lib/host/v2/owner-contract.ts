@@ -232,11 +232,18 @@ export type LifecycleEvent =
     | { readonly type: "retired"; readonly sessionID: Session.ID; readonly ids: readonly string[]; readonly reason: "content-changed" }
     | { readonly type: "import"; readonly sessionID: Session.ID; readonly revision: Revision }
     | { readonly type: "reconcile"; readonly sessionID: Session.ID }
+/** A project answer. `outputBudget: "separate"` (C0 dc53, CP-ocp-097 §17.42 Q-AX) claims the route bills output
+ * separately from input, so Core fits the primary request's output without subtracting input; ICM sets it nowhere,
+ * so the shared-window fit governs every ICM request. Mirrored for the contract key checks. */
+export interface Projection {
+    readonly figure: number
+    readonly overTrigger: boolean
+    readonly outputBudget?: "separate"
+}
 /** Core awaits a hook or takes its plain value; ICM's own hooks are async and every ICM caller awaits them. */
 export interface OwnerHooks {
     readonly preRender: (facts: PreRenderFacts) => void | Promise<void>
-    readonly project: (input: ProjectInput) =>
-        { readonly figure: number; readonly overTrigger: boolean } | Promise<{ readonly figure: number; readonly overTrigger: boolean }>
+    readonly project: (input: ProjectInput) => Projection | Promise<Projection>
     readonly floor: (input: FloorInput) => FloorResult | Promise<FloorResult>
     readonly prepared: (input: PreparedInput) => void | Promise<void>
     readonly lifecycle: (event: LifecycleEvent) => void | Promise<void>
