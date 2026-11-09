@@ -3,10 +3,10 @@ import type { SessionMessage } from "@opencode/schema/session-message"
 import type { LLMRequest } from "@opencode/ai/effect"
 import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
-import type { WithParts, SessionState } from "../../state/types"
+import type { WithParts, SessionState, OverflowProjectionTransaction, OverflowCountDegradation, RequestModelObservation } from "../../state/types"
 import type { OrdinaryCounterRegistry, OrdinaryBodyCounterDescriptor } from "../../accounting/ordinary-body-counter"
 import { overflowCounterForKind, type OverflowTokenCounter } from "../../token-utils"
-import { updateContextUsage } from "../../hooks"
+import { outgoingRequestProfile, updateContextUsage } from "../../hooks"
 import { setContextCount } from "../../state/context-count"
 import { activeOrdinaryCounter, prepareOrdinaryDependencies, epochBodyDescriptor, memoBodyCount } from "../../state/ordinary-accounting"
 import { createReadingProvenanceHandler, observeReadingCurrency } from "../../state/reading-provenance"
@@ -15,8 +15,8 @@ import { GUARDED_STRUCTURE_REVISION, guardRemovalApplication, type RemovalAdjust
 import { armPostManagementBaseline, estimatePostAnchorGrowth, isAtOrBeforeAnchor } from "../../state/post-management-baseline"
 import { prepareApplicationBaseline } from "../../tools/guarded-queue-accounting"
 import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
-import { projectOverflow, resolveStepOverflowCounter, enterOverflowPhase } from "../../messages/overflow-protection"
-import { tryCount } from "../../messages/overflow-currency"
+import { projectOverflow, resolveStepOverflowCounter, resolveOverflowCounterIdentity, enterOverflowPhase, type OverflowProjection } from "../../messages/overflow-protection"
+import { buildOverflowProjectionTransaction, resolveTransactionCounter, tryCount } from "../../messages/overflow-currency"
 import { classifyAsyncCallbacks } from "../../messages/async-task-return"
 import { buildManagementActiveView, resolveManagementActiveOutputs } from "../../messages/target-classification"
 import { deriveCurrentCompressionSnapshot } from "../../state/current-compression"
@@ -79,6 +79,15 @@ interface Preparation {
     established?: true
     /** The estimate this preparation's own projection published, so its late completion keeps it (survival). */
     estimate?: SessionState["nextRequestEstimate"]
+}
+/** One count's result. `degradation` is a whole count's own §5.4 record (F-3 review 1); absent on the reading path,
+ * whose transaction is the step's bound one. */
+interface Counted {
+    counter: OverflowTokenCounter
+    restoration: (messages: WithParts[]) => number
+    figure: number
+    projection: OverflowProjection | null
+    degradation?: OverflowCountDegradation | null
 }
 type PricingPreparation = Pick<Preparation, "selected" | "inputPrices" | "request" | "inputReadMs" | "installation"> & {
     facts: Pick<PreRenderFacts, "sessionID" | "reading">
@@ -364,9 +373,32 @@ export function createIcmV2Accounting(options: {
     }
     const counterBody = (slot: RecordsSession, counter: OverflowTokenCounter): OrdinaryBodyCounterDescriptor | null => {
         const state = policy(slot), ordinary = activeOrdinaryCounter(state), projection = state.overflowBoundEffects.transaction?.currency.profile
-        const body = ordinary.profileId === counter.kind ? ordinary : projection?.profileId === counter.kind ? projection : null
+        const whole = wholeRequests.get(counter)?.currency.profile
+        const body = ordinary.profileId === counter.kind ? ordinary : projection?.profileId === counter.kind ? projection :
+            whole?.profileId === counter.kind ? whole : null
         return body && { profileId: body.profileId, algorithmRevision: body.algorithmRevision, assetId: body.assetId }
     }
+    /** F-3 (CP-ctx-074 Rev 45, option a): the currency of a request counted WHOLE, R-88's full view and survival's
+     * count alike. `completeView` counts it from an empty base, so no term came out of E's arithmetic: every one is a
+     * local count of the request this request's own model will receive, which is CP-ctx-058 §5.2 row 1's reason for
+     * P = Q. Q is the serving route's qualified profile when the registry qualifies one (the same rule row 1 reads),
+     * and the route's declared incumbent otherwise (`claude2x1.35` for an unqualified Claude route). Built by the
+     * one transaction builder and resolved by its one reader, so the whole figure has one currency; never bound to
+     * the live state, which this request's preparation alone publishes. */
+    const wholeRequests = new WeakMap<OverflowTokenCounter, OverflowProjectionTransaction>()
+    const wholeRequestCounter = (state: SessionState, own: RequestModelObservation): OverflowTokenCounter => {
+        const transaction = buildOverflowProjectionTransaction({
+            identity: resolveOverflowCounterIdentity(config, [], { providerID: own.providerId, modelID: own.modelId }),
+            epoch: state.ordinaryCounterEpoch, ordinaryEpoch: state.ordinaryCounterEpoch, heldLegacy: false,
+            wholeRequest: true, outgoingProfile: outgoingRequestProfile(state, own), base: 0,
+            outgoing: { providerId: own.providerId, modelId: own.modelId, apiModelId: own.apiModelId ?? null,
+                inputLimit: state.modelInputLimit ?? null, contextLimit: state.modelContextLimit ?? null } })
+        const counter = resolveTransactionCounter(state, transaction)
+        wholeRequests.set(counter, transaction)
+        return counter
+    }
+    const ownModel = (facts: Pick<PreRenderFacts, "model" | "apiModelID">): RequestModelObservation =>
+        ({ providerId: facts.model.providerID, modelId: facts.model.id, apiModelId: facts.apiModelID })
     const priceRevision = async (slot: RecordsSession, prep: PricingPreparation, basis: PolicyBasis,
         revision: number, counter: OverflowTokenCounter, cuts: readonly Cut[], current?: () => boolean, fullView = !prep.request?.view || prep.request.view.anchorIndex < 0,
         body: OrdinaryBodyCounterDescriptor | null = counterBody(slot, counter)) => {
@@ -438,8 +470,10 @@ export function createIcmV2Accounting(options: {
                     positionGrowth: true, resumeUnestablished: state.accumulationNeedsDerive, accumulate: config.contextAwareness.enabled,
                     journalReconciliation: noJournal }) }
             finally { state.modelContextLimit = limit }
+            return resolveStepOverflowCounter(state, config, view.messages)
         }
-        return resolveStepOverflowCounter(state, config, view.messages)
+        // No reading selected: the request is counted whole (`kernel`), in its own route's Q (F-3).
+        return wholeRequestCounter(state, ownModel(prep.facts))
     }
     const forecastView = (valuation: SessionState, view: CountingView, counter: OverflowTokenCounter, request: LLMRequest | undefined,
         fullView: boolean | undefined, anchorIndex: number) => projectOverflow(valuation, { ...config, compactionAuto: false,
@@ -453,19 +487,39 @@ export function createIcmV2Accounting(options: {
      * fabricated usage reading: the whole request as sent. The live D/HOLD/statistics are untouched; raw bytes already
      * in this request must not also acquire historical restoration debt. The whole view, unanchored: a raw reading
      * that was never established must not narrow the walk to its suffix. */
-    const completeView = (base: SessionState, view: CountingView, counter: OverflowTokenCounter, request: LLMRequest | undefined) => {
+    const completeView = (base: SessionState, view: CountingView, counter: OverflowTokenCounter, request: LLMRequest | undefined): Counted => {
         const valuation = cloneStateForValuation(base)
         setContextCount(valuation, { count: 0, usagePct: null, provenance: "derived", basis: { kind: "carry" } })
         valuation.contextCountBasis = null
-        valuation.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 0 }
+        // F-3 review 1 (CP-ctx-058 §5.4): the whole-request transaction this counter was resolved from, carried on THIS
+        // valuation only, so a count failure inside the walk records its degraded status, original P and term on it. A
+        // copy per count, with an empty base and no historical charge: it is never bound to the live E bookkeeping, and
+        // no earlier reading's transaction is borrowed. A resolution-time failure it already holds is kept.
+        const resolved = wholeRequests.get(counter)
+        const transaction: OverflowProjectionTransaction | undefined = resolved && { ...resolved, base: 0, degradation:
+            resolved.degradation && { ...resolved.degradation, terms: [...resolved.degradation.terms],
+                droppedCandidates: [...resolved.degradation.droppedCandidates] } }
+        valuation.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 0, ...(transaction ? { transaction } : {}) }
         valuation.contextAwareness.overflowReasoningCarry = 0
         valuation.lastCompaction = 0; valuation.icmPopulation = undefined
         valuation.modelInputLimit ??= Infinity; valuation.modelContextLimit ??= Infinity
         const projection = forecastView(valuation, view, counter, request, true, -1)
-        return { counter, restoration: (() => 0) as (messages: WithParts[]) => number, figure: projection?.projected ?? 0, projection }
+        return { counter, restoration: () => 0, figure: projection?.projected ?? 0, projection, degradation: transaction?.degradation ?? null }
+    }
+    /** The estimate a counted figure publishes. Its currency is the transaction it was counted in: the step's bound one
+     * on the reading path, or (F-3 review 2) a qualified whole count's own, whose gate compares its P = Q with E. An
+     * unqualified whole count keeps the incumbent's kind with an open gate, as before. A degraded count (review 1) is
+     * reported by its §5.4 status, never solely as the profile that failed, and its after amount is withheld: E's plan
+     * subtracted from a byte-substituted figure would be the mixed basis §5 exists to close. */
+    const estimateOf = (result: Counted, bound: OverflowProjectionTransaction | null | undefined): NonNullable<SessionState["nextRequestEstimate"]> => {
+        const whole = wholeRequests.get(result.counter), own = whole?.currency.profile ? whole : bound
+        const degradation = result.degradation ?? null
+        return { count: result.figure, currency: degradation?.status ?? own?.currency.identity ?? result.counter.kind,
+            requiresPValuation: !!degradation || (own?.requiresPValuation ?? false),
+            imageMediaTokens: result.projection?.components.imageMediaTokens ?? 0, ...(degradation ? { degradation } : {}) }
     }
     const kernel = async (slot: RecordsSession, prep: Preparation, view: CountingView, current?: () => boolean, counter = bind(slot, prep, view),
-        change?: ApplicationCountingObservation & { state: SessionState; installedBase?: number }, request = prep.request?.request) => {
+        change?: ApplicationCountingObservation & { state: SessionState; installedBase?: number }, request = prep.request?.request): Promise<Counted> => {
         const state = policy(slot)
         if (!prep.established || !prep.selected || !prep.facts.reading) {
             // Settled with no usable reading and no full-view requirement: no figure, as before. An unestablished
@@ -561,7 +615,10 @@ export function createIcmV2Accounting(options: {
         valuation.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 0, projectionRefused: true }
         const view = adapt(slot, { facts: { ...input, reading: undefined }, selected: null, inputPrices: new Map() },
             input.request, input.sources, true, slot.shellResultSpans, new Map(), model)
-        return { view, result: completeView(valuation, view, resolveStepOverflowCounter(valuation, config, view.messages), input.request) }
+        // The qualified counter marks the projection basis it counts in; a valuation shares that ledger with the live
+        // policy, which this request does not own (as `cold-selection` and `revalue` isolate theirs).
+        valuation.countedProjectionBasisIds = new Set(valuation.countedProjectionBasisIds)
+        return { view, result: completeView(valuation, view, wholeRequestCounter(valuation, ownModel(input)), input.request) }
     }
     /** User shell rows after the reading's anchor whose span is not yet known: the evidence `counting` reads. */
     const unseenShellRows = (prep: Preparation, request: LLMRequest, sources: Sources | undefined, transport: boolean,
@@ -694,6 +751,10 @@ export function createIcmV2Accounting(options: {
                 const counted = refreshed || unseenShellRows(prep, input.request, input.sources, true, slot.shellResultSpans).length
                     ? await counting(slot, prep, input.request, input.sources, true, current) : bound
                 check(current); data.view = counted
+                // F-3 review 3: with no reading selected the kernel counts the request whole and awaits nothing. That
+                // synchronous count runs after the race below, so the waiting share bounds this projection's reads and
+                // never sends a count it has already finished to be counted whole again (`unestablished`).
+                if (!prep.selected || !prep.facts.reading) return { view: counted, result: undefined }
                 const priced = await kernel(slot, prep, counted, current, data.counter)
                 check(current)
                 return { view: counted, result: priced }
@@ -704,7 +765,10 @@ export function createIcmV2Accounting(options: {
                 logger.debug("ICM projection ran past its waiting share; the request is counted whole", { sessionID: input.sessionID })
                 throw new IcmV2Superseded("ICM projection ran past its waiting share")
             }
-            ;({ view, result } = await work)
+            const read = await work
+            view = read.view
+            if (read.result) result = read.result
+            else { result = await kernel(slot, prep, view, current, data.counter); check(current) }
         } catch (error) {
             // fix4 (the 100-session burst's 38 throws): this request still owns its preparation; only ICM's own commit
             // moved its accounting past the presentation Core rendered, a repair basis moved, or (review B3) its reads ran
@@ -782,8 +846,7 @@ export function createIcmV2Accounting(options: {
             canWithhold: data.canWithhold }
         // An unestablished projection bound no transaction: the live one is not this request's.
         const transaction = whole ? undefined : state.overflowBoundEffects.transaction
-        state.nextRequestEstimate = result.projection ? { count: result.figure, currency: transaction?.currency.identity ?? result.counter.kind,
-            requiresPValuation: transaction?.requiresPValuation ?? false, imageMediaTokens: result.projection?.components.imageMediaTokens ?? 0 } : null
+        state.nextRequestEstimate = result.projection ? estimateOf(result, transaction) : null
         prep.estimate = state.nextRequestEstimate
         return answer(result)
     }
@@ -797,9 +860,7 @@ export function createIcmV2Accounting(options: {
         const data = prep.request, current = () => preparations.get(slot) === prep && prep.request === data && ownReady(sessionID, slot, true)
         const result = await kernel(slot, prep, await counting(slot, prep, request, undefined, false, current), current, undefined, undefined, request)
         check(current)
-        const transaction = policy(slot).overflowBoundEffects.transaction
-        policy(slot).nextRequestEstimate = { count: result.figure, currency: transaction?.currency.identity ?? result.counter.kind,
-            requiresPValuation: transaction?.requiresPValuation ?? false, imageMediaTokens: result.projection?.components.imageMediaTokens ?? 0 }
+        policy(slot).nextRequestEstimate = estimateOf(result, policy(slot).overflowBoundEffects.transaction)
         return result.figure
     }
     /** A7-05: a request's prepared cut belongs to the preparation that produced it. Bind it when the

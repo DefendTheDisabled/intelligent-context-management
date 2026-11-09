@@ -630,6 +630,8 @@ export function createIcmV2DriverServices(options: {
                 ...projection.components,
                 nextRequestEstimate: frame.figure,
                 overflowTokenizer: frame.counter.kind,
+                // CP-ctx-058 §5.4: a degraded count names its status, original P and terms, never only the profile.
+                ...(frame.degradation ? { overflowDegradation: frame.degradation } : {}),
             })
         }
         return result
