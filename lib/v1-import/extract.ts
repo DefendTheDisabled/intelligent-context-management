@@ -298,9 +298,12 @@ function survivingGraph(
                 continue
             }
             if (revision.source === "migration-barrier") {
-                // The barrier's own representation is what v1 presents from the cutover; raw is raw.
+                // The barrier's own representation is what v1 presents from the cutover; raw is raw. It keeps its
+                // own boundary: v1's migration anchors a barrier at `legacy-message` when one coarse origin proves
+                // it (output-authority-migration-candidate.ts:481-500) and stops presenting it once that row is
+                // gone, so a revert or fork past the author restores the output; unanchored stays unanchored.
                 if (revision.representation.kind === "raw-baseline") prefix++
-                else out.push({ representation: revision.representation, commit: { kind: "legacy-unanchored" } })
+                else out.push({ representation: revision.representation, commit: revision.commit })
                 continue
             }
             // v1 renders a natively cleared output as cleared whatever its representation. A

@@ -33,5 +33,16 @@
     ],
     "pattern": "v6-preserve",
     "expect": "killed"
+  },
+  {
+    "id": "V6review-F1-barrier-restamped-unanchored",
+    "file": "lib/v1-import/extract.ts",
+    "from": "                else out.push({ representation: revision.representation, commit: revision.commit })",
+    "to": "                else out.push({ representation: revision.representation, commit: { kind: \"legacy-unanchored\" } })",
+    "tests": [
+      "tests/v1-import-barrier.test.ts"
+    ],
+    "pattern": "anchored at its coarse origin",
+    "expect": "killed"
   }
 ]
