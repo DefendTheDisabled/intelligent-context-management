@@ -2,6 +2,87 @@ import { SessionState, WithParts } from "./state"
 import type { PluginConfig } from "./config"
 import { isIcmTurnBoundaryMessage } from "./messages/utils"
 
+/** A request identity for the DeepSeek family test; `null` when no identity is known. */
+export type DeepSeekRouteIdentity = { providerId: string; modelId: string; apiModelId?: string | null } | null
+
+/**
+ * DeepSeek-family route (DeepSeek audit F2, v1 655efe00): provider `deepseek`, or a model or API
+ * model ID naming DeepSeek, case-insensitive. A non-DeepSeek ID containing "deepseek" costs room,
+ * never a request; a custom route that names DeepSeek nowhere is not recognized.
+ */
+export const isDeepSeekFamilyRoute = (identity: DeepSeekRouteIdentity): boolean => {
+    if (!identity) return false
+    return identity.providerId.toLowerCase() === "deepseek" ||
+        identity.modelId.toLowerCase().includes("deepseek") ||
+        (identity.apiModelId ?? "").toLowerCase().includes("deepseek")
+}
+
+/** Core's default requested output (`OUTPUT_TOKEN_FALLBACK`), which is also v1's host default. */
+export const DEEPSEEK_HOST_DEFAULT_OUTPUT = 32_000
+/** Core's primary-request window headroom (`WINDOW_HEADROOM`) in its output fit. */
+export const DEEPSEEK_CORE_WINDOW_HEADROOM = 0.01
+
+/**
+ * The input room ICM leaves a DeepSeek-family request for its output (ICM 3.x, carrying v1
+ * 655efe00/5bc8eb33).
+ *
+ * DeepSeek rejects a request whose input plus `max_tokens` exceeds the context window (HTTP 400);
+ * Anthropic accepts that on Claude 4.5+, so Claude is not narrowed. On OpenCode v2, Core chooses
+ * `max_tokens` (`session/model-request.ts` `outputLimit`, d449f7bc):
+ *   requested = min(limit.output > 0 ? limit.output : 32_000, 256_000)
+ *   room      = floor(context × (1 − 0.01)) − measured − ceil(estimated × 1.15)
+ *   maxTokens = min(requested, max(1_024, room))
+ * Q-AU (CP-ocp-097 v0.77 §17.36) refits a managed primary request to the owner's projected figure F
+ * with nothing estimated: room = floor(0.99 × context) − F.
+ *
+ * Reserve R = min(output, 32_000) + (context − floor(0.99 × context)), so the boundary
+ * B = context − R = floor(0.99 × context) − min(output, 32_000), and at B the refit leaves exactly
+ * min(output, 32_000): v1's host default, or the catalog output when that is smaller. Below B it
+ * leaves more. At 1,000,000 / output 384,000: R = 42,000, B = 958,000; with the default floor
+ * margins (safety 4,000, operational 12,000) the trigger 954,000 leaves 36,000 and the recovery
+ * target 942,000 leaves 48,000. The old line (B = 1,000,000) left 6,000 at its 984,000 recovery
+ * target and Core's 1,024 minimum at its 996,000 trigger.
+ *
+ * The output term is the catalog output when it is below 32,000: Core never requests more than the
+ * catalog output, so reserving 32,000 there would only cost room. An unknown output (absent or 0)
+ * takes Core's 32,000 fallback. This covers Core's DEFAULT request only; a hook or configuration
+ * that raises `max_tokens` above it is not covered. Core's own estimate fit (the 15% on growth
+ * since its last measured reading) can still leave less than this at the line; that residual is
+ * Core's, not this reserve's.
+ */
+export const deepSeekOutputReserve = (context: number, output: number | undefined): number => {
+    const requested = output !== undefined && output > 0 ? output : DEEPSEEK_HOST_DEFAULT_OUTPUT
+    return Math.min(requested, DEEPSEEK_HOST_DEFAULT_OUTPUT) +
+        (context - Math.floor(context * (1 - DEEPSEEK_CORE_WINDOW_HEADROOM)))
+}
+
+/**
+ * The DeepSeek request ceiling for THIS request, or null when it does not apply.
+ *
+ * The serving model governs (CP-ctx-074 N-3): the family test reads `requestContext.servingModel`,
+ * set from the same serving resolution as the bound capacity. A switch away from DeepSeek, or a
+ * stale `modelLimitsFor` left by a path that did not refresh it, therefore never narrows another
+ * model. The API model ID is used only while `modelLimitsFor` describes the serving model. With no
+ * serving model (no request seen yet), `modelLimitsFor` is the identity, as on v1. An unknown or
+ * non-finite context, or a reserve that leaves nothing, gives null: the base ceiling stands.
+ */
+export const deepSeekRequestCeiling = (state: SessionState): number | null => {
+    const serving = state.requestContext?.servingModel
+    const cached = state.modelLimitsFor
+    const identity: DeepSeekRouteIdentity = !serving ? cached : {
+        providerId: serving.providerID,
+        modelId: serving.modelID,
+        apiModelId: cached && cached.providerId === serving.providerID && cached.modelId === serving.modelID
+            ? cached.apiModelId
+            : null,
+    }
+    if (!isDeepSeekFamilyRoute(identity)) return null
+    const context = state.modelContextLimit
+    if (context === undefined || !Number.isFinite(context) || context <= 0) return null
+    const ceiling = context - deepSeekOutputReserve(context, state.modelOutputLimit)
+    return ceiling > 0 ? ceiling : null
+}
+
 /**
  * Resolve the denominator/ceiling for the model-facing display percentage and the
  * status-line `limit` label (CP-ICM-displaypct-input-ceiling).
@@ -18,11 +99,19 @@ import { isIcmTurnBoundaryMessage } from "./messages/utils"
  * zero denominator would divide-by-zero (NaN%). This matches the TUI's `||`.
  * Callers always gate on modelContextLimit > 0 before calling, so the `?? 0`
  * (type-completeness only) never reaches a live division.
+ *
+ * On a DeepSeek-family serving request the ceiling is the lower of that and
+ * `deepSeekRequestCeiling` (v1 5bc8eb33): the limit shown, the percentage and, with compaction
+ * off, the overflow floor's boundary then agree. On v2 the input limit is always set when the
+ * context is known (`bindCapacity`), so the narrowing is a minimum, not v1's no-input-limit
+ * fallback. Every other route returns the base value unchanged.
  */
 export const getDisplayCeiling = (state: SessionState): number => {
-    return state.modelInputLimit && state.modelInputLimit > 0
+    const base = state.modelInputLimit && state.modelInputLimit > 0
         ? state.modelInputLimit
         : (state.modelContextLimit ?? 0)
+    const deepSeek = deepSeekRequestCeiling(state)
+    return deepSeek !== null && deepSeek < base ? deepSeek : base
 }
 
 /**
@@ -38,9 +127,12 @@ export const getEffectiveInputBoundary = (
     if (autoCompactionOn) {
         const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit
         if (!usable || usable <= 0) return null
-        return state.modelInputLimit && state.modelInputLimit > 0
+        const boundary = state.modelInputLimit && state.modelInputLimit > 0
             ? Math.min(usable, state.modelInputLimit)
             : usable
+        // A DeepSeek request's boundary never exceeds its output-reserved ceiling here either.
+        const deepSeek = deepSeekRequestCeiling(state)
+        return deepSeek !== null ? Math.min(boundary, deepSeek) : boundary
     }
 
     const boundary = getDisplayCeiling(state)

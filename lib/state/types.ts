@@ -912,6 +912,10 @@ export interface SessionState {
      *  input cap (Anthropic/Google today). Display denominator via getDisplayCeiling()
      *  (CP-ICM-displaypct-input-ceiling) — matches the TUI's `limit.input || limit.context`. */
     modelInputLimit: number | undefined
+    /** Cached catalog output limit (`model.limit.output`) of the bound request, process-local like
+     *  the limits above (CP-046 T-8: never persisted). Read only for a DeepSeek-family serving
+     *  request's output reserve (`deepSeekOutputReserve`). */
+    modelOutputLimit: number | undefined
     /** Exact request tuple that produced modelContextLimit/modelInputLimit/usableCapacity.
      *  Process-local only: enrollment identity remains in modelId and is never overwritten. */
     modelLimitsFor: RequestModelObservation | null

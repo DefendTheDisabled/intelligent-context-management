@@ -35,6 +35,7 @@ import type { CoreRecord } from "./records/types"
 import { ICM_RECORD_META_VERSION } from "./records/meta"
 import { creditAfterReading, decodeAccountingDelta, readingCount, sameAccountingPresentation, observeStateOnlyAccountingCommit, type AccountingDelta } from "./accounting-facts"
 import { IcmV2Superseded } from "./superseded"
+import { deepSeekRequestCeiling } from "../../shared-utils"
 import { applicationPartition, applicationPrice, priceApplicationChange } from "./application-accounting"
 import { encodeIcmV2StateForSession, assertIcmReady, awaitIcmApplication, icmApplicationRunning, beginIcmApplication, settleIcmV2Normalization, icmApplication, commitIcmV2StateRebased, ICM_HOOK_WAIT_SHARE, IcmV2ReadinessDeclined } from "./state-commit"
 import { decodeIcmV2State, type IcmV2State } from "./state"
@@ -117,6 +118,19 @@ class FloorBasisMissed extends Error { constructor() { super("ICM floor queue ba
 const equal = (a: unknown, b: unknown) => {
     try { return a === b || (a !== undefined && b !== undefined && stableCanonicalJson(JSON.parse(JSON.stringify(a))) === stableCanonicalJson(JSON.parse(JSON.stringify(b)))) }
     catch { return false }
+}
+
+/**
+ * The window `floorNeed` targets when Core supplies no native counts: the host input window, or, on a DeepSeek-family
+ * serving request, its output-reserved ceiling when that is lower (`deepSeekRequestCeiling`). The prepare floor reaches
+ * the same ceiling through the kernel's projection. Every other route keeps the host window unchanged. Core's d449
+ * overflow grammars do not parse DeepSeek's rejection, so its late floor takes this window; a native-count grammar
+ * added for DeepSeek would need the same reserve in `floorNeed`'s native branch.
+ */
+export const floorWindow = (live: SessionState): number | undefined => {
+    const hostWindow = positive(live.modelInputLimit) ? live.modelInputLimit : live.modelContextLimit ?? undefined
+    const deepSeek = deepSeekRequestCeiling(live)
+    return deepSeek !== null && !(positive(hostWindow) && hostWindow < deepSeek) ? deepSeek : hostWindow
 }
 
 /** D28's new late arithmetic, not a v1 late handler or exact provider calibration. */
@@ -379,7 +393,7 @@ export function createIcmV2Floor(options: Accounting & {
         let failure: Offer["failure"]
         let beforeStats = { ...live.stats }
         const remaining = () => Math.max(0, 100 - (clock() - start))
-        const window = positive(live.modelInputLimit) ? live.modelInputLimit : live.modelContextLimit ?? undefined
+        const window = floorWindow(live)
         const need = input.mode === "prepare" && data?.projection ? Math.max(0, input.projected - data.projection.recoveryTarget) : floorNeed(input, config, window)
         if (need === null || need <= 0 || !data?.view) return {}
         const current = () => { const next = options.request(slot)

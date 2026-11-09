@@ -73,6 +73,8 @@ export function bindCapacity(policy: SessionState, capacity: PreRenderFacts["cap
     policy.modelContextLimit = knownWindow(capacity.context) ? capacity.context : undefined
     policy.modelInputLimit = knownWindow(capacity.input) ? capacity.input :
         knownWindow(capacity.context) ? capacity.context : undefined
+    // Read only by a DeepSeek-family serving request's output reserve; unknown stays undefined (Core's 32K fallback).
+    policy.modelOutputLimit = knownWindow(capacity.output) ? capacity.output : undefined
     // v1's selectors fall back from undefined to the context limit. Infinity
     // deliberately keeps an unknown ceiling from becoming a capacity trigger.
     policy.contextAwareness.usableCapacity = knownWindow(capacity.ceiling) ? capacity.ceiling : Infinity
