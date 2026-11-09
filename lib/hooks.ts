@@ -285,9 +285,14 @@ function outgoingRequestIdentity(state: SessionState) {
  * which is route-first resolution. The ingress prepared it (`prepareOrdinaryDependencies` covers
  * `state.modelLimitsFor` first), so this does not reach for a synchronous fallback in steady
  * state — and `warnOnSynchronousFallbacks` below reports it if some ingress ever missed.
+ *
+ * F-3: exported for v2's whole-request currency (`host/v2/accounting.ts`), which passes the request's OWN
+ * identity on survival rather than a possibly earlier `modelLimitsFor` — one Q rule for both, not a copy.
  */
-function outgoingRequestProfile(state: SessionState): OverflowProjectionProfile | null {
-    const lookup = state.modelLimitsFor
+export function outgoingRequestProfile(
+    state: SessionState,
+    lookup: SessionState["modelLimitsFor"] = state.modelLimitsFor,
+): OverflowProjectionProfile | null {
     if (!lookup || !state.ordinaryCounters) return null
     const counter = state.ordinaryCounters.resolvePreferred({
         providerId: lookup.providerId,

@@ -106,6 +106,7 @@ export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = L
         variant: undefined,
         modelContextLimit: undefined,
         modelInputLimit: undefined,
+        modelOutputLimit: undefined,
         modelLimitsFor: null,
         ordinaryReadingIdentity: null,
         ordinaryRequestObservations: new Map(),
@@ -264,6 +265,7 @@ export function resetSessionState(state: SessionState): void {
     state.variant = undefined
     state.modelContextLimit = undefined
     state.modelInputLimit = undefined
+    state.modelOutputLimit = undefined
     state.modelLimitsFor = null
     state.replayedRequestModel = null
     state.ordinaryReadingIdentity = null

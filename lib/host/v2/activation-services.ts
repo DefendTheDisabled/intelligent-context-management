@@ -146,6 +146,15 @@ export async function activateIcmV2Services(
             decliningOwner = await context.register(FOUNDATION_OWNER)
             return { dispose }
         }
+        // CP-ctx-074 §2.8 (the director's Part 2 consumer ruling): native compaction is off in every session ICM
+        // manages, whatever Core's capacity.auto says, so ICM's retained v1 boundary arithmetic takes its
+        // compaction-off branch. `compactionAuto` is v1's runtime capture of OpenCode's `compaction.auto`; nothing
+        // on v2 captures it, and unset reads as ON (shared-utils.ts getEffectiveInputBoundary). That put the status
+        // headroom, the execute/queue "before model input limit" lines and the overflow directive's large-output
+        // threshold on Core's compaction ceiling (850K at 1M) while the floor used the input window. Captured here,
+        // in place on the one config object every v2 consumer holds (assembly, services, tools, IPC, commands),
+        // as v1's hook populated it. Not a user key, a v1 path or a global configuration change.
+        config.compactionAuto = false
         const ordinaryCounters = await createOrdinaryCounterRegistry({
             legacyCounter: LEGACY_BODY_COUNTER,
             logger,

@@ -1389,3 +1389,25 @@ test("S2 recheck B1: F5's physical-baseline fallback takes a full policy read, s
         assert.deepEqual(outcomes.get("swallowed-miss"), outcomes.get("none"))
     } finally { binding() }
 })
+
+test("F-1 (review F1-R1): a cold withholding-recovery valuation resolves its policy without the reconstruction warning", async () => {
+    const binding = setHostToolBinding(V2_HOST_BINDING), { t } = await regionWithholding()
+    const core = createFake([], { sessionID: SESSION, snapshot: t.fake.drive.snapshot() })
+    let cold = 0
+    const h = await harness(undefined, { core, reading: t.reading })
+    try {
+        const f = await h.prepare(), entry = h.owner.sessions.get(SESSION)!
+        const recovery = createWithholdingRecovery({ context: h.context, config: h.config, logger: h.logger,
+            getSlot: () => entry, changes: createS14Fixture(() => core.drive.snapshot().rows),
+            // The detached arm: no warm slot, as when recovery values a state the owner has not published.
+            value: async (facts, basis, saved, plan, operation) => { cold++; return h.services.accounting.valueRecovery(facts, basis, saved, plan, operation, undefined) },
+            changed: () => {} })
+        // As R89's invalidation does: the launch has completed, so the withheld region's recovery retires it and is valued.
+        ;(core.drive.snapshot().rows.find((row) => row.message.id === id("launch"))!.message as any).content[0].state.metadata.status = "completed"
+        const before = h.logs.length
+        await recovery.run(f).catch(() => {})
+        recovery.dispose()
+        assert.equal(cold, 1, "control: the cold valuation ran")
+        assert.deepEqual(h.logs.slice(before).filter((message) => /Reconstructed missing enrolled/.test(message)), [])
+    } finally { await h.close(); binding() }
+})

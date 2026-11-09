@@ -26,7 +26,23 @@ import { loadA3V1, hostSource } from "./host-v2-a3-v1"
 
 type Mode = "optimize" | "cyclic" | "compact"
 type Carrier = "allow" | "refuse"
+/** A route's limits as both sides bind them, and the boundary pinned v1 is expected to show and bound at. */
+type Route = { label: string; context: number; input: number; v1Boundary: number }
+/**
+ * The routes compared. The model is C0's `test/model`, an unknown family to CP-ctx-074 R-118, with no catalog output
+ * (output 0), so R-118's reference reply is 32,000. R-118 deliberately departs from v1 where it binds, and this slice
+ * compares v1's notice payloads, so on the affected route the pinned-v1 side's expected boundary alone is adapted, to
+ * the reviewed line (review C-2); nothing is read from the 3.x helper to make it.
+ */
+const ROUTES: readonly Route[] = [
+    // Unaffected: floor(0.99 x 1,050,000) - 32,000 = 1,007,500 > 1,000,000, so both sides bound at the input limit.
+    { label: "unaffected 1,050,000/1,000,000", context: 1_050_000, input: 1_000_000, v1Boundary: 1_000_000 },
+    // Affected: floor(0.99 x 1,000,000) - 32,000 = 958,000, R-118's line for this route under its adopted 32,000
+    // reference (builder report section 12.5; review section 4.4's arithmetic check). v1 bounds at 1,000,000.
+    { label: "affected 1,000,000/1,000,000", context: 1_000_000, input: 1_000_000, v1Boundary: 958_000 },
+]
 type Case = {
+    route: Route
     mode: Mode
     carrier: Carrier
     phase: "checkpoint" | "sunset"
@@ -68,8 +84,11 @@ function configure(config: typeof defaultConfig, c: Case) {
     return config
 }
 function seed(state: SessionState, c: Case) {
-    state.modelContextLimit = state.modelInputLimit = 1_000_000
-    state.contextAwareness.usableCapacity = 1_000_000
+    // The route's limits (`ROUTES`), set here on both sides: this slice's accounting service is a fixture that never
+    // binds Core's capacity facts (`bindCapacity`), so the facts' capacity in `assembled` only mirrors them.
+    state.modelContextLimit = c.route.context
+    state.modelInputLimit = c.route.input
+    state.contextAwareness.usableCapacity = c.route.input
     state.contextAwareness.lastTokenCount = 1000
     state.contextAwareness.activated = true
     state.accumulationNeedsDerive = false
@@ -173,7 +192,7 @@ async function assembled(c: Case) {
         }),
     }))!
     const f = () => ({ ...facts(core.drive.snapshot().revision), notices: { requestOnly: c.carrier, source: "user" as const },
-        capacity: { context: 1_000_000, input: 1_000_000, output: 0, auto: false, buffer: 0, ceiling: 1_000_000 } })
+        capacity: { context: c.route.context, input: c.route.input, output: 0, auto: false, buffer: 0, ceiling: c.route.input } })
     await core.drive.preRender(f())
     const state = runtime.owner.sessions.get(SESSION)!.policy!
     seed(state, c)
@@ -236,6 +255,9 @@ async function exercise(oracle: Oracle, c: Case) {
     expected.agentName = "build"
     expected.modelId = "model"
     seed(expected, c)
+    // The single adaptation (review C-2): the boundary pinned v1 shows and bounds at is the route's reviewed 3.x line.
+    // Its policy, producers, payloads and every assertion below are unchanged; on the unaffected route this is a no-op.
+    expected.modelInputLimit = c.route.v1Boundary
     const history: any[] = [{ info: { id: "msg_user", sessionID: SESSION, agent: "build",
         model: { providerID: "test", modelID: "model" }, role: "user", time: { created: 1 } },
         parts: [{ id: "part_user", type: "text", text: "work" }] }]
@@ -399,30 +421,32 @@ test("A3 bounded assembled differential: external v1 policy/producers, real C0 f
     assert.ok(!runner.replaceAll('requestOnly === "refuse"', 'requestOnly === "allow"')
         .includes('!(reused && SessionNotice.policy(serving.served).requestOnly === "refuse")'), "confusable policy control")
     let compared = 0
-    for (const mode of ["optimize", "cyclic", "compact"] as const)
-        for (const carrier of ["allow", "refuse"] as const)
-            for (const phase of ["checkpoint", "sunset"] as const)
-                await t.test(`${mode}/${carrier}/${phase}: snapshot throw + rejection + no-output retry + success`, async () => {
-                    compared += (await exercise(oracle, { mode, carrier, phase, fault: "snapshot-reject" })).comparisons
-                })
-    await t.test("refuse checkpoint: independent no-output retry; terminally rejected first-sight row is later-row evidence", async () => {
-        compared += (await exercise(oracle, { mode: "optimize", carrier: "refuse", phase: "checkpoint",
-            fault: "no-output", terminalFirstSight: true })).comparisons
-    })
-    for (const write of ["throw", "refuse"] as const)
-        await t.test(`P10 ${write}: failed/refused stored write consumed, never resent`, async () => {
-            compared += (await exercise(oracle, { mode: "optimize", carrier: "refuse", phase: "checkpoint",
-                fault: "no-output", write })).comparisons
+    for (const route of ROUTES) {
+        for (const mode of ["optimize", "cyclic", "compact"] as const)
+            for (const carrier of ["allow", "refuse"] as const)
+                for (const phase of ["checkpoint", "sunset"] as const)
+                    await t.test(`${route.label} ${mode}/${carrier}/${phase}: snapshot throw + rejection + no-output retry + success`, async () => {
+                        compared += (await exercise(oracle, { route, mode, carrier, phase, fault: "snapshot-reject" })).comparisons
+                    })
+        await t.test(`${route.label} refuse checkpoint: independent no-output retry; terminally rejected first-sight row is later-row evidence`, async () => {
+            compared += (await exercise(oracle, { route, mode: "optimize", carrier: "refuse", phase: "checkpoint",
+                fault: "no-output", terminalFirstSight: true })).comparisons
         })
-    await t.test("first-sight negative control: promoted row in sources but absent from the final request is not presentation", async () => {
-        const result = await exercise(oracle, { mode: "optimize", carrier: "refuse", phase: "checkpoint",
-            fault: "no-output", ghostAtFirstSight: true })
-        assert.equal(result.snapshots[1].checkpointLifetime?.firstResponseID, null)
-        assert.equal(result.providerCaptures.find((item) => item.row === "msg_response_1")!.visible.length, 0)
-        compared += result.comparisons
-    })
-    assert.equal(oracle.comparisons(), 16 * 9, "no skipped/empty external oracle run")
-    assert.equal(compared, 12 * 11 + 4 * 10, "each fake-provider attempt compared")
+        for (const write of ["throw", "refuse"] as const)
+            await t.test(`${route.label} P10 ${write}: failed/refused stored write consumed, never resent`, async () => {
+                compared += (await exercise(oracle, { route, mode: "optimize", carrier: "refuse", phase: "checkpoint",
+                    fault: "no-output", write })).comparisons
+            })
+        await t.test(`${route.label} first-sight negative control: promoted row in sources but absent from the final request is not presentation`, async () => {
+            const result = await exercise(oracle, { route, mode: "optimize", carrier: "refuse", phase: "checkpoint",
+                fault: "no-output", ghostAtFirstSight: true })
+            assert.equal(result.snapshots[1].checkpointLifetime?.firstResponseID, null)
+            assert.equal(result.providerCaptures.find((item) => item.row === "msg_response_1")!.visible.length, 0)
+            compared += result.comparisons
+        })
+    }
+    assert.equal(oracle.comparisons(), ROUTES.length * 16 * 9, "no skipped/empty external oracle run")
+    assert.equal(compared, ROUTES.length * (12 * 11 + 4 * 10), "each fake-provider attempt compared")
     t.diagnostic(JSON.stringify({ ...oracle.evidence, policyRows: oracle.comparisons(), comparedAttempts: compared,
         boundary: "fixture figures; restricted lowering; no M2a/native runner or converter/floor acceptance" }))
 })

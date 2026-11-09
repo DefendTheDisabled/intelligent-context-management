@@ -574,6 +574,9 @@ export interface NextRequestEstimate {
     /** Without proof of E/P agreement a staging result must withhold its after amount. */
     requiresPValuation: boolean
     imageMediaTokens: number
+    /** CP-ctx-058 §5.4: present when a term of this count failed and took byte length; `currency` then carries the
+     * degraded status, and this the original P and the affected terms (v2 whole counts, F-3 review 1). */
+    degradation?: OverflowCountDegradation
 }
 
 export interface OverflowWarning {
@@ -912,6 +915,10 @@ export interface SessionState {
      *  input cap (Anthropic/Google today). Display denominator via getDisplayCeiling()
      *  (CP-ICM-displaypct-input-ceiling) — matches the TUI's `limit.input || limit.context`. */
     modelInputLimit: number | undefined
+    /** Cached catalog output limit (`model.limit.output`) of the bound request, process-local like
+     *  the limits above (CP-046 T-8: never persisted). Read only for the serving request's
+     *  reply-room reserve (`replyRoomReserve`, CP-ctx-074 R-118). */
+    modelOutputLimit: number | undefined
     /** Exact request tuple that produced modelContextLimit/modelInputLimit/usableCapacity.
      *  Process-local only: enrollment identity remains in modelId and is never overwritten. */
     modelLimitsFor: RequestModelObservation | null
@@ -2264,6 +2271,10 @@ export type OverflowProjectionOrigin =
     /** §5.2 rows 2-3 — an ordinary-derived estimate. P is **E**, the accepted reading's profile. */
     | "ordinary-epoch"
     | "legacy-hold"
+    /** F-3 (CP-ctx-074 Rev 45) — a request counted WHOLE from an empty base: v2's R-88 full view and survival
+     * count. No term came out of E's arithmetic; every one is a local count of the request the outgoing model
+     * will receive, so P is **Q**, by row 1's own reason. Not a provider measurement. */
+    | "whole-request"
 // fu1 F5 — v1's fourth member, `"overflow-projection"` (§5.2 row 5: a value the overflow floor wrote,
 // continued by a later step with no usable reading), is not on 3.x: nothing here writes an O value
 // (its writer left with v1's tier zero, necessity N4), so no origin, basis or transaction can name it.
