@@ -1,0 +1,132 @@
+{
+  "format": "icm.v1-import-fixture/1",
+  "scenario": "no-sidecar",
+  "pin": "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e",
+  "persistedVersion": null,
+  "generator": "tests/fixtures/v1-import/generate-v1.ts",
+  "session": {
+    "id": "ses_v1fx_s11",
+    "parentID": null,
+    "agent": "build",
+    "title": "Synthetic v1 import fixture s11"
+  },
+  "rows": {
+    "message": [
+      {
+        "id": "msg_v1fx_s11_0001",
+        "session_id": "ses_v1fx_s11",
+        "time_created": 1792548060000,
+        "time_updated": 1792548060000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1792548060000},\"agent\":\"build\",\"model\":{\"providerID\":\"openai\",\"modelID\":\"gpt-5.5\"}}"
+      },
+      {
+        "id": "msg_v1fx_s11_0002",
+        "session_id": "ses_v1fx_s11",
+        "time_created": 1792548120000,
+        "time_updated": 1792548150000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792548120000,\"completed\":1792548150000},\"parentID\":\"msg_v1fx_s11_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":12000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s11_0003",
+        "session_id": "ses_v1fx_s11",
+        "time_created": 1792548180000,
+        "time_updated": 1792548180000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1792548180000},\"agent\":\"build\",\"model\":{\"providerID\":\"openai\",\"modelID\":\"gpt-5.5\"}}"
+      },
+      {
+        "id": "msg_v1fx_s11_0004",
+        "session_id": "ses_v1fx_s11",
+        "time_created": 1792548240000,
+        "time_updated": 1792548270000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792548240000,\"completed\":1792548270000},\"parentID\":\"msg_v1fx_s11_0003\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":12200,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      }
+    ],
+    "part": [
+      {
+        "id": "prt_v1fx_s11_0001_01",
+        "message_id": "msg_v1fx_s11_0001",
+        "session_id": "ses_v1fx_s11",
+        "time_created": 1792548060000,
+        "time_updated": 1792548060000,
+        "data": "{\"type\":\"text\",\"text\":\"Synthetic task: a short question.\"}"
+      },
+      {
+        "id": "prt_v1fx_s11_0002_01",
+        "message_id": "msg_v1fx_s11_0002",
+        "session_id": "ses_v1fx_s11",
+        "time_created": 1792548120000,
+        "time_updated": 1792548120000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s11_0002_02",
+        "message_id": "msg_v1fx_s11_0002",
+        "session_id": "ses_v1fx_s11",
+        "time_created": 1792548120100,
+        "time_updated": 1792548120100,
+        "data": "{\"type\":\"text\",\"text\":\"Reading.\",\"time\":{\"start\":1792548120100,\"end\":1792548120150}}"
+      },
+      {
+        "id": "prt_v1fx_s11_0002_03",
+        "message_id": "msg_v1fx_s11_0002",
+        "session_id": "ses_v1fx_s11",
+        "time_created": 1792548123000,
+        "time_updated": 1792548123000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000203s11v1fx\",\"tool\":\"read\",\"state\":{\"status\":\"completed\",\"input\":{\"filePath\":\"C:/synthetic/v1-import/project/src/short.ts\"},\"output\":\"short line 01: synthetic file content for the v1 import fixture.\\nshort line 02: synthetic file content for the v1 import fixture.\\nshort line 03: synthetic file content for the v1 import fixture.\\nshort line 04: synthetic file content for the v1 import fixture.\\nshort line 05: synthetic file content for the v1 import fixture.\\nshort line 06: synthetic file content for the v1 import fixture.\\nshort line 07: synthetic file content for the v1 import fixture.\\nshort line 08: synthetic file content for the v1 import fixture.\\nshort line 09: synthetic file content for the v1 import fixture.\\nshort line 10: synthetic file content for the v1 import fixture.\\nshort line 11: synthetic file content for the v1 import fixture.\\nshort line 12: synthetic file content for the v1 import fixture.\\nshort line 13: synthetic file content for the v1 import fixture.\\nshort line 14: synthetic file content for the v1 import fixture.\\nshort line 15: synthetic file content for the v1 import fixture.\\nshort line 16: synthetic file content for the v1 import fixture.\\nshort line 17: synthetic file content for the v1 import fixture.\\nshort line 18: synthetic file content for the v1 import fixture.\\nshort line 19: synthetic file content for the v1 import fixture.\\nshort line 20: synthetic file content for the v1 import fixture.\\nshort line 21: synthetic file content for the v1 import fixture.\\nshort line 22: synthetic file content for the v1 import fixture.\\nshort line 23: synthetic file content for the v1 import fixture.\\nshort line 24: synthetic file content for the v1 import fixture.\",\"title\":\"src/short.ts\",\"metadata\":{},\"time\":{\"start\":1792548123000,\"end\":1792548123500}}}"
+      },
+      {
+        "id": "prt_v1fx_s11_0002_04",
+        "message_id": "msg_v1fx_s11_0002",
+        "session_id": "ses_v1fx_s11",
+        "time_created": 1792548150000,
+        "time_updated": 1792548150000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":12000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s11_0003_01",
+        "message_id": "msg_v1fx_s11_0003",
+        "session_id": "ses_v1fx_s11",
+        "time_created": 1792548180000,
+        "time_updated": 1792548180000,
+        "data": "{\"type\":\"text\",\"text\":\"Thanks.\"}"
+      },
+      {
+        "id": "prt_v1fx_s11_0004_01",
+        "message_id": "msg_v1fx_s11_0004",
+        "session_id": "ses_v1fx_s11",
+        "time_created": 1792548240000,
+        "time_updated": 1792548240000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s11_0004_02",
+        "message_id": "msg_v1fx_s11_0004",
+        "session_id": "ses_v1fx_s11",
+        "time_created": 1792548240100,
+        "time_updated": 1792548240100,
+        "data": "{\"type\":\"text\",\"text\":\"Done.\",\"time\":{\"start\":1792548240100,\"end\":1792548240150}}"
+      },
+      {
+        "id": "prt_v1fx_s11_0004_03",
+        "message_id": "msg_v1fx_s11_0004",
+        "session_id": "ses_v1fx_s11",
+        "time_created": 1792548270000,
+        "time_updated": 1792548270000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"stop\",\"cost\":0,\"tokens\":{\"input\":12200,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      }
+    ]
+  },
+  "sidecar": null,
+  "oracle": {
+    "refs": {
+      "msg_v1fx_s11_0001": "msg0000",
+      "msg_v1fx_s11_0002": "msg0001",
+      "msg_v1fx_s11_0003": "msg0002",
+      "msg_v1fx_s11_0004": "msg0003"
+    },
+    "activeBlockIds": [],
+    "omittedMessageIds": [],
+    "activeManagedOutputs": {},
+    "notes": "S11 no-sidecar: an ordinary session ICM never saved state for. No sidecar file exists; labels only."
+  }
+}

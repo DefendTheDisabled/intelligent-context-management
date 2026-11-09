@@ -1,0 +1,228 @@
+{
+  "format": "icm.v1-import-fixture/1",
+  "scenario": "region",
+  "pin": "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e",
+  "persistedVersion": 7,
+  "generator": "tests/fixtures/v1-import/generate-v1.ts",
+  "session": {
+    "id": "ses_v1fx_s05",
+    "parentID": null,
+    "agent": "build",
+    "title": "Synthetic v1 import fixture s05"
+  },
+  "rows": {
+    "message": [
+      {
+        "id": "msg_v1fx_s05_0001",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526460000,
+        "time_updated": 1792526460000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1792526460000},\"agent\":\"build\",\"model\":{\"providerID\":\"openai\",\"modelID\":\"gpt-5.5\"}}"
+      },
+      {
+        "id": "msg_v1fx_s05_0002",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526520000,
+        "time_updated": 1792526550000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792526520000,\"completed\":1792526550000},\"parentID\":\"msg_v1fx_s05_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":12500,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s05_0003",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526580000,
+        "time_updated": 1792526610000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792526580000,\"completed\":1792526610000},\"parentID\":\"msg_v1fx_s05_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":12800,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      },
+      {
+        "id": "msg_v1fx_s05_0004",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526640000,
+        "time_updated": 1792526640000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1792526640000},\"agent\":\"build\",\"model\":{\"providerID\":\"openai\",\"modelID\":\"gpt-5.5\"}}"
+      },
+      {
+        "id": "msg_v1fx_s05_0005",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526700000,
+        "time_updated": 1792526730000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792526700000,\"completed\":1792526730000},\"parentID\":\"msg_v1fx_s05_0004\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":14000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      },
+      {
+        "id": "msg_v1fx_s05_0006",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526760000,
+        "time_updated": 1792526790000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792526760000,\"completed\":1792526790000},\"parentID\":\"msg_v1fx_s05_0004\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":14000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s05_0007",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526820000,
+        "time_updated": 1792526850000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792526820000,\"completed\":1792526850000},\"parentID\":\"msg_v1fx_s05_0004\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":13000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      }
+    ],
+    "part": [
+      {
+        "id": "prt_v1fx_s05_0001_01",
+        "message_id": "msg_v1fx_s05_0001",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526460000,
+        "time_updated": 1792526460000,
+        "data": "{\"type\":\"text\",\"text\":\"Synthetic task: audit the fixture project in the background.\"}"
+      },
+      {
+        "id": "prt_v1fx_s05_0002_01",
+        "message_id": "msg_v1fx_s05_0002",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526520000,
+        "time_updated": 1792526520000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s05_0002_02",
+        "message_id": "msg_v1fx_s05_0002",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526520100,
+        "time_updated": 1792526520100,
+        "data": "{\"type\":\"text\",\"text\":\"Launching a background audit.\",\"time\":{\"start\":1792526520100,\"end\":1792526520150}}"
+      },
+      {
+        "id": "prt_v1fx_s05_0002_03",
+        "message_id": "msg_v1fx_s05_0002",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526523000,
+        "time_updated": 1792526523000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000203s05v1fx\",\"tool\":\"task\",\"state\":{\"status\":\"completed\",\"input\":{\"description\":\"Background audit\",\"prompt\":\"Audit the synthetic project.\",\"subagent_type\":\"explore\"},\"output\":\"<task id=\\\"ses_v1fx_s05child\\\" state=\\\"running\\\">\\n<summary>Async task started</summary>\\n<task_status>\\nThe task is running asynchronously. Follow the Async Task Protocol.\\n</task_status>\\n</task>\",\"title\":\"Background audit\",\"metadata\":{\"sessionId\":\"ses_v1fx_s05child\",\"jobId\":\"ses_v1fx_s05child\",\"parentSessionId\":\"ses_v1fx_s05\",\"background\":true},\"time\":{\"start\":1792526523000,\"end\":1792526523500}}}"
+      },
+      {
+        "id": "prt_v1fx_s05_0002_04",
+        "message_id": "msg_v1fx_s05_0002",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526550000,
+        "time_updated": 1792526550000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":12500,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s05_0003_01",
+        "message_id": "msg_v1fx_s05_0003",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526580000,
+        "time_updated": 1792526580000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s05_0003_02",
+        "message_id": "msg_v1fx_s05_0003",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526580100,
+        "time_updated": 1792526580100,
+        "data": "{\"type\":\"text\",\"text\":\"While the audit runs, I will wait.\",\"time\":{\"start\":1792526580100,\"end\":1792526580150}}"
+      },
+      {
+        "id": "prt_v1fx_s05_0003_03",
+        "message_id": "msg_v1fx_s05_0003",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526610000,
+        "time_updated": 1792526610000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"stop\",\"cost\":0,\"tokens\":{\"input\":12800,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s05_0004_01",
+        "message_id": "msg_v1fx_s05_0004",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526640000,
+        "time_updated": 1792526640000,
+        "data": "{\"type\":\"text\",\"text\":\"<task id=\\\"ses_v1fx_s05child\\\" state=\\\"completed\\\">\\n<task_result>\\nFinding 1: synthetic audit observation.\\nFinding 2: synthetic audit observation.\\nFinding 3: synthetic audit observation.\\nFinding 4: synthetic audit observation.\\nFinding 5: synthetic audit observation.\\nFinding 6: synthetic audit observation.\\nFinding 7: synthetic audit observation.\\nFinding 8: synthetic audit observation.\\nFinding 9: synthetic audit observation.\\nFinding 10: synthetic audit observation.\\nFinding 11: synthetic audit observation.\\nFinding 12: synthetic audit observation.\\n</task_result>\\n</task>\",\"synthetic\":true}"
+      },
+      {
+        "id": "prt_v1fx_s05_0005_01",
+        "message_id": "msg_v1fx_s05_0005",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526700000,
+        "time_updated": 1792526700000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s05_0005_02",
+        "message_id": "msg_v1fx_s05_0005",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526700100,
+        "time_updated": 1792526700100,
+        "data": "{\"type\":\"text\",\"text\":\"The audit returned twelve findings.\",\"time\":{\"start\":1792526700100,\"end\":1792526700150}}"
+      },
+      {
+        "id": "prt_v1fx_s05_0005_03",
+        "message_id": "msg_v1fx_s05_0005",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526730000,
+        "time_updated": 1792526730000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"stop\",\"cost\":0,\"tokens\":{\"input\":14000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s05_0006_01",
+        "message_id": "msg_v1fx_s05_0006",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526760000,
+        "time_updated": 1792526760000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s05_0006_02",
+        "message_id": "msg_v1fx_s05_0006",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526762000,
+        "time_updated": 1792526762000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000602s05v1fx\",\"tool\":\"extract-distill\",\"state\":{\"status\":\"completed\",\"input\":{\"targets\":[{\"id\":\"msg0003-task_result\",\"distillation\":\"Audit: twelve synthetic observations, none blocking.\"}]},\"output\":\"Queued extract-distill for 1 target(s):\\n- msg0003-task_result: ~123 → ~45 tokens planned\\nPlanned reduction: ~78.\\nQueue: 1 operation, ~78 planned.\",\"title\":\"extract-distill\",\"metadata\":{},\"time\":{\"start\":1792526762000,\"end\":1792526762500}}}"
+      },
+      {
+        "id": "prt_v1fx_s05_0006_03",
+        "message_id": "msg_v1fx_s05_0006",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526790000,
+        "time_updated": 1792526790000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":14000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s05_0007_01",
+        "message_id": "msg_v1fx_s05_0007",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526820000,
+        "time_updated": 1792526820000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s05_0007_02",
+        "message_id": "msg_v1fx_s05_0007",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526822000,
+        "time_updated": 1792526822000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000702s05v1fx\",\"tool\":\"execute-management\",\"state\":{\"status\":\"completed\",\"input\":{},\"output\":\"Executed: 1 op, ~123 → ~45.\",\"title\":\"execute-management\",\"metadata\":{},\"time\":{\"start\":1792526822000,\"end\":1792526822500}}}"
+      },
+      {
+        "id": "prt_v1fx_s05_0007_03",
+        "message_id": "msg_v1fx_s05_0007",
+        "session_id": "ses_v1fx_s05",
+        "time_created": 1792526850000,
+        "time_updated": 1792526850000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":13000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      }
+    ]
+  },
+  "sidecar": "{\n  \"persistedVersion\": 7,\n  \"outputRepresentationAuthority\": \"journal\",\n  \"graph\": {\n    \"records\": [],\n    \"outputs\": {\n      \"outputRepresentationAuthority\": \"journal\",\n      \"revisions\": {},\n      \"unresolvedLegacyOutputBaselines\": []\n    },\n    \"nextCompressBlockId\": 1,\n    \"legacyCompressedMessageIds\": []\n  },\n  \"session\": {\n    \"isSubAgent\": false,\n    \"agentName\": \"build\",\n    \"overflowWithheldCallIds\": [],\n    \"overflowWithheldOutputs\": {},\n    \"overflowWithheldRegionKeys\": [],\n    \"overflowWithheldRegions\": {},\n    \"stats\": {\n      \"manageTokenCounter\": 0,\n      \"totalManageTokens\": 0,\n      \"counterEpoch\": \"ordinary-delta:v1:[\\\"openai\\\",\\\"api:gpt-5.5\\\",\\\"o200kBaseLiteral\\\",\\\"o200k-base-literal-v1\\\",\\\"package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e\\\",\\\"structure-v3-guarded-reasoning\\\",\\\"none\\\"]\",\n      \"epochTotals\": {\n        \"ordinary-delta:v1:[\\\"openai\\\",\\\"api:gpt-5.5\\\",\\\"o200kBaseLiteral\\\",\\\"o200k-base-literal-v1\\\",\\\"package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e\\\",\\\"structure-v3-guarded-reasoning\\\",\\\"none\\\"]\": {\n          \"manageTokenCounter\": 0,\n          \"totalManageTokens\": 78\n        }\n      }\n    },\n    \"ordinaryCounterEpoch\": \"ordinary-delta:v1:[\\\"openai\\\",\\\"api:gpt-5.5\\\",\\\"o200kBaseLiteral\\\",\\\"o200k-base-literal-v1\\\",\\\"package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e\\\",\\\"structure-v3-guarded-reasoning\\\",\\\"none\\\"]\",\n    \"acceptedReadingBinding\": {\n      \"sessionId\": \"ses_v1fx_s05\",\n      \"reading\": {\n        \"messageId\": \"msg_v1fx_s05_0006\",\n        \"timeCreated\": 1792526760000,\n        \"stepFinishPartId\": \"prt_v1fx_s05_0006_03\"\n      },\n      \"identity\": {\n        \"providerId\": \"openai\",\n        \"modelId\": \"gpt-5.5\",\n        \"apiModelId\": \"gpt-5.5\"\n      }\n    },\n    \"contextAwareness\": {\n      \"usableCapacity\": 250000,\n      \"activated\": true,\n      \"criticalActive\": false,\n      \"managementPhaseActive\": false,\n      \"managementCycleCount\": 1,\n      \"lastManagementTimestamp\": 1792526820000,\n      \"postManagementBaseline\": {\n        \"active\": true,\n        \"baselineCount\": 14400,\n        \"baselineUsagePct\": 5,\n        \"anchorMessageId\": \"msg_v1fx_s05_0007\",\n        \"anchorCreatedAt\": 1792526820000,\n        \"overflowReasoningCarry\": 0\n      }\n    },\n    \"checkpointEpoch\": 0,\n    \"resetCount\": 0,\n    \"capacityManagementOccurred\": false,\n    \"initManagementUsedThisEpoch\": false,\n    \"resetNoticeShown\": false,\n    \"lastUpdated\": \"2026-10-20T20:07:45.000Z\",\n    \"manage\": {\n      \"regionRevisions\": {\n        \"[\\\"async-task-return-region\\\",\\\"msg_v1fx_s05_0004\\\",\\\"prt_v1fx_s05_0004_01\\\",\\\"task_result\\\"]\": [\n          {\n            \"representation\": {\n              \"kind\": \"extract-distill\",\n              \"text\": \"[extract-distill output]\\n\\nDistilled:\\nAudit: twelve synthetic observations, none blocking.\"\n            },\n            \"commit\": {\n              \"kind\": \"tool-call\",\n              \"messageId\": \"msg_v1fx_s05_0007\",\n              \"partId\": \"prt_v1fx_s05_0007_02\",\n              \"callId\": \"toolu_000702s05v1fx\"\n            },\n            \"authoredKey\": {\n              \"messageOrdinal\": 5,\n              \"messageCreatedAt\": 1792526760000,\n              \"messageId\": \"msg_v1fx_s05_0006\",\n              \"partIndex\": 1,\n              \"partId\": \"prt_v1fx_s05_0006_02\",\n              \"callId\": \"toolu_000602s05v1fx\"\n            },\n            \"source\": \"extract-distill\"\n          }\n        ]\n      },\n      \"regionEvidence\": {\n        \"[\\\"async-task-return-region\\\",\\\"msg_v1fx_s05_0004\\\",\\\"prt_v1fx_s05_0004_01\\\",\\\"task_result\\\"]\": {\n          \"target\": {\n            \"kind\": \"async-task-return-region\",\n            \"parentMessageId\": \"msg_v1fx_s05_0004\",\n            \"partId\": \"prt_v1fx_s05_0004_01\",\n            \"region\": \"task_result\"\n          },\n          \"witness\": {\n            \"parentSessionId\": \"ses_v1fx_s05\",\n            \"parentMessageId\": \"msg_v1fx_s05_0004\",\n            \"partId\": \"prt_v1fx_s05_0004_01\",\n            \"childSessionId\": \"ses_v1fx_s05child\",\n            \"sourceTaskCallId\": \"toolu_000203s05v1fx\",\n            \"canonicalTextSha256\": \"8392d0ef879d59115c1ac64db1b01ece5cef425615055412ce60e4c02c630c82\",\n            \"pairing\": \"one-to-one\",\n            \"trustBoundary\": \"cooperative-plugin\"\n          },\n          \"sourceDescription\": \"\"\n        }\n      }\n    }\n  }\n}",
+  "oracle": {
+    "refs": {
+      "msg_v1fx_s05_0001": "msg0000",
+      "msg_v1fx_s05_0002": "msg0001",
+      "msg_v1fx_s05_0003": "msg0002",
+      "msg_v1fx_s05_0004": "msg0003",
+      "msg_v1fx_s05_0005": "msg0004",
+      "msg_v1fx_s05_0006": "msg0005",
+      "msg_v1fx_s05_0007": "msg0006"
+    },
+    "activeBlockIds": [],
+    "omittedMessageIds": [],
+    "activeManagedOutputs": {},
+    "notes": "S5 region: an async Task callback whose result region is extract-distilled. Real tools. Launch toolu_000203s05v1fx in msg_v1fx_s05_0002 (background task, child ses_v1fx_s05child); callback user message msg_v1fx_s05_0004 (one synthetic text part, completed envelope). Application (executed in msg_v1fx_s05_0007): extract-distill of the callback's task_result region (a region revision with its witness in session.manage)."
+  }
+}

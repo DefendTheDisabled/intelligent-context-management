@@ -1,0 +1,190 @@
+{
+  "format": "icm.v1-import-fixture/1",
+  "scenario": "dead-record",
+  "pin": "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e",
+  "persistedVersion": 7,
+  "generator": "tests/fixtures/v1-import/generate-v1.ts",
+  "session": {
+    "id": "ses_v1fx_s09",
+    "parentID": null,
+    "agent": "build",
+    "title": "Synthetic v1 import fixture s09"
+  },
+  "rows": {
+    "message": [
+      {
+        "id": "msg_v1fx_s09_0001",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792540860000,
+        "time_updated": 1792540860000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1792540860000},\"agent\":\"build\",\"model\":{\"providerID\":\"openai\",\"modelID\":\"gpt-5.5\"}}"
+      },
+      {
+        "id": "msg_v1fx_s09_0002",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792540920000,
+        "time_updated": 1792540950000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792540920000,\"completed\":1792540950000},\"parentID\":\"msg_v1fx_s09_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":12000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s09_0003",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792540980000,
+        "time_updated": 1792541010000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792540980000,\"completed\":1792541010000},\"parentID\":\"msg_v1fx_s09_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":14000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s09_0004",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792541040000,
+        "time_updated": 1792541070000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792541040000,\"completed\":1792541070000},\"parentID\":\"msg_v1fx_s09_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":13000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s09_0005",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792541100000,
+        "time_updated": 1792541130000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792541100000,\"completed\":1792541130000},\"parentID\":\"msg_v1fx_s09_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":13000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      }
+    ],
+    "part": [
+      {
+        "id": "prt_v1fx_s09_0001_01",
+        "message_id": "msg_v1fx_s09_0001",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792540860000,
+        "time_updated": 1792540860000,
+        "data": "{\"type\":\"text\",\"text\":\"Synthetic task: clean up the fixture project.\"}"
+      },
+      {
+        "id": "prt_v1fx_s09_0002_01",
+        "message_id": "msg_v1fx_s09_0002",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792540920000,
+        "time_updated": 1792540920000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s09_0002_02",
+        "message_id": "msg_v1fx_s09_0002",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792540920100,
+        "time_updated": 1792540920100,
+        "data": "{\"type\":\"text\",\"text\":\"Reading.\",\"time\":{\"start\":1792540920100,\"end\":1792540920150}}"
+      },
+      {
+        "id": "prt_v1fx_s09_0002_03",
+        "message_id": "msg_v1fx_s09_0002",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792540923000,
+        "time_updated": 1792540923000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000203s09v1fx\",\"tool\":\"read\",\"state\":{\"status\":\"completed\",\"input\":{\"filePath\":\"C:/synthetic/v1-import/project/src/cleanup-one.ts\"},\"output\":\"cleanup-one line 01: synthetic file content for the v1 import fixture.\\ncleanup-one line 02: synthetic file content for the v1 import fixture.\\ncleanup-one line 03: synthetic file content for the v1 import fixture.\\ncleanup-one line 04: synthetic file content for the v1 import fixture.\\ncleanup-one line 05: synthetic file content for the v1 import fixture.\\ncleanup-one line 06: synthetic file content for the v1 import fixture.\\ncleanup-one line 07: synthetic file content for the v1 import fixture.\\ncleanup-one line 08: synthetic file content for the v1 import fixture.\\ncleanup-one line 09: synthetic file content for the v1 import fixture.\\ncleanup-one line 10: synthetic file content for the v1 import fixture.\\ncleanup-one line 11: synthetic file content for the v1 import fixture.\\ncleanup-one line 12: synthetic file content for the v1 import fixture.\\ncleanup-one line 13: synthetic file content for the v1 import fixture.\\ncleanup-one line 14: synthetic file content for the v1 import fixture.\\ncleanup-one line 15: synthetic file content for the v1 import fixture.\\ncleanup-one line 16: synthetic file content for the v1 import fixture.\\ncleanup-one line 17: synthetic file content for the v1 import fixture.\\ncleanup-one line 18: synthetic file content for the v1 import fixture.\\ncleanup-one line 19: synthetic file content for the v1 import fixture.\\ncleanup-one line 20: synthetic file content for the v1 import fixture.\\ncleanup-one line 21: synthetic file content for the v1 import fixture.\\ncleanup-one line 22: synthetic file content for the v1 import fixture.\\ncleanup-one line 23: synthetic file content for the v1 import fixture.\\ncleanup-one line 24: synthetic file content for the v1 import fixture.\",\"title\":\"src/cleanup-one.ts\",\"metadata\":{},\"time\":{\"start\":1792540923000,\"end\":1792540923500}}}"
+      },
+      {
+        "id": "prt_v1fx_s09_0002_04",
+        "message_id": "msg_v1fx_s09_0002",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792540924000,
+        "time_updated": 1792540924000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000204s09v1fx\",\"tool\":\"read\",\"state\":{\"status\":\"completed\",\"input\":{\"filePath\":\"C:/synthetic/v1-import/project/src/cleanup-two.ts\"},\"output\":\"cleanup-two line 01: synthetic file content for the v1 import fixture.\\ncleanup-two line 02: synthetic file content for the v1 import fixture.\\ncleanup-two line 03: synthetic file content for the v1 import fixture.\\ncleanup-two line 04: synthetic file content for the v1 import fixture.\\ncleanup-two line 05: synthetic file content for the v1 import fixture.\\ncleanup-two line 06: synthetic file content for the v1 import fixture.\\ncleanup-two line 07: synthetic file content for the v1 import fixture.\\ncleanup-two line 08: synthetic file content for the v1 import fixture.\\ncleanup-two line 09: synthetic file content for the v1 import fixture.\\ncleanup-two line 10: synthetic file content for the v1 import fixture.\\ncleanup-two line 11: synthetic file content for the v1 import fixture.\\ncleanup-two line 12: synthetic file content for the v1 import fixture.\\ncleanup-two line 13: synthetic file content for the v1 import fixture.\\ncleanup-two line 14: synthetic file content for the v1 import fixture.\\ncleanup-two line 15: synthetic file content for the v1 import fixture.\\ncleanup-two line 16: synthetic file content for the v1 import fixture.\\ncleanup-two line 17: synthetic file content for the v1 import fixture.\\ncleanup-two line 18: synthetic file content for the v1 import fixture.\\ncleanup-two line 19: synthetic file content for the v1 import fixture.\\ncleanup-two line 20: synthetic file content for the v1 import fixture.\\ncleanup-two line 21: synthetic file content for the v1 import fixture.\\ncleanup-two line 22: synthetic file content for the v1 import fixture.\\ncleanup-two line 23: synthetic file content for the v1 import fixture.\\ncleanup-two line 24: synthetic file content for the v1 import fixture.\",\"title\":\"src/cleanup-two.ts\",\"metadata\":{},\"time\":{\"start\":1792540924000,\"end\":1792540924500}}}"
+      },
+      {
+        "id": "prt_v1fx_s09_0002_05",
+        "message_id": "msg_v1fx_s09_0002",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792540950000,
+        "time_updated": 1792540950000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":12000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s09_0003_01",
+        "message_id": "msg_v1fx_s09_0003",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792540980000,
+        "time_updated": 1792540980000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s09_0003_02",
+        "message_id": "msg_v1fx_s09_0003",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792540982000,
+        "time_updated": 1792540982000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000302s09v1fx\",\"tool\":\"prune\",\"state\":{\"status\":\"completed\",\"input\":{\"ids\":[\"msg0001-000203\"]},\"output\":\"Queued prune for 1 target(s): [read: src/cleanup-one.ts]\\nPlanned reduction: ~375.\\nQueue: 1 operation, ~375 planned.\",\"title\":\"prune\",\"metadata\":{},\"time\":{\"start\":1792540982000,\"end\":1792540982500}}}"
+      },
+      {
+        "id": "prt_v1fx_s09_0003_03",
+        "message_id": "msg_v1fx_s09_0003",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792541010000,
+        "time_updated": 1792541010000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":14000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s09_0004_01",
+        "message_id": "msg_v1fx_s09_0004",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792541040000,
+        "time_updated": 1792541040000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s09_0004_02",
+        "message_id": "msg_v1fx_s09_0004",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792541042000,
+        "time_updated": 1792541042000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000402s09v1fx\",\"tool\":\"execute-management\",\"state\":{\"status\":\"completed\",\"input\":{},\"output\":\"Executed: 1 op, ~375 → ~0.\",\"title\":\"execute-management\",\"metadata\":{},\"time\":{\"start\":1792541042000,\"end\":1792541042500}}}"
+      },
+      {
+        "id": "prt_v1fx_s09_0004_03",
+        "message_id": "msg_v1fx_s09_0004",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792541070000,
+        "time_updated": 1792541070000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":13000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s09_0005_01",
+        "message_id": "msg_v1fx_s09_0005",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792541100000,
+        "time_updated": 1792541100000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s09_0005_02",
+        "message_id": "msg_v1fx_s09_0005",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792541102000,
+        "time_updated": 1792541102000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000502s09v1fx\",\"tool\":\"prune\",\"state\":{\"status\":\"completed\",\"input\":{\"ids\":[\"msg0001-000204\"]},\"output\":\"Queued prune for 1 target(s): [read: src/cleanup-two.ts]\\nPlanned reduction: ~375.\\nQueue: 1 operation, ~375 planned.\\nProjected after execution: ~5% (~236.3K before model input limit) — currently ~5%.\",\"title\":\"prune\",\"metadata\":{},\"time\":{\"start\":1792541102000,\"end\":1792541102500}}}"
+      },
+      {
+        "id": "prt_v1fx_s09_0005_03",
+        "message_id": "msg_v1fx_s09_0005",
+        "session_id": "ses_v1fx_s09",
+        "time_created": 1792541130000,
+        "time_updated": 1792541130000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":13000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      }
+    ]
+  },
+  "sidecar": "{\n  \"persistedVersion\": 7,\n  \"outputRepresentationAuthority\": \"journal\",\n  \"graph\": {\n    \"records\": [],\n    \"outputs\": {\n      \"outputRepresentationAuthority\": \"journal\",\n      \"revisions\": {\n        \"toolu_000203s09v1fx\": {\n          \"renderFrom\": 0,\n          \"revisions\": [\n            {\n              \"representation\": {\n                \"kind\": \"prune\"\n              },\n              \"commit\": {\n                \"kind\": \"tool-call\",\n                \"messageId\": \"msg_v1fx_s09_0004\",\n                \"partId\": \"prt_v1fx_s09_0004_02\",\n                \"callId\": \"toolu_000402s09v1fx\"\n              },\n              \"authoredKey\": {\n                \"messageOrdinal\": 2,\n                \"messageCreatedAt\": 1792540980000,\n                \"messageId\": \"msg_v1fx_s09_0003\",\n                \"partIndex\": 1,\n                \"partId\": \"prt_v1fx_s09_0003_02\",\n                \"callId\": \"toolu_000302s09v1fx\"\n              },\n              \"source\": \"prune\"\n            }\n          ]\n        },\n        \"toolu_000204s09v1fx\": {\n          \"renderFrom\": 0,\n          \"revisions\": [\n            {\n              \"representation\": {\n                \"kind\": \"prune\"\n              },\n              \"commit\": {\n                \"kind\": \"tool-call\",\n                \"messageId\": \"msg_v1fx_s09_0006\",\n                \"partId\": \"prt_v1fx_s09_0006_02\",\n                \"callId\": \"toolu_000602s09v1fx\"\n              },\n              \"authoredKey\": {\n                \"messageOrdinal\": 4,\n                \"messageCreatedAt\": 1792541100000,\n                \"messageId\": \"msg_v1fx_s09_0005\",\n                \"partIndex\": 1,\n                \"partId\": \"prt_v1fx_s09_0005_02\",\n                \"callId\": \"toolu_000502s09v1fx\"\n              },\n              \"source\": \"prune\"\n            }\n          ]\n        }\n      },\n      \"unresolvedLegacyOutputBaselines\": []\n    },\n    \"nextCompressBlockId\": 1,\n    \"legacyCompressedMessageIds\": []\n  },\n  \"session\": {\n    \"isSubAgent\": false,\n    \"agentName\": \"build\",\n    \"overflowWithheldCallIds\": [],\n    \"overflowWithheldOutputs\": {},\n    \"overflowWithheldRegionKeys\": [],\n    \"overflowWithheldRegions\": {},\n    \"stats\": {\n      \"manageTokenCounter\": 0,\n      \"totalManageTokens\": 0,\n      \"counterEpoch\": \"ordinary-delta:v1:[\\\"openai\\\",\\\"api:gpt-5.5\\\",\\\"o200kBaseLiteral\\\",\\\"o200k-base-literal-v1\\\",\\\"package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e\\\",\\\"structure-v3-guarded-reasoning\\\",\\\"none\\\"]\",\n      \"epochTotals\": {\n        \"ordinary-delta:v1:[\\\"openai\\\",\\\"api:gpt-5.5\\\",\\\"o200kBaseLiteral\\\",\\\"o200k-base-literal-v1\\\",\\\"package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e\\\",\\\"structure-v3-guarded-reasoning\\\",\\\"none\\\"]\": {\n          \"manageTokenCounter\": 0,\n          \"totalManageTokens\": 750\n        }\n      }\n    },\n    \"ordinaryCounterEpoch\": \"ordinary-delta:v1:[\\\"openai\\\",\\\"api:gpt-5.5\\\",\\\"o200kBaseLiteral\\\",\\\"o200k-base-literal-v1\\\",\\\"package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e\\\",\\\"structure-v3-guarded-reasoning\\\",\\\"none\\\"]\",\n    \"acceptedReadingBinding\": {\n      \"sessionId\": \"ses_v1fx_s09\",\n      \"reading\": {\n        \"messageId\": \"msg_v1fx_s09_0005\",\n        \"timeCreated\": 1792541100000,\n        \"stepFinishPartId\": \"prt_v1fx_s09_0005_03\"\n      },\n      \"identity\": {\n        \"providerId\": \"openai\",\n        \"modelId\": \"gpt-5.5\",\n        \"apiModelId\": \"gpt-5.5\"\n      }\n    },\n    \"contextAwareness\": {\n      \"usableCapacity\": 250000,\n      \"activated\": true,\n      \"criticalActive\": false,\n      \"managementPhaseActive\": false,\n      \"managementCycleCount\": 2,\n      \"lastManagementTimestamp\": 1792541160000,\n      \"postManagementBaseline\": {\n        \"active\": true,\n        \"baselineCount\": 13782,\n        \"baselineUsagePct\": 5,\n        \"anchorMessageId\": \"msg_v1fx_s09_0006\",\n        \"anchorCreatedAt\": 1792541160000,\n        \"overflowReasoningCarry\": 0\n      }\n    },\n    \"checkpointEpoch\": 0,\n    \"resetCount\": 0,\n    \"capacityManagementOccurred\": false,\n    \"initManagementUsedThisEpoch\": false,\n    \"resetNoticeShown\": false,\n    \"lastUpdated\": \"2026-10-21T00:06:45.000Z\",\n    \"manage\": {\n      \"regionRevisions\": {},\n      \"regionEvidence\": {}\n    }\n  }\n}",
+  "oracle": {
+    "refs": {
+      "msg_v1fx_s09_0001": "msg0000",
+      "msg_v1fx_s09_0002": "msg0001",
+      "msg_v1fx_s09_0003": "msg0002",
+      "msg_v1fx_s09_0004": "msg0003",
+      "msg_v1fx_s09_0005": "msg0004"
+    },
+    "activeBlockIds": [],
+    "omittedMessageIds": [],
+    "activeManagedOutputs": {
+      "toolu_000203s09v1fx": "journal-prune"
+    },
+    "notes": "S9 dead-record: an application whose execute message was removed after the save. Real tools. Application 1 (executed in msg_v1fx_s09_0004) survives. Application 2 (staged in msg_v1fx_s09_0005, executed in msg_v1fx_s09_0006) was saved, then its execute message was removed from storage (v1 revert of the latest message); its prune of toolu_000204s09v1fx is a dead record under the pin's commit-survival rule and the output shows raw."
+  }
+}
