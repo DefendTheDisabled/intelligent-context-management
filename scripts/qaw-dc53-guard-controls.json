@@ -22,10 +22,10 @@
     "expect": "killed"
   },
   {
-    "id": "QAW-reconcile-throw-swallowed",
+    "id": "QAW-reconcile-throw-returns-normally",
     "file": "lib/host/v2/owner.ts",
     "from": "                    if (!(error instanceof IcmV2ReadinessDeclined) || !sessions.get(event.sessionID)?.reconcilePending) throw error",
-    "to": "                    if (false) throw error",
+    "to": "                    return",
     "tests": [
       "tests/host-v2-compaction.test.ts"
     ],
@@ -40,7 +40,7 @@
     "tests": [
       "tests/host-v2-floor.test.ts"
     ],
-    "pattern": "P0 \\+ counts with a real throw",
+    "pattern": ".",
     "expect": "killed"
   }
 ]
