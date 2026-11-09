@@ -1,4 +1,5 @@
 // Author: Partner-Opus 2026-11-08T19:48-06:00
+// Edited by: Partner-Opus 2026-11-08T21:21-06:00 - review M3D-D01: block-shaped sidecar text never reaches the census
 // M3d: the real-session dry-run census instrument, proved on synthetic FX1 fixtures only. It must read the
 // source read-only, convert in memory, write counts/codes/IDs and never content, and clean its copies.
 import assert from "node:assert/strict"
@@ -161,7 +162,34 @@ describe("M3d dry-run census instrument (synthetic fixtures only)", () => {
     it("keeps only the session's own identifiers from free-text details", () => {
         const trusted = new Set(["msg_abc12", "call_xyz"])
         assert.deepEqual(idsOnly("row msg_abc12 lost; text said call_me_maybe and tool_use for call_xyz and b3", trusted),
-            ["msg_abc12", "call_xyz", "b3"])
+            ["msg_abc12", "call_xyz"])
+        // M3D-D01: a block label is kept only when the trusted set holds it (the census adds the graph's blocks).
+        assert.deepEqual(idsOnly("b3 consumed b4", new Set(["b3"])), ["b3"])
+    })
+
+    it("a malformed sidecar's block-shaped text never reaches the census output (M3D-D01)", () => {
+        const run = join(root, "run-blockshaped")
+        const target = [...fixtures.values()].find((fixture) => fixture.sidecar !== null)!
+        sample({ run, sourceDb: dbPath, sourceStorage: storage, sessions: [target.session.id], root })
+        const path = join(run, "copies", `${target.session.id}.json`)
+        const copy = JSON.parse(readFileSync(path, "utf8"))
+        // JSON.parse quotes the start of what it rejects, so this ID-shaped word enters the refusal detail.
+        copy.sidecar.text = "b123456789 INVALID_JSON"
+        writeFileSync(path, JSON.stringify(copy))
+        const runner = join(root, "runner-blockshaped.mts")
+        writeFileSync(runner, `import { runCli } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "instruments", "icm3-m3d-dry-run-census.ts")).href)}\n` +
+            `process.exitCode = await runCli(process.argv.slice(2), { root: ${JSON.stringify(root)} })\n`)
+        const child = spawnSync(process.execPath, ["--import", "tsx", "--import", "./tests/xdg-isolate.mjs", runner, "census", "--run", run],
+            { cwd: process.cwd(), encoding: "utf8", env: { ...process.env } })
+        assert.equal(child.status, 0, child.stderr)
+        const written = readFileSync(join(run, "census.json"), "utf8")
+        const entry = JSON.parse(written).sessions.find((item: any) => item.session === target.session.id)
+        assert.equal(entry.extract.refusal.code, "sidecar-refused", "the planted text did reach the refusal path")
+        assert.deepEqual(entry.extract.refusal.ids, [])
+        for (const [where, text] of [["stdout", child.stdout], ["stderr", child.stderr], ["census.json", written]] as const)
+            for (const plant of ["b123456789", "INVALID_JSON"])
+                assert.ok(!text.includes(plant), `${where} carries no content (${plant})`)
+        clean({ run, root })
     })
 
     it("keeps only identifiers from free-text details", () => {

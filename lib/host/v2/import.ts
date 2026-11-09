@@ -1,4 +1,5 @@
 // Author: Partner-Opus 2026-11-08T19:08-06:00
+// Edited by: Partner-Opus 2026-11-08T21:21-06:00 - decline uses owner.ts icmOwnsSession, so both decide the same
 /**
  * CP-ctx-074 §2.15 (M3d): the v2 half of the v1 converter. It turns one v1 import packet into
  * Core records, frozen v1 labels and ICM's K-8 owner state, and commits them through Core's
@@ -15,6 +16,7 @@ import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { PluginConfig } from "../../config"
 import { normalizeDisabledAgentNames } from "../../enrollment"
+import { icmOwnsSession } from "./owner"
 import type { OrdinaryCounterRegistry } from "../../accounting/ordinary-body-counter"
 import { createSessionState } from "../../state/state"
 import { bindingMatchesMessage, restoreAcceptedReadingBinding } from "../../state/reading-provenance"
@@ -89,11 +91,12 @@ const refuse = (code: string, detail: string): never => {
     throw new ImportRefusal(code, detail)
 }
 
-/** The owner predicate ICM registers (owner.ts), evaluated on the session's own facts. */
+/** The owner predicate ICM registers (owner.ts `icmOwnsSession`), evaluated on the session's own facts;
+ * `enabled: false` registers an owner that declines every session. */
 export function icmWouldOwn(config: PluginConfig, facts: IcmImportFacts): boolean {
     if (!config.enabled) return false
     const disabled = normalizeDisabledAgentNames(config.contextAwareness.disabledAgents)
-    return !facts.agent || !disabled.includes(facts.agent) || facts.parentID === undefined
+    return icmOwnsSession(disabled, facts.agent, facts.parentID)
 }
 
 export async function importV1Session(input: IcmImportInput): Promise<IcmImportReport> {

@@ -1,4 +1,5 @@
 // Author: Partner-Opus 2026-11-08T19:36-06:00
+// Edited by: Partner-Opus 2026-11-08T21:21-06:00 - review M3D-08: stored and read-back D equal v1's own, with a D != O case
 // M3d (CP-ctx-074 §2.15, T-IMPORT): the supported version window. Every FX1 fixture (v1 rows and a
 // sidecar written by its pin's own v1 writer: d2d3d133, 54e39f49, 92e6c4f4, plus the v3 file) is
 // projected by the REAL host importer (FX2, committed v2 files), extracted, dry-run and applied
@@ -131,6 +132,37 @@ describe("M3d supported window: FX1 fixtures through the real host importer", ()
             if (name.startsWith("region.")) {
                 assert.equal(Object.keys(history.regions).length, 1, "the callback region travels")
                 assert.ok(!report.residuals.some((item) => item.code === "regions-not-placeable"))
+            }
+
+            // Item 7 / R-78 (review M3D-08): each exact record's stored D is v1's own removableMessageIds,
+            // as direct runs and on readback, never its O. Presentation alone cannot tell them apart.
+            const seqOf = new Map(view.rows.map((row) => [row.id as string, row.seq]))
+            const v1Exact = ((packet.graph as any)?.records ?? []).filter((record: any) => record.kind === "exact-compress")
+            for (const record of v1Exact) {
+                const removable = (record.removableMessageIds as string[]).map((id) => alias.get(id) ?? id)
+                const directSeqs = new Set(removable.map((id) => seqOf.get(id)!))
+                const runs: [number, number][] = []
+                let run: [number, number] | undefined
+                for (const row of view.rows) {
+                    if (!directSeqs.has(row.seq)) { run = undefined; continue }
+                    if (run) run[1] = row.seq
+                    else runs.push((run = [row.seq, row.seq]))
+                }
+                const carrier = view.records.find((entry) => entry.kind === "carrier" &&
+                    CarrierMeta.parse(entry.meta).blockId === record.createdBlockId)!
+                const meta = CarrierMeta.parse(carrier.meta)
+                assert.equal(meta.kind, "exact-compress", `${name}: b${record.createdBlockId} stays exact`)
+                assert.deepEqual(meta.kind === "exact-compress" ? meta.direct : undefined, runs,
+                    `${name}: b${record.createdBlockId} stores v1's D as direct runs`)
+                const readBack = history.graph.records.find((item: any) =>
+                    item.kind === "exact-compress" && item.createdBlockId === record.createdBlockId) as any
+                assert.deepEqual(readBack.removableMessageIds, removable, `${name}: b${record.createdBlockId} reads back v1's D`)
+            }
+            if (name.startsWith("consumed.")) {
+                // The discriminating case: a consuming block whose D is a proper subset of its O.
+                const consuming = v1Exact.filter((record: any) =>
+                    record.omittedMessageIds.length !== record.removableMessageIds.length)
+                assert.ok(consuming.length > 0, `${name}: some block has D != O`)
             }
         })
 })

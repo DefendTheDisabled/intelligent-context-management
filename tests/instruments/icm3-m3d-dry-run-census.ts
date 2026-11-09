@@ -22,7 +22,8 @@
  * ICM's default configuration unless --disabled-agents/--enabled are given; census.json records which.
  *
  * Privacy: an identifier appears in any output only if it is a trusted key of the copied session (its
- * session, message and part IDs and its tool call IDs) or a block label; every error is reduced to a fixed
+ * session, message and part IDs and its tool call IDs) or a block label its certified v1 graph creates
+ * (review M3D-D01: an ID-shaped word in a sidecar is not a block); every error is reduced to a fixed
  * code and its class name. No exception text reaches stdout, stderr or census.json.
  */
 import { DatabaseSync } from "node:sqlite"
@@ -62,10 +63,20 @@ function requireRun(run: string, root: string) {
 }
 
 const ID = /\b(?:ses|msg|prt|call|toolu|tool|ctx)_[A-Za-z0-9_-]+|\bb\d+\b/g
-/** Identifier-shaped tokens of `text`; with `trusted`, only those that are the session's own keys (or a
- *  block label). Free text can contain ID-shaped words, so real-session output always passes `trusted`. */
+/** Identifier-shaped tokens of `text`; with `trusted`, only those in it: the session's own keys, plus the
+ *  block labels its extracted graph creates. Free text can contain ID-shaped words (a malformed sidecar's
+ *  `b123…` included), so real-session output always passes `trusted`. */
 export const idsOnly = (text: string | undefined, trusted?: ReadonlySet<string>): string[] =>
-    [...new Set(text?.match(ID) ?? [])].filter((id) => !trusted || trusted.has(id) || /^b\d+$/.test(id)).slice(0, 20)
+    [...new Set(text?.match(ID) ?? [])].filter((id) => !trusted || trusted.has(id)).slice(0, 20)
+/** Block labels the packet's certified graph creates; a refused or labels-only packet has none. */
+function graphBlockLabels(packet: V1ImportPacket): string[] {
+    const records = (packet.graph as { records?: unknown } | null)?.records
+    if (!Array.isArray(records)) return []
+    return records.flatMap((wrapper: any) => {
+        const id = wrapper?.kind === "recorded-v6-exact-compress" ? wrapper.record?.createdBlockId : wrapper?.createdBlockId
+        return Number.isSafeInteger(id) && id > 0 ? [`b${id}`] : []
+    })
+}
 /** A copy's own keys: session, message and part row IDs, and the call IDs of its tool parts. */
 function trustedIds(copy: Copy): Set<string> {
     const ids = new Set<string>([copy.session.id])
@@ -253,6 +264,7 @@ export async function census(input: {
             continue
         }
         const extracted = performance.now()
+        for (const label of graphBlockLabels(packet)) trusted.add(label)
         const projection = projected.get(sessionID)!
         const entry: CensusSession = {
             session: sessionID,
