@@ -3179,6 +3179,10 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
         const first = new Promise<void>((resolve) => { firstEntered = resolve }), fresh = new Promise<void>((resolve) => { freshEntered = resolve })
         const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve }), freshGate = new Promise<void>((resolve) => { releaseFresh = resolve })
         const writes: { input: PublicCommit; result: PublicResult }[] = []
+        // acrecon: a ready plan is rebased past state-only writes, so the context-hook K8 event no longer stales it.
+        // The stale attempt this scenario needs (so the floor plans H fresh) comes from a write landing between the
+        // reconciler's read and Core's check: the attempt is refused and the plan kept, with no fresh read.
+        let injectBeforeAP = false
         edge = "enabled activation and original ready birth"
         h = await servicesHarness((config) => change(config, true), { core, reading: initialReading, assemblyLifecycle: true,
             wrapView: (view) => async (...args) => { const result = await view(...args)
@@ -3190,7 +3194,13 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
                     else if (holdFresh && !freshSeen) { freshSeen = true; freshEntered(); await freshGate }
                 }
                 return result },
-            wrapCommit: (commit) => async (session, input) => { const result = await commit(session, input)
+            wrapCommit: (commit) => async (session, input) => {
+                if (injectBeforeAP && input.records.some((record) => record.kind === "replace" && record.field === "tool.input" && record.target.messageID === authorID)) {
+                    injectBeforeAP = false
+                    const current = await core.domain.view(SESSION, { presented: false })
+                    assert.ok((await commit(session, { base: current.revision, author: { kind: "preparation" }, records: [], state: current.state } as PublicCommit)).ok)
+                }
+                const result = await commit(session, input)
                 writes.push({ input: structuredClone(input), result: structuredClone(result) }); return result },
         })
         assert.equal(h.core, core)
@@ -3250,12 +3260,15 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
         holdFresh = true
         const attemptStart = writes.length
         edge = "next preparation stale ready attempt"
+        injectBeforeAP = true
         factsNow = await h.prepare(reading, capacity)
-        await Promise.race([fresh, h.drainAppliedJobs().then(() => assert.ok(freshSeen, "a fresh optional read must remain outstanding, not commit immediately"))])
+        await h.drainAppliedJobs()
+        assert.equal(injectBeforeAP, false, "the write landed before the reconciler's attempt")
+        assert.equal(freshSeen, false, "the refused plan is kept, not re-read")
         const attempts = writes.slice(attemptStart).filter(({ input }) => input.records.some((record) =>
             record.kind === "replace" && record.field === "tool.input" && record.target.messageID === authorID))
         assert.equal(attempts.length, 1, "restoring ignores the birth-only ready; optional makes one stale attempt")
-        assert.equal(attempts[0].input.base, readyBase)
+        assert.ok(attempts[0].input.base >= policyHead, "rebased past the context-hook K8 write")
         assert.ok(!attempts[0].result.ok && attempts[0].result.rejected.every((item) => item.code === "stale-base"))
         assert.equal((await core.domain.view(SESSION, { presented: false })).records.some((record) =>
             !record.retired && (record.meta as any)?.kind === "applied-call" && record.targets.includes(authorID)), false)

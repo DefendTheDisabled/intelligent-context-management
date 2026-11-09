@@ -21,6 +21,7 @@ import { markPersistPending } from "../../state/persistence"
 import { accumulationAnchorFor } from "./state"
 import type { LifecycleEvent } from "./owner-contract"
 import type { FloorFacts, FloorReceipt } from "./floor"
+import { CorePreInstallRefusal } from "./records/errors"
 import { buildOverflowWarnings } from "../../messages/overflow-protection"
 import { COMMIT_DEGRADED_USER_WARNING } from "../../state/bind"
 import { buildUnrenderableBlocksWarning } from "../../state/compress-journal"
@@ -658,6 +659,9 @@ export function createIcmV2RequestDriver(options: {
             entry.boundary = facts.model
             await options.accounting.preRender?.(facts)
             if (!current(facts.sessionID, entry, policy)) return
+            // A preparation Core stopped waiting for, already overtaken by the next one: the newer preparation owns the
+            // restore selection and runs its own applied-call pass. Running this one would only refuse on stale facts.
+            if (factsBySession.get(facts.sessionID) !== facts) return
             try {
                 await options.appliedCalls.preRender(facts, entry)
             } catch (error) {
@@ -668,6 +672,7 @@ export function createIcmV2RequestDriver(options: {
                     "ICM applied-call preparation failed; peer work continues",
                     {
                         error: String(error),
+                        ...(error instanceof CorePreInstallRefusal ? { detail: error.detail } : {}),
                     },
                 )
                 void options.warn(
