@@ -2,6 +2,7 @@ import type { Session } from "@opencode/schema/session"
 import { commitRefusalMessage } from "./handover"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionState, StagedOperation } from "../../state/types"
+import { resolveEnrolledContextAwarenessPolicy, type ContextAwarenessConfig } from "../../config"
 import { createSessionState } from "../../state/state"
 import { restoreAcceptedReadingBinding } from "../../state/reading-provenance"
 import { resetOnCompaction } from "../../state/utils"
@@ -32,6 +33,22 @@ export interface LifecycleLog {
 
 /** Irreducible history only. Never restores phases, queues, grants or population.
  * Accounting re-derivation and enrollment mode selection belong to M2. */
+/** F-1: the enrolled context-awareness policy is process-derived and never saved (K-8 has none, as v1's sidecar had
+ * none). The owner enrolls it at the session's first preRender (owner.ts, applyEnrollmentContextAwarenessPolicy with
+ * the agent and serving model ID). A cold state built before that, or detached from the owner, resolves the same
+ * policy here from the same identity: the lifecycle entry's restoration work, the applied-call restore read-model and
+ * a cold withholding-recovery valuation. That is expected, not the missing-policy repair that
+ * ensureEnrolledContextAwarenessPolicy warns about, which stays for a live state that has lost its policy. A state
+ * that already has a policy keeps it. */
+export function enrollColdPolicy(
+    state: SessionState,
+    contextAwareness: ContextAwarenessConfig,
+    facts: { readonly agent: string; readonly model: { readonly id: string } },
+) {
+    state.enrolledContextAwareness ??= resolveEnrolledContextAwarenessPolicy(contextAwareness, facts.agent, facts.model.id)
+    return state.enrolledContextAwareness
+}
+
 export function restorePolicyHistory(state: IcmV2State, sessionID: Session.ID): SessionState {
     const policy = createSessionState()
     policy.sessionId = sessionID

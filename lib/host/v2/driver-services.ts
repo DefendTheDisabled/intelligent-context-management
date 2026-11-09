@@ -52,7 +52,7 @@ import { testFreezeActive } from "../../state/test-freeze"
 /** A lifecycle restore consumer read an unloaded leaf of its indexed read (S2, review F2). */
 class RestoreConsumerMiss extends Error { constructor() { super("ICM lifecycle restore read an unloaded body; re-running on the full read") } }
 import { storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
-import { applyPolicyHistory, restoreSavedCurrency } from "./lifecycle"
+import { applyPolicyHistory, enrollColdPolicy, restoreSavedCurrency } from "./lifecycle"
 import { handoverBoundaryOf, readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
 
 export { IcmV2RestoreSelectionRefusal } from "./cold-selection"
@@ -879,6 +879,8 @@ export function createIcmV2DriverServices(options: {
                 await restoreRetirementFacts(entry.accounting!, read.basis.view, enrollmentReading(read.basis.view, facts?.reading))
                 // F2: restoration work (it can commit) is never dispatched from a read a consumer missed.
                 if (read.lateMiss()) throw new RestoreConsumerMiss()
+                // F-1 (review F1-R1): restoration work precedes the owner's enrollment of this new entry.
+                if (facts) enrollColdPolicy(entry.policy, config.contextAwareness, facts)
                 if (facts) await kernel.restoreWork({ ...facts, reading: enrollmentReading(read.basis.view, facts.reading) }, entry, read)
                 if (!read.lateMiss()) break
                 } catch (error) {

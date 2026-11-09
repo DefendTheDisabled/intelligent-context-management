@@ -1,6 +1,6 @@
 import type { Session } from "@opencode/schema/session"
 import type { PluginConfig } from "../../config"
-import { ensureEnrolledContextAwarenessPolicy } from "../../config"
+
 import type { Logger } from "../../logger"
 import type { OrdinaryCounterRegistry } from "../../accounting/ordinary-body-counter"
 import { ordinaryBodyCounterDescriptorsEqual } from "../../accounting/ordinary-body-counter"
@@ -15,7 +15,7 @@ import { currencyEvidence, readAccountingReading } from "./accounting"
 import { mapRows, type StoredRow } from "./evidence"
 import { loadContextRuntime } from "./capability"
 import { enrollmentReading, loadIcmV2State } from "./loaded-state"
-import { applyPolicyHistory, resetCompactedPolicy, restorePolicyHistory, restoreSavedCurrency } from "./lifecycle"
+import { applyPolicyHistory, enrollColdPolicy, resetCompactedPolicy, restorePolicyHistory, restoreSavedCurrency } from "./lifecycle"
 import { readPolicyRecordGraph, readRecordHistory, policyRecords } from "./records/read"
 import { CorePreInstallRefusal } from "./records/errors"
 import { suppressedBlocks, type AppliedCallSelection, type SelectAppliedCalls } from "./applied-call-policy"
@@ -116,9 +116,8 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     Object.assign(state.requestContext, { sessionID: facts.sessionID, servingModel: state.replayedRequestModel,
         requestOnly: facts.notices.requestOnly })
     bindCapacity(state, facts.capacity)
-    const policy = ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness,
-        (message, detail) => logger.warn(message, detail))
-    if (!policy) throw new IcmV2RestoreSelectionRefusal("ICM restore selection has no enrolled counting policy")
+    // F-1: this unpublished read-model is built before the owner enrolls; a warm one is the owner's clone.
+    const policy = enrollColdPolicy(state, config.contextAwareness, facts)
     // S2: when the record branch below will run on a session that already has a published stored-row
     // index, its serving view comes from that index's warm action read. Cold fix: restore selection never
     // STARTS a build (a cold first request reads in full, as before S2); the index is built lazily, by the
@@ -171,7 +170,8 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
             fullRead), selected)
         current()
         if (!currency) throw new IcmV2RestoreSelectionRefusal("ICM restore selection's reading currency is unestablished")
-        logger.debug("ICM restore selection reading currency", { apiModelId: currency.identity.apiModelId, epoch: currency.epoch, indexed: !!hydrated })
+        logger.debug("ICM restore selection reading currency", { apiModelId: currency.identity.apiModelId, epoch: currency.epoch, indexed: !!hydrated,
+            mode: policy.configuredMode })
         const limit = state.modelContextLimit
         state.modelContextLimit ??= Infinity
         try {
