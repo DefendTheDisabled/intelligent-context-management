@@ -1,0 +1,147 @@
+// Author: Partner-Opus 2026-11-08T22:00-06:00
+/**
+ * M3d test fixture: a v1 session the real host importer accepts (v1 schema shapes, `msg_`/`prt_`
+ * IDs in storage order), managed by the real kernel tools exactly as cp054-production-fixture
+ * drives them, with its sidecar written by the real v7 serializer. Synthetic; no session data.
+ */
+import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { deepCloneConfig, defaultConfig } from "../lib/config.js"
+import { createSessionState } from "../lib/state/state.js"
+import { syncToolCache } from "../lib/state/tool-cache.js"
+import { stepChronology } from "../lib/state/utils.js"
+import { getSessionFilePath, snapshotPersistedSessionState } from "../lib/state/persistence.js"
+import type { OrdinaryCounterRegistry } from "../lib/accounting/ordinary-body-counter.js"
+import type { SessionState, WithParts } from "../lib/state/types.js"
+import { createCompressTool, createExecuteTool, createDistillTool, createPruneTool, type KernelToolContext } from "./kernel-tool-context.js"
+import { writeV7Sidecar } from "./v7-sidecar-writer.js"
+import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
+import { assignMessageRefs } from "./message-refs-fixture.js"
+import {
+    TEST_EXACT_READING,
+    establishTestOrdinaryEpoch,
+    establishExactAcceptedReading,
+    establishExactOwningCurrency,
+} from "./ordinary-epoch-fixture.js"
+import { v1RowsFrom } from "./v1-import-harness.js"
+
+const identity = TEST_EXACT_READING
+const tokens = (input: number) => ({ input, output: 1, reasoning: 0, cache: { read: 0, write: 0 } })
+
+export function v1User(sessionID: string, id: string, created: number, body: string, extra: object[] = []): WithParts {
+    return {
+        info: { id, sessionID, role: "user", time: { created }, agent: "build",
+            model: { providerID: identity.providerId, modelID: identity.modelId } },
+        parts: [{ id: `prt_${id.slice(4)}_00`, type: "text", text: body }, ...extra],
+    } as unknown as WithParts
+}
+export function v1Assistant(sessionID: string, id: string, created: number, parent: string, items: object[], input = 1000): WithParts {
+    return {
+        info: { id, sessionID, role: "assistant", time: { created, completed: created + 1 }, parentID: parent,
+            modelID: identity.modelId, providerID: identity.providerId, mode: "build", agent: "build",
+            path: { cwd: "/m3d", root: "/m3d" }, cost: 0, tokens: tokens(input), finish: "stop" },
+        parts: [
+            { id: `prt_${id.slice(4)}_00`, type: "step-start" },
+            ...items.map((item, index) => ({ id: `prt_${id.slice(4)}_${String(index + 1).padStart(2, "0")}`, ...item })),
+            { id: `prt_${id.slice(4)}_99`, type: "step-finish", reason: "stop", cost: 0, tokens: tokens(input) },
+        ],
+    } as unknown as WithParts
+}
+export const v1Tool = (callID: string, tool = "read", output = `RAW ${callID} `.repeat(40), input: object = { path: callID }) => ({
+    type: "tool", callID, tool, state: { status: "completed", input, output, title: tool, metadata: {}, time: { start: 1, end: 2 } },
+})
+export const v1Text = (text: string) => ({ type: "text", text })
+
+/** Nine messages: an opening request, two compressible notes around a two-output step, the
+ *  instruction, then staging and execute steps. IDs and part IDs sort in creation order. */
+export async function v1Session(options: { registry: OrdinaryCounterRegistry; sessionID?: string }) {
+    assert.equal(process.env.ICM_TEST_XDG_ISOLATED, "1")
+    const sessionID = options.sessionID ?? `ses_m3d_${randomUUID().replace(/-/g, "").slice(0, 16)}`
+    const state = createSessionState(options.registry)
+    establishTestOrdinaryEpoch(state, identity)
+    state.sessionId = sessionID
+    state.agentName = "build"
+    state.contextAwareness.lastTokenCount = 10_000
+    state.contextAwareness.usableCapacity = 20_000
+    state.modelContextLimit = state.modelInputLimit = 20_000
+    const config = deepCloneConfig(defaultConfig)
+    config.manageNotification = "off"
+    config.contextAwareness.stepProtection = 0
+    config.stepProtection.enabled = false
+    config.tools.settings.protectedTools = []
+    config.tools.compress.protectedTools = []
+    config.protectedFilePatterns = []
+    Object.assign(config, LEGACY_MANAGED_PROTECTION)
+    config.compactionAuto = false
+    const s = sessionID
+    let raw: WithParts[] = [
+        v1User(s, "msg_m3d_00", 1000, "earlier request"),
+        v1Assistant(s, "msg_m3d_01", 2000, "msg_m3d_00", [v1Text("removable first note ".repeat(20))]),
+        v1Assistant(s, "msg_m3d_02", 3000, "msg_m3d_00", [v1Tool("keepm3d01"), v1Tool("bodym3d01")]),
+        v1Assistant(s, "msg_m3d_03", 4000, "msg_m3d_00", [v1Text("removable second note ".repeat(20))]),
+        v1User(s, "msg_m3d_04", 5000, "current request"),
+        v1Assistant(s, "msg_m3d_05", 6000, "msg_m3d_04", [v1Tool("distm3d01", "extract-distill", ""), v1Tool("prunm3d01", "prune", "")]),
+        v1Assistant(s, "msg_m3d_06", 7000, "msg_m3d_04", [v1Tool("exe1m3d01", "execute-management", "")]),
+        v1Assistant(s, "msg_m3d_07", 8000, "msg_m3d_04", [v1Tool("compm3d01", "compress", "")]),
+        v1Assistant(s, "msg_m3d_08", 9000, "msg_m3d_04", [v1Tool("exe2m3d01", "execute-management", "")], 10_000),
+    ]
+    establishExactAcceptedReading(state, raw.at(-1)!, identity)
+    const logger: any = { debug() {}, info() {}, warn() {}, error() {}, forSession() { return logger } }
+    const client: any = { session: { messages: async () => ({ data: raw }), prompt: async () => {} }, tui: { showToast: async () => {} } }
+    const context: KernelToolContext = {
+        client, config, logger, workingDirectory: "", getState: () => state,
+        commitPolicyGraph: async ({ sessionID: id, projected }: { sessionID: string; projected: SessionState }) => {
+            if (!(await writeV7Sidecar(id, snapshotPersistedSessionState(projected), logger, raw)))
+                throw new Error("v1 session fixture: the projected state did not serialize")
+        },
+    }
+    const call = (messageID: string, callID: string): any => ({
+        sessionID, messageID, callID, agent: "build", directory: "", worktree: "",
+        abort: new AbortController().signal, metadata() {}, ask: async () => {},
+    })
+    const ref = (id: string) => state.messageRefs.byRawId.get(id) ?? assert.fail(`no ref for ${id}`)
+    const outputRef = (callID: string) => {
+        const parent = raw.find((m) => m.parts.some((p: any) => p.type === "tool" && p.callID === callID))!
+        const result = `${ref(parent.info.id)}-${callID.slice(0, 6)}`
+        state.manageableIdMap.set(result, callID)
+        return result
+    }
+    const ready = () => {
+        state.contextAwareness.managementPhaseActive = true
+        assignMessageRefs(state, raw)
+        state.currentStep = stepChronology(state, raw, new Set()).total
+        syncToolCache(state, config, logger, raw, new Set())
+    }
+    const own = (messageID: string) => establishExactOwningCurrency(state, [messageID], identity)
+    return {
+        sessionID, state, config, logger,
+        get raw() { return raw },
+        set raw(value: WithParts[]) { raw = value },
+        async prune(callID: string) {
+            ready(); await own("msg_m3d_05")
+            return createPruneTool(context).execute({ ids: [outputRef(callID)] }, call("msg_m3d_05", "prunm3d01"))
+        },
+        async distill(callID: string, text: string) {
+            ready(); await own("msg_m3d_05")
+            return createDistillTool(context).execute({ targets: [{ id: outputRef(callID), distillation: text }] },
+                call("msg_m3d_05", "distm3d01"))
+        },
+        async compress(start = "msg_m3d_01", end = "msg_m3d_03", summary = "M3D SUMMARY") {
+            ready(); await own("msg_m3d_07")
+            return createCompressTool(context).execute({ topic: "m3d", content: { startId: ref(start), endId: ref(end), summary } },
+                call("msg_m3d_07", "compm3d01"))
+        },
+        async execute(second = true) {
+            const owner = second ? "msg_m3d_08" : "msg_m3d_06"
+            await own(owner)
+            return createExecuteTool(context).execute({}, call(owner, second ? "exe2m3d01" : "exe1m3d01"))
+        },
+        rows() { return v1RowsFrom(raw) },
+        sidecar() {
+            const path = getSessionFilePath(sessionID)
+            return { bytes: readFileSync(path), path }
+        },
+        session: { id: sessionID, parentID: null as string | null, agent: "build", title: "m3d synthetic" },
+    }
+}

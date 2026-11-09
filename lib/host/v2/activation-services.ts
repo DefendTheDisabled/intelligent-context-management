@@ -28,6 +28,7 @@ import { appendNativeShellReset } from "./reset"
 import { ICM_NOT_MANAGING } from "./handover"
 import { registerTextCompletion, type TextCompletionHost } from "./text"
 import { runNativeSweep, SWEEP_BEFORE_PREPARATION } from "./sweep"
+import { createIcmImportCommand } from "./import-command"
 import { createCommandExecuteHandler } from "../../hooks"
 
 // Multiple Location activations share this semantic table. Restore only after the last
@@ -281,6 +282,21 @@ export async function activateIcmV2Services(
                             workingDirectory: ctx.location.directory,
                             bridge: services!.toolBridge as Parameters<typeof runNativeSweep>[0]["bridge"],
                         }),
+                    // M3d (CP-ctx-074 §2.15): ICM's own import gets no lifecycle callback (CP-097 R2).
+                    importV1: createIcmImportCommand({
+                        core: assembly.owner.context,
+                        session: async (id) => {
+                            const info = await ctx.session.get({ sessionID: id })
+                            return { agent: info.agent, parentID: info.parentID }
+                        },
+                        config,
+                        logger,
+                        registry: async () => ordinaryCounters,
+                        applied: (id) => {
+                            assembly!.owner.setAside(id, "v1 import")
+                            assembly!.appliedCalls.invalidate(id, "import")
+                        },
+                    }),
                 },
                 logger,
                 config,

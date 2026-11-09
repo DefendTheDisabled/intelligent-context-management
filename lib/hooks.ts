@@ -1092,6 +1092,8 @@ export interface IcmCommandHost {
     restore?(sessionID: string): Promise<SessionState | undefined>
     readMessages(sessionID: string): Promise<WithParts[]>
     sweep(sessionID: string, state: SessionState, args: string[]): Promise<string>
+    /** CP-ctx-074 §2.15: `/icm import`, before this session's first ICM write (v2 only). */
+    importV1?(sessionID: string, args: string[]): Promise<string>
 }
 
 const NOT_MANAGED = "ICM is not managing this session now; no runtime state is available."
@@ -1168,6 +1170,13 @@ export function createCommandExecuteHandler(
                 const message = await host.sweep(input.sessionID, state!, _subArgs)
                 await sendIgnoredMessage(client, input.sessionID, message, params, slog)
                 throw new Error("__ICM_SWEEP_HANDLED__")
+            }
+
+            // Not `managed`: the session is not ICM-enrolled until the import itself enrolls it.
+            if (subcommand === "import" && host.importV1) {
+                const message = await host.importV1(input.sessionID, _subArgs)
+                await sendIgnoredMessage(client, input.sessionID, message, params, slog)
+                throw new Error("__ICM_IMPORT_HANDLED__")
             }
 
             // D3 (defect 12): init-management / promote / reset are CLI-only commands handled
