@@ -1125,7 +1125,8 @@ test("CP-ctx-080 I12: an operational activation on an ACF host without the refre
         assert.equal(h.warns.filter((text) => text === INSTRUCTION_REFRESH_ABSENT).length, 1)
         assert.match(INSTRUCTION_REFRESH_ABSENT, /Without this OpenCode patch, instruction changes keep arriving as separate updates and agents cannot consolidate them\.$/)
         assert.deepEqual(h.toasts.filter((body) => body.message === INSTRUCTION_REFRESH_ABSENT), [{ title: "ICM", message: INSTRUCTION_REFRESH_ABSENT, variant: "warning" }])
-        assert.equal(h.definitions.get("execute-management").input.shape.refreshInstructions, undefined)
+        const schema = h.definitions.get("execute-management").input["~standard"].jsonSchema.input({ target: "draft-2020-12" })
+        assert.deepEqual(Object.keys(schema.properties), ["continuity"])
     } finally {
         await h.dispose()
     }
@@ -1138,8 +1139,10 @@ test("CP-ctx-080 I12 control: with the seam there is no report and the registere
         await new Promise((done) => setImmediate(done))
         assert.equal(h.warns.includes(INSTRUCTION_REFRESH_ABSENT), false)
         assert.equal(h.toasts.some((body) => body.message === INSTRUCTION_REFRESH_ABSENT), false)
-        const argument = h.definitions.get("execute-management").input.shape.refreshInstructions
-        assert.equal(argument?.description, INSTRUCTION_REFRESH_DESCRIPTION)
+        // What Core converts for the model (lib/host/v2/tools.ts toolInput), not the zod object alone.
+        const schema = h.definitions.get("execute-management").input["~standard"].jsonSchema.input({ target: "draft-2020-12" })
+        assert.deepEqual(schema.properties.refreshInstructions, { type: "boolean", description: INSTRUCTION_REFRESH_DESCRIPTION })
+        assert.deepEqual(schema.required ?? [], [])
     } finally {
         await h.dispose()
     }
