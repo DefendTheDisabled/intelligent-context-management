@@ -1,0 +1,68 @@
+[
+  {
+    "id": "M3e-notes-in-model-rows",
+    "file": "lib/host/v2/import.ts",
+    "from": "const rows = view.rows.filter((row) => !String(row.id).startsWith(\"ctx_\") && row.userOnly !== true)",
+    "to": "const rows = view.rows.filter((row) => !String(row.id).startsWith(\"ctx_\"))",
+    "tests": [
+      "tests/v1-import-receipts.test.ts"
+    ],
+    "pattern": "converter over CP-106 rows",
+    "expect": "killed"
+  },
+  {
+    "id": "M3e-note-bodies-mapped",
+    "file": "lib/host/v2/import.ts",
+    "from": ".filter((body) => !notes.has(String(body.id)))",
+    "to": ".filter((body) => body !== undefined)",
+    "tests": [
+      "tests/v1-import-receipts.test.ts"
+    ],
+    "pattern": "converter over CP-106 rows",
+    "expect": "killed"
+  },
+  {
+    "id": "M3e-receipt-anchor-unnamed",
+    "file": "lib/host/v2/import.ts",
+    "from": "if (notes.has(id))",
+    "to": "if (false)",
+    "tests": [
+      "tests/v1-import-receipts.test.ts"
+    ],
+    "pattern": "anchored at a receipt refuses by name",
+    "expect": "killed"
+  },
+  {
+    "id": "M3e-commit-at-note",
+    "file": "lib/host/v2/import.ts",
+    "from": "if (!notes.has(id)) return idOf(v1)",
+    "to": "return idOf(v1)",
+    "tests": [
+      "tests/v1-import-receipts.test.ts"
+    ],
+    "pattern": "commit position at a receipt",
+    "expect": "killed"
+  },
+  {
+    "id": "M3e-floor-keeps-note",
+    "file": "lib/host/v2/import.ts",
+    "from": "if (!notes.has(id)) return [idOf(v1)]",
+    "to": "return [id]",
+    "tests": [
+      "tests/v1-import-receipts.test.ts"
+    ],
+    "pattern": "legacy floor naming a receipt",
+    "expect": "killed"
+  },
+  {
+    "id": "M3e-r4-not-refunded",
+    "file": "lib/state/state.ts",
+    "from": "persisted.contextAwareness?.managementPhaseActive === true",
+    "to": "persisted.contextAwareness?.managementPhaseActive === false",
+    "tests": [
+      "tests/v1-import-receipts.test.ts"
+    ],
+    "pattern": "M3e R4",
+    "expect": "killed"
+  }
+]
