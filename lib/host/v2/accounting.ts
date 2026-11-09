@@ -16,7 +16,7 @@ import { armPostManagementBaseline, estimatePostAnchorGrowth, isAtOrBeforeAnchor
 import { prepareApplicationBaseline } from "../../tools/guarded-queue-accounting"
 import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
 import { projectOverflow, resolveStepOverflowCounter, resolveOverflowCounterIdentity, enterOverflowPhase, type OverflowProjection } from "../../messages/overflow-protection"
-import { buildOverflowProjectionTransaction, resolveTransactionCounter, tryCount } from "../../messages/overflow-currency"
+import { buildOverflowProjectionTransaction, degradedTokens, resolveTransactionCounter, tryCount } from "../../messages/overflow-currency"
 import { classifyAsyncCallbacks } from "../../messages/async-task-return"
 import { buildManagementActiveView, resolveManagementActiveOutputs } from "../../messages/target-classification"
 import { deriveCurrentCompressionSnapshot } from "../../state/current-compression"
@@ -29,7 +29,7 @@ import { pendingRestorations, restoreRetirementFacts } from "./restoration-facts
 import { scopeOrderedHandoverBodies } from "./handover"
 import { canonicalCountingView, policyAnchor, transportAnchor, labelSuffix, type CountingView, type Sources } from "./canonical-counting"
 import { applicationCountingView, applicationPartition, applicationPrice, priceApplicationChange, applicationBasisAt, renderApplicationViews } from "./application-accounting"
-import { priceAppliedInputs, applicationInputPrices, restorationPricer, transitionKey, type PricedAppliedInputs } from "./restoration-pricing"
+import { priceAppliedInputs, applicationInputPrices, restorationPricer, transitionKey, type PricedAppliedInputs, type RestorationCharge } from "./restoration-pricing"
 import { readAppliedCallAccounting } from "./applied-call-restorations"
 import { readPolicyView, type RecordsSession, type PolicyBasis } from "./policy-view"
 import { mapRow, type StoredRow } from "./evidence"
@@ -84,7 +84,7 @@ interface Preparation {
  * (F-3 review 1), or on the reading path the valuation's copy of the step's bound one (its prior record kept). */
 interface Counted {
     counter: OverflowTokenCounter
-    restoration: (messages: WithParts[]) => number
+    restoration: RestorationCharge
     figure: number
     projection: OverflowProjection | null
     degradation?: OverflowCountDegradation | null
@@ -545,7 +545,7 @@ export function createIcmV2Accounting(options: {
             else if (change?.installedBase !== undefined) transaction.base = change.installedBase
         }
         valuation.overflowBoundEffects = { ...valuation.overflowBoundEffects,
-            growthCharge: charge(view.messages), suppressionCharge: 0 }
+            growthCharge: charge(view.messages, transaction), suppressionCharge: 0 }
         const absorbed = prep.absorbed, baseline = state.contextAwareness.postManagementBaseline
         const proof = absorbed && pricedAccountingCommit(slot.accounting!, absorbed.revision, counter.kind)
         if (held && view.anchorIndex >= 0 && absorbed && baseline?.active && baseline.baselineCount === absorbed.adjustment.baselineCount &&
@@ -587,7 +587,7 @@ export function createIcmV2Accounting(options: {
                 const current = labelSuffix(text, template, anchorText)
                 if (!current) continue
                 const a = tryCount(counter, current)
-                valuation.overflowBoundEffects.growthCharge += a.ok ? a.value : Buffer.byteLength(current)
+                valuation.overflowBoundEffects.growthCharge += a.ok ? a.value : degradedTokens(transaction, "label-growth", current)
             }
         }
         const projection = forecastView(valuation, view, counter, request, prep.fullViewRequired, view.anchorIndex)

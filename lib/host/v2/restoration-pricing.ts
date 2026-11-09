@@ -1,4 +1,4 @@
-import type { WithParts } from "../../state/types"
+import type { WithParts, OverflowProjectionTransaction } from "../../state/types"
 import type { OverflowTokenCounter } from "../../token-utils"
 import { collectMessageContents } from "../../token-utils"
 import { tryCount, tryCountBatch, degradedTokens, degradedBatchTokens } from "../../messages/overflow-currency"
@@ -81,8 +81,13 @@ export function applicationInputPrices(prices: PricedAppliedInputs, before: Reco
 
 /** V1 journal-reconciliation's additive undo rule: current body, no credit for a
  * vanished summary or an unavailable displaced value. null covered means the
- * deliberately conservative extra charge on the full-view fallback. */
-export function restorationPricer(scope: RestorationPricing): (messages: WithParts[]) => number {
+ * deliberately conservative extra charge on the full-view fallback.
+ *
+ * CP-ctx-058 5.4: a non-strict count that fails takes byte length and records the term on `transaction`, the
+ * caller's own valuation copy of the step's transaction (the reading kernel passes it). With none, as on an
+ * application's before/after pricing, nothing is recorded. */
+export type RestorationCharge = (messages: WithParts[], transaction?: OverflowProjectionTransaction | null) => number
+export function restorationPricer(scope: RestorationPricing): RestorationCharge {
     const { inputs = [], ...pricing } = scope
     const targets = new Map<string, RetirementRestoration["targets"][number]>()
     const carriers = new Set<string>()
@@ -91,7 +96,7 @@ export function restorationPricer(scope: RestorationPricing): (messages: WithPar
             targets.set(JSON.stringify([target.messageID, target.field, target.callID, target.ordinal]), target)
         for (const id of item.carriers) carriers.add(id)
     }
-    return (messages) => {
+    return (messages, transaction) => {
         const byID = new Map(messages.map((message) => [message.info.id, message]))
         const inside = (id: string) => pricing.covered === null || pricing.covered.has(id)
         const fullRows = new Set([...targets.values()].filter((target) => target.field === "row").map((target) => target.messageID))
@@ -99,7 +104,7 @@ export function restorationPricer(scope: RestorationPricing): (messages: WithPar
         const count = (texts: string[]) => {
             const value = tryCountBatch(pricing.counter, texts)
             if (!value.ok && pricing.strict) throw new Error("ICM token quote restoration price unavailable")
-            return value.ok ? value.value : degradedBatchTokens(null, "retirement-restoration", texts)
+            return value.ok ? value.value : degradedBatchTokens(transaction, "retirement-restoration", texts)
         }
         let total = 0
         for (const target of targets.values()) {
@@ -143,7 +148,7 @@ export function restorationPricer(scope: RestorationPricing): (messages: WithPar
             const current = JSON.stringify(part.state.input)
             const after = tryCount(pricing.counter, current)
             if (!after.ok && pricing.strict) throw new Error("ICM token quote restoration price unavailable")
-            total += Math.max(0, (after.ok ? after.value : degradedTokens(null, "restored-input", current)) - call.assumed)
+            total += Math.max(0, (after.ok ? after.value : degradedTokens(transaction, "restored-input", current)) - call.assumed)
         }
         return Math.max(0, total)
     }
