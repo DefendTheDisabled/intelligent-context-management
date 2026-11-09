@@ -15,6 +15,7 @@ import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
 import { engineFor, PINS, rebuildMessages, releaseClock } from "./fixtures/v1-import/generate-v1"
 import { pinAvailable, pinnedV1At, releasePinnedV1At } from "./instruments/icm3-pinned-v1-at"
+import { makePreCutoverOutputSidecar } from "./output-authority-fixtures"
 import { accepted, aliasOf, fixture, importSource, presented, seqOf, survivingV1Ids, v1Presents } from "./v1-import-lifetime-helpers"
 
 after(() => {
@@ -48,7 +49,8 @@ async function chooseTarget(name: string) {
         for (const part of full[index].parts as any[]) {
             if (part.type !== "tool" || part.state?.status !== "completed" || NEVER_ANCHORED.has(part.tool)) continue
             if (file.graph.outputs.revisions[part.callID] !== undefined) continue
-            const input = { manage: { toolIds: [part.callID], origins: { [part.callID]: { source: "prune", originMessageId: author } }, revisions: {} } }
+            const legacy = makePreCutoverOutputSidecar({ toolIds: [part.callID], origins: { [part.callID]: { source: "prune", originMessageId: author } } })
+            const input = { manage: { ...legacy.manage, revisions: {} } }
             const generated = migration.buildOutputAuthorityMigrationCandidate(migration.decodeLegacyOutputAuthorityInput(input), full).candidate
             const barrier = generated.revisions[part.callID]?.revisions.at(-1)
             if (barrier?.commit?.kind !== "legacy-message") continue
