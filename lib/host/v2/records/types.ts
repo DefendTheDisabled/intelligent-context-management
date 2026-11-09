@@ -84,6 +84,8 @@ export interface CoreViewRow {
     readonly type: SessionMessage.Type
     readonly keepOnly: boolean
     readonly ordinal?: number
+    /** Q-AT: a user-only note (receipt). Never model input, an ordinal, a target, an anchor or an author. */
+    readonly userOnly?: true
 }
 export interface CoreView {
     readonly revision: number

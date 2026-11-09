@@ -34,19 +34,47 @@ export function scopeOrderedHandoverBodies<T extends Body>(bodies: readonly T[])
     return boundary < 0 ? bodies : bodies.slice(boundary)
 }
 
-/** Call only AFTER the unscoped K-8/high-water census. No durable data is removed. */
+/** The model view's row set: after any handover cut, and never a user-only note (Q-AT). A note is
+ * not model input, so no turn, step, author, newest-row guard or label reads it; raw readers that
+ * need physical seqs (watermarks, CAS fences, catch-up) do not come through here. */
+const modelRow = (row: CoreView["rows"][number], boundary: number | null) =>
+    row.userOnly !== true && (boundary === null || row.seq >= boundary)
+
+/** Core's view lists a note an omit's interval covers among that record's `targets`. A note is never a
+ * target or an omitted row (Q-AT), so the model view's records name model rows only; otherwise an exact
+ * compress spanning a receipt reads back as R-79's legacy projection. */
+function withoutNoteTargets<R extends { readonly targets: readonly SessionMessage.ID[] }>(records: readonly R[], notes: ReadonlySet<string>): readonly R[] {
+    if (!notes.size || !records.some((record) => record.targets.some((id) => notes.has(id)))) return records
+    return records.map((record) => record.targets.some((id) => notes.has(id))
+        ? { ...record, targets: record.targets.filter((id) => !notes.has(id)) } : record)
+}
+
+/** Call only AFTER the unscoped K-8/high-water census. No durable data is removed.
+ * Notes leave with the cut and also without one, as rows and as record targets; pair bodies
+ * through `scopeHandoverBodies`. */
 export function scopeToHandover<T extends Pick<CoreView, "rows" | "records" | "commits">>(view: T, boundary: number | null): T {
-    if (boundary === null) return view
+    const notes = new Set(view.rows.filter((row) => row.userOnly === true).map((row) => row.id as string))
+    if (boundary === null)
+        return notes.size
+            ? { ...view, rows: view.rows.filter((row) => modelRow(row, null)), records: withoutNoteTargets(view.records, notes) }
+            : view
     return { ...view,
-        rows: view.rows.filter((row) => row.seq >= boundary),
-        records: view.records.filter((record) => record.createdSeq > boundary),
+        rows: view.rows.filter((row) => modelRow(row, boundary)),
+        records: withoutNoteTargets(view.records.filter((record) => record.createdSeq > boundary), notes),
         commits: view.commits.filter((commit) => commit.revision > boundary),
     }
 }
 
+/** The same row set as `scopeToHandover`, taken from the UNSCOPED view the bodies were read with,
+ * so `mapRows` never meets a body without its row. */
 export function scopeHandoverBodies<T extends Body>(view: Pick<CoreView, "rows">, bodies: readonly T[], boundary: number | null): readonly T[] {
-    if (boundary === null) return bodies
-    const ids = new Set(view.rows.filter((row) => row.seq >= boundary).map((row) => row.id as string))
+    if (boundary === null) {
+        // Only the notes leave; any other body keeps its earlier unscoped treatment.
+        if (!view.rows.some((row) => row.userOnly === true)) return bodies
+        const notes = new Set(view.rows.filter((row) => row.userOnly === true).map((row) => row.id as string))
+        return bodies.filter((body) => !notes.has(body.id))
+    }
+    const ids = new Set(view.rows.filter((row) => modelRow(row, boundary)).map((row) => row.id as string))
     return bodies.filter((body) => ids.has(body.id))
 }
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { sessionRows } from "./host-v2-c0-sessions"
 import { SESSION, facts, fixtureRows, tokens } from "../.c0/packages/core/test/acf/context/suite"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
 import { createSessionState } from "../lib/state/state"
@@ -49,7 +50,7 @@ test("T-ACC capacity: finite-positive rule, unknown ceiling never opens capacity
     assert.equal(state.modelContextLimit, undefined)
 })
 test("T-ACC revision gate: one initial read, no ordinary read, one explained refresh", async () => {
-    const core = createFake(fixtureRows().filter((row) => row.seq <= 25), { sessionID: SESSION })
+    const core = createFake(sessionRows((row) => row.seq <= 25), { sessionID: SESSION })
     await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
     await core.drive.enroll(facts())
     const base = (await core.domain.view(SESSION, { presented: false })).revision
@@ -119,7 +120,7 @@ test("T-ACC own commit: a mismatched base cannot hide an intervening Core revisi
 })
 
 test("T-ACC revision repair: a missed revert drops dead commit credits", async () => {
-    const rows = fixtureRows().filter((row) => row.seq <= 25)
+    const rows = sessionRows((row) => row.seq <= 25)
     const core = createFake(rows, { sessionID: SESSION })
     await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
     await core.drive.enroll(facts())

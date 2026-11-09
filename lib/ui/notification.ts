@@ -368,8 +368,22 @@ export async function sendExecuteNotification(
         return true
     }
 
-    await sendIgnoredMessage(client, sessionId, message, params, logger)
+    const title = `ICM · Executed management queue: ${applied.opCount} ${applied.opCount === 1 ? "op" : "ops"}, ~${formatTokenCount(totalRecovered, false)} recovered`
+    await sendIgnoredMessage(client, sessionId, message, params, logger, title)
     return true
+}
+
+/** A receipt's one-line chat title (Q-AT, SAMS context-management:2719): its own headline, about
+ * what it holds. Frame lines are skipped and `▣ ICM | X` reads `ICM · X`; a sentence that already
+ * names ICM stands as written. Producers whose first line is a frame pass their own title. */
+export function receiptTitle(text: string): string {
+    for (const raw of text.split("\n")) {
+        const line = raw.replace(/[\u2500-\u257F]/g, "").replace(/^\s*▣\s*/, "").trim()
+        if (!/\p{L}/u.test(line)) continue
+        if (line.startsWith("ICM | ")) return `ICM · ${line.slice("ICM | ".length)}`
+        return /^ICM\b/.test(line) ? line : `ICM · ${line}`
+    }
+    return "ICM receipt"
 }
 
 export async function sendIgnoredMessage(
@@ -378,7 +392,19 @@ export async function sendIgnoredMessage(
     text: string,
     params: any,
     logger: Logger,
+    /** The collapsed chat title where the host keeps receipts as user-only notes; else unused. */
+    title?: string,
 ): Promise<void> {
+    // Q-AT: a host that stores user-only notes (ICM 3.x's clients) keeps the report as one
+    // titled note: in chat for the operator, never model input. The v1 host has no `note`.
+    if (typeof client.session?.note === "function") {
+        try {
+            await client.session.note({ sessionID, title: title ?? receiptTitle(text), body: text })
+        } catch (error: any) {
+            logger.error("Failed to send notification", { error: error?.message ?? String(error) })
+        }
+        return
+    }
     const agent = params.agent || undefined
     const variant = params.variant || undefined
     const model =
