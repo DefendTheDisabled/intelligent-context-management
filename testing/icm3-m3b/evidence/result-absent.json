@@ -1,0 +1,866 @@
+{
+  "schema": "icm3-m3b-walk-v1",
+  "arm": "absent",
+  "bun": "1.4.2",
+  "walk": {
+    "A": {
+      "refresh": true,
+      "requests": [
+        {
+          "turn": 1,
+          "step": 0,
+          "bytes": 33726,
+          "usage": 8432,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "startLine": true
+          },
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 1,
+          "bytes": 38091,
+          "usage": 9523,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "startLine": true
+          },
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 2,
+          "bytes": 42456,
+          "usage": 10614,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "startLine": true
+          },
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 3,
+          "bytes": 46821,
+          "usage": 11705,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "startLine": true
+          },
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 4,
+          "bytes": 51186,
+          "usage": 12797,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "startLine": true
+          },
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 5,
+          "bytes": 55551,
+          "usage": 13888,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "startLine": true
+          },
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "step": 0,
+          "bytes": 56377,
+          "usage": 14094,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "startLine": true
+          },
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 0,
+          "bytes": 57008,
+          "usage": 920000,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "startLine": true
+          },
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 1,
+          "bytes": 58301,
+          "usage": 920000,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "startLine": true
+          },
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 2,
+          "bytes": 61050,
+          "usage": 920000,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "startLine": true
+          },
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010",
+            "msg0011",
+            "msg0012"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 3,
+          "bytes": 53288,
+          "usage": 13322,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "startLine": true
+          },
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010",
+            "msg0011",
+            "msg0012",
+            "msg0013"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 4,
+          "step": 0,
+          "bytes": 55812,
+          "usage": 13953,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "startLine": true
+          },
+          "updates": 2,
+          "updateValues": [
+            "M3B-BETA-VALUE",
+            "M3B-GAMMA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010",
+            "msg0011",
+            "msg0012",
+            "msg0013",
+            "msg0014",
+            "msg0015",
+            "msg0016"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        }
+      ],
+      "results": [
+        "prune:completed:[{\"type\":\"text\",\"text\":\"Queued prune for 2 target(s): [walkread: {\\\"kb\\\":4}, walkread: {\\\"kb\\\":4}]\\nPlanned reduction: ~2.5K.\\nQueue: 1 operation, ~2.5K planned.\\nProjected after execution: ~92% (~62.1K before model input limit) — currently ~92%.\"}]",
+        "execute-management:completed:[{\"type\":\"text\",\"text\":\"Executed: 1 op, ~2.5K → ~0.\"}]"
+      ],
+      "afterExecute": {
+        "session": {
+          "revision": 99,
+          "state_version": 1,
+          "state": {
+            "schema": "icm.v2.state/1",
+            "activated": true,
+            "checkpointEpoch": 0,
+            "managementCycleCount": 0,
+            "capacityManagementOccurred": true,
+            "resetCount": 0,
+            "initManagementUsedThisEpoch": false,
+            "resetNoticeShown": true,
+            "stats": {
+              "manageTokenCounter": 0,
+              "totalManageTokens": 2516,
+              "counterEpoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]"
+            },
+            "initControlRecord": null,
+            "blockLabelHighWater": 0,
+            "accumulationAnchor": 918383,
+            "compactionProcessedSeq": null,
+            "writerSessionID": "ses_e41e55069ffeFYSbJKpoXziKE2",
+            "normalizationsAdoptedThrough": 0,
+            "labelTemplateBase": 4,
+            "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
+            "readingBinding": {
+              "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
+              "binding": {
+                "sessionId": "ses_e41e55069ffeFYSbJKpoXziKE2",
+                "reading": {
+                  "messageId": "msg_1be1ab3af001LZv6m9jmy4u26P",
+                  "timeCreated": 1794190783428,
+                  "stepFinishPartId": "msg_1be1ab3af001LZv6m9jmy4u26P#usage"
+                },
+                "identity": {
+                  "providerId": "anthropic",
+                  "modelId": "claude-opus-5-5",
+                  "apiModelId": "claude-opus-5-5"
+                }
+              }
+            },
+            "importedCompanions": []
+          },
+          "enrolled_seq": 4,
+          "released_seq": null,
+          "owner": "icm"
+        },
+        "commits": [
+          {
+            "revision": 5,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 15,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 77,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 95,
+            "author_kind": "tool-call",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 99,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          }
+        ],
+        "records": [
+          {
+            "kind": "replace",
+            "retired_rev": null
+          },
+          {
+            "kind": "replace",
+            "retired_rev": null
+          }
+        ]
+      },
+      "final": {
+        "session": {
+          "revision": 110,
+          "state_version": 1,
+          "state": {
+            "schema": "icm.v2.state/1",
+            "activated": true,
+            "checkpointEpoch": 0,
+            "managementCycleCount": 1,
+            "capacityManagementOccurred": true,
+            "resetCount": 0,
+            "initManagementUsedThisEpoch": false,
+            "resetNoticeShown": true,
+            "stats": {
+              "manageTokenCounter": 0,
+              "totalManageTokens": 2516,
+              "counterEpoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]"
+            },
+            "initControlRecord": null,
+            "blockLabelHighWater": 0,
+            "accumulationAnchor": 918383,
+            "compactionProcessedSeq": null,
+            "writerSessionID": "ses_e41e55069ffeFYSbJKpoXziKE2",
+            "normalizationsAdoptedThrough": 0,
+            "labelTemplateBase": 4,
+            "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
+            "readingBinding": {
+              "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
+              "binding": {
+                "sessionId": "ses_e41e55069ffeFYSbJKpoXziKE2",
+                "reading": {
+                  "messageId": "msg_1be1ab3af001LZv6m9jmy4u26P",
+                  "timeCreated": 1794190783428,
+                  "stepFinishPartId": "msg_1be1ab3af001LZv6m9jmy4u26P#usage"
+                },
+                "identity": {
+                  "providerId": "anthropic",
+                  "modelId": "claude-opus-5-5",
+                  "apiModelId": "claude-opus-5-5"
+                }
+              }
+            },
+            "importedCompanions": []
+          },
+          "enrolled_seq": 4,
+          "released_seq": null,
+          "owner": "icm"
+        },
+        "commits": [
+          {
+            "revision": 5,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 15,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 77,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 95,
+            "author_kind": "tool-call",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 99,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 110,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          }
+        ],
+        "records": [
+          {
+            "kind": "replace",
+            "retired_rev": null
+          },
+          {
+            "kind": "replace",
+            "retired_rev": null
+          }
+        ]
+      },
+      "figures": [
+        9643,
+        9808,
+        10899,
+        11990,
+        13081,
+        14173,
+        14122,
+        14274,
+        920425,
+        920940,
+        918501,
+        14110
+      ]
+    }
+  },
+  "sideRequests": 0
+}

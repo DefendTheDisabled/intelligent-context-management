@@ -1,0 +1,13 @@
+{
+  "schema": "icm3-m3b-walk-receipt-v1",
+  "packetSourceCommit": "aa9c90608df2e103c666b73fa2291ddd985997c8",
+  "packetServerSha256": "ce3163faa5cbc1203f5ed57f555648d73c8644e97e893f440715e07c1a59d241",
+  "core": "venue C:\\ai-work\\testing\\_test-runs\\icm3-a4-main\\core (Core a801b90e10 archive)",
+  "bun": "1.4.2",
+  "runs": [
+    "seam: pass, 34 expectations",
+    "absent: pass, 8 expectations",
+    "seam with M3B_PLANT=lying-seam (seam reports refreshed but does not refresh): FAIL at I10 system.beta (calibration control)"
+  ],
+  "at": "2026-11-08T20:20-06:00"
+}
