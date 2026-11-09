@@ -26,43 +26,6 @@ export function registeredEffect(effect: ToolEffect): boolean {
     return effect !== "deny"
 }
 
-/**
- * A tool's input as Core receives it: ICM's own zod object, which validates the arguments, with the Standard JSON
- * Schema interface supplied from that same zod. Without it Core converts the object with its own zod, whose
- * metadata registry does not hold ICM's `.describe()` text, and the model receives every argument without its
- * description (the argument contracts CP-ctx-062 placed there, and CP-ctx-080's refreshInstructions text).
- */
-type JsonSchemaConverter = (options?: { readonly target?: string }) => Record<string, unknown>
-/** Standard JSON Schema's target names, as this zod spells them. Any other target throws, as the standard asks. */
-const JSON_SCHEMA_TARGETS: Readonly<Record<string, "draft-2020-12" | "draft-7" | "openapi-3.0">> = {
-    "draft-2020-12": "draft-2020-12",
-    "draft-07": "draft-7",
-    "openapi-3.0": "openapi-3.0",
-}
-export interface DescribedToolInput {
-    readonly "~standard": Pick<z.ZodObject<z.ZodRawShape>["~standard"], "version" | "vendor" | "validate"> & {
-        readonly jsonSchema: { readonly input: JsonSchemaConverter; readonly output: JsonSchemaConverter }
-    }
-}
-export function toolInput(args: z.ZodRawShape): DescribedToolInput {
-    const schema = z.object(args)
-    const standard = schema["~standard"]
-    const convert = (io: "input" | "output"): JsonSchemaConverter => (options) => {
-        const requested = options?.target ?? "draft-2020-12"
-        const target = Object.hasOwn(JSON_SCHEMA_TARGETS, requested) ? JSON_SCHEMA_TARGETS[requested] : undefined
-        if (!target) throw new Error(`ICM tool input: unsupported JSON Schema target ${JSON.stringify(requested)}`)
-        return z.toJSONSchema(schema, { target, io }) as Record<string, unknown>
-    }
-    return {
-        "~standard": {
-            version: standard.version,
-            vendor: standard.vendor,
-            validate: (value: unknown) => standard.validate(value),
-            jsonSchema: { input: convert("input"), output: convert("output") },
-        },
-    }
-}
-
 export async function registerManagementTools(
     host: ToolHost,
     definitions: Record<string, { effect: ToolEffect; tool: CoreTool }>,
@@ -105,7 +68,10 @@ export async function registerManagementTools(
                 editor.add({
                     name,
                     description: tool.description,
-                    input: toolInput(tool.args),
+                    // ICM's zod supplies the Standard JSON Schema itself, rendered from its own registry. Core prefers
+                    // it to its own converter (tool/runtime.ts standardJsonSchema), so every argument description
+                    // reaches the model whatever zod Core carries (host-v2-tool-input; activation A7-04).
+                    input: z.object(tool.args),
                     options: { codemode: false },
                     execute: async (args: unknown, native: NativeToolContext) => {
                         if (!active()) throw new Error("ICM activation is closed")
