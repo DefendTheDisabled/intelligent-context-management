@@ -788,7 +788,7 @@ describe("ICM 3.x reply room — Q-AX: the separate output budget is stated in t
     /** Q-AX's managed refit with the separate claim (frozen formula): the requested output, no input subtracted. */
     const qax = (route: Route, _figure: number) => requested(route)
 
-    it("exactly the separate family states it; strict, lenient and unknown routes never do", () => {
+    it("first-party Gemini 3/2.5 states it (not Antigravity, not an unrecognized API ID); strict, lenient and unknown routes never do", () => {
         const states = (providerId: string, modelId: string, apiModelId?: string | null) => separateOutputBudget({ providerId, modelId, apiModelId })
         for (const [providerId, modelId] of [["google", "gemini-3.8-flash"], ["google", "gemini-2.5-pro"], ["Google", "GEMINI-3-PRO"]])
             assert.equal(states(providerId, modelId), true, `${providerId}/${modelId}`)
@@ -804,6 +804,16 @@ describe("ICM 3.x reply room — Q-AX: the separate output budget is stated in t
             ["anthropic", "claude-opus-4-1"], ["opencode-go", "glm-5.3-flash"], ["openai", "gpt-6.1-sol"], ["opencode", "kimi-k3"]])
             assert.equal(states(providerId, modelId), false, `${providerId}/${modelId}`)
         assert.equal(states("google", "gem-b", "gemini-4-argon"), false, "a lenient API ID behind a Google alias")
+        // Review M-1: an explicit API ID names the backing model, so a configured Gemini name over an unrecognized backing
+        // ID claims nothing, though the family read falls back to the model ID; an empty API ID is the model ID.
+        for (const api of ["custom-model", "gemini-flash-latest", "gemini"]) {
+            assert.equal(replyRoomFamily({ providerId: "google", modelId: "gemini-3.8-flash", apiModelId: api }), "separate", `PREMISE: ${api} falls back to the model ID`)
+            assert.equal(states("google", "gemini-3.8-flash", api), false, `unrecognized API ID ${api}`)
+        }
+        assert.equal(states("google", "gemini-3.8-flash", ""), true, "an empty API ID is no backing identity")
+        assert.equal(states("google", "custom", "gemini-2.5-pro"), true, "a Gemini 2.5 API ID behind a custom name")
+        const custom: Route = { providerId: "google", modelId: "gemini-3.8-flash", apiModelId: "custom-model", context: 1_048_576, output: 65_536 }
+        assert.equal(replyRoomCeiling(bound(custom)), 1_006_090, "an unclaimed separate route keeps R-118's reserve")
         assert.equal(separateOutputBudget(null), false)
         for (const [route, family] of TABLE)
             assert.equal(separateOutputBudget(identity(route)), family === "separate" && !route.modelId.startsWith("antigravity-"), label(route))
@@ -832,19 +842,20 @@ describe("ICM 3.x reply room — Q-AX: the separate output budget is stated in t
     it("through the real v2 owner: a prepared request's project answer carries outputBudget only on the separate route", async () => {
         const { createA3Fixture } = await import("./host-v2-a3-phaseb-fixture")
         const seen: Record<string, unknown> = {}
-        for (const model of [GEMINI3, ANTIGRAVITY, GEMINI4, DS_MODEL, CLAUDE_MODEL, GLM_MODEL]) {
-            const h = await createA3Fixture({ carrier: "allow", initialTotal: 600_000, model })
+        for (const [model, apiModelID] of [[GEMINI3], [GEMINI3, "custom-model"], [ANTIGRAVITY], [GEMINI4], [DS_MODEL], [CLAUDE_MODEL], [GLM_MODEL]] as [any, string?][]) {
+            const h = await createA3Fixture({ carrier: "allow", initialTotal: 600_000, model, ...(apiModelID ? { apiModelID } : {}) })
             try {
                 const step = await h.prepare("msg_qax_request", 0, { finish: false })
                 const projection = h.services.accounting.getFrame(h.sid)?.projection as any
                 assert.ok(step.projection.figure > 0, `PREMISE: ${model.id} answered a figure`)
                 const answer = step.projection as { outputBudget?: string }
-                seen[model.id] = { outputBudget: answer.outputBudget ?? null, has: "outputBudget" in answer,
+                seen[apiModelID ? `${model.id} (api ${apiModelID})` : model.id] = { outputBudget: answer.outputBudget ?? null, has: "outputBudget" in answer,
                     boundary: projection.effectiveBoundary }
             } finally { await h.close() }
         }
         assert.deepEqual(seen, {
             "gemini-3.8-flash": { outputBudget: "separate", has: true, boundary: 1_000_000 },
+            "gemini-3.8-flash (api custom-model)": { outputBudget: null, has: false, boundary: 958_000 },
             "antigravity-gemini-3.8-flash-high": { outputBudget: null, has: false, boundary: 958_000 },
             "gemini-4-argon": { outputBudget: null, has: false, boundary: 990_000 },
             "deepseek-v4.1-flash": { outputBudget: null, has: false, boundary: 958_000 },
@@ -867,8 +878,10 @@ describe("ICM 3.x reply room — Q-AX: the separate output budget is stated in t
             const gemini = await answer({ providerID: "google", id: "gem-a" }, "gemini-3.8-flash")
             const antigravity = await answer({ providerID: "google", id: "gem-b" }, "antigravity-gemini-3.8-flash-high")
             const claude = await answer(CLAUDE_MODEL, "claude-opus-5-5")
-            assert.ok(gemini.figure > 0 && antigravity.figure > 0 && claude.figure > 0, "PREMISE: all counted whole")
-            assert.deepEqual([(gemini as any).outputBudget, "outputBudget" in antigravity, "outputBudget" in claude], ["separate", false, false])
+            const custom = await answer(GEMINI3, "custom-model")
+            assert.ok(gemini.figure > 0 && antigravity.figure > 0 && claude.figure > 0 && custom.figure > 0, "PREMISE: all counted whole")
+            assert.deepEqual([(gemini as any).outputBudget, "outputBudget" in antigravity, "outputBudget" in claude, "outputBudget" in custom],
+                ["separate", false, false, false])
         } finally { await h.close() }
     })
 })

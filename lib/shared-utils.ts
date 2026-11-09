@@ -44,14 +44,19 @@ export type ReplyRoomFamily = "lenient" | "strict" | "separate" | "unknown"
 
 /**
  * Whether ICM states `outputBudget: "separate"` in its `project` answer for this request's route (Q-AX,
- * CP-ocp-097 v0.83 §17.42): exactly the `separate` family. With a finite positive figure, Core's managed
- * refit then fits the reply to the requested output (the catalog output, else 32,000, at most 256,000)
- * without subtracting input; input past the provider's input limit stays the floor's job. The claim is
- * ICM's. If the provider in fact counts the reply against the input window, a request whose figure is
- * above about the window minus the requested output is rejected (see `replyRoomFamily`'s premise).
+ * CP-ocp-097 v0.83 §17.42): first-party Gemini 3 and 2.5 on `google`, named so by the backing model ID.
+ * That is the `separate` family less Antigravity (see `replyRoomFamily`), and less a route whose explicit
+ * API model ID does not itself name Gemini 3 or 2.5: the API model ID names the backing model, so a
+ * configured Gemini name over an unrecognized backing ID establishes nothing and keeps R-118's reserve.
+ * With a finite positive figure, Core's managed refit then fits the reply to the requested output (the
+ * catalog output, else 32,000, at most 256,000) without subtracting input; input past the provider's
+ * input limit stays the floor's job. The claim is ICM's. If the provider in fact counts the reply
+ * against the input window, a request whose figure is above about the window minus the requested
+ * output is rejected (see `replyRoomFamily`'s premise).
  */
 export const separateOutputBudget = (identity: RouteIdentity): boolean =>
-    replyRoomFamily(identity) === "separate" && !isAntigravityRoute(identity)
+    replyRoomFamily(identity) === "separate" && !isAntigravityRoute(identity) &&
+    (!identity!.apiModelId || separateGemini(geminiVersion(identity!.apiModelId)))
 
 /** A model reached through Antigravity, named so in its model or API model ID (`antigravity-gemini-3.8-flash-high`). */
 const ANTIGRAVITY = /(?:^|[./_-])antigravity-/i
@@ -69,6 +74,10 @@ const geminiVersion = (id: string): { major: number; minor: number } | null => {
     return version ? { major: Number(version[1]), minor: Number(version[2] ?? 0) } : null
 }
 
+/** Gemini 3 and 2.5: separate input and output budgets on Google's own Gemini API. */
+const separateGemini = (version: { major: number; minor: number } | null): boolean =>
+    !!version && (version.major === 3 || (version.major === 2 && version.minor === 5))
+
 /** The route's `ReplyRoomFamily`. The API model ID is read first, since it names the backing model. */
 export const replyRoomFamily = (identity: RouteIdentity): ReplyRoomFamily => {
     if (!identity) return "unknown"
@@ -81,7 +90,7 @@ export const replyRoomFamily = (identity: RouteIdentity): ReplyRoomFamily => {
     if (provider === "google") {
         const gemini = geminiVersion(identity.apiModelId ?? "") ?? geminiVersion(identity.modelId)
         if (gemini?.major === 4) return "lenient"
-        if (gemini && (gemini.major === 3 || (gemini.major === 2 && gemini.minor === 5))) return "separate"
+        if (separateGemini(gemini)) return "separate"
     }
     return "unknown"
 }
