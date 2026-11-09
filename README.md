@@ -112,8 +112,10 @@ Some features need a further OpenCode change. Without one, the rest of ICM still
 | Capability | Needs | Without it |
 |---|---|---|
 | Instruction refresh (`refreshInstructions` on `execute-management`) | OpenCode acf-main-v2 at or after `42a5a07612` (CP-ocp-094 `session.refreshInstructions`) | Without this OpenCode patch, instruction changes keep arriving as separate updates and agents cannot consolidate them. |
-| Management receipts, `/icm` output and ICM's warnings kept in chat | Sessions with `session.note` (CP-ocp-097 Q-AT user-only notes) | They appear as toasts and dialogs, and ICM says once per activation: "This OpenCode build cannot keep ICM receipts in chat, so they appear as toasts and dialogs. Update OpenCode to keep them in chat." |
+| Management receipts, `/icm` output and ICM's warnings kept in chat | OpenCode acf-main-v2 at or after `d449f7bcef` (CP-ocp-097 Q-AT `session.note`, user-only notes) | They appear as toasts and dialogs, and ICM says once per activation: "This OpenCode build cannot keep ICM receipts in chat, so they appear as toasts and dialogs. Update OpenCode to keep them in chat." |
 | Resuming a v1 session (`/icm import`) | OpenCode's own v1 session importer, which brings the session into OpenCode 2.x first, and, to keep v1's receipts in chat, an importer with CP-ocp-106; the pair is not yet qualified on a real host | Start a fresh session. |
+
+**A session that holds notes needs an OpenCode that understands them.** Notes are ICM's receipts, `/icm` output and warnings, and v1 receipts brought in by the importer. An OpenCode build from before `d449f7bcef` still opens such a session, but sends the notes' text to the model as ordinary messages, and nothing stops it. To go back to an older OpenCode, start fresh sessions there, or continue only sessions that hold no notes.
 
 **Bun.** OpenCode runs ICM under Bun. The packet loads and passes its checks under Bun 1.3.14. Building it needs Bun 1.4.2 or later, because Bun 1.3.14's parser rejects TypeScript syntax ICM's source uses; `scripts/v2/build.ts` stops with a message naming both versions.
 
