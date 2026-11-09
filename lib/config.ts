@@ -308,9 +308,11 @@ export interface PluginConfig {
      *  real value (zero reserve). Consumed by computeUsableCapacity so ICM mirrors isOverflow's
      *  ACTUAL reserve, not a presumed default (CP-ICM-displaypct-input-ceiling DD-2 refinement). */
     compactionReserved?: number
-    /** Runtime capture (NOT a user ICM config key): OpenCode's `config.compaction.auto`,
-     *  populated by the `config` plugin hook at bootstrap. undefined stays undefined because
-     *  OpenCode treats only `false` as disabled; undefined/true means auto-compaction is ON. */
+    /** Runtime capture (NOT a user ICM config key): OpenCode's `config.compaction.auto`.
+     *  v1 populated it through its `config` plugin hook; undefined/true means auto-compaction is ON,
+     *  because OpenCode treats only `false` as disabled. ICM 3.x has no such hook: v2 activation
+     *  (host/v2/activation-services.ts) sets it false, since native compaction is off in every
+     *  session ICM manages (CP-ctx-074 §2.8). */
     compactionAuto?: boolean
 }
 

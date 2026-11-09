@@ -10,7 +10,9 @@ import ts from "typescript"
 import server from "../server"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
-import { defaultConfig, deepCloneConfig } from "../lib/config"
+import { defaultConfig, deepCloneConfig, getConfig } from "../lib/config"
+import { formatContextFigure } from "../lib/messages/inject"
+import { getDisplayCeiling, getEffectiveInputBoundary } from "../lib/shared-utils"
 import { Activation } from "../lib/host/v2/activation"
 import { activateIcmV2Services } from "../lib/host/v2/activation-services"
 import { DAILY_LOG_DESTINATION } from "../lib/host/v2/maintenance"
@@ -1286,3 +1288,72 @@ test("Q-AT failure: a failed note write never fails the command or the receipt, 
         await h.dispose()
     }
 })
+// CP-ctx-074 §2.8: native compaction is off in every session ICM manages, so ICM's retained v1 boundary arithmetic
+// takes its compaction-off branch whatever Core reports. Core d449 still sends its compaction ceiling (850K at 1M,
+// llm.ts:338-351) as capacity.ceiling in managed sessions; the production config (getConfig) never sets the
+// runtime capture, and unset reads as ON. Through the real activation, IPC and command handler: the headroom
+// the status line shows reaches the limit it shows, on any route.
+const STATUS_FIGURE = /\[context: ([\d.]+)K\/([\d.]+)K tokens \((\d+)%\) \| ~([\d.]+)K before model input limit\]/
+async function statusThroughActivation(model: { providerID: string; id: string }) {
+    const h = await harness()
+    try {
+        assert.equal(h.config.compactionAuto, undefined, "the config arrives with the runtime capture unset")
+        const result = await h.start()
+        assert.equal(h.config.compactionAuto, false, "operational v2 activation captures native compaction off")
+        const f = { ...facts(), model: { ...facts().model, ...model }, apiModelID: model.id,
+            capacity: { ...facts().capacity, context: 1_000_000, input: 1_000_000, output: 128_000, auto: false, ceiling: 850_000 } }
+        assert.equal(await h.core.drive.enroll(f as never), true)
+        await h.core.drive.preRender(f as never)
+        // The preparation publishes its bound facts at `prepared`, as the A3 fixture's first request does.
+        await h.core.drive.prepared({ sessionID: SESSION, assistantMessageID: "msg_invoker" as never, attempt: 0,
+            revision: h.core.drive.snapshot().revision, boundary: f.model as never, request: { system: [], messages: [], tools: [] } as never })
+        const state = result.services!.getState(SESSION)!
+        assert.equal(state.contextAwareness.usableCapacity, 850_000, "Core's compaction ceiling is bound as usable capacity")
+        assert.equal(state.modelInputLimit, 1_000_000)
+        state.nextRequestEstimate = null
+        state.contextAwareness.lastTokenCount = 240_000
+        state.contextAwareness.lastTokenCountProvenance = "measured"
+        state.contextAwareness.lastUsagePct = 24
+        const response = await h.fetch(new Request(`${result.ipc!.url}/command`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${result.ipc!.token}` },
+            body: JSON.stringify({ command: "context-status", args: [], sessionId: SESSION, shellSource: "tool",
+                messageID: "msg_invoker", invokerCallId: "call_invoker" }),
+        }))
+        assert.equal(response.status, 200)
+        const message: string = (await response.json()).message
+        const match = STATUS_FIGURE.exec(message)
+        assert.ok(match, message)
+        return { used: Number(match[1]), limit: Number(match[2]), headroom: Number(match[4]), message,
+            // What execute/queue-result (tool context) and the overflow directive compute from the same config object.
+            boundary: getEffectiveInputBoundary(state, h.config), display: getDisplayCeiling(state),
+            // The identical state under the unset capture: the pre-fix value, the discriminator for this test.
+            unset: getEffectiveInputBoundary(state, { ...h.config, compactionAuto: undefined }),
+            unsetStatus: formatContextFigure(state, { ...h.config, compactionAuto: undefined }) }
+    } finally {
+        await h.dispose()
+    }
+}
+
+test("CP-ctx-074 §2.8: the production loader leaves the native-compaction capture unset", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "icm-compaction-off-"))
+    try {
+        const config = getConfig({ directory, client: { notifications: { toast: async () => {} } }, readHostPermissions: false })
+        assert.equal(config.compactionAuto, undefined, "only v2 activation decides it")
+    } finally {
+        await rm(directory, { recursive: true, force: true })
+    }
+})
+
+for (const model of [{ providerID: "anthropic", id: "claude-opus-5-5" }, { providerID: "opencode-go", id: "glm-5.3-flash" }])
+    test(`CP-ctx-074 §2.8: with Core's 850K compaction ceiling, status headroom reaches the shown limit (${model.providerID}/${model.id})`, async () => {
+        const status = await statusThroughActivation(model)
+        assert.equal(status.limit, 1000)
+        assert.equal(status.used + status.headroom, status.limit, status.message)
+        assert.equal(status.headroom, 760)
+        assert.equal(status.boundary, 1_000_000, "tool and directive boundaries use the same compaction-off arithmetic")
+        assert.equal(status.boundary, status.display)
+        // Before this capture: the same state reported Core's compaction ceiling as the input limit's headroom.
+        assert.equal(status.unset, 850_000)
+        assert.match(status.unsetStatus, /240\.0K\/1000\.0K tokens \(24%\) \| ~610\.0K before model input limit\]/)
+    })
