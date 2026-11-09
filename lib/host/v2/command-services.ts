@@ -197,6 +197,9 @@ export function createIcmV2CommandServices(options: {
                                           ...(proof.callID ? { callID: proof.callID } : {}),
                                           epoch,
                                           used,
+                                          // A7-02: written with the record, as v1's candidate saves its
+                                          // phase diagnostic before the live install (R4's evidence).
+                                          phaseOpen: true as const,
                                       },
                                   }
                                 : {
@@ -270,13 +273,18 @@ export function createIcmV2CommandServices(options: {
         async readMessages(id, check) {
             check?.()
             const entry = slotFor(id)
+            // CP-ctx-074 §2.6: an operator/command policy read uses the session's last serving model
+            // or, before any preparation in this process, the newest assistant row's model. That is
+            // readPolicyView's own selector when no explicit boundary is passed. An explicit boundary
+            // would also be published as the session's, so the next tool read would inherit it (A7-01).
+            // Neutral `latest` stays with normalization and author proof, which need it.
             const view = await readPolicyView(
                 context,
                 id as Session.ID,
                 entry,
                 config,
                 logger.forSession(id),
-                "latest",
+                undefined,
                 check ? () => { check(); return true } : undefined,
             )
             check?.()
