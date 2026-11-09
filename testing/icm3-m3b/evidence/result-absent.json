@@ -680,18 +680,18 @@
             "blockLabelHighWater": 0,
             "accumulationAnchor": 918383,
             "compactionProcessedSeq": null,
-            "writerSessionID": "ses_e41e55069ffeFYSbJKpoXziKE2",
+            "writerSessionID": "ses_e41d40d87ffe723DkEOGta0SVf",
             "normalizationsAdoptedThrough": 0,
             "labelTemplateBase": 4,
             "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
             "readingBinding": {
               "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
               "binding": {
-                "sessionId": "ses_e41e55069ffeFYSbJKpoXziKE2",
+                "sessionId": "ses_e41d40d87ffe723DkEOGta0SVf",
                 "reading": {
-                  "messageId": "msg_1be1ab3af001LZv6m9jmy4u26P",
-                  "timeCreated": 1794190783428,
-                  "stepFinishPartId": "msg_1be1ab3af001LZv6m9jmy4u26P#usage"
+                  "messageId": "msg_1be2bfcda001SSrTzpz7hjolNf",
+                  "timeCreated": 1794191916283,
+                  "stepFinishPartId": "msg_1be2bfcda001SSrTzpz7hjolNf#usage"
                 },
                 "identity": {
                   "providerId": "anthropic",
@@ -771,18 +771,18 @@
             "blockLabelHighWater": 0,
             "accumulationAnchor": 918383,
             "compactionProcessedSeq": null,
-            "writerSessionID": "ses_e41e55069ffeFYSbJKpoXziKE2",
+            "writerSessionID": "ses_e41d40d87ffe723DkEOGta0SVf",
             "normalizationsAdoptedThrough": 0,
             "labelTemplateBase": 4,
             "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
             "readingBinding": {
               "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
               "binding": {
-                "sessionId": "ses_e41e55069ffeFYSbJKpoXziKE2",
+                "sessionId": "ses_e41d40d87ffe723DkEOGta0SVf",
                 "reading": {
-                  "messageId": "msg_1be1ab3af001LZv6m9jmy4u26P",
-                  "timeCreated": 1794190783428,
-                  "stepFinishPartId": "msg_1be1ab3af001LZv6m9jmy4u26P#usage"
+                  "messageId": "msg_1be2bfcda001SSrTzpz7hjolNf",
+                  "timeCreated": 1794191916283,
+                  "stepFinishPartId": "msg_1be2bfcda001SSrTzpz7hjolNf#usage"
                 },
                 "identity": {
                   "providerId": "anthropic",
