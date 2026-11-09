@@ -1,5 +1,5 @@
 // Author: Partner-Opus 2026-11-08T19:36-06:00
-// Edited by: Partner-Opus 2026-11-08T21:21-06:00 - review M3D-08: stored and read-back D equal v1's own, with a D != O case
+// Edited by: Associate-Opus (ses_e4058fb7fffeeU7gba4KIKLJ0K) 2026-11-09T04:05-06:00 - D compared with the fixture sidecar's own records; S14-S16 v6 conversion checks
 // M3d (CP-ctx-074 §2.15, T-IMPORT): the supported version window. Every FX1 fixture (v1 rows and a
 // sidecar written by its pin's own v1 writer: d2d3d133, 54e39f49, 92e6c4f4, plus the v3 file) is
 // projected by the REAL host importer (FX2, committed v2 files), extracted, dry-run and applied
@@ -159,10 +159,23 @@ for (const { dir, label: host } of HOSTS) describe(`M3d supported window: FX1 fi
 
             // Item 7 / R-78 (review M3D-08): each exact record's stored D is v1's own removableMessageIds,
             // as direct runs and on readback, never its O. Presentation alone cannot tell them apart.
+            // "v1's own" is the fixture sidecar the pin wrote (a historical v6 record's inner record),
+            // never the packet the converter produced from it.
             const seqOf = new Map(view.rows.map((row) => [row.id as string, row.seq]))
+            const sidecarRecords: any[] = v1.sidecar === null ? [] : (JSON.parse(v1.sidecar).graph?.records ?? [])
+            const v1Own = new Map(sidecarRecords
+                .map((record) => (record.kind === "recorded-v6-exact-compress" ? record.record : record))
+                .filter((record) => record.kind === "exact-compress")
+                .map((record) => [record.createdBlockId as number, record]))
             const v1Exact = ((packet.graph as any)?.records ?? []).filter((record: any) => record.kind === "exact-compress")
+            assert.ok(!((packet.graph as any)?.records ?? []).some((record: any) => record.kind === "recorded-v6-exact-compress"),
+                `${name}: the packet carries no frozen v6 record`)
             for (const record of v1Exact) {
-                const removable = (record.removableMessageIds as string[]).map((id) => alias.get(id) ?? id)
+                const own = v1Own.get(record.createdBlockId)
+                assert.ok(own, `${name}: b${record.createdBlockId} is one of v1's own exact records`)
+                assert.deepEqual(record.removableMessageIds, own.removableMessageIds,
+                    `${name}: b${record.createdBlockId} travels with v1's own D`)
+                const removable = (own.removableMessageIds as string[]).map((id) => alias.get(id) ?? id)
                 const directSeqs = new Set(removable.map((id) => seqOf.get(id)!))
                 const runs: [number, number][] = []
                 let run: [number, number] | undefined
@@ -186,6 +199,39 @@ for (const { dir, label: host } of HOSTS) describe(`M3d supported window: FX1 fi
                 const consuming = v1Exact.filter((record: any) =>
                     record.omittedMessageIds.length !== record.removableMessageIds.length)
                 assert.ok(consuming.length > 0, `${name}: some block has D != O`)
+            }
+            // Historical v6 records (S14-S16): every one v1 still presents is converted, none dropped,
+            // and one converted v6 block discriminates D from O (b2 replaces b1: D strictly inside O).
+            const historical = sidecarRecords.filter((record) => record.kind === "recorded-v6-exact-compress")
+            if (name.startsWith("v6-")) {
+                assert.equal(historical.length, 3, `${name}: the pin kept three frozen v6 records`)
+                for (const wrapper of historical)
+                    assert.ok(v1Exact.some((record: any) => record.createdBlockId === wrapper.record.createdBlockId),
+                        `${name}: v6 b${wrapper.record.createdBlockId} is converted, not dropped`)
+                const discriminating = historical.filter((wrapper) =>
+                    wrapper.record.omittedMessageIds.length !== wrapper.record.removableMessageIds.length)
+                assert.deepEqual(discriminating.map((wrapper) => wrapper.record.createdBlockId), [2], `${name}: v6 b2 has D != O`)
+                assert.equal(report.residuals.find((item) => item.code === "historical-v6-converted")?.count, 3,
+                    `${name}: the report counts the converted v6 records`)
+            } else assert.equal(historical.length, 0)
+            if (name.startsWith("v6-preserve.")) {
+                // The frozen b1 retains its held message on configured-protection evidence: the record
+                // keeps v1's retained parent, carries no configured-protection entry, and the held
+                // message is shown (above: omitted rows equal v1's) with its held output raw.
+                const own = v1Own.get(1)!, converted = v1Exact.find((record: any) => record.createdBlockId === 1)
+                assert.deepEqual(own.preserveEvidence.map((e: any) => e.reason), ["configured-protection"])
+                assert.deepEqual(converted.retainedMessageIds, own.retainedMessageIds, `${name}: b1 keeps v1's retained parent`)
+                assert.deepEqual(converted.preserveEvidence, [], `${name}: no configured-protection entry travels`)
+                const held = own.preserveEvidence[0]
+                assert.ok(!expected.has(held.parentMessageId), `${name}: the held message is shown, as in v1`)
+                assert.equal(forms[held.callId], undefined, `${name}: the held output keeps no managed form (raw, as in v1)`)
+                assert.equal(report.residuals.find((item) => item.code === "v6-configured-protection-evidence")?.count, 1)
+                assert.equal(report.residuals.find((item) => item.code === "v6-induced-outputs")?.count, 1)
+                // b3's authored preserve travels as is, and reads back with its retained parent.
+                const b3 = v1Exact.find((record: any) => record.createdBlockId === 3)
+                assert.deepEqual(b3.preserveEvidence, v1Own.get(3)!.preserveEvidence)
+                const readB3 = history.graph.records.find((item: any) => item.kind === "exact-compress" && item.createdBlockId === 3) as any
+                assert.deepEqual(readB3.retainedMessageIds, v1Own.get(3)!.retainedMessageIds, `${name}: b3 reads back v1's retained parent`)
             }
         })
 })
