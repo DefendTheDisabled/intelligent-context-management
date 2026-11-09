@@ -496,7 +496,11 @@ test("T-077 recovery retires the fallback head and its masked token predecessor"
     )
 })
 
-test("T-077 stale ready batch is discarded and recomputed, never rebased", async () => {
+// acrecon (2026-11-09): a ready batch made stale only by a state-only commit is rebased, not recomputed. No plan
+// input lives in ICM's state blob: a plan is a function of the records, their target rows and the selection
+// (counter, render suppression), and a selection change raises the generation, which drops the plan. A record
+// change after the plan's read still drops it and re-plans (tests/host-v2-acrecon.test.ts AC-4).
+test("T-077 a ready batch staled only by a state-only commit is rebased and lands", async () => {
     const f = await fixture()
     await f.pre()
     await f.drain()
@@ -513,8 +517,7 @@ test("T-077 stale ready batch is discarded and recomputed, never rebased", async
         true,
     )
     await f.pre()
-    assert.equal((await f.live()).length, 0)
-    assert.equal(f.driver.status(SESSION).pending, true)
+    assert.equal((await f.live()).length, 1)
     await f.drain()
     await f.quiesce()
     assert.equal((await f.live()).length, 1)
