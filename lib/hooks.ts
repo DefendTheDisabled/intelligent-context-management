@@ -1006,10 +1006,12 @@ function observeOrdinaryCurrency(
 /** Pure rendering of ICM's system-prompt text, used by v2's context hook
  * (`host/v2/request-driver.ts`) and the cold-failure fallback (`host/v2/assembly.ts`).
  * It performs no sidecar restore or model-limit hydration; v1's system-hook wrapper
- * that did both was removed from the 3.x line. */
+ * that did both was removed from the 3.x line. `host` carries host capabilities that
+ * activation detected (CP-ctx-080 I-4: the instruction-refresh seam); omitted, none. */
 export function renderIcmSystemPrompt(
     state: SessionState,
     config: PluginConfig,
+    host: { instructionRefresh?: boolean } = {},
 ): string | undefined {
     const promptCapabilities = resolveManagementCapabilities(state, config)
     const resolvedMode = state.resolvedMode
@@ -1047,6 +1049,7 @@ export function renderIcmSystemPrompt(
             protectedDistilledOutputs: config.protectedDistilledOutputs,
             protectedCompressedBlocks: config.protectedCompressedBlocks,
         }),
+        instructionRefresh: host.instructionRefresh === true,
     }
     // anyStageTool is intentional, not execute: denying execute alone must not
     // suppress the entire management prompt (CP-036's unchanged distinction).

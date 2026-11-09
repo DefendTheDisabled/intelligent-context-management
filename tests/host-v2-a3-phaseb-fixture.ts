@@ -102,6 +102,8 @@ export async function createA3Fixture(options: {
     floorReprojectionMs?: number
     /** Cost fix S2: run the stored-row index (default: ICM_TEST_ROW_INDEX=1). */
     rowIndex?: boolean
+    /** CP-ctx-080 I-4: assembly's host-capability flag for the instruction-refresh seam (default absent). */
+    instructionRefresh?: boolean
 } = {}) {
     const model = options.model ?? facts().model
     const config = deepCloneConfig(defaultConfig), sid = options.sessionID ?? SESSION
@@ -176,7 +178,7 @@ export async function createA3Fixture(options: {
     event: { subscribe: ({ signal }: { signal: AbortSignal }) => (async function* () {
         await new Promise<void>((done) => signal.addEventListener("abort", () => done(), { once: true }))
     })() } as any }, activation, { config, logger, toast: options.toast ?? (async () => {}), isSubagent: async () => false,
-        captureWaitMs: options.captureWaitMs,
+        captureWaitMs: options.captureWaitMs, instructionRefresh: options.instructionRefresh,
         services: (getSlot) => {
             services = createIcmV2DriverServices({ context, getSlot, config, logger, ordinaryCounters,
                 floorReprojectionMs: options.floorReprojectionMs ?? 1500,

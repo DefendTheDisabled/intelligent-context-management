@@ -49,6 +49,11 @@ export interface ToolFlags {
     managedProtected?: boolean
     blocksProtected?: boolean
     bodyProtection?: boolean
+    /**
+     * CP-ctx-080 I-4 — the host carries Core's instruction-refresh seam. A HOST capability, supplied at the render
+     * site from activation's detection; `?? false`, because an omitted flag must not advertise an absent capability.
+     */
+    instructionRefresh?: boolean
 }
 
 /**
@@ -83,6 +88,7 @@ export function processConditionals(template: string, flags: ToolFlags): string 
         "notice-request-only",
         "stored-notices",
         "applied-call-placeholders",
+        "instruction-refresh",
     ] as const
     const flagMap: Record<string, boolean> = {
         "extract-distill": flags.distill,
@@ -153,6 +159,7 @@ export function processConditionals(template: string, flags: ToolFlags): string 
         "notice-request-only": !flags.noticeHistory,
         "stored-notices": flags.storedNotices ?? false,
         "applied-call-placeholders": flags.appliedCallPlaceholders === true && (flags.compress || flags.distill),
+        "instruction-refresh": flags.instructionRefresh ?? false,
     }
     let result = template
     // Strip comments: // ... //

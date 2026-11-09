@@ -14,6 +14,7 @@ import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { Activation } from "../lib/host/v2/activation"
 import { activateIcmV2Services } from "../lib/host/v2/activation-services"
 import { DAILY_LOG_DESTINATION } from "../lib/host/v2/maintenance"
+import { INSTRUCTION_REFRESH_ABSENT, INSTRUCTION_REFRESH_DESCRIPTION } from "../lib/host/v2/instruction-refresh"
 import { loadContextRuntime } from "../lib/host/v2/capability"
 import { hostToolBinding } from "../lib/host/tool-binding"
 import { currentLogRoot } from "../lib/log-root"
@@ -35,6 +36,8 @@ async function harness(
         toolFailure?: boolean
         defaultsFailure?: boolean
         deny?: boolean
+        /** CP-ctx-080: Core's `session.refreshInstructions`, present only when given. */
+        refresh?: (input: unknown) => Promise<unknown>
     } = {},
 ) {
     const config = deepCloneConfig(defaultConfig)
@@ -82,10 +85,13 @@ async function harness(
         definitions = new Map<string, any>(),
         commands = new Map<string, any>(),
         // M3a: the activation's maintenance schedule, recorded instead of sweeping the shared root.
-        maintenance: any[] = []
+        maintenance: any[] = [],
+        // CP-ctx-080 I12: operator toasts and warning log lines.
+        toasts: any[] = [],
+        warns: string[] = []
     const hooks = new Map<string, (...args: any[]) => any>()
     const defaults = new Set<Array<{ action: string; resource: string; effect: string }>>()
-    const log: any = { forSession: () => log, info() {}, debug() {}, warn() {}, error() {} }
+    const log: any = { forSession: () => log, info() {}, debug() {}, warn(message: string) { warns.push(message) }, error() {} }
     let fetcher!: (request: Request) => Promise<Response>
     const original = (globalThis as any).Bun
     ;(globalThis as any).Bun = {
@@ -124,6 +130,7 @@ async function harness(
                   },
               },
         session: {
+            ...(options.refresh ? { refreshInstructions: options.refresh } : {}),
             get: async () => ({ parentID: undefined }),
             synthetic: async () => ({ id: "msg_notice" }),
             hook: async (name: string, callback: any) => {
@@ -249,7 +256,9 @@ async function harness(
             logger: log,
             cli: "owned-v2-cli.js",
             shim: "owned-bin",
-            toast: async () => {},
+            toast: async (body) => {
+                toasts.push(body)
+            },
             reportInactive: async (text) => {
                 reports.push(text)
             },
@@ -273,6 +282,8 @@ async function harness(
         definitions,
         commands,
         maintenance,
+        toasts,
+        warns,
         defaults,
         hooks,
         logger: log,
@@ -1103,5 +1114,56 @@ test("C-33 reset carrier: the registered execute.after hook appends v1's method 
         assert.equal(closed.result.content.length, 1, "a closed activation appends nothing")
     } finally {
         await h.dispose()
+    }
+})
+
+test("CP-ctx-080 I12: an operational activation on an ACF host without the refresh seam reports it once, with its drawback; the argument is absent", async () => {
+    const h = await harness()
+    try {
+        await h.start()
+        await new Promise((done) => setImmediate(done))
+        assert.equal(h.warns.filter((text) => text === INSTRUCTION_REFRESH_ABSENT).length, 1)
+        assert.match(INSTRUCTION_REFRESH_ABSENT, /Without this OpenCode patch, instruction changes keep arriving as separate updates and agents cannot consolidate them\.$/)
+        assert.deepEqual(h.toasts.filter((body) => body.message === INSTRUCTION_REFRESH_ABSENT), [{ title: "ICM", message: INSTRUCTION_REFRESH_ABSENT, variant: "warning" }])
+        assert.equal(h.definitions.get("execute-management").input.shape.refreshInstructions, undefined)
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("CP-ctx-080 I12 control: with the seam there is no report and the registered execute-management carries the argument", async () => {
+    const h = await harness({ refresh: async () => ({ status: "unchanged" }) })
+    try {
+        await h.start()
+        await new Promise((done) => setImmediate(done))
+        assert.equal(h.warns.includes(INSTRUCTION_REFRESH_ABSENT), false)
+        assert.equal(h.toasts.some((body) => body.message === INSTRUCTION_REFRESH_ABSENT), false)
+        const argument = h.definitions.get("execute-management").input.shape.refreshInstructions
+        assert.equal(argument?.description, INSTRUCTION_REFRESH_DESCRIPTION)
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("CP-ctx-080 I12: no absent-seam report for a missing, incompatible, failed or disabled activation", async () => {
+    for (const options of [{ absent: true }, { incompatible: true }, { lazyFailure: true }, { toolFailure: true }]) {
+        const h = await harness(options)
+        try {
+            await h.start().catch(() => {})
+            await new Promise((done) => setImmediate(done))
+            assert.equal(h.warns.includes(INSTRUCTION_REFRESH_ABSENT), false, JSON.stringify(options))
+            assert.equal(h.toasts.some((body) => body.message === INSTRUCTION_REFRESH_ABSENT), false, JSON.stringify(options))
+        } finally {
+            await h.dispose()
+        }
+    }
+    const off = await harness()
+    off.config.enabled = false
+    off.ctx.context.register = async () => ({ dispose: async () => {} })
+    try {
+        await off.start()
+        assert.equal(off.warns.includes(INSTRUCTION_REFRESH_ABSENT), false)
+    } finally {
+        await off.dispose()
     }
 })

@@ -76,6 +76,8 @@ export async function assembleIcmV2Driver(
         loadRuntime?: typeof loadContextRuntime
         /** Test seam for the request driver's ICM_CAPTURE_WAIT_MS. */
         captureWaitMs?: number
+        /** CP-ctx-080 I-4: activation detected the host's instruction-refresh seam; omitted, absent. */
+        instructionRefresh?: boolean
     },
 ) {
     if (!options.config.enabled) return undefined
@@ -120,7 +122,7 @@ export async function assembleIcmV2Driver(
         return activation.track(job)
     }
     const driver = createIcmV2RequestDriver({
-        config, logger, getSlot, warn, captureWaitMs: options.captureWaitMs,
+        config, logger, getSlot, warn, captureWaitMs: options.captureWaitMs, instructionRefresh: options.instructionRefresh,
         prepareSkipped: (id) => owner.prepareSkipped(id),
         beginContext: (event) => services.beginContext?.(event),
         storedRows: (id, ids) => context.bodies(id, ids as readonly SessionMessage.ID[], { presented: false }),
@@ -263,7 +265,7 @@ export async function assembleIcmV2Driver(
                         servingModel: { providerID: event.model.providerID, modelID: event.model.id } })
                     observeManagementTools(event, fallback, config)
                     resolveRequestMode(fallback, config)
-                    const text = renderIcmSystemPrompt(fallback, config)
+                    const text = renderIcmSystemPrompt(fallback, config, { instructionRefresh: options.instructionRefresh })
                     if (text !== undefined) event.system.push({ type: "text", text })
                     return
                 }
