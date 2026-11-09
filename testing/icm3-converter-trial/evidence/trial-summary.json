@@ -1,0 +1,1292 @@
+{
+ "schema": "icm3-converter-trial-summary-v1",
+ "at": "2026-11-09T08:55:06.569Z",
+ "host": "2e71d6f82affeae1a5ea04b6169c92b2ed7e533f",
+ "oraclePin": "92e6c4f4",
+ "icm": "common 23c6846d (product code; instruments on agent/icm3-trial)",
+ "window": {
+  "days": 28,
+  "sidecars": 3686,
+  "managed": 642,
+  "legacyFloorSidecars": 0,
+  "historicalV6Sidecars": 1,
+  "regionSidecars": 15,
+  "notSettledCensus": {
+   "withIncomplete": 23,
+   "incomplete": 23,
+   "incompleteNotLast": 15,
+   "targeted": 10,
+   "sessionsRefused": 10,
+   "errors": {
+    "none": 23
+   }
+  }
+ },
+ "totals": {
+  "sessions": 20,
+  "copyBytes": 1199184944,
+  "tier1DryRunClean": 17,
+  "tier1Applied": 17,
+  "tier1AllChecksPass": 17,
+  "refused": [
+   {
+    "session": "ses_ec8115edbffePJ6GJEVXMU9DYf",
+    "code": "core-rejected"
+   },
+   {
+    "session": "ses_edb76369affezm4ngBhy0kP8lh",
+    "code": "core-rejected"
+   },
+   {
+    "session": "ses_f86810f72fferoiCno9TD1GL4z",
+    "code": "historical-v6-record"
+   }
+  ],
+  "nativeApplied": 17,
+  "nativeAllChecksPass": 20,
+  "compared": {
+   "labels": 2342,
+   "v1Unlabelled": 25,
+   "omitted": 19984,
+   "activeBlocks": 124,
+   "receiptNotes": 1544,
+   "managedForms": 243,
+   "regionRevisionKeys": 32,
+   "exactRecords": 535,
+   "readingBindingsCarried": 16
+  },
+  "residuals": {
+   "regions-not-placeable": 0,
+   "reading-binding-not-carried": 0,
+   "floor-summary-shown": 0
+  },
+  "byDesign": {
+   "receipt-labels": 1544,
+   "receipt-notes": 1494,
+   "receipt-references": 22,
+   "withholding-recomputed": 6
+  }
+ },
+ "migration": {
+  "first": {
+   "status": "completed",
+   "ms": 12635
+  },
+  "second": {
+   "status": "completed",
+   "unchanged": true
+  }
+ },
+ "sessions": [
+  {
+   "session": "ses_e47140624ffe2vsR2VH6L1rO17",
+   "child": true,
+   "agent": "acf-explorer",
+   "messages": 99,
+   "parts": 318,
+   "sidecar": true,
+   "copyBytes": 1289349,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 99,
+    "omitted": 0,
+    "activeBlocks": 0,
+    "receipts": 0,
+    "managedForms": 0,
+    "regions": {
+     "packetRegions": 0,
+     "importedRegions": 0,
+     "lostRevisions": 0
+    },
+    "exactRecords": 0,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 0,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 99,
+     "v1Unlabelled": 0,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 0,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 650074,
+     "requestTokens": 286177
+    },
+    "checksFailed": []
+   },
+   "residuals": []
+  },
+  {
+   "session": "ses_e51e2e39bffeUsnCofAu2gwzgp",
+   "child": false,
+   "agent": "principal-opus",
+   "messages": 2,
+   "parts": 5,
+   "sidecar": false,
+   "copyBytes": 2858,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 2,
+    "omitted": 0,
+    "activeBlocks": 0,
+    "receipts": 0,
+    "managedForms": 0,
+    "regions": {
+     "packetRegions": 0,
+     "importedRegions": 0,
+     "lostRevisions": 0
+    },
+    "exactRecords": 0,
+    "readingBinding": false
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 0,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 2,
+     "v1Unlabelled": 0,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 0,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 34088,
+     "requestTokens": 11038
+    },
+    "checksFailed": []
+   },
+   "residuals": []
+  },
+  {
+   "session": "ses_e61d3d12affe5d7hlR97ntw3W1",
+   "child": false,
+   "agent": "principal-gpt",
+   "messages": 7,
+   "parts": 21,
+   "sidecar": true,
+   "copyBytes": 179365,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 7,
+    "omitted": 0,
+    "activeBlocks": 0,
+    "receipts": 0,
+    "managedForms": 0,
+    "regions": {
+     "packetRegions": 0,
+     "importedRegions": 0,
+     "lostRevisions": 0
+    },
+    "exactRecords": 0,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 0,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 7,
+     "v1Unlabelled": 0,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 0,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 183366,
+     "requestTokens": 66079
+    },
+    "checksFailed": []
+   },
+   "residuals": []
+  },
+  {
+   "session": "ses_e681f8caeffe6BhJtQ19jgMe0a",
+   "child": false,
+   "agent": "principal-gpt",
+   "messages": 234,
+   "parts": 1618,
+   "sidecar": true,
+   "copyBytes": 11441418,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 217,
+    "omitted": 110,
+    "activeBlocks": 7,
+    "receipts": 17,
+    "managedForms": 77,
+    "regions": {
+     "packetRegions": 0,
+     "importedRegions": 0,
+     "lostRevisions": 0
+    },
+    "exactRecords": 7,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 17,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 106,
+     "v1Unlabelled": 1,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 7,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 1266793,
+     "requestTokens": 489156
+    },
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 17
+    },
+    {
+     "code": "receipt-notes",
+     "kind": "by-design",
+     "count": 17
+    }
+   ]
+  },
+  {
+   "session": "ses_e6c50bab7ffeL7sxS4kU871lwO",
+   "child": true,
+   "agent": "partner-gpt",
+   "messages": 2595,
+   "parts": 16885,
+   "sidecar": true,
+   "copyBytes": 151488779,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 2271,
+    "omitted": 2194,
+    "activeBlocks": 3,
+    "receipts": 324,
+    "managedForms": 0,
+    "regions": {
+     "packetRegions": 11,
+     "importedRegions": 11,
+     "lostRevisions": 0
+    },
+    "exactRecords": 188,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 324,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 77,
+     "v1Unlabelled": 0,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 3,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 1291671,
+     "requestTokens": 504348
+    },
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 324
+    },
+    {
+     "code": "receipt-notes",
+     "kind": "by-design",
+     "count": 324
+    },
+    {
+     "code": "receipt-references",
+     "kind": "by-design",
+     "count": 1
+    }
+   ]
+  },
+  {
+   "session": "ses_e8ce81c45ffeUFYX0zzBWEdfig",
+   "child": true,
+   "agent": "partner-gpt",
+   "messages": 105,
+   "parts": 647,
+   "sidecar": true,
+   "copyBytes": 6304622,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 99,
+    "omitted": 0,
+    "activeBlocks": 0,
+    "receipts": 6,
+    "managedForms": 7,
+    "regions": {
+     "packetRegions": 0,
+     "importedRegions": 0,
+     "lostRevisions": 0
+    },
+    "exactRecords": 0,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 6,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 94,
+     "v1Unlabelled": 5,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 0,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 1558436,
+     "requestTokens": 676036
+    },
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 6
+    },
+    {
+     "code": "withholding-recomputed",
+     "kind": "by-design",
+     "count": 5
+    },
+    {
+     "code": "receipt-notes",
+     "kind": "by-design",
+     "count": 6
+    }
+   ]
+  },
+  {
+   "session": "ses_e8e39c76cffekR0xcNms0igpSN",
+   "child": false,
+   "agent": "principal-opus",
+   "messages": 4771,
+   "parts": 12821,
+   "sidecar": true,
+   "copyBytes": 58838796,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 4606,
+    "omitted": 4349,
+    "activeBlocks": 13,
+    "receipts": 165,
+    "managedForms": 4,
+    "regions": {
+     "packetRegions": 0,
+     "importedRegions": 0,
+     "lostRevisions": 0
+    },
+    "exactRecords": 78,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 165,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 252,
+     "v1Unlabelled": 5,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 13,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 674287,
+     "requestTokens": 288746
+    },
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 165
+    },
+    {
+     "code": "receipt-notes",
+     "kind": "by-design",
+     "count": 165
+    }
+   ]
+  },
+  {
+   "session": "ses_e8ff4078bffejwjt3QhogWFjMu",
+   "child": true,
+   "agent": "state-manager",
+   "messages": 717,
+   "parts": 5996,
+   "sidecar": true,
+   "copyBytes": 99020706,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 647,
+    "omitted": 611,
+    "activeBlocks": 1,
+    "receipts": 70,
+    "managedForms": 52,
+    "regions": {
+     "packetRegions": 0,
+     "importedRegions": 0,
+     "lostRevisions": 0
+    },
+    "exactRecords": 29,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 70,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 36,
+     "v1Unlabelled": 0,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 1,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 1348209,
+     "requestTokens": 556217
+    },
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 70
+    },
+    {
+     "code": "receipt-notes",
+     "kind": "by-design",
+     "count": 70
+    }
+   ]
+  },
+  {
+   "session": "ses_e9fdcfe14ffeRfmKXjTbRXPevC",
+   "child": false,
+   "agent": "principal-opus",
+   "messages": 5039,
+   "parts": 12810,
+   "sidecar": true,
+   "copyBytes": 98465696,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 4984,
+    "omitted": 4729,
+    "activeBlocks": 25,
+    "receipts": 55,
+    "managedForms": 0,
+    "regions": {
+     "packetRegions": 0,
+     "importedRegions": 0,
+     "lostRevisions": 0
+    },
+    "exactRecords": 29,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 55,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 253,
+     "v1Unlabelled": 2,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 25,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 900515,
+     "requestTokens": 393768
+    },
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 55
+    },
+    {
+     "code": "receipt-notes",
+     "kind": "by-design",
+     "count": 55
+    }
+   ]
+  },
+  {
+   "session": "ses_ea35251ebffegKFFkgLtcyHuuo",
+   "child": true,
+   "agent": "partner-gpt",
+   "messages": 162,
+   "parts": 875,
+   "sidecar": true,
+   "copyBytes": 7907862,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 146,
+    "omitted": 9,
+    "activeBlocks": 1,
+    "receipts": 16,
+    "managedForms": 40,
+    "regions": {
+     "packetRegions": 1,
+     "importedRegions": 1,
+     "lostRevisions": 0
+    },
+    "exactRecords": 1,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 16,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 131,
+     "v1Unlabelled": 6,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 1,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 1295770,
+     "requestTokens": 540450
+    },
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 16
+    },
+    {
+     "code": "receipt-notes",
+     "kind": "by-design",
+     "count": 16
+    }
+   ]
+  },
+  {
+   "session": "ses_eb41a165cffeMId6pJGoHxwnEv",
+   "child": true,
+   "agent": "partner-gpt",
+   "messages": 2700,
+   "parts": 17279,
+   "sidecar": true,
+   "copyBytes": 193092522,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 2454,
+    "omitted": 2344,
+    "activeBlocks": 11,
+    "receipts": 246,
+    "managedForms": 14,
+    "regions": {
+     "packetRegions": 19,
+     "importedRegions": 19,
+     "lostRevisions": 0
+    },
+    "exactRecords": 107,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 246,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 109,
+     "v1Unlabelled": 1,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 11,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 877183,
+     "requestTokens": 410324
+    },
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 246
+    },
+    {
+     "code": "receipt-notes",
+     "kind": "by-design",
+     "count": 246
+    }
+   ]
+  },
+  {
+   "session": "ses_ec28d1382ffeN3sb77GaSJSP39",
+   "child": true,
+   "agent": "associate-glm",
+   "messages": 28,
+   "parts": 86,
+   "sidecar": true,
+   "copyBytes": 4008150,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 28,
+    "omitted": 0,
+    "activeBlocks": 0,
+    "receipts": 0,
+    "managedForms": 0,
+    "regions": {
+     "packetRegions": 0,
+     "importedRegions": 0,
+     "lostRevisions": 0
+    },
+    "exactRecords": 0,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 0,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 27,
+     "v1Unlabelled": 1,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 0,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 720401,
+     "requestTokens": 274351
+    },
+    "checksFailed": []
+   },
+   "residuals": []
+  },
+  {
+   "session": "ses_ec8115edbffePJ6GJEVXMU9DYf",
+   "child": false,
+   "agent": "partner-gpt",
+   "messages": 1181,
+   "parts": 9625,
+   "sidecar": true,
+   "copyBytes": 204178816,
+   "tier1": {
+    "dryRun": "refused",
+    "refusal": "core-rejected",
+    "apply": "not-run",
+    "checks": 1,
+    "checksFailed": [],
+    "labels": null,
+    "omitted": null,
+    "activeBlocks": null,
+    "receipts": null,
+    "managedForms": null,
+    "regions": null,
+    "exactRecords": null,
+    "readingBinding": null
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 102,
+    "packetEqualsTier1": true,
+    "dryRun": "REFUSED",
+    "refusal": "core-rejected",
+    "apply": null,
+    "reimport": null,
+    "probe": null,
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 102
+    },
+    {
+     "code": "receipt-notes",
+     "kind": "by-design",
+     "count": 102
+    },
+    {
+     "code": "receipt-references",
+     "kind": "by-design",
+     "count": 4
+    }
+   ]
+  },
+  {
+   "session": "ses_ec989de8cffe7GDnPcBjUmf84T",
+   "child": true,
+   "agent": "associate-deep",
+   "messages": 65,
+   "parts": 328,
+   "sidecar": true,
+   "copyBytes": 4808468,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 63,
+    "omitted": 28,
+    "activeBlocks": 1,
+    "receipts": 2,
+    "managedForms": 0,
+    "regions": {
+     "packetRegions": 0,
+     "importedRegions": 0,
+     "lostRevisions": 0
+    },
+    "exactRecords": 1,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 2,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 35,
+     "v1Unlabelled": 0,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 1,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 741719,
+     "requestTokens": 298019
+    },
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 2
+    },
+    {
+     "code": "receipt-notes",
+     "kind": "by-design",
+     "count": 2
+    }
+   ]
+  },
+  {
+   "session": "ses_ec9b65884ffeVPuVwtABDtmciI",
+   "child": false,
+   "agent": "principal-opus",
+   "messages": 4116,
+   "parts": 10934,
+   "sidecar": true,
+   "copyBytes": 97080176,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 4017,
+    "omitted": 3351,
+    "activeBlocks": 38,
+    "receipts": 99,
+    "managedForms": 47,
+    "regions": {
+     "packetRegions": 0,
+     "importedRegions": 0,
+     "lostRevisions": 0
+    },
+    "exactRecords": 39,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 99,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 662,
+     "v1Unlabelled": 4,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 38,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 1878923,
+     "requestTokens": 802769
+    },
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 99
+    },
+    {
+     "code": "receipt-notes",
+     "kind": "by-design",
+     "count": 99
+    }
+   ]
+  },
+  {
+   "session": "ses_ed0ce56eeffe9s7A3Z4BLO3Tzn",
+   "child": true,
+   "agent": "associate-fable",
+   "messages": 680,
+   "parts": 2289,
+   "sidecar": true,
+   "copyBytes": 11793380,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 672,
+    "omitted": 429,
+    "activeBlocks": 4,
+    "receipts": 8,
+    "managedForms": 0,
+    "regions": {
+     "packetRegions": 0,
+     "importedRegions": 0,
+     "lostRevisions": 0
+    },
+    "exactRecords": 4,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 8,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 243,
+     "v1Unlabelled": 0,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 4,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 1419223,
+     "requestTokens": 660599
+    },
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 8
+    },
+    {
+     "code": "receipt-notes",
+     "kind": "by-design",
+     "count": 8
+    }
+   ]
+  },
+  {
+   "session": "ses_ed0ce571effekaCt7I8H6rUfpH",
+   "child": true,
+   "agent": "assistant-sonnet",
+   "messages": 1569,
+   "parts": 6605,
+   "sidecar": true,
+   "copyBytes": 43777129,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 1538,
+    "omitted": 1359,
+    "activeBlocks": 15,
+    "receipts": 31,
+    "managedForms": 0,
+    "regions": {
+     "packetRegions": 0,
+     "importedRegions": 0,
+     "lostRevisions": 0
+    },
+    "exactRecords": 15,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 31,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 179,
+     "v1Unlabelled": 0,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 15,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 1058324,
+     "requestTokens": 475071
+    },
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 31
+    },
+    {
+     "code": "receipt-notes",
+     "kind": "by-design",
+     "count": 31
+    }
+   ]
+  },
+  {
+   "session": "ses_ed3a60ec2ffe58QcdYCb18q0fk",
+   "child": true,
+   "agent": "partner-gpt",
+   "messages": 605,
+   "parts": 3807,
+   "sidecar": true,
+   "copyBytes": 35091491,
+   "tier1": {
+    "dryRun": "dry-run",
+    "refusal": null,
+    "apply": "applied",
+    "checks": 10,
+    "checksFailed": [],
+    "labels": 501,
+    "omitted": 471,
+    "activeBlocks": 5,
+    "receipts": 104,
+    "managedForms": 2,
+    "regions": {
+     "packetRegions": 1,
+     "importedRegions": 1,
+     "lostRevisions": 0
+    },
+    "exactRecords": 37,
+    "readingBinding": true
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 104,
+    "packetEqualsTier1": true,
+    "dryRun": "DRY RUN",
+    "refusal": null,
+    "apply": "APPLIED",
+    "reimport": "not-empty",
+    "probe": {
+     "labelled": 30,
+     "v1Unlabelled": 0,
+     "missing": 0,
+     "gained": 0,
+     "omittedShown": 0,
+     "blocks": 5,
+     "blockDiff": 0,
+     "newRowIsV1LastPlusOne": true,
+     "receiptLeaks": 0,
+     "leakControl": true,
+     "requestBytes": 320296,
+     "requestTokens": 140365
+    },
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 104
+    },
+    {
+     "code": "receipt-notes",
+     "kind": "by-design",
+     "count": 104
+    },
+    {
+     "code": "receipt-references",
+     "kind": "by-design",
+     "count": 5
+    }
+   ]
+  },
+  {
+   "session": "ses_edb76369affezm4ngBhy0kP8lh",
+   "child": true,
+   "agent": "partner-gpt",
+   "messages": 2448,
+   "parts": 13435,
+   "sidecar": true,
+   "copyBytes": 105011274,
+   "tier1": {
+    "dryRun": "refused",
+    "refusal": "core-rejected",
+    "apply": "not-run",
+    "checks": 1,
+    "checksFailed": [],
+    "labels": null,
+    "omitted": null,
+    "activeBlocks": null,
+    "receipts": null,
+    "managedForms": null,
+    "regions": null,
+    "exactRecords": null,
+    "readingBinding": null
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 249,
+    "packetEqualsTier1": true,
+    "dryRun": "REFUSED",
+    "refusal": "core-rejected",
+    "apply": null,
+    "reimport": null,
+    "probe": null,
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 249
+    },
+    {
+     "code": "withholding-recomputed",
+     "kind": "by-design",
+     "count": 1
+    },
+    {
+     "code": "receipt-notes",
+     "kind": "by-design",
+     "count": 249
+    },
+    {
+     "code": "receipt-references",
+     "kind": "by-design",
+     "count": 12
+    }
+   ]
+  },
+  {
+   "session": "ses_f86810f72fferoiCno9TD1GL4z",
+   "child": false,
+   "agent": "principal-opus",
+   "messages": 2488,
+   "parts": 8862,
+   "sidecar": true,
+   "copyBytes": 65404087,
+   "tier1": {
+    "dryRun": "refused",
+    "refusal": "historical-v6-record",
+    "apply": "not-run",
+    "checks": 1,
+    "checksFailed": [],
+    "labels": null,
+    "omitted": null,
+    "activeBlocks": null,
+    "receipts": null,
+    "managedForms": null,
+    "regions": null,
+    "exactRecords": null,
+    "readingBinding": null
+   },
+   "native": {
+    "hostRowsEqual": true,
+    "notes": 50,
+    "packetEqualsTier1": true,
+    "dryRun": "REFUSED",
+    "refusal": "historical-v6-record",
+    "apply": null,
+    "reimport": null,
+    "probe": null,
+    "checksFailed": []
+   },
+   "residuals": [
+    {
+     "code": "receipt-labels",
+     "kind": "by-design",
+     "count": 50
+    }
+   ]
+  }
+ ]
+}
