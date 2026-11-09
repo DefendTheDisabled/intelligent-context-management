@@ -14,8 +14,9 @@
  * below it; the test records that and would compare against any figure v1 did compute.
  *
  * Author: Associate-Opus (ses_e4053463affeDRXrIqiHftlXB1) 2026-11-09T04:03-06:00
- * Edited by: Associate-Opus (ses_e4053463affeDRXrIqiHftlXB1) 2026-11-09T05:41-06:00 — review fixes: §5.4 degradation
- * provenance, the qualified whole count's estimate gate, one count past the waiting share, and the quote fallback.
+ * Edited by: Associate-Opus (ses_e4053463affeDRXrIqiHftlXB1) 2026-11-09T06:34-06:00 — review fixes: §5.4 degradation
+ * provenance, the qualified whole count's estimate gate, one count past the waiting share (with its post-count fence
+ * control, recheck finding 4), and the quote fallback.
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
@@ -35,7 +36,7 @@ import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
 import { armPostManagementBaseline } from "../lib/state/post-management-baseline"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch"
 import { buildOverflowProjectionTransaction } from "../lib/messages/overflow-currency"
-import { markIcmHookStart } from "../lib/host/v2/state-commit"
+import { markIcmHookStart, beginIcmApplication, type IcmV2Application } from "../lib/host/v2/state-commit"
 import { readPolicyView } from "../lib/host/v2/policy-view"
 import { stageOperation } from "../lib/state/staged-queue"
 import { buildQueuedProjectionLines } from "../lib/tools/queue-result"
@@ -390,8 +391,9 @@ const DEGRADED = { status: `bytelen-degraded-from-${QUALIFIED}`, profileId: QUAL
  * `fail` makes the full-view batch's count throw (`failAll`: every count in the profile), `delay` spends that many ms
  * of synchronous work inside it, and `calls` counts the full-view batches actually counted. */
 function instrumented(registry: any): { probe: { fail: boolean; failAll: boolean; delay: number; calls: number;
-    batches: { texts: string[]; value?: number }[] }; registry: any } {
-    const probe = { fail: false, failAll: false, delay: 0, calls: 0, batches: [] as { texts: string[]; value?: number }[] }
+    batches: { texts: string[]; value?: number }[]; onCounted?: () => void }; registry: any } {
+    const probe: { fail: boolean; failAll: boolean; delay: number; calls: number; batches: { texts: string[]; value?: number }[];
+        onCounted?: () => void } = { fail: false, failAll: false, delay: 0, calls: 0, batches: [] }
     // The registry and its counters are frozen: copy each one's own members (methods bound to the original, so its
     // preparation state stays the original's) and replace only what is instrumented.
     const copy = (target: any, replace: Record<string, unknown>) => Object.freeze(Object.fromEntries(Reflect.ownKeys(target).map((key) => {
@@ -408,7 +410,9 @@ function instrumented(registry: any): { probe: { fail: boolean; failAll: boolean
             const batch: { texts: string[]; value?: number } = { texts: [...texts] }
             probe.batches.push(batch)
             if (probe.fail) throw new Error("F-3 injected qualified count failure")
-            return batch.value = resolved.countBatch(texts)
+            batch.value = resolved.countBatch(texts)
+            probe.onCounted?.()
+            return batch.value
         },
         count: (text: string) => {
             if (probe.failAll) throw new Error("F-3 injected qualified count failure")
@@ -591,6 +595,34 @@ test("F-3 review 3 control: the reading path's own kernel reads still race proje
     assert.notEqual(answer, "held", "a kernel read held past the share is answered whole in time, not waited for")
     assert.ok((answer as { figure: number }).figure > 0)
     await answering
+})
+
+test("F-3 review 3 fence (recheck finding 4): an own application begun between the moved count and publication declines it", async () => {
+    const t = await legacyThenClaude()
+    await t.accounting.preRender({ ...t.claude, reading: undefined })
+    // The kernel's whole branch returns synchronously, but its caller still awaits it: a microtask queued during the
+    // count runs before that continuation. Here it begins an own ICM application and writes another estimate.
+    const sentinel = { count: 1, currency: "sentinel", requiresPValuation: false, imageMediaTokens: 0 }
+    let operation: IcmV2Application | undefined
+    t.probe.onCounted = () => {
+        t.probe.onCounted = undefined
+        queueMicrotask(() => {
+            operation = beginIcmApplication(t.fake.domain, SESSION, t.slot)
+            t.slot.policy!.nextRequestEstimate = sentinel
+        })
+    }
+    t.probe.calls = 0
+    const input = { ...t.input }
+    markIcmHookStart(input, performance.now())
+    try {
+        const answer = await t.accounting.project(input)
+        assert.ok(operation?.running, "PREMISE: the application began inside the window, before publication")
+        assert.equal(t.accounting.getFrame(SESSION), undefined, "the fence after the moved count publishes no frame")
+        assert.equal(t.slot.policy!.nextRequestEstimate, sentinel, "and keeps the intervening estimate")
+        // The second count is the readiness decline's whole answer (project's own fallback), not a budget-expiry duplicate.
+        assert.equal(t.probe.calls, 2)
+        assert.ok(answer.figure > 0, "the declined request is still answered whole, never 0")
+    } finally { operation?.finish("F-3 fence control") }
 })
 
 test("F-3 review (open question 2): on a qualified R-88 frame with E != P the token quote prefers P, and labels its generic fallback", async () => {
