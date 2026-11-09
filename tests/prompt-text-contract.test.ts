@@ -411,19 +411,16 @@ describe("CP-038 4.15.9 - compress argument-schema describes", () => {
 })
 
 describe("CP-038 4.15.8 - help surfaces and the SF6 channel split", () => {
-    it("H-1: /icm help lists itself, sweep's coarse-undo limit, and the grade-accurate undo consequence", () => {
+    it("H-1: /icm help lists itself and states 3.x's undo scope, with v1's journal claims retired (C-27)", () => {
         const h = src("lib/commands/help.ts")
         assert.ok(h.includes("/icm help"))
-        assert.ok(h.includes("coarse undo only"))
-        assert.ok(h.includes("journal-backed output revisions"))
-        assert.ok(h.includes("ordinary compression created while this updated ICM is running"))
-        assert.ok(h.includes("removes its summary and returns source messages"))
-        assert.ok(h.includes("as OpenCode still holds them"))
-        assert.ok(h.includes("degraded"))
-        assert.ok(h.includes("no-commit path"))
-        assert.ok(h.includes("may keep source messages omitted"))
-        assert.ok(h.includes("Full compaction retires"))
-        assert.ok(h.includes("undo history"))
+        assert.ok(h.includes("/undo removes management (compress, prune, extract-distill, /icm sweep)"))
+        assert.ok(h.includes("A sweep belongs to the newest finished message when it ran"))
+        // v1's journal-era claims are false on 3.x, where Core's records carry undo (CP-ctx-074 2.12).
+        for (const retired of ["coarse undo only", "journal-backed output revisions", "Full compaction retires",
+            "no-commit path", "may keep source messages omitted"]) {
+            assert.ok(!h.includes(retired), `help.ts must not claim: ${retired}`)
+        }
     })
 
     it("H-1 claims no host-cleared restore report (corrected to as-built)", () => {
@@ -471,8 +468,9 @@ describe("CP-038 §19 item 21 - help surfaces truthful", () => {
         for (const cmd of ["/icm help", "/icm context", "/icm stats", "/icm sweep [n]"]) {
             assert.ok(h.includes(cmd), `help.ts must list ${cmd}`)
         }
-        // Sweep's undo scope, which distinguishes it from every queued operation.
-        assert.ok(h.includes("immediate; not queued; coarse undo only"))
+        // Sweep's timing, which distinguishes it from every queued operation; its undo scope is
+        // H-1's (3.x binds a sweep to a row, so its undo is no longer coarse).
+        assert.ok(h.includes("(applied immediately, not queued)"))
     })
 
     it("no surface claims a target is open to every tool", () => {

@@ -183,14 +183,14 @@ describe("CP-ctx-051 lane E — truthful human surfaces", () => {
         assert.match(text, /Current ordinary epoch is pending the next positive-credit stats reset\./)
     })
 
-    it("help states the grade-accurate undo consequence byte-exactly", async () => {
+    it("help states 3.x's undo consequence byte-exactly (CP-ctx-074 2.12, C-27)", async () => {
         const state = createSessionState()
         const text = await capture((client) =>
             handleHelpCommand({ client, state, logger, sessionId: "session", messages: [] }),
         )
         assert.match(
             text,
-            /After your next message, \/undo can restore journal-backed output revisions\.\n  For an ordinary compression created while this updated ICM is running, \/undo\n  removes its summary and returns source messages as OpenCode still holds them\.\n  A compression carried from older ICM state, or created on the degraded\n  no-commit path, may keep source messages omitted\. Full compaction retires\n  undo history\./,
+            /  \/undo removes management \(compress, prune, extract-distill, \/icm sweep\)\n  applied after the point you undo to, and keeps management applied before\n  it\. A sweep belongs to the newest finished message when it ran, so \/undo\n  back past that message removes the sweep\./,
         )
     })
 
