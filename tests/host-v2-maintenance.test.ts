@@ -5,7 +5,8 @@
  */
 import assert from "node:assert/strict"
 import { test, mock } from "node:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { mkdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -45,7 +46,7 @@ async function until(condition: () => boolean, label: string): Promise<void> {
 }
 
 /** A schedule whose defer is captured, so each due-check is run by hand. */
-function captured(results: Array<"swept" | "skipped" | Error>, hours = 24) {
+function captured(results: Array<"swept" | "skipped" | { reject: unknown }>, hours = 24) {
     const activation = new Activation()
     const delays: number[] = [],
         unrefs: boolean[] = [],
@@ -67,8 +68,8 @@ function captured(results: Array<"swept" | "skipped" | Error>, hours = 24) {
         reporter,
         sweep: async (options) => {
             calls.push(options)
-            const next = results.shift()
-            if (next instanceof Error) throw next
+            const next = results.shift()!
+            if (typeof next === "object") throw next.reject
             return { status: next } as any
         },
     })
@@ -76,28 +77,62 @@ function captured(results: Array<"swept" | "skipped" | Error>, hours = 24) {
 }
 
 // Must stay first: the archive reader is installed once per process.
-test("M3a: activation installs the archive reader before its first sweep", async () => {
+test("M3a: the reader is installed before the first sweep, and disposal waits for that install", async () => {
     const reader = join(rootPath(), ARCHIVE_READER_DIRNAME)
     assert.equal(existsSync(reader), false, "precondition: no reader in this process's fresh root")
+    // Hold the real installer at its first filesystem call.
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => (open = resolve))
+    let entered = false,
+        disposed = false,
+        writesAfterDispose = 0
+    const mkdirOriginal = fs.promises.mkdir,
+        writeOriginal = fs.promises.writeFile
+    const mkdirSpy = mock.method(fs.promises, "mkdir", async function (this: unknown, ...args: any[]) {
+        if (args[0] === reader) {
+            entered = true
+            await gate
+        }
+        return Reflect.apply(mkdirOriginal, this, args)
+    })
+    const writeSpy = mock.method(fs.promises, "writeFile", async function (this: unknown, ...args: any[]) {
+        if (disposed && typeof args[0] === "string" && args[0].startsWith(reader)) writesAfterDispose++
+        return Reflect.apply(writeOriginal, this, args)
+    })
+    syncBuiltinESMExports()
     const seen: boolean[] = []
     const activation = new Activation()
-    startIcmV2Maintenance({
-        activation,
-        config: deepCloneConfig(defaultConfig),
-        logger: silent,
-        reporter: createDailyLogMaintenanceReporter(),
-        sweep: async () => {
-            seen.push(existsSync(join(reader, "read-archive.mjs")))
-            return { status: "skipped" } as any
-        },
-    })
-    await until(() => seen.length === 1, "the first sweep")
-    assert.deepEqual(seen, [true])
-    await activation.dispose()
+    try {
+        startIcmV2Maintenance({
+            activation,
+            config: deepCloneConfig(defaultConfig),
+            logger: silent,
+            reporter: createDailyLogMaintenanceReporter(),
+            sweep: async () => {
+                seen.push(existsSync(join(reader, "read-archive.mjs")))
+                return { status: "skipped" } as any
+            },
+        })
+        await until(() => entered, "the installer's first write")
+        const disposing = activation.dispose().then(() => (disposed = true))
+        for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve))
+        assert.equal(disposed, false, "disposal waits for an installation this activation started")
+        open()
+        await disposing
+        assert.equal(writesAfterDispose, 0, "nothing this activation started writes after disposal")
+        assert.ok(existsSync(join(reader, "read-archive.mjs")))
+        assert.deepEqual(seen, [true], "the sweep sees an installed reader")
+    } finally {
+        open()
+        mkdirSpy.mock.restore()
+        writeSpy.mock.restore()
+        syncBuiltinESMExports()
+        await activation.dispose()
+    }
 })
 
 test("M3a: due-checks — an interval after a sweep or failure, an hour after a skip; unreferenced", async () => {
-    const s = captured(["skipped", "swept", new Error("boom")])
+    const s = captured(["skipped", "swept", { reject: new Error("boom") }])
     await until(() => s.delays.length === 1, "first re-arm")
     assert.equal(s.calls.length, 1, "one sweep at activation")
     const first = s.calls[0]
@@ -117,14 +152,40 @@ test("M3a: due-checks — an interval after a sweep or failure, an hour after a 
     assert.deepEqual(s.unrefs, [true, true, true])
 })
 
-test("M3a: a long interval is reached in timer-safe steps; a closed activation sweeps no more", async () => {
+test("M3a: a wait longer than one timer is served in chunks, sweeping only when it ends", async () => {
     const s = captured(["swept", "swept"], 1000)
     await until(() => s.delays.length === 1, "re-arm")
     assert.equal(s.delays[0], 2 ** 31 - 1, "setTimeout would fire at once beyond 2^31-1 ms")
-    s.activation.close()
     s.callbacks[0]()
     await new Promise((resolve) => setImmediate(resolve))
-    assert.equal(s.calls.length, 1)
+    assert.equal(s.calls.length, 1, "the first chunk does not sweep")
+    assert.equal(s.delays[1], 1000 * 60 * 60 * 1000 - (2 ** 31 - 1), "the remainder is kept")
+    s.callbacks[1]()
+    await until(() => s.calls.length === 2, "the sweep when the wait ends")
+})
+
+test("M3a: a closed activation sweeps no more; an unserializable rejection is still reported", async () => {
+    const rejections: unknown[] = []
+    const onRejection = (reason: unknown) => rejections.push(reason)
+    process.on("unhandledRejection", onRejection)
+    try {
+        const s = captured([{ reject: Object.create(null) }, "swept"])
+        await until(() => s.delays.length === 1, "re-arm after the odd rejection")
+        assert.deepEqual(s.lines, [`${MAINTENANCE_LINE_PREFIX} automatic maintenance failed: {}`])
+        s.activation.close()
+        s.callbacks[0]()
+        await new Promise((resolve) => setImmediate(resolve))
+        assert.equal(s.calls.length, 1)
+
+        const reporter = createDailyLogMaintenanceReporter(() => Promise.reject(Object.create(null)))
+        reporter.channel("x")
+        await until(() => reporter.failure() !== undefined, "the remembered delivery failure")
+        assert.equal(reporter.failure(), "{}")
+        await new Promise((resolve) => setImmediate(resolve))
+        assert.deepEqual(rejections, [])
+    } finally {
+        process.off("unhandledRejection", onRejection)
+    }
 })
 
 test("M3a: Activation.defer unreferences only a timer it is asked to; close clears both", () => {

@@ -18,6 +18,15 @@ export const DUE_CHECK_MS = 60 * 60 * 1000
 // setTimeout fires at once beyond this; a longer configured interval is reached in steps.
 const MAX_TIMER_MS = 2 ** 31 - 1
 
+/** CP-ctx-079's guarded form: describing a rejection never throws, whatever was rejected. */
+function describe(error: unknown): string {
+    try {
+        return (error instanceof Error ? error.message : (JSON.stringify(error) ?? String(error))).slice(0, 1000)
+    } catch {
+        return "The error could not be serialized"
+    }
+}
+
 export interface V2MaintenanceReporter {
     channel(message: string): void
     failure(): string | undefined
@@ -35,7 +44,7 @@ export function createDailyLogMaintenanceReporter(
 ): V2MaintenanceReporter {
     let lastError: string | undefined
     const remember = (error: unknown): void => {
-        lastError = (error instanceof Error ? error.message : String(error)).slice(0, 1000)
+        lastError = describe(error)
     }
     return {
         destination: DAILY_LOG_DESTINATION,
@@ -75,9 +84,17 @@ export function startIcmV2Maintenance(options: {
     if (!currentLogRoot().available) return
     const sweep = options.sweep ?? runMaintenanceSweep
     const intervalMs = config.snapshotRetention.sweepIntervalHours * 60 * 60 * 1000
+    // A wait longer than one timer allows is served in chunks; only the last one runs.
+    const after = (delay: number): void => {
+        const step = Math.min(delay, MAX_TIMER_MS)
+        // Unreferenced: a pending due-check alone never holds the process open.
+        activation.defer(() => (delay > step ? after(delay - step) : run()), step, true)
+    }
     const run = (): void => {
         if (activation.closed) return
-        void installArchiveReader(logger)
+        // The whole attempt is tracked, the reader install included, so disposal returns
+        // only once nothing this activation started can still write.
+        void activation.track(installArchiveReader(logger)
             .then(() =>
                 sweep({
                     activation,
@@ -92,18 +109,17 @@ export function startIcmV2Maintenance(options: {
                 // The schema's one-hour minimum interval keeps a due-check no later than due.
                 (summary: SweepSummary) => (summary.status === "swept" ? intervalMs : DUE_CHECK_MS),
                 (error: unknown) => {
-                    const message = error instanceof Error ? error.message : String(error)
+                    const message = describe(error)
                     reporter.channel(`${MAINTENANCE_LINE_PREFIX} automatic maintenance failed: ${message}`)
                     logger.error("ICM log maintenance sweep failed", { error: message })
                     return intervalMs
                 },
             )
-            // Unreferenced: a pending due-check alone never holds the process open.
-            .then((delay) => activation.defer(run, Math.min(delay, MAX_TIMER_MS), true))
+            .then(after)
             .catch(() => {
                 // The reporters above never throw into this chain; nothing may become an
                 // unhandled rejection of a fire-and-forget schedule.
-            })
+            }))
     }
     run()
 }
