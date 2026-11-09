@@ -18,9 +18,9 @@ error: expect(received).toEqual(expected)
 + Received  + 1
 
       at <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\m3b\m3b-refresh.test.ts:365:26)
-(fail) ICM 3.x M3b native refresh walk (opt-in) [6221.13ms]
+(fail) ICM 3.x M3b native refresh walk (opt-in) [2109.41ms]
 
  0 pass
  1 fail
  23 expect() calls
-Ran 1 test across 1 file. [9.97s]
+Ran 1 test across 1 file. [3.35s]

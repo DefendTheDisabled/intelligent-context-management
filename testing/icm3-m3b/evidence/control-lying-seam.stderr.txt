@@ -13,9 +13,9 @@ Expected: true
 Received: false
 
       at <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\m3b\m3b-refresh.test.ts:348:33)
-(fail) ICM 3.x M3b native refresh walk (opt-in) [4860.54ms]
+(fail) ICM 3.x M3b native refresh walk (opt-in) [2036.10ms]
 
  0 pass
  1 fail
  10 expect() calls
-Ran 1 test across 1 file. [8.61s]
+Ran 1 test across 1 file. [3.95s]

@@ -775,18 +775,18 @@
             "blockLabelHighWater": 0,
             "accumulationAnchor": 22581,
             "compactionProcessedSeq": null,
-            "writerSessionID": "ses_e41a4be93ffeVBMqnmO0hLxsxa",
+            "writerSessionID": "ses_e417a53bdffe1uGQ4xAgIyK1vo",
             "normalizationsAdoptedThrough": 0,
             "labelTemplateBase": 4,
             "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
             "readingBinding": {
               "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
               "binding": {
-                "sessionId": "ses_e41a4be93ffeVBMqnmO0hLxsxa",
+                "sessionId": "ses_e417a53bdffe1uGQ4xAgIyK1vo",
                 "reading": {
-                  "messageId": "msg_1be5b4a8a001O8YlfEAdoui1z2",
-                  "timeCreated": 1794281416382,
-                  "stepFinishPartId": "msg_1be5b4a8a001O8YlfEAdoui1z2#usage"
+                  "messageId": "msg_1be85afce001Nrt9CP4Zh9VRHj",
+                  "timeCreated": 1794284194786,
+                  "stepFinishPartId": "msg_1be85afce001Nrt9CP4Zh9VRHj#usage"
                 },
                 "identity": {
                   "providerId": "anthropic",
@@ -866,18 +866,18 @@
             "blockLabelHighWater": 0,
             "accumulationAnchor": 22581,
             "compactionProcessedSeq": null,
-            "writerSessionID": "ses_e41a4be93ffeVBMqnmO0hLxsxa",
+            "writerSessionID": "ses_e417a53bdffe1uGQ4xAgIyK1vo",
             "normalizationsAdoptedThrough": 0,
             "labelTemplateBase": 4,
             "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
             "readingBinding": {
               "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
               "binding": {
-                "sessionId": "ses_e41a4be93ffeVBMqnmO0hLxsxa",
+                "sessionId": "ses_e417a53bdffe1uGQ4xAgIyK1vo",
                 "reading": {
-                  "messageId": "msg_1be5b4a8a001O8YlfEAdoui1z2",
-                  "timeCreated": 1794281416382,
-                  "stepFinishPartId": "msg_1be5b4a8a001O8YlfEAdoui1z2#usage"
+                  "messageId": "msg_1be85afce001Nrt9CP4Zh9VRHj",
+                  "timeCreated": 1794284194786,
+                  "stepFinishPartId": "msg_1be85afce001Nrt9CP4Zh9VRHj#usage"
                 },
                 "identity": {
                   "providerId": "anthropic",
@@ -1773,18 +1773,18 @@
             "blockLabelHighWater": 0,
             "accumulationAnchor": 22604,
             "compactionProcessedSeq": null,
-            "writerSessionID": "ses_e41a4be46ffehbj11H1mRw5AYo",
+            "writerSessionID": "ses_e417a53a9ffe89NAlR5TJs6t01",
             "normalizationsAdoptedThrough": 0,
             "labelTemplateBase": 4,
             "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
             "readingBinding": {
               "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
               "binding": {
-                "sessionId": "ses_e41a4be46ffehbj11H1mRw5AYo",
+                "sessionId": "ses_e417a53a9ffe89NAlR5TJs6t01",
                 "reading": {
-                  "messageId": "msg_1be5b53fa001JDV3iQyW1mS8Vn",
-                  "timeCreated": 1794281418766,
-                  "stepFinishPartId": "msg_1be5b53fa001JDV3iQyW1mS8Vn#usage"
+                  "messageId": "msg_1be85b16e001J7rCxNdA4xjaYL",
+                  "timeCreated": 1794284195193,
+                  "stepFinishPartId": "msg_1be85b16e001J7rCxNdA4xjaYL#usage"
                 },
                 "identity": {
                   "providerId": "anthropic",
@@ -1864,18 +1864,18 @@
             "blockLabelHighWater": 0,
             "accumulationAnchor": 22604,
             "compactionProcessedSeq": null,
-            "writerSessionID": "ses_e41a4be46ffehbj11H1mRw5AYo",
+            "writerSessionID": "ses_e417a53a9ffe89NAlR5TJs6t01",
             "normalizationsAdoptedThrough": 0,
             "labelTemplateBase": 4,
             "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
             "readingBinding": {
               "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
               "binding": {
-                "sessionId": "ses_e41a4be46ffehbj11H1mRw5AYo",
+                "sessionId": "ses_e417a53a9ffe89NAlR5TJs6t01",
                 "reading": {
-                  "messageId": "msg_1be5b53fa001JDV3iQyW1mS8Vn",
-                  "timeCreated": 1794281418766,
-                  "stepFinishPartId": "msg_1be5b53fa001JDV3iQyW1mS8Vn#usage"
+                  "messageId": "msg_1be85b16e001J7rCxNdA4xjaYL",
+                  "timeCreated": 1794284195193,
+                  "stepFinishPartId": "msg_1be85b16e001J7rCxNdA4xjaYL#usage"
                 },
                 "identity": {
                   "providerId": "anthropic",
