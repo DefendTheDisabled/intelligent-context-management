@@ -448,7 +448,8 @@ test("A7-05 error-recovery ingress: a failed re-render receipt read leaves A's p
         }
         await h.core.drive.preRender(first.f)
         assert.equal(receiptReads, 1)
-        assert.equal(h.core.drive.status().status, "failing", "the re-render's preparation failed on the receipt read")
+        assert.deepEqual(h.hookFailures.map((entry) => entry.hook).slice(-1), ["preRender"], "the re-render's preparation failed on the receipt read")
+        assert.equal(h.core.drive.status().status, "active", "Q-AW: one preRender failure is transient")
         assert.ok(h.entry().accounting!.expectedRevision >= R, "commit known to accounting")
         assert.ok(h.entry().floor!.offers.some((offer) => offer.batches.every((batch) => batch.accepted === undefined)),
             "offer not adopted by the floor")
@@ -471,6 +472,36 @@ test("A7-05 error-recovery ingress: a failed re-render receipt read leaves A's p
         assert.ok(result.some((scope) => scope.startsWith(`${B}@`)), String(result))
         assert.ok(!result.some((scope) => scope.startsWith(`${A}@`)), `old scope leaked: ${result}`)
     } finally { paused.release(); h.faults.view = undefined; await h.close() }
+})
+
+test("Q-AW per hook with A7-05's real receipt-read failure: one preRender failure is transient, two in a row stand failed, prepared's success does not clear them, preRender's own does", async () => {
+    const h = await createA3Fixture({ carrier: "allow" })
+    try {
+        h.config.contextAwareness.overflowProtection.safetyMargin = 8000
+        h.config.contextAwareness.overflowProtection.operationalRoom = 12000
+        h.window(12000)
+        const first = await h.prepare("msg_qaw_floor", 0, { finish: false })
+        assert.equal((await h.floor(first)).floor.accepted, "commit")
+        let failing = 2
+        h.faults.view = async (id, input) => {
+            if ((input as any)?.since !== undefined && failing > 0) { failing--; throw new Error("fixture receipt read failure") }
+            return h.core.domain.view(id, input)
+        }
+        const status = () => h.core.drive.status().status
+        const before = h.hookFailures.length
+        await h.core.drive.preRender(first.f)
+        assert.deepEqual(h.hookFailures.slice(before).map((entry) => entry.hook), ["preRender"], "PREMISE: the receipt read failed preRender")
+        assert.equal(status(), "active", "Q-AW: one preRender failure is transient")
+        await h.core.drive.preRender(first.f)
+        assert.deepEqual(h.hookFailures.slice(before).map((entry) => entry.hook), ["preRender", "preRender"], "PREMISE: it failed again")
+        assert.equal(status(), "failing", "Q-AW: two consecutive preRender failures stand failed")
+        assert.ok(await h.core.drive.prepared({ ...first.preparedInput, revision: h.core.drive.snapshot().revision }), "prepared succeeded")
+        assert.deepEqual(h.hookFailures.slice(before).map((entry) => entry.hook), ["preRender", "preRender"])
+        assert.equal(status(), "failing", "Q-AW: another hook's success does not clear preRender's failure")
+        await h.core.drive.preRender(first.f)
+        assert.deepEqual(h.hookFailures.slice(before).map((entry) => entry.hook), ["preRender", "preRender"], "the read recovered")
+        assert.equal(status(), "active", "Q-AW: preRender's own success clears it")
+    } finally { h.faults.view = undefined; await h.close() }
 })
 
 test("A7-05 no-project fallback observes with its own preparation's facts, never a newer request's", async () => {
