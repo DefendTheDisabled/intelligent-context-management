@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { LLMRequest, Message } from "@opencode/ai/effect"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { eligibleFloorTail } from "./host-v2-c0-sessions"
 import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { createSessionState } from "../lib/state/state"
@@ -219,7 +220,8 @@ async function harness(options: {
     const floor = async (step: Awaited<ReturnType<typeof prepare>>, mode: "prepare" | "late" = "prepare") => {
         // A shared-clock predecessor may be a K8 event, not a stored row. Bind
         // Core to the actual preceding input row, never the numeric clock minus one.
-        const tailSeq = core.drive.snapshot().rows.filter((row) => row.message.id !== step.prepared.assistantMessageID).at(-1)!.seq
+        // Q-AT: Core's eligible tail skips user-only notes and unfinished assistants.
+        const tailSeq = eligibleFloorTail(core.drive.snapshot().rows, step.prepared.assistantMessageID)
         const input: FloorInput = { sessionID: SESSION, revision: step.current.revision,
             projected: step.projection.figure, tailSeq,
             ...(mode === "late" ? { mode, target: step.projection.figure, rejected: { message: "fixture provider rejection" } } : { mode }) }

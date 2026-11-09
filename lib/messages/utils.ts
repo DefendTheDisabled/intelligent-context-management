@@ -383,9 +383,10 @@ export const isVisibleHostUserMessage = (message: WithParts): boolean => {
  * On the v1 line the host stores it and never sends it, ICM gives it no `<icm-id>` tag, yet ICM
  * still numbers it, and every operator receipt ICM posts (`ui/notification.ts::sendIgnoredMessage`)
  * is one. ON THIS LINE THE CLASS IS EMPTY FOR NATIVE v2 HISTORIES (CP-ctx-082 §4.2): that same call
- * reaches `host/v2/activation-services.ts`, which routes it to `notices.report` rather than a
- * session row, and an imported ignored-only v1 row arrives from Core as one synthetic, non-ignored
- * text part (`host/v2/evidence.ts`). The predicate and its readers are kept as on the v1 line so the
+ * reaches `host/v2/activation-services.ts`, which writes a Q-AT user-only note (or, on an older
+ * Core, an operator report) rather than a user row; model views exclude notes at the handover seam
+ * (`host/v2/handover.ts`). An imported ignored-only v1 row arrives from Core as one synthetic,
+ * non-ignored text part (`host/v2/evidence.ts`). The predicate and its readers are kept as on the v1 line so the
  * resolver logic stays shared (DD-5). The class is structural: no producer is named and no receipt
  * text is matched (DD-6).
  *

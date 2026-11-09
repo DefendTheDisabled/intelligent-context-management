@@ -5,6 +5,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { sessionRows } from "./host-v2-c0-sessions"
 import { facts, fixtureRows, SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import { deepCloneConfig, defaultConfig } from "../lib/config"
 import type { Logger } from "../lib/logger"
@@ -19,7 +20,7 @@ import { commitLabelTemplate, labelTemplateHash, labelTemplateIncluded } from ".
 import { observeAccountingTemplate, type AccountingFacts } from "../lib/host/v2/accounting-facts"
 
 async function fixture() {
-    const core = createFake(fixtureRows().filter((row) => row.seq <= 7), { sessionID: SESSION })
+    const core = createFake(sessionRows((row) => row.seq <= 7), { sessionID: SESSION })
     const activation = new Activation()
     const logs: string[] = []
     const logger = { forSession: () => logger,

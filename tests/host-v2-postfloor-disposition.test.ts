@@ -984,3 +984,34 @@ test("post-floor native stale phase: actual exit cleanup before receipt adoption
     } finally { await h.close() }
 })
 
+
+// Q-AT: v1 put the prevention-failed warning in chat (V `lib/hooks.ts:3108`, `:972-990`). Through the real
+// assembly on a note-aware Core it is one titled note to its session with v1's text, and no toast.
+test("Q-AT overflow warning: on a note-aware Core the prevention-failed warning is one chat note with pinned v1's text", async () => {
+    const oracle = await pinnedFloor(105000, "refuse", { fresh: true, outcome: true, safetyMargin: 4000,
+        growthRepeats: 0, growthTool: "read", excluded: ["read"] })
+    const warning = (text: unknown): text is string => typeof text === "string" && text.startsWith("[ICM] Overflow protection still projects")
+    const expected = oracle.notifications.filter(warning)
+    assert.equal(expected.length, 1, "pinned v1 emitted the warning")
+    const toasts: string[] = [], notes: Array<{ sessionID: string; title: string; body: string }> = []
+    const h = await createA3Fixture({ carrier: "refuse", initialTotal: 105000,
+        model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+        toast: async (body) => { toasts.push(body.message) },
+        note: async (input) => { notes.push(input); return { id: `msg_note_${notes.length}` } },
+        change(config) { config.contextAwareness.thresholds.managementPhase = 90
+            Object.assign(config.contextAwareness.overflowProtection, { safetyMargin: 4000, operationalRoom: 1000, excludedTools: ["read"] }) } })
+    try {
+        h.window(100000)
+        await h.complete("msg_z_overflow_growth", undefined, [tool("call_entry_growth", "", "read")])
+        const before = await h.prepare("msg_z_overflow_floor", 0, { finish: false })
+        const floor = await h.floor(before)
+        if (floor.floor.accepted === "none") await h.core.drive.prepared({ ...before.preparedInput, floor: floor.floor })
+        else await h.prepare("msg_z_overflow_floor", 0, { promote: false })
+        await new Promise((done) => setImmediate(done))
+        assert.equal(h.state().lastOverflowProjection!.outcome, "prevention-failed")
+        assert.deepEqual(notes.map((note) => note.body), expected, "v1's text, once")
+        assert.equal(notes[0].sessionID, h.sid)
+        assert.equal(notes[0].title, "ICM · Overflow protection still projects this request above the model input limit after available withholding; the next request may fail.")
+        assert.deepEqual(toasts.filter(warning), [], "not a toast")
+    } finally { await h.close() }
+})

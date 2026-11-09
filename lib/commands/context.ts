@@ -745,5 +745,5 @@ export async function handleContextCommand(ctx: ContextCommandContext): Promise<
     const message = formatContextMessage(breakdown, config)
 
     const params = getCurrentParams(state, messages, logger)
-    await sendIgnoredMessage(client, sessionId, message, params, logger)
+    await sendIgnoredMessage(client, sessionId, message, params, logger, "ICM · Context analysis")
 }
