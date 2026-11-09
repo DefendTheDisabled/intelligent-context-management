@@ -25,8 +25,8 @@ import { runNativeSweep } from "../lib/host/v2/sweep"
 import { createSessionState } from "../lib/state"
 import { harness, row } from "./host-v2-services-fixture"
 
-/** The slash subcommands 3.x routes: v1's four (2.12). M3d adds `import` with its route. */
-const ROUTED = ["help", "context", "stats", "sweep"]
+/** The slash subcommands 3.x routes: v1's four (2.12) and M3d's `import` (2.15). */
+const ROUTED = ["help", "context", "stats", "sweep", "import"]
 
 const listed = () => [...formatHelpMessage().matchAll(/^ {2}\/icm (\S+)/gm)].map((match) => match[1])
 /** The help's prose with its line wrapping undone, so a claim is checked as one sentence. */
@@ -49,10 +49,12 @@ function dispatcher() {
             getState: () => state,
             readMessages: async () => [],
             sweep: async () => "swept",
+            importV1: async (_session: string, args: string[]) => { imports.push(args); return "imported" },
         },
         log,
         config,
     )
+    const imports: string[][] = []
     const outcome = async (args: string) => {
         try {
             await handler({ command: "icm", sessionID: SESSION, arguments: args }, { parts: [] })
@@ -61,7 +63,7 @@ function dispatcher() {
             return (error as Error).message
         }
     }
-    return { handler, notes, outcome }
+    return { handler, notes, outcome, imports }
 }
 
 type Services = Awaited<ReturnType<typeof harness>>
@@ -95,7 +97,16 @@ test("T-HELP: /icm help names exactly the supported subcommands, and each reache
     }
 })
 
-test.todo("T-HELP (M3d): /icm help names import; /icm import's dry run and --apply reach import.ts")
+test("T-HELP: /icm import forwards the dry run and --apply to the converter, and its help names both", async () => {
+    // The converter's own behaviour (dry run writes nothing; --apply converts once) is M3d's T-IMPORT,
+    // tests/v1-import-host.test.ts and tests/v1-import-apply.test.ts.
+    const d = dispatcher()
+    assert.equal(await d.outcome("import"), "__ICM_IMPORT_HANDLED__")
+    assert.equal(await d.outcome("import --apply packet.json"), "__ICM_IMPORT_HANDLED__")
+    assert.deepEqual(d.imports, [[], ["--apply", "packet.json"]], "the arguments reach the converter unchanged")
+    assert.equal(d.notes.at(-1)?.body, "imported", "the converter's report is the note")
+    assert.ok(prose().includes("/icm import [--apply] [<packet>] Convert this session's v1 ICM state (dry run unless --apply); create the packet with scripts/v2/v1-import-extract.ts"))
+})
 
 test("T-HELP: the help states 3.x's undo, sweep, compaction and switch-off behaviour, and none of v1's retired claims", () => {
     const text = prose()

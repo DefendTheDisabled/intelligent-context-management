@@ -38,8 +38,11 @@ export function formatHelpMessage(): string {
     lines.push("  /icm stats             Show ICM management statistics")
     lines.push("  /icm sweep [n]         Remove tool outputs since your last message, or the")
     lines.push("                         last n (applied immediately, not queued)")
-    // M3d: the `/icm import <session>` line (dry run; --apply converts once, 2.15) joins this
-    // list with its dispatcher route; T-HELP's import case is a todo until then.
+    // M3d's line (its report, P6); the route is lib/hooks.ts's `import` branch.
+    lines.push("  /icm import [--apply] [<packet>]")
+    lines.push("                         Convert this session's v1 ICM state (dry run unless")
+    lines.push("                         --apply); create the packet with")
+    lines.push("                         scripts/v2/v1-import-extract.ts")
     lines.push("")
     lines.push("  /undo removes management (compress, prune, extract-distill, /icm sweep)")
     lines.push("  together with the message it is attached to; management attached to")
