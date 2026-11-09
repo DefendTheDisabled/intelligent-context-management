@@ -33,6 +33,7 @@ import {
     replyRoomCeiling,
     replyRoomFamily,
     replyRoomReserve,
+    separateOutputBudget,
     type ReplyRoomFamily,
 } from "../lib/shared-utils.js"
 
@@ -97,15 +98,19 @@ const v1Line = (route: Route) => route.input || route.context
 /** The reference room at input `at`: lenient ends the reply at the window; otherwise the whole request. */
 const v1Room = (route: Route, family: ReplyRoomFamily, at: number) =>
     family === "lenient" ? Math.min(v1Request(route), Math.max(0, route.context - at)) : v1Request(route)
+/** Core's requested output (`outputLimit`'s `requested`): the catalog output, else 32,000, at most 256,000. */
+const requested = (route: Route) => Math.min(route.output > 0 ? route.output : 32_000, 256_000)
 /**
  * The reply 3.x gets at figure F under Q-AU2's default fit, Core's 1,024 minimum included (`qau2`), as the provider
  * family treats it: lenient ends the reply at the window; strict rejects input plus `max_tokens` past the context,
- * leaving nothing; separate gives the whole fit. Unknown is taken as strict, the least of the three.
+ * leaving nothing. Separate: ICM states `outputBudget: "separate"` (Q-AX, CP-ocp-097 §17.42), so Core fits the
+ * requested output without subtracting input, and the provider's separate budget gives all of it. Unknown is taken as
+ * strict, the least of these.
  */
 const room3 = (route: Route, family: ReplyRoomFamily, figure: number) => {
+    if (family === "separate") return requested(route)
     const fit = qau2(route, figure)
     if (family === "lenient") return Math.min(fit, Math.max(0, route.context - figure))
-    if (family === "separate") return fit
     return figure + fit <= route.context ? fit : 0
 }
 /** ICM's default line offsets below its boundary: the boundary, the trigger (safety 4,000) and the recovery target (+12,000). */
@@ -210,7 +215,7 @@ const TABLE: Array<[Route, ReplyRoomFamily, number, string]> = [
     [{ providerId: "openai", modelId: "gpt-5.6-sol", context: 400_000, input: 272_000, output: 128_000 }, "unknown", 272_000, "roster, config"],
     [DS_GO, "strict", 958_000, "roster, catalog"],
     [GLM, "unknown", 958_000, "roster, catalog"],
-    [{ providerId: "google", modelId: "antigravity-gemini-3.8-flash-high", context: 1_048_576, output: 65_536 }, "separate", 1_006_090, "roster, config"],
+    [{ providerId: "google", modelId: "antigravity-gemini-3.8-flash-high", context: 1_048_576, output: 65_536 }, "separate", 1_048_576, "roster, config"],
     [{ providerId: "google", modelId: "antigravity-gemini-4-argon-high", context: 1_048_576, output: 65_536 }, "lenient", 1_038_090, "roster, config"],
     [{ providerId: "opencode", modelId: "kimi-k3", context: 1_048_576, output: 131_072 }, "unknown", 1_006_090, "roster (disabled), config"],
     [{ providerId: "openai", modelId: "gpt-5.6-terra", context: 400_000, input: 272_000, output: 128_000 }, "unknown", 272_000, "registry, config"],
@@ -219,7 +224,8 @@ const TABLE: Array<[Route, ReplyRoomFamily, number, string]> = [
     [{ providerId: "github-copilot", modelId: "claude-opus-5.5", context: 1_000_000, output: 128_000 }, "unknown", 958_000, "catalog"],
     [{ providerId: "github-copilot", modelId: "claude-opus-5", context: 1_000_000, input: 936_000, output: 64_000 }, "unknown", 936_000, "catalog"],
     [CLAUDE_GO, "unknown", 958_000, "catalog"],
-    [{ providerId: "google", modelId: "gemini-3.8-flash", context: 1_048_576, output: 65_536 }, "separate", 1_006_090, "catalog"],
+    [{ providerId: "google", modelId: "gemini-3.8-flash", context: 1_048_576, output: 65_536 }, "separate", 1_048_576, "catalog"],
+    [{ providerId: "google", modelId: "gemini-2.5-pro", context: 1_048_576, output: 65_536 }, "separate", 1_048_576, "catalog"],
     [{ providerId: "google", modelId: "gemini-4-argon", context: 1_048_576, output: 32_768 }, "lenient", 1_038_090, "catalog"],
     [{ providerId: "anthropic", modelId: "claude-sonnet-4-5", context: 200_000, output: 64_000 }, "lenient", 198_000, "catalog"],
     [GPT, "unknown", 922_000, "catalog"],
@@ -318,7 +324,7 @@ describe("ICM 3.x reply room per route (CP-ctx-074 R-118)", () => {
     })
 
     it("the reserve is the reference reply room plus Core's 1% headroom, as Core floors it", () => {
-        for (const family of ["strict", "separate", "unknown"] as const) {
+        for (const family of ["strict", "unknown"] as const) {
             assert.equal(replyRoomReserve(family, 1_000_000, 1_000_000, 384_000), 42_000)
             assert.equal(replyRoomReserve(family, 1_048_576, 1_048_576, 393_216), 42_486)
             assert.equal(replyRoomReserve(family, 200_000, 200_000, 32_000), 34_000)
@@ -326,6 +332,10 @@ describe("ICM 3.x reply room per route (CP-ctx-074 R-118)", () => {
             assert.equal(replyRoomReserve(family, 1_000_000, 1_000_000, undefined), 42_000, "unknown output takes Core's 32,000 fallback")
             assert.equal(replyRoomReserve(family, 1_000_000, 1_000_000, 0), 42_000)
         }
+        // Q-AX: a separate budget needs no reserve at any output; Core fits the requested output without subtracting input.
+        for (const output of [undefined, 0, 512, 1_024, 1_025, 8_000, 32_000, 65_536, 393_216])
+            for (const [context, window] of [[1_048_576, 1_048_576], [1_000_000, 1_000_000], [200_000, 200_000], [1_000_000, 960_000]])
+                assert.equal(replyRoomReserve("separate", context, window, output), null, `separate ${context}/${window}/${output}`)
         assert.equal(replyRoomReserve("lenient", 1_000_000, 1_000_000, 128_000), 10_000, "v1 left nothing at the window")
         assert.equal(replyRoomReserve("lenient", 1_000_000, 960_000, 128_000), 42_000, "v1 left min(32,000, 40,000)")
         assert.equal(replyRoomReserve("lenient", 1_000_000, 990_000, 128_000), 20_000, "v1 left 10,000")
@@ -333,7 +343,6 @@ describe("ICM 3.x reply room per route (CP-ctx-074 R-118)", () => {
         // Core's 1,024 minimum: a request at or below it is never cut by the fit.
         for (const output of [512, 1_024]) {
             assert.equal(replyRoomReserve("lenient", 1_000_000, 1_000_000, output), null)
-            assert.equal(replyRoomReserve("separate", 1_000_000, 1_000_000, output), null)
             assert.equal(replyRoomReserve("strict", 1_000_000, 1_000_000, output), output, "input plus the request must fit")
             assert.equal(replyRoomReserve("unknown", 1_000_000, 1_000_000, output), output)
         }
@@ -530,10 +539,13 @@ describe("ICM 3.x reply room — every unaffected route equals the frozen base",
         { providerId: "github-copilot", modelId: "claude-opus-5", context: 1_000_000, input: 936_000, output: 64_000 },
         { providerId: "anthropic", modelId: "claude-opus-5-5", context: 1_000_000, input: 950_000, output: 128_000 },
         { providerId: "standardcompute", modelId: "deepseek/deepseek-v4.1-flash", context: 1_000_000, input: 850_000, output: 50_000 },
+        // Q-AX: separate-budget routes need no reserve, so their line is the frozen base in every serving state.
+        { providerId: "google", modelId: "gemini-3.8-flash", context: 1_048_576, output: 65_536 },
+        { providerId: "google", modelId: "antigravity-gemini-3.8-flash-high", context: 1_048_576, output: 65_536 },
+        { providerId: "google", modelId: "gemini-2.5-pro", context: 1_048_576, output: 65_536 },
     ]
     /** Affected routes, compared only where no request is serving (nothing to reserve for). */
     const affected: Route[] = [CLAUDE, CLAUDE_GO, GLM, DS_GO, DS_DIRECT,
-        { providerId: "google", modelId: "gemini-3.8-flash", context: 1_048_576, output: 65_536 },
         { providerId: "opencode-go", modelId: "kimi-k3", context: 1_048_576, output: 131_072 },
         { providerId: "test", modelId: "model", context: 100_000, input: 90_000, output: 10_000 }]
     const usables = [850_000, Number.POSITIVE_INFINITY, null] as const
@@ -755,6 +767,82 @@ describe("ICM 3.x reply room — producers bind this request's API identity (rev
                 "the alias's API ID makes it lenient (986,000); the unrecognized one is strict (954,000)")
             assert.deepEqual(h.state().modelLimitsFor, { providerId: "anthropic", modelId: "claude-opus-5-5", apiModelId: "claude-opus-5-5" },
                 "the valuation clone publishes nothing to the live policy")
+        } finally { await h.close() }
+    })
+})
+
+describe("ICM 3.x reply room — Q-AX: the separate output budget is stated in the project answer (CP-ocp-097 §17.42)", () => {
+    const GEMINI3 = { providerID: "google", id: "gemini-3.8-flash" } as any
+    const ANTIGRAVITY = { providerID: "google", id: "antigravity-gemini-3.8-flash-high" } as any
+    const GEMINI4 = { providerID: "google", id: "gemini-4-argon" } as any
+    const DS_MODEL = { providerID: "opencode-go", id: "deepseek-v4.1-flash" } as any
+    const CLAUDE_MODEL = { providerID: "anthropic", id: "claude-opus-5-5" } as any
+    const GLM_MODEL = { providerID: "opencode-go", id: "glm-5.3-flash" } as any
+    /** Q-AX's managed refit with the separate claim (frozen formula): the requested output, no input subtracted. */
+    const qax = (route: Route, _figure: number) => requested(route)
+
+    it("exactly the separate family states it; strict, lenient and unknown routes never do", () => {
+        const states = (providerId: string, modelId: string, apiModelId?: string | null) => separateOutputBudget({ providerId, modelId, apiModelId })
+        for (const [providerId, modelId] of [["google", "gemini-3.8-flash"], ["google", "antigravity-gemini-3.8-flash-high"], ["google", "gemini-2.5-pro"], ["Google", "GEMINI-3-PRO"]])
+            assert.equal(states(providerId, modelId), true, `${providerId}/${modelId}`)
+        assert.equal(states("google", "gem-a", "gemini-3.8-flash"), true, "through the request's API ID")
+        for (const [providerId, modelId] of [["google", "gemini-4-argon"], ["google", "antigravity-gemini-4-argon-high"], ["google", "gemini-2.0-flash"],
+            ["opencode", "gemini-3.1-pro"], ["opencode-go", "deepseek-v4.1-flash"], ["deepseek", "deepseek-flash"], ["anthropic", "claude-opus-5-5"],
+            ["anthropic", "claude-opus-4-1"], ["opencode-go", "glm-5.3-flash"], ["openai", "gpt-6.1-sol"], ["opencode", "kimi-k3"]])
+            assert.equal(states(providerId, modelId), false, `${providerId}/${modelId}`)
+        assert.equal(states("google", "gem-b", "gemini-4-argon"), false, "a lenient API ID behind a Google alias")
+        assert.equal(separateOutputBudget(null), false)
+        for (const [route, family] of TABLE) assert.equal(separateOutputBudget(identity(route)), family === "separate", label(route))
+    })
+
+    it("Core's Q-AX fit gives Gemini 3.8 its whole 65,536 at any figure, and ICM's line stays at the window", () => {
+        const route: Route = { providerId: "google", modelId: "antigravity-gemini-3.8-flash-high", context: 1_048_576, output: 65_536 }
+        for (const figure of [0, 500_000, 983_040, 1_000_000, 1_032_576, 1_044_576, 1_048_576]) assert.equal(qax(route, figure), 65_536, `figure ${figure}`)
+        const state = bound(route)
+        assert.deepEqual([getDisplayCeiling(state), getEffectiveInputBoundary(state, config(false)), floorWindow(state), replyRoomCeiling(state)],
+            [1_048_576, 1_048_576, 1_048_576, null])
+        // Without the claim (Q-AU2 alone) the unlowered line left Core's 1,024 minimum at the trigger: the reason R-118 reserved.
+        assert.deepEqual([qau2(route, 1_044_576), qau2(route, 1_032_576)], [1_024, 5_514])
+    })
+
+    it("through the real v2 owner: a prepared request's project answer carries outputBudget only on the separate route", async () => {
+        const { createA3Fixture } = await import("./host-v2-a3-phaseb-fixture")
+        const seen: Record<string, unknown> = {}
+        for (const model of [GEMINI3, ANTIGRAVITY, GEMINI4, DS_MODEL, CLAUDE_MODEL, GLM_MODEL]) {
+            const h = await createA3Fixture({ carrier: "allow", initialTotal: 600_000, model })
+            try {
+                const step = await h.prepare("msg_qax_request", 0, { finish: false })
+                const projection = h.services.accounting.getFrame(h.sid)?.projection as any
+                assert.ok(step.projection.figure > 0, `PREMISE: ${model.id} answered a figure`)
+                seen[model.id] = { outputBudget: step.projection.outputBudget ?? null, has: "outputBudget" in step.projection,
+                    boundary: projection.effectiveBoundary }
+            } finally { await h.close() }
+        }
+        assert.deepEqual(seen, {
+            "gemini-3.8-flash": { outputBudget: "separate", has: true, boundary: 1_000_000 },
+            "antigravity-gemini-3.8-flash-high": { outputBudget: "separate", has: true, boundary: 1_000_000 },
+            "gemini-4-argon": { outputBudget: null, has: false, boundary: 990_000 },
+            "deepseek-v4.1-flash": { outputBudget: null, has: false, boundary: 958_000 },
+            "claude-opus-5-5": { outputBudget: null, has: false, boundary: 990_000 },
+            "glm-5.3-flash": { outputBudget: null, has: false, boundary: 958_000 },
+        })
+    })
+
+    it("an answer counted whole without a preparation states it from that request's own facts, never the slot's", async () => {
+        const { createA3Fixture } = await import("./host-v2-a3-phaseb-fixture")
+        const { createIcmV2Accounting } = await import("../lib/host/v2/accounting")
+        const { logger } = await import("./instruments/icm3-accounting-fixture")
+        const h = await createA3Fixture({ carrier: "refuse", model: CLAUDE_MODEL })
+        try {
+            const step = await h.prepare("msg_previous", 0, { finish: false })
+            const accounting = createIcmV2Accounting({ context: h.context, getSlot: h.entry, config: h.config, logger, now: () => 0 })
+            let calls = 0
+            const answer = (model: any, apiModelID: string) => accounting.project({ ...step.f, model, apiModelID,
+                assistantMessageID: `msg_qax_whole_${++calls}` as any, attempt: 0, sources: step.sources, request: step.request } as any)
+            const gemini = await answer({ providerID: "google", id: "gem-a" }, "gemini-3.8-flash")
+            const claude = await answer(CLAUDE_MODEL, "claude-opus-5-5")
+            assert.ok(gemini.figure > 0 && claude.figure > 0, "PREMISE: both counted whole")
+            assert.deepEqual([(gemini as any).outputBudget, "outputBudget" in claude], ["separate", false])
         } finally { await h.close() }
     })
 })

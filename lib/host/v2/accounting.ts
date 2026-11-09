@@ -38,7 +38,8 @@ import { shellResultSpan, USER_SHELL_PREFIX } from "./shell-rows"
 import { labelTemplateIncluded } from "./labels"
 import { enrollmentReading, bindIcmV2NormalizationReader, pendingIcmV2Normalizations, type IcmV2NormalizationValue } from "./loaded-state"
 import { anchorPartSide } from "../../state/utils"
-import type { ContextDomain, OwnerHooks, PreRenderFacts, Reading, View, LabelTemplate } from "./owner-contract"
+import type { ContextDomain, OwnerHooks, PreRenderFacts, Projection, Reading, View, LabelTemplate } from "./owner-contract"
+import { separateOutputBudget } from "../../shared-utils"
 import type { AccountingRequest, AccountingRequestData, AccountingTokenQuote, AccountingInstallation, ValueIcmApplication, ApplicationCountingObservation } from "./accounting-contract"
 import { LEGACY_BODY_PROFILE_ID } from "../../accounting/legacy-body-counter"
 import type { RecordApplicationValuation, RecordApplicationValued } from "./records/tool-bridge"
@@ -676,13 +677,17 @@ export function createIcmV2Accounting(options: {
             sessionID: input.sessionID, assistantMessageID: input.assistantMessageID,
             model: { ...input.model, api: { id: input.apiModelID } },
         })
-    const answer = (result: Awaited<ReturnType<typeof kernel>>) => ({ figure: result.figure,
-        overTrigger: !!result.projection && config.contextAwareness.overflowProtection.enabled && result.figure > result.projection.triggerThreshold })
+    // Q-AX: the separate output budget is a fact of THIS request's serving route (N-3), from Core's own project input.
+    const answer = (result: Awaited<ReturnType<typeof kernel>>, input: Pick<PreRenderFacts, "model" | "apiModelID">): Projection => ({
+        figure: result.figure,
+        overTrigger: !!result.projection && config.contextAwareness.overflowProtection.enabled && result.figure > result.projection.triggerThreshold,
+        ...(separateOutputBudget({ providerId: input.model.providerID, modelId: input.model.id, apiModelId: input.apiModelID })
+            ? { outputBudget: "separate" as const } : {}) })
     /** fix4: ICM's own timing never fails Core's project. A request whose figure cannot be established here (ICM's own
      * application unsettled, no preparation in this process, or a newer preparation or projection) is counted whole as
      * sent, from its own window and serving model, as the survival path counts it (`unestablished`), so the answer never
      * hides overflow. On a valuation: nothing is published for a request that does not own its preparation. */
-    const whole = (slot: RecordsSession, input: Parameters<OwnerHooks["project"]>[0]) => answer(unestablished(slot, input).result)
+    const whole = (slot: RecordsSession, input: Parameters<OwnerHooks["project"]>[0]) => answer(unestablished(slot, input).result, input)
     const project: OwnerHooks["project"] = async (input) => {
         const slot = getSlot(input.sessionID), prep = preparations.get(slot)
         await observeRequest(slot, input)
@@ -866,7 +871,7 @@ export function createIcmV2Accounting(options: {
         const transaction = whole ? undefined : state.overflowBoundEffects.transaction
         state.nextRequestEstimate = result.projection ? estimateOf(result, transaction) : null
         prep.estimate = state.nextRequestEstimate
-        return answer(result)
+        return answer(result, input)
     }
     const policyFigure = async (sessionID: string, request: LLMRequest): Promise<number | null> => {
         const slot = getSlot(sessionID), prep = preparations.get(slot)
