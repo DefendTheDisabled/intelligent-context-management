@@ -10,12 +10,14 @@ export class Activation {
     private cleanup?: Promise<void>
     closed = false
 
-    readonly defer = (callback: () => void, milliseconds: number): void => {
+    /** `unref`: the timer alone does not keep the process alive (a long maintenance due-check). */
+    readonly defer = (callback: () => void, milliseconds: number, unref = false): void => {
         if (this.closed) return
         const timer = setTimeout(() => {
             this.timers.delete(timer)
             if (!this.closed) callback()
         }, milliseconds)
+        if (unref) timer.unref?.()
         this.timers.add(timer)
     }
 
