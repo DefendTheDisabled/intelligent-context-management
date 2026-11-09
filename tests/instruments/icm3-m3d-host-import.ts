@@ -5,7 +5,7 @@
 //
 // Turns v1 session rows (the FX1 fixture row form) into the v2 rows OpenCode v2's REAL v1->v2 importer
 // projection produces at a Core commit of the host repository (default a801b90e10; `--host` / an explicit
-// host argument selects another, e.g. 9094ae182a, the CP-ocp-106 receipt fix) and Core's own row decode
+// host argument selects another, e.g. 2e71d6f82a, acf-main-v2 with the CP-ocp-106 receipt fix) and Core's own row decode
 // returns from raw `bodies()`:
 //
 //   1. projection  packages/core/src/database/v1-migration.bun.ts :: transformSession   (pure, no I/O)
