@@ -106,7 +106,7 @@ export async function handleStatsCommand(ctx: StatsCommandContext): Promise<void
     )
 
     const params = getCurrentParams(state, messages, logger)
-    await sendIgnoredMessage(client, sessionId, message, params, logger)
+    await sendIgnoredMessage(client, sessionId, message, params, logger, "ICM · Management statistics")
 
     logger.info("Stats command executed", {
         sessionTokens,

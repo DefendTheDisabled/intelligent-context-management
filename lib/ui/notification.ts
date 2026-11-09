@@ -368,8 +368,24 @@ export async function sendExecuteNotification(
         return true
     }
 
-    await sendIgnoredMessage(client, sessionId, message, params, logger)
+    const title = `ICM · Executed management queue: ${applied.opCount} ${applied.opCount === 1 ? "op" : "ops"}, ~${formatTokenCount(totalRecovered, false)} recovered`
+    await sendIgnoredMessage(client, sessionId, message, params, logger, title)
     return true
+}
+
+/** A receipt's one-line chat title (Q-AT, SAMS context-management:2719): the first sentence of its
+ * own headline, about what it holds. Frame lines are skipped; `▣ ICM | X` and `[ICM] X` read
+ * `ICM · X`; a sentence that already names ICM stands as written. The body keeps the full text. */
+export function receiptTitle(text: string): string {
+    const first = (line: string) => /^.*?[.!?](?=\s|$)/.exec(line)?.[0] ?? line
+    for (const raw of text.split("\n")) {
+        const line = raw.replace(/[\u2500-\u257F]/g, "").replace(/^\s*▣\s*/, "").trim()
+        if (!/\p{L}/u.test(line)) continue
+        const tagged = /^(?:ICM \||\[ICM\]) /.exec(line)
+        if (tagged) return `ICM · ${first(line.slice(tagged[0].length))}`
+        return /^ICM\b/.test(line) ? first(line) : `ICM · ${first(line)}`
+    }
+    return "ICM receipt"
 }
 
 export async function sendIgnoredMessage(
@@ -378,7 +394,19 @@ export async function sendIgnoredMessage(
     text: string,
     params: any,
     logger: Logger,
+    /** The collapsed chat title where the host keeps receipts as user-only notes; else unused. */
+    title?: string,
 ): Promise<void> {
+    // Q-AT: a host that stores user-only notes (ICM 3.x's clients) keeps the report as one
+    // titled note: in chat for the operator, never model input. The v1 host has no `note`.
+    if (typeof client.session?.note === "function") {
+        try {
+            await client.session.note({ sessionID, title: title ?? receiptTitle(text), body: text })
+        } catch (error: any) {
+            logger.error("Failed to send notification", { error: error?.message ?? String(error) })
+        }
+        return
+    }
     const agent = params.agent || undefined
     const variant = params.variant || undefined
     const model =

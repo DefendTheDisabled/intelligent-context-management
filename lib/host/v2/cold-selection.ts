@@ -145,6 +145,9 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     if (view.revision !== latest.revision || view.enrolledSeq !== latest.enrolledSeq)
         throw new IcmV2RestoreSelectionRefusal("ICM restore selection's Core revision/enrollment moved during its read")
     const handover = await readHandoverBoundary(context, facts.sessionID, view)
+    // Bodies are paired against the UNSCOPED rows they were read with (as policy-view.ts does): the
+    // scoped view has already dropped Q-AT notes, so it can no longer name their bodies.
+    const unscoped = view
     view = scopeToHandover(view, handover)
     if (!view.population) throw new IcmV2RestoreSelectionRefusal("ICM restore selection requires the serving Core population")
     const admitted = enrollmentReading(view, facts.reading)
@@ -193,7 +196,7 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
     // The record branch is one detached attempt on the indexed rows; a miss re-runs it on the full read.
     const recordBranch = async (bodies: readonly unknown[], ledger?: MissLedger) => {
         const companions = loaded.state.importedCompanions.filter((seq) => handover === null || seq >= handover)
-        const mapped = mapRows(facts.sessionID, scopeHandoverBodies(view, bodies as readonly StoredRow[], handover) as unknown as readonly StoredRow[], view.rows,
+        const mapped = mapRows(facts.sessionID, scopeHandoverBodies(unscoped, bodies as readonly StoredRow[], handover) as unknown as readonly StoredRow[], view.rows,
             companions, { ledger })
         sealMessagesForIndex(mapped.messages) // S3a: the history and population decodes share one raw index
         const foreign = forkRegionCensus(view, warm?.forkRegionLaunches, mapped).orphaned

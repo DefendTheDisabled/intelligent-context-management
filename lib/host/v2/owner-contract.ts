@@ -138,6 +138,7 @@ export interface View {
         readonly type: SessionMessage.Type
         readonly keepOnly: boolean
         readonly ordinal?: number
+        readonly userOnly?: true
     }[]
     readonly records: readonly {
         readonly id: string

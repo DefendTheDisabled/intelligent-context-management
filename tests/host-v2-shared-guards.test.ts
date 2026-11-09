@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { sessionRows } from "./host-v2-c0-sessions"
 import {
     SESSION,
     facts,
@@ -119,7 +120,7 @@ test("guards H2/H3: explicit population persists and unnumbered rows never acqui
     const next = await read(core, state)
     assert.equal(next.basis.boundary, first.basis.boundary)
     assert.deepEqual(next.basis.view.population, first.basis.view.population)
-    const mixed = await setup(fixtureRows().filter((entry) => entry.seq <= 11)),
+    const mixed = await setup(sessionRows((entry) => entry.seq <= 11)),
         mixedState = slot()
     const numberedView = await read(mixed, mixedState)
     const numbered = numberedView.basis.view.rows.filter((entry) => entry.ordinal !== undefined)

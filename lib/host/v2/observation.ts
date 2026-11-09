@@ -45,7 +45,8 @@ export function createIcmV2Observation(core: ContextDomain, logger: Logger, rece
         if (!view.population) throw new Error("ICM observation requires Core's population")
         const previous = observations.get(entry)
         const skipped = new Set(view.population.skipped)
-        const rows = view.rows.filter((row) => row.seq >= view.population!.boundary && !row.keepOnly && !skipped.has(row.seq))
+        // Q-AT: a user-only note maps to a user message, so it would pass as a turn; it is no input.
+        const rows = view.rows.filter((row) => row.seq >= view.population!.boundary && !row.keepOnly && !skipped.has(row.seq) && row.userOnly !== true)
         const base = rows.findLast((row) => ["user", "skill", "location-switched"].includes(row.type))
         const state: Observation = {
             turn: base?.id ?? null,

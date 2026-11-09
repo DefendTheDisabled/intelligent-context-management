@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { sessionRows } from "./host-v2-c0-sessions"
 import { facts, fixtureRows, SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import type {
     Author,
@@ -41,7 +42,7 @@ const toolAuthor: IcmV2StateAuthor = {
 async function enrolled() {
     let invalidations = 0
     const core = createFake(
-        fixtureRows().filter((row) => row.seq <= 25),
+        sessionRows((row) => row.seq <= 25),
         { sessionID: SESSION, invalidate: async () => void invalidations++ },
     )
     await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true })
