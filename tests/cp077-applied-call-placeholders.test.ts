@@ -40,6 +40,7 @@ import { analyzeTokens } from "../lib/commands/context"
 import { createCertifiedSiblingPresenter, createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation"
 import { defaultConfig, deepCloneConfig, validateConfigTypes, hostAgentPermissions, getConfig } from "../lib/config"
 import { beforeCp077, CP077_INSERTION } from "./cp077-prompt-fences"
+import { beforeCp080 } from "./cp080-prompt-fences"
 import { saveSessionState } from "./v1-sidecar-save"
 
 const cp = appliedSummaryPlaceholder(1)
@@ -293,7 +294,8 @@ describe("CP077 E1 — application and presentation", () => {
         const flags = { prune: true, compress: true, distill: true, modeOptimize: true, appliedCallPlaceholders: false }
         const template = source("lib/prompts/system.md").split(/\r?\n/).filter((line) => !/^\s*<!--.*-->\s*$/.test(line)).join("\n")
         const mode = MODE_OPTIMIZE.replace("{{assessment-checkpoint-protocol}}", ASSESSMENT_CHECKPOINT_PROTOCOL.trim()).trim()
-        assert.equal(renderSystemPrompt(flags), processConditionals(template, flags) + "\n\n" + mode)
+        // CP-ctx-080's later R-20 wording is inverted exactly; nothing else may differ.
+        assert.equal(beforeCp080(renderSystemPrompt(flags)), processConditionals(template, flags) + "\n\n" + mode)
     })
 
     it("T-10 undo of an execution returns full input and unmanaged sources", async () => {
@@ -583,7 +585,7 @@ describe("CP077 E1 — application and presentation", () => {
         const current = payload(readFileSync(new URL("../lib/prompts/system.md", import.meta.url), "utf8"))
         const boundary = "`execute-management` applies the queue once, as a whole."
         assert.equal(base.split(boundary).length - 1, 1)
-        assert.equal(current, base.replace(boundary, boundary + CP077_INSERTION))
+        assert.equal(beforeCp080(current), base.replace(boundary, boundary + CP077_INSERTION), "later CP-ctx-080 edits inverted exactly")
         assert.equal(beforeCp077(current), base)
         const confusable = CP077_INSERTION.replace("short placeholder", "brief placeholder")
         assert.notEqual(confusable, CP077_INSERTION)

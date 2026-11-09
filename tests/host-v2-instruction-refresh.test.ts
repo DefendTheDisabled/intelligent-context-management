@@ -24,6 +24,9 @@ import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { createDistillTool, createExecuteTool as kernelExecuteTool } from "./kernel-tool-context.js"
 import { callbackEnvelopePrefix, callbackEnvelopeSuffix } from "../lib/messages/async-task-return.js"
+import { beforeCp080, CP080_PARAGRAPH, CP080_PROVENANCE, R20_SHELL } from "./cp080-prompt-fences"
+import { execFileSync } from "node:child_process"
+import { readFileSync } from "node:fs"
 
 const COMPACT_SENTENCE =
     "When your retained context, staged operations and `continuity` already carry forward what your earlier reasoning built, consider `refreshInstructions` on `execute-management`: it changes your next request from its start, so that reasoning may not carry through it, wherever your queue's changes sit."
@@ -327,6 +330,22 @@ describe("CP-ctx-080 I-4 and I11: the rendered prompt corpus", () => {
         const at = text.indexOf(COMPACT_SENTENCE)
         assert.ok(text.lastIndexOf("**Applications set the reprocessing cost.**", at) >= 0)
         assert.ok(text.indexOf("**Completion is capability, not capacity.**") > at)
+    })
+    it("the source fence: system.md is its M3b base with exactly these two edits, latest provenance; the inverse rejects confusables", () => {
+        const payload = (value: string) => value.replaceAll("\r\n", "\n").replace(/^<!--[^\n]*-->\n/, "")
+        const raw = readFileSync(new URL("../lib/prompts/system.md", import.meta.url), "utf8").replaceAll("\r\n", "\n")
+        assert.match(raw.split("\n")[0], CP080_PROVENANCE)
+        const current = payload(raw)
+        const base = payload(execFileSync("git", ["show", "af42d1ea:lib/prompts/system.md"],
+            { encoding: "utf8", cwd: new URL("..", import.meta.url) }))
+        const boundary = "Let signal value decide what deserves refinement."
+        assert.equal(base.split(boundary).length - 1, 1)
+        assert.equal(current, base.replace(boundary, `${boundary}\n\n${CP080_PARAGRAPH}`).replace(R20_SHELL.current, R20_SHELL.proposed))
+        assert.equal(beforeCp080(current), base)
+        assert.equal(current.split(CP080_PARAGRAPH).length - 1, 1)
+        const confusable = `\n\n${CP080_PARAGRAPH.replace("may not carry", "might not carry")}`
+        assert.equal(beforeCp080(confusable), confusable, "the inverse is exact, not a loose eraser")
+        assert.equal(beforeCp080(R20_SHELL.proposed.replace("your shell", "the shell")), R20_SHELL.proposed.replace("your shell", "the shell"))
     })
     it("the shell wording names no Bash tool (R-20)", () => {
         const text = renderSystemPrompt({ ...base, modeOptimize: true })

@@ -273,7 +273,9 @@ test("entry: a rejected deferred config toast leaves no unhandled rejection", as
     const cleanup = await plugin.setup({
         location: { directory },
         context: core.domain,
+        // The target host carries CP-ocp-094's seam, so this activation owes no absent-seam report.
         session: { get: async () => ({}), synthetic: async () => ({ id: "msg_notice" }),
+            refreshInstructions: async () => ({ status: "unchanged" }),
             changes: createS14Fixture(() => core.drive.snapshot().rows), hook: async () => handle() },
         model: { transform: async () => handle() },
         tool: { transform: async (update: any) => { update({ add() {} }); return handle() }, hook: async () => handle() },
