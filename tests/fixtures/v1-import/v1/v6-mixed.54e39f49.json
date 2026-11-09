@@ -1,0 +1,618 @@
+{
+  "format": "icm.v1-import-fixture/1",
+  "scenario": "v6-mixed",
+  "pin": "54e39f494f2f6b59ce1933a9db2274dd296e62db",
+  "persistedVersion": 7,
+  "generator": "tests/fixtures/v1-import/generate-v1.ts",
+  "session": {
+    "id": "ses_v1fx_s15",
+    "parentID": null,
+    "agent": "build",
+    "title": "Synthetic v1 import fixture s15"
+  },
+  "rows": {
+    "message": [
+      {
+        "id": "msg_v1fx_s15_0001",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562460000,
+        "time_updated": 1792562460000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1792562460000},\"agent\":\"build\",\"model\":{\"providerID\":\"openai\",\"modelID\":\"gpt-5.5\"}}"
+      },
+      {
+        "id": "msg_v1fx_s15_0002",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562520000,
+        "time_updated": 1792562550000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792562520000,\"completed\":1792562550000},\"parentID\":\"msg_v1fx_s15_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":9000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s15_0003",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562580000,
+        "time_updated": 1792562610000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792562580000,\"completed\":1792562610000},\"parentID\":\"msg_v1fx_s15_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":9200,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      },
+      {
+        "id": "msg_v1fx_s15_0004",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562640000,
+        "time_updated": 1792562670000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792562640000,\"completed\":1792562670000},\"parentID\":\"msg_v1fx_s15_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":9400,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s15_0005",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562700000,
+        "time_updated": 1792562730000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792562700000,\"completed\":1792562730000},\"parentID\":\"msg_v1fx_s15_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":9600,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s15_0006",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562760000,
+        "time_updated": 1792562760000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1792562760000},\"agent\":\"build\",\"model\":{\"providerID\":\"openai\",\"modelID\":\"gpt-5.5\"}}"
+      },
+      {
+        "id": "msg_v1fx_s15_0007",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562820000,
+        "time_updated": 1792562850000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792562820000,\"completed\":1792562850000},\"parentID\":\"msg_v1fx_s15_0006\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":11000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s15_0008",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562880000,
+        "time_updated": 1792562910000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792562880000,\"completed\":1792562910000},\"parentID\":\"msg_v1fx_s15_0006\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":10500,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s15_0009",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562940000,
+        "time_updated": 1792562940000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1792562940000},\"agent\":\"build\",\"model\":{\"providerID\":\"openai\",\"modelID\":\"gpt-5.5\"}}"
+      },
+      {
+        "id": "msg_v1fx_s15_0010",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563000000,
+        "time_updated": 1792563030000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792563000000,\"completed\":1792563030000},\"parentID\":\"msg_v1fx_s15_0009\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":10800,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s15_0011",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563060000,
+        "time_updated": 1792563090000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792563060000,\"completed\":1792563090000},\"parentID\":\"msg_v1fx_s15_0009\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":11000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      },
+      {
+        "id": "msg_v1fx_s15_0012",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563120000,
+        "time_updated": 1792563120000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1792563120000},\"agent\":\"build\",\"model\":{\"providerID\":\"openai\",\"modelID\":\"gpt-5.5\"}}"
+      },
+      {
+        "id": "msg_v1fx_s15_0013",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563180000,
+        "time_updated": 1792563210000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792563180000,\"completed\":1792563210000},\"parentID\":\"msg_v1fx_s15_0012\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":12000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s15_0014",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563240000,
+        "time_updated": 1792563270000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792563240000,\"completed\":1792563270000},\"parentID\":\"msg_v1fx_s15_0012\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":11500,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s15_0015",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563300000,
+        "time_updated": 1792563300000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1792563300000},\"agent\":\"build\",\"model\":{\"providerID\":\"openai\",\"modelID\":\"gpt-5.5\"}}"
+      },
+      {
+        "id": "msg_v1fx_s15_0016",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563360000,
+        "time_updated": 1792563390000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792563360000,\"completed\":1792563390000},\"parentID\":\"msg_v1fx_s15_0015\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":12500,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      },
+      {
+        "id": "msg_v1fx_s15_0017",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563420000,
+        "time_updated": 1792563450000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792563420000,\"completed\":1792563450000},\"parentID\":\"msg_v1fx_s15_0015\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":13000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s15_0018",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563480000,
+        "time_updated": 1792563480000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1792563480000},\"agent\":\"build\",\"model\":{\"providerID\":\"openai\",\"modelID\":\"gpt-5.5\"}}"
+      },
+      {
+        "id": "msg_v1fx_s15_0019",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563540000,
+        "time_updated": 1792563570000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792563540000,\"completed\":1792563570000},\"parentID\":\"msg_v1fx_s15_0018\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":14000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s15_0020",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563600000,
+        "time_updated": 1792563630000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792563600000,\"completed\":1792563630000},\"parentID\":\"msg_v1fx_s15_0018\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":13000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      }
+    ],
+    "part": [
+      {
+        "id": "prt_v1fx_s15_0001_01",
+        "message_id": "msg_v1fx_s15_0001",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562460000,
+        "time_updated": 1792562460000,
+        "data": "{\"type\":\"text\",\"text\":\"Synthetic task: trace the cache layers.\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0002_01",
+        "message_id": "msg_v1fx_s15_0002",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562520000,
+        "time_updated": 1792562520000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0002_02",
+        "message_id": "msg_v1fx_s15_0002",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562522000,
+        "time_updated": 1792562522000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000202s15v1fx\",\"tool\":\"read\",\"state\":{\"status\":\"completed\",\"input\":{\"filePath\":\"C:/synthetic/v1-import/project/src/cache-one.ts\"},\"output\":\"cache-one line 01: synthetic file content for the v1 import fixture.\\ncache-one line 02: synthetic file content for the v1 import fixture.\\ncache-one line 03: synthetic file content for the v1 import fixture.\\ncache-one line 04: synthetic file content for the v1 import fixture.\\ncache-one line 05: synthetic file content for the v1 import fixture.\\ncache-one line 06: synthetic file content for the v1 import fixture.\\ncache-one line 07: synthetic file content for the v1 import fixture.\\ncache-one line 08: synthetic file content for the v1 import fixture.\\ncache-one line 09: synthetic file content for the v1 import fixture.\\ncache-one line 10: synthetic file content for the v1 import fixture.\\ncache-one line 11: synthetic file content for the v1 import fixture.\\ncache-one line 12: synthetic file content for the v1 import fixture.\\ncache-one line 13: synthetic file content for the v1 import fixture.\\ncache-one line 14: synthetic file content for the v1 import fixture.\\ncache-one line 15: synthetic file content for the v1 import fixture.\\ncache-one line 16: synthetic file content for the v1 import fixture.\\ncache-one line 17: synthetic file content for the v1 import fixture.\\ncache-one line 18: synthetic file content for the v1 import fixture.\\ncache-one line 19: synthetic file content for the v1 import fixture.\\ncache-one line 20: synthetic file content for the v1 import fixture.\\ncache-one line 21: synthetic file content for the v1 import fixture.\\ncache-one line 22: synthetic file content for the v1 import fixture.\\ncache-one line 23: synthetic file content for the v1 import fixture.\\ncache-one line 24: synthetic file content for the v1 import fixture.\",\"title\":\"src/cache-one.ts\",\"metadata\":{},\"time\":{\"start\":1792562522000,\"end\":1792562522500}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0002_03",
+        "message_id": "msg_v1fx_s15_0002",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562550000,
+        "time_updated": 1792562550000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":9000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0003_01",
+        "message_id": "msg_v1fx_s15_0003",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562580000,
+        "time_updated": 1792562580000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0003_02",
+        "message_id": "msg_v1fx_s15_0003",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562580100,
+        "time_updated": 1792562580100,
+        "data": "{\"type\":\"text\",\"text\":\"cache-one evicts entries by age.\",\"time\":{\"start\":1792562580100,\"end\":1792562580150}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0003_03",
+        "message_id": "msg_v1fx_s15_0003",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562610000,
+        "time_updated": 1792562610000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"stop\",\"cost\":0,\"tokens\":{\"input\":9200,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0004_01",
+        "message_id": "msg_v1fx_s15_0004",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562640000,
+        "time_updated": 1792562640000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0004_02",
+        "message_id": "msg_v1fx_s15_0004",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562642000,
+        "time_updated": 1792562642000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000402s15v1fx\",\"tool\":\"todowrite\",\"state\":{\"status\":\"completed\",\"input\":{\"todos\":[{\"content\":\"trace cache-two\",\"status\":\"pending\"}]},\"output\":\"1 todo pending: trace cache-two\",\"title\":\"todowrite\",\"metadata\":{},\"time\":{\"start\":1792562642000,\"end\":1792562642500}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0004_03",
+        "message_id": "msg_v1fx_s15_0004",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562643000,
+        "time_updated": 1792562643000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000403s15v1fx\",\"tool\":\"read\",\"state\":{\"status\":\"completed\",\"input\":{\"filePath\":\"C:/synthetic/v1-import/project/src/cache-notes.ts\"},\"output\":\"cache-notes line 01: synthetic file content for the v1 import fixture.\\ncache-notes line 02: synthetic file content for the v1 import fixture.\\ncache-notes line 03: synthetic file content for the v1 import fixture.\\ncache-notes line 04: synthetic file content for the v1 import fixture.\\ncache-notes line 05: synthetic file content for the v1 import fixture.\\ncache-notes line 06: synthetic file content for the v1 import fixture.\\ncache-notes line 07: synthetic file content for the v1 import fixture.\\ncache-notes line 08: synthetic file content for the v1 import fixture.\\ncache-notes line 09: synthetic file content for the v1 import fixture.\\ncache-notes line 10: synthetic file content for the v1 import fixture.\\ncache-notes line 11: synthetic file content for the v1 import fixture.\\ncache-notes line 12: synthetic file content for the v1 import fixture.\\ncache-notes line 13: synthetic file content for the v1 import fixture.\\ncache-notes line 14: synthetic file content for the v1 import fixture.\\ncache-notes line 15: synthetic file content for the v1 import fixture.\\ncache-notes line 16: synthetic file content for the v1 import fixture.\\ncache-notes line 17: synthetic file content for the v1 import fixture.\\ncache-notes line 18: synthetic file content for the v1 import fixture.\\ncache-notes line 19: synthetic file content for the v1 import fixture.\\ncache-notes line 20: synthetic file content for the v1 import fixture.\\ncache-notes line 21: synthetic file content for the v1 import fixture.\\ncache-notes line 22: synthetic file content for the v1 import fixture.\\ncache-notes line 23: synthetic file content for the v1 import fixture.\\ncache-notes line 24: synthetic file content for the v1 import fixture.\",\"title\":\"src/cache-notes.ts\",\"metadata\":{},\"time\":{\"start\":1792562643000,\"end\":1792562643500}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0004_04",
+        "message_id": "msg_v1fx_s15_0004",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562670000,
+        "time_updated": 1792562670000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":9400,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0005_01",
+        "message_id": "msg_v1fx_s15_0005",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562700000,
+        "time_updated": 1792562700000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0005_02",
+        "message_id": "msg_v1fx_s15_0005",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562702000,
+        "time_updated": 1792562702000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000502s15v1fx\",\"tool\":\"read\",\"state\":{\"status\":\"completed\",\"input\":{\"filePath\":\"C:/synthetic/v1-import/project/src/cache-two.ts\"},\"output\":\"cache-two line 01: synthetic file content for the v1 import fixture.\\ncache-two line 02: synthetic file content for the v1 import fixture.\\ncache-two line 03: synthetic file content for the v1 import fixture.\\ncache-two line 04: synthetic file content for the v1 import fixture.\\ncache-two line 05: synthetic file content for the v1 import fixture.\\ncache-two line 06: synthetic file content for the v1 import fixture.\\ncache-two line 07: synthetic file content for the v1 import fixture.\\ncache-two line 08: synthetic file content for the v1 import fixture.\\ncache-two line 09: synthetic file content for the v1 import fixture.\\ncache-two line 10: synthetic file content for the v1 import fixture.\\ncache-two line 11: synthetic file content for the v1 import fixture.\\ncache-two line 12: synthetic file content for the v1 import fixture.\\ncache-two line 13: synthetic file content for the v1 import fixture.\\ncache-two line 14: synthetic file content for the v1 import fixture.\\ncache-two line 15: synthetic file content for the v1 import fixture.\\ncache-two line 16: synthetic file content for the v1 import fixture.\\ncache-two line 17: synthetic file content for the v1 import fixture.\\ncache-two line 18: synthetic file content for the v1 import fixture.\\ncache-two line 19: synthetic file content for the v1 import fixture.\\ncache-two line 20: synthetic file content for the v1 import fixture.\\ncache-two line 21: synthetic file content for the v1 import fixture.\\ncache-two line 22: synthetic file content for the v1 import fixture.\\ncache-two line 23: synthetic file content for the v1 import fixture.\\ncache-two line 24: synthetic file content for the v1 import fixture.\",\"title\":\"src/cache-two.ts\",\"metadata\":{},\"time\":{\"start\":1792562702000,\"end\":1792562702500}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0005_03",
+        "message_id": "msg_v1fx_s15_0005",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562730000,
+        "time_updated": 1792562730000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":9600,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0006_01",
+        "message_id": "msg_v1fx_s15_0006",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562760000,
+        "time_updated": 1792562760000,
+        "data": "{\"type\":\"text\",\"text\":\"Fold the cache notes.\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0007_01",
+        "message_id": "msg_v1fx_s15_0007",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562820000,
+        "time_updated": 1792562820000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0007_02",
+        "message_id": "msg_v1fx_s15_0007",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562822000,
+        "time_updated": 1792562822000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000702s15v1fx\",\"tool\":\"compress\",\"state\":{\"status\":\"completed\",\"input\":{\"topic\":\"Cache layers\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0004\",\"summary\":\"cache-one evicts entries by age; cache-two is read next.\"}},\"output\":\"Queued compress for message range msg0001 to msg0004: 3 message(s) (3 tool call(s)) planned for summary replacement. 1 tool output(s) preserved within range.\\nPlanned reduction: ~1K.\\nQueue: 1 operations, ~1K planned.\",\"title\":\"compress\",\"metadata\":{},\"time\":{\"start\":1792562822000,\"end\":1792562822500}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0007_03",
+        "message_id": "msg_v1fx_s15_0007",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562850000,
+        "time_updated": 1792562850000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":11000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0008_01",
+        "message_id": "msg_v1fx_s15_0008",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562880000,
+        "time_updated": 1792562880000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0008_02",
+        "message_id": "msg_v1fx_s15_0008",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562882000,
+        "time_updated": 1792562882000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000802s15v1fx\",\"tool\":\"execute-management\",\"state\":{\"status\":\"completed\",\"input\":{},\"output\":\"Executed management queue — 1 operations applied as one transformation:\\n- compress ×1: ~1K → ~39 (block b1)\\nSession total managed: ~1K tokens.\",\"title\":\"execute-management\",\"metadata\":{},\"time\":{\"start\":1792562882000,\"end\":1792562882500}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0008_03",
+        "message_id": "msg_v1fx_s15_0008",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562910000,
+        "time_updated": 1792562910000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":10500,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0009_01",
+        "message_id": "msg_v1fx_s15_0009",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792562940000,
+        "time_updated": 1792562940000,
+        "data": "{\"type\":\"text\",\"text\":\"Now the write path.\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0010_01",
+        "message_id": "msg_v1fx_s15_0010",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563000000,
+        "time_updated": 1792563000000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0010_02",
+        "message_id": "msg_v1fx_s15_0010",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563002000,
+        "time_updated": 1792563002000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_001002s15v1fx\",\"tool\":\"read\",\"state\":{\"status\":\"completed\",\"input\":{\"filePath\":\"C:/synthetic/v1-import/project/src/write-path.ts\"},\"output\":\"write-path line 01: synthetic file content for the v1 import fixture.\\nwrite-path line 02: synthetic file content for the v1 import fixture.\\nwrite-path line 03: synthetic file content for the v1 import fixture.\\nwrite-path line 04: synthetic file content for the v1 import fixture.\\nwrite-path line 05: synthetic file content for the v1 import fixture.\\nwrite-path line 06: synthetic file content for the v1 import fixture.\\nwrite-path line 07: synthetic file content for the v1 import fixture.\\nwrite-path line 08: synthetic file content for the v1 import fixture.\\nwrite-path line 09: synthetic file content for the v1 import fixture.\\nwrite-path line 10: synthetic file content for the v1 import fixture.\\nwrite-path line 11: synthetic file content for the v1 import fixture.\\nwrite-path line 12: synthetic file content for the v1 import fixture.\\nwrite-path line 13: synthetic file content for the v1 import fixture.\\nwrite-path line 14: synthetic file content for the v1 import fixture.\\nwrite-path line 15: synthetic file content for the v1 import fixture.\\nwrite-path line 16: synthetic file content for the v1 import fixture.\\nwrite-path line 17: synthetic file content for the v1 import fixture.\\nwrite-path line 18: synthetic file content for the v1 import fixture.\\nwrite-path line 19: synthetic file content for the v1 import fixture.\\nwrite-path line 20: synthetic file content for the v1 import fixture.\\nwrite-path line 21: synthetic file content for the v1 import fixture.\\nwrite-path line 22: synthetic file content for the v1 import fixture.\\nwrite-path line 23: synthetic file content for the v1 import fixture.\\nwrite-path line 24: synthetic file content for the v1 import fixture.\",\"title\":\"src/write-path.ts\",\"metadata\":{},\"time\":{\"start\":1792563002000,\"end\":1792563002500}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0010_03",
+        "message_id": "msg_v1fx_s15_0010",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563030000,
+        "time_updated": 1792563030000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":10800,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0011_01",
+        "message_id": "msg_v1fx_s15_0011",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563060000,
+        "time_updated": 1792563060000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0011_02",
+        "message_id": "msg_v1fx_s15_0011",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563060100,
+        "time_updated": 1792563060100,
+        "data": "{\"type\":\"text\",\"text\":\"Writes go through the journal before the cache.\",\"time\":{\"start\":1792563060100,\"end\":1792563060150}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0011_03",
+        "message_id": "msg_v1fx_s15_0011",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563090000,
+        "time_updated": 1792563090000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"stop\",\"cost\":0,\"tokens\":{\"input\":11000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0012_01",
+        "message_id": "msg_v1fx_s15_0012",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563120000,
+        "time_updated": 1792563120000,
+        "data": "{\"type\":\"text\",\"text\":\"Tighten the cache summary and fold the write path.\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0013_01",
+        "message_id": "msg_v1fx_s15_0013",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563180000,
+        "time_updated": 1792563180000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0013_02",
+        "message_id": "msg_v1fx_s15_0013",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563182000,
+        "time_updated": 1792563182000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_001302s15v1fx\",\"tool\":\"compress\",\"state\":{\"status\":\"completed\",\"input\":{\"topic\":\"Cache layers, tightened\",\"content\":{\"startId\":\"b1\",\"endId\":\"b1\",\"summary\":\"Caches evict by age; cache-two is next.\"},\"replace\":[\"b1\"]},\"output\":\"Queued compress for message range b1 to b1: 1 message(s) (1 tool call(s)) planned for summary replacement.\\nPlanned reduction: ~116.\\nQueue: 1 operations, ~116 planned.\",\"title\":\"compress\",\"metadata\":{},\"time\":{\"start\":1792563182000,\"end\":1792563182500}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0013_03",
+        "message_id": "msg_v1fx_s15_0013",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563183000,
+        "time_updated": 1792563183000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_001303s15v1fx\",\"tool\":\"compress\",\"state\":{\"status\":\"completed\",\"input\":{\"topic\":\"Write path\",\"content\":{\"startId\":\"msg0009\",\"endId\":\"msg0010\",\"summary\":\"Writes go through the journal first.\"}},\"output\":\"Queued compress for message range msg0009 to msg0010: 2 message(s) (1 tool call(s)) planned for summary replacement.\\nPlanned reduction: ~505.\\nQueue: 2 operations, ~621 planned.\",\"title\":\"compress\",\"metadata\":{},\"time\":{\"start\":1792563183000,\"end\":1792563183500}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0013_04",
+        "message_id": "msg_v1fx_s15_0013",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563210000,
+        "time_updated": 1792563210000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":12000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0014_01",
+        "message_id": "msg_v1fx_s15_0014",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563240000,
+        "time_updated": 1792563240000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0014_02",
+        "message_id": "msg_v1fx_s15_0014",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563242000,
+        "time_updated": 1792563242000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_001402s15v1fx\",\"tool\":\"execute-management\",\"state\":{\"status\":\"completed\",\"input\":{},\"output\":\"Executed management queue — 2 operations applied as one transformation:\\n- compress ×2: ~684 → ~63 (blocks b2, b3)\\nSession total managed: ~1.6K tokens.\",\"title\":\"execute-management\",\"metadata\":{},\"time\":{\"start\":1792563242000,\"end\":1792563242500}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0014_03",
+        "message_id": "msg_v1fx_s15_0014",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563270000,
+        "time_updated": 1792563270000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":11500,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0015_01",
+        "message_id": "msg_v1fx_s15_0015",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563300000,
+        "time_updated": 1792563300000,
+        "data": "{\"type\":\"text\",\"text\":\"Continue.\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0016_01",
+        "message_id": "msg_v1fx_s15_0016",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563360000,
+        "time_updated": 1792563360000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0016_02",
+        "message_id": "msg_v1fx_s15_0016",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563360100,
+        "time_updated": 1792563360100,
+        "data": "{\"type\":\"text\",\"text\":\"Continuing with the cache-two trace.\",\"time\":{\"start\":1792563360100,\"end\":1792563360150}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0016_03",
+        "message_id": "msg_v1fx_s15_0016",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563390000,
+        "time_updated": 1792563390000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"stop\",\"cost\":0,\"tokens\":{\"input\":12500,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0017_01",
+        "message_id": "msg_v1fx_s15_0017",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563420000,
+        "time_updated": 1792563420000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0017_02",
+        "message_id": "msg_v1fx_s15_0017",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563420100,
+        "time_updated": 1792563420100,
+        "data": "{\"type\":\"text\",\"text\":\"cache-two trace: entries carry a version stamp.\",\"time\":{\"start\":1792563420100,\"end\":1792563420150}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0017_03",
+        "message_id": "msg_v1fx_s15_0017",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563423000,
+        "time_updated": 1792563423000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_001703s15v1fx\",\"tool\":\"read\",\"state\":{\"status\":\"completed\",\"input\":{\"filePath\":\"C:/synthetic/v1-import/project/src/cache-three.ts\"},\"output\":\"cache-three line 01: synthetic file content for the v1 import fixture.\\ncache-three line 02: synthetic file content for the v1 import fixture.\\ncache-three line 03: synthetic file content for the v1 import fixture.\\ncache-three line 04: synthetic file content for the v1 import fixture.\\ncache-three line 05: synthetic file content for the v1 import fixture.\\ncache-three line 06: synthetic file content for the v1 import fixture.\\ncache-three line 07: synthetic file content for the v1 import fixture.\\ncache-three line 08: synthetic file content for the v1 import fixture.\\ncache-three line 09: synthetic file content for the v1 import fixture.\\ncache-three line 10: synthetic file content for the v1 import fixture.\\ncache-three line 11: synthetic file content for the v1 import fixture.\\ncache-three line 12: synthetic file content for the v1 import fixture.\\ncache-three line 13: synthetic file content for the v1 import fixture.\\ncache-three line 14: synthetic file content for the v1 import fixture.\\ncache-three line 15: synthetic file content for the v1 import fixture.\\ncache-three line 16: synthetic file content for the v1 import fixture.\\ncache-three line 17: synthetic file content for the v1 import fixture.\\ncache-three line 18: synthetic file content for the v1 import fixture.\\ncache-three line 19: synthetic file content for the v1 import fixture.\\ncache-three line 20: synthetic file content for the v1 import fixture.\\ncache-three line 21: synthetic file content for the v1 import fixture.\\ncache-three line 22: synthetic file content for the v1 import fixture.\\ncache-three line 23: synthetic file content for the v1 import fixture.\\ncache-three line 24: synthetic file content for the v1 import fixture.\",\"title\":\"src/cache-three.ts\",\"metadata\":{},\"time\":{\"start\":1792563423000,\"end\":1792563423500}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0017_04",
+        "message_id": "msg_v1fx_s15_0017",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563450000,
+        "time_updated": 1792563450000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":13000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0018_01",
+        "message_id": "msg_v1fx_s15_0018",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563480000,
+        "time_updated": 1792563480000,
+        "data": "{\"type\":\"text\",\"text\":\"Fold the trace into the write-path summary and drop the cache block.\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0019_01",
+        "message_id": "msg_v1fx_s15_0019",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563540000,
+        "time_updated": 1792563540000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0019_02",
+        "message_id": "msg_v1fx_s15_0019",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563542000,
+        "time_updated": 1792563542000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_001902s15v1fx\",\"tool\":\"compress\",\"state\":{\"status\":\"completed\",\"input\":{\"topic\":\"Write path, traced\",\"content\":{\"startId\":\"b3\",\"endId\":\"msg0016\",\"summary\":\"(b3)\\nCache entries also carry a version stamp.\"}},\"output\":\"Queued compress for message range b3 to msg0016: 6 message(s) (5 tool call(s)) planned for summary replacement.\\nPlanned reduction: ~938.\\nQueue: 1 operation, ~938 planned.\",\"title\":\"compress\",\"metadata\":{},\"time\":{\"start\":1792563542000,\"end\":1792563542500}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0019_03",
+        "message_id": "msg_v1fx_s15_0019",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563543000,
+        "time_updated": 1792563543000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_001903s15v1fx\",\"tool\":\"prune\",\"state\":{\"status\":\"completed\",\"input\":{\"ids\":[\"b2\"]},\"output\":\"Queued prune for 1 target(s): [b2]\\nPlanned reduction: ~27.\\nQueue: 2 operations, ~965 planned.\",\"title\":\"prune\",\"metadata\":{},\"time\":{\"start\":1792563543000,\"end\":1792563543500}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0019_04",
+        "message_id": "msg_v1fx_s15_0019",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563570000,
+        "time_updated": 1792563570000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":14000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0020_01",
+        "message_id": "msg_v1fx_s15_0020",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563600000,
+        "time_updated": 1792563600000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s15_0020_02",
+        "message_id": "msg_v1fx_s15_0020",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563602000,
+        "time_updated": 1792563602000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_002002s15v1fx\",\"tool\":\"execute-management\",\"state\":{\"status\":\"completed\",\"input\":{},\"output\":\"Executed: 2 ops, ~997 → ~31.\",\"title\":\"execute-management\",\"metadata\":{},\"time\":{\"start\":1792563602000,\"end\":1792563602500}}}"
+      },
+      {
+        "id": "prt_v1fx_s15_0020_03",
+        "message_id": "msg_v1fx_s15_0020",
+        "session_id": "ses_v1fx_s15",
+        "time_created": 1792563630000,
+        "time_updated": 1792563630000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":13000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      }
+    ]
+  },
+  "sidecar": "{\n  \"persistedVersion\": 7,\n  \"outputRepresentationAuthority\": \"journal\",\n  \"graph\": {\n    \"records\": [\n      {\n        \"kind\": \"recorded-v6-exact-compress\",\n        \"record\": {\n          \"kind\": \"exact-compress\",\n          \"authoredKey\": {\n            \"messageOrdinal\": 6,\n            \"messageCreatedAt\": 1792562820000,\n            \"messageId\": \"msg_v1fx_s15_0007\",\n            \"partIndex\": 1,\n            \"partId\": \"prt_v1fx_s15_0007_02\",\n            \"callId\": \"toolu_000702s15v1fx\"\n          },\n          \"selectedSourceMessageIds\": [\n            \"msg_v1fx_s15_0002\",\n            \"msg_v1fx_s15_0003\",\n            \"msg_v1fx_s15_0005\"\n          ],\n          \"removableMessageIds\": [\n            \"msg_v1fx_s15_0002\",\n            \"msg_v1fx_s15_0003\",\n            \"msg_v1fx_s15_0005\"\n          ],\n          \"omittedMessageIds\": [\n            \"msg_v1fx_s15_0002\",\n            \"msg_v1fx_s15_0003\",\n            \"msg_v1fx_s15_0005\"\n          ],\n          \"retainedMessageIds\": [],\n          \"marginallyNewlyOmittedMessageIds\": [\n            \"msg_v1fx_s15_0002\",\n            \"msg_v1fx_s15_0003\",\n            \"msg_v1fx_s15_0005\"\n          ],\n          \"inducedOutputIds\": [],\n          \"createdBlockId\": 1,\n          \"anchorMessageId\": \"msg_v1fx_s15_0002\",\n          \"consumedBlocks\": [],\n          \"preserveEvidence\": [],\n          \"storedSummary\": \"[Compressed conversation section]\\ncache-one evicts entries by age; cache-two is read next.\\n\\n\\n<icm-id>b1</icm-id>\",\n          \"commit\": {\n            \"kind\": \"tool-call\",\n            \"messageId\": \"msg_v1fx_s15_0008\",\n            \"partId\": \"prt_v1fx_s15_0008_02\",\n            \"callId\": \"toolu_000802s15v1fx\"\n          },\n          \"originProof\": {\n            \"kind\": \"bound-candidate\",\n            \"originBoundFingerprint\": \"48195b4cff04e738dfde91d8fc28905e177958663f6a09587388ac031e1fec33\"\n          },\n          \"forkLineage\": [],\n          \"recordIntegrityFingerprint\": \"527e4996390d8be15c0e198b1ada33ac771d826a5fb4a9a57b676e018e685697\"\n        }\n      },\n      {\n        \"kind\": \"recorded-v6-exact-compress\",\n        \"record\": {\n          \"kind\": \"exact-compress\",\n          \"authoredKey\": {\n            \"messageOrdinal\": 12,\n            \"messageCreatedAt\": 1792563180000,\n            \"messageId\": \"msg_v1fx_s15_0013\",\n            \"partIndex\": 1,\n            \"partId\": \"prt_v1fx_s15_0013_02\",\n            \"callId\": \"toolu_001302s15v1fx\"\n          },\n          \"selectedSourceMessageIds\": [\n            \"msg_v1fx_s15_0002\"\n          ],\n          \"removableMessageIds\": [\n            \"msg_v1fx_s15_0002\"\n          ],\n          \"omittedMessageIds\": [\n            \"msg_v1fx_s15_0002\",\n            \"msg_v1fx_s15_0003\",\n            \"msg_v1fx_s15_0005\"\n          ],\n          \"retainedMessageIds\": [],\n          \"marginallyNewlyOmittedMessageIds\": [],\n          \"inducedOutputIds\": [],\n          \"createdBlockId\": 2,\n          \"anchorMessageId\": \"msg_v1fx_s15_0002\",\n          \"consumedBlocks\": [\n            {\n              \"blockId\": 1,\n              \"producerKind\": \"exact-compress\",\n              \"anchorMessageId\": \"msg_v1fx_s15_0002\",\n              \"storedSummaryFingerprint\": \"3737f7377ecc3c10bee1cbdcf9db99957d31534c6759defccb3084cdf95d1e53\"\n            }\n          ],\n          \"preserveEvidence\": [],\n          \"storedSummary\": \"[Compressed conversation section]\\nCaches evict by age; cache-two is next.\\n\\n\\n<icm-id>b2</icm-id>\",\n          \"commit\": {\n            \"kind\": \"tool-call\",\n            \"messageId\": \"msg_v1fx_s15_0014\",\n            \"partId\": \"prt_v1fx_s15_0014_02\",\n            \"callId\": \"toolu_001402s15v1fx\"\n          },\n          \"originProof\": {\n            \"kind\": \"bound-candidate\",\n            \"originBoundFingerprint\": \"b64379d2d646f01f9fcca6536c3ec9824e01164ee9ca8ad0a45e2a5822675a67\"\n          },\n          \"forkLineage\": [],\n          \"recordIntegrityFingerprint\": \"d364eb07cdf28c613b65de4034e3e3c3940ab3cf04d77ca1af83b97079bffcb7\"\n        }\n      },\n      {\n        \"kind\": \"recorded-v6-exact-compress\",\n        \"record\": {\n          \"kind\": \"exact-compress\",\n          \"authoredKey\": {\n            \"messageOrdinal\": 12,\n            \"messageCreatedAt\": 1792563180000,\n            \"messageId\": \"msg_v1fx_s15_0013\",\n            \"partIndex\": 2,\n            \"partId\": \"prt_v1fx_s15_0013_03\",\n            \"callId\": \"toolu_001303s15v1fx\"\n          },\n          \"selectedSourceMessageIds\": [\n            \"msg_v1fx_s15_0010\",\n            \"msg_v1fx_s15_0011\"\n          ],\n          \"removableMessageIds\": [\n            \"msg_v1fx_s15_0010\",\n            \"msg_v1fx_s15_0011\"\n          ],\n          \"omittedMessageIds\": [\n            \"msg_v1fx_s15_0010\",\n            \"msg_v1fx_s15_0011\"\n          ],\n          \"retainedMessageIds\": [],\n          \"marginallyNewlyOmittedMessageIds\": [\n            \"msg_v1fx_s15_0010\",\n            \"msg_v1fx_s15_0011\"\n          ],\n          \"inducedOutputIds\": [],\n          \"createdBlockId\": 3,\n          \"anchorMessageId\": \"msg_v1fx_s15_0010\",\n          \"consumedBlocks\": [],\n          \"preserveEvidence\": [],\n          \"storedSummary\": \"[Compressed conversation section]\\nWrites go through the journal first.\\n\\n\\n<icm-id>b3</icm-id>\",\n          \"commit\": {\n            \"kind\": \"tool-call\",\n            \"messageId\": \"msg_v1fx_s15_0014\",\n            \"partId\": \"prt_v1fx_s15_0014_02\",\n            \"callId\": \"toolu_001402s15v1fx\"\n          },\n          \"originProof\": {\n            \"kind\": \"bound-candidate\",\n            \"originBoundFingerprint\": \"b64379d2d646f01f9fcca6536c3ec9824e01164ee9ca8ad0a45e2a5822675a67\"\n          },\n          \"forkLineage\": [],\n          \"recordIntegrityFingerprint\": \"7f840251a22ed9baca5b4a5e7d7180bf8c5d0714f83ed13ec371c9bf7db350c9\"\n        }\n      },\n      {\n        \"kind\": \"exact-compress\",\n        \"authoredKey\": {\n          \"messageOrdinal\": 18,\n          \"messageCreatedAt\": 1792563540000,\n          \"messageId\": \"msg_v1fx_s15_0019\",\n          \"partIndex\": 1,\n          \"partId\": \"prt_v1fx_s15_0019_02\",\n          \"callId\": \"toolu_001902s15v1fx\"\n        },\n        \"selectedSourceMessageIds\": [\n          \"msg_v1fx_s15_0010\",\n          \"msg_v1fx_s15_0011\",\n          \"msg_v1fx_s15_0013\",\n          \"msg_v1fx_s15_0014\",\n          \"msg_v1fx_s15_0016\",\n          \"msg_v1fx_s15_0017\"\n        ],\n        \"removableMessageIds\": [\n          \"msg_v1fx_s15_0010\",\n          \"msg_v1fx_s15_0011\",\n          \"msg_v1fx_s15_0013\",\n          \"msg_v1fx_s15_0014\",\n          \"msg_v1fx_s15_0016\",\n          \"msg_v1fx_s15_0017\"\n        ],\n        \"omittedMessageIds\": [\n          \"msg_v1fx_s15_0010\",\n          \"msg_v1fx_s15_0011\",\n          \"msg_v1fx_s15_0013\",\n          \"msg_v1fx_s15_0014\",\n          \"msg_v1fx_s15_0016\",\n          \"msg_v1fx_s15_0017\"\n        ],\n        \"retainedMessageIds\": [],\n        \"marginallyNewlyOmittedMessageIds\": [\n          \"msg_v1fx_s15_0013\",\n          \"msg_v1fx_s15_0014\",\n          \"msg_v1fx_s15_0016\",\n          \"msg_v1fx_s15_0017\"\n        ],\n        \"outputEffects\": [\n          {\n            \"callId\": \"toolu_001002s15v1fx\",\n            \"parentMessageId\": \"msg_v1fx_s15_0010\",\n            \"disposition\": \"subsumed-by-parent-removal\"\n          },\n          {\n            \"callId\": \"toolu_001302s15v1fx\",\n            \"parentMessageId\": \"msg_v1fx_s15_0013\",\n            \"disposition\": \"subsumed-by-parent-removal\"\n          },\n          {\n            \"callId\": \"toolu_001303s15v1fx\",\n            \"parentMessageId\": \"msg_v1fx_s15_0013\",\n            \"disposition\": \"subsumed-by-parent-removal\"\n          },\n          {\n            \"callId\": \"toolu_001402s15v1fx\",\n            \"parentMessageId\": \"msg_v1fx_s15_0014\",\n            \"disposition\": \"subsumed-by-parent-removal\"\n          },\n          {\n            \"callId\": \"toolu_001703s15v1fx\",\n            \"parentMessageId\": \"msg_v1fx_s15_0017\",\n            \"disposition\": \"subsumed-by-parent-removal\"\n          }\n        ],\n        \"createdBlockId\": 4,\n        \"anchorMessageId\": \"msg_v1fx_s15_0010\",\n        \"consumedBlocks\": [\n          {\n            \"blockId\": 3,\n            \"producerKind\": \"exact-compress\",\n            \"anchorMessageId\": \"msg_v1fx_s15_0010\",\n            \"storedSummaryFingerprint\": \"2e880ea768ab69b5e4acc3265dd3e44ddf41240c0969eef00887d02ab5ff3499\"\n          }\n        ],\n        \"preserveEvidence\": [],\n        \"storedSummary\": \"[Compressed conversation section]\\nWrites go through the journal first.\\nCache entries also carry a version stamp.\\n\\n\\n<icm-id>b4</icm-id>\",\n        \"commit\": {\n          \"kind\": \"tool-call\",\n          \"messageId\": \"msg_v1fx_s15_0020\",\n          \"partId\": \"prt_v1fx_s15_0020_02\",\n          \"callId\": \"toolu_002002s15v1fx\"\n        },\n        \"originProof\": {\n          \"kind\": \"bound-candidate\",\n          \"originBoundFingerprint\": \"a5874a7f0f8d59ff02db366b0985bfb6c133ee79b2b59875eefb6caca4b1f98b\"\n        },\n        \"forkLineage\": [],\n        \"recordIntegrityFingerprint\": \"0a8147ac4a7c74bf66b36525752f9b0228a33baf6007c46f411e388710cec719\"\n      },\n      {\n        \"kind\": \"block-removal\",\n        \"authoredKey\": {\n          \"messageOrdinal\": 18,\n          \"messageCreatedAt\": 1792563540000,\n          \"messageId\": \"msg_v1fx_s15_0019\",\n          \"partIndex\": 2,\n          \"partId\": \"prt_v1fx_s15_0019_03\",\n          \"callId\": \"toolu_001903s15v1fx\"\n        },\n        \"createdBlockId\": 5,\n        \"consumedBlocks\": [\n          {\n            \"blockId\": 2,\n            \"producerKind\": \"exact-compress\",\n            \"anchorMessageId\": \"msg_v1fx_s15_0002\",\n            \"storedSummaryFingerprint\": \"0af81351c1095290a511125ab37cc9a9d3c92566e7d496393b9a402ef018314d\"\n          }\n        ],\n        \"commit\": {\n          \"kind\": \"tool-call\",\n          \"messageId\": \"msg_v1fx_s15_0020\",\n          \"partId\": \"prt_v1fx_s15_0020_02\",\n          \"callId\": \"toolu_002002s15v1fx\"\n        },\n        \"originProof\": {\n          \"kind\": \"bound-candidate\",\n          \"originBoundFingerprint\": \"a5874a7f0f8d59ff02db366b0985bfb6c133ee79b2b59875eefb6caca4b1f98b\"\n        },\n        \"forkLineage\": [],\n        \"recordIntegrityFingerprint\": \"0d6d43b0ba132e6e3586bc5d0c20105e6ba98dad9f5398055cc50e11e86990f6\"\n      }\n    ],\n    \"outputs\": {\n      \"outputRepresentationAuthority\": \"journal\",\n      \"revisions\": {\n        \"toolu_000202s15v1fx\": {\n          \"revisions\": [\n            {\n              \"source\": \"migration-barrier\",\n              \"representation\": {\n                \"kind\": \"prune\"\n              },\n              \"commit\": {\n                \"kind\": \"legacy-unanchored\"\n              }\n            }\n          ],\n          \"renderFrom\": 0\n        },\n        \"toolu_000403s15v1fx\": {\n          \"revisions\": [\n            {\n              \"source\": \"migration-barrier\",\n              \"representation\": {\n                \"kind\": \"prune\"\n              },\n              \"commit\": {\n                \"kind\": \"legacy-unanchored\"\n              }\n            }\n          ],\n          \"renderFrom\": 0\n        },\n        \"toolu_000502s15v1fx\": {\n          \"revisions\": [\n            {\n              \"source\": \"migration-barrier\",\n              \"representation\": {\n                \"kind\": \"prune\"\n              },\n              \"commit\": {\n                \"kind\": \"legacy-unanchored\"\n              }\n            }\n          ],\n          \"renderFrom\": 0\n        },\n        \"toolu_001002s15v1fx\": {\n          \"revisions\": [\n            {\n              \"source\": \"migration-barrier\",\n              \"representation\": {\n                \"kind\": \"prune\"\n              },\n              \"commit\": {\n                \"kind\": \"legacy-unanchored\"\n              }\n            }\n          ],\n          \"renderFrom\": 0\n        }\n      },\n      \"unresolvedLegacyOutputBaselines\": []\n    },\n    \"historicalOutputPrefix\": \"recorded-v6\",\n    \"legacyCompressedMessageIds\": [],\n    \"nextCompressBlockId\": 6\n  },\n  \"session\": {\n    \"isSubAgent\": false,\n    \"agentName\": \"build\",\n    \"overflowWithheldCallIds\": [],\n    \"overflowWithheldOutputs\": {},\n    \"overflowWithheldRegionKeys\": [],\n    \"overflowWithheldRegions\": {},\n    \"stats\": {\n      \"manageTokenCounter\": 0,\n      \"totalManageTokens\": 0,\n      \"counterEpoch\": \"ordinary-delta:v1:[\\\"openai\\\",\\\"api:gpt-5.5\\\",\\\"o200kBaseLiteral\\\",\\\"o200k-base-literal-v1\\\",\\\"package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e\\\",\\\"structure-v3-guarded-reasoning\\\",\\\"none\\\"]\",\n      \"epochTotals\": {\n        \"ordinary-delta:v1:[\\\"openai\\\",\\\"api:gpt-5.5\\\",\\\"o200kBaseLiteral\\\",\\\"o200k-base-literal-v1\\\",\\\"package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e\\\",\\\"structure-v3-guarded-reasoning\\\",\\\"none\\\"]\": {\n          \"manageTokenCounter\": 0,\n          \"totalManageTokens\": 2591\n        }\n      }\n    },\n    \"ordinaryCounterEpoch\": \"ordinary-delta:v1:[\\\"openai\\\",\\\"api:gpt-5.5\\\",\\\"o200kBaseLiteral\\\",\\\"o200k-base-literal-v1\\\",\\\"package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e\\\",\\\"structure-v3-guarded-reasoning\\\",\\\"none\\\"]\",\n    \"acceptedReadingBinding\": {\n      \"sessionId\": \"ses_v1fx_s15\",\n      \"reading\": {\n        \"messageId\": \"msg_v1fx_s15_0019\",\n        \"timeCreated\": 1792563540000,\n        \"stepFinishPartId\": \"prt_v1fx_s15_0019_04\"\n      },\n      \"identity\": {\n        \"providerId\": \"openai\",\n        \"modelId\": \"gpt-5.5\",\n        \"apiModelId\": \"gpt-5.5\"\n      }\n    },\n    \"contextAwareness\": {\n      \"usableCapacity\": 250000,\n      \"activated\": true,\n      \"criticalActive\": false,\n      \"managementPhaseActive\": false,\n      \"managementCycleCount\": 3,\n      \"lastManagementTimestamp\": 1792563600000,\n      \"postManagementBaseline\": {\n        \"active\": true,\n        \"baselineCount\": 13565,\n        \"baselineUsagePct\": 5,\n        \"anchorMessageId\": \"msg_v1fx_s15_0020\",\n        \"anchorCreatedAt\": 1792563600000,\n        \"overflowReasoningCarry\": 0\n      }\n    },\n    \"checkpointEpoch\": 0,\n    \"resetCount\": 0,\n    \"capacityManagementOccurred\": false,\n    \"initManagementUsedThisEpoch\": false,\n    \"resetNoticeShown\": false,\n    \"lastUpdated\": \"2026-10-21T06:20:45.000Z\",\n    \"manage\": {\n      \"regionRevisions\": {},\n      \"regionEvidence\": {}\n    }\n  }\n}",
+  "oracle": {
+    "refs": {
+      "msg_v1fx_s15_0001": "msg0000",
+      "msg_v1fx_s15_0002": "msg0001",
+      "msg_v1fx_s15_0003": "msg0002",
+      "msg_v1fx_s15_0004": "msg0003",
+      "msg_v1fx_s15_0005": "msg0004",
+      "msg_v1fx_s15_0006": "msg0005",
+      "msg_v1fx_s15_0007": "msg0006",
+      "msg_v1fx_s15_0008": "msg0007",
+      "msg_v1fx_s15_0009": "msg0008",
+      "msg_v1fx_s15_0010": "msg0009",
+      "msg_v1fx_s15_0011": "msg0010",
+      "msg_v1fx_s15_0012": "msg0011",
+      "msg_v1fx_s15_0013": "msg0012",
+      "msg_v1fx_s15_0014": "msg0013",
+      "msg_v1fx_s15_0015": "msg0014",
+      "msg_v1fx_s15_0016": "msg0015",
+      "msg_v1fx_s15_0017": "msg0016",
+      "msg_v1fx_s15_0018": "msg0017",
+      "msg_v1fx_s15_0019": "msg0018",
+      "msg_v1fx_s15_0020": "msg0019"
+    },
+    "activeBlockIds": [
+      4
+    ],
+    "omittedMessageIds": [
+      "msg_v1fx_s15_0002",
+      "msg_v1fx_s15_0003",
+      "msg_v1fx_s15_0005",
+      "msg_v1fx_s15_0010",
+      "msg_v1fx_s15_0011",
+      "msg_v1fx_s15_0013",
+      "msg_v1fx_s15_0014",
+      "msg_v1fx_s15_0016",
+      "msg_v1fx_s15_0017"
+    ],
+    "activeManagedOutputs": {
+      "toolu_000403s15v1fx": "journal-prune"
+    },
+    "notes": "S15 v6-mixed: S14's v6 history upgraded by the pin, then a current application consuming both v6 blocks. S14's v6 history (b1 consumed by b2, b3; real v6 tools at a69608d2), upgraded by the pin's loader and re-saved; the session then resumed on the pin. Its application (staged in msg_v1fx_s15_0019, executed in msg_v1fx_s15_0020) compresses b3..msg_v1fx_s15_0017 carrying (b3) into b4, a current exact record that consumes the v6 block b3 and inherits its omission, and prunes b2, a current block-removal of the v6 block b2 (which consumed b1). Reverting from msg_v1fx_s15_0019 restores b2 and b3."
+  }
+}

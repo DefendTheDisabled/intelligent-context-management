@@ -1,5 +1,5 @@
 // Author: Partner-Opus 2026-11-08T19:08-06:00
-// Edited by: Partner-Opus 2026-11-08T21:21-06:00 - decline uses owner.ts icmOwnsSession, so both decide the same
+// Edited by: Associate-Opus (ses_e4058fb7fffeeU7gba4KIKLJ0K) 2026-11-09T04:05-06:00 - a frozen v6 record in a packet refuses as not produced by this extractor
 /**
  * CP-ctx-074 §2.15 (M3d): the v2 half of the v1 converter. It turns one v1 import packet into
  * Core records, frozen v1 labels and ICM's K-8 owner state, and commits them through Core's
@@ -410,8 +410,13 @@ function rebindGraph(source: OutputAuthorityCandidateGraph, rebind: Rebinder, re
     const edges = (list: readonly any[] | undefined) =>
         (list ?? []).map((edge) => ({ ...edge, anchorMessageId: idOf(edge.anchorMessageId) }))
     graph.records = graph.records.map((record): any => {
+        // The extractor converts every surviving v6 record to the current exact form in v1's own
+        // domain (v1-import/extract.ts currentFormOfV6Record); a packet still carrying the frozen
+        // wrapper was not produced by that extractor, and its exact selection is not proven here.
         if (record.kind === "recorded-v6-exact-compress")
-            return refuse("historical-v6-record", "a historical v6 compress record has no v2 record form")
+            return refuse("historical-v6-record",
+                "the packet carries a historical v6 compress record in its frozen form, which this build's extractor " +
+                "converts before the packet is written; extract the session again with this build")
         if (record.kind === "legacy-compress") {
             const value: any = {
                 ...record,

@@ -1,0 +1,893 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/v6-mixed.54e39f49.json",
+  "sourceSha256": "4e9e710bce0bfc7cc33800cf9dffb04242519ae1473ea79ff1e92e5d67894c7e",
+  "host": "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_v1fx_s15_0001",
+        "time": {
+          "created": 1792562460000
+        },
+        "text": "Synthetic task: trace the cache layers.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_v1fx_s15_0002",
+        "time": {
+          "created": 1792562520000,
+          "completed": 1792562550000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000202s15v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/cache-one.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "cache-one line 01: synthetic file content for the v1 import fixture.\ncache-one line 02: synthetic file content for the v1 import fixture.\ncache-one line 03: synthetic file content for the v1 import fixture.\ncache-one line 04: synthetic file content for the v1 import fixture.\ncache-one line 05: synthetic file content for the v1 import fixture.\ncache-one line 06: synthetic file content for the v1 import fixture.\ncache-one line 07: synthetic file content for the v1 import fixture.\ncache-one line 08: synthetic file content for the v1 import fixture.\ncache-one line 09: synthetic file content for the v1 import fixture.\ncache-one line 10: synthetic file content for the v1 import fixture.\ncache-one line 11: synthetic file content for the v1 import fixture.\ncache-one line 12: synthetic file content for the v1 import fixture.\ncache-one line 13: synthetic file content for the v1 import fixture.\ncache-one line 14: synthetic file content for the v1 import fixture.\ncache-one line 15: synthetic file content for the v1 import fixture.\ncache-one line 16: synthetic file content for the v1 import fixture.\ncache-one line 17: synthetic file content for the v1 import fixture.\ncache-one line 18: synthetic file content for the v1 import fixture.\ncache-one line 19: synthetic file content for the v1 import fixture.\ncache-one line 20: synthetic file content for the v1 import fixture.\ncache-one line 21: synthetic file content for the v1 import fixture.\ncache-one line 22: synthetic file content for the v1 import fixture.\ncache-one line 23: synthetic file content for the v1 import fixture.\ncache-one line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792562522000,
+              "completed": 1792562522500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 9000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "message": {
+        "id": "msg_v1fx_s15_0003",
+        "time": {
+          "created": 1792562580000,
+          "completed": 1792562610000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "cache-one evicts entries by age."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 9200,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 3,
+      "message": {
+        "id": "msg_v1fx_s15_0004",
+        "time": {
+          "created": 1792562640000,
+          "completed": 1792562670000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000402s15v1fx",
+            "name": "todowrite",
+            "state": {
+              "status": "completed",
+              "input": {
+                "todos": [
+                  {
+                    "content": "trace cache-two",
+                    "status": "pending"
+                  }
+                ]
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "1 todo pending: trace cache-two"
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792562642000,
+              "completed": 1792562642500
+            }
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000403s15v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/cache-notes.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "cache-notes line 01: synthetic file content for the v1 import fixture.\ncache-notes line 02: synthetic file content for the v1 import fixture.\ncache-notes line 03: synthetic file content for the v1 import fixture.\ncache-notes line 04: synthetic file content for the v1 import fixture.\ncache-notes line 05: synthetic file content for the v1 import fixture.\ncache-notes line 06: synthetic file content for the v1 import fixture.\ncache-notes line 07: synthetic file content for the v1 import fixture.\ncache-notes line 08: synthetic file content for the v1 import fixture.\ncache-notes line 09: synthetic file content for the v1 import fixture.\ncache-notes line 10: synthetic file content for the v1 import fixture.\ncache-notes line 11: synthetic file content for the v1 import fixture.\ncache-notes line 12: synthetic file content for the v1 import fixture.\ncache-notes line 13: synthetic file content for the v1 import fixture.\ncache-notes line 14: synthetic file content for the v1 import fixture.\ncache-notes line 15: synthetic file content for the v1 import fixture.\ncache-notes line 16: synthetic file content for the v1 import fixture.\ncache-notes line 17: synthetic file content for the v1 import fixture.\ncache-notes line 18: synthetic file content for the v1 import fixture.\ncache-notes line 19: synthetic file content for the v1 import fixture.\ncache-notes line 20: synthetic file content for the v1 import fixture.\ncache-notes line 21: synthetic file content for the v1 import fixture.\ncache-notes line 22: synthetic file content for the v1 import fixture.\ncache-notes line 23: synthetic file content for the v1 import fixture.\ncache-notes line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792562643000,
+              "completed": 1792562643500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 9400,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 4,
+      "message": {
+        "id": "msg_v1fx_s15_0005",
+        "time": {
+          "created": 1792562700000,
+          "completed": 1792562730000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000502s15v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/cache-two.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "cache-two line 01: synthetic file content for the v1 import fixture.\ncache-two line 02: synthetic file content for the v1 import fixture.\ncache-two line 03: synthetic file content for the v1 import fixture.\ncache-two line 04: synthetic file content for the v1 import fixture.\ncache-two line 05: synthetic file content for the v1 import fixture.\ncache-two line 06: synthetic file content for the v1 import fixture.\ncache-two line 07: synthetic file content for the v1 import fixture.\ncache-two line 08: synthetic file content for the v1 import fixture.\ncache-two line 09: synthetic file content for the v1 import fixture.\ncache-two line 10: synthetic file content for the v1 import fixture.\ncache-two line 11: synthetic file content for the v1 import fixture.\ncache-two line 12: synthetic file content for the v1 import fixture.\ncache-two line 13: synthetic file content for the v1 import fixture.\ncache-two line 14: synthetic file content for the v1 import fixture.\ncache-two line 15: synthetic file content for the v1 import fixture.\ncache-two line 16: synthetic file content for the v1 import fixture.\ncache-two line 17: synthetic file content for the v1 import fixture.\ncache-two line 18: synthetic file content for the v1 import fixture.\ncache-two line 19: synthetic file content for the v1 import fixture.\ncache-two line 20: synthetic file content for the v1 import fixture.\ncache-two line 21: synthetic file content for the v1 import fixture.\ncache-two line 22: synthetic file content for the v1 import fixture.\ncache-two line 23: synthetic file content for the v1 import fixture.\ncache-two line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792562702000,
+              "completed": 1792562702500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 9600,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 5,
+      "message": {
+        "id": "msg_v1fx_s15_0006",
+        "time": {
+          "created": 1792562760000
+        },
+        "text": "Fold the cache notes.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 6,
+      "message": {
+        "id": "msg_v1fx_s15_0007",
+        "time": {
+          "created": 1792562820000,
+          "completed": 1792562850000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000702s15v1fx",
+            "name": "compress",
+            "state": {
+              "status": "completed",
+              "input": {
+                "topic": "Cache layers",
+                "content": {
+                  "startId": "msg0001",
+                  "endId": "msg0004",
+                  "summary": "cache-one evicts entries by age; cache-two is read next."
+                }
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued compress for message range msg0001 to msg0004: 3 message(s) (3 tool call(s)) planned for summary replacement. 1 tool output(s) preserved within range.\nPlanned reduction: ~1K.\nQueue: 1 operations, ~1K planned."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792562822000,
+              "completed": 1792562822500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 11000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 7,
+      "message": {
+        "id": "msg_v1fx_s15_0008",
+        "time": {
+          "created": 1792562880000,
+          "completed": 1792562910000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000802s15v1fx",
+            "name": "execute-management",
+            "state": {
+              "status": "completed",
+              "input": {},
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Executed management queue — 1 operations applied as one transformation:\n- compress ×1: ~1K → ~39 (block b1)\nSession total managed: ~1K tokens."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792562882000,
+              "completed": 1792562882500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 10500,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 8,
+      "message": {
+        "id": "msg_v1fx_s15_0009",
+        "time": {
+          "created": 1792562940000
+        },
+        "text": "Now the write path.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 9,
+      "message": {
+        "id": "msg_v1fx_s15_0010",
+        "time": {
+          "created": 1792563000000,
+          "completed": 1792563030000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_001002s15v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/write-path.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "write-path line 01: synthetic file content for the v1 import fixture.\nwrite-path line 02: synthetic file content for the v1 import fixture.\nwrite-path line 03: synthetic file content for the v1 import fixture.\nwrite-path line 04: synthetic file content for the v1 import fixture.\nwrite-path line 05: synthetic file content for the v1 import fixture.\nwrite-path line 06: synthetic file content for the v1 import fixture.\nwrite-path line 07: synthetic file content for the v1 import fixture.\nwrite-path line 08: synthetic file content for the v1 import fixture.\nwrite-path line 09: synthetic file content for the v1 import fixture.\nwrite-path line 10: synthetic file content for the v1 import fixture.\nwrite-path line 11: synthetic file content for the v1 import fixture.\nwrite-path line 12: synthetic file content for the v1 import fixture.\nwrite-path line 13: synthetic file content for the v1 import fixture.\nwrite-path line 14: synthetic file content for the v1 import fixture.\nwrite-path line 15: synthetic file content for the v1 import fixture.\nwrite-path line 16: synthetic file content for the v1 import fixture.\nwrite-path line 17: synthetic file content for the v1 import fixture.\nwrite-path line 18: synthetic file content for the v1 import fixture.\nwrite-path line 19: synthetic file content for the v1 import fixture.\nwrite-path line 20: synthetic file content for the v1 import fixture.\nwrite-path line 21: synthetic file content for the v1 import fixture.\nwrite-path line 22: synthetic file content for the v1 import fixture.\nwrite-path line 23: synthetic file content for the v1 import fixture.\nwrite-path line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792563002000,
+              "completed": 1792563002500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 10800,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 10,
+      "message": {
+        "id": "msg_v1fx_s15_0011",
+        "time": {
+          "created": 1792563060000,
+          "completed": 1792563090000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Writes go through the journal before the cache."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 11000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 11,
+      "message": {
+        "id": "msg_v1fx_s15_0012",
+        "time": {
+          "created": 1792563120000
+        },
+        "text": "Tighten the cache summary and fold the write path.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 12,
+      "message": {
+        "id": "msg_v1fx_s15_0013",
+        "time": {
+          "created": 1792563180000,
+          "completed": 1792563210000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_001302s15v1fx",
+            "name": "compress",
+            "state": {
+              "status": "completed",
+              "input": {
+                "topic": "Cache layers, tightened",
+                "content": {
+                  "startId": "b1",
+                  "endId": "b1",
+                  "summary": "Caches evict by age; cache-two is next."
+                },
+                "replace": [
+                  "b1"
+                ]
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued compress for message range b1 to b1: 1 message(s) (1 tool call(s)) planned for summary replacement.\nPlanned reduction: ~116.\nQueue: 1 operations, ~116 planned."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792563182000,
+              "completed": 1792563182500
+            }
+          },
+          {
+            "type": "tool",
+            "id": "toolu_001303s15v1fx",
+            "name": "compress",
+            "state": {
+              "status": "completed",
+              "input": {
+                "topic": "Write path",
+                "content": {
+                  "startId": "msg0009",
+                  "endId": "msg0010",
+                  "summary": "Writes go through the journal first."
+                }
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued compress for message range msg0009 to msg0010: 2 message(s) (1 tool call(s)) planned for summary replacement.\nPlanned reduction: ~505.\nQueue: 2 operations, ~621 planned."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792563183000,
+              "completed": 1792563183500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 12000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 13,
+      "message": {
+        "id": "msg_v1fx_s15_0014",
+        "time": {
+          "created": 1792563240000,
+          "completed": 1792563270000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_001402s15v1fx",
+            "name": "execute-management",
+            "state": {
+              "status": "completed",
+              "input": {},
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Executed management queue — 2 operations applied as one transformation:\n- compress ×2: ~684 → ~63 (blocks b2, b3)\nSession total managed: ~1.6K tokens."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792563242000,
+              "completed": 1792563242500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 11500,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 14,
+      "message": {
+        "id": "msg_v1fx_s15_0015",
+        "time": {
+          "created": 1792563300000
+        },
+        "text": "Continue.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 15,
+      "message": {
+        "id": "msg_v1fx_s15_0016",
+        "time": {
+          "created": 1792563360000,
+          "completed": 1792563390000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Continuing with the cache-two trace."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 12500,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 16,
+      "message": {
+        "id": "msg_v1fx_s15_0017",
+        "time": {
+          "created": 1792563420000,
+          "completed": 1792563450000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "cache-two trace: entries carry a version stamp."
+          },
+          {
+            "type": "tool",
+            "id": "toolu_001703s15v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/cache-three.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "cache-three line 01: synthetic file content for the v1 import fixture.\ncache-three line 02: synthetic file content for the v1 import fixture.\ncache-three line 03: synthetic file content for the v1 import fixture.\ncache-three line 04: synthetic file content for the v1 import fixture.\ncache-three line 05: synthetic file content for the v1 import fixture.\ncache-three line 06: synthetic file content for the v1 import fixture.\ncache-three line 07: synthetic file content for the v1 import fixture.\ncache-three line 08: synthetic file content for the v1 import fixture.\ncache-three line 09: synthetic file content for the v1 import fixture.\ncache-three line 10: synthetic file content for the v1 import fixture.\ncache-three line 11: synthetic file content for the v1 import fixture.\ncache-three line 12: synthetic file content for the v1 import fixture.\ncache-three line 13: synthetic file content for the v1 import fixture.\ncache-three line 14: synthetic file content for the v1 import fixture.\ncache-three line 15: synthetic file content for the v1 import fixture.\ncache-three line 16: synthetic file content for the v1 import fixture.\ncache-three line 17: synthetic file content for the v1 import fixture.\ncache-three line 18: synthetic file content for the v1 import fixture.\ncache-three line 19: synthetic file content for the v1 import fixture.\ncache-three line 20: synthetic file content for the v1 import fixture.\ncache-three line 21: synthetic file content for the v1 import fixture.\ncache-three line 22: synthetic file content for the v1 import fixture.\ncache-three line 23: synthetic file content for the v1 import fixture.\ncache-three line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792563423000,
+              "completed": 1792563423500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 13000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 17,
+      "message": {
+        "id": "msg_v1fx_s15_0018",
+        "time": {
+          "created": 1792563480000
+        },
+        "text": "Fold the trace into the write-path summary and drop the cache block.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 18,
+      "message": {
+        "id": "msg_v1fx_s15_0019",
+        "time": {
+          "created": 1792563540000,
+          "completed": 1792563570000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_001902s15v1fx",
+            "name": "compress",
+            "state": {
+              "status": "completed",
+              "input": {
+                "topic": "Write path, traced",
+                "content": {
+                  "startId": "b3",
+                  "endId": "msg0016",
+                  "summary": "(b3)\nCache entries also carry a version stamp."
+                }
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued compress for message range b3 to msg0016: 6 message(s) (5 tool call(s)) planned for summary replacement.\nPlanned reduction: ~938.\nQueue: 1 operation, ~938 planned."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792563542000,
+              "completed": 1792563542500
+            }
+          },
+          {
+            "type": "tool",
+            "id": "toolu_001903s15v1fx",
+            "name": "prune",
+            "state": {
+              "status": "completed",
+              "input": {
+                "ids": [
+                  "b2"
+                ]
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued prune for 1 target(s): [b2]\nPlanned reduction: ~27.\nQueue: 2 operations, ~965 planned."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792563543000,
+              "completed": 1792563543500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 14000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 19,
+      "message": {
+        "id": "msg_v1fx_s15_0020",
+        "time": {
+          "created": 1792563600000,
+          "completed": 1792563630000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_002002s15v1fx",
+            "name": "execute-management",
+            "state": {
+              "status": "completed",
+              "input": {},
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Executed: 2 ops, ~997 → ~31."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792563602000,
+              "completed": 1792563602500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 13000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 20,
+      "message": {
+        "id": "msg_v1fx_s15_0020_1",
+        "time": {
+          "created": 1792563600000
+        },
+        "type": "system",
+        "text": "The available tools have changed.\n\nThe `read` tool now takes `path` instead of `filePath`.\n\nThe `todowrite` tool is no longer available by default. Only call it if it is in your tool list."
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "gpt-5.5",
+        "providerID": "openai",
+        "variant": "default"
+      },
+      "cost": 0,
+      "tokens_input": 156500,
+      "tokens_output": 5600,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 20,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 20,
+        "parts": 52
+      },
+      "output": 21,
+      "counts": {
+        "message-mode-not-projected": 14,
+        "message-path-not-projected": 14,
+        "per-prompt-agent-model-not-projected": 6,
+        "per-step-accounting-not-projected": 14,
+        "text-timing-not-projected": 4,
+        "tool-title-raw-not-projected": 14
+      },
+      "examples": [],
+      "total": 66,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}
