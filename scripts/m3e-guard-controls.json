@@ -64,5 +64,16 @@
     ],
     "pattern": "M3e R4",
     "expect": "killed"
+  },
+  {
+    "id": "M3e-author-unfinished",
+    "file": "lib/host/v2/import.ts",
+    "from": "return row.type !== \"assistant\" || (message?.info.role === \"assistant\" && message.info.time.completed !== undefined)",
+    "to": "return true",
+    "tests": [
+      "tests/v1-import-receipts.test.ts"
+    ],
+    "pattern": "the assistant before it is unfinished",
+    "expect": "killed"
   }
 ]

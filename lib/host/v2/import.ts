@@ -193,13 +193,18 @@ async function convert(
             receipts.add(id)
             return []
         })),
-        // A commit boundary at a receipt binds where Core binds an author: the newest earlier model row.
+        // A commit boundary at a receipt binds where Core binds an author over the history before it:
+        // the newest earlier non-note row that is not an unfinished assistant (R-40, operatorBoundSeq).
         at: (v1) => {
             const id = alias.get(v1) ?? v1
             if (!notes.has(id)) return idOf(v1)
             receipts.add(id)
             const seq = view.rows.find((row) => String(row.id) === id)!.seq
-            const before = rows.findLast((row) => row.seq < seq)
+            const before = rows.findLast((row) => {
+                if (row.seq >= seq) return false
+                const message = messages.get(String(row.id))
+                return row.type !== "assistant" || (message?.info.role === "assistant" && message.info.time.completed !== undefined)
+            })
             if (!before) refuse("receipt-anchor", `a v1 commit boundary at receipt ${v1} has no earlier model row`)
             return String(before!.id)
         },

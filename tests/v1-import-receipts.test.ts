@@ -12,7 +12,7 @@ import { describe, it } from "node:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
-import { decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { decodeRow, facts } from "../.c0/packages/core/test/acf/context/suite"
 import { userOnly } from "../.c0/packages/plugin/src/promise/acf-context"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
@@ -33,6 +33,7 @@ import { writeV7Sidecar } from "./v7-sidecar-writer"
 import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
 import { handleInitManagement } from "../lib/commands/init-management"
 import { snapshotPersistedSessionState } from "../lib/state/persistence"
+import { resolveRequestTailBoundary } from "../lib/state/bind"
 
 const registry = await createV1ImportCounterRegistry()
 const A801 = "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6"
@@ -281,26 +282,49 @@ describe("M3e: imported v1 receipts", () => {
         assert.equal(report.status === "refused" && report.code, "receipt-anchor")
     })
 
-    it("a v1 commit position at a receipt binds the newest earlier model row, where Core binds an author", async () => {
-        // v1's request-tail boundary (state/bind.ts) is the request's newest message by creation time,
-        // which can be a receipt written mid-step. The shape is constructed here from one ordinary
-        // application; the converter's rule is under test, not an observed producer run.
-        const v = await v1Session({ registry, receipts: true })
-        assert.ok(await v.prune("bodym3d01"))
-        await v.execute(false)
-        const packet = structuredClone(await extract(v))
-        const stream = (packet.graph as any).outputs.revisions.bodym3d01
-        assert.equal(stream.revisions.length, 1, "premise: one prune revision")
-        stream.revisions[0].commit = { kind: "request-tail", messageId: "msg_m3d_11r", messageCreatedAt: 12500,
-            tailPartId: "prt_m3d_11r_00", tailPartIndex: 0, orderedPartIdsFingerprint: "rebound by the converter" }
-        for (const [host, expected] of [[CP106, "msg_m3d_11"], [A801, "msg_m3d_11r"]] as const) {
-            const { fake, report } = await imported(v, host, packet)
+    for (const unfinishedLast of [false, true])
+        it(`a v1 commit position at a receipt binds where Core binds an author over the history before it (${unfinishedLast ? "the assistant before it is unfinished" : "control: it is completed"})`, async () => {
+            // v1's request-tail boundary (state/bind.ts resolveRequestTailBoundary) is the request's newest
+            // message by creation time, which can be a receipt written mid-step. Constructed from one
+            // ordinary application, bound by v1's own resolver and saved through v1's serializer; the
+            // converter's rule is under test, not an observed producer run. Review M3E-01: the expected
+            // author is Core's own binding over the prefix before the receipt, never this converter's.
+            const v = await v1Session({ registry, receipts: true, unfinishedLast })
+            assert.ok(await v.prune("bodym3d01"))
+            await v.execute(false)
+            const boundary = resolveRequestTailBoundary(v.raw)
+            assert.equal(boundary?.messageId, "msg_m3d_11r", "premise: v1's request tail is the receipt")
+            const revisions = (v.state.outputAuthority as any).outputs.revisions.bodym3d01.revisions
+            assert.equal(revisions.length, 1, "premise: one prune revision")
+            revisions[0] = { ...revisions[0], commit: boundary! }
+            assert.ok(await writeV7Sidecar(v.sessionID, snapshotPersistedSessionState(v.state), v.logger, v.raw), "v1 saves it")
+            const packet = await extract(v)
+            assert.equal(packet.refusal, null, JSON.stringify(packet.refusal))
+            // Core's own author binding over the stored prefix before the receipt.
+            const { rows } = hosted(v, CP106)
+            const receiptSeq = rows.find((row) => row.message.id === "msg_m3d_11r")!.seq
+            const prefix = createFake(rows.filter((row) => row.seq < receiptSeq), { sessionID: v.sessionID as any } as any)
+            await prefix.domain.register({ ...FOUNDATION_OWNER, owns: async () => true } as any)
+            assert.equal(await prefix.drive.enroll(facts(0, v.sessionID as any)), true)
+            const base = (await prefix.domain.view(v.sessionID as any, { presented: false })).revision
+            const bound = await prefix.domain.commit(v.sessionID as any, { base, author: { kind: "operator" }, records: [],
+                labels: { emit: true, separator: "\n", open: "<icm-id>", prefix: "msg", blockPrefix: "b", minDigits: 4, close: "</icm-id>" } } as any)
+            assert.ok(bound.ok, JSON.stringify(bound))
+            const expected = (await prefix.domain.view(v.sessionID as any, { presented: false })).commits.at(-1)!.authorMessageID
+            assert.equal(expected, unfinishedLast ? "msg_m3d_10" : "msg_m3d_11", "premise: Core skips an unfinished assistant")
+            const { fake, report } = await imported(v, CP106, packet)
             ok(report)
             const { history } = await readBack(fake, v.sessionID)
             const commit = (history.graph.outputs.revisions as any).bodym3d01.revisions.at(-1).commit
-            assert.equal(commit.messageId, expected, `${host.slice(0, 8)}: ${expected === "msg_m3d_11" ? "the newest model row before the note" : "control: the row itself"}`)
-        }
-    })
+            assert.equal(commit.messageId, expected, "the imported commit binds Core's author")
+            if (!unfinishedLast) {
+                // a801 control: the receipt was an ordinary row, so the commit stays on it.
+                const control = await imported(v, A801, packet)
+                ok(control.report)
+                const read = await readBack(control.fake, v.sessionID)
+                assert.equal((read.history.graph.outputs.revisions as any).bodym3d01.revisions.at(-1).commit.messageId, "msg_m3d_11r")
+            }
+        })
 })
 
 // ---------------------------------------------------------------------------------------------

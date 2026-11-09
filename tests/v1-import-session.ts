@@ -73,6 +73,9 @@ export async function v1Session(options: {
     /** M3e: the host fork's empty ignored replay marker (content-filter-fallback.ts replayMarker at
      *  acf-main f92dc8607a) as a second part of the instruction message: a mixed message, not a receipt. */
     replayMarker?: boolean
+    /** M3e review: msg_m3d_11 is an unfinished assistant (no completion, no step-finish); the
+     *  accepted reading is then msg_m3d_10. */
+    unfinishedLast?: boolean
 }) {
     assert.equal(process.env.ICM_TEST_XDG_ISOLATED, "1")
     const sessionID = options.sessionID ?? `ses_m3d_${randomUUID().replace(/-/g, "").slice(0, 16)}`
@@ -135,7 +138,13 @@ export async function v1Session(options: {
         raw = [compaction, summary, ...raw]
         state.lastCompaction = 200
     }
-    establishExactAcceptedReading(state, raw.find((message) => message.info.id === "msg_m3d_11")!, identity)
+    if (options.unfinishedLast) {
+        const last = raw.find((message) => message.info.id === "msg_m3d_11")!
+        delete (last.info as any).time.completed
+        delete (last.info as any).finish
+        last.parts = last.parts.filter((part: any) => part.type !== "step-finish")
+    }
+    establishExactAcceptedReading(state, raw.find((message) => message.info.id === (options.unfinishedLast ? "msg_m3d_10" : "msg_m3d_11"))!, identity)
     const logger: any = { debug() {}, info() {}, warn() {}, error() {}, forSession() { return logger } }
     const client: any = { session: { messages: async () => ({ data: raw }), prompt: async () => {} }, tui: { showToast: async () => {} } }
     const context: KernelToolContext = {
