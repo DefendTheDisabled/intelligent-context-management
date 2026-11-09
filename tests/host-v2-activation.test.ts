@@ -1313,7 +1313,7 @@ async function statusThroughActivation(model: { providerID: string; id: string }
         state.nextRequestEstimate = null
         state.contextAwareness.lastTokenCount = 240_000
         state.contextAwareness.lastTokenCountProvenance = "measured"
-        state.contextAwareness.lastUsagePct = 24
+        state.contextAwareness.lastUsagePct = Math.round(240_000 / getDisplayCeiling(state) * 100)
         const response = await h.fetch(new Request(`${result.ipc!.url}/command`, {
             method: "POST",
             headers: { authorization: `Bearer ${result.ipc!.token}` },
@@ -1357,3 +1357,15 @@ for (const model of [{ providerID: "anthropic", id: "claude-opus-5-5" }, { provi
         assert.equal(status.unset, 850_000)
         assert.match(status.unsetStatus, /240\.0K\/1000\.0K tokens \(24%\) \| ~610\.0K before model input limit\]/)
     })
+
+test("DeepSeek output reserve through activation: with Core's 850K ceiling, status shows the reserved 958K limit and its headroom reaches it", async () => {
+    // opencode-go/deepseek-v4.1-flash at a 1M window, output 128K: reserve min(128K, 32K) + (1M - floor(0.99 x 1M)) = 42K.
+    const status = await statusThroughActivation({ providerID: "opencode-go", id: "deepseek-v4.1-flash" })
+    assert.equal(status.limit, 958)
+    assert.equal(status.used + status.headroom, status.limit, status.message)
+    assert.equal(status.headroom, 718)
+    assert.deepEqual([status.boundary, status.display], [958_000, 958_000], "the tool/directive boundary is the floor's")
+    // Before the capture: Core's lower ceiling, the review's 240.0K/958.0K | ~610.0K.
+    assert.equal(status.unset, 850_000)
+    assert.match(status.unsetStatus, /240\.0K\/958\.0K tokens \(25%\) \| ~610\.0K before model input limit\]/)
+})

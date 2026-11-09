@@ -123,9 +123,8 @@ const equal = (a: unknown, b: unknown) => {
 /**
  * The window `floorNeed` targets when Core supplies no native counts: the host input window, or, on a DeepSeek-family
  * serving request, its output-reserved ceiling when that is lower (`deepSeekRequestCeiling`). The prepare floor reaches
- * the same ceiling through the kernel's projection. Every other route keeps the host window unchanged. Core's d449
- * overflow grammars do not parse DeepSeek's rejection, so its late floor takes this window; a native-count grammar
- * added for DeepSeek would need the same reserve in `floorNeed`'s native branch.
+ * the same ceiling through the kernel's projection. Every other route keeps the host window unchanged. When Core does
+ * supply native counts, `floorNeed` bounds them by the same ceiling (its `reserved` argument).
  */
 export const floorWindow = (live: SessionState): number | undefined => {
     const hostWindow = positive(live.modelInputLimit) ? live.modelInputLimit : live.modelContextLimit ?? undefined
@@ -133,13 +132,22 @@ export const floorWindow = (live: SessionState): number | undefined => {
     return deepSeek !== null && !(positive(hostWindow) && hostWindow < deepSeek) ? deepSeek : hostWindow
 }
 
-/** D28's new late arithmetic, not a v1 late handler or exact provider calibration. */
-export function floorNeed(input: Input, config: PluginConfig, window?: number): number | null {
+/**
+ * D28's new late arithmetic, not a v1 late handler or exact provider calibration. `reserved` is a DeepSeek-family
+ * request's output-reserved ceiling (`deepSeekRequestCeiling`), absent on every other route. Core's overflow grammars
+ * are not provider-gated (d449 `acf/context/overflow.ts:7-33`; e.g. "`inputs` tokens + `max_new_tokens` must be <=
+ * 1000000. Given: 990000 `inputs` tokens"), so a DeepSeek-family request can arrive with native counts. Their limit is
+ * the provider's whole window, which the output Core will request also comes out of, so the ceiling bounds the native
+ * target too: in the provider's tokens, beside the provider's own limit (the stricter wins), and converted to ICM's
+ * count by the same p / native.input as before. With the ceiling absent the arithmetic is exactly the previous one.
+ */
+export function floorNeed(input: Input, config: PluginConfig, window?: number, reserved?: number): number | null {
     const cfg = config.contextAwareness.overflowProtection, h = cfg.safetyMargin + cfg.operationalRoom
     const p = input.projected, counts = input.mode === "late" ? input.counts : undefined
     const native = counts && positive(counts.input) && positive(counts.limit) ? counts : undefined
-    if (!positive(p)) return native ? Math.ceil(native.input - Math.max(0, Math.min(native.input, native.limit) - h)) : null
-    const target = native ? p * (Math.max(0, Math.min(native.input, native.limit) - h) / native.input) :
+    const nativeBound = native ? positive(reserved) ? Math.min(native.input, native.limit, reserved) : Math.min(native.input, native.limit) : 0
+    if (!positive(p)) return native ? Math.ceil(native.input - Math.max(0, nativeBound - h)) : null
+    const target = native ? p * (Math.max(0, nativeBound - h) / native.input) :
         Math.max(0, Math.min(p, positive(window) ? window : p) - h)
     return Math.ceil(Math.max(0, p - target))
 }
@@ -393,8 +401,8 @@ export function createIcmV2Floor(options: Accounting & {
         let failure: Offer["failure"]
         let beforeStats = { ...live.stats }
         const remaining = () => Math.max(0, 100 - (clock() - start))
-        const window = floorWindow(live)
-        const need = input.mode === "prepare" && data?.projection ? Math.max(0, input.projected - data.projection.recoveryTarget) : floorNeed(input, config, window)
+        const window = floorWindow(live), reserved = deepSeekRequestCeiling(live) ?? undefined
+        const need = input.mode === "prepare" && data?.projection ? Math.max(0, input.projected - data.projection.recoveryTarget) : floorNeed(input, config, window, reserved)
         if (need === null || need <= 0 || !data?.view) return {}
         const current = () => { const next = options.request(slot)
             return getSlot(input.sessionID) === slot && Math.max(slot.latestViewRevision ?? 0, slot.accounting?.expectedRevision ?? 0) === head &&

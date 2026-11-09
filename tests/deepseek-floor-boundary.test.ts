@@ -21,6 +21,7 @@ import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { bindCapacity } from "../lib/host/v2/accounting-facts.js"
 import { floorNeed, floorWindow } from "../lib/host/v2/floor.js"
 import { formatContextFigure } from "../lib/messages/inject.js"
+import { formatTopologyTokens } from "../lib/messages/topology-surface.js"
 import {
     deepSeekOutputReserve,
     deepSeekRequestCeiling,
@@ -214,8 +215,9 @@ describe("ICM 3.x DeepSeek reserve — the serving model governs (CP-ctx-074 N-3
             "the Claude request's late floor recovers only its margins")
     })
 
-    it("a stale non-DeepSeek modelLimitsFor does not hide a DeepSeek serving request (the unestablished survival clone)", () => {
-        // `accounting.ts` `unestablished`: capacity and serving model rebound from this request, modelLimitsFor not.
+    it("a stale non-DeepSeek modelLimitsFor does not hide a named DeepSeek serving request", () => {
+        // Capacity and serving model rebound from this request, modelLimitsFor not (as the survival clone left it before
+        // review D-1; every producer now binds all three, tested below): the serving model's own name still counts.
         const state = bound(DS_GO, { limitsFor: CLAUDE_GO })
         assert.equal(getDisplayCeiling(state), 958_000)
         assert.equal(getEffectiveInputBoundary(state, config(false)), 958_000)
@@ -223,12 +225,14 @@ describe("ICM 3.x DeepSeek reserve — the serving model governs (CP-ctx-074 N-3
             "the DeepSeek late floor recovers to its own recovery target, 942,000")
     })
 
-    it("the API model ID counts only while modelLimitsFor describes the serving model", () => {
+    it("the helper trusts a cached API model ID only for its own tuple; producers bind the current one", () => {
         const alias: Route = { providerId: "my-gateway", modelId: "fast", apiModelId: "deepseek-flash", context: 1_048_576, output: 393_216 }
         assert.equal(getDisplayCeiling(bound(alias)), 1_006_090)
+        // An API ID cached for another tuple belongs to that request, so the helper does not borrow it. Recognizing this
+        // request's alias is therefore each producer's duty: `prepare`, cold selection and (review D-1) the survival
+        // clone bind modelLimitsFor from this attempt's facts, as the producer-path tests below establish.
         const other: Route = { providerId: "my-gateway", modelId: "other", apiModelId: "deepseek-flash", context: 1_048_576, output: 393_216 }
-        assert.equal(getDisplayCeiling(bound(alias, { limitsFor: other })), 1_048_576,
-            "LIMITATION: an alias-only route is not recognized while modelLimitsFor names another model")
+        assert.equal(getDisplayCeiling(bound(alias, { limitsFor: other })), 1_048_576)
         // The safety direction: a stale DeepSeek alias tuple never narrows another model on the same gateway.
         const claudeOnGateway: Route = { providerId: "my-gateway", modelId: "claude-x", context: 1_000_000, output: 128_000 }
         assert.equal(getDisplayCeiling(bound(claudeOnGateway, { limitsFor: alias })), 1_000_000)
@@ -284,10 +288,12 @@ describe("ICM 3.x DeepSeek reserve — the status line agrees with the floor", (
         assert.equal(Math.round((cUsed + cHeadroom) * 10), Math.round(cLimit * 10))
     })
 
-    it("with the production config (compactionAuto unset), the shown headroom never exceeds the DeepSeek floor boundary", () => {
+    it("with the production config (v2 activation captures compaction off), used + headroom = the shown 958K whatever Core's ceiling", () => {
+        // The real activation path is tested in host-v2-activation.test.ts (CP-ctx-074 §2.8), DeepSeek included.
         for (const ceiling of [850_000, Number.POSITIVE_INFINITY]) {
-            const [used, , , headroom] = parse(formatContextFigure(bound(DS_GO, { tokens: 800_000, ceiling }), config(undefined)))
-            assert.ok((used + headroom) * 1000 <= 958_000 + 50, `used + headroom ${used + headroom}K <= 958K (Core ceiling ${ceiling})`)
+            const [used, limit, , headroom] = parse(formatContextFigure(bound(DS_GO, { tokens: 800_000, ceiling }), config(false)))
+            assert.equal(limit, 958, `Core ceiling ${ceiling}`)
+            assert.equal(Math.round((used + headroom) * 10), Math.round(limit * 10), `used + headroom = limit (Core ceiling ${ceiling})`)
         }
     })
 })
@@ -338,9 +344,13 @@ describe("ICM 3.x DeepSeek reserve — every other route equals the frozen base"
             state.contextAwareness.lastTokenCount = tokens
             state.contextAwareness.lastTokenCountProvenance = "measured"
             state.contextAwareness.lastUsagePct = Math.round(tokens / baseDisplayCeiling(state) * 100)
+            // The whole figure under the production config (v2 activation captures compaction off), built from the
+            // frozen helpers; used + headroom then equals the shown limit.
             const line = formatContextFigure(state, config(false))
-            const baseLimit = (baseDisplayCeiling(state) / 1000).toFixed(1)
-            assert.ok(line.includes(`/${baseLimit}K tokens`), `status limit ${at}: ${line}`)
+            const pct = Math.round(tokens / baseDisplayCeiling(state) * 100)
+            assert.equal(line.slice(line.indexOf("[context:")), `[context: ${formatTopologyTokens(tokens)}/${formatTopologyTokens(baseDisplayCeiling(state))} tokens (${pct}%)` +
+                ` | ~${formatTopologyTokens(baseBoundary(state, config(false))! - tokens)} before model input limit]`, `status ${at}`)
+            assert.equal(baseBoundary(state, config(false)), baseDisplayCeiling(state), `PREMISE: headroom runs to the shown limit ${at}`)
         }
         assert.equal(compared, routes.length * usables.length * servings.length * 3)
         // The two the brief names, as literals: Claude keeps the whole window, GPT its input ceiling.
@@ -433,5 +443,180 @@ describe("ICM 3.x DeepSeek reserve — through the real v2 owner (A3 fixture)", 
             `PREMISE: the same declined figure on both routes, well above 958,000 (${ds.figure}, ${glm.figure})`)
         assert.ok(ds.after <= 942_000, `DeepSeek recovered to ${ds.after} (its target 942,000)`)
         assert.ok(glm.after > 958_000, `GLM recovered only its 16,000 margins, to ${glm.after}`)
+    })
+})
+
+describe("ICM 3.x DeepSeek reserve — producers bind this request's API identity (review D-1)", () => {
+    const CAPACITY = { context: 1_000_000, input: 1_000_000, output: 384_000, auto: false, buffer: 0, ceiling: 850_000 }
+    type Facts = { model: { providerID: string; id: string }; apiModelID: string }
+    const ALIAS: Facts = { model: { providerID: "my-gateway", id: "fast" }, apiModelID: "deepseek-flash" }
+
+    /**
+     * The actual `project` path when Core stops waiting for this request's preparation (ordpath2 survival): the
+     * preparation is held inside its population read for the switched model, before it binds anything, so `project`
+     * past its waiting share counts the request whole on `accounting.ts` `unestablished`'s valuation clone.
+     */
+    async function unestablished(previous: Facts, next: Facts) {
+        const { setup, logger, id, usage, request } = await import("./instruments/icm3-accounting-fixture")
+        const { createIcmV2Accounting } = await import("../lib/host/v2/accounting")
+        const { markIcmHookStart } = await import("../lib/host/v2/state-commit")
+        const { SESSION } = await import("../.c0/packages/core/test/acf/context/suite")
+        const t = await setup({ tokens: usage(20_000) }, "x".repeat(20_000))
+        let armed = false, release!: () => void, entered!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        const inside = new Promise<void>((resolve) => { entered = resolve })
+        const context = { ...t.fake.domain, view: async (...args: any[]) => {
+            if (armed && args[1]?.boundary?.id === next.model.id) { armed = false; entered(); await gate }
+            return (t.fake.domain.view as any)(...args)
+        } }
+        const accounting = createIcmV2Accounting({ context: context as any, getSlot: () => t.slot, config: t.config, logger })
+        await accounting.preRender({ ...t.f, ...previous, capacity: CAPACITY } as any)
+        armed = true
+        const facts = { ...t.f, ...next, capacity: CAPACITY } as any
+        const preparing = accounting.preRender(facts)
+        try {
+            await inside
+            const live = structuredClone(t.slot.policy!.modelLimitsFor)
+            const input = { ...facts, assistantMessageID: id("next"), attempt: 0, request: request([t.a, t.b, t.r]), sources: t.sources }
+            markIcmHookStart(input, performance.now() - 60) // the owner hook already spent its waiting share
+            await accounting.project(input)
+            const projection = accounting.getFrame(SESSION)!.projection!
+            return { live, boundary: [projection.effectiveBoundary, projection.triggerThreshold, projection.recoveryTarget] }
+        } finally { release(); await preparing }
+    }
+
+    it("an unfinished preparation after a switch to a DeepSeek API alias projects to the reserved boundary", async () => {
+        const { live, boundary } = await unestablished(
+            { model: { providerID: "my-gateway", id: "claude-x" }, apiModelID: "claude-haiku-5-5" }, ALIAS)
+        assert.deepEqual(live, { providerId: "my-gateway", modelId: "claude-x", apiModelId: "claude-haiku-5-5" },
+            "PREMISE: the live cached identity is still the previous request's")
+        assert.deepEqual(boundary, [958_000, 954_000, 942_000])
+    })
+
+    it("CONTROL: a switch from a DeepSeek alias to a non-DeepSeek alias keeps the whole window", async () => {
+        const { live, boundary } = await unestablished(ALIAS, { model: { providerID: "my-gateway", id: "fast-2" }, apiModelID: "fast-v2" })
+        assert.equal(live?.apiModelId, "deepseek-flash", "PREMISE: the live cached API identity is DeepSeek's")
+        assert.deepEqual(boundary, [1_000_000, 996_000, 984_000])
+    })
+
+    it("no preparation at all: project counts an alias request whole against DeepSeek's trigger; a non-DeepSeek alias is not narrowed", async () => {
+        // The review's reproduction (2026-11-09T02-05 review, D-1): a fresh accounting instance on a slot bound to Claude.
+        const { createA3Fixture } = await import("./host-v2-a3-phaseb-fixture")
+        const { createIcmV2Accounting } = await import("../lib/host/v2/accounting")
+        const { logger } = await import("./instruments/icm3-accounting-fixture")
+        const h = await createA3Fixture({ carrier: "refuse", model: { providerID: "anthropic", id: "claude-opus-5-5" } as any })
+        try {
+            const step = await h.prepare("msg_previous", 0, { finish: false })
+            const accounting = createIcmV2Accounting({ context: h.context, getSlot: h.entry, config: h.config, logger, now: () => 0 })
+            const input = { ...step.f, capacity: CAPACITY, assistantMessageID: "msg_survival" as any, attempt: 0,
+                request: { ...step.request, system: [{ type: "text", text: "x".repeat(960_000) }] } as any, sources: step.sources }
+            const answer = async (facts: Facts) => accounting.project({ ...input, ...facts } as any)
+            const alias = await answer(ALIAS)
+            const named = await answer({ model: { providerID: "my-gateway", id: "deepseek-fast" }, apiModelID: "deepseek-fast" })
+            const other = await answer({ model: { providerID: "my-gateway", id: "fast" }, apiModelID: "fast-v2" })
+            assert.ok(alias.figure > 954_000 && alias.figure < 996_000, `PREMISE: figure ${alias.figure} between the new and old triggers`)
+            assert.deepEqual([named.figure, other.figure], [alias.figure, alias.figure], "PREMISE: one request, one figure")
+            assert.deepEqual([alias.overTrigger, named.overTrigger, other.overTrigger], [true, true, false])
+            assert.deepEqual(h.state().modelLimitsFor, { providerId: "anthropic", modelId: "claude-opus-5-5", apiModelId: "claude-opus-5-5" },
+                "the valuation clone publishes nothing to the live policy")
+        } finally { await h.close() }
+    })
+})
+
+describe("ICM 3.x DeepSeek reserve — native-count late recovery (review D-3)", () => {
+    /** Core d449f7bc `acf/context/overflow.ts:13`, verbatim: a generic grammar, not provider-gated. */
+    const GENERIC = /`inputs` tokens \+ `max_new_tokens` must be <= (?<limit>\d+)\. Given: (?<input>\d+) `inputs` tokens/i
+    const rejection = (input: number, limit = 1_000_000) =>
+        `Input validation error: \`inputs\` tokens + \`max_new_tokens\` must be <= ${limit}. Given: ${input} \`inputs\` tokens and 384000 \`max_new_tokens\``
+    /** What Core's `counts` (overflow.ts:22-34) returns for that grammar. */
+    const counts = (message: string) => {
+        const match = GENERIC.exec(message)
+        assert.ok(match, message)
+        return { input: Number(match!.groups!.input), limit: Number(match!.groups!.limit), unit: "tokens" as const }
+    }
+    /** The pre-change `floorNeed`, verbatim from 8b75c1d4 `lib/host/v2/floor.ts`. */
+    const baseFloorNeed = (input: any, config: any, window?: number): number | null => {
+        const cfg = config.contextAwareness.overflowProtection, h = cfg.safetyMargin + cfg.operationalRoom
+        const p = input.projected, counts = input.mode === "late" ? input.counts : undefined
+        const native = counts && positive(counts.input) && positive(counts.limit) ? counts : undefined
+        if (!positive(p)) return native ? Math.ceil(native.input - Math.max(0, Math.min(native.input, native.limit) - h)) : null
+        const target = native ? p * (Math.max(0, Math.min(native.input, native.limit) - h) / native.input) :
+            Math.max(0, Math.min(p, positive(window) ? window : p) - h)
+        return Math.ceil(Math.max(0, p - target))
+    }
+    /** `floorNeed` as the late floor calls it. */
+    const need = (state: any, projected: number, message: string) =>
+        floorNeed({ mode: "late", projected, counts: counts(message) } as any, config(false), floorWindow(state), deepSeekRequestCeiling(state) ?? undefined)
+    const GPT: Route = { providerId: "openai", modelId: "gpt-6.1-sol", context: 1_050_000, input: 922_000, output: 128_000 }
+    const GLM: Route = { providerId: "opencode-go", modelId: "glm-5.3-flash", context: 1_000_000, output: 131_072 }
+
+    it("the source-matched generic rejection parses to native counts", () => {
+        assert.deepEqual(counts(rejection(990_000)), { input: 990_000, limit: 1_000_000, unit: "tokens" })
+    })
+
+    it("DeepSeek: native counts recover to the reserved target, with a known and an unknown projection", () => {
+        const state = bound(DS_GO)
+        const base = baseFloorNeed({ mode: "late", projected: 990_000, counts: counts(rejection(990_000)) }, config(false), baseFloorWindow(state))
+        assert.equal(base, 16_000, "PREMISE: before, the native target was 974,000, leaving Q-AU 16,000 of output")
+        assert.equal(need(state, 990_000, rejection(990_000)), 48_000, "target 942,000: Q-AU leaves 48,000")
+        assert.equal(qau(DS_GO, 990_000 - 48_000), 48_000)
+        assert.equal(need(state, 0, rejection(990_000)), 48_000, "unknown projection: the need in native tokens")
+        // The native-to-local conversion stands: ICM counts 900,000 where the provider counts 990,000.
+        assert.equal(need(state, 900_000, rejection(990_000)), Math.ceil(900_000 - 900_000 * 942_000 / 990_000))
+        // A stricter provider limit stands.
+        assert.equal(need(state, 990_000, rejection(990_000, 900_000)), 106_000)
+        assert.equal(need(state, 990_000, rejection(990_000, 900_000)),
+            baseFloorNeed({ mode: "late", projected: 990_000, counts: counts(rejection(990_000, 900_000)) }, config(false), baseFloorWindow(state)))
+    })
+
+    it("every other route keeps the frozen native arithmetic, including a host window below the native counts", () => {
+        let compared = 0
+        for (const route of [CLAUDE, CLAUDE_GO, GPT, GLM]) for (const stale of [false, true]) {
+            const state = stale ? bound(route, { limitsFor: DS_GO }) : bound(route)
+            for (const projected of [990_000, 900_000, 0]) for (const message of [rejection(990_000), rejection(990_000, 1_050_000), rejection(990_000, 900_000)]) {
+                assert.equal(need(state, projected, message),
+                    baseFloorNeed({ mode: "late", projected, counts: counts(message) }, config(false), baseFloorWindow(state)),
+                    `${label(route)} stale=${stale} p=${projected} ${message}`)
+                compared++
+            }
+        }
+        assert.equal(compared, 4 * 2 * 3 * 3)
+        assert.equal(need(bound(GPT), 990_000, rejection(990_000, 1_050_000)), 16_000, "GPT's 922,000 input window does not bound native counts")
+    })
+
+    it("through the real late floor with source-matched counts: DeepSeek recovers to 942,000; GLM's recovery is unchanged", async () => {
+        const { createA3Fixture, tool } = await import("./host-v2-a3-phaseb-fixture")
+        const { eligibleFloorTail } = await import("./host-v2-c0-sessions")
+        const DS_MODEL = { providerID: "opencode-go", id: "deepseek-v4.1-flash" } as any
+        const GLM_MODEL = { providerID: "opencode-go", id: "glm-5.3-flash" } as any
+        const text = (tokens: number) => "overflow output ".repeat(Math.ceil(tokens / 2))
+        const result: Record<string, { figure: number; after: number }> = {}
+        // GLM twice: on the whole window and on a 960,000 input window, below the native counts the floor receives.
+        // The unknown-projection arm is the helper case above: at this size this fixture's late round with projected 0
+        // proposes nothing on every route, DeepSeek or GLM, because the token quote's budget lapses before its proposal is
+        // built (floor.ts "quote expired before its proposal was built", fix4 review B2), whatever the need.
+        for (const [key, model, window] of [["ds", DS_MODEL, 1_000_000],
+            ["glm", GLM_MODEL, 1_000_000], ["glm-960", GLM_MODEL, 960_000]] as const) {
+            const h = await createA3Fixture({ carrier: "allow", initialTotal: 930_000, model })
+            try {
+                if (window !== 1_000_000) h.window(window, window)
+                for (const n of [1, 2, 3, 4, 5]) await h.complete(`msg_native_${n}`, undefined, [tool(`call_native_${n}`, text(12_000))])
+                const step = await h.prepare("msg_native_request", 0, { finish: false })
+                const message = rejection(Math.round(step.projection.figure))
+                const late = await h.core.drive.floor({ sessionID: h.sid, revision: h.core.drive.snapshot().revision,
+                    projected: step.projection.figure, tailSeq: eligibleFloorTail(h.core.drive.snapshot().rows),
+                    mode: "late", target: step.projection.figure, rejected: { message }, counts: counts(message) } as any)
+                assert.equal(late.floor.accepted, "commit", key)
+                const again = await h.prepare("msg_native_request", 1, { promote: false, finish: false })
+                result[key] = { figure: step.projection.figure, after: again.projection.figure }
+            } finally { await h.close() }
+        }
+        for (const key of ["glm", "glm-960"])
+            assert.ok(Math.abs(result[key].figure - result.ds.figure) < 100, `PREMISE: one declined figure (${key} ${result[key].figure}, ds ${result.ds.figure})`)
+        assert.ok(result.ds.figure > 975_000 && result.ds.figure < 1_000_000, `PREMISE: declined at ${result.ds.figure}`)
+        assert.ok(result.ds.after <= 942_000, `DeepSeek recovered to ${result.ds.after} (target 942,000)`)
+        for (const key of ["glm", "glm-960"])
+            assert.ok(result[key].after > 958_000 && result[key].after <= result[key].figure - 16_000,
+                `${key} recovered its 16,000 margins only, to ${result[key].after}`)
     })
 })
