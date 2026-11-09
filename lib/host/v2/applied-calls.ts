@@ -54,6 +54,26 @@ type InputRecord = Extract<CoreRecord, { field: "tool.input" }>
 type RestoreSlot = RecordsSession | (() => RecordsSession | undefined)
 const equal = (a: unknown, b: unknown) => stableCanonicalJson(a) === stableCanonicalJson(b)
 const recordKey = (record: InputRecord) => `${record.target.messageID}\0${record.target.callID}`
+/** No record was created or retired after `base`, so every commit since was state-only (ICM's own K-8 writes are).
+ * Core's CAS revision moves only on context commits, never on rows, and a plan's inputs are the records, the rows
+ * they target and the selection (whose change raises the generation): a plan CAS-valid at `base` is the plan of
+ * any later revision no record change separates from it. D5's `advance` (cold-selection.ts) rests on the same proof. */
+const unchangedSince = (base: number, current: Pick<CoreView, "records">) =>
+    !current.records.some((entry) => entry.createdSeq > base || (entry.retired !== undefined && entry.retired.rev > base))
+/** A plan moved onto the current revision when only state-only commits intervened, instead of a CAS refusal. */
+const rebased = (batch: CoreCommit, current: CoreView): CoreCommit =>
+    batch.base !== current.revision && unchangedSince(batch.base, current) ? { ...batch, base: current.revision } : batch
+/** The bodies of the records a ready plan retires or supersedes, from the full read that built it. A record's body
+ * never changes under its ID, so the restoration detector and D5's input-only proof need no second full read. */
+const knownBodies = (view: CoreView, plan: AppliedCallPlan): ReadonlyMap<string, CoreRecord> => {
+    const ids = new Set([...plan.retire, ...plan.supersede.flatMap((edge) => edge.ids),
+        ...(plan.deferredSupersede ?? []).flatMap((edge) => edge.ids)])
+    return new Map(view.records.flatMap((entry) => ids.has(entry.id) && entry.record ? [[entry.id, entry.record] as const] : []))
+}
+const withBodies = (view: CoreView, known?: ReadonlyMap<string, CoreRecord>): CoreView =>
+    known?.size && view.records.some((entry) => !entry.record && known.has(entry.id))
+        ? { ...view, records: view.records.map((entry) => !entry.record && known.has(entry.id) ? { ...entry, record: known.get(entry.id)! } : entry) }
+        : view
 const isApplied = (entry: CoreRecordView): boolean =>
     !entry.retired && (entry.meta as any)?.kind === "applied-call"
 /** A call's whole input history, head and masked predecessors: retiring only a head would resurrect one. */
@@ -344,7 +364,7 @@ interface Work {
     fallback: Set<string>
     /** Same-facts pass mark; restorePending distinguishes exhaustion. No bodies/plans. */
     mandatory?: { facts: Parameters<OwnerHooks["preRender"]>[0]; generation: number }
-    ready?: { generation: number; base: number; plan: AppliedCallPlan }
+    ready?: { generation: number; base: number; plan: AppliedCallPlan; known?: ReadonlyMap<string, CoreRecord> }
     deferred?: {
         base: number
         records: readonly InputRecord[]
@@ -424,8 +444,10 @@ export function createAppliedCallReconciler(options: {
         run: ReturnType<typeof observation.begin>,
         cause: string,
         restoringOnly: boolean,
+        known?: ReadonlyMap<string, CoreRecord>,
     ) => {
         assertIcmReady(options.core, id)
+        view = withBodies(view, known)
         if (restoringOnly && batch.base !== view.revision)
             return {
                 ok: false as const,
@@ -690,12 +712,13 @@ export function createAppliedCallReconciler(options: {
                 phase === "restoring"
                     ? records.filter((record) => edges.some((edge) => edge.by === record.id))
                     : records
-            const write = async (before: CoreView, batch: CoreCommit, cause: string) => {
-                const result = await commit(id, state, before, batch, run, cause, phase === "restoring")
+            const write = async (before: CoreView, batch: CoreCommit, cause: string, known?: ReadonlyMap<string, CoreRecord>) => {
+                const result = await commit(id, state, before, batch, run, cause, phase === "restoring", known)
                 if (floorWindow(result)) checked() // The unchanged optional pass must not repeat it.
                 return result
             }
             let view: CoreView | undefined
+            let retained = false
             const read = async (bodies = false): Promise<CoreView> => {
                 if (!view || (bodies && view.records.some((entry) => !entry.record))) {
                     view = await options.core.view(id, {
@@ -733,6 +756,7 @@ export function createAppliedCallReconciler(options: {
             const restore = async (
                 build: (current: CoreView) => Promise<Omit<CoreCommit, "base" | "author">>,
                 cause: string,
+                known?: ReadonlyMap<string, CoreRecord>,
             ) => {
                 for (let attempt = 0; attempt < 2; attempt++) {
                     const changes = await build(await read())
@@ -743,7 +767,7 @@ export function createAppliedCallReconciler(options: {
                         base: before.revision,
                         author: { kind: "preparation" },
                     }
-                    const result = await write(before, batch, cause)
+                    const result = await write(before, batch, cause, known)
                     if (result.ok) {
                         if (result.batch) {
                             accepted(result.batch, result.revision)
@@ -981,7 +1005,7 @@ export function createAppliedCallReconciler(options: {
                     }
                     if (state.deferred && enabled(options.config) &&
                         (phase === "optional" || candidates(state.deferred.records, state.deferred.supersede).length)) {
-                        const deferred = state.deferred
+                        const deferred = state.deferred, deferredGeneration = state.generation
                         if (phase === "optional") state.deferred = undefined
                         const restoring = candidates(deferred.records, deferred.supersede)
                         const rows = restoring.length
@@ -1001,23 +1025,29 @@ export function createAppliedCallReconciler(options: {
                         ) {
                             const current = await currentFallbacks(id, restoring, counter)
                             const kept = new Set(current.records.map((record) => record.id))
-                            let batch: CoreCommit = {
+                            const head = await read()
+                            let batch: CoreCommit = rebased({
                                 base: deferred.base,
                                 author: { kind: "preparation" },
                                 records: current.records,
                                 supersede: deferred.supersede?.filter((edge) => kept.has(edge.by)),
-                            }
+                            }, head)
                             let result =
                                 batch.records.length ||
-                                (phase === "restoring" && batch.base !== (await read()).revision)
-                                    ? await write(await read(), batch, "deferred-reconcile")
+                                (phase === "restoring" && batch.base !== head.revision)
+                                    ? await write(head, batch, "deferred-reconcile")
                                     : {
                                           ok: true as const,
-                                          revision: (await read()).revision,
+                                          revision: head.revision,
                                           batch: undefined,
                                       }
-                            if (stale(result)) {
-                                view = undefined
+                            if (stale(result)) view = undefined
+                            const latest = stale(result) ? await read() : undefined
+                            // A write that changed no record landed between this read and Core's check: one rebased retry.
+                            if (latest && batch.records.length && unchangedSince(deferred.base, latest))
+                                result = await write(latest, { ...batch, base: latest.revision }, "deferred-reconcile")
+                            else if (stale(result)) {
+                                // A record changed since the application: plan these calls again from the current evidence.
                                 const fresh = await read(true)
                                 const evidence = await readEvidence(
                                     options.core,
@@ -1058,10 +1088,15 @@ export function createAppliedCallReconciler(options: {
                                 checked()
                                 return
                             }
+                            if (stale(result) && phase === "optional" && latest && unchangedSince(deferred.base, latest) &&
+                                !state.deferred && state.generation === deferredGeneration) {
+                                state.deferred = deferred // Refused twice, no record changed: the next preparation retries it.
+                                retained = true
+                            }
                             if (state.blocked === state.generation) return
                         }
                     }
-                    // A ready batch is always CAS-bound to its own read. No rebasing old values.
+                    // A ready batch is CAS-bound to its own read, rebased only past state-only commits (unchangedSince).
                     const ready = state.ready
                     if (ready && ready.generation === state.generation &&
                         (phase === "optional" || ready.plan.retire.length ||
@@ -1109,11 +1144,10 @@ export function createAppliedCallReconciler(options: {
                         const waiting = ready.plan.waiting - deferred.length + current.waiting
                         const records = current.records,
                             kept = new Set(records.map((record) => record.id))
-                        if (
-                            !records.length &&
-                            !ready.plan.retire.length &&
-                            (phase === "optional" || ready.base === (await read()).revision)
-                        ) {
+                        const nothing = !records.length && !ready.plan.retire.length
+                        // An optional pass with nothing to write reads nothing, as before.
+                        const head = nothing && phase === "optional" ? undefined : await read()
+                        if (nothing && (!head || ready.base === head.revision || unchangedSince(ready.base, head))) {
                             if (!waiting && phase === "optional") state.completed = ready.generation
                         } else {
                             const batch: CoreCommit = {
@@ -1126,15 +1160,30 @@ export function createAppliedCallReconciler(options: {
                                     ...(ready.plan.deferredSupersede ?? []),
                                 ].filter((edge) => kept.has(edge.by)),
                             }
-                            const result = await write(await read(), batch, "ready-reconcile")
+                            const result = await write(head!, rebased(batch, head!), "ready-reconcile", ready.known)
                             if (floorWindow(result)) return
                             if (result.ok && result.batch) {
                                 accepted(result.batch, result.revision)
                                 if (!waiting && phase === "optional")
                                     state.completed = ready.generation
+                            } else if (stale(result) && phase === "optional") {
+                                // Refused: a write landed between this read and Core's check. Judged on a fresh metadata
+                                // read (no bodies), since `head` predates it. No record changed: keep the plan for the next
+                                // preparation, which rebases it again; no new job, no full read. A record change since the
+                                // plan's read drops it, and a new job plans again.
+                                view = undefined
+                                const latest = await read()
+                                if (unchangedSince(ready.base, latest) && !state.ready && state.generation === ready.generation) {
+                                    state.ready = ready
+                                    retained = true
+                                }
                             } else if (stale(result) && phase === "restoring") {
+                                view = undefined
                                 if (
-                                    !(await restore(async () => {
+                                    !(await restore(async (latest) => unchangedSince(ready.base, latest)
+                                        ? { records: batch.records, retire: batch.retire, supersede: batch.supersede }
+                                        : await (async () => {
+                                        // A record changed since the plan's read: plan these calls again from current evidence.
                                         const fresh = await read(true)
                                         const calls = new Set(
                                             fresh.records
@@ -1158,7 +1207,7 @@ export function createAppliedCallReconciler(options: {
                                             retire: plan.retire,
                                             supersede: plan.supersede,
                                         }
-                                    }, "ready-reconcile"))
+                                    })(), "ready-reconcile", ready.known))
                                 )
                                     return
                             }
@@ -1180,6 +1229,7 @@ export function createAppliedCallReconciler(options: {
             }
             if (phase === "restoring") return
             if (
+                retained || // A refused plan kept for the next preparation is this generation's plan; no new job.
                 state.job ||
                 state.completed >= state.generation ||
                 state.blocked === state.generation
@@ -1198,7 +1248,7 @@ export function createAppliedCallReconciler(options: {
                     state.fallback,
                 )
                 if (state.generation === generation && options.active?.() !== false)
-                    state.ready = { generation, base: view.revision, plan }
+                    state.ready = { generation, base: view.revision, plan, known: knownBodies(view, plan) }
             })()
                 .catch((error) => {
                     if (

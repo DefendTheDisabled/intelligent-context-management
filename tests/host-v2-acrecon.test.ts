@@ -1,0 +1,291 @@
+/**
+ * CP-077/CP-083 applied-call reconciliation under ICM's own concurrent commits (director 2026-11-09, acrecon).
+ *
+ * A session whose stored applied-call input still holds the pre-CP-083 stub must be brought to the current
+ * stub once. The background job plans that at the revision it read; ICM's own state-only K-8 commits then
+ * move the revision before the plan is used. These tests drive the real assembly on the C0 fake Core.
+ */
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { createCompressTool } from "../lib/tools/compress"
+import { createExecuteTool } from "../lib/tools/execute"
+import { appliedSummaryPlaceholder } from "../lib/messages/active-representation"
+import { createA3Fixture, model as a3Model, tool as a3Tool, type A3Fixture } from "./host-v2-a3-phaseb-fixture"
+import { accepted, fixture, importSource } from "./v1-import-lifetime-helpers"
+
+const change = (config: any) => { config.tools.settings.appliedCallPlaceholders = true }
+const OLD = "[Applied as block b1; summary text omitted]"
+const NEW = appliedSummaryPlaceholder(1)
+const RACE = "ICM applied-call CAS race"
+const FAILED = "ICM applied-call preparation failed; peer work continues"
+
+/** A real compress + same-row execute; the reconciler's deferred write lands the current stub. */
+async function seeded() {
+    const h = await createA3Fixture({ change })
+    await h.prepare("msg_ac_warm"); await h.complete("msg_ac_warm", 10100)
+    const args = { topic: "primary evidence", content: { startId: "msg0001", endId: "msg0001",
+        summary: "The primary evidence establishes the needed facts, with their rationale. ".repeat(40) } }
+    const running = { type: "tool", id: "call_ac_exec", name: "execute-management", state: { status: "running", input: {}, metadata: {} }, time: { created: 900 } }
+    await h.prepare("msg_ac_both")
+    h.append({ id: "msg_ac_both", type: "assistant", agent: "build", model: a3Model, content: [a3Tool("call_ac_stage", "staged", "compress", args), running] })
+    h.state().contextAwareness.managementPhaseActive = true
+    await createCompressTool(h.toolContext).execute(args, h.invocation("msg_ac_both", "call_ac_stage"))
+    assert.match(String(await createExecuteTool(h.toolContext).execute({}, h.invocation("msg_ac_both", "call_ac_exec"))), /^Executed: 1 op/)
+    h.state().contextAwareness.managementPhaseActive = false
+    await h.complete("msg_ac_both", 10200, [a3Tool("call_ac_stage", "staged", "compress", args),
+        { ...running, state: { status: "completed", input: {}, content: [{ type: "text", text: "done" }] }, time: { created: 900, completed: 901 } }])
+    await h.prepare("msg_ac_write"); await h.complete("msg_ac_write", 10300)
+    await settle(h)
+    return h
+}
+const live = async (h: A3Fixture): Promise<any[]> => (await h.core.domain.view(h.sid, { presented: false, bodies: true, boundary: "latest" }))
+    .records.filter((entry: any) => !entry.retired && !entry.masked && entry.meta?.kind === "applied-call")
+const shown = async (h: A3Fixture) => JSON.stringify((await live(h)).map((entry: any) => entry.record.value))
+const settle = async (h: A3Fixture) => {
+    for (let n = 0; n < 200 && h.runtime.appliedCalls.status(h.sid).running; n++) await new Promise((done) => setTimeout(done, 1))
+}
+/** ICM's own state-only K-8 write, as the policy writer makes it: moves the revision, changes no record. */
+const stateOnly = async (h: A3Fixture, commit = h.core.domain.commit.bind(h.core.domain)) => {
+    const view = await h.core.domain.view(h.sid, { presented: false })
+    const result = await commit(h.sid, { base: view.revision, author: { kind: "preparation" }, records: [], state: view.state } as any)
+    assert.ok(result.ok, "state-only write accepted")
+}
+
+/** seeded() up to the application; `beforeWrite` runs before the preparation that writes the deferred placeholder. */
+async function applied(beforeWrite?: (h: A3Fixture) => Promise<void>) {
+    const h = await createA3Fixture({ change })
+    await h.prepare("msg_ac_warm"); await h.complete("msg_ac_warm", 10100)
+    const args = { topic: "primary evidence", content: { startId: "msg0001", endId: "msg0001",
+        summary: "The primary evidence establishes the needed facts, with their rationale. ".repeat(40) } }
+    const running = { type: "tool", id: "call_ac_exec", name: "execute-management", state: { status: "running", input: {}, metadata: {} }, time: { created: 900 } }
+    await h.prepare("msg_ac_both")
+    h.append({ id: "msg_ac_both", type: "assistant", agent: "build", model: a3Model, content: [a3Tool("call_ac_stage", "staged", "compress", args), running] })
+    h.state().contextAwareness.managementPhaseActive = true
+    await createCompressTool(h.toolContext).execute(args, h.invocation("msg_ac_both", "call_ac_stage"))
+    assert.match(String(await createExecuteTool(h.toolContext).execute({}, h.invocation("msg_ac_both", "call_ac_exec"))), /^Executed: 1 op/)
+    h.state().contextAwareness.managementPhaseActive = false
+    await h.complete("msg_ac_both", 10200, [a3Tool("call_ac_stage", "staged", "compress", args),
+        { ...running, state: { status: "completed", input: {}, content: [{ type: "text", text: "done" }] }, time: { created: 900, completed: 901 } }])
+    await beforeWrite?.(h)
+    const io = { bodyViews: 0, unbounded: 0 }
+    h.faults.view = async (...view: any[]) => {
+        if (view[1]?.bodies) { io.bodyViews++; if (view[1].boundary === undefined) io.unbounded++ }
+        return (h.core.domain.view as any)(...view)
+    }
+    const commits = h.commits.length
+    await h.prepare("msg_ac_write"); await settle(h); await h.complete("msg_ac_write", 10300)
+    return { h, io, commits }
+}
+
+/** The seeded session, rewritten to the pre-CP-083 stub and restarted cold (the kept A4 databases' state). */
+async function upgrade() {
+    const h = await seeded()
+    const [head] = await live(h)
+    assert.ok(head, "the seed wrote an applied-call input")
+    assert.ok(JSON.stringify(head.record.value).includes(NEW), "the seed holds the current stub")
+    const view = await h.core.domain.view(h.sid, { presented: false })
+    const value = JSON.parse(JSON.stringify(head.record.value).replace(NEW, OLD))
+    const rewritten = await h.core.domain.commit(h.sid, { base: view.revision, author: { kind: "preparation" },
+        records: [{ ...head.record, id: "icm_applied_old_form", value }], supersede: [{ by: "icm_applied_old_form", ids: [head.id] }] } as any)
+    assert.ok(rewritten.ok, JSON.stringify(rewritten))
+    assert.ok((await shown(h)).includes(OLD) && !(await shown(h)).includes(NEW), "the session now holds the old stub only")
+    const snapshot = structuredClone(h.core.drive.snapshot())
+    await h.close()
+    const toasts: any[] = []
+    const g = await createA3Fixture({ change, snapshot, toast: async (input: any) => { toasts.push(input) } })
+    // Full reads by reader: the reconciler's job, re-plan and detector read whole views without a boundary; the
+    // restore selection's derive reads at a boundary.
+    const io = { bodyViews: 0, unbounded: 0 }
+    g.faults.view = async (...args: any[]) => {
+        if (args[1]?.bodies) { io.bodyViews++; if (args[1].boundary === undefined) io.unbounded++ }
+        return (g.core.domain.view as any)(...args)
+    }
+    return { g, io, toasts }
+}
+
+const races = (h: A3Fixture) => h.logs.filter((l) => l.message === RACE).length
+const failed = (h: A3Fixture) => h.logs.filter((l) => l.message === FAILED).length
+const appliedCommits = (h: A3Fixture, from = 0) =>
+    h.commits.slice(from).filter((c: any) => (c.records ?? []).some((r: any) => r.meta?.kind === "applied-call")).length
+const current = async (h: A3Fixture) => { const now = await shown(h); return now.includes(NEW) && !now.includes(OLD) }
+
+/** Steps the restarted session through `steps` preparations; `between(k)` runs after each one's background pass. */
+async function walk(g: A3Fixture, io: { bodyViews: number; unbounded: number }, steps: number, between?: (k: number) => Promise<void>) {
+    const out: { k: number; bodyViews: number; unbounded: number; allBodies: number }[] = []
+    let converged: number | undefined
+    for (let k = 0; k < steps; k++) {
+        const before = { views: io.bodyViews, unbounded: io.unbounded, all: g.calls.allBodies }
+        await g.prepare(`msg_up_${k}`)
+        await settle(g)
+        await between?.(k)
+        await g.complete(`msg_up_${k}`, 10400 + k * 100)
+        if (converged === undefined && await current(g)) converged = k
+        out.push({ k, bodyViews: io.bodyViews - before.views, unbounded: io.unbounded - before.unbounded, allBodies: g.calls.allBodies - before.all })
+    }
+    return { steps: out, converged }
+}
+const after = (steps: { k: number; unbounded: number }[], from: number) => steps.filter((s) => s.k >= from).reduce((n, s) => n + s.unbounded, 0)
+
+// AC-1. Before the fix a plan refused by an intervening state-only write was dropped and its job re-read the
+// whole session (3/6/9 whole-session reads after the cold step for 0/1/2 writes; 1/2/3 races; landing k = 1/2/3).
+for (const injected of [0, 1, 2]) test(`AC-1 an old-stub session converges at its first preparation under ${injected} own state-only writes`, async () => {
+    const { g, io, toasts } = await upgrade()
+    try {
+        const commitsAtCold = g.commits.length
+        const { steps, converged } = await walk(g, io, 6, async (k) => { if (k < injected) await stateOnly(g) })
+        assert.equal(races(g), 0, "no CAS race: the plan was rebased past the state-only writes")
+        assert.equal(converged, 1, "the current stub lands at the first warm preparation")
+        assert.equal(appliedCommits(g, commitsAtCold), 1, "one applied-call commit")
+        assert.equal(failed(g), 0)
+        assert.deepEqual(toasts, [])
+        // The one whole-session read after the cold step is accounting's single pricing pull for the inputs the
+        // commit created (accounting.ts readAppliedCallAccounting): no reconciler re-read, no new job.
+        assert.equal(after(steps, 1), 1, JSON.stringify(steps))
+        // Once the last injected write is absorbed, nothing is read again (no post-acceptance restore derive).
+        assert.ok(steps.filter((s) => s.k >= Math.max(2, injected + 1)).every((s) => s.bodyViews === 0 && s.allBodies === 0), JSON.stringify(steps))
+    } finally { await g.close() }
+})
+
+// AC-2. Core stopped waiting for preparation N; N+1 replaced its restore selection. N's continuation must not run
+// the applied-call pass on stale facts (it refused, logged a failure and toasted the operator), and N+1's pass lands.
+test("AC-2 a preparation overtaken by the next one runs no applied-call pass and warns nobody", async () => {
+    const { g, toasts } = await upgrade()
+    try {
+        const accounting = g.services.accounting as any, original = accounting.preRender
+        let last: any
+        accounting.preRender = async (facts: any) => { last = facts; return original(facts) }
+        await g.prepare("msg_sp_0"); await settle(g); await g.complete("msg_sp_0", 10400)
+        const first = { ...last }, second = { ...last }
+        let release!: () => void, reached!: () => void
+        const held = new Promise<void>((done) => { release = done }), atHold = new Promise<void>((done) => { reached = done })
+        accounting.preRender = async (facts: any) => { if (facts === first) { reached(); await held } return original(facts) }
+        const hooks = g.runtime.owner.registration.hooks
+        const overtaken = hooks.preRender(first)
+        await atHold
+        await hooks.preRender(second) // Core moved on past its budget; the next request's preparation runs
+        release()
+        await overtaken
+        await settle(g)
+        accounting.preRender = original
+        assert.equal(failed(g), 0, JSON.stringify(g.logs.filter((l) => l.message === FAILED).map((l) => l.data)))
+        assert.deepEqual(toasts, [])
+        await g.prepare("msg_sp_1"); await settle(g); await g.complete("msg_sp_1", 10500)
+        assert.ok(await current(g), "the current stub landed")
+    } finally { await g.close() }
+})
+
+// AC-3. A state-only write lands between the reconciler's read and Core's check, so the rebased plan is refused once:
+// the plan is kept for the next preparation, rebased again, and no new job re-reads the session.
+test("AC-3 a plan refused by a state-only write after its rebase is kept and lands next, with no re-read", async () => {
+    const { g, io, toasts } = await upgrade()
+    try {
+        const commit = g.core.domain.commit.bind(g.core.domain)
+        let fired = 0
+        ;(g.core.domain as any).commit = async (sid: any, input: any) => {
+            if (!fired && (input.records ?? []).some((r: any) => r.meta?.kind === "applied-call")) { fired++; await stateOnly(g, commit) }
+            return commit(sid, input)
+        }
+        const { steps, converged } = await walk(g, io, 5)
+        assert.equal(fired, 1)
+        assert.equal(races(g), 1, "Core refused the rebased plan once")
+        assert.equal(converged, 2, "the kept plan lands at the next preparation")
+        assert.equal(failed(g), 0); assert.deepEqual(toasts, [])
+        assert.equal(after(steps, 1), 1, `kept, not re-planned: only accounting's pricing pull ${JSON.stringify(steps)}`)
+    } finally { await g.close() }
+})
+
+// AC-4 (control for AC-3's predicate). A RECORD change between the plan's read and Core's check means the plan is
+// no longer the current one: it must not be rebased or kept; a new job plans again from the current records.
+test("AC-4 a plan refused by a record change is planned again, never rebased", async () => {
+    const { g, io, toasts } = await upgrade()
+    try {
+        const commit = g.core.domain.commit.bind(g.core.domain)
+        let fired = 0
+        ;(g.core.domain as any).commit = async (sid: any, input: any) => {
+            if (!fired && (input.records ?? []).some((r: any) => r.meta?.kind === "applied-call")) {
+                fired++
+                const [head] = await live(g)
+                const view = await g.core.domain.view(g.sid, { presented: false })
+                const moved = await commit(g.sid, { base: view.revision, author: { kind: "preparation" },
+                    records: [{ ...head.record, id: "icm_applied_old_form_2" }], supersede: [{ by: "icm_applied_old_form_2", ids: [head.id] }] } as any)
+                assert.ok(moved.ok, JSON.stringify(moved))
+            }
+            return commit(sid, input)
+        }
+        const { steps, converged } = await walk(g, io, 6)
+        assert.equal(fired, 1)
+        assert.equal(races(g), 1)
+        assert.equal(converged, 2, "planned again at once and landed at the next preparation")
+        assert.equal((await live(g)).length, 1, "one live input for the call")
+        assert.ok(after(steps, 1) >= 2, `a new job re-read the session ${JSON.stringify(steps)}`)
+        assert.equal(failed(g), 0); assert.deepEqual(toasts, [])
+    } finally { await g.close() }
+})
+
+// AC-5. A session that already holds the current stub: the fix changes nothing (reads and commits match the pre-fix
+// tree, which this test was also run against: unbounded 2/0/0/0, body views 5/0/0/0, no commit).
+test("AC-5 a converged session reads and writes exactly as before", async () => {
+    const h = await seeded()
+    const snapshot = structuredClone(h.core.drive.snapshot())
+    await h.close()
+    const g = await createA3Fixture({ change, snapshot })
+    const io = { bodyViews: 0, unbounded: 0 }
+    g.faults.view = async (...args: any[]) => {
+        if (args[1]?.bodies) { io.bodyViews++; if (args[1].boundary === undefined) io.unbounded++ }
+        return (g.core.domain.view as any)(...args)
+    }
+    try {
+        const commitsAtCold = g.commits.length
+        const { steps } = await walk(g, io, 4)
+        assert.deepEqual(steps.map((s) => [s.bodyViews, s.unbounded, s.allBodies]), EMPTY_CASE)
+        assert.equal(appliedCommits(g, commitsAtCold), 0)
+        assert.equal(races(g), 0); assert.equal(failed(g), 0)
+        assert.ok(await current(g))
+    } finally { await g.close() }
+})
+// AC-6. /icm import compiles no applied-call input (lib/host/v2/import.ts compiles the operator batch with no
+// applied-call plan; v1 stored none, it rendered placeholders at transform), so an imported session holds no stub
+// of either form and has nothing to rewrite. Any placeholder it gets is added by the ordinary reconciler, the same
+// path AC-1 covers; on this fixture v1's own qualifier finds no saving, so none is added.
+test("AC-6 an imported v1 session holds no applied-call input and reconciles without a race", async () => {
+    const { source, rows } = fixture("two-applications.92e6c4f4")
+    const tools = ((source.rows as any).part as any[]).map((row: any) => JSON.parse(row.data))
+        .filter((part: any) => part.type === "tool" && part.state?.status === "completed").map((part: any) => part.tool)
+    assert.ok(["compress", "extract-distill", "execute-management"].every((name) => tools.includes(name)), "the v1 session applied a compress and a distillation")
+    const r = await importSource(source, rows)
+    accepted(r.report)
+    const records: any[] = r.batch.records ?? []
+    assert.ok(records.length > 0, "the import wrote its records")
+    assert.equal(records.filter((record) => record.meta?.kind === "applied-call").length, 0, "the importer compiles no applied-call input")
+    assert.ok(!JSON.stringify(records).includes(OLD) && !JSON.stringify(records).includes("[Applied to this target; distillation text omitted]"), "no pre-CP-083 stub")
+    const g = await createA3Fixture({ sessionID: source.session.id as any, snapshot: structuredClone(r.fake.drive.snapshot()), change })
+    const io = { bodyViews: 0, unbounded: 0 }
+    g.faults.view = async (...args: any[]) => {
+        if (args[1]?.bodies) { io.bodyViews++; if (args[1].boundary === undefined) io.unbounded++ }
+        return (g.core.domain.view as any)(...args)
+    }
+    try {
+        const commitsAtCold = g.commits.length
+        const { steps } = await walk(g, io, 4)
+        assert.equal(races(g), 0); assert.equal(failed(g), 0)
+        for (const entry of await live(g)) assert.ok(!JSON.stringify(entry.record.value).includes(OLD))
+        assert.ok(g.commits.slice(commitsAtCold).every((c: any) => (c.records ?? []).every((record: any) => record.meta?.kind === "applied-call")),
+            "after import, ICM writes only state and, where they qualify, placeholder inputs")
+        assert.ok(steps.filter((s) => s.k >= 2).every((s) => s.bodyViews === 0 && s.allBodies === 0), JSON.stringify(steps))
+    } finally { await g.close() }
+})
+
+const EMPTY_CASE: number[][] = [[4, 1, 3], [0, 0, 0], [0, 0, 0], [0, 0, 0]]
+// AC-7. The application's own deferred placeholder write (same row) is based on the application's revision. A
+// state-only write before the next preparation made it race and miss that preparation (the placeholder appeared one
+// preparation late, after a re-plan); rebased, it lands on time and reads exactly what the race-free case reads.
+for (const injected of [false, true]) test(`AC-7 the deferred placeholder lands at the next preparation ${injected ? "after" : "without"} a state-only write`, async () => {
+    const { h, io } = await applied(injected ? (x) => stateOnly(x) : undefined)
+    try {
+        assert.equal(races(h), 0)
+        assert.equal(failed(h), 0)
+        assert.ok(await current(h), "the current stub is in place after the writing preparation")
+        assert.equal((await live(h)).length, 1)
+        assert.deepEqual([io.bodyViews, io.unbounded], [6, 2], "the same reads as the race-free case")
+    } finally { await h.close() }
+})
