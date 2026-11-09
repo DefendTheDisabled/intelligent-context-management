@@ -17,6 +17,8 @@ import { createIcmV2Floor, floorNeed, ownLateFigure, type FloorState } from "../
 import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import type { RecordsSession } from "../lib/host/v2/policy-view"
 import type { OwnerHooks, Reading } from "../lib/host/v2/owner-contract"
+import { createA3Fixture } from "./host-v2-a3-phaseb-fixture"
+import { beginIcmApplication } from "../lib/host/v2/state-commit"
 
 const id = (name: string) => `msg_latefig_${name}` as Reading["assistantMessageID"]
 const message = (role: string, mid: string | undefined, content: unknown[]) => ({ role, id: mid, content }) as Message
@@ -160,4 +162,85 @@ test("control: a late round where Core holds the figure is the existing path, un
     const result = await t.floor.floor(input)
     assert.ok(result.commit, "Core's own figure recovers as before")
     assert.equal(t.logs.some((l) => l.message === "ICM late floor uses its own figure for the rejected request"), false)
+})
+
+// Review F1 (Associate-GPT ses_e3fc15532ffe, relay 2026-11-09T06-32_review_icm3-latefig.md): the prepared identity was recorded
+// only after prepared's receipt observation, so two schedules lost it although the frame was the request's own. Both are
+// adapted from the reviewer's probes; each runs a serialized arm and the interleaved arm, which now both recover.
+const gate = () => {
+    let enter!: () => void, release!: () => void
+    return { entered: new Promise<void>((r) => { enter = r }), waiting: new Promise<void>((r) => { release = r }), enter: () => enter(), release: () => release() }
+}
+
+test("F1: a prepared deferred behind ICM's own application still records its request; the late round recovers", async () => {
+    for (const blocked of [false, true]) {
+        const h = await createA3Fixture({ carrier: "allow", budgets: { prepared: 25 } })
+        let operation: ReturnType<typeof beginIcmApplication> | undefined
+        try {
+            const step = await h.prepare("msg_latefig_deferred", 0, { finish: false })
+            const frame = h.services.accounting.getFrame(h.sid)!
+            assert.ok(frame.figure > 0)
+            if (blocked) operation = beginIcmApplication(h.context, h.sid, h.entry())
+            await h.core.drive.prepared(step.preparedInput)
+            if (blocked) assert.ok(h.logs.some((line: any) => /prepared deferred behind its own application/.test(line.message)), `${blocked}: reached the readiness decline`)
+            assert.deepEqual(h.entry().floor?.prepared, { assistantMessageID: step.preparedInput.assistantMessageID, attempt: 0, revision: step.preparedInput.revision },
+                `${blocked}: the prepared request is recorded`)
+            operation?.finish(); operation = undefined
+            assert.equal(h.services.accounting.getFrame(h.sid), frame)
+            const input: any = { sessionID: h.sid, mode: "late", revision: step.preparedInput.revision, projected: 0, target: 0,
+                tailSeq: h.core.drive.snapshot().rows.at(-1)!.seq, rejected: GPT_REJECTION }
+            assert.equal(floorNeed(input, h.config, h.state().modelInputLimit ?? undefined), null)
+            assert.ok((await h.services.floor.floor(input)).commit, `${blocked ? "deferred" : "serialized"}: the late round recovers on the request's own figure`)
+        } finally { operation?.finish(); await h.close() }
+    }
+})
+
+test("F1: a prepared whose receipt read outlives Core's wait still records its request; the late round recovers before the read ends", async () => {
+    for (const delayed of [false, true]) {
+        const h = await createA3Fixture({ carrier: "allow", budgets: { prepared: 25 } })
+        const paused = gate(), completed = gate()
+        try {
+            h.config.contextAwareness.overflowProtection.safetyMargin = 100
+            h.config.contextAwareness.overflowProtection.operationalRoom = 1000
+            h.window(10000)
+            const first = await h.prepare("msg_latefig_receipt", 0, { finish: false })
+            assert.ok(first.projection.overTrigger)
+            assert.equal((await h.floor(first)).floor.accepted, "commit")
+            const revision = h.core.drive.snapshot().revision
+            let reads = 0, pauseNext = false
+            // The existing A7-05 error-recovery ingress: the re-render's receipt observation fails, Core still projects and prepares.
+            h.faults.view = async (sid: any, input: any) => {
+                if (input?.since !== undefined) {
+                    reads++
+                    if (reads === 1) throw new Error("latefig: first receipt read failed")
+                    if (pauseNext) { pauseNext = false; paused.enter(); await paused.waiting }
+                }
+                return h.core.domain.view(sid, input)
+            }
+            const f = { ...first.f, revision }
+            await h.core.drive.preRender(f)
+            assert.equal(reads, 1, "the real receipt path was exercised")
+            const presented = h.core.drive.present({}, f.model)
+            const converted = h.host.convert(presented.rows.map((r: any) => r.message), h.core.drive.snapshot().rows.map((r: any) => r.message), presented.labels, f.model)
+            const final = h.host.finish(converted.messages, presented.labels, converted.sources)
+            const request = { ...first.request, messages: final.messages }
+            const input = { ...f, assistantMessageID: first.preparedInput.assistantMessageID, attempt: 0, request, sources: final.sources }
+            const projection = await h.core.drive.project(input)
+            assert.ok(projection && projection.figure > 0)
+            const frame = h.services.accounting.getFrame(h.sid)!
+            assert.equal(frame.request, request)
+            const originalPrepared = h.services.floor.prepared
+            ;(h.services.floor as any).prepared = async (i: any) => { try { await originalPrepared(i) } finally { completed.release() } }
+            pauseNext = delayed
+            const waiting = h.core.drive.prepared({ ...first.preparedInput, request, revision })
+            if (delayed) await paused.entered
+            await waiting
+            if (delayed) assert.ok(h.core.drive.warnings().some((w: any) => w.hook === "prepared"), "Core's 25 ms prepared wait expired")
+            else await completed.waiting
+            assert.deepEqual(h.entry().floor?.prepared, { assistantMessageID: input.assistantMessageID, attempt: 0, revision }, `${delayed}: recorded at entry`)
+            const late: any = { sessionID: h.sid, mode: "late", revision, projected: 0, target: 0, tailSeq: h.core.drive.snapshot().rows.at(-1)!.seq, rejected: GPT_REJECTION }
+            assert.ok((await h.services.floor.floor(late)).commit, `${delayed ? "read still pending" : "serialized"}: the late round recovers`)
+            if (delayed) { paused.release(); await completed.waiting }
+        } finally { paused.release(); h.faults.view = undefined; await h.close() }
+    }
 })

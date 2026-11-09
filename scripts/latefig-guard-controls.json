@@ -13,7 +13,7 @@
   {
     "id": "LATEFIG-prepared-not-recorded",
     "file": "lib/host/v2/floor.ts",
-    "from": "        s.prepared = { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision }",
+    "from": "        state(getSlot(input.sessionID)).prepared = { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision }",
     "to": "",
     "tests": [
       "tests/host-v2-floor-late-own-figure.test.ts"
@@ -74,6 +74,17 @@
       "tests/host-v2-floor-late-own-figure.test.ts"
     ],
     "pattern": "only a late round with no figure",
+    "expect": "killed"
+  },
+  {
+    "id": "LATEFIG-F1-recorded-after-observation",
+    "file": "lib/host/v2/floor.ts",
+    "from": "        state(getSlot(input.sessionID)).prepared = { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision }\n        const current = await observe(input.sessionID, input.revision)",
+    "to": "        const current = await observe(input.sessionID, input.revision)\n        if (current?.()) state(getSlot(input.sessionID)).prepared = { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision }",
+    "tests": [
+      "tests/host-v2-floor-late-own-figure.test.ts"
+    ],
+    "pattern": "F1:",
     "expect": "killed"
   }
 ]

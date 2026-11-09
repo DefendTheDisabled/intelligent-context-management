@@ -789,13 +789,17 @@ export function createIcmV2Floor(options: Accounting & {
     }
     const preRender: OwnerHooks["preRender"] = async (facts) => { await observe(facts.sessionID, facts.revision) }
     const prepared: OwnerHooks["prepared"] = async (input) => {
+        // Core reported this request prepared: recorded at entry, before any await (latefig review F1), so a prepared whose
+        // receipt observation is deferred behind ICM's own application or outlives Core's wait still names its request for
+        // `ownLateFigure`. Calls arrive in request order and nothing later writes it, so no older continuation overwrites a
+        // newer request; a stale value can only fail the tuple match (no substitution), never admit another request's figure.
+        state(getSlot(input.sessionID)).prepared = { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision }
         const current = await observe(input.sessionID, input.revision)
         if (!current?.()) return
         const slot = getSlot(input.sessionID), s = state(slot)
         const frame = options.getFrame(input.sessionID)
         if (s.facts && frame?.assistantMessageID === input.assistantMessageID && frame.attempt === input.attempt && frame.revision === input.revision)
             s.facts = { ...s.facts, figure: frame.figure, assistantMessageID: frame.assistantMessageID, attempt: frame.attempt }
-        s.prepared = { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision }
         s.offers = []
     }
     return { floor, preRender, prepared, facts: (sessionID: string) => state(getSlot(sessionID)).facts,
