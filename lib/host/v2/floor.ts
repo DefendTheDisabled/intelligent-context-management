@@ -23,7 +23,7 @@ import { resolveManagementActiveOutputs } from "../../messages/target-classifica
 import { stableCanonicalJson } from "../../state/fingerprints"
 import { restComposedPlan, storeComposedPlan } from "../../state/composed-plan"
 import type { IcmV2Accounting } from "./accounting"
-import type { AccountingInstallation, ApplicationCountingObservation } from "./accounting-contract"
+import type { AccountingInstallation, AccountingRequestData, ApplicationCountingObservation } from "./accounting-contract"
 import type { CountingView } from "./canonical-counting"
 import type { OwnerHooks, ContextDomain, Reading, View } from "./owner-contract"
 import { ICM_HOOK_BUDGETS } from "./owner-contract"
@@ -100,7 +100,10 @@ export interface FloorReceipt {
 export interface FloorState { offers: Offer[]; facts?: FloorFacts
     /** The row whose own tier-zero failure observe last settled. v1's settlement keeps the phase open
      * and so consumes the row's provisional exit (V `lib/state/staged-queue.ts` settleFailedManagementAttempt). */
-    failedRow?: string }
+    failedRow?: string
+    /** The request Core last reported prepared for this session (its row, attempt and revision), as `prepared`
+     * received it while current. Only `ownLateFigure` reads it. */
+    prepared?: { readonly assistantMessageID: string; readonly attempt: number; readonly revision: number } }
 export interface IcmV2Floor extends Pick<OwnerHooks, "floor" | "preRender" | "prepared"> { facts(sessionID: string): FloorFacts | undefined
     failedRow(sessionID: string): string | undefined }
 type Accounting = Pick<IcmV2Accounting, "request" | "getFrame" | "quote" | "tokenQuote" | "readBasis" | "valueFloorApplication" | "select" | "applied" | "finishFloor" | "adoptFloor" | "observeCommit" | "revalue">
@@ -253,6 +256,22 @@ function unavailable(records: readonly CoreRecord[], basis: PolicyBasis | null, 
     })
 }
 
+/**
+ * A late round's basis when Core holds no figure for the rejected request (`project` timed out, threw or returned
+ * none, so `projected` and `target` are 0) and the provider stated no counts: ICM's OWN figure for that same request,
+ * or nothing. Same request means the frame this preparation published (its row and attempt from Core's context event,
+ * R3/R3.1) is the one Core then reported prepared: equal row, attempt and revision. The figure is that frame's, in its
+ * own counter (the floor prices recovery in `data.counter` once the figure is known). In every other case the input
+ * is returned unchanged, so the floor behaves exactly as before; it never estimates a figure it does not hold.
+ */
+export function ownLateFigure(input: Input, data: Pick<AccountingRequestData, "assistantMessageID" | "attempt" | "revision" | "figure" | "counter"> | undefined,
+    prepared: FloorState["prepared"]): Input {
+    if (input.mode !== "late" || positive(input.projected) || positive(input.target) || input.counts !== undefined) return input
+    if (!data?.counter || !positive(data.figure) || !prepared) return input
+    if (prepared.assistantMessageID !== data.assistantMessageID || prepared.attempt !== data.attempt || prepared.revision !== data.revision) return input
+    return { ...input, projected: data.figure, target: data.figure }
+}
+
 /** Cost fix D3 P1: an accepted own batch whose whole effect is withholding (review ff3edd5f section 4): no
  * queue products, no Core normalization, no supersession, and every new record and every retirement target a
  * withholding record. Anything else is not proved harmless to the restore selection. Exported for its isolating
@@ -359,6 +378,12 @@ export function createIcmV2Floor(options: Accounting & {
         }
         const data = options.request(slot)
         assertIcmReady(options.context, input.sessionID, slot)
+        // A late round with no figure from Core and no provider counts takes ICM's own figure for that same request
+        // (`ownLateFigure`); otherwise `input` is unchanged. Everything below then reads it as Core's figure.
+        const own = ownLateFigure(input, data, state(slot).prepared)
+        if (own !== input) logger.debug("ICM late floor uses its own figure for the rejected request", { sessionID: input.sessionID,
+            figure: own.projected, assistantMessageID: data?.assistantMessageID, attempt: data?.attempt, revision: data?.revision })
+        input = own
         let base = slot.accounting?.expectedRevision ?? input.revision
         let head = Math.max(base, slot.latestViewRevision ?? 0)
         const ops = [...live.stagedOps]
@@ -764,6 +789,11 @@ export function createIcmV2Floor(options: Accounting & {
     }
     const preRender: OwnerHooks["preRender"] = async (facts) => { await observe(facts.sessionID, facts.revision) }
     const prepared: OwnerHooks["prepared"] = async (input) => {
+        // Core reported this request prepared: recorded at entry, before any await (latefig review F1), so a prepared whose
+        // receipt observation is deferred behind ICM's own application or outlives Core's wait still names its request for
+        // `ownLateFigure`. Calls arrive in request order and nothing later writes it, so no older continuation overwrites a
+        // newer request; a stale value can only fail the tuple match (no substitution), never admit another request's figure.
+        state(getSlot(input.sessionID)).prepared = { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision }
         const current = await observe(input.sessionID, input.revision)
         if (!current?.()) return
         const slot = getSlot(input.sessionID), s = state(slot)
