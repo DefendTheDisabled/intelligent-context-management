@@ -814,7 +814,8 @@ describe("ICM 3.x reply room — Q-AX: the separate output budget is stated in t
                 const step = await h.prepare("msg_qax_request", 0, { finish: false })
                 const projection = h.services.accounting.getFrame(h.sid)?.projection as any
                 assert.ok(step.projection.figure > 0, `PREMISE: ${model.id} answered a figure`)
-                seen[model.id] = { outputBudget: step.projection.outputBudget ?? null, has: "outputBudget" in step.projection,
+                const answer = step.projection as { outputBudget?: string }
+                seen[model.id] = { outputBudget: answer.outputBudget ?? null, has: "outputBudget" in answer,
                     boundary: projection.effectiveBoundary }
             } finally { await h.close() }
         }
