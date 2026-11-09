@@ -17,18 +17,22 @@ import { decodeIcmV2State } from "../lib/host/v2/state"
 import { CarrierMeta, RecordMeta } from "../lib/host/v2/records/meta"
 import { mapRows } from "../lib/host/v2/evidence"
 import { readRecordHistory } from "../lib/host/v2/records/read"
+import { scopeHandoverBodies, scopeToHandover } from "../lib/host/v2/handover"
 import { extractV1Session, createV1ImportCounterRegistry } from "../lib/v1-import/extract"
 
 const ROOT = join(import.meta.dirname, "fixtures", "v1-import")
 const registry = await createV1ImportCounterRegistry()
 const fixtures = readdirSync(join(ROOT, "v1")).filter((name) => name.endsWith(".json"))
-const load = (name: string) => {
+// M3e: every fixture is projected by both importer pins: a801 (its base) and CP-ocp-106 9094ae18,
+// which writes v1 receipts as user-only notes.
+const HOSTS = [{ dir: "v2", label: "a801" }, { dir: "v2-9094ae18", label: "CP-106" }] as const
+const load = (name: string, dir: string) => {
     const v1 = JSON.parse(readFileSync(join(ROOT, "v1", name), "utf8"))
-    const v2 = JSON.parse(readFileSync(join(ROOT, "v2", name.replace(/\.json$/, ".v2.json")), "utf8"))
+    const v2 = JSON.parse(readFileSync(join(ROOT, dir, name.replace(/\.json$/, ".v2.json")), "utf8"))
     return { v1, v2 }
 }
-async function convert(name: string, apply: boolean) {
-    const { v1, v2 } = load(name)
+async function convert(name: string, apply: boolean, dir: string) {
+    const { v1, v2 } = load(name, dir)
     const sessionID = v1.session.id
     const packet = await extractV1Session({
         sessionID,
@@ -51,15 +55,15 @@ const accepted = (report: IcmImportReport) => {
     return report as Extract<IcmImportReport, { status: "dry-run" | "applied" }>
 }
 
-describe("M3d supported window: FX1 fixtures through the real host importer", () => {
+for (const { dir, label: host } of HOSTS) describe(`M3d supported window: FX1 fixtures through the real host importer (${host})`, () => {
     for (const name of fixtures)
         it(`${name}: dry run is clean, and the applied import presents what v1 presented`, async () => {
-            const dry = await convert(name, false)
+            const dry = await convert(name, false, dir)
             const report = accepted(dry.report)
             assert.deepEqual(report.residuals.filter((item) => item.kind === "loss"), [], `${name} has no residual loss`)
             assert.equal((await dry.fake.domain.view(dry.sessionID, { presented: false })).commits.length, 0)
 
-            const { v1, packet, fake, sessionID, report: applied } = await convert(name, true)
+            const { v1, packet, fake, sessionID, report: applied } = await convert(name, true, dir)
             assert.equal(accepted(applied).status, "applied")
             const view = await fake.domain.view(sessionID, { presented: false, bodies: true })
             assert.equal(view.owner, "icm")
@@ -92,12 +96,29 @@ describe("M3d supported window: FX1 fixtures through the real host importer", ()
                 companion.set(row.id, parent.id)
             }
             const alias = new Map(packet.compaction ? [[packet.compaction.summaryMessageID, packet.compaction.userMessageID]] : [])
+            // Core's raw omit coverage also spans a user-only note (transparent to intervals); a note is never
+            // model input, so it is not one of the rows a record omits (M3e).
+            const notes = new Set(view.rows.filter((row) => row.userOnly === true).map((row) => row.id as string))
             const omitted = new Set<string>()
             for (const entry of view.records) {
                 if (entry.retired || entry.masked) continue
                 if (entry.kind === "omit" || (entry.kind === "replace" && entry.record?.kind === "replace" &&
                     entry.record.field === "text" && entry.record.value === "" && view.rows.find((r) => r.id === entry.targets[0])?.type === "compaction"))
-                    for (const id of entry.targets) omitted.add(companion.get(id) ?? id)
+                    for (const id of entry.targets) if (!notes.has(id)) omitted.add(companion.get(id) ?? id)
+            }
+            // Each v1 receipt (an ignored-only user message) is a note at CP-106 and an ordinary row at a801;
+            // the packet numbers none of them.
+            const receipts = (v1.rows.message as any[]).filter((message) => {
+                const parts = (v1.rows.part as any[]).filter((part) => part.message_id === message.id).map((part) => JSON.parse(part.data))
+                return JSON.parse(message.data).role === "user" && parts.length > 0 &&
+                    parts.every((part) => part.type === "text" && part.ignored === true)
+            }).map((message) => message.id as string)
+            for (const id of receipts) {
+                const row = view.rows.find((item) => item.id === id)
+                assert.ok(row, `${name}: receipt ${id} is stored`)
+                assert.equal(row!.userOnly === true, host === "CP-106", `${name}: ${id} is a note exactly at CP-106`)
+                if (host === "CP-106") assert.equal(row!.ordinal, undefined, `${name}: ${id} takes no number`)
+                assert.ok(!packet.labels.some((label) => label.messageID === id), `${name}: the packet numbers no receipt`)
             }
             const expected = new Set((v1.oracle.omittedMessageIds as string[]).map((id) => alias.get(id) ?? id))
             assert.deepEqual([...omitted].sort(), [...expected].sort(), `${name}: omitted rows`)
@@ -110,9 +131,11 @@ describe("M3d supported window: FX1 fixtures through the real host importer", ()
             assert.deepEqual(active, [...v1.oracle.activeBlockIds].sort(), `${name}: active blocks`)
 
             // ICM's own reader decodes the imported history; managed outputs match v1's active forms.
+            // ICM reads its model view: notes leave with their bodies (handover.ts, as readPolicyView does).
             const bodies = await fake.domain.bodies(sessionID, undefined, { presented: false })
-            const mapped = mapRows(sessionID, bodies as any, view.rows, state.importedCompanions)
-            const history = readRecordHistory(view as any, mapped, state.blockLabelHighWater)
+            const model = scopeToHandover(view as any, null) as any
+            const mapped = mapRows(sessionID, scopeHandoverBodies(view as any, bodies as any, null) as any, model.rows, state.importedCompanions)
+            const history = readRecordHistory(model, mapped, state.blockLabelHighWater)
             // The presented form of each managed output, from the stored records Core presents (review
             // M3D-08: compared exactly, for every v1 journal form): a dropItem removes the part, a prune
             // replacement stubs it, any other tool replacement presents a body.
@@ -143,7 +166,7 @@ describe("M3d supported window: FX1 fixtures through the real host importer", ()
                 const directSeqs = new Set(removable.map((id) => seqOf.get(id)!))
                 const runs: [number, number][] = []
                 let run: [number, number] | undefined
-                for (const row of view.rows) {
+                for (const row of model.rows as typeof view.rows) {
                     if (!directSeqs.has(row.seq)) { run = undefined; continue }
                     if (run) run[1] = row.seq
                     else runs.push((run = [row.seq, row.seq]))

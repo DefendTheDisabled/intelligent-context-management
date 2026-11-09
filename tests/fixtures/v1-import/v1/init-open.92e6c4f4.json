@@ -1,0 +1,156 @@
+{
+  "format": "icm.v1-import-fixture/1",
+  "scenario": "init-open",
+  "pin": "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e",
+  "persistedVersion": 7,
+  "generator": "tests/fixtures/v1-import/generate-v1.ts",
+  "session": {
+    "id": "ses_v1fx_s13",
+    "parentID": null,
+    "agent": "build",
+    "title": "Synthetic v1 import fixture s13"
+  },
+  "rows": {
+    "message": [
+      {
+        "id": "msg_v1fx_s13_0001",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555260000,
+        "time_updated": 1792555260000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1792555260000},\"agent\":\"build\",\"model\":{\"providerID\":\"openai\",\"modelID\":\"gpt-5.5\"}}"
+      },
+      {
+        "id": "msg_v1fx_s13_0002",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555320000,
+        "time_updated": 1792555350000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792555320000,\"completed\":1792555350000},\"parentID\":\"msg_v1fx_s13_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":12000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s13_0003",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555380000,
+        "time_updated": 1792555410000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792555380000,\"completed\":1792555410000},\"parentID\":\"msg_v1fx_s13_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":12500,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      },
+      {
+        "id": "msg_v1fx_s13_0004",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555440000,
+        "time_updated": 1792555470000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":1792555440000,\"completed\":1792555470000},\"parentID\":\"msg_v1fx_s13_0001\",\"modelID\":\"gpt-5.5\",\"providerID\":\"openai\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"C:/synthetic/v1-import/project\",\"root\":\"C:/synthetic/v1-import/project\"},\"cost\":0,\"tokens\":{\"input\":13000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"tool-calls\"}"
+      }
+    ],
+    "part": [
+      {
+        "id": "prt_v1fx_s13_0001_01",
+        "message_id": "msg_v1fx_s13_0001",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555260000,
+        "time_updated": 1792555260000,
+        "data": "{\"type\":\"text\",\"text\":\"Synthetic task: review the init path.\"}"
+      },
+      {
+        "id": "prt_v1fx_s13_0002_01",
+        "message_id": "msg_v1fx_s13_0002",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555320000,
+        "time_updated": 1792555320000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s13_0002_02",
+        "message_id": "msg_v1fx_s13_0002",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555320100,
+        "time_updated": 1792555320100,
+        "data": "{\"type\":\"text\",\"text\":\"Reading the init modules.\",\"time\":{\"start\":1792555320100,\"end\":1792555320150}}"
+      },
+      {
+        "id": "prt_v1fx_s13_0002_03",
+        "message_id": "msg_v1fx_s13_0002",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555323000,
+        "time_updated": 1792555323000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000203s13v1fx\",\"tool\":\"read\",\"state\":{\"status\":\"completed\",\"input\":{\"filePath\":\"C:/synthetic/v1-import/project/src/init-one.ts\"},\"output\":\"init-one line 01: synthetic file content for the v1 import fixture.\\ninit-one line 02: synthetic file content for the v1 import fixture.\\ninit-one line 03: synthetic file content for the v1 import fixture.\\ninit-one line 04: synthetic file content for the v1 import fixture.\\ninit-one line 05: synthetic file content for the v1 import fixture.\\ninit-one line 06: synthetic file content for the v1 import fixture.\\ninit-one line 07: synthetic file content for the v1 import fixture.\\ninit-one line 08: synthetic file content for the v1 import fixture.\\ninit-one line 09: synthetic file content for the v1 import fixture.\\ninit-one line 10: synthetic file content for the v1 import fixture.\\ninit-one line 11: synthetic file content for the v1 import fixture.\\ninit-one line 12: synthetic file content for the v1 import fixture.\\ninit-one line 13: synthetic file content for the v1 import fixture.\\ninit-one line 14: synthetic file content for the v1 import fixture.\\ninit-one line 15: synthetic file content for the v1 import fixture.\\ninit-one line 16: synthetic file content for the v1 import fixture.\\ninit-one line 17: synthetic file content for the v1 import fixture.\\ninit-one line 18: synthetic file content for the v1 import fixture.\\ninit-one line 19: synthetic file content for the v1 import fixture.\\ninit-one line 20: synthetic file content for the v1 import fixture.\\ninit-one line 21: synthetic file content for the v1 import fixture.\\ninit-one line 22: synthetic file content for the v1 import fixture.\\ninit-one line 23: synthetic file content for the v1 import fixture.\\ninit-one line 24: synthetic file content for the v1 import fixture.\",\"title\":\"src/init-one.ts\",\"metadata\":{},\"time\":{\"start\":1792555323000,\"end\":1792555323500}}}"
+      },
+      {
+        "id": "prt_v1fx_s13_0002_04",
+        "message_id": "msg_v1fx_s13_0002",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555324000,
+        "time_updated": 1792555324000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000204s13v1fx\",\"tool\":\"read\",\"state\":{\"status\":\"completed\",\"input\":{\"filePath\":\"C:/synthetic/v1-import/project/src/init-two.ts\"},\"output\":\"init-two line 01: synthetic file content for the v1 import fixture.\\ninit-two line 02: synthetic file content for the v1 import fixture.\\ninit-two line 03: synthetic file content for the v1 import fixture.\\ninit-two line 04: synthetic file content for the v1 import fixture.\\ninit-two line 05: synthetic file content for the v1 import fixture.\\ninit-two line 06: synthetic file content for the v1 import fixture.\\ninit-two line 07: synthetic file content for the v1 import fixture.\\ninit-two line 08: synthetic file content for the v1 import fixture.\\ninit-two line 09: synthetic file content for the v1 import fixture.\\ninit-two line 10: synthetic file content for the v1 import fixture.\\ninit-two line 11: synthetic file content for the v1 import fixture.\\ninit-two line 12: synthetic file content for the v1 import fixture.\\ninit-two line 13: synthetic file content for the v1 import fixture.\\ninit-two line 14: synthetic file content for the v1 import fixture.\\ninit-two line 15: synthetic file content for the v1 import fixture.\\ninit-two line 16: synthetic file content for the v1 import fixture.\\ninit-two line 17: synthetic file content for the v1 import fixture.\\ninit-two line 18: synthetic file content for the v1 import fixture.\\ninit-two line 19: synthetic file content for the v1 import fixture.\\ninit-two line 20: synthetic file content for the v1 import fixture.\\ninit-two line 21: synthetic file content for the v1 import fixture.\\ninit-two line 22: synthetic file content for the v1 import fixture.\\ninit-two line 23: synthetic file content for the v1 import fixture.\\ninit-two line 24: synthetic file content for the v1 import fixture.\",\"title\":\"src/init-two.ts\",\"metadata\":{},\"time\":{\"start\":1792555324000,\"end\":1792555324500}}}"
+      },
+      {
+        "id": "prt_v1fx_s13_0002_05",
+        "message_id": "msg_v1fx_s13_0002",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555350000,
+        "time_updated": 1792555350000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":12000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s13_0003_01",
+        "message_id": "msg_v1fx_s13_0003",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555380000,
+        "time_updated": 1792555380000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s13_0003_02",
+        "message_id": "msg_v1fx_s13_0003",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555382000,
+        "time_updated": 1792555382000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000302s13v1fx\",\"tool\":\"bash\",\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"icm-cmd init-management\",\"description\":\"Enter management\"},\"output\":\"Management phase initiated.\",\"title\":\"Enter management\",\"metadata\":{},\"time\":{\"start\":1792555382000,\"end\":1792555382500}}}"
+      },
+      {
+        "id": "prt_v1fx_s13_0003_03",
+        "message_id": "msg_v1fx_s13_0003",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555410000,
+        "time_updated": 1792555410000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":12500,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_v1fx_s13_0004_01",
+        "message_id": "msg_v1fx_s13_0004",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555440000,
+        "time_updated": 1792555440000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_v1fx_s13_0004_02",
+        "message_id": "msg_v1fx_s13_0004",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555442000,
+        "time_updated": 1792555442000,
+        "data": "{\"type\":\"tool\",\"callID\":\"toolu_000402s13v1fx\",\"tool\":\"prune\",\"state\":{\"status\":\"completed\",\"input\":{\"ids\":[\"msg0001-000203\"]},\"output\":\"Queued prune for 1 target(s): [read: src/init-one.ts]\\nPlanned reduction: ~375.\\nQueue: 1 operation, ~375 planned.\",\"title\":\"prune\",\"metadata\":{},\"time\":{\"start\":1792555442000,\"end\":1792555442500}}}"
+      },
+      {
+        "id": "prt_v1fx_s13_0004_03",
+        "message_id": "msg_v1fx_s13_0004",
+        "session_id": "ses_v1fx_s13",
+        "time_created": 1792555470000,
+        "time_updated": 1792555470000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0,\"tokens\":{\"input\":13000,\"output\":400,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      }
+    ]
+  },
+  "sidecar": "{\n  \"persistedVersion\": 7,\n  \"outputRepresentationAuthority\": \"journal\",\n  \"graph\": {\n    \"records\": [],\n    \"outputs\": {\n      \"outputRepresentationAuthority\": \"journal\",\n      \"revisions\": {},\n      \"unresolvedLegacyOutputBaselines\": []\n    },\n    \"nextCompressBlockId\": 1,\n    \"legacyCompressedMessageIds\": []\n  },\n  \"session\": {\n    \"isSubAgent\": false,\n    \"agentName\": \"build\",\n    \"overflowWithheldCallIds\": [],\n    \"overflowWithheldOutputs\": {},\n    \"overflowWithheldRegionKeys\": [],\n    \"overflowWithheldRegions\": {},\n    \"stats\": {\n      \"manageTokenCounter\": 0,\n      \"totalManageTokens\": 0,\n      \"counterEpoch\": \"ordinary-delta:v1:[\\\"openai\\\",\\\"api:gpt-5.5\\\",\\\"o200kBaseLiteral\\\",\\\"o200k-base-literal-v1\\\",\\\"package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e\\\",\\\"structure-v3-guarded-reasoning\\\",\\\"none\\\"]\",\n      \"epochTotals\": {\n        \"ordinary-delta:v1:[\\\"openai\\\",\\\"api:gpt-5.5\\\",\\\"o200kBaseLiteral\\\",\\\"o200k-base-literal-v1\\\",\\\"package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e\\\",\\\"structure-v3-guarded-reasoning\\\",\\\"none\\\"]\": {\n          \"manageTokenCounter\": 0,\n          \"totalManageTokens\": 0\n        }\n      }\n    },\n    \"ordinaryCounterEpoch\": \"ordinary-delta:v1:[\\\"openai\\\",\\\"api:gpt-5.5\\\",\\\"o200kBaseLiteral\\\",\\\"o200k-base-literal-v1\\\",\\\"package-sha256:27f8d3ae0c855d4cd365fb0ec662aa8dc3c585095c88fefed79377336326730e\\\",\\\"structure-v3-guarded-reasoning\\\",\\\"none\\\"]\",\n    \"acceptedReadingBinding\": {\n      \"sessionId\": \"ses_v1fx_s13\",\n      \"reading\": {\n        \"messageId\": \"msg_v1fx_s13_0003\",\n        \"timeCreated\": 1792555380000,\n        \"stepFinishPartId\": \"prt_v1fx_s13_0003_03\"\n      },\n      \"identity\": {\n        \"providerId\": \"openai\",\n        \"modelId\": \"gpt-5.5\",\n        \"apiModelId\": \"gpt-5.5\"\n      }\n    },\n    \"contextAwareness\": {\n      \"usableCapacity\": 250000,\n      \"activated\": true,\n      \"criticalActive\": false,\n      \"managementPhaseActive\": true,\n      \"managementCycleCount\": 0,\n      \"lastManagementTimestamp\": 1792555440000\n    },\n    \"checkpointEpoch\": 0,\n    \"resetCount\": 0,\n    \"capacityManagementOccurred\": false,\n    \"initManagementUsedThisEpoch\": true,\n    \"initControlRecord\": {\n      \"invoker\": {\n        \"kind\": \"tool-call\",\n        \"messageId\": \"msg_v1fx_s13_0003\",\n        \"partId\": \"prt_v1fx_s13_0003_02\",\n        \"callId\": \"toolu_000302s13v1fx\"\n      },\n      \"preCommandInitManagementUsedThisEpoch\": false,\n      \"checkpointEpoch\": 0\n    },\n    \"resetNoticeShown\": false,\n    \"lastUpdated\": \"2026-10-21T04:04:45.000Z\",\n    \"manage\": {\n      \"regionRevisions\": {},\n      \"regionEvidence\": {}\n    }\n  }\n}",
+  "oracle": {
+    "refs": {
+      "msg_v1fx_s13_0001": "msg0000",
+      "msg_v1fx_s13_0002": "msg0001",
+      "msg_v1fx_s13_0003": "msg0002",
+      "msg_v1fx_s13_0004": "msg0003"
+    },
+    "activeBlockIds": [],
+    "omittedMessageIds": [],
+    "activeManagedOutputs": {},
+    "notes": "S13 init-open: init-management's phase still open at the last save (CP-ctx-068 R4). Real paths: toolu_000302s13v1fx in msg_v1fx_s13_0003 runs the pin's init-management handler with the phase inactive and the latch unspent; toolu_000402s13v1fx in msg_v1fx_s13_0004 stages a prune that is never executed; the pin's writer then saves with the phase still open (managementPhaseActive true, latch spent, current-epoch initControlRecord with preCommandInitManagementUsedThisEpoch false). The pin's restore applies CP-ctx-068 R4: latch false, record cleared, phase inactive. S7 state is the closed-phase control."
+  }
+}

@@ -1,5 +1,6 @@
 # v1 sidecar writer census, 2026-10-03 to 2026-11-08
 Author: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T19:14-06:00
+Edited by: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T23:17-06:00 - M3e producers: S12 receipts, S13 init-open
 
 Scope: canonical `feature/acf-optimization` (HEAD `7e205dda`, whose `lib/` equals `92e6c4f`).
 A *writer shape* is what `snapshotPersistedSessionState` + `serializeCandidateV7` put on disk:
@@ -38,3 +39,31 @@ only if a real sidecar of that age must be supported.
 `PERSISTED_VERSION = 3` writer before `a28a51aa`'s v3->v4 migration), driven by that commit's own
 compress and execute-management tools. It is outside the window by design: it is the best-effort
 input the window's loaders convert.
+
+## M3e producers: chat receipts (S12) and the R4 restart repair (S13)
+
+Checked with `git show`/`git grep` at each v7 pin, then confirmed by generating S12 and S13 at all
+three.
+
+| Producer or rule | `d2d3d133` | `54e39f49` | `92e6c4f4` |
+|---|---|---|---|
+| Chat receipts: `lib/ui/notification.ts` `send{Prune,Compress,Distill,Execute}Notification` -> `sendIgnoredMessage` -> `client.session.prompt({ path: { id }, body: { noReply: true, agent, model, variant, parts: [{ type: "text", text, ignored: true }] } })` | yes | yes | yes |
+| Config defaults `manageNotification: "detailed"`, `manageNotificationType: "chat"` (receipts on) | yes | yes | yes |
+| Execute receipt gains a `continuity: ~N` line when `continuity` is given | no | yes | yes |
+| Compress `resolveRange` skips a user message whose parts are all ignored (`isVisibleHostUserMessage`, `compress-utils.ts` 290/359; 299/368 at `92e6c4f4`) | yes | yes | yes |
+| CP-ctx-068 R4 in `restoreFromPersistence` (`state.ts` 804-836; 820-852 at the later two) | yes | yes | yes |
+
+S12's executes pass no `continuity`, so its receipt texts are identical at all three pins. Its
+rows differ only at `d2d3d133` (two staging-tool outputs with different projection percentages);
+its `54e39f49` and `92e6c4f4` sidecars are byte-identical, `d2d3d133`'s differs in the writer shape
+above. S13's rows are identical at all three pins; its sidecars follow the same split.
+
+**What v1 does with a receipt inside a compress range.** A receipt between the start and end of an
+exact compress is in none of that record's sets (selected, removable, omitted, retained), is not in
+the pin's view's `omittedMessageIds`, and still carries a v1 message number: S12's oracle `refs`
+number all six receipts at every pin.
+
+**Receipt shape in storage.** Each receipt is a standalone user message holding the body's one
+ignored text part (`agent` and `model` from the body). It is timed inside the tool call whose producer
+wrote it, and it parents the next assistant message, because the host's `MessageV2.latest` picks the
+latest non-notice user message (acf-main `f92dc8607a`).

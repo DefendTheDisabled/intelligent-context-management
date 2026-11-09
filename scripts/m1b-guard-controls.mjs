@@ -177,9 +177,13 @@ for (const path of [
 // M3d: the FX2 importer root's owner marker names its checkout. Every source file under it is
 // re-verified against the host pin's git blobs on each use, so re-binding the marker to this copy
 // lends no trust; it only spares an offline copy a networked reinstall.
-const importerOwner = join(root, ".c0", "m3d-importer", "owner.json")
-if (existsSync(importerOwner))
-    writeFileSync(importerOwner, JSON.stringify({ ...JSON.parse(readFileSync(importerOwner, "utf8")), worktree: root }) + "\n")
+// M3e: one root per host pin (.c0/m3d-importer for a801, .c0/m3d-importer-<pin10> for others).
+for (const name of existsSync(join(root, ".c0")) ? readdirSync(join(root, ".c0")) : []) {
+    if (name !== "m3d-importer" && !/^m3d-importer-[0-9a-f]{10}$/.test(name)) continue
+    const importerOwner = join(root, ".c0", name, "owner.json")
+    if (existsSync(importerOwner))
+        writeFileSync(importerOwner, JSON.stringify({ ...JSON.parse(readFileSync(importerOwner, "utf8")), worktree: root }) + "\n")
+}
 writeFileSync(join(root, "source-manifest.json"), JSON.stringify(manifest, null, 2) + "\n")
 function command(executable, args, receipt) {
     const result = spawnSync(executable, args, {
