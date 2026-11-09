@@ -1,7 +1,7 @@
 # Installing the ICM 3.x packet on OpenCode v2 (acf-main-v2)
 
 Author: Partner-Opus 2026-11-09T12:33-06:00
-Edited by: Partner-Opus 2026-11-09T14:28-06:00 - recheck fixes: the launcher's scratch-config guard is a second prepared-host prerequisite (it refuses `icm.jsonc`, which ICM also writes at first activation); the expected SHA-256 and the parsed manifest are one read
+Edited by: Partner-Opus 2026-11-09T15:01-06:00 - section 0 for the final packet: ICM code commit `de54f0f4` (C0 `dc53`, C-51, C-53, gptlate and this INSTALL); doc-only
 
 For the v2 migration lead, who installs the packet (ISC 16692). Every claim cites its source. **`S`** below is this
 packet's ICM source commit: `sourceCommit` in the packet's `MANIFEST.json`. Other pins: Core acf-main-v2
@@ -12,12 +12,15 @@ ICM 2.x (v1) canonical `7e205dda`.
 
 | Fact | Value | Source |
 |---|---|---|
+| ICM code commit | **`de54f0f4`** (ICM common `agent/icm3-v2`, full `de54f0f44ee772ec53f00f57932feec450ab4ed3`). The packet's source `S` is the commit directly above it, which changes only this section | `git log`; `MANIFEST.json` `sourceCommit` |
 | Minimum Core | acf-main-v2 at **`011c55d8ae`** or later: it contains Q-AT `d449f7bcef` (user-only notes) and Q-AW/Q-AX (per-hook status, separate output budget) | `git merge-base --is-ancestor d449f7bcef 011c55d8ae` (true); CP-ocp-097 v0.84 |
 | C0 contract the packet was tested against | `c0-pin.json` → `MANIFEST.json` `hostPin`: **`dc53c8c2c5`** (Q-AW per-hook owner status, Q-AX `outputBudget`), re-pinned at `c8f15042` and in ICM common since `96c291fc` | `c0-pin.json`; `scripts/v2/build.ts` (`hostPin`) |
 | Context API | major **1**, registered without a feature list | `lib/host/v2/capability.ts:3,18-29` |
 | Runtime | Bun **1.4.2**, SHA-256 `15277C59…19CA4` (the launcher's `$OcV2Bun`) | `Start-OcV2.ps1` `$OcV2BunSha`; `scripts/v2/external-manifest.ts` |
 | ICM's Gemini separate-budget claim (C-51) | **In the packet since `96c291fc`.** `project` answers `outputBudget: "separate"` only for first-party Gemini 3 and 2.5 on `google` whose API model ID names it. `antigravity-` routes never claim it and keep R-118's reserve (Sean's choice A, SAMS context-management:2802). It needs a Q-AX Core | `lib/shared-utils.ts` `separateOutputBudget`; `lib/host/v2/accounting.ts:684-685`; CP-ctx-074 R-124 |
 | Floor degradation mark (C-53, rpdeg2) | **In the packet since `4fc65560`** (ICM common `f98133ce`): a byte-priced restoration term after a failed qualified count is marked, and the next figure reads `bytelen-degraded-from-<profile>` with its gate closed, as v1 | `tests/host-v2-rpdeg2-degradation-mark.test.ts`; CP-ctx-074 R-123 |
+| OpenAI count-less late round (gptlate) | **In the packet since `f98133ce`**: on an `openai` late round without a provider count, ICM also withholds 1.66 × the reasoning carry | `lib/host/v2/floor.ts`; `tests/host-v2-late-reasoning.test.ts` |
+| This INSTALL, the external manifest and the config-dir same-file fix | **In the packet since `de54f0f4`** | `scripts/v2/external-manifest.ts`; `tests/host-v2-config-same-file.test.ts` |
 
 **Never pair ICM 3.x with an older Core.** ICM registers context API major 1 with no feature list
 (`capability.ts:18-29`), so a pre-`011c55d8ae` Core with API major 1 still activates it, with these losses:
