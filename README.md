@@ -1,6 +1,6 @@
 # Intelligent Context Management (ICM)
 
-Edited by: Partner-Opus 2026-11-09T00:06-06:00 — ICM 3.x M3f: requirements and the optional-capability table, building and installing the packet, the v1 converter, restart on switch-off, and the 3.x modes, thresholds, tools, commands, owner hooks and v2 log-maintenance reporting; retired the earlier line's performance-plus-cache modes, activation/nudge/performance-cap thresholds, manageable-items list and DCP always-on recipe.
+Edited by: Partner-Opus 2026-11-09T01:18-06:00 — ICM 3.x M3f: requirements and the optional-capability table, building and installing the packet, the v1 converter (with M3e's imported receipts), restart on switch-off, and the 3.x modes, thresholds, tools, commands, owner hooks and v2 log-maintenance reporting; retired the earlier line's performance-plus-cache modes, activation/nudge/performance-cap thresholds, manageable-items list and DCP always-on recipe.
 
 Edited by: Partner-GPT 2026-11-04T17:44-06:00 — ICM 3.x Part 2: explicit global installation, handover/return, per-project removal and inactive reporting; remove obsolete compaction-survival and warning claims; no deployment claim.
 
@@ -113,7 +113,7 @@ Some features need a further OpenCode change. Without one, the rest of ICM still
 |---|---|---|
 | Instruction refresh (`refreshInstructions` on `execute-management`) | OpenCode acf-main-v2 at or after `42a5a07612` (CP-ocp-094 `session.refreshInstructions`) | Without this OpenCode patch, instruction changes keep arriving as separate updates and agents cannot consolidate them. |
 | Management receipts, `/icm` output and ICM's warnings kept in chat | Sessions with `session.note` (CP-ocp-097 Q-AT user-only notes) | They appear as toasts and dialogs, and ICM says once per activation: "This OpenCode build cannot keep ICM receipts in chat, so they appear as toasts and dialogs. Update OpenCode to keep them in chat." |
-| Resuming a v1 session (`/icm import`) | OpenCode's own v1 session importer, which brings the session into OpenCode 2.x first; the pair is not yet qualified on a real host | Start a fresh session. |
+| Resuming a v1 session (`/icm import`) | OpenCode's own v1 session importer, which brings the session into OpenCode 2.x first, and, to keep v1's receipts in chat, an importer with CP-ocp-106; the pair is not yet qualified on a real host | Start a fresh session. |
 
 **Bun.** OpenCode runs ICM under Bun. The packet loads and passes its checks under Bun 1.3.14. Building it needs Bun 1.4.2 or later, because Bun 1.3.14's parser rejects TypeScript syntax ICM's source uses; `scripts/v2/build.ts` stops with a message naming both versions.
 
@@ -209,7 +209,9 @@ An unfinished session from a recent ICM 2.x build (OpenCode v1) can continue und
 
 Both commands default to `<XDG data home>/opencode/storage/plugin/icm/v1-import/<session>.json`. If OpenCode 2.x runs with a different data home from the one the extractor used, pass the packet path to `/icm import`.
 
-A session with no ICM state file imports its message labels only, so `msgNNNN` references keep their v1 numbering. The report numbers each loss: for example, a Task callback region that cannot be re-identified shows its raw text again, and a token anchor that does not revalidate starts accounting afresh. Read them before applying; `--apply` accepts them for that session. A refused import leaves the session unconverted. The converter has not yet been qualified against a real OpenCode 2.x host, together with OpenCode's importer.
+v1's management receipts come across as user-only notes when OpenCode's importer has CP-ocp-106: their original text stays in chat, without a message number, and the model never sees them. Every other message keeps its v1 number. An importer without CP-ocp-106 turns each receipt into an empty user message that the model sees.
+
+A session with no ICM state file imports its message labels only, so `msgNNNN` references keep their v1 numbering. The report numbers each loss: for example, a Task callback region that cannot be re-identified shows its raw text again, and a token anchor that does not revalidate starts accounting afresh. Read them before applying; `--apply` accepts them for that session. A refused import leaves the session unconverted and names its cause; for example, `receipt-anchor` means v1 anchored a block or an output at a receipt, which a note cannot hold (no current v1 build does that). The converter has not yet been qualified against a real OpenCode 2.x host, together with OpenCode's importer.
 
 ### Linux
 
