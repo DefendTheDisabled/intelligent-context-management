@@ -18,6 +18,7 @@ import type { OrdinaryCounterRegistry } from "../accounting/ordinary-body-counte
 import { buildRawMessageIndex, commitSurvives } from "../messages/active-representation"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import { classifyAsyncCallbacks, reconcileRestoredRegionEvidence } from "../messages/async-task-return"
+import { bindingMatchesMessage } from "../state/reading-provenance"
 import {
     validateOutputAuthorityCandidateGraph,
     type OutputAuthorityCandidateGraph,
@@ -40,6 +41,10 @@ export interface V1ImportSource {
 }
 
 const silent = { debug() {}, info() {}, warn() {}, error() {} } as unknown as Logger
+/** The sidecar format every ICM build in the supported window wrote (tests/fixtures/v1-import/CENSUS.md:
+ *  d2d3d133, 54e39f4 and 92e6c4f all persist v7). An older file still converts, through v1's own
+ *  loader, but best-effort and labelled so (CP-ctx-074 2.15). */
+export const V1_IMPORT_WINDOW_SIDECAR_VERSION = 7
 
 /** The production counter registry, so a modern epoch validates as v1's restore validates it. */
 export const createV1ImportCounterRegistry = (logger: Logger = silent): Promise<OrdinaryCounterRegistry> =>
@@ -98,6 +103,12 @@ export async function extractV1Session(
             refusal: { code: "sidecar-refused", detail: `v1's loader refuses this sidecar: ${error.detail ?? error.message}` },
         })
     }
+    // Provenance is the version the file was WRITTEN in, not the v7 shape the loader normalizes it to.
+    const written = JSON.parse(Buffer.from(source.sidecar.bytes).toString("utf8"))?.persistedVersion
+    const sidecarVersion = Number.isInteger(written) ? (written as number) : 0
+    note("best-effort-older-sidecar", "by-design", sidecarVersion < V1_IMPORT_WINDOW_SIDECAR_VERSION ? 1 : 0,
+        `BEST EFFORT: this sidecar is v${sidecarVersion}, older than the supported window (v${V1_IMPORT_WINDOW_SIDECAR_VERSION}); ` +
+        "v1's own loader upgraded it in memory, and only the recent window is promised and tested")
     const registry = options.registry ?? (await createV1ImportCounterRegistry(logger))
     const state = createSessionState(registry)
     state.sessionId = source.sessionID
@@ -139,13 +150,13 @@ export async function extractV1Session(
 
     const filtered = survivingGraph(state.outputAuthority, view, raw, survives, note)
     if ("refusal" in filtered)
-        return packet({ source: { icmVersion: source.icmVersion, sidecarVersion: envelope.persistedVersion },
+        return packet({ source: { icmVersion: source.icmVersion, sidecarVersion },
             refusal: filtered.refusal })
     // The filtered graph must still be one v1 accepts, in v1's own domain, before it travels.
     try {
         validateOutputAuthorityCandidateGraph(filtered.graph, raw)
     } catch (error) {
-        return packet({ source: { icmVersion: source.icmVersion, sidecarVersion: envelope.persistedVersion },
+        return packet({ source: { icmVersion: source.icmVersion, sidecarVersion },
             refusal: { code: "graph-not-certified", detail: `v1's validator refuses the surviving graph: ${String(error)}` } })
     }
 
@@ -158,16 +169,25 @@ export async function extractV1Session(
         state.contextAwareness.inheritedReadingCutoff !== undefined ? 1 : 0,
         "subsumed by R-88: no imported reading is credited, so the first v2 projection counts the full view")
     return packet({
-        source: { icmVersion: source.icmVersion, sidecarVersion: envelope.persistedVersion },
+        source: { icmVersion: source.icmVersion, sidecarVersion },
         compaction: compactionOf(latest !== null && compactedAt <= state.lastCompaction),
         graph: filtered.graph,
         regions: { revisions: regionRevisions, evidence: regionEvidence },
-        state: carriedState(state),
+        state: carriedState(state, view, note),
     })
 }
 
-function carriedState(state: SessionState): V1CarriedState {
+function carriedState(state: SessionState, view: readonly WithParts[], note: Note): V1CarriedState {
     const record = state.initControlRecord
+    // R-92 (2552): a binding travels only when it still identifies its v1 reading (the message,
+    // its creation time, its last step-finish part, provider and model). Apply then translates a
+    // PROVEN identity to the v2 row; it never turns a stale stamp into a matching one.
+    const saved = state.acceptedReadingBinding
+    const source = saved ? view.find((message) => message.info.id === saved.reading.messageId) : undefined
+    const corroborated = saved !== null && source !== undefined && bindingMatchesMessage(saved, source)
+    note("reading-binding-not-carried", "loss", saved && state.ordinaryCounterEpoch && !corroborated ? 1 : 0,
+        "v1's saved reading binding does not match its reading message in v1's own history (a stale or " +
+        "changed stamp); the session restarts its counter epoch and checkpoint accumulation instead of continuing them")
     return {
         activated: state.contextAwareness.activated === true,
         checkpointEpoch: state.checkpointEpoch,
@@ -192,7 +212,7 @@ function carriedState(state: SessionState): V1CarriedState {
             : null,
         accumulationAnchor: state.accumulationAnchor ?? null,
         readingBinding:
-            state.acceptedReadingBinding && state.ordinaryCounterEpoch
+            state.acceptedReadingBinding && state.ordinaryCounterEpoch && corroborated
                 ? { epoch: state.ordinaryCounterEpoch, binding: structuredClone(state.acceptedReadingBinding) as any }
                 : null,
     }

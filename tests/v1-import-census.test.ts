@@ -8,6 +8,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { after, describe, it } from "node:test"
+import { spawnSync } from "node:child_process"
+import { pathToFileURL } from "node:url"
 import { census, clean, idsOnly, sample } from "./instruments/icm3-m3d-dry-run-census"
 
 const FIXTURES = join(import.meta.dirname, "fixtures", "v1-import", "v1")
@@ -115,6 +117,51 @@ describe("M3d dry-run census instrument (synthetic fixtures only)", () => {
         assert.equal((result.sessions[0].import as any).code, "declined")
         assert.deepEqual(result.numbered, [`1. ${child.session.id}: refused declined`])
         clean({ run, root })
+    })
+
+    it("a malformed copy fails with a code and a class name; no content reaches stdout, stderr or census.json (M3D-07)", () => {
+        const run = join(root, "run-malformed")
+        const target = [...fixtures.values()].find((fixture) => fixture.sidecar !== null)!
+        sample({ run, sourceDb: dbPath, sourceStorage: storage, sessions: [target.session.id], root })
+        const path = join(run, "copies", `${target.session.id}.json`)
+        const copy = JSON.parse(readFileSync(path, "utf8"))
+        // A short, unmistakable plant: JSON.parse quotes the first ten characters of what it rejects.
+        copy.rows.message[0].data = "ZQPLANT call_secretword not JSON"
+        copy.rows.part[0].data = "ZQPLANT tool_secretpart not JSON"
+        writeFileSync(path, JSON.stringify(copy))
+        writeFileSync(join(run, "copies", "ses_unreadable.json"), "ZQPLANT not a copy")
+        const runner = join(root, "runner.mts")
+        writeFileSync(runner, `import { runCli } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "instruments", "icm3-m3d-dry-run-census.ts")).href)}\n` +
+            `process.exitCode = await runCli(process.argv.slice(2), { root: ${JSON.stringify(root)} })\n`)
+        const child = spawnSync(process.execPath, ["--import", "tsx", "--import", "./tests/xdg-isolate.mjs", runner, "census", "--run", run],
+            { cwd: process.cwd(), encoding: "utf8", env: { ...process.env } })
+        assert.equal(child.status, 0, "the census completes and reports the failures")
+        const written = readFileSync(join(run, "census.json"), "utf8")
+        for (const [where, text] of [["stdout", child.stdout], ["stderr", child.stderr], ["census.json", written]] as const)
+            for (const plant of ["ZQPL", "PLANT", "secretword", "secretpart", "not JSON", "not a copy"])
+                assert.ok(!text.includes(plant), `${where} carries no content (${plant})`)
+        const result = JSON.parse(written)
+        const failed = result.sessions.find((entry: any) => entry.session === target.session.id)
+        assert.equal(failed.import.status, "error")
+        assert.equal(failed.import.stage, "extract")
+        assert.equal(failed.import.kind, "SyntaxError")
+        assert.equal(result.sessions.find((entry: any) => entry.session === "ses_unreadable").import.stage, "copy")
+        assert.equal(result.totals.errors, 2)
+        // A CLI-level failure prints only its command and error class.
+        const bad = spawnSync(process.execPath, ["--import", "tsx", "--import", "./tests/xdg-isolate.mjs", runner, "census", "--run", join(root, "absent-run")],
+            { cwd: process.cwd(), encoding: "utf8", env: { ...process.env } })
+        assert.equal(bad.status, 1)
+        // Node's own SQLite ExperimentalWarning aside, the only line is the command and error class.
+        const lines = bad.stderr.trim().split(/\r?\n/).filter((line) => !/ExperimentalWarning|--trace-warnings/.test(line))
+        assert.equal(lines.length, 1, bad.stderr)
+        assert.match(lines[0], /^\{"error":"census failed","kind":"\w+"\}$/)
+        clean({ run, root })
+    })
+
+    it("keeps only the session's own identifiers from free-text details", () => {
+        const trusted = new Set(["msg_abc12", "call_xyz"])
+        assert.deepEqual(idsOnly("row msg_abc12 lost; text said call_me_maybe and tool_use for call_xyz and b3", trusted),
+            ["msg_abc12", "call_xyz", "b3"])
     })
 
     it("keeps only identifiers from free-text details", () => {

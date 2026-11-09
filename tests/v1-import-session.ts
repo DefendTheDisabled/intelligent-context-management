@@ -64,6 +64,9 @@ export async function v1Session(options: {
     lastInput?: number
     /** Add a generated (synthetic) text part to the instruction message: the host importer splits it off as a companion row. */
     companion?: boolean
+    /** A second compress call in msg_m3d_07 and a second execute in msg_m3d_08: two applications
+     *  whose execute calls share one assistant row (several executes in one imported row). */
+    sameRow?: boolean
 }) {
     assert.equal(process.env.ICM_TEST_XDG_ISOLATED, "1")
     const sessionID = options.sessionID ?? `ses_m3d_${randomUUID().replace(/-/g, "").slice(0, 16)}`
@@ -82,6 +85,7 @@ export async function v1Session(options: {
     config.tools.compress.protectedTools = []
     config.protectedFilePatterns = []
     Object.assign(config, LEGACY_MANAGED_PROTECTION)
+    if (options.sameRow) config.protectedCompressedBlocks = false
     config.compactionAuto = false
     const s = sessionID
     let raw: WithParts[] = [
@@ -93,8 +97,10 @@ export async function v1Session(options: {
             options.companion ? [{ id: "prt_m3d_04_01", type: "text", text: "Generated context for the request.", synthetic: true }] : []),
         v1Assistant(s, "msg_m3d_05", 6000, "msg_m3d_04", [v1Tool("distm3d01", "extract-distill", ""), v1Tool("prunm3d01", "prune", "")]),
         v1Assistant(s, "msg_m3d_06", 7000, "msg_m3d_04", [v1Tool("exe1m3d01", "execute-management", "")]),
-        v1Assistant(s, "msg_m3d_07", 8000, "msg_m3d_04", [v1Tool("compm3d01", "compress", "")]),
-        v1Assistant(s, "msg_m3d_08", 9000, "msg_m3d_04", [v1Tool("exe2m3d01", "execute-management", "")]),
+        v1Assistant(s, "msg_m3d_07", 8000, "msg_m3d_04", [v1Tool("compm3d01", "compress", ""),
+            ...(options.sameRow ? [v1Tool("cmp3m3d01", "compress", "")] : [])]),
+        v1Assistant(s, "msg_m3d_08", 9000, "msg_m3d_04", [v1Tool("exe2m3d01", "execute-management", ""),
+            ...(options.sameRow ? [v1Tool("exe4m3d01", "execute-management", "")] : [])]),
         v1Assistant(s, "msg_m3d_09", 10000, "msg_m3d_04", [v1Text("removable third note ".repeat(20))]),
         v1Assistant(s, "msg_m3d_10", 11000, "msg_m3d_04", [v1Tool("cmp2m3d01", "compress", "")]),
         v1Assistant(s, "msg_m3d_11", 12000, "msg_m3d_04", [v1Tool("exe3m3d01", "execute-management", "")], options.lastInput ?? 10_000),
@@ -161,6 +167,25 @@ export async function v1Session(options: {
             ready(); await own("msg_m3d_10")
             return createCompressTool(context).execute({ topic: "m3d-2", content: { startId: start.startsWith("b") ? start : ref(start),
                 endId: ref(end), summary } }, call("msg_m3d_10", "cmp2m3d01"))
+        },
+        /** `sameRow` only: the second compress call in msg_m3d_07, with the tool's full arguments. */
+        async compressSecond(args: { start: string; end: string; summary: string; preserve?: string[]; replace?: string[] }) {
+            ready(); await own("msg_m3d_07")
+            const startId = args.start.startsWith("b") ? args.start : ref(args.start)
+            return createCompressTool(context).execute({ topic: "m3d-3", content: { startId, endId: ref(args.end), summary: args.summary },
+                ...(args.preserve ? { preserve: args.preserve.map((id) => id.startsWith("msg_") ? ref(id) : outputRef(id)) } : {}),
+                ...(args.replace ? { replace: args.replace } : {}) } as any, call("msg_m3d_07", "cmp3m3d01"))
+        },
+        /** `sameRow` only: the second execute in msg_m3d_08. */
+        async executeSecond() {
+            await own("msg_m3d_08")
+            return createExecuteTool(context).execute({}, call("msg_m3d_08", "exe4m3d01"))
+        },
+        /** The first compress with a preserve list (refs resolved here). */
+        async compressPreserving(preserve: string[], start = "msg_m3d_01", end = "msg_m3d_03", summary = "M3D SUMMARY") {
+            ready(); await own("msg_m3d_07")
+            return createCompressTool(context).execute({ topic: "m3d", content: { startId: ref(start), endId: ref(end), summary },
+                preserve: preserve.map((id) => id.startsWith("msg_") ? ref(id) : outputRef(id)) } as any, call("msg_m3d_07", "compm3d01"))
         },
         async execute(which: boolean | 1 | 2 | 3 = true) {
             const step = which === false ? 1 : which === true ? 2 : which

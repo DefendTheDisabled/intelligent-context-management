@@ -1,4 +1,5 @@
 // Author: Partner-Opus 2026-11-08T19:48-06:00
+// Edited by: Partner-Opus 2026-11-08T20:38-06:00 — review M3D-07: every failure path reports codes and trusted IDs only
 /**
  * M3d (CP-ctx-074 2.15): the converter's DRY RUN over a sample of real v1 sessions, within the bounds the
  * director set for Sean's grant. NOT to be run on real data until that grant is confirmed.
@@ -19,6 +20,10 @@
  *
  * <run> must lie under C:\ai-work\testing\_test-runs\ (the grant's throwaway folder). The owner policy is
  * ICM's default configuration unless --disabled-agents/--enabled are given; census.json records which.
+ *
+ * Privacy: an identifier appears in any output only if it is a trusted key of the copied session (its
+ * session, message and part IDs and its tool call IDs) or a block label; every error is reduced to a fixed
+ * code and its class name. No exception text reaches stdout, stderr or census.json.
  */
 import { DatabaseSync } from "node:sqlite"
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -31,7 +36,7 @@ import { FOUNDATION_OWNER } from "../../lib/host/v2/capability"
 import { defaultConfig, deepCloneConfig } from "../../lib/config"
 import { importV1Session } from "../../lib/host/v2/import"
 import { extractV1Session, createV1ImportCounterRegistry } from "../../lib/v1-import/extract"
-import type { V1ImportResidual } from "../../lib/v1-import/packet"
+import type { V1ImportPacket, V1ImportResidual } from "../../lib/v1-import/packet"
 import { projectV1, importerSetup, type ProjectionJob, type ProjectionResult } from "./icm3-m3d-host-import"
 
 export const RUN_ROOT = "C:\\ai-work\\testing\\_test-runs"
@@ -56,9 +61,27 @@ function requireRun(run: string, root: string) {
     if (!inside(root, run)) throw new Error(`--run must lie under ${root}: ${run}`)
 }
 
-/** Only identifiers survive: session/message/part/call IDs and block labels. No free text. */
 const ID = /\b(?:ses|msg|prt|call|toolu|tool|ctx)_[A-Za-z0-9_-]+|\bb\d+\b/g
-export const idsOnly = (text: string | undefined): string[] => [...new Set(text?.match(ID) ?? [])].slice(0, 20)
+/** Identifier-shaped tokens of `text`; with `trusted`, only those that are the session's own keys (or a
+ *  block label). Free text can contain ID-shaped words, so real-session output always passes `trusted`. */
+export const idsOnly = (text: string | undefined, trusted?: ReadonlySet<string>): string[] =>
+    [...new Set(text?.match(ID) ?? [])].filter((id) => !trusted || trusted.has(id) || /^b\d+$/.test(id)).slice(0, 20)
+/** A copy's own keys: session, message and part row IDs, and the call IDs of its tool parts. */
+function trustedIds(copy: Copy): Set<string> {
+    const ids = new Set<string>([copy.session.id])
+    for (const row of copy.rows.message) ids.add(row.id)
+    for (const row of copy.rows.part) {
+        ids.add(row.id)
+        try {
+            const data = JSON.parse(row.data)
+            if (data?.type === "tool" && typeof data.callID === "string") ids.add(data.callID)
+        } catch {
+            // An unparsable part contributes only its row key.
+        }
+    }
+    return ids
+}
+const kind = (error: unknown) => (error instanceof Error ? error.name : typeof error)
 const residualCounts = (residuals: readonly V1ImportResidual[]) =>
     residuals.map((item) => ({ code: item.code, kind: item.kind, count: item.count }))
 
@@ -136,12 +159,14 @@ export interface CensusSession {
     child: boolean
     agent: string | null
     v1: { messages: number; parts: number; sidecar: string | null }
-    extract: { sidecarVersion: number | null; refusal: { code: string; ids: string[] } | null; labels: number; records: number }
+    extract:
+        | { sidecarVersion: number | null; refusal: { code: string; ids: string[] } | null; labels: number; records: number }
+        | { error: string }
     projection: { rows: number; warnings: number; normalized: number } | { failed: string[] }
     import:
         | { status: "dry-run"; summary: Record<string, number | boolean>; normalized: number }
         | { status: "refused"; code: string; ids: string[] }
-        | { status: "error"; ids: string[] }
+        | { status: "error"; stage: "copy" | "extract" | "import"; kind: string }
         | { status: "skipped" }
     residuals: { code: string; kind: string; count: number }[]
     milliseconds: { extract: number; import: number }
@@ -154,6 +179,18 @@ export interface Census {
     /** Numbered across the sample, for Sean's decision: each loss and each refusal, with its session. */
     numbered: string[]
 }
+
+const failedEntry = (session: string, stage: "copy" | "extract", error: unknown, copy?: Copy): CensusSession => ({
+    session,
+    child: copy ? copy.session.parentID !== null : false,
+    agent: copy?.session.agent ?? null,
+    v1: { messages: copy?.rows.message.length ?? 0, parts: copy?.rows.part.length ?? 0, sidecar: copy?.sidecar ? copy.sidecar.name.split("/")[0] : null },
+    extract: { error: kind(error) },
+    projection: { failed: [] },
+    import: { status: "error", stage, kind: kind(error) },
+    residuals: [],
+    milliseconds: { extract: 0, import: 0 },
+})
 
 export async function census(input: {
     run: string
@@ -168,14 +205,19 @@ export async function census(input: {
     if (input.enabled !== undefined) config.enabled = input.enabled
     const registry = await createV1ImportCounterRegistry()
     const folder = join(input.run, "copies")
-    const copies: Copy[] = readdirSync(folder)
-        .filter((name) => name.endsWith(".json"))
-        .sort()
-        .map((name) => {
+    const sessions: CensusSession[] = []
+    const copies: Copy[] = []
+    for (const name of readdirSync(folder).filter((n) => n.endsWith(".json")).sort()) {
+        // The file name is a session ID sample() wrote; nothing else of an unreadable copy is reported.
+        const id = name.slice(0, -".json".length)
+        try {
             const copy = JSON.parse(readFileSync(join(folder, name), "utf8")) as Copy
-            if (copy.format !== COPY_FORMAT) throw new Error(`not a census copy: ${name}`)
-            return copy
-        })
+            if (copy.format !== COPY_FORMAT || copy.session?.id !== id) throw new TypeError("not a census copy")
+            copies.push(copy)
+        } catch (error) {
+            sessions.push(failedEntry(id, "copy", error))
+        }
+    }
     const jobs: ProjectionJob[] = copies.map((copy) => ({
         name: copy.session.id,
         session: { id: copy.session.id, parentID: copy.session.parentID, agent: copy.session.agent, title: null },
@@ -191,19 +233,25 @@ export async function census(input: {
             try {
                 projected.set(job.name, projectV1([job], prepared)[0])
             } catch (error) {
-                projected.set(job.name, error as Error)
+                projected.set(job.name, error instanceof Error ? error : new Error(String(error)))
             }
     }
-    const sessions: CensusSession[] = []
     for (const copy of copies) {
         const sessionID = copy.session.id
+        const trusted = trustedIds(copy)
         const started = performance.now()
-        const packet = await extractV1Session({
-            sessionID,
-            rows: copy.rows,
-            sidecar: copy.sidecar ? { bytes: Buffer.from(copy.sidecar.text, "utf8"), path: copy.sidecar.name } : null,
-            icmVersion: "m3d-dry-run-census",
-        })
+        let packet: V1ImportPacket
+        try {
+            packet = await extractV1Session({
+                sessionID,
+                rows: copy.rows,
+                sidecar: copy.sidecar ? { bytes: Buffer.from(copy.sidecar.text, "utf8"), path: copy.sidecar.name } : null,
+                icmVersion: "m3d-dry-run-census",
+            })
+        } catch (error) {
+            sessions.push(failedEntry(sessionID, "extract", error, copy))
+            continue
+        }
         const extracted = performance.now()
         const projection = projected.get(sessionID)!
         const entry: CensusSession = {
@@ -213,13 +261,13 @@ export async function census(input: {
             v1: { messages: copy.rows.message.length, parts: copy.rows.part.length, sidecar: copy.sidecar ? copy.sidecar.name.split("/")[0] : null },
             extract: {
                 sidecarVersion: packet.source.sidecarVersion,
-                refusal: packet.refusal ? { code: packet.refusal.code, ids: idsOnly(packet.refusal.detail) } : null,
+                refusal: packet.refusal ? { code: packet.refusal.code, ids: idsOnly(packet.refusal.detail, trusted) } : null,
                 labels: packet.labels.length,
                 records: Array.isArray((packet.graph as any)?.records) ? (packet.graph as any).records.length : 0,
             },
             projection:
                 projection instanceof Error
-                    ? { failed: idsOnly(projection.message) }
+                    ? { failed: idsOnly(projection.message, trusted) }
                     : { rows: projection.rows.length, warnings: projection.importer.warnings.length, normalized: projection.normalized.length },
             import: { status: "skipped" },
             residuals: residualCounts(packet.residuals),
@@ -241,22 +289,23 @@ export async function census(input: {
                 })
                 entry.import =
                     report.status === "refused"
-                        ? { status: "refused", code: report.code, ids: idsOnly(report.detail) }
+                        ? { status: "refused", code: report.code, ids: idsOnly(report.detail, trusted) }
                         : { status: "dry-run", summary: { ...report.summary }, normalized: report.normalized }
                 entry.residuals = residualCounts(report.residuals)
             } catch (error) {
-                entry.import = { status: "error", ids: idsOnly(String((error as Error)?.message ?? error)) }
+                entry.import = { status: "error", stage: "import", kind: kind(error) }
             }
         }
         entry.milliseconds.import = Math.round(performance.now() - extracted)
         sessions.push(entry)
     }
+    sessions.sort((a, b) => (a.session < b.session ? -1 : a.session > b.session ? 1 : 0))
     const numbered: string[] = []
     for (const entry of sessions) {
         if (entry.import.status === "refused")
             numbered.push(`${entry.session}: refused ${entry.import.code}${entry.import.ids.length ? ` (${entry.import.ids.join(", ")})` : ""}`)
-        if (entry.import.status === "error") numbered.push(`${entry.session}: converter error (${entry.import.ids.join(", ")})`)
-        if ("failed" in entry.projection) numbered.push(`${entry.session}: host projection failed`)
+        if (entry.import.status === "error") numbered.push(`${entry.session}: ${entry.import.stage} error (${entry.import.kind})`)
+        if ("failed" in entry.projection && entry.import.status !== "error") numbered.push(`${entry.session}: host projection failed`)
         for (const item of entry.residuals)
             if (item.kind === "loss") numbered.push(`${entry.session}: ${item.code} x${item.count}`)
     }
@@ -289,32 +338,49 @@ export function clean(input: { run: string; root?: string }): void {
     if (existsSync(copies)) throw new Error(`copies still present: ${copies}`)
 }
 
-const main = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))
-if (main) {
-    const [command, ...rest] = process.argv.slice(2)
-    const args = new Map<string, string>()
-    for (let index = 0; index < rest.length; index += 2) args.set(rest[index], rest[index + 1] ?? "")
-    const run = args.get("--run")
-    if (!run) throw new Error("--run <dir under C:\\ai-work\\testing\\_test-runs> is required")
-    if (command === "sample") {
-        const out = sample({
-            run,
-            sourceDb: args.get("--source-db") ?? "",
-            sourceStorage: args.get("--source-storage") ?? "",
-            sessions: args.get("--sessions")?.split(",").filter(Boolean),
-            recent: args.has("--recent") ? Number(args.get("--recent")) : undefined,
-            days: args.has("--days") ? Number(args.get("--days")) : undefined,
-        })
-        console.log(JSON.stringify({ sampled: out.sessions.length, sessions: out.sessions }, null, 2))
-    } else if (command === "census") {
-        const result = await census({
-            run,
-            disabledAgents: args.get("--disabled-agents")?.split(",").filter(Boolean),
-            enabled: args.has("--enabled") ? args.get("--enabled") !== "false" : undefined,
-        })
-        console.log(JSON.stringify({ totals: result.totals, numbered: result.numbered, census: join(run, "census.json") }, null, 2))
-    } else if (command === "clean") {
-        clean({ run })
-        console.log(JSON.stringify({ cleaned: join(run, "copies") }))
-    } else throw new Error("command must be sample, census or clean")
+/** The command line, behind one error boundary: a failure prints its command and error class, never text. */
+export async function runCli(argv: readonly string[], options: { root?: string } = {}): Promise<number> {
+    const fail = (error: unknown) => {
+        process.stderr.write(JSON.stringify({ error: `${argv[0] ?? "census"} failed`, kind: kind(error) }) + "\n")
+        process.exitCode = 1
+    }
+    process.on("uncaughtException", fail)
+    process.on("unhandledRejection", fail)
+    try {
+        const [command, ...rest] = argv
+        const args = new Map<string, string>()
+        for (let index = 0; index < rest.length; index += 2) args.set(rest[index], rest[index + 1] ?? "")
+        const run = args.get("--run")
+        if (!run) throw new Error("--run is required")
+        if (command === "sample") {
+            const out = sample({
+                run,
+                sourceDb: args.get("--source-db") ?? "",
+                sourceStorage: args.get("--source-storage") ?? "",
+                sessions: args.get("--sessions")?.split(",").filter(Boolean),
+                recent: args.has("--recent") ? Number(args.get("--recent")) : undefined,
+                days: args.has("--days") ? Number(args.get("--days")) : undefined,
+                root: options.root,
+            })
+            process.stdout.write(JSON.stringify({ sampled: out.sessions.length, sessions: out.sessions }, null, 2) + "\n")
+        } else if (command === "census") {
+            const result = await census({
+                run,
+                disabledAgents: args.get("--disabled-agents")?.split(",").filter(Boolean),
+                enabled: args.has("--enabled") ? args.get("--enabled") !== "false" : undefined,
+                root: options.root,
+            })
+            process.stdout.write(JSON.stringify({ totals: result.totals, numbered: result.numbered, census: join(run, "census.json") }, null, 2) + "\n")
+        } else if (command === "clean") {
+            clean({ run, root: options.root })
+            process.stdout.write(JSON.stringify({ cleaned: join(run, "copies") }) + "\n")
+        } else throw new Error("command must be sample, census or clean")
+        return 0
+    } catch (error) {
+        fail(error)
+        return 1
+    }
 }
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url)))
+    process.exitCode = await runCli(process.argv.slice(2))

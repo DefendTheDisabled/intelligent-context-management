@@ -24,6 +24,9 @@ import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import { createIcmV2Accounting } from "../lib/host/v2/accounting"
 import type { RecordsSession } from "../lib/host/v2/policy-view"
 import { v1Session } from "./v1-import-session"
+import { writeV7Sidecar } from "./v7-sidecar-writer"
+import { snapshotPersistedSessionState } from "../lib/state/persistence"
+import { createA3Fixture } from "./host-v2-a3-phaseb-fixture"
 
 const registry = await createV1ImportCounterRegistry()
 const logger: any = { debug() {}, info() {}, warn() {}, error() {}, forSession() { return logger } }
@@ -211,6 +214,19 @@ describe("M3d importer (v2, C0 import fake, real host-importer rows)", () => {
         assert.equal(otherState.accumulationAnchor, null, "no anchor without its binding")
     })
 
+    it("item 5: a binding whose epoch this build cannot reproduce does not travel, even when its reading matches", async () => {
+        // Catches: apply persisting a packet binding on reading identity alone, without v1's restore
+        // validation of the epoch against this build's counter (R-92).
+        const v = await managedSession()
+        const { fake } = await hosted(v)
+        const packet = await extract(v)
+        const binding = packet.state!.readingBinding!
+        packet.state!.readingBinding = { ...binding, epoch: `${binding.epoch}-tampered` }
+        const report = ok(await run(v, fake, packet, true))
+        assert.equal(report.summary.readingBinding, false)
+        assert.ok(report.residuals.some((r) => r.code === "reading-binding-not-carried" && r.kind === "loss"))
+        assert.equal(decodeIcmV2State((await fake.domain.view(v.sessionID as any, { presented: false })).state).readingBinding, null)
+    })
     it("R-88 subsumes v1's inherited-reading cutoff: no imported reading is credited", async () => {
         const v = await managedSession({ parentID: "ses_m3d_parent" })
         const { fake, rows } = await hosted(v)
@@ -306,10 +322,17 @@ describe("M3d importer (v2, C0 import fake, real host-importer rows)", () => {
         assert.ok(exact.removableMessageIds.includes("msg_m3c_01"), "v1's D holds its summary message")
         const { fake } = await hosted(v)
         const report = ok(await run(v, fake, packet, true))
-        assert.ok(report.residuals.some((r) => r.code === "labels-without-row"), "the summary message's own label has no row")
+        // R-68 (review M3D-03): the one checkpoint row is addressed by the SUMMARY's v1 number.
+        assert.ok(report.residuals.some((r) => r.code === "compaction-marker-number-unused"))
+        assert.ok(!report.residuals.some((r) => r.code === "labels-without-row"))
         const view = await fake.domain.view(v.sessionID as any, { presented: false, bodies: true })
         const compaction = view.rows.find((row) => row.id === "msg_m3c_00")!
         assert.equal(compaction.type, "compaction")
+        const summaryNumber = packet.labels.find((l) => l.messageID === "msg_m3c_01")!.ordinal
+        const markerNumber = packet.labels.find((l) => l.messageID === "msg_m3c_00")!.ordinal
+        assert.notEqual(summaryNumber, markerNumber)
+        assert.equal(compaction.ordinal, summaryNumber, "the checkpoint keeps the summary's v1 number")
+        assert.ok(!view.rows.some((row) => row.ordinal === markerNumber), "the marker's number stays unused")
         const meta = CarrierMeta.parse(view.records.find((entry) => entry.kind === "carrier")!.meta)
         assert.ok(meta.kind === "exact-compress" && meta.direct.some(([lo, hi]) => lo <= compaction.seq && compaction.seq <= hi),
             "D keeps the summary checkpoint row (R-81)")
@@ -370,5 +393,142 @@ describe("M3d importer (v2, C0 import fake, real host-importer rows)", () => {
         const refused = await run(v, fake, { ...packet, refusal: { code: "sidecar-refused", detail: "v1 refused" } }, false)
         assert.equal((refused as any).code, "sidecar-refused")
         assert.equal((await fake.domain.view(v.sessionID as any, { presented: false })).commits.length, 0)
+    })
+})
+
+describe("M3d review fixes (Associate-GPT review 2026-11-08T20-10)", () => {
+    const readBack = async (fake: ReturnType<typeof createFake>, sessionID: string) => {
+        const view = await fake.domain.view(sessionID as any, { presented: false, bodies: true })
+        const state = decodeIcmV2State(view.state)
+        const bodies = await fake.domain.bodies(sessionID as any, undefined, { presented: false })
+        const mapped = mapRows(sessionID, bodies as any, view.rows, state.importedCompanions)
+        return { view, state, history: readRecordHistory(view as any, mapped, state.blockLabelHighWater) }
+    }
+    /** Rewrite the session's v7 sidecar from its (edited) kernel state with the real v1 writer. */
+    const rewrite = async (v: Built) => {
+        assert.ok(await writeV7Sidecar(v.sessionID, snapshotPersistedSessionState(v.state), v.logger, v.raw))
+    }
+
+    it("M3D-01: two executes in one imported row keep their own calls, and the import cold-restores", async () => {
+        // Catches: import records without their execute call read back as ONE request-tail boundary,
+        // which v1's validator refuses ("duplicate same-commit output ownership").
+        const v = await v1Session({ registry, sameRow: true })
+        assert.ok(await v.compressPreserving(["keepm3d01"]))
+        assert.ok(await v.execute())
+        assert.ok(await v.compressSecond({ start: "b1", end: "msg_m3d_03", summary: "M3D REWRITTEN SUMMARY", replace: ["b1"] }))
+        assert.ok(await v.executeSecond())
+        const packet = await extract(v)
+        assert.equal(packet.refusal, null, JSON.stringify(packet.refusal))
+        const commits = (packet.graph as any).records.filter((r: any) => r.kind === "exact-compress").map((r: any) => r.commit)
+        assert.deepEqual(commits.map((c: any) => [c.kind, c.messageId, c.callId]),
+            [["tool-call", "msg_m3d_08", "exe2m3d01"], ["tool-call", "msg_m3d_08", "exe4m3d01"]], "v1 holds two distinct applications")
+        const { fake } = await hosted(v)
+        ok(await run(v, fake, packet, true))
+        const { view, history } = await readBack(fake, v.sessionID)
+        assert.deepEqual(view.records.filter((e) => e.kind === "carrier").map((e) => (e.meta as any).executor).sort(), ["exe2m3d01", "exe4m3d01"])
+        const read = history.graph.records.filter((r: any) => r.kind === "exact-compress").map((r: any) => r.commit)
+        assert.deepEqual(read.map((c: any) => [c.kind, c.messageId, c.callId]).sort(),
+            [["tool-call", "msg_m3d_08", "exe2m3d01"], ["tool-call", "msg_m3d_08", "exe4m3d01"]], "readback keeps both calls")
+        // The owner's cold restore certifies the imported history (population read + v1's validator).
+        const h = await createA3Fixture({ sessionID: v.sessionID as any, snapshot: fake.drive.snapshot() as any })
+        try {
+            await h.prepare("msg_m3d_cold")
+            assert.ok(h.state(), "management is available after import")
+            assert.deepEqual(h.logs.filter((log) => /record read refused/.test(log.message)).map((log) => log.data), [])
+        } finally { await h.close() }
+    })
+
+    it("M3D-01 control: executes in distinct rows read back as their own tool-call boundaries", async () => {
+        const v = await managedSession()
+        const { fake } = await hosted(v)
+        ok(await run(v, fake, await extract(v), true))
+        const { history } = await readBack(fake, v.sessionID)
+        const read = history.graph.records.find((r: any) => r.kind === "exact-compress") as any
+        assert.deepEqual([read.commit.kind, read.commit.messageId, read.commit.callId], ["tool-call", "msg_m3d_08", "exe2m3d01"])
+    })
+
+    it("M3D-02: a legacy floor that hides the compaction summary is a numbered loss, never a clean conversion", async () => {
+        // Catches: a floor member Core keeps shown silently vanishing from the converted history.
+        const v = await v1Session({ registry, compacted: true })
+        v.state.outputAuthority.legacyCompressedMessageIds = ["msg_m3c_01"]
+        await rewrite(v)
+        const packet = await extract(v)
+        assert.equal(packet.refusal, null, JSON.stringify(packet.refusal))
+        assert.deepEqual((packet.graph as any).legacyCompressedMessageIds, ["msg_m3c_01"], "v1 accepts and keeps the floor member")
+        const { fake } = await hosted(v)
+        const dry = ok(await run(v, fake, packet, false))
+        assert.deepEqual(dry.residuals.filter((r) => r.kind === "loss").map((r) => [r.code, r.count]), [["floor-summary-shown", 1]])
+    })
+
+    it("M3D-04: a saved binding whose stamp no longer matches its v1 reading is not restamped into a match", async () => {
+        for (const [what, edit] of [
+            ["creation time", (r: any) => ({ ...r, timeCreated: r.timeCreated - 1 })],
+            ["step-finish part", (r: any) => ({ ...r, stepFinishPartId: "prt_m3d_11_98" })],
+            ["message", (r: any) => ({ ...r, messageId: "msg_m3d_08" })],
+        ] as const) {
+            const v = await managedSession()
+            const saved = v.state.acceptedReadingBinding!
+            v.state.acceptedReadingBinding = { ...saved, reading: edit(saved.reading) } as any
+            await rewrite(v)
+            const packet = await extract(v)
+            assert.equal(packet.state?.readingBinding, null, `${what}: an uncorroborated binding does not travel`)
+            assert.ok(packet.residuals.some((r) => r.code === "reading-binding-not-carried" && r.kind === "loss"), what)
+            const { fake } = await hosted(v)
+            const report = ok(await run(v, fake, packet, true))
+            assert.equal(report.summary.readingBinding, false, what)
+            const state = decodeIcmV2State((await fake.domain.view(v.sessionID as any, { presented: false })).state)
+            assert.equal(state.readingBinding, null, what)
+            assert.equal(state.accumulationAnchor, null, `${what}: no anchor without its binding`)
+        }
+        // Control: the untouched binding is corroborated in v1 and travels.
+        const v = await managedSession()
+        const packet = await extract(v)
+        assert.ok(packet.state?.readingBinding)
+        assert.ok(!packet.residuals.some((r) => r.code === "reading-binding-not-carried"))
+    })
+
+    it("M3D-05: import provenance without a retained import commit refuses (prefix fork, suffix revert)", async () => {
+        // Catches: a session already imported, whose import commit an undo or fork removed, imported again.
+        const v = await managedSession()
+        const { fake, rows } = await hosted(v)
+        const packet = await extract(v)
+        ok(await run(v, fake, packet, true))
+        const anchor = rows.at(-1)!.seq
+        const childID = "ses_m3d_forkchild"
+        const child = createFake([], { sessionID: childID as any,
+            snapshot: fake.drive.fork({ sessionID: childID as any, eventID: "evt_m3dfork", through: anchor - 1 }).snapshot } as any)
+        await child.domain.register({ ...FOUNDATION_OWNER, owns: async () => true } as any)
+        const childView = await child.domain.view(childID as any, { presented: false })
+        assert.equal(childView.commits.length, 0, "the fork predates the import commit")
+        assert.ok(decodeIcmV2State(childView.state).importProvenance)
+        const forked = await importV1Session({ core: child.domain as any, sessionID: childID as any, packet: { ...packet, sessionID: childID },
+            config: deepCloneConfig(defaultConfig), facts: { agent: "build", parentID: undefined }, registry, apply: true })
+        assert.equal(forked.status, "refused")
+        assert.equal((forked as any).code, "provenance-without-import")
+        assert.match((forked as any).detail, /undo past the import or a fork taken before it/)
+        assert.match((forked as any).detail, /fresh session/)
+        assert.equal((await child.domain.view(childID as any, { presented: false })).revision, childView.revision, "nothing committed")
+
+        await fake.drive.revert(anchor)
+        const reverted = await fake.domain.view(v.sessionID as any, { presented: false })
+        assert.ok(!reverted.commits.some((commit) => commit.authorKind === "import"), "the revert removed the import commit")
+        const again = await run(v, fake, packet, true)
+        assert.equal((again as any).code, "provenance-without-import")
+        assert.equal((await fake.domain.view(v.sessionID as any, { presented: false })).revision, reverted.revision, "nothing committed")
+    })
+
+    it("M3D-06: provenance keeps the version the sidecar was written in; an older one is labelled best-effort", async () => {
+        const v = await managedSession()
+        const packet = await extract(v)
+        assert.equal(packet.source.sidecarVersion, 7)
+        assert.ok(!packet.residuals.some((r) => r.code === "best-effort-older-sidecar"))
+        const { fake } = await hosted(v)
+        const command = createIcmImportCommand({ core: fake.domain as any, config: deepCloneConfig(defaultConfig), logger,
+            session: async () => ({ agent: "build", parentID: undefined }), registry: async () => registry,
+            applied: () => {}, readPacket: async () => ({ ...packet, residuals: [...packet.residuals,
+                { code: "best-effort-older-sidecar", kind: "by-design" as const, count: 1, detail: "BEST EFFORT: v3" }] }) })
+        const text = await command(v.sessionID, [])
+        assert.match(text, /^v1 import DRY RUN[\s\S]*\nBEST EFFORT: v3/, "the qualification is shown with the result, not in the by-design list")
+        assert.doesNotMatch(text, /- best-effort-older-sidecar/)
     })
 })

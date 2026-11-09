@@ -29,7 +29,7 @@
     "tests": [
       "tests/v1-import-apply.test.ts"
     ],
-    "pattern": "item 5: carries v1's validated binding and epoch",
+    "pattern": "a binding whose epoch this build cannot reproduce",
     "expect": "killed"
   },
   {
@@ -57,7 +57,7 @@
   {
     "id": "M3d-not-empty-precondition",
     "file": "lib/host/v2/import.ts",
-    "from": "if (view.commits.length > 0 || view.records.some((entry) => !entry.retired))",
+    "from": "if (view.commits.length > 0 || view.records.some((entry) => !entry.retired) || view.state !== undefined)",
     "to": "if (false)",
     "tests": [
       "tests/v1-import-apply.test.ts"
@@ -85,6 +85,94 @@
       "tests/v1-import-apply.test.ts"
     ],
     "pattern": "R-81: a compressed summary checkpoint",
+    "expect": "killed"
+  },
+  {
+    "id": "M3d-executor-unstamped",
+    "file": "lib/host/v2/import.ts",
+    "from": "if (\"callID\" in group.author) for (const id of group.records) executor.set(id, group.author.callID)",
+    "to": "if (false) for (const id of group.records) executor.set(id, group.author.callID)",
+    "tests": [
+      "tests/v1-import-apply.test.ts"
+    ],
+    "pattern": "M3D-01: two executes",
+    "expect": "killed"
+  },
+  {
+    "id": "M3d-readback-import-executor",
+    "file": "lib/host/v2/records/read.ts",
+    "from": "(commit?.authorKind === \"import\" && executor !== undefined)",
+    "to": "false",
+    "tests": [
+      "tests/v1-import-apply.test.ts"
+    ],
+    "pattern": "M3D-01: two executes",
+    "expect": "killed"
+  },
+  {
+    "id": "M3d-floor-summary-silent",
+    "file": "lib/host/v2/import.ts",
+    "from": "note(\"floor-summary-shown\", \"loss\",",
+    "to": "note(\"floor-summary-shown\", \"by-design\",",
+    "tests": [
+      "tests/v1-import-apply.test.ts"
+    ],
+    "pattern": "M3D-02",
+    "expect": "killed"
+  },
+  {
+    "id": "M3d-summary-label-marker",
+    "file": "lib/host/v2/import.ts",
+    "from": "const labels = summary && present.has(pair.userMessageID)",
+    "to": "const labels = false",
+    "tests": [
+      "tests/v1-import-apply.test.ts"
+    ],
+    "pattern": "R-81",
+    "expect": "killed"
+  },
+  {
+    "id": "M3d-binding-uncorroborated",
+    "file": "lib/v1-import/extract.ts",
+    "from": "state.acceptedReadingBinding && state.ordinaryCounterEpoch && corroborated",
+    "to": "state.acceptedReadingBinding && state.ordinaryCounterEpoch",
+    "tests": [
+      "tests/v1-import-apply.test.ts"
+    ],
+    "pattern": "M3D-04",
+    "expect": "killed"
+  },
+  {
+    "id": "M3d-provenance-unchecked",
+    "file": "lib/host/v2/import.ts",
+    "from": "if (provenance && !view.commits.some((commit) => commit.authorKind === \"import\"))",
+    "to": "if (false)",
+    "tests": [
+      "tests/v1-import-apply.test.ts"
+    ],
+    "pattern": "M3D-05",
+    "expect": "killed"
+  },
+  {
+    "id": "M3d-older-sidecar-unlabelled",
+    "file": "lib/v1-import/extract.ts",
+    "from": "sidecarVersion < V1_IMPORT_WINDOW_SIDECAR_VERSION ? 1 : 0",
+    "to": "0",
+    "tests": [
+      "tests/v1-import-window.test.ts"
+    ],
+    "pattern": "legacy-v3-raw",
+    "expect": "killed"
+  },
+  {
+    "id": "M3d-census-raw-error",
+    "file": "tests/instruments/icm3-m3d-dry-run-census.ts",
+    "from": "sessions.push(failedEntry(sessionID, \"extract\", error, copy))",
+    "to": "throw error",
+    "tests": [
+      "tests/v1-import-census.test.ts"
+    ],
+    "pattern": "malformed copy",
     "expect": "killed"
   }
 ]

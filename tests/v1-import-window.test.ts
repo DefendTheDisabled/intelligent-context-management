@@ -64,13 +64,22 @@ describe("M3d supported window: FX1 fixtures through the real host importer", ()
             assert.equal(view.owner, "icm")
             const state = decodeIcmV2State(view.state)
             assert.deepEqual(state.importProvenance, { icmVersion: "window-test", sidecarVersion: packet.source.sidecarVersion ?? 0 })
+            // Provenance is the version the file was written in (review M3D-06), and older is best-effort.
+            const written = v1.sidecar === null ? null : JSON.parse(v1.sidecar).persistedVersion
+            assert.equal(packet.source.sidecarVersion, written, `${name}: the sidecar's own version`)
+            assert.equal(packet.residuals.some((r) => r.code === "best-effort-older-sidecar"), written !== null && written < 7,
+                `${name}: best-effort exactly when older than the v7 window`)
+            if (name.startsWith("legacy-v3-raw")) assert.equal(written, 3)
             for (const entry of view.records) (entry.kind === "carrier" ? CarrierMeta : RecordMeta).parse(entry.meta)
 
             // Labels: v1's own restart numbering (the pin's assignMessageRefs), on every tagged row.
             const ordinal = new Map(view.rows.map((row) => [row.id as string, row.ordinal]))
             for (const label of packet.labels) {
                 if (!ordinal.has(label.messageID)) continue
-                assert.equal(`msg${String(ordinal.get(label.messageID)).padStart(4, "0")}`, v1.oracle.refs[label.messageID],
+                // R-68: the compaction pair's one row is addressed by the summary's v1 number.
+                const pair = packet.compaction
+                const source = pair && label.messageID === pair.userMessageID ? pair.summaryMessageID : label.messageID
+                assert.equal(`msg${String(ordinal.get(label.messageID)).padStart(4, "0")}`, v1.oracle.refs[source],
                     `${name}: ${label.messageID} keeps v1's number`)
             }
 
@@ -103,17 +112,22 @@ describe("M3d supported window: FX1 fixtures through the real host importer", ()
             const bodies = await fake.domain.bodies(sessionID, undefined, { presented: false })
             const mapped = mapRows(sessionID, bodies as any, view.rows, state.importedCompanions)
             const history = readRecordHistory(view as any, mapped, state.blockLabelHighWater)
+            // The presented form of each managed output, from the stored records Core presents (review
+            // M3D-08: compared exactly, for every v1 journal form): a dropItem removes the part, a prune
+            // replacement stubs it, any other tool replacement presents a body.
             const forms: Record<string, string> = {}
-            for (const [callId, stream] of Object.entries(history.graph.outputs.revisions)) {
-                const last = stream.revisions.at(-1)!
-                const kind = last.representation.kind
-                forms[callId] = kind === "prune" ? "journal-prune" : kind === "extract-distill" ? "journal-body" : `journal-${kind}`
+            for (const entry of view.records) {
+                if (entry.retired || entry.masked || !entry.record) continue
+                const meta = RecordMeta.safeParse(entry.meta)
+                if (!meta.success || meta.data.kind !== "tool") continue
+                const record = entry.record as any
+                const callId = record.target.callID ?? mapped.shells.get(record.target.messageID)?.callID
+                forms[callId] = entry.kind === "dropItem" ? "journal-part-removed" : meta.data.form === "prune" ? "journal-prune" : "journal-body"
             }
             const oracleForms = Object.fromEntries(Object.entries(v1.oracle.activeManagedOutputs ?? {})
                 .filter(([, form]) => String(form).startsWith("journal-")))
             for (const [callId, form] of Object.entries(oracleForms))
-                assert.equal(forms[callId], form === "journal-body" || form === "journal-prune" ? form : forms[callId],
-                    `${name}: ${callId} keeps its managed form`)
+                assert.equal(forms[callId], form, `${name}: ${callId} keeps its managed form`)
             if (name.startsWith("region.")) {
                 assert.equal(Object.keys(history.regions).length, 1, "the callback region travels")
                 assert.ok(!report.residuals.some((item) => item.code === "regions-not-placeable"))

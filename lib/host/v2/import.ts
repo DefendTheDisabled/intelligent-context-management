@@ -17,7 +17,7 @@ import type { PluginConfig } from "../../config"
 import { normalizeDisabledAgentNames } from "../../enrollment"
 import type { OrdinaryCounterRegistry } from "../../accounting/ordinary-body-counter"
 import { createSessionState } from "../../state/state"
-import { restoreAcceptedReadingBinding } from "../../state/reading-provenance"
+import { bindingMatchesMessage, restoreAcceptedReadingBinding } from "../../state/reading-provenance"
 import {
     candidateRecordIntegrityHasher,
     computeOrderedPartIdsFingerprint,
@@ -37,7 +37,7 @@ import { mapRows, type StoredRow } from "./evidence"
 import { compileRecordChange } from "./records/compile"
 import type { CoreRecord, CoreView } from "./records/types"
 import type { IcmRecordMeta } from "./records/meta"
-import { createIcmV2State, type IcmV2State } from "./state"
+import { createIcmV2State, decodeIcmV2State, type IcmV2State } from "./state"
 import { encodeIcmV2StateForSession } from "./state-commit"
 import { icmLabelTemplate, labelTemplateHash } from "./labels"
 import type { ContextDomain } from "./owner-contract"
@@ -130,8 +130,25 @@ async function convert(
         if (count > 0) residuals.push({ code, kind, count, detail })
     }
     const view = (await core.view(sessionID, { presented: false, bodies: true, boundary: "latest" })) as unknown as CoreView
-    // 2605 item 3: before ICM's first write, never after; erasing or replaying is not a remedy.
-    if (view.commits.length > 0 || view.records.some((entry) => !entry.retired))
+    // R-43 (CP-ctx-074 2.15): import provenance with no surviving import commit is a session already
+    // imported whose import commit is gone (an undo past the import anchor, a fork taken before it;
+    // the list is not exhaustive). Imported records authored at earlier rows can outlive that commit.
+    // Never import it again; this is checked first so its diagnostic names the real condition.
+    let provenance: IcmV2State["importProvenance"]
+    if (view.state !== undefined)
+        try {
+            provenance = decodeIcmV2State(view.state).importProvenance
+        } catch {
+            provenance = undefined
+        }
+    if (provenance && !view.commits.some((commit) => commit.authorKind === "import"))
+        refuse("provenance-without-import",
+            `this session records an earlier v1 import (${provenance.icmVersion}, sidecar v${provenance.sidecarVersion}) but ` +
+            "no import commit survives, for example after an undo past the import or a fork taken before it. Importing " +
+            "again could duplicate or contradict that history, so nothing is imported; resume this work in a fresh session instead")
+    // 2605 item 3: before ICM's first write, never after; erasing or replaying is not a remedy. Owner
+    // state without commits is an earlier write too (its commits undone).
+    if (view.commits.length > 0 || view.records.some((entry) => !entry.retired) || view.state !== undefined)
         refuse("not-empty",
             "this session already holds context-management state, so v1 history cannot be imported into it. " +
             "Import runs before ICM's first write; resume this work in a fresh session instead")
@@ -157,10 +174,20 @@ async function convert(
 
     const graph = packet.graph ? rebindGraph(packet.graph as OutputAuthorityCandidateGraph, rebind, idOf) : emptyGraph(0)
     const regions = rebindRegions(packet, mapped.messages, rebind, idOf, note)
+    // A legacy floor member Core keeps shown (the compaction checkpoint a v1 summary maps to) cannot
+    // be hidden by a carrier-less omit; a summary hide needs a unit-bearing form (2.15). Report it.
+    const keepOnly = new Set(rows.filter((row) => row.keepOnly).map((row) => String(row.id)))
+    note("floor-summary-shown", "loss", graph.legacyCompressedMessageIds.filter((id) => keepOnly.has(id)).length,
+        "v1's legacy floor hides the native compaction summary; Core keeps that checkpoint row shown and a " +
+        "carrier-less floor record cannot hide it, so after import the summary is shown again")
     const state = ownerState(packet, sessionID, mapped, messages, rows, companions, graph, input, note)
     // R-92 (2552): only a binding v1's own restore accepts, against this build's counter, travels;
     // its anchor travels with it or not at all, exactly as v1's restore gates it.
     if (state.readingBinding && !(await validatedBinding(state.readingBinding, sessionID, input.registry)))
+        state.readingBinding = null
+    // The translated identity must still describe its reading on the v2 row (provider, model, role, session).
+    const reading = state.readingBinding && messages.get(state.readingBinding.binding.reading.messageId)
+    if (state.readingBinding && !(reading && bindingMatchesMessage(state.readingBinding.binding as any, reading)))
         state.readingBinding = null
     if (packet.state?.readingBinding && !state.readingBinding)
         note("reading-binding-not-carried", "loss", 1,
@@ -628,19 +655,41 @@ function regroup(
         const unit = unitOf.get(record.id)
         if (unit && unit !== record.id) carrierGroup.get(unit)!.records.push(record.id)
     }
-    return { records: out, groups: [...groups.values()], floorRows }
+    // A call-authored group keeps its exact execute call (as a native tool-call commit's records
+    // do): one row may hold several executes, and readback must not collapse them (records/read.ts
+    // boundaryAt). Unit members carry their carrier group's call.
+    const executor = new Map<string, string>()
+    for (const group of groups.values())
+        if ("callID" in group.author) for (const id of group.records) executor.set(id, group.author.callID)
+    const stamped = out.map((record) =>
+        executor.has(record.id)
+            ? ({ ...record, meta: { ...(record.meta as object), executor: executor.get(record.id)! } } as CoreRecord)
+            : record,
+    )
+    return { records: stamped, groups: [...groups.values()], floorRows }
 }
 
 /** v1's restart numbering, kept on the rows that exist in v2; ordinals stay frozen inside the
- *  import cut and Core continues after their maximum. */
+ *  import cut and Core continues after their maximum. R-68: a v1 compaction pair is one v2 row,
+ *  addressed by the SUMMARY's v1 number; the marker's number stays unused. */
 function labelsFor(
     packet: V1ImportPacket,
     rows: readonly CoreView["rows"][number][],
     note: (code: string, kind: V1ImportResidual["kind"], count: number, detail: string) => void,
 ): { messageID: SessionMessage.ID; ordinal: number }[] {
     const present = new Set(rows.map((row) => String(row.id)))
-    const kept = packet.labels.filter((label) => present.has(label.messageID))
-    note("labels-without-row", "by-design", packet.labels.length - kept.length,
-        "v1 labels whose message has no v2 row (a native compaction's summary message); their numbers stay unused")
+    const pair = packet.compaction
+    const summary = pair && packet.labels.find((label) => label.messageID === pair.summaryMessageID)
+    const labels = summary && present.has(pair.userMessageID)
+        ? packet.labels.flatMap((label) =>
+              label.messageID === pair.userMessageID ? []
+              : label.messageID === pair.summaryMessageID ? [{ messageID: pair.userMessageID, ordinal: label.ordinal }]
+              : [label])
+        : packet.labels
+    note("compaction-marker-number-unused", "by-design", packet.labels.length - labels.length,
+        "the native compaction's marker and summary are one v2 row addressed by the summary's v1 number; the marker's number stays unused")
+    const kept = labels.filter((label) => present.has(label.messageID))
+    note("labels-without-row", "by-design", labels.length - kept.length,
+        "v1 labels whose message has no v2 row; their numbers stay unused")
     return kept.map((label) => ({ messageID: label.messageID as SessionMessage.ID, ordinal: label.ordinal }))
 }

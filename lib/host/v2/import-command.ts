@@ -64,7 +64,9 @@ export function createIcmImportCommand(options: IcmImportCommandOptions) {
 
 export function formatImportReport(report: IcmImportReport, path: string): string {
     const losses = report.residuals.filter((item) => item.kind === "loss")
-    const designed = report.residuals.filter((item) => item.kind === "by-design")
+    // An older-than-window sidecar is a qualification of the whole conversion, shown first.
+    const bestEffort = report.residuals.find((item) => item.code === "best-effort-older-sidecar")
+    const designed = report.residuals.filter((item) => item.kind === "by-design" && item !== bestEffort)
     const lines: string[] = []
     if (report.status === "refused") {
         lines.push(`v1 import REFUSED (${report.code}): ${report.detail}`, "Nothing was written.")
@@ -83,6 +85,7 @@ export function formatImportReport(report: IcmImportReport, path: string): strin
         )
         if (report.normalized) lines.push(`Core keeps ${report.normalized} record(s)' protected rows shown (normalized).`)
     }
+    if (bestEffort) lines.push(bestEffort.detail)
     lines.push(losses.length ? "RESIDUAL LOSSES (for your decision):" : "Residual losses: none.")
     losses.forEach((item, index) => lines.push(`  ${index + 1}. ${describe(item)}`))
     if (designed.length) {
