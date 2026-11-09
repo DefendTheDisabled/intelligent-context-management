@@ -1,0 +1,79 @@
+[
+  {
+    "id": "LATEFIG-never-uses-own-figure",
+    "file": "lib/host/v2/floor.ts",
+    "from": "    return { ...input, projected: data.figure, target: data.figure }",
+    "to": "    return input",
+    "tests": [
+      "tests/host-v2-floor-late-own-figure.test.ts"
+    ],
+    "pattern": "recovers on ICM's own figure",
+    "expect": "killed"
+  },
+  {
+    "id": "LATEFIG-prepared-not-recorded",
+    "file": "lib/host/v2/floor.ts",
+    "from": "        s.prepared = { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision }",
+    "to": "",
+    "tests": [
+      "tests/host-v2-floor-late-own-figure.test.ts"
+    ],
+    "pattern": "recovers on ICM's own figure",
+    "expect": "killed"
+  },
+  {
+    "id": "LATEFIG-any-attempt",
+    "file": "lib/host/v2/floor.ts",
+    "from": "    if (prepared.assistantMessageID !== data.assistantMessageID || prepared.attempt !== data.attempt || prepared.revision !== data.revision) return input",
+    "to": "    if (prepared.assistantMessageID !== data.assistantMessageID || prepared.revision !== data.revision) return input",
+    "tests": [
+      "tests/host-v2-floor-late-own-figure.test.ts"
+    ],
+    "pattern": "another attempt was prepared",
+    "expect": "killed"
+  },
+  {
+    "id": "LATEFIG-any-revision",
+    "file": "lib/host/v2/floor.ts",
+    "from": "    if (prepared.assistantMessageID !== data.assistantMessageID || prepared.attempt !== data.attempt || prepared.revision !== data.revision) return input",
+    "to": "    if (prepared.assistantMessageID !== data.assistantMessageID || prepared.attempt !== data.attempt) return input",
+    "tests": [
+      "tests/host-v2-floor-late-own-figure.test.ts"
+    ],
+    "pattern": "another revision was prepared",
+    "expect": "killed"
+  },
+  {
+    "id": "LATEFIG-unprepared-admitted",
+    "file": "lib/host/v2/floor.ts",
+    "from": "    if (!data?.counter || !positive(data.figure) || !prepared) return input",
+    "to": "    if (!data?.counter || !positive(data.figure)) return input; if (!prepared) return { ...input, projected: data.figure, target: data.figure }",
+    "tests": [
+      "tests/host-v2-floor-late-own-figure.test.ts"
+    ],
+    "pattern": "nothing was prepared",
+    "expect": "killed"
+  },
+  {
+    "id": "LATEFIG-overrides-provider-counts",
+    "file": "lib/host/v2/floor.ts",
+    "from": "    if (input.mode !== \"late\" || positive(input.projected) || positive(input.target) || input.counts !== undefined) return input",
+    "to": "    if (input.mode !== \"late\" || positive(input.projected) || positive(input.target)) return input",
+    "tests": [
+      "tests/host-v2-floor-late-own-figure.test.ts"
+    ],
+    "pattern": "only a late round with no figure",
+    "expect": "killed"
+  },
+  {
+    "id": "LATEFIG-overrides-core-figure",
+    "file": "lib/host/v2/floor.ts",
+    "from": "    if (input.mode !== \"late\" || positive(input.projected) || positive(input.target) || input.counts !== undefined) return input",
+    "to": "    if (input.mode !== \"late\" || input.counts !== undefined) return input",
+    "tests": [
+      "tests/host-v2-floor-late-own-figure.test.ts"
+    ],
+    "pattern": "only a late round with no figure",
+    "expect": "killed"
+  }
+]
