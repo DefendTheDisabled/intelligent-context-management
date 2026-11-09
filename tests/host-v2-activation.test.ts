@@ -1143,7 +1143,7 @@ test("CP-ctx-080 I12 control: with the seam there is no report and the registere
         await new Promise((done) => setImmediate(done))
         assert.equal(h.warns.includes(INSTRUCTION_REFRESH_ABSENT), false)
         assert.equal(h.toasts.some((body) => body.message === INSTRUCTION_REFRESH_ABSENT), false)
-        // What Core converts for the model (lib/host/v2/tools.ts toolInput), not the zod object alone.
+        // What Core converts for the model: the registered input's own Standard JSON Schema, not Core's converter.
         const schema = h.definitions.get("execute-management").input["~standard"].jsonSchema.input({ target: "draft-2020-12" })
         assert.deepEqual(schema.properties.refreshInstructions, { type: "boolean", description: INSTRUCTION_REFRESH_DESCRIPTION })
         assert.deepEqual(schema.required ?? [], [])
