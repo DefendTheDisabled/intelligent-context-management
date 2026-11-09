@@ -1,21 +1,21 @@
 
 test\acf\context\m3b\m3b-refresh.test.ts:
-304 |     expect(A(1, 0).system.i4b).toBe(true)
-305 |     // Execute reported the refresh in its result (I-5), and twin B made no refresh.
-306 |     expect((walk.A as any).results.some((r: string) => r.startsWith("execute-management:completed") && r.includes("OpenCode refreshed its instruction sources"))).toBe(true)
-307 |     expect((walk.B as any).results.some((r: string) => r.includes("instruction sources"))).toBe(false)
-308 |     // I10: the request after the refresh starts with the current values; the retired update is gone.
-309 |     expect(A(3, 3).system.beta).toBe(true)
+343 |     expect(A(1, 0).system.i4b).toBe(true)
+344 |     // Execute reported the refresh in its result (I-5), and twin B made no refresh.
+345 |     expect((walk.A as any).results.some((r: string) => r.startsWith("execute-management:completed") && r.includes("OpenCode refreshed its instruction sources"))).toBe(true)
+346 |     expect((walk.B as any).results.some((r: string) => r.includes("instruction sources"))).toBe(false)
+347 |     // I10: the request after the refresh starts with the current values; the retired update is gone.
+348 |     expect(A(3, 3).system.beta).toBe(true)
                                       ^
 error: expect(received).toBe(expected)
 
 Expected: true
 Received: false
 
-      at <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\m3b\m3b-refresh.test.ts:309:33)
-(fail) ICM 3.x M3b native refresh walk (opt-in) [2496.36ms]
+      at <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\m3b\m3b-refresh.test.ts:348:33)
+(fail) ICM 3.x M3b native refresh walk (opt-in) [4860.54ms]
 
  0 pass
  1 fail
  10 expect() calls
-Ran 1 test across 1 file. [3.84s]
+Ran 1 test across 1 file. [8.61s]

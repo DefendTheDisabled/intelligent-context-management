@@ -1,4 +1,6 @@
 // Author: Partner-Opus (ses_e4fcdacdcffeop9nbUETrGha9P) 2026-11-08T20:04-06:00
+// Edited by: Partner-Opus 2026-11-08T21:30-06:00 — review F-1/F-2: provider counts in the selected currency, a
+// markup-heavy start copy, figure assertions; a controlled date change through Effect's Clock, exact start and date lines.
 // M3b native walk: CP-ctx-080 I10 (refresh through ICM's execute-management on a real host), I6 as re-scoped
 // for the port (numbering and pricing follow Core's retirement), I9 as re-scoped (the refresh writes no ICM
 // state), and I11/I12 on the real request. Derived from the A4 harness (testing/icm3-a4/core/a4-icm.test.ts):
@@ -14,7 +16,7 @@ import { Database as NativeDatabase } from "bun:sqlite"
 import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { Effect, Layer, Schema } from "effect"
+import { Clock, Effect, Layer, Schema } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
@@ -46,12 +48,17 @@ const stringify = JSON.stringify
 const CONTEXT = 1_000_000
 const KEY = "deploy-target"
 const VALUES = ["M3B-ALPHA-VALUE", "M3B-BETA-VALUE", "M3B-GAMMA-VALUE"] as const
+// I13: a markup-heavy instruction value; each update changes only its marker, so the start copy is the heavy part.
+const markup = (marker: string) => ["<deployment>",
+  ...Array.from({ length: 30 }, (_, n) => `  <rule id="r${n}" scope="project" priority="${n % 3}"><![CDATA[keep {"path":"lib/${n}.ts","mode":"strict"} & <escape/>]]></rule>`),
+  `  <target>${marker}</target>`, "</deployment>"].join("\n")
+const DAY = 86_400_000
 const UPDATE = "changed and supersedes the previous value"
 // CP-ctx-080 I-4b and the start of I-4a, exactly as ICM ships them.
 const I4B = "consider `refreshInstructions` on `execute-management`"
 const I4A = "Optional. Consider true when instruction updates have accumulated in your context."
 
-type Request = { session: string; twin: string; turn: number; step: number; bytes: number; body: any; usage: number; figure?: number }
+type Request = { session: string; twin: string; turn: number; step: number; bytes: number; body: any; usage: number; counted: number; figure?: number }
 type Twin = { name: "A" | "B"; refresh: boolean; id?: Session.ID; script: Array<(body: any) => { name: string; input: unknown }[]>
   turn: number; step: number; high: boolean; snapshots: Record<string, unknown> }
 
@@ -107,7 +114,25 @@ test.skipIf(!enabled)("ICM 3.x M3b native refresh walk (opt-in)", async () => {
   const byID = new Map<string, Twin>()
   const requests: Request[] = []
   const side: string[] = []
-  const figures: { session: string; figure: unknown }[] = []
+  const figures: { session: string; figure: unknown; turn?: number; step?: number }[] = []
+  // I13's independent amount: the provider reports each request's input as the selected Claude profile counts the
+  // whole serialized request, loaded from the packet's own export rather than through ICM's projection.
+  const packetModule = await import(pathToFileURL(path.join(env.M3B_PACKET!, "server.js")).href)
+  const currency = await packetModule.loadClaudeUtokV5OpusCounter() as { profileId: string; count(text: string): number }
+  // F-2: Core's date source reads Effect's Clock; this clock moves a day forward before turn 2, so a date row exists
+  // before the refresh. Timers and monotonic time stay real.
+  const real = Clock.Clock.defaultValue()
+  let shift = 0
+  const clock: Clock.Clock = {
+    currentTimeMillisUnsafe: () => real.currentTimeMillisUnsafe() + shift,
+    currentTimeMillis: Effect.sync(() => real.currentTimeMillisUnsafe() + shift),
+    currentTimeNanosUnsafe: () => real.currentTimeNanosUnsafe() + BigInt(shift) * 1_000_000n,
+    currentTimeNanos: Effect.sync(() => real.currentTimeNanosUnsafe() + BigInt(shift) * 1_000_000n),
+    monotonicTimeNanosUnsafe: () => real.monotonicTimeNanosUnsafe(),
+    monotonicTimeNanos: real.monotonicTimeNanos,
+    sleep: (duration) => real.sleep(duration),
+  }
+  const D0 = new Date(real.currentTimeMillisUnsafe()).toDateString(), D1 = new Date(real.currentTimeMillisUnsafe() + DAY).toDateString()
   const atRefresh: ReturnType<typeof snapshotState>[] = []
   let native: NativeDatabase | undefined
   const native2 = () => native ?? (native = new NativeDatabase(filename))
@@ -126,8 +151,9 @@ test.skipIf(!enabled)("ICM 3.x M3b native refresh walk (opt-in)", async () => {
       side.push(`${id}:${bytes}`)
       return HttpClientResponse.fromWeb(request, new Response(sse({ tools: [], usage: 10, id: `side${side.length}` }), { headers: { "content-type": "text/event-stream" } }))
     }
-    const usage = twin.high ? Math.round(CONTEXT * 0.92) : Math.round(bytes / 4)
-    const record: Request = { session: id, twin: twin.name, turn: twin.turn, step: twin.step, bytes, body, usage }
+    const counted = currency.count(new TextDecoder().decode(request.body.body))
+    const usage = twin.high ? Math.round(CONTEXT * 0.92) : counted
+    const record: Request = { session: id, twin: twin.name, turn: twin.turn, step: twin.step, bytes, body, usage, counted }
     requests.push(record)
     // I9: ICM's own durable state when the request after execute-management reaches the provider.
     if (native && twin.turn === 3 && twin.step === 3) twin.snapshots.afterExecute = snapshotState(native, id)
@@ -180,7 +206,8 @@ test.skipIf(!enabled)("ICM 3.x M3b native refresh walk (opt-in)", async () => {
         if (key === "context" && value && typeof value === "object") return new Proxy(value as object, { get: (c, k, r) => k !== "register" ? Reflect.get(c, k, r)
           : (input: { hooks?: Record<string, Function> }) => (Reflect.get(c, k, r) as Function).call(c, { ...input, hooks: { ...input.hooks,
             project: async (...args: unknown[]) => { const result = await input.hooks!.project!(...args)
-              figures.push({ session: (args[0] as { sessionID?: string })?.sessionID ?? "?", figure: (result as { figure?: unknown })?.figure }); return result } } }) })
+              const session = (args[0] as { sessionID?: string })?.sessionID ?? "?", twin = byID.get(session)
+              figures.push({ session, figure: (result as { figure?: unknown })?.figure, turn: twin?.turn, step: twin?.step }); return result } } }) })
         return value
       } })
       const definition = PluginPromise.fromPromise({ ...icm, setup: (ctx: unknown) => icm.setup(hide(ctx as Record<string, unknown>)) } as never)
@@ -222,25 +249,31 @@ test.skipIf(!enabled)("ICM 3.x M3b native refresh walk (opt-in)", async () => {
       }
 
       for (const twin of twins) {
+        shift = 0
         // Turn 1: baseline alpha; five scripted reads, then end.
-        yield* put(twin, VALUES[0])
+        yield* put(twin, markup(VALUES[0]))
         for (let n = 0; n < 5; n++) twin.script.push(() => [{ name: "walkread", input: { kb: 4 } }])
         twin.script.push(() => [])
         yield* drive(twin, payload(600, "M3b turn 1"))
-        // Turn 2: beta arrives as one instruction update row.
-        yield* put(twin, VALUES[1])
+        // Turn 2: a day later, beta arrives as one instruction update row, beside Core's own date row.
+        // Calibration control (M3B_PLANT=no-date-change): without the next day, no date row exists; the walk must fail.
+        shift = env.M3B_PLANT === "no-date-change" ? 0 : DAY
+        yield* put(twin, markup(VALUES[1]))
         twin.script.push(() => [])
         yield* drive(twin, payload(400, "M3b turn 2"))
         // Turn 3: a high reading opens the capacity phase; prune two turn-1 reads; execute; then the next request.
+        // Only the first response reports the high reading, which opens the phase. From the prune response on the
+        // provider counts each request, so the readings and the held post-management count that price the request
+        // after the refresh are real pre-refresh amounts in the selected currency (I13).
         twin.high = true
-        twin.script.push(() => [{ name: "walkread", input: { kb: 1 } }])
+        twin.script.push(() => { twin.high = false; return [{ name: "walkread", input: { kb: 1 } }] })
         twin.script.push(() => [{ name: "prune", input: { ids: [refOf(twin, 0), refOf(twin, 1)] } }])
-        twin.script.push(() => { twin.high = false; // B asks for no refresh with the same argument, so both calls have the same size.
-          return [{ name: "execute-management", input: { refreshInstructions: twin.refresh } }] })
+        // B asks for no refresh with the same argument, so both calls have the same size.
+        twin.script.push(() => [{ name: "execute-management", input: { refreshInstructions: twin.refresh } }])
         twin.script.push(() => [])
         yield* drive(twin, payload(400, "M3b turn 3"))
         // Turn 4: gamma arrives after the refresh.
-        yield* put(twin, VALUES[2])
+        yield* put(twin, markup(VALUES[2]))
         twin.script.push(() => [])
         yield* drive(twin, payload(400, "M3b turn 4"))
       }
@@ -254,17 +287,21 @@ test.skipIf(!enabled)("ICM 3.x M3b native refresh walk (opt-in)", async () => {
         twin.snapshots.results = results
         twin.snapshots.final = snapshotState(native!, twin.id!)
       }
-    }).pipe(Effect.scoped, Effect.provide(graph), Effect.runPromise)
+    }).pipe(Effect.scoped, Effect.provide(graph), Effect.provideService(Clock.Clock, clock), Effect.runPromise)
   } finally {
     globalThis.fetch = originalFetch
   }
 
   // ---------- observations ----------
   const at = (twin: string, turn: number, step: number) => requests.find((r) => r.twin === twin && r.turn === turn && r.step === step)
+  const figureOf = (r: Request | undefined) => r && figures.find((f) => f.session === r.session && f.turn === r.turn && f.step === r.step)?.figure as number | undefined
   const view = (r: Request | undefined) => r && ({
-    turn: r.turn, step: r.step, bytes: r.bytes, usage: r.usage,
+    turn: r.turn, step: r.step, bytes: r.bytes, usage: r.usage, counted: r.counted, figure: figureOf(r),
     system: { alpha: systemText(r.body).includes(VALUES[0]), beta: systemText(r.body).includes(VALUES[1]), gamma: systemText(r.body).includes(VALUES[2]),
-      i4b: systemText(r.body).includes(I4B), startLine: /conversation start|started/i.test(systemText(r.body)) },
+      i4b: systemText(r.body).includes(I4B),
+      // F-2: the exact start line(s) and date rows the request carries.
+      started: [...systemText(r.body).matchAll(/Session started: ([^\n"\\<]+)/g)].map((m) => m[1].trim()) },
+    dateRows: [...messagesText(r.body).matchAll(/Date is now: ([A-Z][a-z]{2} [A-Z][a-z]{2} \d{2} \d{4})/g)].map((m) => m[1]),
     updates: count(messagesText(r.body), UPDATE),
     updateValues: VALUES.filter((v) => messagesText(r.body).includes(v)),
     labels: labels(r.body),
@@ -282,10 +319,12 @@ test.skipIf(!enabled)("ICM 3.x M3b native refresh walk (opt-in)", async () => {
       results: twin.snapshots.results,
       afterExecute: twin.snapshots.afterExecute,
       final: twin.snapshots.final,
-      figures: figures.filter((f) => f.session === twin.id).map((f) => f.figure),
+      figures: figures.filter((f) => f.session === twin.id).map((f) => ({ turn: f.turn, step: f.step, figure: f.figure })),
     }
   }
   out.walk = walk
+  out.dates = { D0, D1 }
+  out.currency = currency.profileId
   out.sideRequests = side.length
   writeFileSync(path.join(root, `result-${arm}.json`), stringify(out, null, 2))
 
@@ -316,6 +355,35 @@ test.skipIf(!enabled)("ICM 3.x M3b native refresh walk (opt-in)", async () => {
     expect(A(4, 0).updateValues).toEqual([VALUES[2]])
     expect(A(4, 0).system.beta).toBe(true)
     expect(B(4, 0).updates).toBe(2)
+    // I10's date clauses (review F-2): Core's date row for the next day exists before the refresh; afterwards the
+    // start line is still the conversation's real start, and that date row is still sent, once, in both twins.
+    expect(D1).not.toBe(D0)
+    expect(A(1, 0).system.started).toEqual([D0])
+    expect(A(1, 0).dateRows).toEqual([])
+    for (const v of [A(2, 0), A(3, 2), A(3, 3), A(4, 0), B(3, 3), B(4, 0)]) {
+      expect(v.system.started).toEqual([D0])
+      expect(v.dateRows).toEqual([D1])
+    }
+    // I13 (review F-1): the provider's figure for each request is the selected profile's count of the whole
+    // serialized request, the profile ICM selects for this route. The request after the refresh is priced from the
+    // pre-refresh reading, so ICM's figure must not fall below what was sent and the refresh must earn no credit.
+    expect(currency.profileId).toBe("claudeUtokV5Opus")
+    const line = currency.count("OpenCode refreshed its instruction sources; your next request carries the current copy.")
+    const shrink = B(3, 3).counted - A(3, 3).counted
+    // The assembled request shrank: the retired update row (a markup-heavy value) left it; the start copy gained a marker.
+    expect(shrink).toBeGreaterThan(currency.count(markup(VALUES[1])) / 2)
+    // The twins' requests differ before the refresh only by their scripted call IDs ("a" against "b"), which
+    // tokenize differently: measured on the identical execute request, that is the comparison's noise.
+    const noise = Math.abs(A(3, 2).counted - B(3, 2).counted)
+    expect(noise).toBeLessThan(shrink / 20)
+    // No credit: A's figure is B's plus A's own result line, within the noise. A credit for the retired row would
+    // lower it by about the shrink, twenty times the noise.
+    expect(A(3, 3).figure! - B(3, 3).figure!).toBeGreaterThanOrEqual(-noise)
+    expect(A(3, 3).figure! - B(3, 3).figure!).toBeLessThanOrEqual(line + noise)
+    // Never below the request as assembled, in its currency.
+    expect(A(3, 3).figure!).toBeGreaterThanOrEqual(A(3, 3).counted)
+    // The next reading prices the refreshed request: A's figure then falls by the shrink.
+    expect(Math.abs((B(4, 0).figure! - A(4, 0).figure!) - shrink)).toBeLessThanOrEqual(2)
     // I6: numbering is unchanged across the refresh (the retired row was never numbered), and pricing follows
     // the smaller request through the next reading rather than an optimistic credit.
     expect(A(3, 3).labels.slice(0, A(3, 2).labels.length)).toEqual(A(3, 2).labels)
@@ -329,9 +397,10 @@ test.skipIf(!enabled)("ICM 3.x M3b native refresh walk (opt-in)", async () => {
     expect(a.session.revision).toBe(b.session.revision + 1)
     expect(a.commits.length).toBe(b.commits.length)
     // The accumulation anchor is the count at A's and B's own execute commits, which include each call's own input
-    // ({"refreshInstructions":true} against false): compared within a few tokens, and unchanged by A's refresh.
+    // ({"refreshInstructions":true} against false) and each twin's own pre-refresh reading: compared within that
+    // reading's difference and a few tokens, and exactly unchanged by A's refresh.
     const anchor = (s: any) => s.session.state.accumulationAnchor as number
-    expect(Math.abs(anchor(a) - anchor(b))).toBeLessThanOrEqual(8)
+    expect(Math.abs(anchor(a) - anchor(b))).toBeLessThanOrEqual(Math.abs(A(3, 2).counted - B(3, 2).counted) + 8)
     const unanchored = (s: any) => normalize({ ...s, session: { ...s.session, state: { ...s.session.state, accumulationAnchor: 0 } } }, twins)
     expect(unanchored(a)).toEqual(unanchored(b))
     expect(atRefresh).toHaveLength(1)

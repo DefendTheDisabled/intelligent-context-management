@@ -1,7 +1,7 @@
 # Author: Partner-Opus (ses_e4fcdacdcffeop9nbUETrGha9P) 2026-11-08T20:04-06:00
 # M3b native refresh walk launcher (pattern from testing/icm3-a4/run-a4.ps1): constructed environment, private
 # XDG, exact cached Bun, loopback-only fake provider inside the child. Functional, not a timing run. No credentials.
-param([ValidateSet('seam','absent')][string]$Arm = 'seam', [switch]$Rebuild, [ValidateSet('','lying-seam')][string]$Plant = '')
+param([ValidateSet('seam','absent')][string]$Arm = 'seam', [switch]$Rebuild, [ValidateSet('','lying-seam','no-date-change')][string]$Plant = '')
 $ErrorActionPreference = 'Stop'
 $venue = 'C:\ai-work\testing\_test-runs\icm3-a4-main'
 $root = "$venue\m3b"

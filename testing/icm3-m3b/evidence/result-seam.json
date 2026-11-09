@@ -9,15 +9,20 @@
         {
           "turn": 1,
           "step": 0,
-          "bytes": 34747,
-          "usage": 8687,
+          "bytes": 38795,
+          "usage": 13630,
+          "counted": 13630,
+          "figure": 11596,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [],
           "updates": 0,
           "updateValues": [],
           "labels": [
@@ -57,15 +62,20 @@
         {
           "turn": 1,
           "step": 1,
-          "bytes": 39112,
-          "usage": 9778,
+          "bytes": 43160,
+          "usage": 15039,
+          "counted": 15039,
+          "figure": 15006,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [],
           "updates": 0,
           "updateValues": [],
           "labels": [
@@ -106,15 +116,20 @@
         {
           "turn": 1,
           "step": 2,
-          "bytes": 43477,
-          "usage": 10869,
+          "bytes": 47525,
+          "usage": 16448,
+          "counted": 16448,
+          "figure": 16415,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [],
           "updates": 0,
           "updateValues": [],
           "labels": [
@@ -156,15 +171,20 @@
         {
           "turn": 1,
           "step": 3,
-          "bytes": 47842,
-          "usage": 11961,
+          "bytes": 51890,
+          "usage": 17857,
+          "counted": 17857,
+          "figure": 17824,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [],
           "updates": 0,
           "updateValues": [],
           "labels": [
@@ -207,15 +227,20 @@
         {
           "turn": 1,
           "step": 4,
-          "bytes": 52207,
-          "usage": 13052,
+          "bytes": 56255,
+          "usage": 19266,
+          "counted": 19266,
+          "figure": 19233,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [],
           "updates": 0,
           "updateValues": [],
           "labels": [
@@ -259,15 +284,20 @@
         {
           "turn": 1,
           "step": 5,
-          "bytes": 56572,
-          "usage": 14143,
+          "bytes": 60620,
+          "usage": 20675,
+          "counted": 20675,
+          "figure": 20642,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [],
           "updates": 0,
           "updateValues": [],
           "labels": [
@@ -312,15 +342,22 @@
         {
           "turn": 2,
           "step": 0,
-          "bytes": 57398,
-          "usage": 14350,
+          "bytes": 65578,
+          "usage": 23494,
+          "counted": 23494,
+          "figure": 22809,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
           "updates": 1,
           "updateValues": [
             "M3B-BETA-VALUE"
@@ -369,15 +406,22 @@
         {
           "turn": 3,
           "step": 0,
-          "bytes": 58029,
+          "bytes": 66209,
           "usage": 920000,
+          "counted": 23740,
+          "figure": 23674,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
           "updates": 1,
           "updateValues": [
             "M3B-BETA-VALUE"
@@ -428,15 +472,22 @@
         {
           "turn": 3,
           "step": 1,
-          "bytes": 59322,
-          "usage": 920000,
+          "bytes": 67502,
+          "usage": 24198,
+          "counted": 24198,
+          "figure": 920425,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
           "updates": 1,
           "updateValues": [
             "M3B-BETA-VALUE"
@@ -488,15 +539,22 @@
         {
           "turn": 3,
           "step": 2,
-          "bytes": 62071,
-          "usage": 920000,
+          "bytes": 70251,
+          "usage": 25221,
+          "counted": 25221,
+          "figure": 25138,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
           "updates": 1,
           "updateValues": [
             "M3B-BETA-VALUE"
@@ -550,15 +608,22 @@
         {
           "turn": 3,
           "step": 3,
-          "bytes": 54204,
-          "usage": 13551,
+          "bytes": 58544,
+          "usage": 20468,
+          "counted": 20468,
+          "figure": 22870,
           "system": {
             "alpha": false,
             "beta": true,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
           "updates": 0,
           "updateValues": [],
           "labels": [
@@ -575,7 +640,8 @@
             "msg0010",
             "msg0011",
             "msg0012",
-            "msg0013"
+            "msg0013",
+            "msg0014"
           ],
           "execArgs": [
             "continuity",
@@ -611,15 +677,22 @@
         {
           "turn": 4,
           "step": 0,
-          "bytes": 56728,
-          "usage": 14182,
+          "bytes": 63795,
+          "usage": 23420,
+          "counted": 23420,
+          "figure": 22720,
           "system": {
             "alpha": false,
             "beta": true,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
           "updates": 1,
           "updateValues": [
             "M3B-GAMMA-VALUE"
@@ -641,7 +714,8 @@
             "msg0013",
             "msg0014",
             "msg0015",
-            "msg0016"
+            "msg0016",
+            "msg0017"
           ],
           "execArgs": [
             "continuity",
@@ -681,17 +755,17 @@
       ],
       "afterExecute": {
         "session": {
-          "revision": 100,
+          "revision": 103,
           "state_version": 1,
           "state": {
             "schema": "icm.v2.state/1",
             "activated": true,
             "checkpointEpoch": 0,
-            "managementCycleCount": 0,
-            "capacityManagementOccurred": true,
+            "managementCycleCount": 1,
+            "capacityManagementOccurred": false,
             "resetCount": 0,
             "initManagementUsedThisEpoch": false,
-            "resetNoticeShown": true,
+            "resetNoticeShown": false,
             "stats": {
               "manageTokenCounter": 0,
               "totalManageTokens": 2516,
@@ -699,20 +773,20 @@
             },
             "initControlRecord": null,
             "blockLabelHighWater": 0,
-            "accumulationAnchor": 918383,
+            "accumulationAnchor": 22581,
             "compactionProcessedSeq": null,
-            "writerSessionID": "ses_e41d438d6ffeLx1vy9zDXAVqga",
+            "writerSessionID": "ses_e41a4be93ffeVBMqnmO0hLxsxa",
             "normalizationsAdoptedThrough": 0,
             "labelTemplateBase": 4,
             "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
             "readingBinding": {
               "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
               "binding": {
-                "sessionId": "ses_e41d438d6ffeLx1vy9zDXAVqga",
+                "sessionId": "ses_e41a4be93ffeVBMqnmO0hLxsxa",
                 "reading": {
-                  "messageId": "msg_1be2bcdc5001dZQj1lvWuh6Y8W",
-                  "timeCreated": 1794191904228,
-                  "stepFinishPartId": "msg_1be2bcdc5001dZQj1lvWuh6Y8W#usage"
+                  "messageId": "msg_1be5b4a8a001O8YlfEAdoui1z2",
+                  "timeCreated": 1794281416382,
+                  "stepFinishPartId": "msg_1be5b4a8a001O8YlfEAdoui1z2#usage"
                 },
                 "identity": {
                   "providerId": "anthropic",
@@ -741,19 +815,19 @@
             "normalized": "[]"
           },
           {
-            "revision": 77,
+            "revision": 78,
             "author_kind": "preparation",
             "delta_stale": 0,
             "normalized": "[]"
           },
           {
-            "revision": 95,
+            "revision": 97,
             "author_kind": "tool-call",
             "delta_stale": 0,
             "normalized": "[]"
           },
           {
-            "revision": 100,
+            "revision": 103,
             "author_kind": "preparation",
             "delta_stale": 0,
             "normalized": "[]"
@@ -772,17 +846,17 @@
       },
       "final": {
         "session": {
-          "revision": 111,
+          "revision": 103,
           "state_version": 1,
           "state": {
             "schema": "icm.v2.state/1",
             "activated": true,
             "checkpointEpoch": 0,
             "managementCycleCount": 1,
-            "capacityManagementOccurred": true,
+            "capacityManagementOccurred": false,
             "resetCount": 0,
             "initManagementUsedThisEpoch": false,
-            "resetNoticeShown": true,
+            "resetNoticeShown": false,
             "stats": {
               "manageTokenCounter": 0,
               "totalManageTokens": 2516,
@@ -790,20 +864,20 @@
             },
             "initControlRecord": null,
             "blockLabelHighWater": 0,
-            "accumulationAnchor": 918383,
+            "accumulationAnchor": 22581,
             "compactionProcessedSeq": null,
-            "writerSessionID": "ses_e41d438d6ffeLx1vy9zDXAVqga",
+            "writerSessionID": "ses_e41a4be93ffeVBMqnmO0hLxsxa",
             "normalizationsAdoptedThrough": 0,
             "labelTemplateBase": 4,
             "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
             "readingBinding": {
               "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
               "binding": {
-                "sessionId": "ses_e41d438d6ffeLx1vy9zDXAVqga",
+                "sessionId": "ses_e41a4be93ffeVBMqnmO0hLxsxa",
                 "reading": {
-                  "messageId": "msg_1be2bcdc5001dZQj1lvWuh6Y8W",
-                  "timeCreated": 1794191904228,
-                  "stepFinishPartId": "msg_1be2bcdc5001dZQj1lvWuh6Y8W#usage"
+                  "messageId": "msg_1be5b4a8a001O8YlfEAdoui1z2",
+                  "timeCreated": 1794281416382,
+                  "stepFinishPartId": "msg_1be5b4a8a001O8YlfEAdoui1z2#usage"
                 },
                 "identity": {
                   "providerId": "anthropic",
@@ -832,25 +906,19 @@
             "normalized": "[]"
           },
           {
-            "revision": 77,
+            "revision": 78,
             "author_kind": "preparation",
             "delta_stale": 0,
             "normalized": "[]"
           },
           {
-            "revision": 95,
+            "revision": 97,
             "author_kind": "tool-call",
             "delta_stale": 0,
             "normalized": "[]"
           },
           {
-            "revision": 100,
-            "author_kind": "preparation",
-            "delta_stale": 0,
-            "normalized": "[]"
-          },
-          {
-            "revision": 111,
+            "revision": 103,
             "author_kind": "preparation",
             "delta_stale": 0,
             "normalized": "[]"
@@ -868,18 +936,66 @@
         ]
       },
       "figures": [
-        9916,
-        10080,
-        11154,
-        12245,
-        13337,
-        14428,
-        14377,
-        14530,
-        920425,
-        920940,
-        918528,
-        14339
+        {
+          "turn": 1,
+          "step": 0,
+          "figure": 11596
+        },
+        {
+          "turn": 1,
+          "step": 1,
+          "figure": 15006
+        },
+        {
+          "turn": 1,
+          "step": 2,
+          "figure": 16415
+        },
+        {
+          "turn": 1,
+          "step": 3,
+          "figure": 17824
+        },
+        {
+          "turn": 1,
+          "step": 4,
+          "figure": 19233
+        },
+        {
+          "turn": 1,
+          "step": 5,
+          "figure": 20642
+        },
+        {
+          "turn": 2,
+          "step": 0,
+          "figure": 22809
+        },
+        {
+          "turn": 3,
+          "step": 0,
+          "figure": 23674
+        },
+        {
+          "turn": 3,
+          "step": 1,
+          "figure": 920425
+        },
+        {
+          "turn": 3,
+          "step": 2,
+          "figure": 25138
+        },
+        {
+          "turn": 3,
+          "step": 3,
+          "figure": 22870
+        },
+        {
+          "turn": 4,
+          "step": 0,
+          "figure": 22720
+        }
       ]
     },
     "B": {
@@ -888,15 +1004,20 @@
         {
           "turn": 1,
           "step": 0,
-          "bytes": 34747,
-          "usage": 8687,
+          "bytes": 38795,
+          "usage": 13630,
+          "counted": 13630,
+          "figure": 11596,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [],
           "updates": 0,
           "updateValues": [],
           "labels": [
@@ -936,15 +1057,20 @@
         {
           "turn": 1,
           "step": 1,
-          "bytes": 39112,
-          "usage": 9778,
+          "bytes": 43160,
+          "usage": 15042,
+          "counted": 15042,
+          "figure": 15006,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [],
           "updates": 0,
           "updateValues": [],
           "labels": [
@@ -985,15 +1111,20 @@
         {
           "turn": 1,
           "step": 2,
-          "bytes": 43477,
-          "usage": 10869,
+          "bytes": 47525,
+          "usage": 16454,
+          "counted": 16454,
+          "figure": 16418,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [],
           "updates": 0,
           "updateValues": [],
           "labels": [
@@ -1035,15 +1166,20 @@
         {
           "turn": 1,
           "step": 3,
-          "bytes": 47842,
-          "usage": 11961,
+          "bytes": 51890,
+          "usage": 17866,
+          "counted": 17866,
+          "figure": 17830,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [],
           "updates": 0,
           "updateValues": [],
           "labels": [
@@ -1086,15 +1222,20 @@
         {
           "turn": 1,
           "step": 4,
-          "bytes": 52207,
-          "usage": 13052,
+          "bytes": 56255,
+          "usage": 19278,
+          "counted": 19278,
+          "figure": 19242,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [],
           "updates": 0,
           "updateValues": [],
           "labels": [
@@ -1138,15 +1279,20 @@
         {
           "turn": 1,
           "step": 5,
-          "bytes": 56572,
-          "usage": 14143,
+          "bytes": 60620,
+          "usage": 20690,
+          "counted": 20690,
+          "figure": 20654,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [],
           "updates": 0,
           "updateValues": [],
           "labels": [
@@ -1191,15 +1337,22 @@
         {
           "turn": 2,
           "step": 0,
-          "bytes": 57398,
-          "usage": 14350,
+          "bytes": 65578,
+          "usage": 23510,
+          "counted": 23510,
+          "figure": 22824,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
           "updates": 1,
           "updateValues": [
             "M3B-BETA-VALUE"
@@ -1248,15 +1401,22 @@
         {
           "turn": 3,
           "step": 0,
-          "bytes": 58029,
+          "bytes": 66209,
           "usage": 920000,
+          "counted": 23757,
+          "figure": 23690,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
           "updates": 1,
           "updateValues": [
             "M3B-BETA-VALUE"
@@ -1307,15 +1467,22 @@
         {
           "turn": 3,
           "step": 1,
-          "bytes": 59322,
-          "usage": 920000,
+          "bytes": 67502,
+          "usage": 24218,
+          "counted": 24218,
+          "figure": 920425,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
           "updates": 1,
           "updateValues": [
             "M3B-BETA-VALUE"
@@ -1367,15 +1534,22 @@
         {
           "turn": 3,
           "step": 2,
-          "bytes": 62071,
-          "usage": 920000,
+          "bytes": 70251,
+          "usage": 25246,
+          "counted": 25246,
+          "figure": 25160,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
           "updates": 1,
           "updateValues": [
             "M3B-BETA-VALUE"
@@ -1429,15 +1603,22 @@
         {
           "turn": 3,
           "step": 3,
-          "bytes": 54310,
-          "usage": 13578,
+          "bytes": 62698,
+          "usage": 23001,
+          "counted": 23001,
+          "figure": 22866,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
           "updates": 1,
           "updateValues": [
             "M3B-BETA-VALUE"
@@ -1456,7 +1637,8 @@
             "msg0010",
             "msg0011",
             "msg0012",
-            "msg0013"
+            "msg0013",
+            "msg0014"
           ],
           "execArgs": [
             "continuity",
@@ -1492,15 +1674,22 @@
         {
           "turn": 4,
           "step": 0,
-          "bytes": 56834,
-          "usage": 14209,
+          "bytes": 67949,
+          "usage": 25954,
+          "counted": 25954,
+          "figure": 25253,
           "system": {
             "alpha": true,
             "beta": false,
             "gamma": false,
             "i4b": true,
-            "startLine": true
+            "started": [
+              "Mon Nov 09 2026"
+            ]
           },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
           "updates": 2,
           "updateValues": [
             "M3B-BETA-VALUE",
@@ -1523,7 +1712,8 @@
             "msg0013",
             "msg0014",
             "msg0015",
-            "msg0016"
+            "msg0016",
+            "msg0017"
           ],
           "execArgs": [
             "continuity",
@@ -1563,17 +1753,17 @@
       ],
       "afterExecute": {
         "session": {
-          "revision": 99,
+          "revision": 102,
           "state_version": 1,
           "state": {
             "schema": "icm.v2.state/1",
             "activated": true,
             "checkpointEpoch": 0,
-            "managementCycleCount": 0,
-            "capacityManagementOccurred": true,
+            "managementCycleCount": 1,
+            "capacityManagementOccurred": false,
             "resetCount": 0,
             "initManagementUsedThisEpoch": false,
-            "resetNoticeShown": true,
+            "resetNoticeShown": false,
             "stats": {
               "manageTokenCounter": 0,
               "totalManageTokens": 2516,
@@ -1581,20 +1771,20 @@
             },
             "initControlRecord": null,
             "blockLabelHighWater": 0,
-            "accumulationAnchor": 918386,
+            "accumulationAnchor": 22604,
             "compactionProcessedSeq": null,
-            "writerSessionID": "ses_e41d438bbffeKYcNVzLbcXHzrv",
+            "writerSessionID": "ses_e41a4be46ffehbj11H1mRw5AYo",
             "normalizationsAdoptedThrough": 0,
             "labelTemplateBase": 4,
             "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
             "readingBinding": {
               "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
               "binding": {
-                "sessionId": "ses_e41d438bbffeKYcNVzLbcXHzrv",
+                "sessionId": "ses_e41a4be46ffehbj11H1mRw5AYo",
                 "reading": {
-                  "messageId": "msg_1be2bd049001HPJq3SYHZraK9G",
-                  "timeCreated": 1794191904860,
-                  "stepFinishPartId": "msg_1be2bd049001HPJq3SYHZraK9G#usage"
+                  "messageId": "msg_1be5b53fa001JDV3iQyW1mS8Vn",
+                  "timeCreated": 1794281418766,
+                  "stepFinishPartId": "msg_1be5b53fa001JDV3iQyW1mS8Vn#usage"
                 },
                 "identity": {
                   "providerId": "anthropic",
@@ -1623,19 +1813,19 @@
             "normalized": "[]"
           },
           {
-            "revision": 77,
+            "revision": 78,
             "author_kind": "preparation",
             "delta_stale": 0,
             "normalized": "[]"
           },
           {
-            "revision": 95,
+            "revision": 97,
             "author_kind": "tool-call",
             "delta_stale": 0,
             "normalized": "[]"
           },
           {
-            "revision": 99,
+            "revision": 102,
             "author_kind": "preparation",
             "delta_stale": 0,
             "normalized": "[]"
@@ -1654,17 +1844,17 @@
       },
       "final": {
         "session": {
-          "revision": 110,
+          "revision": 102,
           "state_version": 1,
           "state": {
             "schema": "icm.v2.state/1",
             "activated": true,
             "checkpointEpoch": 0,
             "managementCycleCount": 1,
-            "capacityManagementOccurred": true,
+            "capacityManagementOccurred": false,
             "resetCount": 0,
             "initManagementUsedThisEpoch": false,
-            "resetNoticeShown": true,
+            "resetNoticeShown": false,
             "stats": {
               "manageTokenCounter": 0,
               "totalManageTokens": 2516,
@@ -1672,20 +1862,20 @@
             },
             "initControlRecord": null,
             "blockLabelHighWater": 0,
-            "accumulationAnchor": 918386,
+            "accumulationAnchor": 22604,
             "compactionProcessedSeq": null,
-            "writerSessionID": "ses_e41d438bbffeKYcNVzLbcXHzrv",
+            "writerSessionID": "ses_e41a4be46ffehbj11H1mRw5AYo",
             "normalizationsAdoptedThrough": 0,
             "labelTemplateBase": 4,
             "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
             "readingBinding": {
               "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
               "binding": {
-                "sessionId": "ses_e41d438bbffeKYcNVzLbcXHzrv",
+                "sessionId": "ses_e41a4be46ffehbj11H1mRw5AYo",
                 "reading": {
-                  "messageId": "msg_1be2bd049001HPJq3SYHZraK9G",
-                  "timeCreated": 1794191904860,
-                  "stepFinishPartId": "msg_1be2bd049001HPJq3SYHZraK9G#usage"
+                  "messageId": "msg_1be5b53fa001JDV3iQyW1mS8Vn",
+                  "timeCreated": 1794281418766,
+                  "stepFinishPartId": "msg_1be5b53fa001JDV3iQyW1mS8Vn#usage"
                 },
                 "identity": {
                   "providerId": "anthropic",
@@ -1714,25 +1904,19 @@
             "normalized": "[]"
           },
           {
-            "revision": 77,
+            "revision": 78,
             "author_kind": "preparation",
             "delta_stale": 0,
             "normalized": "[]"
           },
           {
-            "revision": 95,
+            "revision": 97,
             "author_kind": "tool-call",
             "delta_stale": 0,
             "normalized": "[]"
           },
           {
-            "revision": 99,
-            "author_kind": "preparation",
-            "delta_stale": 0,
-            "normalized": "[]"
-          },
-          {
-            "revision": 110,
+            "revision": 102,
             "author_kind": "preparation",
             "delta_stale": 0,
             "normalized": "[]"
@@ -1750,34 +1934,87 @@
         ]
       },
       "figures": [
-        9916,
-        10063,
-        11154,
-        12245,
-        13337,
-        14428,
-        14377,
-        14530,
-        920425,
-        920942,
-        918504,
-        14366
+        {
+          "turn": 1,
+          "step": 0,
+          "figure": 11596
+        },
+        {
+          "turn": 1,
+          "step": 1,
+          "figure": 15006
+        },
+        {
+          "turn": 1,
+          "step": 2,
+          "figure": 16418
+        },
+        {
+          "turn": 1,
+          "step": 3,
+          "figure": 17830
+        },
+        {
+          "turn": 1,
+          "step": 4,
+          "figure": 19242
+        },
+        {
+          "turn": 1,
+          "step": 5,
+          "figure": 20654
+        },
+        {
+          "turn": 2,
+          "step": 0,
+          "figure": 22824
+        },
+        {
+          "turn": 3,
+          "step": 0,
+          "figure": 23690
+        },
+        {
+          "turn": 3,
+          "step": 1,
+          "figure": 920425
+        },
+        {
+          "turn": 3,
+          "step": 2,
+          "figure": 25160
+        },
+        {
+          "turn": 3,
+          "step": 3,
+          "figure": 22866
+        },
+        {
+          "turn": 4,
+          "step": 0,
+          "figure": 25253
+        }
       ]
     }
   },
+  "dates": {
+    "D0": "Mon Nov 09 2026",
+    "D1": "Tue Nov 10 2026"
+  },
+  "currency": "claudeUtokV5Opus",
   "sideRequests": 0,
   "host": {
     "A": {
-      "epoch": 96,
+      "epoch": 98,
       "marks": [
-        96
+        98
       ],
-      "events": 116
+      "events": 118
     },
     "B": {
       "epoch": 2,
       "marks": [],
-      "events": 115
+      "events": 117
     }
   }
 }

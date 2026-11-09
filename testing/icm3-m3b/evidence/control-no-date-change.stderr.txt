@@ -1,0 +1,26 @@
+
+test\acf\context\m3b\m3b-refresh.test.ts:
+360 |     expect(D1).not.toBe(D0)
+361 |     expect(A(1, 0).system.started).toEqual([D0])
+362 |     expect(A(1, 0).dateRows).toEqual([])
+363 |     for (const v of [A(2, 0), A(3, 2), A(3, 3), A(4, 0), B(3, 3), B(4, 0)]) {
+364 |       expect(v.system.started).toEqual([D0])
+365 |       expect(v.dateRows).toEqual([D1])
+                               ^
+error: expect(received).toEqual(expected)
+
+- [
+-   "Tue Nov 10 2026",
+- ]
++ []
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (C:\ai-work\testing\_test-runs\icm3-a4-main\core\packages\core\test\acf\context\m3b\m3b-refresh.test.ts:365:26)
+(fail) ICM 3.x M3b native refresh walk (opt-in) [6221.13ms]
+
+ 0 pass
+ 1 fail
+ 23 expect() calls
+Ran 1 test across 1 file. [9.97s]

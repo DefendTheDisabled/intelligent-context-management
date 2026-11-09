@@ -1,13 +1,17 @@
 {
   "schema": "icm3-m3b-walk-receipt-v1",
-  "packetSourceCommit": "7ebe62bb91fc54eaaf976e2f25f3f06c66e9bad3",
-  "packetServerSha256": "fba9c93b384a2bdc6d5c8a9ae190e622bb78b7570b2572f710165ac6453c2629",
+  "packetSourceCommit": "0fec0401c29097e52f5aba7003f35aa34fb3d642",
+  "packetServerSha256": "429e6cd3d96a3d22610b5765bba788ab7fbd6cf06ed5f0313c849aae3039d0bf",
   "core": "venue C:\\ai-work\\testing\\_test-runs\\icm3-a4-main\\core (Core a801b90e10 archive)",
   "bun": "1.4.2",
+  "providerCurrency": "claudeUtokV5Opus, loaded from the packet export loadClaudeUtokV5OpusCounter, counting each whole serialized request",
+  "dates": "Effect Clock shifted one day before turn 2 (D0 Mon Nov 09 2026, D1 Tue Nov 10 2026 in this run)",
   "runs": [
-    "seam: pass, 34 expectations (packet 7ebe62bb, after the Q-AT merge)",
-    "absent: pass, 8 expectations (packet 7ebe62bb)",
-    "earlier, packet aa9c9060: seam pass 34, absent pass 8; seam with M3B_PLANT=lying-seam (seam reports refreshed but does not refresh): FAIL at I10 system.beta (calibration control; control-lying-seam.stderr.txt)"
+    "seam: pass, 56 expectations; launcher exit 0",
+    "absent: pass, 8 expectations; launcher exit 0",
+    "seam with M3B_PLANT=lying-seam (seam reports refreshed but does not refresh): child FAIL at I10 A(3,3).system.beta; launcher exit 1 (control-lying-seam.stderr.txt)",
+    "seam with M3B_PLANT=no-date-change (no next-day date row exists): child FAIL at the date-row assertion; launcher exit 1 (control-no-date-change.stderr.txt)"
   ],
-  "at": "2026-11-08T20:39-06:00"
+  "i13": "A(3,3) figure 22870 vs provider count 20468; B(3,3) figure 22866 vs 23001; shrink 2533; twin noise 25 (A(3,2) 25221 vs B 25246); B(4,0)-A(4,0) figures 2533 = shrink",
+  "at": "2026-11-08T21:30-06:00"
 }

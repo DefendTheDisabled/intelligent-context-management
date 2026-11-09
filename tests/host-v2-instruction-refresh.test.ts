@@ -19,7 +19,12 @@ import type { ManageToolContext } from "../lib/tools/types"
 import { decodeIcmV2State } from "../lib/host/v2/state"
 import { processConditionals, renderSystemPrompt } from "../lib/prompts"
 import { SYSTEM } from "../lib/prompts/_codegen/system.generated"
-import { createA3Fixture, model, type A3Fixture } from "./host-v2-a3-phaseb-fixture"
+import { createA3Fixture, model, tool, type A3Fixture } from "./host-v2-a3-phaseb-fixture"
+import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter"
+import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
+import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
+import { MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations"
+import { CLAUDE_UTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/claude-utok-all-family"
 import { productionFixture, message } from "./cp054-production-fixture.js"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
@@ -226,26 +231,101 @@ describe("CP-ctx-080 P5: instruction refresh at execute-management", () => {
         } finally { await h.close() }
     })
 
-    it("I13: the refresh earns no relief credit; the next projection is the one an unrefreshed twin makes, priced from Core's next reading", async () => {
-        const run = async (refresh: boolean) => {
-            const h = await staged()
+})
+
+/**
+ * CP-ctx-080 I13 and I-6: the next projection after a refresh prices the request as assembled, in the step's
+ * currency, with no relief credit for the refresh, including when counting fails. ICM 3.x prices an ordinary
+ * request from Core's accepted reading plus growth after it; it counts the whole request, system text included,
+ * only where no reading in the enrollment epoch exists (R-88). Both paths are exercised here against amounts
+ * computed directly from the request's own texts. The native walk (testing/icm3-m3b) adds Core's real
+ * retirement and a provider count of the whole request in the selected currency.
+ */
+describe("CP-ctx-080 I13: the request after a refresh is priced as assembled, in the step's currency", () => {
+    const CLAUDE: any = { providerID: "anthropic", id: "claude-opus-5" }
+    const BOOM = "BOOM-UNCOUNTABLE"
+    const quiet: any = { debug() {}, info() {}, warn() {}, error() {}, forSession() { return quiet } }
+    /** The qualified Claude route's selected profile, counting with the legacy primitive; `fail` makes it throw on BOOM. */
+    const counted = async (fail: boolean) => {
+        const selected = createOrdinaryBodyCounter(CLAUDE_UTOK_V5_OPUS_DESCRIPTOR, (text) => {
+            if (fail && text.includes(BOOM)) throw new Error("injected count failure")
+            return LEGACY_BODY_COUNTER.count(text)
+        })
+        const ordinaryCounters = await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger: quiet,
+            registrations: MODEL_REGISTRATIONS, selectedCounterLoader: async () => selected,
+            selectedCounterProfileId: CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId })
+        return { selected, ordinaryCounters }
+    }
+    /** Execute with or without the refresh; the execute row keeps its tool part and result, as Core stores it. */
+    const twin = async (refresh: boolean, fail: boolean) => {
+        const { selected, ordinaryCounters } = await counted(fail)
+        const h = await createA3Fixture({ carrier: "allow", model: CLAUDE, ordinaryCounters })
+        try {
+            await h.prepare("msg_warm"); await h.complete("msg_warm", 10100)
+            h.state().contextAwareness.managementPhaseActive = true
+            await h.stage(SUMMARY)
+            const id = "msg_execute", call = "call_execute", args = { refreshInstructions: refresh }
+            await h.prepare(id)
+            h.append({ id, type: "assistant", agent: "build", model: CLAUDE, content: [{ type: "tool", id: call, name: "execute-management",
+                state: { status: "running", input: args, metadata: {} }, time: { created: (h.core.drive.snapshot().clock + 1) * 100 } }] })
+            let witnessAtRefresh: unknown
+            const fn: InstructionRefresh = async () => { witnessAtRefresh = await h.accountingWitness(); return "refreshed" }
+            const result = await createExecuteTool({ ...h.toolContext, refreshInstructions: fn }).execute(args as any, h.invocation(id, call))
+            if (refresh) assert.deepEqual(await h.accountingWitness(), witnessAtRefresh, "nothing credited or written by the refresh")
+            await h.complete(id, 10300, [tool(call, result, "execute-management", args)])
+            // Later growth both twins share; BOOM makes the failing profile throw on this request's growth.
+            h.append({ id: "msg_user2", type: "user", text: `${BOOM} next instruction` })
+            const next = await h.prepare("msg_after")
+            const frame = h.services.accounting.getFrame(h.sid)!
+            assert.equal(h.logs.filter((log) => /record read refused|capture failed/.test(log.message)).length, 0, "management stayed available")
+            return { figure: next.projection.figure, counter: frame.counter.kind, base: frame.projection!.components.baseTokens,
+                texts: [result, JSON.stringify(args)], selected }
+        } finally { await h.close() }
+    }
+
+    it("reading path: the figure moves by exactly the counted difference of the two requests' growth; the refresh credits nothing", async () => {
+        const a = await twin(true, false), b = await twin(false, false)
+        assert.equal(a.counter, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR.profileId, "the qualified route's selected currency")
+        assert.equal(a.base, b.base, "the same accepted reading and credits")
+        const expected = a.texts.reduce((sum, text, i) => sum + a.selected.count(text) - a.selected.count(b.texts[i]), 0)
+        assert.ok(expected > 0, "A's result carries the refreshed line")
+        assert.equal(a.figure - b.figure, expected, "priced in the selected currency, with no refresh credit")
+        const bytes = a.texts.reduce((sum, text, i) => sum + Buffer.byteLength(text) - Buffer.byteLength(b.texts[i]), 0)
+        assert.notEqual(expected, bytes, "token and byte pricing discriminate here")
+    })
+
+    it("counting failure: the failed growth term degrades to its byte length in both twins; the refresh still credits nothing", async () => {
+        const a = await twin(true, true), b = await twin(false, true)
+        assert.equal(a.base, b.base)
+        const bytes = a.texts.reduce((sum, text, i) => sum + Buffer.byteLength(text) - Buffer.byteLength(b.texts[i]), 0)
+        const tokens = a.texts.reduce((sum, text, i) => sum + a.selected.count(text) - a.selected.count(b.texts[i]), 0)
+        assert.notEqual(bytes, tokens)
+        assert.equal(a.figure - b.figure, bytes, "the existing labelled byte degradation (CP-ctx-058 5.4), never a credit")
+        const ok = await twin(false, false)
+        assert.ok(b.figure > ok.figure, "the failure path really ran: bytes exceed tokens for the same growth")
+    })
+
+    it("full view (no reading in the epoch, R-88): a markup-heavy start copy and a small update are priced from the system text itself", async () => {
+        const copy = (value: string) => ["<instructions>",
+            ...Array.from({ length: 24 }, (_, n) => `  <context key="source-${n}" scope="project" priority="${n % 3}"><![CDATA[rule ${n}: keep {"path":"lib/${n}.ts","mode":"strict"} & <escape>]]></context>`),
+            `  <context key="deploy-target">${value}</context>`, "</instructions>"].join("\n")
+        const start = copy("M3B-ALPHA-VALUE"), refreshed = copy("M3B-BETA-VALUE extended by a small update")
+        const priced = async (front: string) => {
+            const h = await createA3Fixture({ model: CLAUDE })
             try {
-                let atCall: unknown
-                const fn: InstructionRefresh = async () => { atCall = await h.accountingWitness(); return "refreshed" }
-                await execute(h, { ...h.toolContext, refreshInstructions: fn }, { refreshInstructions: refresh })
-                if (refresh) assert.deepEqual(await h.accountingWitness(), atCall, "nothing credited after the refresh")
-                await h.complete("msg_execute", 10300)
-                const next = await h.prepare("msg_after")
-                const witness = await h.accountingWitness()
-                // Record IDs carry a per-activation UUID; the accounting quantities do not.
-                return { figure: next.projection.figure, witness: { policy: witness.policy, credits: witness.accounting?.credits,
-                    frame: witness.frame && { figure: witness.frame.figure, counter: witness.frame.counter, anchorIndex: witness.frame.anchorIndex } } }
+                const step = await h.prepare("msg_full", 0, { reading: null, mutate: (request) => {
+                    (request.system as any[])[0] = { ...(request.system[0] as any), text: front } } })
+                const frame = h.services.accounting.getFrame(h.sid)!
+                assert.equal(frame.view.anchorIndex, -1, "the whole request is counted")
+                return { figure: step.projection.figure, counter: frame.counter }
             } finally { await h.close() }
         }
-        const refreshed = await run(true), twin = await run(false)
-        assert.ok(refreshed.figure > 0)
-        assert.equal(refreshed.figure, twin.figure, "no ICM estimate of the refresh's relief enters the projection")
-        assert.deepEqual(refreshed.witness, twin.witness)
+        const before = await priced(start), after = await priced(refreshed)
+        assert.equal(before.counter.kind, after.counter.kind)
+        const expected = after.counter.count(refreshed) - after.counter.count(start)
+        assert.ok(expected > 0)
+        assert.equal(after.figure - before.figure, expected, "the changed instruction copy is priced in the step's currency")
+        assert.notEqual(expected, Buffer.byteLength(refreshed) - Buffer.byteLength(start))
     })
 })
 
