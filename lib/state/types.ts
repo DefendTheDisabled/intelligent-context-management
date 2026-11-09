@@ -575,7 +575,8 @@ export interface NextRequestEstimate {
     requiresPValuation: boolean
     imageMediaTokens: number
     /** CP-ctx-058 §5.4: present when a term of this count failed and took byte length; `currency` then carries the
-     * degraded status, and this the original P and the affected terms (v2 whole counts, F-3 review 1). */
+     * degraded status, and this the original P and the affected terms (v2 whole counts, F-3 review 1, and the v2
+     * reading path, its label growth and restoration charges included). */
     degradation?: OverflowCountDegradation
 }
 

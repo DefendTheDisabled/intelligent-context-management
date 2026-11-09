@@ -1,5 +1,5 @@
 import type { LLMRequest } from "@opencode/ai/effect"
-import type { WithParts, ActiveRepresentationTable, OverflowCountDegradation } from "../../state/types"
+import type { WithParts, ActiveRepresentationTable, OverflowCountDegradation, OverflowProjectionTransaction } from "../../state/types"
 import type { ActiveOutputResolver } from "../../state/output-authority-candidate-render"
 import type { OverflowProjection } from "../../messages/overflow-protection"
 import type { OverflowTokenCounter } from "../../token-utils"
@@ -24,8 +24,10 @@ export interface AccountingRequestData {
     readonly view?: CountingView
     readonly figure?: number
     readonly projection?: OverflowProjection | null
-    /** CP-ctx-058 §5.4: a whole count's degradation (status, original P, affected terms), when a term of it failed and
-     * took byte length; `null` for a successful whole count, absent on the reading path (F-3 review 1). */
+    /** CP-ctx-058 §5.4: the degradation (status, original P, affected terms) of the transaction this figure was counted
+     * in, when a term of it failed and took byte length: a whole count's own (F-3 review 1), or on the reading path the
+     * valuation's copy of the step's bound transaction, label growth and restoration charges included. `null` when
+     * nothing failed. */
     readonly degradation?: OverflowCountDegradation | null
     readonly canWithhold: (partID: string) => boolean
     /** Cost fix D3 B4: whether this frame's own preparation was established with its reading selected, so
@@ -44,8 +46,9 @@ export interface AccountingRequest extends AccountingRequestData {
     /** Cost fix D3 (F1): `resolveActive`'s view read by call ID, materialized only for the calls asked. */
     readonly activeOutputs: () => ActiveOutputResolver
     readonly canWithhold: (partID: string) => boolean
-    /** The SAME clamped, same-counter pricer used by application valuation. */
-    readonly restoration: (messages: WithParts[]) => number
+    /** The SAME clamped, same-counter pricer used by application valuation. A failed non-strict count records its
+     * term on `transaction` when given (CP-ctx-058 5.4; the reading kernel passes its valuation's copy). */
+    readonly restoration: (messages: WithParts[], transaction?: OverflowProjectionTransaction | null) => number
 }
 export interface AccountingTokenQuote {
     readonly counter: OverflowTokenCounter
