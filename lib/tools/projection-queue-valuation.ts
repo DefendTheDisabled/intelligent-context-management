@@ -1,5 +1,5 @@
 import { replayedReasoningTokens, selectReplayedRequestModel } from "../messages/replayed-reasoning"
-import type { SessionState, WithParts } from "../state/types"
+import type { OverflowProjectionTransaction, SessionState, WithParts } from "../state/types"
 import type { OverflowTokenCounter } from "../token-utils"
 import { tryCountBatch } from "../messages/overflow-currency"
 import { presentedPartContribution, PER_MESSAGE_OVERHEAD } from "../messages/overflow-protection"
@@ -206,13 +206,27 @@ export function cloneStateForValuation(state: SessionState): SessionState {
         overflowBoundEffects: state.overflowBoundEffects
             ? {
                   ...state.overflowBoundEffects,
+                  // CP-ctx-058 §5.4: the transaction's degradation record sits one level below this copy,
+                  // and `recordDegradation`/`recordDroppedCandidate` append to an existing record's arrays
+                  // in place. Shared, a valuation's tentative failure would reach the live ledger, so the
+                  // valuation owns the record and its arrays (as `policy-view.ts`'s copy does, recheck SH1).
                   transaction: state.overflowBoundEffects.transaction
-                      ? { ...state.overflowBoundEffects.transaction }
+                      ? copyTransaction(state.overflowBoundEffects.transaction)
                       : state.overflowBoundEffects.transaction,
               }
             : state.overflowBoundEffects,
     } as SessionState
 }
+
+/** A valuation's copy of a bound transaction: its own degradation record and arrays, every other member shared. */
+const copyTransaction = (transaction: OverflowProjectionTransaction): OverflowProjectionTransaction => ({
+    ...transaction,
+    degradation: transaction.degradation && {
+        ...transaction.degradation,
+        terms: [...transaction.degradation.terms],
+        droppedCandidates: [...transaction.degradation.droppedCandidates],
+    },
+})
 
 export type ProjectionPartMask = (key: string, side: "pre" | "post", kind: keyof RemovalComponents, texts: readonly string[]) => boolean
 

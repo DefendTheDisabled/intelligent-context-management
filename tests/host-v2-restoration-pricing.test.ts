@@ -241,3 +241,36 @@ test(`F2 actual normalized AP growth accepts only authoritative matching correct
         if (correction === "stale") assert.equal(creditAfterReading(authority, bound).pre, 0, "stale corrections cannot grant untyped credit either")
     }
 })
+
+test("CP-ctx-058 5.4 (rpdeg review R1): a failed non-strict count records its term on the caller's transaction", () => {
+    const authority = facts(), inputs = appliedView()
+    const fresh = () => ({ currency: { identity: "qualified", profile: { profileId: "qualified" } }, degradation: null }) as any
+    let failSingle = false, failBatch = false
+    const failing = { kind: "chars",
+        count: (text: string) => { if (failSingle) throw new Error("injected single count failure"); return text.length },
+        countBatch: (texts: string[]) => { if (failBatch) throw new Error("injected batch count failure"); return texts.filter(Boolean).join(" ").length } }
+    // The restored applied-call input (CP-077 head timeline): its current body is counted singly.
+    const restoreInput = restorationPricer({ facts: authority, inputs: priceAppliedInputs(authority, inputs, reading, counter), reading,
+        counter: failing, covered: new Set(["author"]), pending: [] })
+    const healthy = fresh()
+    assert.equal(restoreInput([tool({ text: "a".repeat(100) })], healthy), 98)
+    assert.equal(healthy.degradation, null, "a successful count records nothing")
+    failSingle = true
+    const degraded = fresh()
+    // ASCII: the byte fallback equals this test counter's character count, so the amount is unchanged; the record is the point.
+    assert.equal(restoreInput([tool({ text: "a".repeat(100) })], degraded), Buffer.byteLength(JSON.stringify({ text: "a".repeat(100) })) - 13)
+    assert.deepEqual(degraded.degradation?.terms, ["restored-input"])
+    assert.equal(degraded.degradation?.profileId, "qualified")
+    assert.equal(restoreInput([tool({ text: "a".repeat(100) })]), 98, "with no transaction the fallback still prices, recording nothing")
+    failSingle = false
+    // A retirement restoration's body is counted in a batch.
+    const restoreRow = restorationPricer({ facts: facts(), counter: failing, covered: new Set(["raw"]), pending: [
+        { revision: 2, targets: [{ messageID: "raw", field: "row" }], carriers: [] }] })
+    failBatch = true
+    const rowDegraded = fresh()
+    assert.equal(restoreRow([row("raw", "source")], rowDegraded), 6)
+    assert.deepEqual(rowDegraded.degradation?.terms, ["retirement-restoration"])
+    // A strict quote never substitutes bytes.
+    assert.throws(() => restorationPricer({ facts: facts(), counter: failing, strict: true, covered: new Set(["raw"]), pending: [
+        { revision: 2, targets: [{ messageID: "raw", field: "row" }], carriers: [] }] })([row("raw", "source")], fresh()), /restoration price unavailable/)
+})
