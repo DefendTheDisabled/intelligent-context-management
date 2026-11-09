@@ -270,6 +270,13 @@ export function buildOverflowProjectionTransaction(input: {
      * relabelling it Q would claim a reconstruction that never happened.
      */
     measuredBase?: boolean
+    /**
+     * F-3 (CP-ctx-074 Rev 45) — this transaction prices a request counted WHOLE from an empty base (v2's R-88
+     * full view and survival count). Row 1's reason applies without its measurement: no term came out of E's
+     * arithmetic, and every one belongs to the model about to receive the request, so **P = Q** (its declared
+     * incumbent when Q is null). Recorded as its own origin, never as `provider-measured`.
+     */
+    wholeRequest?: boolean
     /** Q — the outgoing model's profile, when one qualifies. */
     outgoingProfile?: OverflowProjectionProfile | null
 }): OverflowProjectionTransaction {
@@ -301,7 +308,8 @@ export function buildOverflowProjectionTransaction(input: {
     // `outgoingRequestProfile` remains correct and is what makes this safe: it refuses *unscaled
     // legacy* as a qualified Q, leaving the declared fallback to be applied here instead.
     const measured = input.measuredBase === true
-    const profile = measured ? (input.outgoingProfile ?? null) : epochProfile
+    const whole = input.wholeRequest === true
+    const profile = measured || whole ? (input.outgoingProfile ?? null) : epochProfile
     // R8 — resolved from the session's retained epoch, independently of `input.epoch` above.
     const gateEpochIdentity = retainedEpochArithmeticIdentity(input.ordinaryEpoch)
     // R11 — CONSTRUCTED ONCE, READ EVERYWHERE. The §5.2 row decision above chooses P; the
@@ -310,7 +318,7 @@ export function buildOverflowProjectionTransaction(input: {
     const currency = projectionCurrency({ from: "route", identity: input.identity, profile })
     const origin: OverflowProjectionOrigin =
         input.origin ??
-        (measured ? "provider-measured" : profile && isLegacy ? "legacy-hold" : "ordinary-epoch")
+        (whole ? "whole-request" : measured ? "provider-measured" : profile && isLegacy ? "legacy-hold" : "ordinary-epoch")
     return {
         currency,
         identity: input.identity,

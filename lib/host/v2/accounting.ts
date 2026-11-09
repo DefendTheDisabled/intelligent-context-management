@@ -3,10 +3,10 @@ import type { SessionMessage } from "@opencode/schema/session-message"
 import type { LLMRequest } from "@opencode/ai/effect"
 import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
-import type { WithParts, SessionState } from "../../state/types"
+import type { WithParts, SessionState, OverflowProjectionTransaction, RequestModelObservation } from "../../state/types"
 import type { OrdinaryCounterRegistry, OrdinaryBodyCounterDescriptor } from "../../accounting/ordinary-body-counter"
 import { overflowCounterForKind, type OverflowTokenCounter } from "../../token-utils"
-import { updateContextUsage } from "../../hooks"
+import { outgoingRequestProfile, updateContextUsage } from "../../hooks"
 import { setContextCount } from "../../state/context-count"
 import { activeOrdinaryCounter, prepareOrdinaryDependencies, epochBodyDescriptor, memoBodyCount } from "../../state/ordinary-accounting"
 import { createReadingProvenanceHandler, observeReadingCurrency } from "../../state/reading-provenance"
@@ -15,8 +15,8 @@ import { GUARDED_STRUCTURE_REVISION, guardRemovalApplication, type RemovalAdjust
 import { armPostManagementBaseline, estimatePostAnchorGrowth, isAtOrBeforeAnchor } from "../../state/post-management-baseline"
 import { prepareApplicationBaseline } from "../../tools/guarded-queue-accounting"
 import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
-import { projectOverflow, resolveStepOverflowCounter, enterOverflowPhase } from "../../messages/overflow-protection"
-import { tryCount } from "../../messages/overflow-currency"
+import { projectOverflow, resolveStepOverflowCounter, resolveOverflowCounterIdentity, enterOverflowPhase } from "../../messages/overflow-protection"
+import { buildOverflowProjectionTransaction, resolveTransactionCounter, tryCount } from "../../messages/overflow-currency"
 import { classifyAsyncCallbacks } from "../../messages/async-task-return"
 import { buildManagementActiveView, resolveManagementActiveOutputs } from "../../messages/target-classification"
 import { deriveCurrentCompressionSnapshot } from "../../state/current-compression"
@@ -364,9 +364,32 @@ export function createIcmV2Accounting(options: {
     }
     const counterBody = (slot: RecordsSession, counter: OverflowTokenCounter): OrdinaryBodyCounterDescriptor | null => {
         const state = policy(slot), ordinary = activeOrdinaryCounter(state), projection = state.overflowBoundEffects.transaction?.currency.profile
-        const body = ordinary.profileId === counter.kind ? ordinary : projection?.profileId === counter.kind ? projection : null
+        const whole = wholeRequests.get(counter)?.currency.profile
+        const body = ordinary.profileId === counter.kind ? ordinary : projection?.profileId === counter.kind ? projection :
+            whole?.profileId === counter.kind ? whole : null
         return body && { profileId: body.profileId, algorithmRevision: body.algorithmRevision, assetId: body.assetId }
     }
+    /** F-3 (CP-ctx-074 Rev 45, option a): the currency of a request counted WHOLE, R-88's full view and survival's
+     * count alike. `completeView` counts it from an empty base, so no term came out of E's arithmetic: every one is a
+     * local count of the request this request's own model will receive, which is CP-ctx-058 §5.2 row 1's reason for
+     * P = Q. Q is the serving route's qualified profile when the registry qualifies one (the same rule row 1 reads),
+     * and the route's declared incumbent otherwise (`claude2x1.35` for an unqualified Claude route). Built by the
+     * one transaction builder and resolved by its one reader, so the whole figure has one currency; never bound to
+     * the live state, which this request's preparation alone publishes. */
+    const wholeRequests = new WeakMap<OverflowTokenCounter, OverflowProjectionTransaction>()
+    const wholeRequestCounter = (state: SessionState, own: RequestModelObservation): OverflowTokenCounter => {
+        const transaction = buildOverflowProjectionTransaction({
+            identity: resolveOverflowCounterIdentity(config, [], { providerID: own.providerId, modelID: own.modelId }),
+            epoch: state.ordinaryCounterEpoch, ordinaryEpoch: state.ordinaryCounterEpoch, heldLegacy: false,
+            wholeRequest: true, outgoingProfile: outgoingRequestProfile(state, own), base: 0,
+            outgoing: { providerId: own.providerId, modelId: own.modelId, apiModelId: own.apiModelId ?? null,
+                inputLimit: state.modelInputLimit ?? null, contextLimit: state.modelContextLimit ?? null } })
+        const counter = resolveTransactionCounter(state, transaction)
+        wholeRequests.set(counter, transaction)
+        return counter
+    }
+    const ownModel = (facts: Pick<PreRenderFacts, "model" | "apiModelID">): RequestModelObservation =>
+        ({ providerId: facts.model.providerID, modelId: facts.model.id, apiModelId: facts.apiModelID })
     const priceRevision = async (slot: RecordsSession, prep: PricingPreparation, basis: PolicyBasis,
         revision: number, counter: OverflowTokenCounter, cuts: readonly Cut[], current?: () => boolean, fullView = !prep.request?.view || prep.request.view.anchorIndex < 0,
         body: OrdinaryBodyCounterDescriptor | null = counterBody(slot, counter)) => {
@@ -438,8 +461,10 @@ export function createIcmV2Accounting(options: {
                     positionGrowth: true, resumeUnestablished: state.accumulationNeedsDerive, accumulate: config.contextAwareness.enabled,
                     journalReconciliation: noJournal }) }
             finally { state.modelContextLimit = limit }
+            return resolveStepOverflowCounter(state, config, view.messages)
         }
-        return resolveStepOverflowCounter(state, config, view.messages)
+        // No reading selected: the request is counted whole (`kernel`), in its own route's Q (F-3).
+        return wholeRequestCounter(state, ownModel(prep.facts))
     }
     const forecastView = (valuation: SessionState, view: CountingView, counter: OverflowTokenCounter, request: LLMRequest | undefined,
         fullView: boolean | undefined, anchorIndex: number) => projectOverflow(valuation, { ...config, compactionAuto: false,
@@ -561,7 +586,10 @@ export function createIcmV2Accounting(options: {
         valuation.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 0, projectionRefused: true }
         const view = adapt(slot, { facts: { ...input, reading: undefined }, selected: null, inputPrices: new Map() },
             input.request, input.sources, true, slot.shellResultSpans, new Map(), model)
-        return { view, result: completeView(valuation, view, resolveStepOverflowCounter(valuation, config, view.messages), input.request) }
+        // The qualified counter marks the projection basis it counts in; a valuation shares that ledger with the live
+        // policy, which this request does not own (as `cold-selection` and `revalue` isolate theirs).
+        valuation.countedProjectionBasisIds = new Set(valuation.countedProjectionBasisIds)
+        return { view, result: completeView(valuation, view, wholeRequestCounter(valuation, ownModel(input)), input.request) }
     }
     /** User shell rows after the reading's anchor whose span is not yet known: the evidence `counting` reads. */
     const unseenShellRows = (prep: Preparation, request: LLMRequest, sources: Sources | undefined, transport: boolean,

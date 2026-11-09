@@ -2264,6 +2264,10 @@ export type OverflowProjectionOrigin =
     /** §5.2 rows 2-3 — an ordinary-derived estimate. P is **E**, the accepted reading's profile. */
     | "ordinary-epoch"
     | "legacy-hold"
+    /** F-3 (CP-ctx-074 Rev 45) — a request counted WHOLE from an empty base: v2's R-88 full view and survival
+     * count. No term came out of E's arithmetic; every one is a local count of the request the outgoing model
+     * will receive, so P is **Q**, by row 1's own reason. Not a provider measurement. */
+    | "whole-request"
 // fu1 F5 — v1's fourth member, `"overflow-projection"` (§5.2 row 5: a value the overflow floor wrote,
 // continued by a later step with no usable reading), is not on 3.x: nothing here writes an O value
 // (its writer left with v1's tier zero, necessity N4), so no origin, basis or transaction can name it.
