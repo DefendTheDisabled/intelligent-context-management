@@ -187,3 +187,96 @@ test("§5.4 reading path (review R1): a failed retirement-restoration count reco
         assertDegraded(h, failed.projection.figure, "retirement-restoration")
     } finally { await h.close() }
 })
+test("§5.4 reading path (review R3): a failed carrier-growth count takes bytes and records carrier-growth, never refusing project", async () => {
+    const h = await createA3Fixture({ model: CLAUDE })
+    try {
+        const MARK = "carrier-only price failure marker"
+        const { probe, registry } = instrumented(h.state().ordinaryCounters, (texts) => texts.some((text) => text.includes(MARK)))
+        h.state().ordinaryCounters = registry
+        const view = await h.core.domain.view(h.sid, { presented: false })
+        const changed = await h.core.domain.commit(h.sid, { base: view.revision, author: { kind: "operator" },
+            records: [{ id: "review_carrier", kind: "carrier", anchor: "msg_body", text: `${MARK}: ${"carrier evidence ".repeat(120)}` }] } as any)
+        assert.equal(changed.ok, true, JSON.stringify(changed))
+        const healthy = await h.prepare("msg_carrier_probe", 0)
+        const good = h.services.accounting.getFrame(h.sid)!
+        assert.ok(good.view.anchorIndex >= 0, "PREMISE: a reading is selected")
+        assert.ok(good.view.messages.some((message) => message.info.id === "ctx_review_carrier"), "PREMISE: the carrier is in the request")
+        assert.ok(probe.marked > 0, "PREMISE: the carrier was priced as unpriced pre-anchor growth")
+        assert.ok(!good.degradation)
+        const failed = await h.prepare("msg_carrier_probe", 1, { mutate: () => { probe.fail = true } })
+        assert.ok(probe.thrown > 0, "PREMISE: the injected carrier failure fired")
+        assert.ok(failed.projection.figure >= healthy.projection.figure, "bytes never under-charge the carrier")
+        assertDegraded(h, failed.projection.figure, "carrier-growth")
+    } finally { await h.close() }
+})
+
+test("§5.4 application valuation (review R4): a failed BEFORE-restoration count refuses the valuation, as a failed removal count does", async () => {
+    const { readPolicyView } = await import("../lib/host/v2/policy-view")
+    const h = await createA3Fixture({ model: CLAUDE })
+    try {
+        // Whole-row restoration batches join the row's three text units; the raw tool part's price has two.
+        const BODY = "primary recoverable evidence"
+        let minimum = 3
+        const { probe, registry } = instrumented(h.state().ordinaryCounters, (texts) => texts.length >= minimum && texts.some((text) => text.includes(BODY)))
+        h.state().ordinaryCounters = registry
+        const view = await h.core.domain.view(h.sid, { presented: false })
+        const changed = await h.core.domain.commit(h.sid, { base: view.revision, author: { kind: "operator" },
+            records: [{ id: "review_restore", kind: "omit", intervals: [{ lo: 2, hi: 2 }] }] } as any)
+        assert.equal(changed.ok, true, JSON.stringify(changed))
+        await h.core.drive.retire(["review_restore"])
+        await h.prepare("msg_valuation_probe", 0)
+        const frame = h.services.accounting.getFrame(h.sid)!
+        assert.equal(pendingRestorations(h.entry().accounting!, frame.reading).length, 1, "PREMISE: one pending retirement restoration")
+        const application = async () => {
+            const current = await readPolicyView(h.context, h.sid, h.entry(), h.config, logger)
+            const graph = structuredClone(h.state().outputAuthority)
+            graph.outputs.revisions.call_body = { renderFrom: 0, revisions: [{ source: "extract-distill",
+                representation: { kind: "extract-distill", text: "small replacement" }, commit: { kind: "legacy-unanchored" } }] } as any
+            return { basis: current.basis, finished: { graph, regions: h.state().manage.regionRevisions, state: h.entry().ownerState },
+                effects: { representation: "bound-real", totalDelta: 0, preAnchorDelta: 0, postAnchorDelta: 0, credit: 0,
+                    perIntentSummaryAfter: new Map(), perIntentSiblingDelta: new Map() },
+                counter: frame.counter, beforeInputs: [], afterInputs: [] } as any
+        }
+        const healthy = await h.services.accounting.valueFloorApplication(await application())
+        assert.ok(healthy.delta, "PREMISE: the healthy valuation succeeds")
+        assert.ok(probe.marked > 0, "PREMISE: the restored row was counted in a batch of three or more")
+        probe.fail = true
+        const before = probe.thrown
+        await assert.rejects(h.services.accounting.valueFloorApplication(await application()), /unvalued in P and must be retained/)
+        assert.ok(probe.thrown > before, "PREMISE: only the whole-row restoration batch failed")
+        // CONTROL: a failed removal count (the raw tool part's two-unit batch) refuses the same way.
+        minimum = 2
+        await assert.rejects(h.services.accounting.valueFloorApplication(await application()), /unvalued in P and must be retained/)
+        assert.ok(!h.state().overflowBoundEffects.transaction?.degradation, "the live transaction gains nothing")
+    } finally { await h.close() }
+})
+test("§5.4 application valuation (review R4): an after-figure the kernel had to degrade refuses the valuation", async () => {
+    const { readPolicyView } = await import("../lib/host/v2/policy-view")
+    const h = await createA3Fixture({ model: CLAUDE })
+    try {
+        const template = () => h.entry().accounting?.template?.template
+        const isLabel = (text: string) => { const t = template(); return !!t && text.length > 0 && labelSuffix(text, t, true) === text }
+        const { probe, registry } = instrumented(h.state().ordinaryCounters, () => false, isLabel)
+        h.state().ordinaryCounters = registry
+        await h.prepare("msg_after_probe", 0)
+        const frame = h.services.accounting.getFrame(h.sid)!
+        const application = async () => {
+            const current = await readPolicyView(h.context, h.sid, h.entry(), h.config, logger)
+            const graph = structuredClone(h.state().outputAuthority)
+            graph.outputs.revisions.call_body = { renderFrom: 0, revisions: [{ source: "extract-distill",
+                representation: { kind: "extract-distill", text: "small replacement" }, commit: { kind: "legacy-unanchored" } }] } as any
+            return { basis: current.basis, finished: { graph, regions: h.state().manage.regionRevisions, state: h.entry().ownerState },
+                effects: { representation: "bound-real", totalDelta: 0, preAnchorDelta: 0, postAnchorDelta: 0, credit: 0,
+                    perIntentSummaryAfter: new Map(), perIntentSiblingDelta: new Map() },
+                counter: frame.counter, beforeInputs: [], afterInputs: [] } as any
+        }
+        let figure: number | undefined
+        await h.services.accounting.valueFloorApplication(await application(), (after) => { figure = after.figure })
+        assert.ok(figure !== undefined && figure > 0, "PREMISE: the floor valuation computes the after-figure with the kernel")
+        const marked = probe.marked
+        assert.ok(marked > 0, "PREMISE: the after-figure counts an anchor label on its own")
+        probe.fail = true
+        await assert.rejects(h.services.accounting.valueFloorApplication(await application()), /after-figure \(label-growth\)/)
+        assert.ok(probe.thrown > 0, "PREMISE: only the label count failed")
+    } finally { await h.close() }
+})

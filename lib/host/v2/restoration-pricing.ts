@@ -10,6 +10,7 @@ import type { RetirementRestoration } from "./restoration-facts"
 import type { AppliedCallAccountingView, AppliedCallHead } from "./applied-call-restorations"
 import type { Reading } from "./owner-contract"
 import { anchorPartSide } from "../../state/utils"
+import { ProjectionValuationError } from "../../tools/projection-queue-valuation"
 import type { RecordApplicationValuation } from "./records/tool-bridge"
 
 export const inputKey = (messageID: string, callID: string) => `${messageID}\0${callID}`
@@ -33,7 +34,14 @@ export interface RestorationPricing {
     /** The covered domain is fixed before rendering either side of an application. */
     readonly covered: ReadonlySet<string> | null
     readonly anchorMessageID?: string | null
-    readonly strict?: boolean
+    /**
+     * What a failed count does. `true`: a strict token quote, which never substitutes bytes. `"valuation"`: an
+     * application's before/after pricing (rpdeg review R4), which refuses as its removal pricing does
+     * (`ProjectionValuationError`, the queue retained): a byte-substituted restoration would otherwise enter the
+     * application's reading-relative delta, after-figure and installation with no record. Otherwise (the live
+     * projection's additive charge) bytes, recorded on the caller's transaction.
+     */
+    readonly strict?: boolean | "valuation"
 }
 
 /** Only numeric operands and selectors survive the admitted authoritative pull. */
@@ -101,9 +109,14 @@ export function restorationPricer(scope: RestorationPricing): RestorationCharge 
         const inside = (id: string) => pricing.covered === null || pricing.covered.has(id)
         const fullRows = new Set([...targets.values()].filter((target) => target.field === "row").map((target) => target.messageID))
         const model = selectReplayedRequestModel(messages)
+        const refuse = (term: string, cause: unknown): never => {
+            if (pricing.strict === "valuation") throw new ProjectionValuationError(
+                `the projection currency (${pricing.counter.kind}) could not price a ${term} charge; the queue is unvalued in P and must be retained`, cause)
+            throw new Error("ICM token quote restoration price unavailable")
+        }
         const count = (texts: string[]) => {
             const value = tryCountBatch(pricing.counter, texts)
-            if (!value.ok && pricing.strict) throw new Error("ICM token quote restoration price unavailable")
+            if (!value.ok && pricing.strict) refuse("retirement-restoration", value.cause)
             return value.ok ? value.value : degradedBatchTokens(transaction, "retirement-restoration", texts)
         }
         let total = 0
@@ -147,7 +160,7 @@ export function restorationPricer(scope: RestorationPricing): RestorationCharge 
             if (part?.type !== "tool" || (message!.info.id === pricing.anchorMessageID && anchorPartSide(message!, part) === "post")) continue
             const current = JSON.stringify(part.state.input)
             const after = tryCount(pricing.counter, current)
-            if (!after.ok && pricing.strict) throw new Error("ICM token quote restoration price unavailable")
+            if (!after.ok && pricing.strict) refuse("restored-input", after.cause)
             total += Math.max(0, (after.ok ? after.value : degradedTokens(transaction, "restored-input", current)) - call.assumed)
         }
         return Math.max(0, total)

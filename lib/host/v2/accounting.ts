@@ -14,9 +14,9 @@ import { createMissLedger, type RowSource } from "./row-index"
 import { GUARDED_STRUCTURE_REVISION, guardRemovalApplication, type RemovalAdjustment } from "../../accounting/removal-guard"
 import { armPostManagementBaseline, estimatePostAnchorGrowth, isAtOrBeforeAnchor } from "../../state/post-management-baseline"
 import { prepareApplicationBaseline } from "../../tools/guarded-queue-accounting"
-import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
+import { cloneStateForValuation, ProjectionValuationError } from "../../tools/projection-queue-valuation"
 import { projectOverflow, resolveStepOverflowCounter, resolveOverflowCounterIdentity, enterOverflowPhase, type OverflowProjection } from "../../messages/overflow-protection"
-import { buildOverflowProjectionTransaction, degradedTokens, resolveTransactionCounter, tryCount } from "../../messages/overflow-currency"
+import { buildOverflowProjectionTransaction, degradedBatchTokens, degradedTokens, resolveTransactionCounter, tryCount, tryCountBatch } from "../../messages/overflow-currency"
 import { classifyAsyncCallbacks } from "../../messages/async-task-return"
 import { buildManagementActiveView, resolveManagementActiveOutputs } from "../../messages/target-classification"
 import { deriveCurrentCompressionSnapshot } from "../../state/current-compression"
@@ -80,6 +80,13 @@ interface Preparation {
     /** The estimate this preparation's own projection published, so its late completion keeps it (survival). */
     estimate?: SessionState["nextRequestEstimate"]
 }
+/** rpdeg review R3: `counter` for an additive term that contains its own failure. A failed count takes byte length and
+ * records `term` on `transaction` (CP-ctx-058 5.4), so a strict pricer it is handed never refuses positive growth. */
+const containedCounter = (counter: OverflowTokenCounter, transaction: OverflowProjectionTransaction | null | undefined, term: string): OverflowTokenCounter => ({
+    kind: counter.kind,
+    count: (text) => { const a = tryCount(counter, text); return a.ok ? a.value : degradedTokens(transaction, term, text) },
+    countBatch: (texts) => { const a = tryCountBatch(counter, texts); return a.ok ? a.value : degradedBatchTokens(transaction, term, texts) },
+})
 /** One count's result. `degradation` is the §5.4 record of the transaction it was counted in: a whole count's own
  * (F-3 review 1), or on the reading path the valuation's copy of the step's bound one (its prior record kept). */
 interface Counted {
@@ -565,7 +572,10 @@ export function createIcmV2Accounting(options: {
             if (priced && (!priced.scopes || priced.scopes.some((scope) => scope.assistantMessageID === reading.assistantMessageID && scope.revision === reading.revision))) continue
             const message = view.messages.slice(0, view.anchorIndex + 1).find((message) => message.info.id === `ctx_${carrier.id}`)
             if (message) {
-                const a = applicationPrice(valuation, [message], counter, applicationPartition([]))
+                // rpdeg review R3: positive growth, not removal credit. A failed count takes bytes, recorded on the
+                // valuation's copy (CP-ctx-058 5.4), instead of the removal pricer's strict refusal; the message,
+                // media and tool allowances are priced as before.
+                const a = applicationPrice(valuation, [message], containedCounter(counter, transaction, "carrier-growth"), applicationPartition([]))
                 valuation.overflowBoundEffects.growthCharge += a.pre + a.post
             }
         }
@@ -957,7 +967,10 @@ export function createIcmV2Accounting(options: {
             for (const cut of pricingCuts) {
                 const partition = applicationPartition(beforeView.messages, cut, afterView.messages)
                 const inputPrices = prep.inputPrices.get(inputPriceKey(cut, counter))?.values ?? []
-                const scope = { facts: slot.accounting!, counter, reading: cut as Reading, strict: strictQuotes.has(counter),
+                // rpdeg review R4: a token quote stays strict; any other application valuation refuses on a failed
+                // restoration count, as its removal pricing does, rather than carrying unrecorded bytes into its
+                // reading-relative delta, after-figure and installation.
+                const scope = { facts: slot.accounting!, counter, reading: cut as Reading, strict: strictQuotes.has(counter) ? true : "valuation" as const,
                     pending: pending(slot, cut, counter),
                     anchorMessageID: partition.anchorMessageId,
                     covered: partition.preAnchorMessageIds.size ? new Set([...partition.preAnchorMessageIds, ...partition.preAnchorSummaryCarrierIds]) : null }
@@ -979,10 +992,16 @@ export function createIcmV2Accounting(options: {
                     if (floor && frame?.counter?.kind === counter.kind) {
                         const afterPartition = applicationPartition(afterView.messages, cut)
                         // Projection owns AFTER coverage; the writer's R72 closure above stays on its BEFORE cut.
-                        figure = (await kernel(slot, prep, afterView, current, counter, { ...observation, state: rendered.afterState,
+                        const counted = await kernel(slot, prep, afterView, current, counter, { ...observation, state: rendered.afterState,
                             installedBase: afterView.anchorIndex < 0 ? installation(slot, afterView, rendered.afterState, delta, counter)?.adjustment.count : undefined,
                             restoration: restorationPricer({ ...scope, inputs: afterInputs, covered: afterView.anchorIndex < 0 ? null :
-                                new Set([...afterPartition.preAnchorMessageIds, ...afterPartition.preAnchorSummaryCarrierIds]) }) })).figure
+                                new Set([...afterPartition.preAnchorMessageIds, ...afterPartition.preAnchorSummaryCarrierIds]) }) })
+                        // rpdeg review R4: the kernel contains a failed additive count in bytes, recorded on the valuation's
+                        // copy (CP-ctx-058 5.4). An application's after-figure is a management count: refuse rather than
+                        // return a byte-substituted figure with no record.
+                        if (counted.degradation) throw new ProjectionValuationError(
+                            `the projection currency (${counter.kind}) could not price the application's after-figure (${counted.degradation.terms.join(", ")}); the queue is unvalued in P and must be retained`)
+                        figure = counted.figure
                     }
                     observations.push({ ...observation, ...(figure === undefined ? {} : { figure }) })
                 }
