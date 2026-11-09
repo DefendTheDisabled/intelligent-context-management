@@ -159,6 +159,8 @@ Then name the packet directory in the global configuration:
 
 The packet has no `package.json`; OpenCode loads such a local plugin directory through its conventional `server.js`, `tui.js` and `rpc.js` files. After a source change, rebuild and reverify the packet, then restart OpenCode.
 
+`INSTALL.md`, which the packet carries, is the installer's guide: the entry and its position, the minimum OpenCode build, where settings live, which OpenCode settings to keep, shells and IPC, switch-day conversion and rollback. `bun scripts/v2/external-manifest.ts seal packet/v2 <manifest>` writes the per-file SHA-256 external manifest, and the packet's own `external-manifest.ts verify <manifest> <packet>` checks a copy against it.
+
 ### Context management replaces native compaction
 
 For sessions ICM accepts, OpenCode's automatic, overflow and manual **native compaction are disabled by Core**. ICM's own management phases and autonomous transport floor govern those sessions. Do **not** carry v1's `compaction.auto: false` requirement into an ICM 3.x installation: leave native compaction available for sessions ICM declines or hands over. ICM's `compact` management mode is not native compaction.

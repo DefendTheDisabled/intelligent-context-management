@@ -59,6 +59,23 @@ Use the **explicit global entry**, in the object form the co-tenancy harness's a
 - **One owner per Location.** Installing ICM makes it the context-management owner. A second owner is refused and ICM
   reports itself inactive rather than displacing the first (`capability.ts:35-42`).
 
+### Co-tenants (source census, read-only)
+
+No planned co-tenant registers a context owner, edits or replaces a request message object, inserts request-only content under `refuse`, or rewrites a stored message. Where each is read:
+
+- **SAMS 3.x**, `sams-3.x` at `ad21a4875b`:
+  - The `context` hook reads `event.messages` without changing them (`src/host/v2/work.ts:222-314`; `shaping.ts:11`). It appends system text and hides SAMS write tools from agents other than state-manager.
+  - It pushes `event.tail` only under `allow`; under `refuse` it writes stored notices with `session.synthetic` (`src/host/v2/notices.ts:18`).
+  - Its `compaction` hooks and its `session.compaction.ended` listener never fire in managed sessions; they serve declined and handed-over sessions.
+- **ISC v2**, packet `6cc090f089` built from `19a8e45946`:
+  - The `context` hook only writes a stored notice with `session.synthetic` (`packet/v2/src/v2/plugin.ts:98-106`).
+  - The `compaction` hook and `session.compaction.ended` handler clear its announcement cache (`:107-108`). In managed sessions they never run, so ISC does not re-announce a job notice that ICM managed away. This matches context-management:1962.
+  - Its `shell.create.before` sets `ISC_*` and deletes `ISC_SESSION` (`:109-115`). It does not touch ICM's variables.
+- **Console** (`agent/console-v2` at `9a61d8d63e`) is a TUI plugin with no server hooks.
+- **Interlink** (`oc-interlink-v2.ts`) is a CLI, not a plugin. It posts ordinary prompts and reads messages over HTTP.
+
+None states an ordering requirement apart from ISC last.
+
 ## 2. Where ICM's settings live on v2
 
 Settings stay in **`icm.jsonc`**; v2 adds no OpenCode-side ICM setting. ICM reads, in order (`lib/config.ts:1498-1588,2657-2830`):
