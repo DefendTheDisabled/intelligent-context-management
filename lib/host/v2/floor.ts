@@ -156,16 +156,19 @@ export function floorNeed(input: Input, config: PluginConfig, window?: number, r
     return Math.ceil(Math.max(0, p - target))
 }
 
-/** The census factor (v1 projection census, outer 44a472d): after a step with reported reasoning on an OpenAI route, the
- * provider's next input grew by a median of 1.66 times that reasoning; ICM's figure carries it once. */
-export const OPENAI_LATE_REASONING_EXCESS = 0.66
+/** The v1 projection census's under-counted GPT tail (outer 44a472d, lines 26 and 150): the missed growth was a median
+ * 1.66 times the reasoning carry BEYOND the 1x ICM's figure already carries (p5 0.44, p95 27.4); ordinary high-carry
+ * pairs replay about 1x. A count-less rejection means the request was under-counted, so the tail is the population this
+ * serves. A median, not a bound: the round can still withhold too little, and the turn then fails visibly as before. */
+export const OPENAI_LATE_REASONING_EXCESS = 1.66
 
 /**
- * What a count-less late round on an OpenAI route also withholds after a step with reported reasoning (CP-ctx-074 A2
- * test 2, director msg5609): 0.66 of the reasoning the rejected request's own figure carried once
- * (`components.reasoningCarry`, the last reading's reported reasoning). With no counts in the rejection the round targets
- * ICM's figure less 16K; the figure leaves out about 0.66 of that reasoning, so with outputs near 16K a single round
- * withheld too little and the retry was rejected again (native walk, report outer c9db83e §5.2). Zero for a prepare
+ * What a count-less late round on an OpenAI route also withholds (CP-ctx-074 A2 test 2; director msg5609 and msg5664):
+ * 1.66 x the reasoning carry ICM added to the rejected request's own count (`components.reasoningCarry`). The carry is
+ * the census's denominator (v1 `overflowReasoningCarry`): after a clean reading it is that reading's reported
+ * reasoning; while a post-management baseline is held it also holds reasoning carried from earlier readings, part of
+ * the same counted shortfall. With no counts the round otherwise targets ICM's figure less 16K, which a 1.66 x carry
+ * under-count defeats when outputs are fine-grained (native walk at the census-median error, 011c). Zero for a prepare
  * round, a round whose rejection carried counts, any route whose serving provider is not `openai`, a frame that is not
  * the rejected request's own (the `ownLateFigure` identity), and a request that carried no reasoning.
  */

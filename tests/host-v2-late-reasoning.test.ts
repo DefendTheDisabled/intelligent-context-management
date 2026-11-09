@@ -1,9 +1,10 @@
 // Author: Partner-Opus (ses_e4fcdacdcffeop9nbUETrGha9P) 2026-11-09T13:03-06:00
-// Director's ruling (msg5609) on A2 test 2: on an OpenAI route, a count-less late round after a step with reported
-// reasoning also withholds 0.66 of that reasoning. The v1 projection census (outer 44a472d) found the provider's next
-// input grew by a median 1.66 times the reported reasoning where ICM carries it once; the native walk (report outer
-// c9db83e, section 5.2) then saw one late round withhold 15.9K against a 32.8K under-count and fail the turn. Every
-// other route, every round with counts and every prepare round is unchanged.
+// Edited by: Partner-Opus 2026-11-09T13:31-06:00 — factor 1.66 x the reasoning carry (director msg5664); census basis corrected; real-path HOLD test
+// Director's rulings on A2 test 2 (msg5609, msg5664): on an OpenAI route, a count-less late round also withholds 1.66 x
+// the reasoning carry ICM added to the rejected request's count. The v1 projection census's under-counted GPT tail
+// (outer 44a472d, lines 26 and 150) missed a median 1.66 x carry BEYOND the 1x already carried; ordinary high-carry
+// pairs replay about 1x. The carry is the census's denominator: under a held post-management baseline it also holds
+// earlier carried reasoning. Every other route, every round with counts and every prepare round is unchanged.
 import assert from "node:assert/strict"
 import { describe, it, test } from "node:test"
 import type { LLMRequest, Message } from "@opencode/ai/effect"
@@ -19,6 +20,8 @@ import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import type { RecordsSession } from "../lib/host/v2/policy-view"
 import type { OwnerHooks, Reading } from "../lib/host/v2/owner-contract"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
+import { createA3Fixture, tool as a3Tool, usage as a3Usage } from "./host-v2-a3-phaseb-fixture.js"
+import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
 
 type FloorInput = Parameters<OwnerHooks["floor"]>[0]
 // OpenAI's context-length wording: Core classifies it as overflow and parses no counts from it.
@@ -49,22 +52,27 @@ const frame = (reasoningCarry: number | undefined) => ({ ...prepared,
 const late = (extra: Partial<FloorInput> = {}): FloorInput => ({ sessionID: SESSION, mode: "late", revision: 7, projected: 487_665,
     target: 487_665, tailSeq: 3, rejected: GPT_REJECTION, ...extra } as FloorInput)
 
-describe("A2 test 2: a count-less late round on an OpenAI route also withholds 0.66 of the step's reported reasoning", () => {
-    it("the census factor, 0.66 of the reasoning the rejected request's figure carried once, rounded up", () => {
-        assert.equal(OPENAI_LATE_REASONING_EXCESS, 0.66)
-        assert.equal(lateReasoningExcess(late(), frame(50_000), prepared, live(GPT)), 33_000)
-        assert.equal(lateReasoningExcess(late(), frame(1), prepared, live(GPT)), 1)
-        assert.equal(lateReasoningExcess(late(), frame(30_001), prepared, live(GPT)), 19_801)
-        assert.equal(lateReasoningExcess(late(), frame(50_000), prepared, live({ ...GPT, providerId: "OpenAI" })), 33_000, "provider ID in any case")
+describe("A2 test 2: a count-less late round on an OpenAI route also withholds 1.66 x the request's reasoning carry", () => {
+    it("the census factor, 1.66 x the reasoning carry of the rejected request's own figure, rounded up", () => {
+        assert.equal(OPENAI_LATE_REASONING_EXCESS, 1.66)
+        assert.equal(lateReasoningExcess(late(), frame(50_000), prepared, live(GPT)), 83_000)
+        assert.equal(lateReasoningExcess(late(), frame(1), prepared, live(GPT)), 2)
+        assert.equal(lateReasoningExcess(late(), frame(30_001), prepared, live(GPT)), 49_802)
+        assert.equal(lateReasoningExcess(late(), frame(50_000), prepared, live({ ...GPT, providerId: "OpenAI" })), 83_000, "provider ID in any case")
     })
 
-    it("the walk's failing arm recovers in one round: 16K becomes 49K, enough for a 32.8K under-count", () => {
+    it("at the census-median error one round recovers with 1.66 and not with 0.66", () => {
         const state = live(GPT), excess = lateReasoningExcess(late(), frame(50_000), prepared, state)
         const before = floorNeed(late(), config(), floorWindow(state)), after = floorNeed(late(), config(), floorWindow(state), undefined, excess)
-        assert.deepEqual([floorWindow(state), before, after], [500_000, 16_000, 49_000])
-        // Native walk (011c, outputs of about 3.3K): ICM's figure 487,665, provider 520,423. The round withheld 15.9K and
-        // the retry, 504,525, was rejected again. Withholding at least `after` brings it to at most 471,423.
-        assert.ok(520_423 - before! > 500_000, "PREMISE: the old target fails this request again")
+        const asFirstBuilt = floorNeed(late(), config(), floorWindow(state), undefined, Math.ceil(0.66 * 50_000))
+        assert.deepEqual([floorWindow(state), before, asFirstBuilt, after], [500_000, 16_000, 49_000, 99_000])
+        // ICM's figure 487,665 with a 50,000 carry. Census-median error: the provider counts 1.66 x 50,000 more,
+        // 570,665. The retry after withholding at least `need` is at most 570,665 - need.
+        const provider = 487_665 + 1.66 * 50_000
+        assert.ok(provider - before! > 500_000, "PREMISE: the target before this slice fails it again")
+        assert.ok(provider - asFirstBuilt! > 500_000, "PREMISE: 0.66 fails it again (native walk at the census-median error)")
+        assert.ok(provider - after! <= 500_000)
+        // The smaller error model of the first native walk (0.66 x carry missed, provider 520,423) also recovers.
         assert.ok(520_423 - after! <= 500_000)
     })
 
@@ -157,7 +165,7 @@ async function round(model: { providerID: string; id: string }, carry: number, c
 test("wiring: on openai the count-less late round adds the excess and withholds more; Anthropic and a round with counts do not", async () => {
     const gpt = await round({ providerID: "openai", id: "gpt-6.1-sol" }, 30_000)
     assert.ok(gpt.excess, "the excess is applied and logged")
-    assert.equal(gpt.excess.data.excess, 19_800)
+    assert.equal(gpt.excess.data.excess, 49_800)
     assert.equal(gpt.excess.data.reasoningCarry, 30_000)
     const plain = await round({ providerID: "openai", id: "gpt-6.1-sol" }, 0)
     assert.equal(plain.excess, undefined, "no reasoning, no excess")
@@ -175,3 +183,37 @@ test("wiring: on openai the count-less late round adds the excess and withholds 
     assert.equal(counted.excess, undefined, "a round with counts: no excess")
     assert.equal(counted.outcome.commit?.records.length, countedPlain.outcome.commit?.records.length, "a round with counts withholds what it did without reasoning")
 })
+
+// Review M-2 (relay 2026-11-09T13-15_review_icm3-gptlate.md): the carry is not always the last reading's reported
+// reasoning. Produced, not set by hand: a 5,000-reasoning reading, then a management anchor reporting 3,000, then the
+// production `armPostManagementBaseline`. While the baseline is held the next request's carry is 5,000 + 3,000 = 8,000
+// and the excess is 1.66 x 8,000 (the director's unit, msg5664); without the baseline (clean) it is 1.66 x 3,000.
+for (const held of [false, true])
+    test(`real path (${held ? "HOLD" : "clean"}): the excess is 1.66 x the produced reasoning carry of the rejected request`, async () => {
+        const h = await createA3Fixture({ model: { providerID: "openai", id: "gpt-6.1-sol" } as any, carrier: "refuse", initialTotal: 40_000,
+            change(config) { config.contextAwareness.thresholds.managementPhase = 0; config.contextAwareness.accumulationInterval.optimize = 150_000 } })
+        try {
+            const reasoning = (tag: string) => ({ type: "reasoning", text: "", native: { reasoningEncryptedContent: `fixture-${tag}` } })
+            await h.prepare("msg_reasoning_first")
+            await h.complete("msg_reasoning_first", undefined, [reasoning("first"), a3Tool("call-first", "first output ".repeat(400), "grep")],
+                { tokens: a3Usage(45_000, 5_000) })
+            await h.prepare("msg_reasoning_anchor")
+            assert.equal(h.state().contextAwareness.overflowReasoningCarry, 5_000, "PREMISE: the first reading's reasoning is carried")
+            await h.complete("msg_reasoning_anchor", undefined, [reasoning("anchor"), a3Tool("call-anchor", "anchor output ".repeat(400), "grep")],
+                { tokens: a3Usage(48_000, 3_000) })
+            if (held) {
+                const anchor: any = { info: { id: "msg_reasoning_anchor", role: "assistant", sessionID: h.sid, time: { created: Date.now(), completed: Date.now() } }, parts: [] }
+                armPostManagementBaseline(h.state(), [anchor], 190_000, 30)
+                assert.equal(h.state().contextAwareness.postManagementBaseline?.overflowReasoningCarry, 5_000, "PREMISE: the baseline holds the earlier carry")
+            }
+            await h.prepare("msg_reasoning_next")
+            const state = h.state(), data = h.services.accounting.getFrame(h.sid)!
+            const carry = data.projection!.components.reasoningCarry
+            assert.equal(carry, held ? 8_000 : 3_000, held ? "HOLD: R_prev + R_anchor" : "clean: the anchor reading's reasoning")
+            assert.equal(!!state.contextAwareness.postManagementBaseline?.active, held)
+            const own = { assistantMessageID: data.assistantMessageID, attempt: data.attempt, revision: data.revision }
+            const input = { sessionID: h.sid, mode: "late", revision: data.revision, projected: data.figure, target: data.figure,
+                tailSeq: 1, rejected: GPT_REJECTION } as unknown as FloorInput
+            assert.equal(lateReasoningExcess(input, data, own, state), held ? 13_280 : 4_980)
+        } finally { await h.close() }
+    })
