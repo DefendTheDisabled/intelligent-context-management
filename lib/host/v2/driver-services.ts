@@ -601,8 +601,12 @@ export function createIcmV2DriverServices(options: {
         dropCandidate(input.sessionID, "released-at-prepared")
         // Recheck R4: the request is prepared, so its hook has ended; no render of it publishes after this.
         currentHook.delete(input.sessionID)
+        // A7-05: bind the accounting cut to this request's preparation before the floor's receipt read,
+        // which can outlive Core's wait while a newer preparation begins. The floor's own receipt and
+        // normalization settlement still run unchanged.
+        const publish = kernel.bindPrepared(input)
         await floor.prepared(input)
-        await kernel.prepared(input)
+        await publish()
     }
     const project: OwnerHooks["project"] = async (input) => {
         // Recheck R3: bind the held read's attempt here, once. `project` is the first hook after the render that

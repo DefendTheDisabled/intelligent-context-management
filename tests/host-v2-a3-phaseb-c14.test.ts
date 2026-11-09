@@ -194,7 +194,10 @@ test("C14 K8 real events and cold transient loss: command/activation writes, qui
             capacity: { context: 1_000_000, input: 1_000_000, output: 0, ceiling: 1_000_000, auto: false } })
         assert.equal(h.core.drive.status().status, "active")
         assert.equal(h.state().contextAwareness.activated, true)
-        assert.equal(h.state().initManagementUsedThisEpoch, true)
+        // A7-02 (v1 CP-ctx-068 R4, every mode): the restart cut the command's phase short, so the
+        // opportunity it spent returns to the record's pre-command latch; the phase itself does not.
+        assert.equal(durable.initControlRecord?.phaseOpen, true)
+        assert.equal(h.state().initManagementUsedThisEpoch, durable.initControlRecord!.used)
         assert.equal(h.state().contextAwareness.managementPhaseActive, false)
         assert.equal(h.state().stagedOps.length, 0)
         assert.equal(h.state().promotedCallIds.size, 0)

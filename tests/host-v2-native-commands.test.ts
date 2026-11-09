@@ -257,6 +257,8 @@ test("native init: real handler commits exact source/seq/epoch before install an
                 source: session ? "session" : "tool",
                 epoch: 0,
                 used: false,
+                // A7-02: the record carries v1's saved open-phase diagnostic from its first write.
+                phaseOpen: true,
                 ...(!session ? { callID: call } : {}),
             })
             assert.equal(stored.accumulationAnchor, 123.5)
