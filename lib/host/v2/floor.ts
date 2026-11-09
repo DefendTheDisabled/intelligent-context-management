@@ -35,7 +35,7 @@ import type { CoreRecord } from "./records/types"
 import { ICM_RECORD_META_VERSION } from "./records/meta"
 import { creditAfterReading, decodeAccountingDelta, readingCount, sameAccountingPresentation, observeStateOnlyAccountingCommit, type AccountingDelta } from "./accounting-facts"
 import { IcmV2Superseded } from "./superseded"
-import { replyRoomCeiling } from "../../shared-utils"
+import { replyRoomCeiling, servingRouteIdentity } from "../../shared-utils"
 import { applicationPartition, applicationPrice, priceApplicationChange } from "./application-accounting"
 import { encodeIcmV2StateForSession, assertIcmReady, awaitIcmApplication, icmApplicationRunning, beginIcmApplication, settleIcmV2Normalization, icmApplication, commitIcmV2StateRebased, ICM_HOOK_WAIT_SHARE, IcmV2ReadinessDeclined } from "./state-commit"
 import { decodeIcmV2State, type IcmV2State } from "./state"
@@ -144,15 +144,38 @@ export const floorWindow = (live: SessionState): number | undefined => {
  * target too: in the provider's tokens, beside the provider's own limit (the stricter wins), and converted to ICM's
  * count by the same p / native.input as before. With the ceiling absent the arithmetic is exactly the previous one.
  */
-export function floorNeed(input: Input, config: PluginConfig, window?: number, reserved?: number): number | null {
+export function floorNeed(input: Input, config: PluginConfig, window?: number, reserved?: number, excess = 0): number | null {
     const cfg = config.contextAwareness.overflowProtection, h = cfg.safetyMargin + cfg.operationalRoom
     const p = input.projected, counts = input.mode === "late" ? input.counts : undefined
     const native = counts && positive(counts.input) && positive(counts.limit) ? counts : undefined
     const nativeBound = native ? positive(reserved) ? Math.min(native.input, native.limit, reserved) : Math.min(native.input, native.limit) : 0
     if (!positive(p)) return native ? Math.ceil(native.input - Math.max(0, nativeBound - h)) : null
+    // `excess` (`lateReasoningExcess`) lowers only the count-less target; the native branch never reads it.
     const target = native ? p * (Math.max(0, nativeBound - h) / native.input) :
-        Math.max(0, Math.min(p, positive(window) ? window : p) - h)
+        Math.max(0, Math.min(p, positive(window) ? window : p) - h - excess)
     return Math.ceil(Math.max(0, p - target))
+}
+
+/** The census factor (v1 projection census, outer 44a472d): after a step with reported reasoning on an OpenAI route, the
+ * provider's next input grew by a median of 1.66 times that reasoning; ICM's figure carries it once. */
+export const OPENAI_LATE_REASONING_EXCESS = 0.66
+
+/**
+ * What a count-less late round on an OpenAI route also withholds after a step with reported reasoning (CP-ctx-074 A2
+ * test 2, director msg5609): 0.66 of the reasoning the rejected request's own figure carried once
+ * (`components.reasoningCarry`, the last reading's reported reasoning). With no counts in the rejection the round targets
+ * ICM's figure less 16K; the figure leaves out about 0.66 of that reasoning, so with outputs near 16K a single round
+ * withheld too little and the retry was rejected again (native walk, report outer c9db83e §5.2). Zero for a prepare
+ * round, a round whose rejection carried counts, any route whose serving provider is not `openai`, a frame that is not
+ * the rejected request's own (the `ownLateFigure` identity), and a request that carried no reasoning.
+ */
+export function lateReasoningExcess(input: Input, data: Pick<AccountingRequestData, "assistantMessageID" | "attempt" | "revision" | "projection"> | undefined,
+    prepared: FloorState["prepared"], live: SessionState): number {
+    if (input.mode !== "late" || input.counts !== undefined) return 0
+    if ((servingRouteIdentity(live)?.providerId ?? "").toLowerCase() !== "openai") return 0
+    if (!data || !prepared || prepared.assistantMessageID !== data.assistantMessageID || prepared.attempt !== data.attempt || prepared.revision !== data.revision) return 0
+    const carry = data.projection?.components.reasoningCarry ?? 0
+    return positive(carry) ? Math.ceil(OPENAI_LATE_REASONING_EXCESS * carry) : 0
 }
 function deferred(plan: AppliedCallPlan): AppliedCallPlan {
     return { ...plan, records: [], supersede: [], deferred: [...plan.deferred, ...plan.records],
@@ -427,7 +450,10 @@ export function createIcmV2Floor(options: Accounting & {
         let beforeStats = { ...live.stats }
         const remaining = () => Math.max(0, 100 - (clock() - start))
         const window = floorWindow(live), reserved = replyRoomCeiling(live) ?? undefined
-        const need = input.mode === "prepare" && data?.projection ? Math.max(0, input.projected - data.projection.recoveryTarget) : floorNeed(input, config, window, reserved)
+        const excess = lateReasoningExcess(input, data, state(slot).prepared, live)
+        if (excess > 0) logger.debug("ICM late floor adds the OpenAI reasoning excess", { sessionID: input.sessionID, excess,
+            reasoningCarry: data?.projection?.components.reasoningCarry, figure: input.projected })
+        const need = input.mode === "prepare" && data?.projection ? Math.max(0, input.projected - data.projection.recoveryTarget) : floorNeed(input, config, window, reserved, excess)
         if (need === null || need <= 0 || !data?.view) return {}
         const current = () => { const next = options.request(slot)
             return getSlot(input.sessionID) === slot && Math.max(slot.latestViewRevision ?? 0, slot.accounting?.expectedRevision ?? 0) === head &&
