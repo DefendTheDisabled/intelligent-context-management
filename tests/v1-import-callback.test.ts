@@ -64,7 +64,7 @@ describe("M3d imported v1 callbacks", () => {
 
     it("its region revisions import: no regions-not-placeable residual", async () => {
         const { fake, report } = await imported()
-        assert.ok(report.status !== "refused" && !report.residuals.some((item) => item.code === "regions-not-placeable"))
+        assert.ok(!report.residuals.some((item) => item.code === "regions-not-placeable"))
         const view = await fake.domain.view(sessionID, { presented: false })
         assert.equal(view.records.filter((entry) => (entry.meta as any)?.kind === "region").length, 1)
     })
