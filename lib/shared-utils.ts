@@ -63,54 +63,80 @@ export const replyRoomFamily = (identity: RouteIdentity): ReplyRoomFamily => {
 }
 
 /**
- * The reference reply (R-108, R-118): v1's host default request, min(catalog output, 32,000), which
- * is also Core's fallback (`OUTPUT_TOKEN_FALLBACK`). v1's code default is `OUTPUT_TOKEN_MAX` 32,000;
- * the v1 launcher raises it with OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX, which this does not follow.
+ * The reference reply's cap (R-108, R-118): 32,000, v1's code default request (`OUTPUT_TOKEN_MAX`)
+ * and Core's fallback (`OUTPUT_TOKEN_FALLBACK`). This is R-118's adopted minimum-reply policy, pending
+ * the director's disposition of review C-1; it is not a measurement of what deployed v1 left. The v1
+ * launcher raises the pre-hook default with OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX, v1's built-in
+ * OpenAI `chat.params` hook then removes the cap, and a strict provider rejects v1's request at v1's
+ * line; none of that is followed here.
  */
 export const REPLY_ROOM_REFERENCE_OUTPUT = 32_000
 /** Core's primary-request window headroom (`WINDOW_HEADROOM`) in its output fit. */
 export const CORE_WINDOW_HEADROOM = 0.01
+/**
+ * Core's output minimum (`OUTPUT_TOKEN_MIN`): its fit never asks for less than this, or than the
+ * requested cap when that is lower, however little room the window has left.
+ */
+export const CORE_OUTPUT_MINIMUM = 1_024
+
+/** The reference reply: min(catalog output, 32,000), or 32,000 with no output known. */
+export const referenceReply = (output: number | undefined): number =>
+    Math.min(output !== undefined && output > 0 ? output : REPLY_ROOM_REFERENCE_OUTPUT, REPLY_ROOM_REFERENCE_OUTPUT)
 
 /**
- * The reply room v1 left at its own boundary on this route, which ICM 3.x keeps (CP-ctx-074 R-118).
- * v1's host requested `reply` = min(catalog output, 32,000), or 32,000 with no output known. On a
- * `lenient` route the provider ended the reply at the window, so v1 left min(reply, context − window)
- * at its boundary `window` (the input limit, else the context). On every other route v1 left, or
- * meant to leave, the whole `reply`: a `separate` budget gives it at any input, and on a `strict`
- * route it is what v1 asked for (v1's DeepSeek floor, 655efe00, reserves it). The catalog output
- * counts when it is below 32,000, since Core never requests more than the catalog output.
+ * The reply room ICM 3.x keeps at the boundary on this route (CP-ctx-074 R-118), under the adopted
+ * reference reply (`REPLY_ROOM_REFERENCE_OUTPUT`). On a `lenient` route the provider ends the reply at
+ * the window, so v1's request left min(reply, context − window) at its boundary `window` (the input
+ * limit, else the context). On every other route the whole `reply` is kept: a `separate` budget gives
+ * it at any input, and on a `strict` route it is the reserve v1's DeepSeek floor (655efe00) adopts.
+ * The catalog output counts when it is below 32,000, since Core never requests more than that.
  */
 export const referenceReplyRoom = (
     family: ReplyRoomFamily, context: number, window: number, output: number | undefined,
 ): number => {
-    const reply = Math.min(output !== undefined && output > 0 ? output : REPLY_ROOM_REFERENCE_OUTPUT,
-        REPLY_ROOM_REFERENCE_OUTPUT)
+    const reply = referenceReply(output)
     return family === "lenient" ? Math.min(reply, Math.max(0, context - window)) : reply
 }
 
 /**
- * The input room ICM leaves for the reply: the reference reply room plus Core's 1% window headroom.
+ * The input room ICM leaves for the reply below the context, or null where Core's fit needs none.
  *
  * On OpenCode v2 Core chooses `max_tokens` (`session/model-request.ts` `outputLimit`, 4fcd9595):
  *   requested = min(limit.output > 0 ? limit.output : 32_000, 256_000)
  *   room      = floor(context × (1 − 0.01)) − measured − ceil(estimated × 1.15)
  *   maxTokens = min(requested, max(1_024, room))
  * Q-AU2 (CP-ocp-097 v0.79 §17.38) fits a managed primary request to the owner's figure F with
- * nothing estimated, so at ICM's line F the reply gets min(requested, floor(0.99 × context) − F).
- * With the boundary B = context − reserve = floor(0.99 × context) − reference, Core leaves exactly
- * the reference at B, 4,000 more at the trigger (B − safetyMargin) and 16,000 more at the recovery
- * target (B − safetyMargin − operationalRoom), the same margins v1's lines sat below its boundary.
- * On a lenient route v1's room grew by those same margins below its boundary until it reached
- * `reply`, never faster, so meeting it at B meets it at both lines; on every other route v1's room
- * was flat, so B is the binding line. Examples, each at context 1,000,000 with no input limit:
- * Claude 4.5+ on `anthropic` (lenient), reserve 10,000, B 990,000, trigger 986,000 (4,000 left, as
- * v1 at 996,000) and recovery 974,000 (16,000, as v1 at 984,000); DeepSeek (strict), reserve 42,000,
- * B 958,000, leaving 32,000, 36,000 and 48,000.
+ * nothing estimated, so at figure F the reply gets min(requested, max(1,024, S − F)), with
+ * S = floor(0.99 × context). `requested` is never below the reference reply.
+ *
+ * The rule: at every figure o below ICM's line, Core's reply is at least the reference room at o below
+ * v1's line, for every o, so the guarantee does not depend on the configured floor margins. Where
+ * the reference reply exceeds Core's minimum, that line is S − (reference room at the boundary): Core
+ * leaves the boundary's room there, and below it Core's room grows token for token, never slower than
+ * the reference's. A `lenient` route's room at the boundary can be less than the minimum (nothing, on
+ * a whole-window route), where Core asks for 1,024; the first figure below the line where the
+ * reference exceeds 1,024 then binds, at the same line. The reserve is that room plus Core's 1%
+ * headroom, context − S.
+ *
+ * Where the reference reply is 1,024 or less, Core asks for all of it at every figure, so the fitted
+ * reply never falls short. A `lenient` or `separate` route then needs no reserve (null). A `strict`
+ * route, and an `unknown` one, treated as strict, still need input plus the reply to fit the context,
+ * so the reserve is the reply itself, with no headroom.
+ *
+ * Examples at context 1,000,000 with no input limit: Claude 4.5+ on `anthropic` (lenient), reserve
+ * 10,000, boundary 990,000, trigger 986,000 (4,000 left, as v1 at 996,000) and recovery 974,000
+ * (16,000, as v1 at 984,000); DeepSeek (strict), reserve 42,000, boundary 958,000, leaving 32,000,
+ * 36,000 and 48,000. With a catalog output of 512: Claude unchanged (null); DeepSeek reserve 512.
  */
 export const replyRoomReserve = (
     family: ReplyRoomFamily, context: number, window: number, output: number | undefined,
-): number => referenceReplyRoom(family, context, window, output) +
-    (context - Math.floor(context * (1 - CORE_WINDOW_HEADROOM)))
+): number | null => {
+    const reply = referenceReply(output)
+    if (reply > CORE_OUTPUT_MINIMUM)
+        return referenceReplyRoom(family, context, window, output) +
+            (context - Math.floor(context * (1 - CORE_WINDOW_HEADROOM)))
+    return family === "lenient" || family === "separate" ? null : reply
+}
 
 /**
  * The route identity of THIS request, or null with no serving request. The serving model governs
@@ -137,13 +163,15 @@ export const servingRouteIdentity = (state: SessionState): RouteIdentity => {
 /**
  * THIS request's reply-room ceiling (CP-ctx-074 R-118; R-108 is its DeepSeek case, v1
  * 655efe00/5bc8eb33), or null where it does not bind. The ceiling is context − `replyRoomReserve`;
- * it binds only when it is below the host window (the input limit, else the context). Otherwise
- * Core's fit already leaves at least v1's reply room at ICM's lines, the route is unaffected, and
- * null keeps every consumer's base value. Null too with no route identity, or an unknown or
- * non-finite context.
+ * it binds only when it is below the host window (the input limit, else the context). Otherwise, or
+ * where the route needs no reserve, Core's fit already leaves at least the reference reply room below
+ * ICM's line, the route is unaffected, and null keeps every consumer's base value. Null too with no
+ * route identity, or an unknown or non-finite context.
  *
  * This covers Core's DEFAULT request only; a hook or configuration that sets `max_tokens` itself is
- * not covered. Core's 1,024 output minimum is not reached at ICM's lines on a bound route.
+ * not covered. Core's 1,024 output minimum can be what Core asks for at the boundary of a bound route
+ * where the reference room there is below it (a whole-window lenient route: 1,024 where v1 left
+ * nothing); `replyRoomReserve` accounts for the minimum.
  */
 export const replyRoomCeiling = (state: SessionState): number | null => {
     const identity = servingRouteIdentity(state)
@@ -151,7 +179,9 @@ export const replyRoomCeiling = (state: SessionState): number | null => {
     const context = state.modelContextLimit
     if (context === undefined || !Number.isFinite(context) || context <= 0) return null
     const window = state.modelInputLimit && state.modelInputLimit > 0 ? state.modelInputLimit : context
-    const ceiling = context - replyRoomReserve(replyRoomFamily(identity), context, window, state.modelOutputLimit)
+    const reserve = replyRoomReserve(replyRoomFamily(identity), context, window, state.modelOutputLimit)
+    if (reserve === null) return null
+    const ceiling = context - reserve
     return ceiling > 0 && ceiling < window ? ceiling : null
 }
 

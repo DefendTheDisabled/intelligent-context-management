@@ -4,14 +4,17 @@
  *
  * On v2 Core picks `max_tokens` (`outputLimit`, frozen below verbatim from 4fcd959559
  * `packages/core/src/session/model-request.ts:120-128`, identical at d449f7bc). Q-AU2 (CP-ocp-097 v0.79 §17.38)
- * fits a managed primary request to ICM's figure F with nothing estimated, so at ICM's line the reply gets
- * min(requested, floor(0.99 × context) − F). R-118: each route's 3.x line must leave at least the reply room v1 left at
- * its own line, lowered only where it would leave less, by exactly the shortfall.
+ * fits a managed primary request to ICM's figure F with nothing estimated, so at figure F the reply gets
+ * min(requested, max(1,024, floor(0.99 × context) − F)). R-118: each route's 3.x line must leave at least the reference
+ * reply room at every distance below it that v1's room had at the same distance below v1's line, lowered only where it
+ * would leave less, and then to the highest line that does.
  *
- * v1's reply room is rebuilt here independently of the helper (`v1Room`, `expectedLine`): v1's host requested
- * min(catalog output, 32,000) (acf-main `provider/transform.ts:1507-1508` at its code default `OUTPUT_TOKEN_MAX`);
- * on a lenient route the provider ended the reply at the window, otherwise v1 left (or, strict, asked for) the whole
- * request. Route limits are the host's configuration (`opencode.json`) or catalog (`models.json`), read 2026-11-09.
+ * The reference room is rebuilt here independently of the helper (`v1Room`): min(catalog output, 32,000), v1's code
+ * default (acf-main `provider/transform.ts:1507-1508`, `OUTPUT_TOKEN_MAX`), is R-118's adopted minimum-reply policy,
+ * pending the director's disposition of review C-1; on a lenient route the provider ends the reply at the window,
+ * otherwise the whole request is kept. The 3.x line is found by search (`expectedLine`) against Core's actual clamped
+ * fit and each family's acceptance (`room3`), not by the helper's formula. Route limits are the host's configuration
+ * (`opencode.json`) or catalog (`models.json`), read 2026-11-09.
  * Every unaffected route is compared with the pre-change helpers, frozen below verbatim from 8b75c1d4
  * `lib/shared-utils.ts` and `lib/host/v2/floor.ts:382`, so "unchanged" is an equality with the code that shipped.
  */
@@ -81,27 +84,60 @@ const outputLimit = (limit: { context: number; output: number }, inputTokens?: {
 /** Q-AU2's default fit (§17.38): the owner's figure as measured, nothing estimated, Core's 1% headroom. */
 const qau2 = (route: Route, figure: number) => outputLimit({ context: route.context, output: route.output }, { measured: figure, estimated: 0 }, WINDOW_HEADROOM)
 
-// ---------------------------------------------------------------- v1's reply room, rebuilt independently
+// ---------------------------------------------------------------- the reference reply room, rebuilt independently
 
-/** v1's host request (acf-main `provider/transform.ts:1507-1508`, `OUTPUT_TOKEN_MAX` 32,000). */
+/**
+ * The reference request: v1's code default (acf-main `provider/transform.ts:1507-1508`, `OUTPUT_TOKEN_MAX` 32,000),
+ * min(catalog output, 32,000). R-118's adopted minimum-reply policy, pending the director's disposition of review C-1;
+ * not a measurement of v1's post-hook request on every route.
+ */
 const v1Request = (route: Route) => Math.min(route.output, 32_000) || 32_000
 /** v1's boundary with compaction off (`getDisplayCeiling`): the input limit, else the context. */
 const v1Line = (route: Route) => route.input || route.context
-/** The reply room v1 left at input `at`: lenient ends the reply at the window; otherwise the whole request. */
+/** The reference room at input `at`: lenient ends the reply at the window; otherwise the whole request. */
 const v1Room = (route: Route, family: ReplyRoomFamily, at: number) =>
     family === "lenient" ? Math.min(v1Request(route), Math.max(0, route.context - at)) : v1Request(route)
-/** ICM's line offsets below its boundary: the boundary, the trigger (safety 4,000) and the recovery target (+12,000). */
+/**
+ * The reply 3.x gets at figure F under Q-AU2's default fit, Core's 1,024 minimum included (`qau2`), as the provider
+ * family treats it: lenient ends the reply at the window; strict rejects input plus `max_tokens` past the context,
+ * leaving nothing; separate gives the whole fit. Unknown is taken as strict, the least of the three.
+ */
+const room3 = (route: Route, family: ReplyRoomFamily, figure: number) => {
+    const fit = qau2(route, figure)
+    if (family === "lenient") return Math.min(fit, Math.max(0, route.context - figure))
+    if (family === "separate") return fit
+    return figure + fit <= route.context ? fit : 0
+}
+/** ICM's default line offsets below its boundary: the boundary, the trigger (safety 4,000) and the recovery target (+12,000). */
 const OFFSETS = [0, 4_000, 16_000]
 /**
- * R-118's line by definition: the base line lowered by the largest shortfall of Q-AU2's room (before Core's 1,024
- * minimum) against v1's at the same offset below each line, never raised. The boundary is checked with the trigger
- * and recovery target: it keeps R-108's 32,000 on DeepSeek for a request sent at the boundary (a partial or late
- * outcome); with the two lines alone DeepSeek's line would be 962,000.
+ * Every offset up to SPAN. Past 32,000 the reference room is constant (its whole request, at most 32,000), while
+ * `room3` never shrinks as the figure falls (Core's fit never grows with the figure, and figure plus fit never falls),
+ * so offsets past SPAN cannot fail where SPAN passed.
  */
-const expectedLine = (route: Route, family: ReplyRoomFamily) => {
-    const base = coreInput(route), headroomed = Math.floor(route.context * 0.99)
-    const shortfall = Math.max(0, ...OFFSETS.map((offset) => v1Room(route, family, v1Line(route) - offset) - (headroomed - (base - offset))))
-    return base - shortfall
+const SPAN = 40_000
+const EVERY_OFFSET = Array.from({ length: SPAN + 1 }, (_, offset) => offset)
+/** Does a 3.x line keep the reference room at each of `offsets` below it, against the same offset below v1's line? */
+const keeps = (route: Route, family: ReplyRoomFamily, line: number, offsets: readonly number[]) =>
+    offsets.every((offset) => line - offset <= 0 || room3(route, family, line - offset) >= v1Room(route, family, v1Line(route) - offset))
+/**
+ * R-118's line by definition, found by search rather than by formula: the highest line, never above the base line,
+ * that keeps the reference room at `offsets` below it. Keeping is monotone in the line (Core's fit never grows with the
+ * figure, and figure + fit never falls), so a bisection finds it. With EVERY_OFFSET the line does not depend on the
+ * configured floor margins; with the default OFFSETS it is exact for the default margins only. The boundary is checked
+ * with the trigger and recovery target: it keeps R-108's 32,000 on DeepSeek for a request sent at the boundary (a
+ * partial or late outcome); with the two lines alone DeepSeek's line would be 962,000.
+ */
+const expectedLine = (route: Route, family: ReplyRoomFamily, offsets: readonly number[] = EVERY_OFFSET) => {
+    const base = coreInput(route)
+    if (keeps(route, family, base, offsets)) return base
+    let low = 0, high = base // keeps at low (vacuously at 0), not at high
+    while (high - low > 1) {
+        const mid = Math.floor((low + high) / 2)
+        if (keeps(route, family, mid, offsets)) low = mid
+        else high = mid
+    }
+    return low
 }
 
 // ---------------------------------------------------------------- states as v2 binds them
@@ -194,10 +230,22 @@ const TABLE: Array<[Route, ReplyRoomFamily, number, string]> = [
     // The C0 fixture route: Core's 1% headroom alone takes 1,000 of v1's 10,000 at the 90,000 input limit.
     [{ providerId: "test", modelId: "model", context: 100_000, input: 90_000, output: 10_000 }, "unknown", 89_000, "C0 fixture"],
     [{ providerId: "standardcompute", modelId: "deepseek/deepseek-v4.1-flash", context: 1_000_000, input: 850_000, output: 50_000 }, "strict", 850_000, "catalog"],
+    // Small catalog outputs (review C-3). Core asks for the whole output, at most 1,024, at every figure, so the fitted
+    // reply never falls short: whole-window lenient Claude stays at 1,000,000. Above 1,024 Core's fit can fall to 1,024
+    // at the boundary, so 1,025 binds at 990,000.
+    [{ providerId: "anthropic", modelId: "claude-opus-5-5", context: 1_000_000, output: 512 }, "lenient", 1_000_000, "constructed (small output)"],
+    [{ providerId: "anthropic", modelId: "claude-opus-5-5", context: 1_000_000, output: 1_024 }, "lenient", 1_000_000, "constructed (small output)"],
+    [{ providerId: "anthropic", modelId: "claude-opus-5-5", context: 1_000_000, output: 1_025 }, "lenient", 990_000, "constructed (small output)"],
+    // A strict (or unknown) provider also needs input plus the whole request to fit the context: no headroom, the reply alone.
+    [{ providerId: "deepseek", modelId: "deepseek-small", context: 1_000_000, output: 512 }, "strict", 999_488, "constructed (small output)"],
+    [{ providerId: "deepseek", modelId: "deepseek-small", context: 1_000_000, output: 1_024 }, "strict", 998_976, "constructed (small output)"],
+    [{ providerId: "deepseek", modelId: "deepseek-small", context: 1_000_000, output: 1_025 }, "strict", 988_975, "constructed (small output)"],
+    [{ providerId: "opencode-go", modelId: "glm-5.3-flash", context: 1_000_000, output: 512 }, "unknown", 999_488, "constructed (small output)"],
+    [{ providerId: "google", modelId: "gemini-3.8-flash", context: 1_048_576, output: 512 }, "separate", 1_048_576, "constructed (small output)"],
 ]
 
 describe("ICM 3.x reply room per route (CP-ctx-074 R-118)", () => {
-    it("each route's line meets v1's reply room at its boundary, trigger and recovery target under Q-AU2, lowered by exactly the shortfall", (t) => {
+    it("each route's line keeps the reference reply room at every distance below it under Q-AU2's clamped fit, and is the highest that does", (t) => {
         const cfg = config(false).contextAwareness.overflowProtection
         assert.deepEqual([cfg.safetyMargin, cfg.operationalRoom], [4_000, 12_000], "PREMISE: default floor margins")
         const rows: unknown[] = []
@@ -206,23 +254,54 @@ describe("ICM 3.x reply room per route (CP-ctx-074 R-118)", () => {
             assert.equal(replyRoomFamily(identity(route)), family, `family ${at}`)
             const state = bound(route), line = getDisplayCeiling(state), base = coreInput(route)
             assert.equal(line, expected, `line ${at}`)
-            assert.equal(line, expectedLine(route, family), `line ${at} against v1's rebuilt reply room`)
+            // The search covers every offset, so the helper's line equals the highest safe line whatever the margins:
+            // a route whose fitted reply never falls short at its unlowered lines stays unchanged, and a lowered line
+            // is minimal (one token higher, some figure below it gets less than the reference).
+            assert.equal(line, expectedLine(route, family), `line ${at} against the reference room, every offset`)
+            if (line < base) assert.ok(!keeps(route, family, line + 1, EVERY_OFFSET), `minimal ${at}`)
+            // With the default margins alone the safe line can be higher, where 1,024 < request < about safetyMargin +
+            // (context − window) on a lenient route; the helper does not read the margins. It is never lower.
+            const atDefaults = expectedLine(route, family, OFFSETS)
+            assert.ok(atDefaults >= line, `the default-margin line is never below the helper's ${at}`)
             assert.equal(getEffectiveInputBoundary(state, config(false)), line, `boundary ${at}`)
             assert.equal(floorWindow(state), line, `late-floor window ${at}`)
             assert.equal(replyRoomCeiling(state), line < base ? line : null, `the ceiling binds only where it lowers ${at}`)
             for (const offset of OFFSETS)
-                assert.ok(qau2(route, line - offset) >= v1Room(route, family, v1Line(route) - offset),
-                    `${at}: Core leaves ${qau2(route, line - offset)} at ${line - offset}, v1 left ${v1Room(route, family, v1Line(route) - offset)}`)
-            // Exactly the shortfall: one token higher, some line leaves less than v1 did.
-            if (line < base) assert.ok(OFFSETS.some((offset) => qau2(route, line + 1 - offset) < v1Room(route, family, v1Line(route) - offset)), `minimal ${at}`)
+                assert.ok(room3(route, family, line - offset) >= v1Room(route, family, v1Line(route) - offset),
+                    `${at}: 3.x gets ${room3(route, family, line - offset)} at ${line - offset}, the reference is ${v1Room(route, family, v1Line(route) - offset)}`)
             rows.push({ route: at, family, source, context: route.context, input: route.input ?? null, output: route.output,
                 v1: { boundary: v1Line(route), trigger: v1Line(route) - 4_000, recovery: v1Line(route) - 16_000,
+                    roomBoundary: v1Room(route, family, v1Line(route)),
                     roomTrigger: v1Room(route, family, v1Line(route) - 4_000), roomRecovery: v1Room(route, family, v1Line(route) - 16_000) },
-                unlowered: { roomTrigger: qau2(route, base - 4_000), roomRecovery: qau2(route, base - 16_000) },
+                unlowered: { roomBoundary: room3(route, family, base), roomTrigger: room3(route, family, base - 4_000),
+                    roomRecovery: room3(route, family, base - 16_000) },
                 icm3: { boundary: line, trigger: line - 4_000, recovery: line - 16_000, lowered: base - line,
-                    roomBoundary: qau2(route, line), roomTrigger: qau2(route, line - 4_000), roomRecovery: qau2(route, line - 16_000) } })
+                    roomBoundary: room3(route, family, line), roomTrigger: room3(route, family, line - 4_000),
+                    roomRecovery: room3(route, family, line - 16_000) },
+                defaultMarginLine: atDefaults })
         }
         t.diagnostic(`R-118 table ${JSON.stringify(rows)}`)
+    })
+
+    it("small outputs: Core's 1,024 minimum is part of the fit; the default-margin difference is where the helper is conservative", () => {
+        const claude = (output: number): Route => ({ ...CLAUDE, output })
+        // At or below 1,024 Core asks for the whole output at every figure: nothing to reserve on a lenient route.
+        for (const output of [512, 1_024]) {
+            assert.equal(getDisplayCeiling(bound(claude(output))), 1_000_000, `lenient ${output}`)
+            assert.equal(replyRoomCeiling(bound(claude(output))), null)
+            assert.equal(qau2(claude(output), 1_000_000), output, "Core's fit at the window itself")
+        }
+        // 1,025: Core's fit falls to its 1,024 minimum just below a line above 990,000, where the reference has 1,025.
+        assert.equal(getDisplayCeiling(bound(claude(1_025))), 990_000)
+        assert.deepEqual([qau2(claude(1_025), 990_000 - 1_025), qau2(claude(1_025), 990_001 - 1_025)], [1_025, 1_024])
+        assert.equal(v1Room(claude(1_025), "lenient", 1_000_000 - 1_025), 1_025)
+        // With only the default 4,000/12,000 margins, 992,975 would do; the helper's line holds whatever the margins.
+        assert.equal(expectedLine(claude(1_025), "lenient", OFFSETS), 992_975)
+        // Strict, at or below 1,024: the fit is the whole output, so only input plus it must fit the context.
+        const ds = (output: number): Route => ({ ...DS_DIRECT, context: 1_000_000, output })
+        assert.equal(getDisplayCeiling(bound(ds(512))), 999_488)
+        assert.equal(qau2(ds(512), 999_488) + 999_488, 1_000_000)
+        assert.equal(getDisplayCeiling(bound(ds(1_025))), 988_975)
     })
 
     it("Claude 4.5+ on anthropic: Core leaves v1's 4,000 and 16,000 at the 986,000/974,000 lines; the unlowered line left 1,024 and 6,000", () => {
@@ -251,6 +330,15 @@ describe("ICM 3.x reply room per route (CP-ctx-074 R-118)", () => {
         assert.equal(replyRoomReserve("lenient", 1_000_000, 960_000, 128_000), 42_000, "v1 left min(32,000, 40,000)")
         assert.equal(replyRoomReserve("lenient", 1_000_000, 990_000, 128_000), 20_000, "v1 left 10,000")
         assert.equal(replyRoomReserve("lenient", 200_000, 200_000, 64_000), 2_000)
+        // Core's 1,024 minimum: a request at or below it is never cut by the fit.
+        for (const output of [512, 1_024]) {
+            assert.equal(replyRoomReserve("lenient", 1_000_000, 1_000_000, output), null)
+            assert.equal(replyRoomReserve("separate", 1_000_000, 1_000_000, output), null)
+            assert.equal(replyRoomReserve("strict", 1_000_000, 1_000_000, output), output, "input plus the request must fit")
+            assert.equal(replyRoomReserve("unknown", 1_000_000, 1_000_000, output), output)
+        }
+        assert.equal(replyRoomReserve("lenient", 1_000_000, 1_000_000, 1_025), 10_000)
+        assert.equal(replyRoomReserve("strict", 1_000_000, 1_000_000, 1_025), 11_025)
     })
 
     it("families come from the established provider behaviours; anything else is unknown (conservative)", () => {
