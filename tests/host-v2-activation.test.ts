@@ -14,6 +14,7 @@ import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { Activation } from "../lib/host/v2/activation"
 import { activateIcmV2Services } from "../lib/host/v2/activation-services"
 import { DAILY_LOG_DESTINATION } from "../lib/host/v2/maintenance"
+import { INSTRUCTION_REFRESH_ABSENT, INSTRUCTION_REFRESH_DESCRIPTION } from "../lib/host/v2/instruction-refresh"
 import { loadContextRuntime } from "../lib/host/v2/capability"
 import { hostToolBinding } from "../lib/host/tool-binding"
 import { currentLogRoot } from "../lib/log-root"
@@ -35,6 +36,8 @@ async function harness(
         toolFailure?: boolean
         defaultsFailure?: boolean
         deny?: boolean
+        /** CP-ctx-080: Core's `session.refreshInstructions`, present only when given. */
+        refresh?: (input: unknown) => Promise<unknown>
     } = {},
 ) {
     const config = deepCloneConfig(defaultConfig)
@@ -83,10 +86,12 @@ async function harness(
         commands = new Map<string, any>(),
         toasts: any[] = [],
         // M3a: the activation's maintenance schedule, recorded instead of sweeping the shared root.
-        maintenance: any[] = []
+        maintenance: any[] = [],
+        // CP-ctx-080 I12: warning log lines (operator toasts are `toasts`, above).
+        warns: string[] = []
     const hooks = new Map<string, (...args: any[]) => any>()
     const defaults = new Set<Array<{ action: string; resource: string; effect: string }>>()
-    const log: any = { forSession: () => log, info() {}, debug() {}, warn() {}, error() {} }
+    const log: any = { forSession: () => log, info() {}, debug() {}, warn(message: string) { warns.push(message) }, error() {} }
     let fetcher!: (request: Request) => Promise<Response>
     const original = (globalThis as any).Bun
     ;(globalThis as any).Bun = {
@@ -125,6 +130,7 @@ async function harness(
                   },
               },
         session: {
+            ...(options.refresh ? { refreshInstructions: options.refresh } : {}),
             get: async () => ({ parentID: undefined }),
             synthetic: async () => ({ id: "msg_notice" }),
             hook: async (name: string, callback: any) => {
@@ -277,6 +283,7 @@ async function harness(
         definitions,
         commands,
         maintenance,
+        warns,
         defaults,
         hooks,
         logger: log,
@@ -854,7 +861,8 @@ async function v1Oracle() {
 }
 
 async function commandHarness() {
-    const h = await harness()
+    // A current Core: its refresh seam is present, so these tests see only the warnings they are about.
+    const h = await harness({ refresh: async () => ({ status: "unchanged" }) })
     const emitted: Array<{ kind: string; sessionID: string; text: string }> = []
     h.ctx.rpc.register = async () => ({
         events: { emit: async (name: string, data: any) => { if (name === "report") emitted.push(data) } },
@@ -1107,6 +1115,60 @@ test("C-33 reset carrier: the registered execute.after hook appends v1's method 
         assert.equal(closed.result.content.length, 1, "a closed activation appends nothing")
     } finally {
         await h.dispose()
+    }
+})
+
+test("CP-ctx-080 I12: an operational activation on an ACF host without the refresh seam reports it once, with its drawback; the argument is absent", async () => {
+    const h = await harness()
+    try {
+        await h.start()
+        await new Promise((done) => setImmediate(done))
+        assert.equal(h.warns.filter((text) => text === INSTRUCTION_REFRESH_ABSENT).length, 1)
+        assert.match(INSTRUCTION_REFRESH_ABSENT, /Without this OpenCode patch, instruction changes keep arriving as separate updates and agents cannot consolidate them\.$/)
+        assert.deepEqual(h.toasts.filter((body) => body.message === INSTRUCTION_REFRESH_ABSENT), [{ title: "ICM", message: INSTRUCTION_REFRESH_ABSENT, variant: "warning" }])
+        const schema = h.definitions.get("execute-management").input["~standard"].jsonSchema.input({ target: "draft-2020-12" })
+        assert.deepEqual(Object.keys(schema.properties), ["continuity"])
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("CP-ctx-080 I12 control: with the seam there is no report and the registered execute-management carries the argument", async () => {
+    const h = await harness({ refresh: async () => ({ status: "unchanged" }) })
+    try {
+        await h.start()
+        await new Promise((done) => setImmediate(done))
+        assert.equal(h.warns.includes(INSTRUCTION_REFRESH_ABSENT), false)
+        assert.equal(h.toasts.some((body) => body.message === INSTRUCTION_REFRESH_ABSENT), false)
+        // What Core converts for the model (lib/host/v2/tools.ts toolInput), not the zod object alone.
+        const schema = h.definitions.get("execute-management").input["~standard"].jsonSchema.input({ target: "draft-2020-12" })
+        assert.deepEqual(schema.properties.refreshInstructions, { type: "boolean", description: INSTRUCTION_REFRESH_DESCRIPTION })
+        assert.deepEqual(schema.required ?? [], [])
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("CP-ctx-080 I12: no absent-seam report for a missing, incompatible, failed or disabled activation", async () => {
+    for (const options of [{ absent: true }, { incompatible: true }, { lazyFailure: true }, { toolFailure: true }]) {
+        const h = await harness(options)
+        try {
+            await h.start().catch(() => {})
+            await new Promise((done) => setImmediate(done))
+            assert.equal(h.warns.includes(INSTRUCTION_REFRESH_ABSENT), false, JSON.stringify(options))
+            assert.equal(h.toasts.some((body) => body.message === INSTRUCTION_REFRESH_ABSENT), false, JSON.stringify(options))
+        } finally {
+            await h.dispose()
+        }
+    }
+    const off = await harness()
+    off.config.enabled = false
+    off.ctx.context.register = async () => ({ dispose: async () => {} })
+    try {
+        await off.start()
+        assert.equal(off.warns.includes(INSTRUCTION_REFRESH_ABSENT), false)
+    } finally {
+        await off.dispose()
     }
 })
 

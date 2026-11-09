@@ -1,0 +1,18 @@
+{
+  "schema": "icm3-m3b-walk-receipt-v1",
+  "packetSourceCommit": "612699854e0d164d8992613b1ee5a17e72b4d302",
+  "packetServerSha256": "2db8fb71e4ecec96fe7847c56b1b59fd2a56acd8ef1a270648cef191dbf73b62",
+  "core": "venue C:\\ai-work\\testing\\_test-runs\\icm3-a4-main\\core (Core a801b90e10 archive)",
+  "bun": "1.4.2",
+  "providerCurrency": "claudeUtokV5Opus, loaded from the packet export loadClaudeUtokV5OpusCounter, counting each whole serialized request",
+  "dates": "Effect Clock shifted one day before turn 2 (D0 and D1 recorded in result-seam.json)",
+  "runs": [
+    "seam: pass, 56 expectations; launcher exit 0",
+    "absent: pass, 8 expectations; launcher exit 0",
+    "seam with M3B_PLANT=lying-seam (seam reports refreshed but does not refresh): child FAIL at I10 A(3,3).system.beta (test line 348); launcher exit 1 (control-lying-seam.stderr.txt)",
+    "seam with M3B_PLANT=no-date-change (no next-day date row exists): child FAIL at the date-row assertion (test line 365); launcher exit 1 (control-no-date-change.stderr.txt)"
+  ],
+  "i13": "A(3,3) figure 22830 vs provider count 20428; B(3,3) figure 22826 vs 22961; shrink 2533; twin noise 25 (A(3,2) 25181 vs B 25206); B(4,0)-A(4,0) figures 2533 = shrink",
+  "earlier": "packet 0fec0401 (pre-merge of common e82385a0): same results, shrink 2533, noise 25, A(3,3) figure 22870 vs 20468",
+  "at": "2026-11-08T22:16-06:00"
+}
