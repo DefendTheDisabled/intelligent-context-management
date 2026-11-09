@@ -17,7 +17,7 @@ ICM 2.x (v1) canonical `7e205dda`.
 | Context API | major **1**, registered without a feature list | `lib/host/v2/capability.ts:3,18-29` |
 | Runtime | Bun **1.4.2**, SHA-256 `15277C59…19CA4` (the launcher's `$OcV2Bun`) | `Start-OcV2.ps1` `$OcV2BunSha`; `scripts/v2/external-manifest.ts` |
 | ICM's Gemini separate-budget claim (C-51) | **In the packet since `96c291fc`.** `project` answers `outputBudget: "separate"` only for first-party Gemini 3 and 2.5 on `google` whose API model ID names it. `antigravity-` routes never claim it and keep R-118's reserve (Sean's choice A, SAMS context-management:2802). It needs a Q-AX Core | `lib/shared-utils.ts` `separateOutputBudget`; `lib/host/v2/accounting.ts:684-685`; CP-ctx-074 R-124 |
-| Floor degradation mark (C-53, rpdeg2) | **not in `96c291fc`** | CP-ctx-074 R-123 |
+| Floor degradation mark (C-53, rpdeg2) | **In the packet since `4fc65560`** (ICM common `f98133ce`): a byte-priced restoration term after a failed qualified count is marked, and the next figure reads `bytelen-degraded-from-<profile>` with its gate closed, as v1 | `tests/host-v2-rpdeg2-degradation-mark.test.ts`; CP-ctx-074 R-123 |
 
 **Never pair ICM 3.x with an older Core.** ICM registers context API major 1 with no feature list
 (`capability.ts:18-29`), so a pre-`011c55d8ae` Core with API major 1 still activates it, with these losses:
