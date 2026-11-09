@@ -1576,7 +1576,9 @@ test("a superseded floor cannot publish its old offer after an admitted asynchro
     let release!: () => void, entered!: () => void
     const ready = new Promise<void>((resolve) => { entered = resolve }), wait = new Promise<void>((resolve) => { release = resolve })
     const floor = createIcmV2Floor({ ...t.accounting, readBasis: async (...args) => {
-        const basis = await t.accounting.readBasis(...args); entered(); await wait; return basis
+        const basis = await t.accounting.readBasis(...args)
+        // Review SHOULD F-1: the premise is an ADMITTED read; a null basis must fail, not pass vacuously.
+        assert.ok(basis, "the paused read must admit a real basis"); entered(); await wait; return basis
     }, context: t.core.domain, getSlot: () => t.slot, config: t.c, logger: { debug() {}, info() {} } as any, now: frozen })
     const pending = floor.floor(await t.inputFor())
     await reachesPause(ready, pending); await t.project("new_preparation", 1); release()
