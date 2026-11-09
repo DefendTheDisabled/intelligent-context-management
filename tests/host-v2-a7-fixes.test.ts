@@ -99,7 +99,7 @@ for (const [name, boundary, expected] of [
             const next = await scene.bridge.readPolicyView(SESSION)
             assert.equal(next.basis.view.population!.boundary, expected, "the following tool read is not moved by the command")
             assert.deepEqual(next.basis.boundary, boundary ?? OTHER)
-            const ids = next.messages.map((message) => message.info.id)
+            const ids = (next as unknown as { messages: Array<{ info: { id: string } }> }).messages.map((message) => message.info.id)
             if (expected === 40) assert.deepEqual(ids.slice(0, 2), ["msg_summary", "msg_between"])
             else assert.equal(ids.includes("msg_between"), false, "the matching model's own checkpoint hides the older rows")
         } finally { server.stop(); await scene.close() }
@@ -326,11 +326,11 @@ async function latePrepared(arm: "serialized" | "late" | "current", sameRow = fa
     try {
         const old = await h.prepare(A, 0, { finish: false })
         const oldRevision = old.preparedInput.revision
-        h.services.floor.prepared = async (input: any) => {
+        ;(h.services.floor as any).prepared = async (input: any) => {
             if (input.assistantMessageID === A && input.attempt === 0) { paused.enter(); await paused.pending }
             return floor(input)
         }
-        h.services.accounting.prepared = async (input: any) => {
+        ;(h.services.accounting as any).prepared = async (input: any) => {
             try { return await accounting(input) } finally { if (input.assistantMessageID === A && input.attempt === 0) completed.release() }
         }
         const waiting = h.core.drive.prepared(old.preparedInput)
@@ -344,7 +344,7 @@ async function latePrepared(arm: "serialized" | "late" | "current", sameRow = fa
             paused.release(); await completed.pending
             const current = await scopes(h)
             assert.ok(current.includes(`${A}@${oldRevision}`), `a late cut still current is published: ${current}`)
-            return { scopes: current, logs: h.logs }
+            return { scopes: current, oldRevision, logs: h.logs }
         }
         if (sameRow) {
             // A real Core commit between the attempts, so the two cuts are distinguishable by revision.
@@ -407,7 +407,7 @@ test("A7-05 error-recovery ingress: a failed re-render receipt read leaves A's p
             "offer not adopted by the floor")
         // (3)-(4) Core still calls prepared: its receipt read is a real, token-free view read, paused past Core's wait.
         const accounting = h.services.accounting.prepared
-        h.services.accounting.prepared = async (input: any) => {
+        ;(h.services.accounting as any).prepared = async (input: any) => {
             try { return await accounting(input) } finally { if (input.assistantMessageID === A) completed.release() }
         }
         pauseNext = true
