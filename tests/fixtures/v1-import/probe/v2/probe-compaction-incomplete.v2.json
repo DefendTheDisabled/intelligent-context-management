@@ -1,0 +1,157 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/probe-compaction-incomplete.json",
+  "sourceSha256": "f9a6a4e719d40b9839a0d1815986b5e00a3e1ffb4f9d697df32481d40a858951",
+  "host": "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_probe_compactionincomplete_u1",
+        "time": {
+          "created": 1000
+        },
+        "text": "One.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_probe_compactionincomplete_a1",
+        "time": {
+          "created": 2000,
+          "completed": 2500
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-probe",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Reply."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0.01,
+        "tokens": {
+          "input": 10,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "message": {
+        "id": "msg_probe_compactionincomplete_u2",
+        "time": {
+          "created": 4000
+        },
+        "text": "Two.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 3,
+      "message": {
+        "id": "msg_probe_compactionincomplete_a2",
+        "time": {
+          "created": 5000,
+          "completed": 5500
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "claude-probe",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Reply two."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0.01,
+        "tokens": {
+          "input": 10,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 4,
+      "message": {
+        "id": "msg_probe_compactionincomplete_u3",
+        "time": {
+          "created": 8000
+        },
+        "text": "Three.",
+        "type": "user"
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "claude-probe",
+        "providerID": "anthropic",
+        "variant": "default"
+      },
+      "cost": 0.03,
+      "tokens_input": 30,
+      "tokens_output": 15,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 4,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 8,
+        "parts": 7
+      },
+      "output": 5,
+      "counts": {
+        "failed-compaction-not-projected": 1,
+        "incomplete-compaction-not-projected": 1,
+        "message-mode-not-projected": 3,
+        "message-path-not-projected": 3,
+        "per-prompt-agent-model-not-projected": 5
+      },
+      "examples": [
+        {
+          "reason": "incomplete-compaction-not-projected",
+          "messageID": "msg_probe_compactionincomplete_c1"
+        },
+        {
+          "reason": "failed-compaction-not-projected",
+          "messageID": "msg_probe_compactionincomplete_c2"
+        }
+      ],
+      "total": 13,
+      "attention": 2,
+      "truncated": false
+    }
+  }
+}

@@ -408,6 +408,9 @@ test("M3a D-1: log-sweep names where v2 failures go; the run result names the de
             args: [],
             channel: (line) => lines.push(line),
             reportingDestination: DAILY_LOG_DESTINATION,
+            // This asserts the finished run's report, not machine speed: under a loaded Full run the sweep
+            // outlived the 2 s foreground default (DEFAULT_LOG_SWEEP_WAIT_MS) and returned "still running".
+            waitMs: 120_000,
         })
         assert.equal(run.success, true, run.message)
         assert.match(run.message, /failure\(s\); failure-report delivery was attempted/)

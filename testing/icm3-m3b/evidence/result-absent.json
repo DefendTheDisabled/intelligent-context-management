@@ -1,0 +1,987 @@
+{
+  "schema": "icm3-m3b-walk-v1",
+  "arm": "absent",
+  "bun": "1.4.2",
+  "walk": {
+    "A": {
+      "refresh": true,
+      "requests": [
+        {
+          "turn": 1,
+          "step": 0,
+          "bytes": 37774,
+          "usage": 13322,
+          "counted": 13322,
+          "figure": 11323,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 1,
+          "bytes": 42139,
+          "usage": 14731,
+          "counted": 14731,
+          "figure": 14698,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 2,
+          "bytes": 46504,
+          "usage": 16140,
+          "counted": 16140,
+          "figure": 16107,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 3,
+          "bytes": 50869,
+          "usage": 17549,
+          "counted": 17549,
+          "figure": 17516,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 4,
+          "bytes": 55234,
+          "usage": 18958,
+          "counted": 18958,
+          "figure": 18925,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 5,
+          "bytes": 59599,
+          "usage": 20367,
+          "counted": 20367,
+          "figure": 20334,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "step": 0,
+          "bytes": 64557,
+          "usage": 23186,
+          "counted": 23186,
+          "figure": 22501,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 0,
+          "bytes": 65188,
+          "usage": 920000,
+          "counted": 23432,
+          "figure": 23366,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 1,
+          "bytes": 66481,
+          "usage": 23890,
+          "counted": 23890,
+          "figure": 920425,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 2,
+          "bytes": 69230,
+          "usage": 24913,
+          "counted": 24913,
+          "figure": 24830,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010",
+            "msg0011",
+            "msg0012"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 3,
+          "bytes": 61676,
+          "usage": 22665,
+          "counted": 22665,
+          "figure": 22535,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010",
+            "msg0011",
+            "msg0012",
+            "msg0013",
+            "msg0014"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 4,
+          "step": 0,
+          "bytes": 66927,
+          "usage": 25617,
+          "counted": 25617,
+          "figure": 24917,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": false,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 2,
+          "updateValues": [
+            "M3B-BETA-VALUE",
+            "M3B-GAMMA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010",
+            "msg0011",
+            "msg0012",
+            "msg0013",
+            "msg0014",
+            "msg0015",
+            "msg0016",
+            "msg0017"
+          ],
+          "execArgs": [
+            "continuity"
+          ],
+          "execRefreshDescription": null,
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        }
+      ],
+      "results": [
+        "prune:completed:[{\"type\":\"text\",\"text\":\"Queued prune for 2 target(s): [walkread: {\\\"kb\\\":4}, walkread: {\\\"kb\\\":4}]\\nPlanned reduction: ~2.5K.\\nQueue: 1 operation, ~2.5K planned.\\nProjected after execution: ~92% (~62.1K before model input limit) — currently ~92%.\"}]",
+        "execute-management:completed:[{\"type\":\"text\",\"text\":\"Executed: 1 op, ~2.5K → ~0.\"}]"
+      ],
+      "afterExecute": {
+        "session": {
+          "revision": 102,
+          "state_version": 1,
+          "state": {
+            "schema": "icm.v2.state/1",
+            "activated": true,
+            "checkpointEpoch": 0,
+            "managementCycleCount": 1,
+            "capacityManagementOccurred": false,
+            "resetCount": 0,
+            "initManagementUsedThisEpoch": false,
+            "resetNoticeShown": false,
+            "stats": {
+              "manageTokenCounter": 0,
+              "totalManageTokens": 2516,
+              "counterEpoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]"
+            },
+            "initControlRecord": null,
+            "blockLabelHighWater": 0,
+            "accumulationAnchor": 22273,
+            "compactionProcessedSeq": null,
+            "writerSessionID": "ses_e417a4218ffe7CNBzqoJblUIfp",
+            "normalizationsAdoptedThrough": 0,
+            "labelTemplateBase": 4,
+            "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
+            "readingBinding": {
+              "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
+              "binding": {
+                "sessionId": "ses_e417a4218ffe7CNBzqoJblUIfp",
+                "reading": {
+                  "messageId": "msg_1be85c115001dKe5nvKDB99fpd",
+                  "timeCreated": 1794284199208,
+                  "stepFinishPartId": "msg_1be85c115001dKe5nvKDB99fpd#usage"
+                },
+                "identity": {
+                  "providerId": "anthropic",
+                  "modelId": "claude-opus-5-5",
+                  "apiModelId": "claude-opus-5-5"
+                }
+              }
+            },
+            "importedCompanions": []
+          },
+          "enrolled_seq": 4,
+          "released_seq": null,
+          "owner": "icm"
+        },
+        "commits": [
+          {
+            "revision": 5,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 15,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 78,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 97,
+            "author_kind": "tool-call",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 102,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          }
+        ],
+        "records": [
+          {
+            "kind": "replace",
+            "retired_rev": null
+          },
+          {
+            "kind": "replace",
+            "retired_rev": null
+          }
+        ]
+      },
+      "final": {
+        "session": {
+          "revision": 102,
+          "state_version": 1,
+          "state": {
+            "schema": "icm.v2.state/1",
+            "activated": true,
+            "checkpointEpoch": 0,
+            "managementCycleCount": 1,
+            "capacityManagementOccurred": false,
+            "resetCount": 0,
+            "initManagementUsedThisEpoch": false,
+            "resetNoticeShown": false,
+            "stats": {
+              "manageTokenCounter": 0,
+              "totalManageTokens": 2516,
+              "counterEpoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]"
+            },
+            "initControlRecord": null,
+            "blockLabelHighWater": 0,
+            "accumulationAnchor": 22273,
+            "compactionProcessedSeq": null,
+            "writerSessionID": "ses_e417a4218ffe7CNBzqoJblUIfp",
+            "normalizationsAdoptedThrough": 0,
+            "labelTemplateBase": 4,
+            "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
+            "readingBinding": {
+              "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
+              "binding": {
+                "sessionId": "ses_e417a4218ffe7CNBzqoJblUIfp",
+                "reading": {
+                  "messageId": "msg_1be85c115001dKe5nvKDB99fpd",
+                  "timeCreated": 1794284199208,
+                  "stepFinishPartId": "msg_1be85c115001dKe5nvKDB99fpd#usage"
+                },
+                "identity": {
+                  "providerId": "anthropic",
+                  "modelId": "claude-opus-5-5",
+                  "apiModelId": "claude-opus-5-5"
+                }
+              }
+            },
+            "importedCompanions": []
+          },
+          "enrolled_seq": 4,
+          "released_seq": null,
+          "owner": "icm"
+        },
+        "commits": [
+          {
+            "revision": 5,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 15,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 78,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 97,
+            "author_kind": "tool-call",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 102,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          }
+        ],
+        "records": [
+          {
+            "kind": "replace",
+            "retired_rev": null
+          },
+          {
+            "kind": "replace",
+            "retired_rev": null
+          }
+        ]
+      },
+      "figures": [
+        {
+          "turn": 1,
+          "step": 0,
+          "figure": 11323
+        },
+        {
+          "turn": 1,
+          "step": 1,
+          "figure": 14698
+        },
+        {
+          "turn": 1,
+          "step": 2,
+          "figure": 16107
+        },
+        {
+          "turn": 1,
+          "step": 3,
+          "figure": 17516
+        },
+        {
+          "turn": 1,
+          "step": 4,
+          "figure": 18925
+        },
+        {
+          "turn": 1,
+          "step": 5,
+          "figure": 20334
+        },
+        {
+          "turn": 2,
+          "step": 0,
+          "figure": 22501
+        },
+        {
+          "turn": 3,
+          "step": 0,
+          "figure": 23366
+        },
+        {
+          "turn": 3,
+          "step": 1,
+          "figure": 920425
+        },
+        {
+          "turn": 3,
+          "step": 2,
+          "figure": 24830
+        },
+        {
+          "turn": 3,
+          "step": 3,
+          "figure": 22535
+        },
+        {
+          "turn": 4,
+          "step": 0,
+          "figure": 24917
+        }
+      ]
+    }
+  },
+  "dates": {
+    "D0": "Mon Nov 09 2026",
+    "D1": "Tue Nov 10 2026"
+  },
+  "currency": "claudeUtokV5Opus",
+  "sideRequests": 0
+}

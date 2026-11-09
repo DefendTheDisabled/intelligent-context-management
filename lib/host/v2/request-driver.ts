@@ -122,6 +122,8 @@ export function retainNoticeReceiptRows<T>(
  * callback's outstanding work as well, before it enables enrollment. */
 export function createIcmV2RequestDriver(options: {
     config: PluginConfig
+    /** CP-ctx-080 I-4: the host carries the instruction-refresh seam (activation's detection). */
+    instructionRefresh?: boolean
     logger: Logger
     getSlot: (sessionID: Session.ID) => IcmV2OwnerSession | undefined
     active: () => boolean
@@ -503,7 +505,7 @@ export function createIcmV2RequestDriver(options: {
         observeManagementTools(event, state, options.config)
         const appendSystem = () => {
             if (!current(event.sessionID, entry, state)) return
-            const system = renderIcmSystemPrompt(state, options.config)
+            const system = renderIcmSystemPrompt(state, options.config, { instructionRefresh: options.instructionRefresh })
             if (system !== undefined) event.system.push({ type: "text", text: system })
         }
         if (!id || !facts) {

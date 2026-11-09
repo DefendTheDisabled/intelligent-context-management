@@ -77,7 +77,13 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
             accumulationAnchor !== undefined && accumulationAnchor !== before.accumulationAnchor
         const binding = readingBindingFor(policy)
         const bindingEvent = bindingKey(binding) !== bindingKey(before.readingBinding)
-        if (!changedFlags.length && !changedCounters.length && !anchorEvent && !bindingEvent) return current()
+        // A7-02 (v1 CP-ctx-068 R4): a current-epoch init record carries the phase diagnostic v1 saves
+        // with every write, so only a phase open or close while such a record exists writes here.
+        const phaseOpen = policy.contextAwareness.managementPhaseActive
+        const heldRecord = before.initControlRecord
+        const phaseEvent = !!heldRecord && heldRecord.epoch === wanted.checkpointEpoch &&
+            (heldRecord.phaseOpen === true) !== phaseOpen
+        if (!changedFlags.length && !changedCounters.length && !anchorEvent && !bindingEvent && !phaseEvent) return current()
         // Consume the load-normalized marker and reset evidence/latch; an ordinary
         // writer does not re-interpret a fork/compaction or claim it applied a reset.
         // R-70, as the load (loaded-state.ts): the stamp below must not promote a foreign
@@ -116,6 +122,13 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
             if (bindingEvent) next.readingBinding = binding
             if (next.initControlRecord && next.initControlRecord.epoch !== next.checkpointEpoch)
                 next.initControlRecord = null
+            // Only the record memory held: a newer command's record keeps the diagnostic it wrote.
+            const record = next.initControlRecord
+            if (phaseEvent && record && heldRecord && record.messageID === heldRecord.messageID &&
+                record.seq === heldRecord.seq && record.epoch === heldRecord.epoch && record.callID === heldRecord.callID) {
+                const { phaseOpen: _held, ...rest } = record
+                next.initControlRecord = phaseOpen ? { ...rest, phaseOpen: true } : rest
+            }
             return next
         }
         const accepted = (receipt: Parameters<typeof observeStateOnlyAccountingCommit>[2], base: number) => {

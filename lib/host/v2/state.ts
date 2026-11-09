@@ -35,6 +35,13 @@ const initControl = z
         source: z.enum(["tool", "session"]),
         epoch: ordinal,
         used: z.boolean(),
+        /** A7-02, v1 CP-ctx-068 R4's saved-phase diagnostic, scoped to this record: present while a
+         * management phase was open at this record's last K-8 write. `init-management` writes it with
+         * the record (v1's candidate saves `managementPhaseActive: true`); the policy-event writer
+         * mirrors the live phase onto a current-epoch record. Evidence for returning the opportunity
+         * after a restart cut the phase short (lifecycle.ts), never phase authority. Absent: not known
+         * open, so a restart keeps the opportunity spent. */
+        phaseOpen: z.literal(true).optional(),
     })
     .strict()
     .refine(

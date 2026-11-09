@@ -14,6 +14,8 @@ import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { Activation } from "../lib/host/v2/activation"
 import { activateIcmV2Services } from "../lib/host/v2/activation-services"
 import { DAILY_LOG_DESTINATION } from "../lib/host/v2/maintenance"
+import { formatHelpMessage } from "../lib/commands/help"
+import { INSTRUCTION_REFRESH_ABSENT, INSTRUCTION_REFRESH_DESCRIPTION } from "../lib/host/v2/instruction-refresh"
 import { loadContextRuntime } from "../lib/host/v2/capability"
 import { hostToolBinding } from "../lib/host/tool-binding"
 import { currentLogRoot } from "../lib/log-root"
@@ -35,6 +37,8 @@ async function harness(
         toolFailure?: boolean
         defaultsFailure?: boolean
         deny?: boolean
+        /** CP-ctx-080: Core's `session.refreshInstructions`, present only when given. */
+        refresh?: (input: unknown) => Promise<unknown>
     } = {},
 ) {
     const config = deepCloneConfig(defaultConfig)
@@ -83,10 +87,12 @@ async function harness(
         commands = new Map<string, any>(),
         toasts: any[] = [],
         // M3a: the activation's maintenance schedule, recorded instead of sweeping the shared root.
-        maintenance: any[] = []
+        maintenance: any[] = [],
+        // CP-ctx-080 I12: warning log lines (operator toasts are `toasts`, above).
+        warns: string[] = []
     const hooks = new Map<string, (...args: any[]) => any>()
     const defaults = new Set<Array<{ action: string; resource: string; effect: string }>>()
-    const log: any = { forSession: () => log, info() {}, debug() {}, warn() {}, error() {} }
+    const log: any = { forSession: () => log, info() {}, debug() {}, warn(message: string) { warns.push(message) }, error() {} }
     let fetcher!: (request: Request) => Promise<Response>
     const original = (globalThis as any).Bun
     ;(globalThis as any).Bun = {
@@ -125,6 +131,7 @@ async function harness(
                   },
               },
         session: {
+            ...(options.refresh ? { refreshInstructions: options.refresh } : {}),
             get: async () => ({ parentID: undefined }),
             synthetic: async () => ({ id: "msg_notice" }),
             hook: async (name: string, callback: any) => {
@@ -277,6 +284,7 @@ async function harness(
         definitions,
         commands,
         maintenance,
+        warns,
         defaults,
         hooks,
         logger: log,
@@ -854,7 +862,8 @@ async function v1Oracle() {
 }
 
 async function commandHarness() {
-    const h = await harness()
+    // A current Core: its refresh seam is present, so these tests see only the warnings they are about.
+    const h = await harness({ refresh: async () => ({ status: "unchanged" }) })
     const emitted: Array<{ kind: string; sessionID: string; text: string }> = []
     h.ctx.rpc.register = async () => ({
         events: { emit: async (name: string, data: any) => { if (name === "report") emitted.push(data) } },
@@ -868,7 +877,7 @@ async function commandHarness() {
     return { h, emitted, run }
 }
 
-test("C-33 /icm: one native command with v1's description; help, CLI-only and context match pinned v1 on the command channel", async () => {
+test("C-33 /icm: one native command with v1's description; 3.x help, pinned-v1 refusals and context on the command channel", async () => {
     const v1 = await v1Oracle()
     const { h, run } = await commandHarness()
     try {
@@ -884,7 +893,9 @@ test("C-33 /icm: one native command with v1's description; help, CLI-only and co
             const [report, ...rest] = await run(args)
             assert.equal(rest.length, 0, args)
             assert.equal(report.kind, "command", "an operator report, never a session prompt")
-            assert.deepEqual([report.text], await v1.slash(args, fresh, [], h.config), args)
+            // 3.x's help differs from v1's by design (C-27, T-HELP); the refusals stay v1's.
+            const expected = args === "help" || args === "" ? [formatHelpMessage()] : await v1.slash(args, fresh, [], h.config)
+            assert.deepEqual([report.text], expected, args)
         }
         for (const args of ["context", "stats", "sweep"]) {
             const [report] = await run(args)
@@ -1110,6 +1121,60 @@ test("C-33 reset carrier: the registered execute.after hook appends v1's method 
     }
 })
 
+test("CP-ctx-080 I12: an operational activation on an ACF host without the refresh seam reports it once, with its drawback; the argument is absent", async () => {
+    const h = await harness()
+    try {
+        await h.start()
+        await new Promise((done) => setImmediate(done))
+        assert.equal(h.warns.filter((text) => text === INSTRUCTION_REFRESH_ABSENT).length, 1)
+        assert.match(INSTRUCTION_REFRESH_ABSENT, /Without this OpenCode patch, instruction changes keep arriving as separate updates and agents cannot consolidate them\.$/)
+        assert.deepEqual(h.toasts.filter((body) => body.message === INSTRUCTION_REFRESH_ABSENT), [{ title: "ICM", message: INSTRUCTION_REFRESH_ABSENT, variant: "warning" }])
+        const schema = h.definitions.get("execute-management").input["~standard"].jsonSchema.input({ target: "draft-2020-12" })
+        assert.deepEqual(Object.keys(schema.properties), ["continuity"])
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("CP-ctx-080 I12 control: with the seam there is no report and the registered execute-management carries the argument", async () => {
+    const h = await harness({ refresh: async () => ({ status: "unchanged" }) })
+    try {
+        await h.start()
+        await new Promise((done) => setImmediate(done))
+        assert.equal(h.warns.includes(INSTRUCTION_REFRESH_ABSENT), false)
+        assert.equal(h.toasts.some((body) => body.message === INSTRUCTION_REFRESH_ABSENT), false)
+        // What Core converts for the model (lib/host/v2/tools.ts toolInput), not the zod object alone.
+        const schema = h.definitions.get("execute-management").input["~standard"].jsonSchema.input({ target: "draft-2020-12" })
+        assert.deepEqual(schema.properties.refreshInstructions, { type: "boolean", description: INSTRUCTION_REFRESH_DESCRIPTION })
+        assert.deepEqual(schema.required ?? [], [])
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("CP-ctx-080 I12: no absent-seam report for a missing, incompatible, failed or disabled activation", async () => {
+    for (const options of [{ absent: true }, { incompatible: true }, { lazyFailure: true }, { toolFailure: true }]) {
+        const h = await harness(options)
+        try {
+            await h.start().catch(() => {})
+            await new Promise((done) => setImmediate(done))
+            assert.equal(h.warns.includes(INSTRUCTION_REFRESH_ABSENT), false, JSON.stringify(options))
+            assert.equal(h.toasts.some((body) => body.message === INSTRUCTION_REFRESH_ABSENT), false, JSON.stringify(options))
+        } finally {
+            await h.dispose()
+        }
+    }
+    const off = await harness()
+    off.config.enabled = false
+    off.ctx.context.register = async () => ({ dispose: async () => {} })
+    try {
+        await off.start()
+        assert.equal(off.warns.includes(INSTRUCTION_REFRESH_ABSENT), false)
+    } finally {
+        await off.dispose()
+    }
+})
+
 // --- Q-AT (CP-ocp-097 v0.73 §17.32; SAMS context-management:2718-2719): ICM's chat receipts and /icm
 // reports are titled user-only notes. Bodies come from pinned v1's own command code (v1Oracle).
 function storeNotes(h: Awaited<ReturnType<typeof harness>>, fail = false) {
@@ -1123,7 +1188,7 @@ function storeNotes(h: Awaited<ReturnType<typeof harness>>, fail = false) {
 }
 const warnings = (h: Awaited<ReturnType<typeof harness>>) => h.toasts.filter((toast) => toast.variant === "warning")
 
-test("Q-AT /icm: each command output is one titled user-only note with pinned v1's text; no operator report, no warning", async () => {
+test("Q-AT /icm: each command output is one titled user-only note; 3.x help and pinned-v1 refusals; no operator report or warning", async () => {
     const v1 = await v1Oracle()
     const { h, run } = await commandHarness()
     const notes = storeNotes(h)
@@ -1135,9 +1200,10 @@ test("Q-AT /icm: each command output is one titled user-only note with pinned v1
             const before = notes.length
             assert.deepEqual(await run(args), [], `${args}: no operator report`)
             assert.equal(notes.length, before + 1, `${args}: one note`)
-            const [expected] = await v1.slash(args, fresh, [], h.config)
+            // 3.x's help differs from v1's by design (C-27, T-HELP); the refusals stay v1's.
+            const [expected] = args === "help" || args === "" ? [formatHelpMessage()] : await v1.slash(args, fresh, [], h.config)
             assert.equal(notes.at(-1)!.sessionID, SESSION)
-            assert.equal(notes.at(-1)!.body, expected, `${args}: v1's chat text`)
+            assert.equal(notes.at(-1)!.body, expected, `${args}: expected command text`)
             if (args === "help" || args === "") assert.equal(notes.at(-1)!.title, "ICM · Commands")
             else {
                 assert.equal(expected.includes("\n"), false, "a one-line refusal")
@@ -1184,7 +1250,7 @@ test("Q-AT fallback: on a Core without session.note, receipts and /icm keep toda
         const [report, ...rest] = await run("help")
         assert.equal(rest.length, 0)
         assert.equal(report.kind, "command", "today's command report")
-        assert.deepEqual([report.text], await v1.slash("help", v1.state.createSessionState(), [], h.config))
+        assert.deepEqual([report.text], [formatHelpMessage()], "3.x's help (C-27)")
         await run("reset")
         const receipt = await result.client!.session.prompt({ path: { id: SESSION }, body: { noReply: true,
             parts: [{ type: "text", text: "▣ ICM | Queued prune (1 output, ~2.1K planned)", ignored: true }] } } as any)

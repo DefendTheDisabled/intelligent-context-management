@@ -1,0 +1,474 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/forms.92e6c4f4.json",
+  "sourceSha256": "578dd05296b9fdbf66f3d3fdbfb3a33d8e5b3776a96f3b371626b95a77df5cce",
+  "host": "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_v1fx_s04_0001",
+        "time": {
+          "created": 1792522860000
+        },
+        "text": "Synthetic task: fix the config loader.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_v1fx_s04_0002",
+        "time": {
+          "created": 1792522920000,
+          "completed": 1792522950000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Gathering context."
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000203s04v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/config.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "config line 01: synthetic file content for the v1 import fixture.\nconfig line 02: synthetic file content for the v1 import fixture.\nconfig line 03: synthetic file content for the v1 import fixture.\nconfig line 04: synthetic file content for the v1 import fixture.\nconfig line 05: synthetic file content for the v1 import fixture.\nconfig line 06: synthetic file content for the v1 import fixture.\nconfig line 07: synthetic file content for the v1 import fixture.\nconfig line 08: synthetic file content for the v1 import fixture.\nconfig line 09: synthetic file content for the v1 import fixture.\nconfig line 10: synthetic file content for the v1 import fixture.\nconfig line 11: synthetic file content for the v1 import fixture.\nconfig line 12: synthetic file content for the v1 import fixture.\nconfig line 13: synthetic file content for the v1 import fixture.\nconfig line 14: synthetic file content for the v1 import fixture.\nconfig line 15: synthetic file content for the v1 import fixture.\nconfig line 16: synthetic file content for the v1 import fixture.\nconfig line 17: synthetic file content for the v1 import fixture.\nconfig line 18: synthetic file content for the v1 import fixture.\nconfig line 19: synthetic file content for the v1 import fixture.\nconfig line 20: synthetic file content for the v1 import fixture.\nconfig line 21: synthetic file content for the v1 import fixture.\nconfig line 22: synthetic file content for the v1 import fixture.\nconfig line 23: synthetic file content for the v1 import fixture.\nconfig line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792522923000,
+              "completed": 1792522923500
+            }
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000204s04v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/loader.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "loader line 01: synthetic file content for the v1 import fixture.\nloader line 02: synthetic file content for the v1 import fixture.\nloader line 03: synthetic file content for the v1 import fixture.\nloader line 04: synthetic file content for the v1 import fixture.\nloader line 05: synthetic file content for the v1 import fixture.\nloader line 06: synthetic file content for the v1 import fixture.\nloader line 07: synthetic file content for the v1 import fixture.\nloader line 08: synthetic file content for the v1 import fixture.\nloader line 09: synthetic file content for the v1 import fixture.\nloader line 10: synthetic file content for the v1 import fixture.\nloader line 11: synthetic file content for the v1 import fixture.\nloader line 12: synthetic file content for the v1 import fixture.\nloader line 13: synthetic file content for the v1 import fixture.\nloader line 14: synthetic file content for the v1 import fixture.\nloader line 15: synthetic file content for the v1 import fixture.\nloader line 16: synthetic file content for the v1 import fixture.\nloader line 17: synthetic file content for the v1 import fixture.\nloader line 18: synthetic file content for the v1 import fixture.\nloader line 19: synthetic file content for the v1 import fixture.\nloader line 20: synthetic file content for the v1 import fixture.\nloader line 21: synthetic file content for the v1 import fixture.\nloader line 22: synthetic file content for the v1 import fixture.\nloader line 23: synthetic file content for the v1 import fixture.\nloader line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792522924000,
+              "completed": 1792522924500
+            }
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000205s04v1fx",
+            "name": "bash",
+            "state": {
+              "status": "error",
+              "input": {
+                "command": "npm run build",
+                "description": "Build the fixture project"
+              },
+              "error": {
+                "type": "tool.execution",
+                "message": "Error: synthetic build failure (exit code 2)"
+              }
+            },
+            "time": {
+              "created": 1792522925000,
+              "completed": 1792522925500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 13000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "message": {
+        "id": "msg_v1fx_s04_0003",
+        "time": {
+          "created": 1792522980000,
+          "completed": 1792523010000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000302s04v1fx",
+            "name": "question",
+            "state": {
+              "status": "completed",
+              "input": {
+                "questions": [
+                  {
+                    "question": "Keep the legacy key?",
+                    "header": "Legacy key",
+                    "options": [
+                      {
+                        "label": "Yes"
+                      },
+                      {
+                        "label": "No"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "User has answered your questions: \"Keep the legacy key?\"=\"No\". You can now continue with the user's answers in mind."
+                }
+              ],
+              "metadata": {
+                "answers": [
+                  [
+                    "No"
+                  ]
+                ]
+              }
+            },
+            "time": {
+              "created": 1792522982000,
+              "completed": 1792522982500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 13500,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 3,
+      "message": {
+        "id": "msg_v1fx_s04_0004",
+        "time": {
+          "created": 1792523040000,
+          "completed": 1792523070000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000402s04v1fx",
+            "name": "edit",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/config.ts",
+                "oldString": "legacyKey: true",
+                "newString": "legacyKey: false"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Edit applied successfully."
+                }
+              ],
+              "metadata": {
+                "diff": "-legacyKey: true\n+legacyKey: false"
+              }
+            },
+            "time": {
+              "created": 1792523042000,
+              "completed": 1792523042500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 14000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 4,
+      "message": {
+        "id": "msg_v1fx_s04_0005",
+        "time": {
+          "created": 1792523100000,
+          "completed": 1792523130000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "The loader now ignores the legacy key."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 14500,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 5,
+      "message": {
+        "id": "msg_v1fx_s04_0006",
+        "time": {
+          "created": 1792523160000
+        },
+        "text": "Tidy up before the next change.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 6,
+      "message": {
+        "id": "msg_v1fx_s04_0007",
+        "time": {
+          "created": 1792523220000,
+          "completed": 1792523250000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000702s04v1fx",
+            "name": "prune",
+            "state": {
+              "status": "completed",
+              "input": {
+                "ids": [
+                  "msg0001-000203",
+                  "msg0001-000205",
+                  "msg0002-000302",
+                  "msg0003-000402"
+                ]
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued prune for 4 target(s): [read: src/config.ts, bash: Build the fixture project, question: 1 question: Legacy key, edit: src/config.ts]\nPlanned reduction: ~468.\nQueue: 1 operation, ~468 planned."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792523222000,
+              "completed": 1792523222500
+            }
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000703s04v1fx",
+            "name": "extract-distill",
+            "state": {
+              "status": "completed",
+              "input": {
+                "targets": [
+                  {
+                    "id": "msg0001-000204",
+                    "distillation": "loader.ts: reads config, then applies defaults."
+                  }
+                ]
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued extract-distill for 1 target(s):\n- msg0001-000204: ~360 → ~19 tokens planned\nPlanned reduction: ~341.\nQueue: 2 operations, ~809 planned."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792523223000,
+              "completed": 1792523223500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 14000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 7,
+      "message": {
+        "id": "msg_v1fx_s04_0008",
+        "time": {
+          "created": 1792523280000,
+          "completed": 1792523310000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000802s04v1fx",
+            "name": "execute-management",
+            "state": {
+              "status": "completed",
+              "input": {},
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Executed: 2 ops, ~828 → ~19."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792523282000,
+              "completed": 1792523282500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 13000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 8,
+      "message": {
+        "id": "msg_v1fx_s04_0008_1",
+        "time": {
+          "created": 1792523280000
+        },
+        "type": "system",
+        "text": "The available tools have changed.\n\nThe `bash` tool is now `shell` and must be called by that name.\n\nThe following tools now take `path` instead of `filePath`: `read`, `edit`."
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "gpt-5.5",
+        "providerID": "openai",
+        "variant": "default"
+      },
+      "cost": 0,
+      "tokens_input": 82000,
+      "tokens_output": 2400,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 8,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 8,
+        "parts": 24
+      },
+      "output": 9,
+      "counts": {
+        "message-mode-not-projected": 6,
+        "message-path-not-projected": 6,
+        "per-prompt-agent-model-not-projected": 2,
+        "per-step-accounting-not-projected": 6,
+        "text-timing-not-projected": 2,
+        "tool-title-raw-not-projected": 7
+      },
+      "examples": [],
+      "total": 29,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}

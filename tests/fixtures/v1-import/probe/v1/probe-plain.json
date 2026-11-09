@@ -1,0 +1,115 @@
+{
+  "format": "icm.v1-import-fixture/1",
+  "scenario": "probe-plain",
+  "pin": null,
+  "persistedVersion": null,
+  "generator": "tests/fixtures/v1-import/probe/generate-probe.ts",
+  "session": {
+    "id": "ses_probe_plain",
+    "parentID": null,
+    "agent": "build",
+    "title": "probe: plain user/assistant/tool session"
+  },
+  "rows": {
+    "message": [
+      {
+        "id": "msg_probe_plain_u1",
+        "session_id": "ses_probe_plain",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_plain_a1",
+        "session_id": "ses_probe_plain",
+        "time_created": 2000,
+        "time_updated": 3000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":2000,\"completed\":3000},\"parentID\":\"msg_probe_plain_u1\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      },
+      {
+        "id": "msg_probe_plain_u2",
+        "session_id": "ses_probe_plain",
+        "time_created": 4000,
+        "time_updated": 4000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":4000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_plain_a2",
+        "session_id": "ses_probe_plain",
+        "time_created": 5000,
+        "time_updated": 6000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":5000,\"completed\":6000},\"parentID\":\"msg_probe_plain_u2\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      }
+    ],
+    "part": [
+      {
+        "id": "prt_probe_plain_u1_00",
+        "message_id": "msg_probe_plain_u1",
+        "session_id": "ses_probe_plain",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"type\":\"text\",\"text\":\"Find where the config is loaded.\"}"
+      },
+      {
+        "id": "prt_probe_plain_a1_00",
+        "message_id": "msg_probe_plain_a1",
+        "session_id": "ses_probe_plain",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"step-start\"}"
+      },
+      {
+        "id": "prt_probe_plain_a1_01",
+        "message_id": "msg_probe_plain_a1",
+        "session_id": "ses_probe_plain",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"reasoning\",\"text\":\"Look for the loader.\",\"time\":{\"start\":2010,\"end\":2050}}"
+      },
+      {
+        "id": "prt_probe_plain_a1_02",
+        "message_id": "msg_probe_plain_a1",
+        "session_id": "ses_probe_plain",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"text\",\"text\":\"Searching the repository.\"}"
+      },
+      {
+        "id": "prt_probe_plain_a1_03",
+        "message_id": "msg_probe_plain_a1",
+        "session_id": "ses_probe_plain",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"tool\",\"callID\":\"call_probe_plain_1\",\"tool\":\"grep\",\"state\":{\"status\":\"completed\",\"input\":{\"pattern\":\"config\"},\"output\":\"src/a.ts:1: config\",\"title\":\"probe\",\"metadata\":{},\"time\":{\"start\":2100,\"end\":2200}}}"
+      },
+      {
+        "id": "prt_probe_plain_a1_04",
+        "message_id": "msg_probe_plain_a1",
+        "session_id": "ses_probe_plain",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"step-finish\",\"reason\":\"tool-calls\",\"cost\":0.001,\"tokens\":{\"input\":5,\"output\":2,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+      },
+      {
+        "id": "prt_probe_plain_u2_00",
+        "message_id": "msg_probe_plain_u2",
+        "session_id": "ses_probe_plain",
+        "time_created": 4000,
+        "time_updated": 4000,
+        "data": "{\"type\":\"text\",\"text\":\"Thanks, that is enough.\"}"
+      },
+      {
+        "id": "prt_probe_plain_a2_00",
+        "message_id": "msg_probe_plain_a2",
+        "session_id": "ses_probe_plain",
+        "time_created": 5000,
+        "time_updated": 5000,
+        "data": "{\"type\":\"text\",\"text\":\"Done.\"}"
+      }
+    ]
+  },
+  "sidecar": null,
+  "oracle": {
+    "notes": "IDs and call IDs survive; no renamed tool, so no trailing system notice row."
+  }
+}

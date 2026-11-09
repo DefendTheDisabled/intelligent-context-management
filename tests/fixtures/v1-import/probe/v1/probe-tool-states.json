@@ -1,0 +1,85 @@
+{
+  "format": "icm.v1-import-fixture/1",
+  "scenario": "probe-tool-states",
+  "pin": null,
+  "persistedVersion": null,
+  "generator": "tests/fixtures/v1-import/probe/generate-probe.ts",
+  "session": {
+    "id": "ses_probe_toolstates",
+    "parentID": null,
+    "agent": "build",
+    "title": "probe: tool states"
+  },
+  "rows": {
+    "message": [
+      {
+        "id": "msg_probe_toolstates_u1",
+        "session_id": "ses_probe_toolstates",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_toolstates_a1",
+        "session_id": "ses_probe_toolstates",
+        "time_created": 2000,
+        "time_updated": 3000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":2000,\"completed\":3000},\"parentID\":\"msg_probe_toolstates_u1\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      }
+    ],
+    "part": [
+      {
+        "id": "prt_probe_toolstates_u1_00",
+        "message_id": "msg_probe_toolstates_u1",
+        "session_id": "ses_probe_toolstates",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"type\":\"text\",\"text\":\"Run the checks.\"}"
+      },
+      {
+        "id": "prt_probe_toolstates_a1_00",
+        "message_id": "msg_probe_toolstates_a1",
+        "session_id": "ses_probe_toolstates",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"tool\",\"callID\":\"call_probe_tools_done\",\"tool\":\"grep\",\"state\":{\"status\":\"completed\",\"input\":{\"pattern\":\"x\"},\"output\":\"hit\",\"title\":\"probe\",\"metadata\":{},\"time\":{\"start\":2100,\"end\":2200}}}"
+      },
+      {
+        "id": "prt_probe_toolstates_a1_01",
+        "message_id": "msg_probe_toolstates_a1",
+        "session_id": "ses_probe_toolstates",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"tool\",\"callID\":\"call_probe_tools_error\",\"tool\":\"glob\",\"state\":{\"status\":\"error\",\"input\":{\"pattern\":\"*.nope\"},\"error\":\"no such directory\",\"metadata\":{},\"time\":{\"start\":2300,\"end\":2400}}}"
+      },
+      {
+        "id": "prt_probe_toolstates_a1_02",
+        "message_id": "msg_probe_toolstates_a1",
+        "session_id": "ses_probe_toolstates",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"tool\",\"callID\":\"call_probe_tools_interrupted\",\"tool\":\"list\",\"state\":{\"status\":\"error\",\"input\":{\"path\":\".\"},\"error\":\"stopped\",\"metadata\":{\"interrupted\":true},\"time\":{\"start\":2450,\"end\":2460}}}"
+      },
+      {
+        "id": "prt_probe_toolstates_a1_03",
+        "message_id": "msg_probe_toolstates_a1",
+        "session_id": "ses_probe_toolstates",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"tool\",\"callID\":\"call_probe_tools_running\",\"tool\":\"grep\",\"state\":{\"status\":\"running\",\"input\":{\"pattern\":\"y\"},\"time\":{\"start\":2500}}}"
+      },
+      {
+        "id": "prt_probe_toolstates_a1_04",
+        "message_id": "msg_probe_toolstates_a1",
+        "session_id": "ses_probe_toolstates",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"tool\",\"callID\":\"call_probe_tools_pending\",\"tool\":\"grep\",\"state\":{\"status\":\"pending\",\"input\":{},\"raw\":\"\"}}"
+      }
+    ]
+  },
+  "sidecar": null,
+  "oracle": {
+    "notes": "completed, errored, interrupted-errored, running and pending v1 tool states: the first stays completed, the rest become terminal error items."
+  }
+}

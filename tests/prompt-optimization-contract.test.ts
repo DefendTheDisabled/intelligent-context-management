@@ -51,7 +51,7 @@ import { createCompressTool, createDistillTool, createPruneTool, handleInitManag
 import { admitsGenerator, G01_CURRENT, G01_PROPOSED } from "./generator-pin.mjs"
 import { CP066_FENCES, cp066Fence } from "./cp066-prompt-fences.js"
 import { CP067_FENCES, CP067_B2_LEGEND, cp067Fence } from "./cp067-prompt-fences.js"
-import { CP077_PROVENANCE } from "./cp077-prompt-fences.js"
+import { CP080_PROVENANCE } from "./cp080-prompt-fences.js"
 import { createSessionState } from "../lib/state/state.js"
 import { formatContextFigure, formatTokenCount } from "../lib/messages/inject.js"
 import { formatTopologyTokens } from "../lib/messages/topology-surface.js"
@@ -305,7 +305,7 @@ function payloadOf(rel: string): string {
     const source = read(rel)
     const eol = source.indexOf("\n")
     const pattern = rel === "lib/prompts/system.md"
-        ? CP077_PROVENANCE
+        ? CP080_PROVENANCE
         : LATEST_070.has(rel)
         ? PROVENANCE_070
         : LATEST_065.has(rel)

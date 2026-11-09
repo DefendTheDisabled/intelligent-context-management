@@ -1,0 +1,143 @@
+{
+  "format": "icm.v1-import-fixture/1",
+  "scenario": "probe-compaction-pair",
+  "pin": null,
+  "persistedVersion": null,
+  "generator": "tests/fixtures/v1-import/probe/generate-probe.ts",
+  "session": {
+    "id": "ses_probe_compactionpair",
+    "parentID": null,
+    "agent": "build",
+    "title": "probe: completed compaction pair"
+  },
+  "rows": {
+    "message": [
+      {
+        "id": "msg_probe_compactionpair_u1",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":1000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_compactionpair_a1",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 2000,
+        "time_updated": 2500,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":2000,\"completed\":2500},\"parentID\":\"msg_probe_compactionpair_u1\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      },
+      {
+        "id": "msg_probe_compactionpair_u2",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 3000,
+        "time_updated": 3000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":3000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_compactionpair_a2",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 4000,
+        "time_updated": 4500,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":4000,\"completed\":4500},\"parentID\":\"msg_probe_compactionpair_u2\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      },
+      {
+        "id": "msg_probe_compactionpair_c1",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 5000,
+        "time_updated": 5000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":5000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_compactionpair_s1",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 6000,
+        "time_updated": 7000,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":6000,\"completed\":7000},\"parentID\":\"msg_probe_compactionpair_c1\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\",\"summary\":true}"
+      },
+      {
+        "id": "msg_probe_compactionpair_u3",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 8000,
+        "time_updated": 8000,
+        "data": "{\"role\":\"user\",\"time\":{\"created\":8000},\"agent\":\"build\",\"model\":{\"providerID\":\"anthropic\",\"modelID\":\"claude-probe\"}}"
+      },
+      {
+        "id": "msg_probe_compactionpair_a3",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 9000,
+        "time_updated": 9500,
+        "data": "{\"role\":\"assistant\",\"time\":{\"created\":9000,\"completed\":9500},\"parentID\":\"msg_probe_compactionpair_u3\",\"modelID\":\"claude-probe\",\"providerID\":\"anthropic\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{\"cwd\":\"/probe\",\"root\":\"/probe\"},\"cost\":0.01,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}},\"finish\":\"stop\"}"
+      }
+    ],
+    "part": [
+      {
+        "id": "prt_probe_compactionpair_u1_00",
+        "message_id": "msg_probe_compactionpair_u1",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 1000,
+        "time_updated": 1000,
+        "data": "{\"type\":\"text\",\"text\":\"First request.\"}"
+      },
+      {
+        "id": "prt_probe_compactionpair_a1_00",
+        "message_id": "msg_probe_compactionpair_a1",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 2000,
+        "time_updated": 2000,
+        "data": "{\"type\":\"text\",\"text\":\"First reply.\"}"
+      },
+      {
+        "id": "prt_probe_compactionpair_u2_00",
+        "message_id": "msg_probe_compactionpair_u2",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 3000,
+        "time_updated": 3000,
+        "data": "{\"type\":\"text\",\"text\":\"Second request.\"}"
+      },
+      {
+        "id": "prt_probe_compactionpair_a2_00",
+        "message_id": "msg_probe_compactionpair_a2",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 4000,
+        "time_updated": 4000,
+        "data": "{\"type\":\"text\",\"text\":\"Second reply.\"}"
+      },
+      {
+        "id": "prt_probe_compactionpair_c1_00",
+        "message_id": "msg_probe_compactionpair_c1",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 5000,
+        "time_updated": 5000,
+        "data": "{\"type\":\"compaction\",\"auto\":false,\"tail_start_id\":\"msg_probe_compactionpair_u2\"}"
+      },
+      {
+        "id": "prt_probe_compactionpair_s1_00",
+        "message_id": "msg_probe_compactionpair_s1",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 6000,
+        "time_updated": 6000,
+        "data": "{\"type\":\"text\",\"text\":\"Earlier: two requests and replies.\"}"
+      },
+      {
+        "id": "prt_probe_compactionpair_u3_00",
+        "message_id": "msg_probe_compactionpair_u3",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 8000,
+        "time_updated": 8000,
+        "data": "{\"type\":\"text\",\"text\":\"Third request.\"}"
+      },
+      {
+        "id": "prt_probe_compactionpair_a3_00",
+        "message_id": "msg_probe_compactionpair_a3",
+        "session_id": "ses_probe_compactionpair",
+        "time_created": 9000,
+        "time_updated": 9000,
+        "data": "{\"type\":\"text\",\"text\":\"Third reply.\"}"
+      }
+    ]
+  },
+  "sidecar": null,
+  "oracle": {
+    "notes": "The compaction user message and its summary assistant (summary:true, parentID = the user message) become ONE compaction row under the user message's ID; tail_start_id yields metadata.recent."
+  }
+}

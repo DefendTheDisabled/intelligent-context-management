@@ -1,0 +1,2020 @@
+{
+  "schema": "icm3-m3b-walk-v1",
+  "arm": "seam",
+  "bun": "1.4.2",
+  "walk": {
+    "A": {
+      "refresh": true,
+      "requests": [
+        {
+          "turn": 1,
+          "step": 0,
+          "bytes": 38795,
+          "usage": 13630,
+          "counted": 13630,
+          "figure": 11596,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 1,
+          "bytes": 43160,
+          "usage": 15039,
+          "counted": 15039,
+          "figure": 15006,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 2,
+          "bytes": 47525,
+          "usage": 16448,
+          "counted": 16448,
+          "figure": 16415,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 3,
+          "bytes": 51890,
+          "usage": 17857,
+          "counted": 17857,
+          "figure": 17824,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 4,
+          "bytes": 56255,
+          "usage": 19266,
+          "counted": 19266,
+          "figure": 19233,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 5,
+          "bytes": 60620,
+          "usage": 20675,
+          "counted": 20675,
+          "figure": 20642,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "step": 0,
+          "bytes": 65578,
+          "usage": 23494,
+          "counted": 23494,
+          "figure": 22809,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 0,
+          "bytes": 66209,
+          "usage": 920000,
+          "counted": 23740,
+          "figure": 23674,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 1,
+          "bytes": 67502,
+          "usage": 24198,
+          "counted": 24198,
+          "figure": 920425,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 2,
+          "bytes": 70251,
+          "usage": 25221,
+          "counted": 25221,
+          "figure": 25138,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010",
+            "msg0011",
+            "msg0012"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 3,
+          "bytes": 58544,
+          "usage": 20468,
+          "counted": 20468,
+          "figure": 22870,
+          "system": {
+            "alpha": false,
+            "beta": true,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010",
+            "msg0011",
+            "msg0012",
+            "msg0013",
+            "msg0014"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 4,
+          "step": 0,
+          "bytes": 63795,
+          "usage": 23420,
+          "counted": 23420,
+          "figure": 22720,
+          "system": {
+            "alpha": false,
+            "beta": true,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 1,
+          "updateValues": [
+            "M3B-GAMMA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010",
+            "msg0011",
+            "msg0012",
+            "msg0013",
+            "msg0014",
+            "msg0015",
+            "msg0016",
+            "msg0017"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        }
+      ],
+      "results": [
+        "prune:completed:[{\"type\":\"text\",\"text\":\"Queued prune for 2 target(s): [walkread: {\\\"kb\\\":4}, walkread: {\\\"kb\\\":4}]\\nPlanned reduction: ~2.5K.\\nQueue: 1 operation, ~2.5K planned.\\nProjected after execution: ~92% (~62.1K before model input limit) — currently ~92%.\"}]",
+        "execute-management:completed:[{\"type\":\"text\",\"text\":\"Executed: 1 op, ~2.5K → ~0.\\n\\nOpenCode refreshed its instruction sources; your next request carries the current copy.\"}]"
+      ],
+      "afterExecute": {
+        "session": {
+          "revision": 103,
+          "state_version": 1,
+          "state": {
+            "schema": "icm.v2.state/1",
+            "activated": true,
+            "checkpointEpoch": 0,
+            "managementCycleCount": 1,
+            "capacityManagementOccurred": false,
+            "resetCount": 0,
+            "initManagementUsedThisEpoch": false,
+            "resetNoticeShown": false,
+            "stats": {
+              "manageTokenCounter": 0,
+              "totalManageTokens": 2516,
+              "counterEpoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]"
+            },
+            "initControlRecord": null,
+            "blockLabelHighWater": 0,
+            "accumulationAnchor": 22581,
+            "compactionProcessedSeq": null,
+            "writerSessionID": "ses_e417a53bdffe1uGQ4xAgIyK1vo",
+            "normalizationsAdoptedThrough": 0,
+            "labelTemplateBase": 4,
+            "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
+            "readingBinding": {
+              "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
+              "binding": {
+                "sessionId": "ses_e417a53bdffe1uGQ4xAgIyK1vo",
+                "reading": {
+                  "messageId": "msg_1be85afce001Nrt9CP4Zh9VRHj",
+                  "timeCreated": 1794284194786,
+                  "stepFinishPartId": "msg_1be85afce001Nrt9CP4Zh9VRHj#usage"
+                },
+                "identity": {
+                  "providerId": "anthropic",
+                  "modelId": "claude-opus-5-5",
+                  "apiModelId": "claude-opus-5-5"
+                }
+              }
+            },
+            "importedCompanions": []
+          },
+          "enrolled_seq": 4,
+          "released_seq": null,
+          "owner": "icm"
+        },
+        "commits": [
+          {
+            "revision": 5,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 15,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 78,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 97,
+            "author_kind": "tool-call",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 103,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          }
+        ],
+        "records": [
+          {
+            "kind": "replace",
+            "retired_rev": null
+          },
+          {
+            "kind": "replace",
+            "retired_rev": null
+          }
+        ]
+      },
+      "final": {
+        "session": {
+          "revision": 103,
+          "state_version": 1,
+          "state": {
+            "schema": "icm.v2.state/1",
+            "activated": true,
+            "checkpointEpoch": 0,
+            "managementCycleCount": 1,
+            "capacityManagementOccurred": false,
+            "resetCount": 0,
+            "initManagementUsedThisEpoch": false,
+            "resetNoticeShown": false,
+            "stats": {
+              "manageTokenCounter": 0,
+              "totalManageTokens": 2516,
+              "counterEpoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]"
+            },
+            "initControlRecord": null,
+            "blockLabelHighWater": 0,
+            "accumulationAnchor": 22581,
+            "compactionProcessedSeq": null,
+            "writerSessionID": "ses_e417a53bdffe1uGQ4xAgIyK1vo",
+            "normalizationsAdoptedThrough": 0,
+            "labelTemplateBase": 4,
+            "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
+            "readingBinding": {
+              "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
+              "binding": {
+                "sessionId": "ses_e417a53bdffe1uGQ4xAgIyK1vo",
+                "reading": {
+                  "messageId": "msg_1be85afce001Nrt9CP4Zh9VRHj",
+                  "timeCreated": 1794284194786,
+                  "stepFinishPartId": "msg_1be85afce001Nrt9CP4Zh9VRHj#usage"
+                },
+                "identity": {
+                  "providerId": "anthropic",
+                  "modelId": "claude-opus-5-5",
+                  "apiModelId": "claude-opus-5-5"
+                }
+              }
+            },
+            "importedCompanions": []
+          },
+          "enrolled_seq": 4,
+          "released_seq": null,
+          "owner": "icm"
+        },
+        "commits": [
+          {
+            "revision": 5,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 15,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 78,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 97,
+            "author_kind": "tool-call",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 103,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          }
+        ],
+        "records": [
+          {
+            "kind": "replace",
+            "retired_rev": null
+          },
+          {
+            "kind": "replace",
+            "retired_rev": null
+          }
+        ]
+      },
+      "figures": [
+        {
+          "turn": 1,
+          "step": 0,
+          "figure": 11596
+        },
+        {
+          "turn": 1,
+          "step": 1,
+          "figure": 15006
+        },
+        {
+          "turn": 1,
+          "step": 2,
+          "figure": 16415
+        },
+        {
+          "turn": 1,
+          "step": 3,
+          "figure": 17824
+        },
+        {
+          "turn": 1,
+          "step": 4,
+          "figure": 19233
+        },
+        {
+          "turn": 1,
+          "step": 5,
+          "figure": 20642
+        },
+        {
+          "turn": 2,
+          "step": 0,
+          "figure": 22809
+        },
+        {
+          "turn": 3,
+          "step": 0,
+          "figure": 23674
+        },
+        {
+          "turn": 3,
+          "step": 1,
+          "figure": 920425
+        },
+        {
+          "turn": 3,
+          "step": 2,
+          "figure": 25138
+        },
+        {
+          "turn": 3,
+          "step": 3,
+          "figure": 22870
+        },
+        {
+          "turn": 4,
+          "step": 0,
+          "figure": 22720
+        }
+      ]
+    },
+    "B": {
+      "refresh": false,
+      "requests": [
+        {
+          "turn": 1,
+          "step": 0,
+          "bytes": 38795,
+          "usage": 13630,
+          "counted": 13630,
+          "figure": 11596,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 1,
+          "bytes": 43160,
+          "usage": 15042,
+          "counted": 15042,
+          "figure": 15006,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 2,
+          "bytes": 47525,
+          "usage": 16454,
+          "counted": 16454,
+          "figure": 16418,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 3,
+          "bytes": 51890,
+          "usage": 17866,
+          "counted": 17866,
+          "figure": 17830,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 4,
+          "bytes": 56255,
+          "usage": 19278,
+          "counted": 19278,
+          "figure": 19242,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "step": 5,
+          "bytes": 60620,
+          "usage": 20690,
+          "counted": 20690,
+          "figure": 20654,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [],
+          "updates": 0,
+          "updateValues": [],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "step": 0,
+          "bytes": 65578,
+          "usage": 23510,
+          "counted": 23510,
+          "figure": 22824,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 0,
+          "bytes": 66209,
+          "usage": 920000,
+          "counted": 23757,
+          "figure": 23690,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 1,
+          "bytes": 67502,
+          "usage": 24218,
+          "counted": 24218,
+          "figure": 920425,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 2,
+          "bytes": 70251,
+          "usage": 25246,
+          "counted": 25246,
+          "figure": 25160,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010",
+            "msg0011",
+            "msg0012"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "step": 3,
+          "bytes": 62698,
+          "usage": 23001,
+          "counted": 23001,
+          "figure": 22866,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 1,
+          "updateValues": [
+            "M3B-BETA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010",
+            "msg0011",
+            "msg0012",
+            "msg0013",
+            "msg0014"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        },
+        {
+          "turn": 4,
+          "step": 0,
+          "bytes": 67949,
+          "usage": 25954,
+          "counted": 25954,
+          "figure": 25253,
+          "system": {
+            "alpha": true,
+            "beta": false,
+            "gamma": false,
+            "i4b": true,
+            "started": [
+              "Mon Nov 09 2026"
+            ]
+          },
+          "dateRows": [
+            "Tue Nov 10 2026"
+          ],
+          "updates": 2,
+          "updateValues": [
+            "M3B-BETA-VALUE",
+            "M3B-GAMMA-VALUE"
+          ],
+          "labels": [
+            "msg0000",
+            "msg0001",
+            "msg0002",
+            "msg0003",
+            "msg0004",
+            "msg0005",
+            "msg0006",
+            "msg0007",
+            "msg0008",
+            "msg0009",
+            "msg0010",
+            "msg0011",
+            "msg0012",
+            "msg0013",
+            "msg0014",
+            "msg0015",
+            "msg0016",
+            "msg0017"
+          ],
+          "execArgs": [
+            "continuity",
+            "refreshInstructions"
+          ],
+          "execRefreshDescription": "Optional. Consider true when instruction updates have accumulated in your context. After your queue applies, or with an empty queue, OpenCode replaces the instruction copy at the start of your context with the current values it observed for this step and stops sending the earlier updates. It does not reread files, reload activated skill bodies or path-scoped instructions, or change agent or plugin text. The session-start line and the \"Date is now\" lines are kept. Your next request changes from its start, so the conversation can need reprocessing. With no non-date update to consolidate, nothing changes. Later instruction changes still arrive as updates.",
+          "described": {
+            "compress": [
+              "$.topic",
+              "$.content.startId",
+              "$.content.endId",
+              "$.content.summary",
+              "$.preserve",
+              "$.replace"
+            ],
+            "execute-management": [
+              "$.continuity",
+              "$.refreshInstructions"
+            ],
+            "extract-distill": [
+              "$.targets",
+              "$.targets[].id",
+              "$.targets[].extractions",
+              "$.targets[].extractions[].startString",
+              "$.targets[].extractions[].endString",
+              "$.targets[].distillation"
+            ],
+            "prune": [
+              "$.ids"
+            ]
+          }
+        }
+      ],
+      "results": [
+        "prune:completed:[{\"type\":\"text\",\"text\":\"Queued prune for 2 target(s): [walkread: {\\\"kb\\\":4}, walkread: {\\\"kb\\\":4}]\\nPlanned reduction: ~2.5K.\\nQueue: 1 operation, ~2.5K planned.\\nProjected after execution: ~92% (~62.1K before model input limit) — currently ~92%.\"}]",
+        "execute-management:completed:[{\"type\":\"text\",\"text\":\"Executed: 1 op, ~2.5K → ~0.\"}]"
+      ],
+      "afterExecute": {
+        "session": {
+          "revision": 102,
+          "state_version": 1,
+          "state": {
+            "schema": "icm.v2.state/1",
+            "activated": true,
+            "checkpointEpoch": 0,
+            "managementCycleCount": 1,
+            "capacityManagementOccurred": false,
+            "resetCount": 0,
+            "initManagementUsedThisEpoch": false,
+            "resetNoticeShown": false,
+            "stats": {
+              "manageTokenCounter": 0,
+              "totalManageTokens": 2516,
+              "counterEpoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]"
+            },
+            "initControlRecord": null,
+            "blockLabelHighWater": 0,
+            "accumulationAnchor": 22604,
+            "compactionProcessedSeq": null,
+            "writerSessionID": "ses_e417a53a9ffe89NAlR5TJs6t01",
+            "normalizationsAdoptedThrough": 0,
+            "labelTemplateBase": 4,
+            "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
+            "readingBinding": {
+              "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
+              "binding": {
+                "sessionId": "ses_e417a53a9ffe89NAlR5TJs6t01",
+                "reading": {
+                  "messageId": "msg_1be85b16e001J7rCxNdA4xjaYL",
+                  "timeCreated": 1794284195193,
+                  "stepFinishPartId": "msg_1be85b16e001J7rCxNdA4xjaYL#usage"
+                },
+                "identity": {
+                  "providerId": "anthropic",
+                  "modelId": "claude-opus-5-5",
+                  "apiModelId": "claude-opus-5-5"
+                }
+              }
+            },
+            "importedCompanions": []
+          },
+          "enrolled_seq": 4,
+          "released_seq": null,
+          "owner": "icm"
+        },
+        "commits": [
+          {
+            "revision": 5,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 15,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 78,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 97,
+            "author_kind": "tool-call",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 102,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          }
+        ],
+        "records": [
+          {
+            "kind": "replace",
+            "retired_rev": null
+          },
+          {
+            "kind": "replace",
+            "retired_rev": null
+          }
+        ]
+      },
+      "final": {
+        "session": {
+          "revision": 102,
+          "state_version": 1,
+          "state": {
+            "schema": "icm.v2.state/1",
+            "activated": true,
+            "checkpointEpoch": 0,
+            "managementCycleCount": 1,
+            "capacityManagementOccurred": false,
+            "resetCount": 0,
+            "initManagementUsedThisEpoch": false,
+            "resetNoticeShown": false,
+            "stats": {
+              "manageTokenCounter": 0,
+              "totalManageTokens": 2516,
+              "counterEpoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]"
+            },
+            "initControlRecord": null,
+            "blockLabelHighWater": 0,
+            "accumulationAnchor": 22604,
+            "compactionProcessedSeq": null,
+            "writerSessionID": "ses_e417a53a9ffe89NAlR5TJs6t01",
+            "normalizationsAdoptedThrough": 0,
+            "labelTemplateBase": 4,
+            "labelTemplateHash": "129ee569bda993d032d6d192c6f8cf55e9eaafb01d09b5f0604e11c66476d67d",
+            "readingBinding": {
+              "epoch": "ordinary-delta:v1:[\"anthropic\",\"api:claude-opus-5-5\",\"claudeUtokV5Opus\",\"utok-wasm-v5-opus-v1\",\"wasm-sha256:7b55ece284358392ddae7a20457dd1a4acc77425921a625e0d09aaa7e6a10f33\",\"structure-v3-guarded-reasoning\",\"none\"]",
+              "binding": {
+                "sessionId": "ses_e417a53a9ffe89NAlR5TJs6t01",
+                "reading": {
+                  "messageId": "msg_1be85b16e001J7rCxNdA4xjaYL",
+                  "timeCreated": 1794284195193,
+                  "stepFinishPartId": "msg_1be85b16e001J7rCxNdA4xjaYL#usage"
+                },
+                "identity": {
+                  "providerId": "anthropic",
+                  "modelId": "claude-opus-5-5",
+                  "apiModelId": "claude-opus-5-5"
+                }
+              }
+            },
+            "importedCompanions": []
+          },
+          "enrolled_seq": 4,
+          "released_seq": null,
+          "owner": "icm"
+        },
+        "commits": [
+          {
+            "revision": 5,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 15,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 78,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 97,
+            "author_kind": "tool-call",
+            "delta_stale": 0,
+            "normalized": "[]"
+          },
+          {
+            "revision": 102,
+            "author_kind": "preparation",
+            "delta_stale": 0,
+            "normalized": "[]"
+          }
+        ],
+        "records": [
+          {
+            "kind": "replace",
+            "retired_rev": null
+          },
+          {
+            "kind": "replace",
+            "retired_rev": null
+          }
+        ]
+      },
+      "figures": [
+        {
+          "turn": 1,
+          "step": 0,
+          "figure": 11596
+        },
+        {
+          "turn": 1,
+          "step": 1,
+          "figure": 15006
+        },
+        {
+          "turn": 1,
+          "step": 2,
+          "figure": 16418
+        },
+        {
+          "turn": 1,
+          "step": 3,
+          "figure": 17830
+        },
+        {
+          "turn": 1,
+          "step": 4,
+          "figure": 19242
+        },
+        {
+          "turn": 1,
+          "step": 5,
+          "figure": 20654
+        },
+        {
+          "turn": 2,
+          "step": 0,
+          "figure": 22824
+        },
+        {
+          "turn": 3,
+          "step": 0,
+          "figure": 23690
+        },
+        {
+          "turn": 3,
+          "step": 1,
+          "figure": 920425
+        },
+        {
+          "turn": 3,
+          "step": 2,
+          "figure": 25160
+        },
+        {
+          "turn": 3,
+          "step": 3,
+          "figure": 22866
+        },
+        {
+          "turn": 4,
+          "step": 0,
+          "figure": 25253
+        }
+      ]
+    }
+  },
+  "dates": {
+    "D0": "Mon Nov 09 2026",
+    "D1": "Tue Nov 10 2026"
+  },
+  "currency": "claudeUtokV5Opus",
+  "sideRequests": 0,
+  "host": {
+    "A": {
+      "epoch": 98,
+      "marks": [
+        98
+      ],
+      "events": 118
+    },
+    "B": {
+      "epoch": 2,
+      "marks": [],
+      "events": 117
+    }
+  }
+}
