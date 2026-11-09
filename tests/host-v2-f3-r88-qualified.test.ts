@@ -567,6 +567,31 @@ test("F-3 review 3: a whole count finished past project's waiting share is used,
     assert.equal(counts[65].figure, counts[0].figure)
 })
 
+test("F-3 review 3 control: the reading path's own kernel reads still race project's waiting share", async () => {
+    const t = await setup()
+    let armed = false, release!: () => void, entered!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve }), inside = new Promise<void>((resolve) => { entered = resolve })
+    // The kernel's applied-call operand pull is the reading path's first view read in project: hold it.
+    const context: ContextDomain = { ...t.fake.domain, view: async (...args) => {
+        if (armed && args[1]?.presented === false) { armed = false; entered(); await gate }
+        return t.fake.domain.view(...args)
+    } }
+    const accounting = createIcmV2Accounting({ context, getSlot: () => t.slot, config: t.config, logger })
+    await accounting.preRender(t.f)
+    // Applied-call activity after the reading: this request's kernel must read its operands.
+    ;(t.slot.accounting as any).appliedRevision = t.reading.revision! + 1
+    const input = { ...t.f, assistantMessageID: id("next"), attempt: 0, request: request([t.a, t.b, t.r]), sources: t.sources }
+    markIcmHookStart(input, performance.now())
+    armed = true
+    const answering = Promise.resolve(accounting.project(input))
+    await inside
+    const answer = await Promise.race([answering, new Promise<"held">((resolve) => setTimeout(resolve, 1500, "held"))])
+    release()
+    assert.notEqual(answer, "held", "a kernel read held past the share is answered whole in time, not waited for")
+    assert.ok((answer as { figure: number }).figure > 0)
+    await answering
+})
+
 test("F-3 review (open question 2): on a qualified R-88 frame with E != P the token quote prefers P, and labels its generic fallback", async () => {
     const t = await legacyThenClaude()
     await t.accounting.preRender({ ...t.claude, reading: undefined })
