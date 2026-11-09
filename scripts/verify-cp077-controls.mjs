@@ -21,8 +21,13 @@ const controls = [
         changes: [["export const appliedSummaryPlaceholder", "let unstablePlaceholderStep = 0\nexport const appliedSummaryPlaceholder"],
             ["`[this text is a placeholder stub; this call's summary was applied as block b${blockId}]`",
                 "`[this text is a placeholder stub; this call's summary was applied as block b${blockId}; step ${++unstablePlaceholderStep}]`"]] },
-    { id: "T20-no-cutoff", file: "lib/token-utils.ts", test: reversal, pattern: "T-20 feature-off", failures: 2,
-        projectionFailures: 2,
+    // T-20 populations (A7-03): the reversal suite runs only its `ordinary=true` arm on 3.x. Its
+    // `ordinary=false` arm drove v1's overflow-only binder (`preflightOverflowAccounting`), which left
+    // the 3.x line; `tests/cp077-reversal-projection.test.ts` records that retirement beside its
+    // `for (const enabled of [true])` loop. Each T-20 selector therefore selects half the cases it
+    // did on v1, and every T-20 expected count below is half its v1 value. The assertions are unchanged.
+    { id: "T20-no-cutoff", file: "lib/token-utils.ts", test: reversal, pattern: "T-20 feature-off", failures: 1,
+        projectionFailures: 1,
         changes: [["appliedCallFeatureOffCutoffs.set(state, cutoff)", "appliedCallFeatureOffCutoffs.set(state, null) // DELIBERATE MUTANT"]] },
     { id: "T20-reading-cutoff", file: "lib/token-utils.ts", test: reversal, pattern: "T-20 a hidden", failures: 1,
         changes: [["? Date.now() : null", "? state.acceptedReadingBinding?.reading.timeCreated ?? 0 : null"]] },
@@ -32,9 +37,12 @@ const controls = [
     { id: "T14-no-suppression-term", file: "lib/messages/apply-management.ts", test: application, pattern: "T-14 suppression", failures: 1,
         changes: [["if (config.tools?.settings?.appliedCallPlaceholders !== false) {\n        const index = deriveAppliedCallIndex(state.outputAuthority",
             "if (false) {\n        const index = deriveAppliedCallIndex(state.outputAuthority"]] },
+    // A7-03: v1's system-hook wrapper that supplied this flag was retired from the 3.x line. The
+    // flag's actual v2 producer is the shared `renderIcmSystemPrompt` (lib/hooks.ts), which v2's
+    // context hook calls (`host/v2/request-driver.ts` appendSystem) and the T-16 prompt test drives.
     { id: "T16-unsupplied-flag", file: "lib/hooks.ts", test: application, pattern: "T-16 prompt", failures: 1,
-        changes: [["appliedCallPlaceholders: config.tools?.settings?.appliedCallPlaceholders !== false &&\n                (promptCapabilities.compress || promptCapabilities.distill),",
-            "appliedCallPlaceholders: false,"]] },
+        changes: [["        appliedCallPlaceholders:\n            config.tools?.settings?.appliedCallPlaceholders !== false &&\n            (promptCapabilities.compress || promptCapabilities.distill),",
+            "        appliedCallPlaceholders: false, // DELIBERATE MUTANT: flag not supplied"]] },
     { id: "T18-no-guard", file: "lib/tools/compress-utils.ts", test: application, pattern: "T-18 guards", failures: 1,
         changes: [["if (isAppliedCallPlaceholder(args.content.summary))", "if (false)"]] },
     // CP-ctx-083: the guard must recognize both generations of stub, each on its own.
@@ -44,25 +52,28 @@ const controls = [
         changes: [["    /^\\[Applied as block b\\d+; summary text omitted\\]$/,\n    /^\\[Applied to this target; distillation text omitted\\]$/,\n", ""]] },
     { id: "T13-character-only", file: active, test: application, pattern: "T-13 token gate", failures: 4,
         changes: [["falls = after < before", "falls = true // DELIBERATE MUTANT: characters only"]] },
-    { id: "T20-no-off-charge", file: "lib/messages/overflow-protection.ts", test: reversal, pattern: "T-20 feature-off", failures: 2,
-        projectionFailures: 2,
+    { id: "T20-no-off-charge", file: "lib/messages/overflow-protection.ts", test: reversal, pattern: "T-20 feature-off", failures: 1,
+        projectionFailures: 1,
         changes: [["    return charge\n}\n\nexport function projectOverflow", "    return 0 // DELIBERATE MUTANT: restored input not priced\n}\n\nexport function projectOverflow"]] },
-    { id: "T20-full-view", file: "lib/messages/overflow-protection.ts", test: reversal, pattern: "T-20 feature-off", failures: 2,
-        upperProjectionFailures: 2,
+    { id: "T20-full-view", file: "lib/messages/overflow-protection.ts", test: reversal, pattern: "T-20 feature-off", failures: 1,
+        upperProjectionFailures: 1,
         changes: [["    if (!requiresAppliedCallFeatureOffCharge(state, authoritative)) return 0",
             "    if (!requiresAppliedCallFeatureOffCharge(state, authoritative)) return 0\n    state.overflowBoundEffects.fullProjectionRequired = true\n    return 0 // DELIBERATE MUTANT: full-view growth instead of input charge"]] },
-    { id: "T20-late-arm", file: "lib/token-utils.ts", test: reversal, pattern: "T-20 always-off", failures: 2,
+    { id: "T20-late-arm", file: "lib/token-utils.ts", test: reversal, pattern: "T-20 always-off", failures: 1,
         changes: [["if (appliedCallFeatureOffCutoffs.has(state)) return", "if (appliedCallFeatureOffCutoffs.get(state) != null) return"]] },
-    { id: "T16-clone-logging", file: "lib/messages/apply-management.ts", test: application, pattern: "T-16 debug line", failures: 1,
-        changes: [["if (authoritative) {\n            const previous", "if (!speculative) {\n            const previous"]] },
+    // T16-clone-logging is RETIRED (A7-03), not replaced: its subject, v1's design-C valuation render
+    // (`renderProjectionValuationViews`), left the 3.x line with its T-16 debug-line test. Every v2
+    // valuation render passes `appliedCallPlaceholders: false` (host/v2 application-accounting,
+    // cold-selection, withholding, policy-view), so no v2 producer can emit the line from a clone.
+    // `tests/cp077-applied-call-placeholders.test.ts` records the same retirement where the test was.
     { id: "T18-targetless-error", file: "lib/tools/distill.ts", test: application, pattern: "T-18 partial", failures: 1,
         // CP-ctx-082 C2 moved the text into DISTILL_PLACEHOLDER_COPY_REFUSAL; the mutant drops the
         // target at the call site, so it survives a later wording change.
         changes: [["DISTILL_PLACEHOLDER_COPY_REFUSAL(ref)", "DISTILL_PLACEHOLDER_COPY_REFUSAL(\"\")"]] },
     { id: "T13-blank-corroboration", file: active, test: application, pattern: "T-13 whitespace-only", failures: 1,
         changes: [["if (target.distillation?.trim() &&", "if (target.distillation &&"]] },
-    { id: "T20-all-survive-exclusion", file: "lib/messages/overflow-protection.ts", test: reversal, pattern: "T-20 U-1", failures: 4,
-        projectionFailures: 4,
+    { id: "T20-all-survive-exclusion", file: "lib/messages/overflow-protection.ts", test: reversal, pattern: "T-20 U-1", failures: 2,
+        projectionFailures: 2,
         changes: [["import { computeOrderedPartIdsFingerprint } from \"../state/fingerprints\"",
             "import { composeCompressionJournal, legacyOmitFloor, replayCompressionJournal } from \"../state/compress-journal\"\nimport { computeOrderedPartIdsFingerprint } from \"../state/fingerprints\""],
         ["    const excluded = compressionOmittedMessageIds",
@@ -76,9 +87,52 @@ const controls = [
     })),
 ]
 
+const run = (control) => spawnSync(process.execPath, ["--import", "tsx", "--import", "./tests/xdg-isolate.mjs",
+    "--test", "--test-reporter=tap", `--test-name-pattern=${control.pattern}`, control.test],
+{ cwd: root, encoding: "utf8", timeout: 60_000, maxBuffer: 32 * 1024 * 1024 })
+const footer = (output, name) => Number(output.match(new RegExp(`^# ${name} (\\d+)\\r?$`, "m"))?.[1])
+/** The tests a selector actually ran. Not the footer: when a pattern selects nothing, node reports the
+ * file itself as one passing test (an inner `1..0` plan). Counted here: TAP results whose YAML type is
+ * `test`, excluding describe suites, skips and that file-level wrapper. */
+const population = (output) => {
+    const lines = output.split(/\r?\n/)
+    let count = 0
+    for (let index = 0; index < lines.length; index++) {
+        const match = lines[index].match(/^\s*(?:not )?ok \d+ - (.+)$/)
+        if (!match || / # SKIP\b/.test(match[1]) || /\.test\.ts$/.test(match[1])) continue
+        for (let next = index + 1; next < lines.length && !/^\s*\.\.\.$/.test(lines[next]); next++) {
+            const type = lines[next].match(/^\s*type: '(\w+)'/)
+            if (type) { if (type[1] === "test") count++; break }
+        }
+    }
+    return count
+}
+
+// A7-03: each selector's unmutated population, once per (file, pattern). It must select at least as
+// many tests as its control expects to fail, all passing; a selector that matches nothing, or that
+// already fails, cannot validate a kill. Each mutant must then run exactly this population.
+const baselines = new Map()
+const baseline = (control) => {
+    const key = `${control.test}\0${control.pattern}`
+    if (baselines.has(key)) return baselines.get(key)
+    const result = run(control)
+    const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`
+    const selected = population(output)
+    const valid = result.status === 0 && !result.error && footer(output, "fail") === 0 && selected > 0
+    console.log(JSON.stringify({ baseline: control.pattern, test: control.test, exit: result.status, selected, valid }))
+    if (!valid) {
+        console.error(output)
+        throw new Error(`${control.id}: unmutated selector "${control.pattern}" must select passing tests`)
+    }
+    baselines.set(key, selected)
+    return selected
+}
+
 let killed = 0
 for (const control of controls) {
     if (process.argv[2] && process.argv[2] !== control.id) continue
+    const selected = baseline(control)
+    assert.ok(selected >= control.failures, `${control.id}: expects ${control.failures} failures from ${selected} selected tests`)
     const path = new URL(`../${control.file}`, import.meta.url)
     const original = readFileSync(path)
     let mutant = original.toString("utf8").replace(/\r\n/g, "\n")
@@ -89,24 +143,23 @@ for (const control of controls) {
     let result
     try {
         writeFileSync(path, mutant)
-        result = spawnSync(process.execPath, ["--import", "tsx", "--import", "./tests/xdg-isolate.mjs",
-            "--test", "--test-reporter=tap", `--test-name-pattern=${control.pattern}`, control.test],
-        { cwd: root, encoding: "utf8", timeout: 60_000, maxBuffer: 32 * 1024 * 1024 })
+        result = run(control)
     } finally {
         writeFileSync(path, original)
         assert.deepEqual(readFileSync(path), original, `${control.id}: restore original bytes, including line endings`)
     }
     const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`
-    const failCount = Number(output.match(/# fail (\d+)/)?.[1])
+    const failCount = footer(output, "fail")
     const failureNames = [...output.matchAll(/not ok \d+ - (T-[^\r\n]+)/g)].map((match) => match[1])
     const projectionEvidence = [...new Set(output.match(/first off projection \d+ must cover \d+|first off projection \d+ exceeds 1\.10 times real \d+|projected=\d+ real=\d+ growth=\d+/g) ?? [])]
     const projectionFailures = [...output.matchAll(/error: ['"]?(?:first off projection \d+ must cover \d+|projected=\d+ real=\d+ growth=\d+)/g)].length
     const upperProjectionFailures = [...output.matchAll(/error: ['"]?first off projection \d+ exceeds 1\.10 times real \d+/g)].length
     const validKill = result.status === 1 && !result.error && output.includes("ERR_ASSERTION") &&
+        population(output) === selected &&
         failCount === control.failures && failureNames.length === control.failures &&
         (!control.projectionFailures || projectionFailures === control.projectionFailures) &&
         (!control.upperProjectionFailures || upperProjectionFailures === control.upperProjectionFailures)
-    console.log(JSON.stringify({ control: control.id, exit: result.status, assertionFailures: failCount,
+    console.log(JSON.stringify({ control: control.id, exit: result.status, selected: population(output), assertionFailures: failCount,
         byteRestored: true, validKill, failureNames, projectionEvidence }))
     if (!validKill) {
         console.error(output)
