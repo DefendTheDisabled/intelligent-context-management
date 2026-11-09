@@ -3194,7 +3194,9 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
                 writes.push({ input: structuredClone(input), result: structuredClone(result) }); return result },
         })
         assert.equal(h.core, core)
-        const capacity = { context: 100_000, input: 100_000, output: 32_000, ceiling: 68_000, auto: false }
+        // Input-limited, so CP-ctx-074 R-118's reply-room ceiling (floor(0.99 x 140,000) - 32,000 = 106,600) does not
+        // bind: the request stays under the 100,000 window's trigger, as this scenario's subject requires.
+        const capacity = { context: 140_000, input: 100_000, output: 32_000, ceiling: 68_000, auto: false }
         factsNow = await h.prepare(initialReading, capacity)
         await Promise.race([first, h.drainAppliedJobs().then(() => assert.ok(firstSeen, "the actual background must read A's author"))])
         releaseFirst(); await h.drainAppliedJobs()

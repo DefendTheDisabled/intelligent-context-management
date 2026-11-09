@@ -332,7 +332,8 @@ describe("save/restore round-trip + S38 invariant", () => {
         assert.equal(r.modelContextLimit, undefined)
         assert.equal(r.modelInputLimit, undefined)
         assert.equal(r.modelLimitsFor, null)
-        assert.equal("modelOutputLimit" in r, false)
+        // ICM 3.x's DeepSeek reserve made modelOutputLimit a process-local field; like its siblings it is never restored.
+        assert.equal(r.modelOutputLimit, undefined)
         assert.equal(r.stepsSinceManagement, 0, "stepsSinceManagement NOT persisted")
         assert.equal(r.cooldownPending, false, "cooldownPending NOT persisted")
         assert.equal(
