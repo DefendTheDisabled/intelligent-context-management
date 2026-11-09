@@ -732,15 +732,27 @@ describe("ICM 3.x reply room — producers bind this request's API identity (rev
         try {
             const step = await h.prepare("msg_previous", 0, { finish: false })
             const accounting = createIcmV2Accounting({ context: h.context, getSlot: h.entry, config: h.config, logger, now: () => 0 })
-            // Word text: Claude's counter, which both aliases select, is linear on it.
-            const input = { ...step.f, capacity: CAPACITY, assistantMessageID: "msg_survival" as any, attempt: 0,
-                request: { ...step.request, system: [{ type: "text", text: "overflow output ".repeat(357_000) }] } as any, sources: step.sources }
-            const answer = async (facts: Facts) => accounting.project({ ...input, ...facts } as any)
-            const alias = await answer({ model: { providerID: "anthropic", id: "opus-5-5" }, apiModelID: "claude-opus-5-5" })
-            const custom = await answer({ model: { providerID: "anthropic", id: "opus-5-5" }, apiModelID: "custom-model" })
-            assert.ok(alias.figure > 954_000 && alias.figure < 986_000, `PREMISE: figure ${alias.figure} between the two triggers`)
-            assert.equal(custom.figure, alias.figure, "PREMISE: one request, one figure")
-            assert.deepEqual([alias.overTrigger, custom.overTrigger], [false, true], "the alias's API ID makes it lenient (986,000)")
+            // Word text, on which each counter is linear. Since F-3 (a) the request is counted whole in the currency of its
+            // own API identity (`accounting.ts` `wholeRequestCounter(valuation, ownModel(input))`): the Claude API ID's
+            // qualified counter for the alias, the route's incumbent `claude2x1.35` for the unrecognized one. So the two
+            // aliases no longer price one request alike, and each is sized in its own currency to sit between the triggers.
+            let calls = 0
+            const answer = async (facts: Facts, repeats: number) => accounting.project({ ...step.f, capacity: CAPACITY,
+                assistantMessageID: `msg_survival_${++calls}` as any, attempt: 0, sources: step.sources,
+                request: { ...step.request, system: [{ type: "text", text: "overflow output ".repeat(repeats) }] }, ...facts } as any)
+            const between = async (facts: Facts) => {
+                const [a, b] = [await answer(facts, 100_000), await answer(facts, 200_000)]
+                const per = (b.figure - a.figure) / 100_000, base = a.figure - per * 100_000
+                return { small: a, sized: await answer(facts, Math.round((970_000 - base) / per)) }
+            }
+            const ALIAS: Facts = { model: { providerID: "anthropic", id: "opus-5-5" }, apiModelID: "claude-opus-5-5" }
+            const CUSTOM: Facts = { model: { providerID: "anthropic", id: "opus-5-5" }, apiModelID: "custom-model" }
+            const [alias, custom] = [await between(ALIAS), await between(CUSTOM)]
+            assert.notEqual(alias.small.figure, custom.small.figure, "PREMISE: each API identity counts in its own currency (F-3 (a))")
+            for (const [name, row] of [["alias", alias.sized], ["custom", custom.sized]] as const)
+                assert.ok(row.figure > 954_000 && row.figure < 986_000, `PREMISE: ${name} figure ${row.figure} between the two triggers`)
+            assert.deepEqual([alias.sized.overTrigger, custom.sized.overTrigger], [false, true],
+                "the alias's API ID makes it lenient (986,000); the unrecognized one is strict (954,000)")
             assert.deepEqual(h.state().modelLimitsFor, { providerId: "anthropic", modelId: "claude-opus-5-5", apiModelId: "claude-opus-5-5" },
                 "the valuation clone publishes nothing to the live policy")
         } finally { await h.close() }
