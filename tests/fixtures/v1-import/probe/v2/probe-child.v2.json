@@ -1,0 +1,90 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/probe-child.json",
+  "sourceSha256": "cfe4f2eea130f3c6b8dd216c60a7e325ccd6f647d3b0ce6687aac6c1482a219b",
+  "host": "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_probe_child_u1",
+        "time": {
+          "created": 1000
+        },
+        "text": "Locate the parser.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_probe_child_a1",
+        "time": {
+          "created": 2000,
+          "completed": 2500
+        },
+        "type": "assistant",
+        "agent": "explore",
+        "model": {
+          "id": "claude-probe",
+          "providerID": "anthropic",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Found it in src/parser.ts."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0.01,
+        "tokens": {
+          "input": 10,
+          "output": 5,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "explore",
+      "model": {
+        "id": "claude-probe",
+        "providerID": "anthropic",
+        "variant": "default"
+      },
+      "cost": 0.01,
+      "tokens_input": 10,
+      "tokens_output": 5,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 1,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 2,
+        "parts": 2
+      },
+      "output": 2,
+      "counts": {
+        "message-mode-not-projected": 1,
+        "message-path-not-projected": 1,
+        "per-prompt-agent-model-not-projected": 1
+      },
+      "examples": [],
+      "total": 3,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}
