@@ -1,4 +1,5 @@
 // Author: Partner-Opus 2026-11-08T19:13-06:00
+// Edited by: Partner-Opus 2026-11-08T22:17-06:00 - T-IMPORT: refused provenance-without-import sessions stay healthy (control)
 // M3d (CP-ctx-074 §2.15): the v2 importer through C0's import fake, over v2 rows written by the
 // REAL host importer (a801 transformSession, tests/instruments/icm3-m3d-host-import.ts).
 // SAMS context-management:2605 items 1–8 are this file's acceptance list.
@@ -515,6 +516,16 @@ describe("M3d review fixes (Associate-GPT review 2026-11-08T20-10)", () => {
         const again = await run(v, fake, packet, true)
         assert.equal((again as any).code, "provenance-without-import")
         assert.equal((await fake.domain.view(v.sessionID as any, { presented: false })).revision, reverted.revision, "nothing committed")
+
+        // T-IMPORT: both refused sessions stay healthy; ICM's ordinary owner cold-restores and manages them.
+        for (const [sid, snapshot] of [[childID, child.drive.snapshot()], [v.sessionID, fake.drive.snapshot()]] as const) {
+            const h = await createA3Fixture({ sessionID: sid as any, snapshot: snapshot as any })
+            try {
+                await h.prepare("msg_m3d_after_refusal")
+                assert.ok(h.state(), `${sid}: management continues after the refusal`)
+                assert.deepEqual(h.logs.filter((log) => /record read refused/.test(log.message)).map((log) => log.data), [])
+            } finally { await h.close() }
+        }
     })
 
     it("M3D-06: provenance keeps the version the sidecar was written in; an older one is labelled best-effort", async () => {
