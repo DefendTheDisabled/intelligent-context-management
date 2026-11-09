@@ -4,7 +4,7 @@
 // imports from the ICM source tree, so the copy shipped inside the packet runs on its own.
 //
 //   seal:   bun scripts/v2/external-manifest.ts seal <packet dir> <external manifest>     (from the ICM checkout that built it)
-//   verify: bun external-manifest.ts verify <external manifest> <packet dir>               (anywhere; read-only)
+//   verify: bun external-manifest.ts verify <external manifest> <packet dir> [--expect-sha256 <hex>]   (anywhere; read-only)
 //
 // The external manifest is deliberately outside its own hash closure and outside the packet. It covers every packet file,
 // MANIFEST.json included, and binds M3f's in-packet MANIFEST.json to it: both must list the same bytes.
@@ -37,12 +37,17 @@ export interface ExternalManifest {
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 const gitBlob = (bytes: Uint8Array) => createHash("sha1").update(`blob ${bytes.byteLength}\0`).update(bytes).digest("hex")
-const forbidden = (name: string) => /^(?:\.env(?:\.|$)|auth\.json$|service-local\.json$)/i.test(name)
+/**
+ * The co-tenancy harness's member rule, so the two admit the same packets (opencode-pr
+ * Artifacts_Agents/scripts/house08/cotenancy/set-files.ps1:33, PacketSource, at outer bbf96d2e): no backslash, colon,
+ * control or Windows-invalid character; no empty, `.` or `..` segment; no segment ending in a space or dot; no Windows
+ * device name; no credential, account-store or Git name. Case-insensitive, as PowerShell's -match.
+ */
+const UNSAFE_MEMBER = /[\\:\x00-\x1f<>"|?*]|(^|\/)(\.{1,2}|\.env(?:\..*)?|\.git|auth\.json|service-local\.json|accounts\.json|antigravity-accounts\.json.*|con(?:\..*)?|prn(?:\..*)?|aux(?:\..*)?|nul(?:\..*)?|com[1-9](?:\..*)?|lpt[1-9](?:\..*)?)(\/|$)|(^|\/)(\/|$)|[ .](\/|$)/i
 
-/** One safe relative member: forward slashes, no empty/dot segments, no drive or NUL, no credential-candidate name. */
+/** One safe relative member path, by the harness's rule above. */
 export function assertMemberPath(path: string): void {
-    if (typeof path !== "string" || !path || isAbsolute(path) || path.includes("\\") || path.includes(":") || path.includes("\0")
-        || path.split("/").some((part) => !part || part === "." || part === ".." || forbidden(part)))
+    if (typeof path !== "string" || !path || isAbsolute(path) || UNSAFE_MEMBER.test(path))
         throw new Error(`Unsafe or excluded packet member: ${JSON.stringify(path)}`)
 }
 
@@ -51,10 +56,11 @@ function walkPacket(root: string): string[] {
     const files: string[] = []
     const walk = (directory: string) => {
         for (const name of readdirSync(directory).sort()) {
-            if (forbidden(name)) throw new Error(`Excluded file in packet: ${name}`)
+            const path = join(directory, name)
+            assertMemberPath(relative(root, path).replaceAll("\\", "/"))
             if (directory === root && (/^package\.json$/i.test(name) || /^tsconfig(?:\.|$)/i.test(name)))
                 throw new Error(`Forbidden root file: ${name}`)
-            const path = join(directory, name), stat = lstatSync(path)
+            const stat = lstatSync(path)
             if (stat.isSymbolicLink()) throw new Error(`Packet link: ${path}`)
             if (stat.isDirectory()) walk(path)
             else if (stat.isFile()) files.push(relative(root, path).replaceAll("\\", "/"))
@@ -67,10 +73,13 @@ function walkPacket(root: string): string[] {
     return files
 }
 
-/** Windows reparse points Node does not report as links (SAMS verify-packet.ts assertNoWindowsReparse). */
+/**
+ * Windows reparse points Node does not report as links (SAMS verify-packet.ts assertNoWindowsReparse), in the packet and,
+ * as the co-tenancy harness's PacketPlain requires (set-files.ps1:9-11), in every ancestor of its root.
+ */
 function assertNoWindowsReparse(root: string): void {
     if (process.platform !== "win32") return
-    const script = "$ErrorActionPreference='Stop'; $stack=[Collections.Generic.Stack[string]]::new(); $stack.Push([Environment]::GetEnvironmentVariable('ICM_PACKET_VERIFY_ROOT')); while($stack.Count){$p=$stack.Pop(); $a=[IO.File]::GetAttributes($p); if($a -band [IO.FileAttributes]::ReparsePoint){throw ('Packet reparse point: '+$p)}; if($a -band [IO.FileAttributes]::Directory){foreach($c in [IO.Directory]::EnumerateFileSystemEntries($p)){$stack.Push($c)}}}"
+    const script = "$ErrorActionPreference='Stop'; $root=[IO.Path]::GetFullPath([Environment]::GetEnvironmentVariable('ICM_PACKET_VERIFY_ROOT')); for($q=[IO.Path]::GetDirectoryName($root);$q;$q=[IO.Path]::GetDirectoryName($q)){if([IO.File]::GetAttributes($q) -band [IO.FileAttributes]::ReparsePoint){throw ('Packet ancestor reparse point: '+$q)}}; $stack=[Collections.Generic.Stack[string]]::new(); $stack.Push($root); while($stack.Count){$p=$stack.Pop(); $a=[IO.File]::GetAttributes($p); if($a -band [IO.FileAttributes]::ReparsePoint){throw ('Packet reparse point: '+$p)}; if($a -band [IO.FileAttributes]::Directory){foreach($c in [IO.Directory]::EnumerateFileSystemEntries($p)){$stack.Push($c)}}}"
     try {
         execFileSync("pwsh", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
             { env: { ...process.env, ICM_PACKET_VERIFY_ROOT: root }, stdio: ["ignore", "ignore", "pipe"] })
@@ -164,9 +173,26 @@ export function verifyPacket(rootArg: string, manifest: ExternalManifest, option
         bytes += content.byteLength
     }
     const raw = readFileSync(join(root, IN_PACKET))
-    if (sha256(raw) !== manifest.inPacketManifest?.sha256) throw new Error(`${IN_PACKET} differs from the one sealed`)
-    assertInPacketAgrees(JSON.parse(raw.toString("utf8")), manifest.files, manifest.sourceCommit)
-    return { root, sourceCommit: manifest.sourceCommit, hostPin: manifest.inPacketManifest.hostPin, files: observed.length, bytes, links: 0 }
+    const descriptor = manifest.inPacketManifest
+    if (descriptor?.path !== IN_PACKET || sha256(raw) !== descriptor.sha256) throw new Error(`${IN_PACKET} differs from the one sealed`)
+    const inPacket = JSON.parse(raw.toString("utf8"))
+    assertInPacketAgrees(inPacket, manifest.files, manifest.sourceCommit)
+    // The identity reported is the verified file's own, and the external descriptor must agree with it.
+    if (descriptor.schema !== inPacket.schema || descriptor.sourceCommit !== inPacket.sourceCommit || descriptor.hostPin !== inPacket.hostPin)
+        throw new Error(`The external manifest's ${IN_PACKET} descriptor disagrees with the packet's ${IN_PACKET}`)
+    return { root, sourceCommit: inPacket.sourceCommit as string, hostPin: inPacket.hostPin as string, files: observed.length, bytes, links: 0 }
+}
+
+/**
+ * Verify a copied packet against an external manifest file. With `expectSha256`, the manifest file must also be the one a
+ * trusted receipt names: agreement between a packet and its manifests alone does not show where they came from.
+ */
+export function verifyExternal(manifestPath: string, packetDir: string, expectSha256?: string) {
+    const manifestSha256 = sha256(readFileSync(manifestPath))
+    if (expectSha256 !== undefined && (!/^[0-9a-f]{64}$/i.test(expectSha256) || expectSha256.toLowerCase() !== manifestSha256))
+        throw new Error(`The external manifest's SHA-256 is ${manifestSha256}, not the expected ${expectSha256}`)
+    return { verified: true, manifestSha256, expectedManifestSha256: expectSha256 === undefined ? "not given" : "matched",
+        ...verifyPacket(packetDir, readExternalManifest(manifestPath)) }
 }
 
 export function readExternalManifest(path: string): ExternalManifest {
@@ -185,7 +211,7 @@ function runningBun(): { version: string; executable: string; sha256: string } {
 
 const isMain = typeof process.argv[1] === "string" && resolve(process.argv[1]).replaceAll("\\", "/").endsWith("external-manifest.ts")
 if (isMain) {
-    const [mode, a, b] = process.argv.slice(2)
+    const [mode, a, b, flag, expected] = process.argv.slice(2)
     if (mode === "seal" && a && b) {
         const bun = runningBun()
         const packet = resolve(a), out = resolve(b)
@@ -206,12 +232,11 @@ if (isMain) {
         const text = JSON.stringify(receipt, null, 2) + "\n"
         writeFileSync(out, text, { flag: "wx" })
         console.log(JSON.stringify({ sealed: out, sha256: sha256(Buffer.from(text)), sourceCommit: manifest.sourceCommit, files: manifest.files.length, bytes }))
-    } else if (mode === "verify" && a && b) {
+    } else if (mode === "verify" && a && b && (flag === undefined || (flag === "--expect-sha256" && expected))) {
         runningBun()
-        const result = verifyPacket(b, readExternalManifest(a))
-        console.log(JSON.stringify({ verified: true, manifestSha256: sha256(readFileSync(a)), ...result }))
+        console.log(JSON.stringify(verifyExternal(a, b, expected)))
     } else {
-        console.error("usage: external-manifest.ts seal <packet dir> <external manifest> | verify <external manifest> <packet dir>")
+        console.error("usage: external-manifest.ts seal <packet dir> <external manifest> | verify <external manifest> <packet dir> [--expect-sha256 <hex>]")
         process.exit(2)
     }
 }

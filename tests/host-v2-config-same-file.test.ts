@@ -1,6 +1,6 @@
 import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -59,10 +59,14 @@ function load(configDir: string | undefined, projectConfig?: object) {
 }
 
 /** The global file a launcher home carries: a global-only key, plus one unknown key that every
- *  loading layer reports, so the number of reports counts the loads. */
-function writeGlobal() {
+ *  loading layer reports, so the number of reports counts the loads. Any other config file name in
+ *  the global folder is removed first, so the named one is the file both layers select. */
+function writeGlobal(name = "icm.jsonc") {
+    for (const existing of readdirSync(GLOBAL_DIR)) {
+        if (/^(icm|dcp)\.jsonc?$/.test(existing)) rmSync(join(GLOBAL_DIR, existing))
+    }
     writeFileSync(
-        join(GLOBAL_DIR, "icm.jsonc"),
+        join(GLOBAL_DIR, name),
         JSON.stringify({ snapshotRetention: { plainDays: 3 }, sameFileProbeKey: 1 }),
     )
 }
@@ -87,7 +91,7 @@ describe("the config-dir layer is skipped when it is the global file", () => {
         assertLoadedOnce(load(undefined))
     })
 
-    it("the launcher shape, $OPENCODE_CONFIG_DIR = the global folder, loads the file once with no toast", () => {
+    it("the launcher shape, $OPENCODE_CONFIG_DIR = the global folder, loads the file once, with no global-only warning", () => {
         writeGlobal()
         assertLoadedOnce(load(GLOBAL_DIR))
     })
@@ -102,6 +106,14 @@ describe("the config-dir layer is skipped when it is the global file", () => {
     it("on Windows a differently cased spelling of the global folder is the same file", { skip: process.platform !== "win32" }, () => {
         writeGlobal()
         assertLoadedOnce(load(GLOBAL_DIR.toUpperCase()))
+    })
+
+    it("icm.json and the legacy dcp.jsonc and dcp.json names are read once too", () => {
+        for (const name of ["icm.json", "dcp.jsonc", "dcp.json"]) {
+            writeGlobal(name)
+            assertLoadedOnce(load(GLOBAL_DIR))
+        }
+        writeGlobal()
     })
 
     it("a different config-dir file still loads, and its global-only keys still warn", () => {
