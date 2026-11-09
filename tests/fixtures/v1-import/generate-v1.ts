@@ -1,4 +1,5 @@
 // Author: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T19:14-06:00
+// Edited by: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T23:17-06:00 - M3e: S12 receipts (opt-in pin chat receipts), S13 init-open
 // M3d fixtures: synthetic v1 sessions whose ICM sidecars are written by the PINNED canonical v1
 // writers. Run (from the ICM root):
 //   node --import tsx --import ./tests/xdg-isolate.mjs tests/fixtures/v1-import/generate-v1.ts --write|--check [scenario...]
@@ -271,7 +272,13 @@ export class Transcript {
     }
     user(
         parts: Array<
-            { text: string; synthetic?: boolean; ignored?: boolean } | { compaction: true }
+            | {
+                  text: string
+                  synthetic?: boolean
+                  ignored?: boolean
+                  metadata?: Record<string, unknown>
+              }
+            | { compaction: true }
         >,
     ) {
         this.time += STEP
@@ -297,9 +304,61 @@ export class Transcript {
                     text: part.text,
                     ...(part.synthetic ? { synthetic: true } : {}),
                     ...(part.ignored ? { ignored: true } : {}),
+                    ...(part.metadata ? { metadata: part.metadata } : {}),
                 })
         }
         this.lastUser = id
+        return id
+    }
+    /** IDs of the messages `prompted` wrote, in order. */
+    readonly receipts: string[] = []
+    /** The user message the host writes for `client.session.prompt({ noReply: true, ... })`
+     * (acf-main f92dc8607a prompt.ts createUserMessage): `agent` and `model` (with `variant`
+     * inside it) from the body, the host's defaults otherwise; each body part stored as given
+     * (resolveUserPart's default branch is `{ ...part, messageID, sessionID }`). The pins'
+     * producers send it while one of their own tool calls runs, so it is timed inside that call,
+     * before its completion. It becomes the latest user message, which the host's
+     * `MessageV2.latest` makes the next assistant message's parent. */
+    prompted(body: {
+        agent?: string
+        model?: { providerID: string; modelID: string }
+        variant?: string
+        parts: Array<Record<string, unknown>>
+    }) {
+        let running: { time_created: number } | undefined
+        for (const m of this.messages)
+            for (const p of m.parts)
+                if (p.data.type === "tool" && p.data.state.status === "running") {
+                    assert.equal(running, undefined, "one running call sends the message")
+                    running = p
+                }
+        assert.ok(running, "the pin wrote this message while one of its tool calls ran")
+        const at = running.time_created + 250
+        const id = this.nextId()
+        const model = body.model ?? {
+            providerID: this.identity.providerId,
+            modelID: this.identity.modelId,
+        }
+        const message: StoredMessage = {
+            id,
+            time_created: at,
+            time_updated: at,
+            data: {
+                role: "user",
+                time: { created: at },
+                agent: body.agent ?? this.session.agent,
+                model: {
+                    providerID: model.providerID,
+                    modelID: model.modelID,
+                    ...(body.variant ? { variant: body.variant } : {}),
+                },
+            },
+            parts: [],
+        }
+        this.messages.push(message)
+        for (const part of body.parts) this.addPart(message, { ...part }, at)
+        this.lastUser = id
+        this.receipts.push(id)
         return id
     }
     beginAssistant(options: { summary?: boolean; agent?: string } = {}) {
@@ -477,7 +536,12 @@ export class Harness {
         readonly v1: PinnedV1AtEngine,
         readonly t: Transcript,
     ) {}
-    static async start(v1: PinnedV1AtEngine, t: Transcript) {
+    /** Failures inside the prompt hook (the pins' `sendIgnoredMessage` catches and logs them). */
+    readonly hookErrors: unknown[] = []
+    /** `receipts`: keep the pin's own chat-receipt defaults so every staging and execute call's
+     * producer writes its report through `client.session.prompt` into the transcript. Without
+     * it receipts are off, as every scenario before S12 was generated. */
+    static async start(v1: PinnedV1AtEngine, t: Transcript, options: { receipts?: boolean } = {}) {
         const h = new Harness(v1, t)
         v1.__setPhysicalWriteForTests(null)
         h.raw = t.view()
@@ -499,14 +563,33 @@ export class Harness {
             usableCapacity: 250_000,
         })
         const config = structuredClone(v1.defaultConfig)
-        config.manageNotification = "off"
+        if (options.receipts) {
+            // The pin's own defaults: detailed reports, delivered in chat (config.ts defaults;
+            // notification.ts send*Notification -> sendIgnoredMessage).
+            assert.equal(config.manageNotification, "detailed", "pin default manageNotification")
+            assert.equal(
+                config.manageNotificationType,
+                "chat",
+                "pin default manageNotificationType",
+            )
+        } else config.manageNotification = "off"
         config.contextAwareness.stepProtection = 0
         config.stepProtection.enabled = false
         h.config = config
         h.client = {
             session: {
                 messages: async () => ({ data: structuredClone(h.t.view()) }),
-                prompt: async () => {},
+                prompt: async (input: any) => {
+                    if (!options.receipts) return
+                    try {
+                        assert.equal(input.path.id, t.session.id, "prompt targets this session")
+                        assert.equal(input.body.noReply, true, "receipts never ask for a reply")
+                        h.t.prompted(input.body)
+                    } catch (error) {
+                        h.hookErrors.push(error)
+                        throw error
+                    }
+                },
                 get: async () => ({ data: { id: t.session.id } }),
             },
             tui: { showToast: async () => {} },
@@ -788,6 +871,21 @@ const RAW = (label: string, lines = 24) =>
     ).join("\n")
 const read = (t: Transcript, messageId: string, name: string) =>
     t.tool(messageId, "read", { filePath: `${CWD}/src/${name}.ts` }, RAW(name), `src/${name}.ts`)
+
+/** The host's replay marker, byte for byte (acf-main f92dc8607a
+ * packages/opencode/src/session/content-filter-fallback.ts `REPLAY_KEY` and `replayMarker()`). */
+const REPLAY_KEY = "content_filter_replay"
+const replayMarker = () => ({
+    type: "text" as const,
+    text: "",
+    synthetic: true,
+    ignored: true,
+    metadata: { [REPLAY_KEY]: true },
+})
+/** The first line every pin's chat receipt producer writes (notification.ts: the detailed
+ * prune/compress/extract-distill stage reports and the execute report). */
+const RECEIPT_TEXT =
+    /^(\u25a3 ICM \| Queued (prune|compress|extract-distill) \(|Executed management queue \u2014 )/
 
 /** One assistant turn: request, optional text, ordinary work, step finish. */
 async function work(h: Harness, t: Transcript, text: string, reads: string[] = [], input = 12_000) {
@@ -1431,6 +1529,224 @@ const SCENARIOS: Scenario[] = [
             t.user([{ text: "Thanks." }])
             await work(h, t, "Done.", [], 12_200)
             return { transcript: t, sidecar: null, notes: "No sidecar file exists; labels only." }
+        },
+    },
+    {
+        name: "receipts",
+        tag: "s12",
+        title: "S12 receipts: the pin's own chat receipts inside a compress range and at the session tail",
+        pins: V7_PINS,
+        async build(v1, t) {
+            const h = await Harness.start(v1, t, { receipts: true })
+            const since = (from: number) => t.receipts.slice(from)
+            t.user([{ text: "Synthetic task: audit the receipt modules." }])
+            const a = await work(h, t, "Reading the first modules.", ["recv-one", "recv-two"])
+            const b = await work(h, t, "recv-one parses; recv-two formats.", [], 13_000)
+            let mark = t.receipts.length
+            const a1 = await application(h, t, async (m) => {
+                await h.manage(m, "prune", { ids: [h.outputRef(a.calls[0].callID)] })
+            })
+            const r1 = since(mark)
+            const c = await work(h, t, "Reading the next module.", ["recv-three"], 14_000)
+            const d = await work(h, t, "recv-three dispatches.", [], 14_500)
+            t.user([{ text: "Fold the audit so far." }])
+            mark = t.receipts.length
+            const a2 = await application(
+                h,
+                t,
+                async (m) => {
+                    await h.manage(m, "compress", {
+                        topic: "Receipt audit",
+                        content: {
+                            startId: h.ref(a.id),
+                            endId: h.ref(d.id),
+                            summary:
+                                "recv-one parses, recv-two formats (its read pruned), recv-three dispatches.",
+                        },
+                    })
+                },
+                15_000,
+            )
+            const r2 = since(mark)
+            // A replayed turn: ordinary text beside the host's empty replay marker part.
+            const mixed = t.user([{ text: "Continue with the remaining modules." }, replayMarker()])
+            const e = await work(h, t, "Reading the last modules.", ["recv-four", "recv-five"])
+            mark = t.receipts.length
+            const a3 = await application(
+                h,
+                t,
+                async (m) => {
+                    await h.manage(m, "extract-distill", {
+                        targets: [
+                            {
+                                id: h.outputRef(e.calls[0].callID),
+                                distillation: "recv-four: 24 lines of synthetic receipt helpers.",
+                            },
+                        ],
+                    })
+                },
+                13_000,
+            )
+            const r3 = since(mark)
+            assert.deepEqual(h.hookErrors, [], "every receipt reached the transcript")
+            const raw = t.view()
+            const byId = new Map(raw.map((m) => [m.info.id, m]))
+            // Each application: its staging call's report, then its execute report.
+            for (const [label, ids] of [
+                ["application 1", r1],
+                ["application 2", r2],
+                ["application 3", r3],
+            ] as const) {
+                assert.equal(ids.length, 2, `${label}: stage + execute receipts`)
+                assert.match(byId.get(ids[0])!.parts[0].text, /^\u25a3 ICM \| Queued /)
+                assert.match(byId.get(ids[1])!.parts[0].text, /^Executed management queue /)
+            }
+            for (const id of t.receipts) {
+                const m = byId.get(id)!
+                assert.equal(m.info.role, "user", `${id} is a user message`)
+                assert.equal(m.parts.length, 1, `${id} is standalone: one part`)
+                const { type, text, ignored, ...rest } = m.parts[0]
+                assert.deepEqual(
+                    { type, ignored, rest: Object.keys(rest).sort() },
+                    { type: "text", ignored: true, rest: ["id", "messageID", "sessionID"] },
+                    `${id}: one ignored text part, nothing else`,
+                )
+                assert.match(text, RECEIPT_TEXT, `${id}: producer-written text`)
+            }
+            const sidecar = await h.save()
+            const record = JSON.parse(sidecar).graph.records.find(
+                (r: any) => r.kind === "exact-compress" && r.commit.messageId === a2.executeMessage,
+            )
+            assert.ok(record, "application 2's exact-compress record")
+            // Application 1's receipts lie inside application 2's range by position...
+            const position = new Map(raw.map((m, index) => [m.info.id, index]))
+            const selected: string[] = record.selectedSourceMessageIds
+            const [first, last] = [position.get(selected[0])!, position.get(selected.at(-1)!)!]
+            const interior = t.receipts.filter(
+                (id) => position.get(id)! > first && position.get(id)! < last,
+            )
+            assert.deepEqual(interior, r1, "application 1's receipts are inside the range")
+            for (const id of [a1.stagingMessage, a1.executeMessage])
+                assert.ok(record.omittedMessageIds.includes(id), `${id} folded`)
+            // ...but never members of its sets: every pin's resolveRange (compress-utils.ts) skips a
+            // user message whose parts are all ignored (`isVisibleHostUserMessage`).
+            for (const id of t.receipts)
+                for (const key of [
+                    "selectedSourceMessageIds",
+                    "removableMessageIds",
+                    "omittedMessageIds",
+                    "retainedMessageIds",
+                ])
+                    assert.ok(!record[key].includes(id), `receipt ${id} is not in ${key}`)
+            const rows = t.rows().message
+            assert.equal(
+                rows.at(-1)!.id,
+                r3[1],
+                "the last stored row is application 3's execute receipt",
+            )
+            const replayed = byId
+                .get(mixed)!
+                .parts.map(({ id, sessionID, messageID, ...data }: any) => data)
+            assert.deepEqual(
+                replayed,
+                [{ type: "text", text: "Continue with the remaining modules." }, replayMarker()],
+                "the mixed message keeps both parts",
+            )
+            return {
+                transcript: t,
+                sidecar,
+                notes:
+                    `Real tools; receipts are the pin's own producers (config manageNotification "detailed", ` +
+                    `manageNotificationType "chat", the pin defaults) through sendIgnoredMessage -> ` +
+                    `client.session.prompt({ noReply: true }), each stored as a standalone user message with the body's ` +
+                    `one ignored text part, timed inside the running call and parenting the next assistant message. ` +
+                    `Application 1 (prune of ${a.calls[0].callID}; staged in ${a1.stagingMessage}, executed in ` +
+                    `${a1.executeMessage}) writes receipts ${r1.join(", ")}. Application 2 (exact compress ${a.id}..${d.id}; ` +
+                    `staged in ${a2.stagingMessage}, executed in ${a2.executeMessage}; receipts ${r2.join(", ")}) folds ` +
+                    `${b.id}, ${c.id} and application 1's messages; application 1's receipts ${r1.join(", ")} lie inside ` +
+                    `that range by position but are in none of its record's sets (selected, removable, omitted, retained): ` +
+                    `the pin's resolveRange skips all-ignored user messages (isVisibleHostUserMessage). ${mixed} is a mixed user ` +
+                    `message: ordinary text plus the host's replayMarker() part (text "", synthetic, ignored, ` +
+                    `metadata.${REPLAY_KEY}); the host itself adds that marker only to a replay with no text part ` +
+                    `(compaction.ts), so this text+marker pairing is constructed. Application 3 (extract-distill of ` +
+                    `${e.calls[0].callID}; executed in ${a3.executeMessage}) writes ${r3.join(", ")}; the last stored ` +
+                    `message is its execute receipt ${r3[1]}.`,
+            }
+        },
+    },
+    {
+        name: "init-open",
+        tag: "s13",
+        title: "S13 init-open: init-management's phase still open at the last save (CP-ctx-068 R4)",
+        pins: V7_PINS,
+        async build(v1, t) {
+            const h = await Harness.start(v1, t)
+            t.user([{ text: "Synthetic task: review the init path." }])
+            const a = await work(h, t, "Reading the init modules.", ["init-one", "init-two"])
+            assert.equal(h.state.contextAwareness.managementPhaseActive, false, "phase inactive")
+            assert.equal(h.state.initManagementUsedThisEpoch, false, "latch unspent")
+            // init-management through the pin's own command handler, invoked from a Bash call.
+            const inv = t.beginAssistant()
+            await h.request(inv)
+            const bash = t.call(inv, "bash", {
+                command: "icm-cmd init-management",
+                description: "Enter management",
+            })
+            h.refresh()
+            const init = await v1.handleInitManagement({
+                client: h.client,
+                state: h.state,
+                config: h.config,
+                logger: silentLogger,
+                sessionId: t.session.id,
+                messages: h.raw,
+                invoker: {
+                    kind: "tool-call",
+                    messageId: inv,
+                    partId: bash.partId,
+                    callId: bash.callID,
+                },
+            })
+            assert.equal(init.success, true, init.message)
+            t.complete(bash, init.message, "Enter management")
+            t.finish(inv, 12_500)
+            // A plan staged in the open phase and never executed.
+            const m = t.beginAssistant()
+            await h.request(m)
+            h.refresh() // the open phase's transform admits the compound refs
+            const staged = await h.manage(m, "prune", { ids: [h.outputRef(a.calls[0].callID)] })
+            t.finish(m, 13_000)
+            assert.equal(h.state.contextAwareness.managementPhaseActive, true, "phase still open")
+            const sidecar = await h.save()
+            const saved = JSON.parse(sidecar).session
+            assert.equal(saved.contextAwareness.managementPhaseActive, true, "saved phase open")
+            assert.equal(saved.initManagementUsedThisEpoch, true, "saved latch spent")
+            assert.equal(
+                saved.initControlRecord?.checkpointEpoch,
+                saved.checkpointEpoch,
+                "saved current-epoch init control record",
+            )
+            assert.equal(saved.initControlRecord.preCommandInitManagementUsedThisEpoch, false)
+            assert.equal(saved.initControlRecord.invoker.callId, bash.callID)
+            // The pin's own restore refunds the opportunity the lost phase spent (R4).
+            const { state: restored } = await loadUnderPin(v1, t.session, t.view(), sidecar)
+            assert.equal(
+                restored.contextAwareness.managementPhaseActive,
+                false,
+                "no phase restored",
+            )
+            assert.equal(restored.initManagementUsedThisEpoch, false, "R4 refunded the latch")
+            assert.equal(restored.initControlRecord, null, "R4 cleared the record")
+            return {
+                transcript: t,
+                sidecar,
+                notes:
+                    `Real paths: ${bash.callID} in ${inv} runs the pin's init-management handler with the phase inactive ` +
+                    `and the latch unspent; ${staged.callID} in ${m} stages a prune that is never executed; the pin's ` +
+                    `writer then saves with the phase still open (managementPhaseActive true, latch spent, current-epoch ` +
+                    `initControlRecord with preCommandInitManagementUsedThisEpoch false). The pin's restore applies ` +
+                    `CP-ctx-068 R4: latch false, record cleared, phase inactive. S7 state is the closed-phase control.`,
+            }
         },
     },
 ]

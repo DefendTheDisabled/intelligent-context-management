@@ -1,4 +1,5 @@
 // Author: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T19:14-06:00
+// Edited by: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T23:17-06:00 - M3e: S12 receipts, S13 init-open tests
 // M3d v1-import fixtures (tests/fixtures/v1-import/v1): every fixture parses, its rows rebuild into
 // v1's messages, its sidecar loads and certifies under its OWN pin's loader against those
 // messages, the oracle facts reproduce from the committed bytes, and regeneration is
@@ -51,8 +52,8 @@ const skipPinned =
     missingPins.length > 0 ? `pinned commits unavailable here: ${missingPins.join(", ")}` : false
 
 describe("v1-import fixtures: files and rows", () => {
-    test("the expected scenario/pin set is present (S1, S3 and S7 at all three v7 pins)", () => {
-        for (const scenario of ["two-applications", "legacy", "state"])
+    test("the expected scenario/pin set is present (S1, S3, S7, S12 and S13 at all three v7 pins)", () => {
+        for (const scenario of ["two-applications", "legacy", "state", "receipts", "init-open"])
             for (const pin8 of V7_PINS)
                 assert.ok(fixtures.has(fixtureName(scenario, pin8)), `${scenario} at ${pin8}`)
         assert.ok(fixtures.has(fixtureName("legacy-v3-raw", V3_PIN)))
@@ -133,6 +134,138 @@ describe("v1-import fixtures: files and rows", () => {
             assert.ok(fixture.oracle.notes.length > 0)
         })
 })
+
+// M3e: S12 receipts and S13 init-open, read from the committed bytes.
+const userOnlyReceipt = (m: any) =>
+    m.info.role === "user" && m.parts.length > 0 && m.parts.every((p: any) => p.ignored === true)
+
+describe("v1-import fixtures: S12 receipts", () => {
+    for (const pin8 of V7_PINS)
+        test(`receipts.${pin8}: pin-written receipts, inside application 2's range but in none of its sets`, () => {
+            const fixture = fixtures.get(fixtureName("receipts", pin8))!.fixture
+            const raw = rebuildMessages(fixture.rows)
+            const position = new Map(raw.map((m, index) => [m.info.id, index]))
+            const receipts = raw.filter(userOnlyReceipt).map((m) => m.info.id)
+            // Two per application (stage report, then execute report), each standalone.
+            assert.equal(receipts.length, 6)
+            const texts = receipts.map((id) => raw[position.get(id)!].parts[0].text as string)
+            texts.forEach((text, index) =>
+                assert.match(
+                    text,
+                    index % 2 === 0
+                        ? /^\u25a3 ICM \| Queued (prune|compress|extract-distill) \(/
+                        : /^Executed management queue \u2014 /,
+                ),
+            )
+            for (const id of receipts) {
+                const [part, ...more] = raw[position.get(id)!].parts
+                assert.deepEqual(more, [], `${id}: one part`)
+                const { type, ignored, synthetic, metadata } = part
+                assert.deepEqual(
+                    { type, ignored, synthetic, metadata },
+                    { type: "text", ignored: true, synthetic: undefined, metadata: undefined },
+                )
+                // The host's MessageV2.latest makes it the parent of the next assistant message.
+                const next = raw[position.get(id)! + 1]
+                if (next?.info.role === "assistant") assert.equal(next.info.parentID, id)
+            }
+            // A receipt (application 3's execute report) is the last stored row.
+            assert.equal(fixture.rows.message.at(-1)!.id, receipts[5])
+
+            const record = JSON.parse(fixture.sidecar!).graph.records.find(
+                (r: any) => r.kind === "exact-compress",
+            )
+            const selected: string[] = record.selectedSourceMessageIds
+            const [first, last] = [position.get(selected[0])!, position.get(selected.at(-1)!)!]
+            const interior = receipts.filter(
+                (id) => position.get(id)! > first && position.get(id)! < last,
+            )
+            assert.deepEqual(interior, receipts.slice(0, 2), "application 1's two receipts")
+            // What the pin's own record and view hold for them: nothing. A wrong expectation that
+            // receipts are folded members (D/O) would fail here.
+            for (const id of interior) {
+                for (const key of [
+                    "selectedSourceMessageIds",
+                    "removableMessageIds",
+                    "omittedMessageIds",
+                    "retainedMessageIds",
+                ])
+                    assert.equal(record[key].includes(id), false, `${id} in ${key}`)
+                assert.equal(fixture.oracle.omittedMessageIds.includes(id), false, `${id} omitted`)
+                assert.ok(fixture.oracle.refs[id], `${id} carries a v1 message number`)
+            }
+            // The rows around them are folded members.
+            for (const id of selected)
+                assert.ok(fixture.oracle.omittedMessageIds.includes(id), `${id} folded`)
+
+            // The replayed turn keeps ordinary text and the host's replay marker.
+            const mixed = raw.find(
+                (m) => m.info.role === "user" && m.parts.length === 2 && !userOnlyReceipt(m),
+            )!
+            assert.deepEqual(
+                mixed.parts.map(({ id, sessionID, messageID, ...data }: any) => data),
+                [
+                    { type: "text", text: "Continue with the remaining modules." },
+                    {
+                        type: "text",
+                        text: "",
+                        synthetic: true,
+                        ignored: true,
+                        metadata: { content_filter_replay: true },
+                    },
+                ],
+            )
+        })
+})
+
+describe(
+    "v1-import fixtures: S13 init-open (CP-ctx-068 R4) against S7's closed phase",
+    { skip: skipPinned },
+    () => {
+        for (const pin8 of V7_PINS)
+            test(`init-open.${pin8}: the pin's restore refunds the latch the lost phase spent`, async () => {
+                const v1 = await engineFor(pin8)
+                setClock(Date.UTC(2026, 10, 1))
+                try {
+                    const open = fixtures.get(fixtureName("init-open", pin8))!.fixture
+                    const saved = JSON.parse(open.sidecar!).session
+                    assert.equal(saved.contextAwareness.managementPhaseActive, true)
+                    assert.equal(saved.initManagementUsedThisEpoch, true)
+                    assert.equal(saved.initControlRecord.checkpointEpoch, saved.checkpointEpoch)
+                    assert.equal(
+                        saved.initControlRecord.preCommandInitManagementUsedThisEpoch,
+                        false,
+                    )
+                    const { state } = await loadUnderPin(
+                        v1,
+                        open.session,
+                        rebuildMessages(open.rows),
+                        open.sidecar,
+                    )
+                    assert.equal(state.contextAwareness.managementPhaseActive, false)
+                    assert.equal(state.initManagementUsedThisEpoch, false, "latch refunded")
+                    assert.equal(state.initControlRecord, null, "record cleared")
+
+                    // Control: S7 saved the same latch and record with its phase closed; R4 must not
+                    // fire there, so a restore that refunded unconditionally fails this half.
+                    const closed = fixtures.get(fixtureName("state", pin8))!.fixture
+                    const control = JSON.parse(closed.sidecar!).session
+                    assert.equal(control.contextAwareness.managementPhaseActive, false)
+                    assert.equal(control.initManagementUsedThisEpoch, true)
+                    const kept = await loadUnderPin(
+                        v1,
+                        closed.session,
+                        rebuildMessages(closed.rows),
+                        closed.sidecar,
+                    )
+                    assert.equal(kept.state.initManagementUsedThisEpoch, true)
+                    assert.ok(kept.state.initControlRecord, "record kept")
+                } finally {
+                    releaseClock()
+                }
+            })
+    },
+)
 
 describe(
     "v1-import fixtures: the pin's own loader, numbering and view",
