@@ -1,0 +1,157 @@
+// Author: Partner-Opus 2026-11-09T12:33-06:00 — the external manifest's seal/verify pair accepts a built packet and refuses
+// each confusable broken one (scripts/v2/external-manifest.ts).
+// Edited by: Partner-Opus 2026-11-09T14:20-06:00 — review fixes: descriptor identity bound to the verified MANIFEST.json, the
+// co-tenancy harness's member rule, ancestor reparse points, and an expected manifest SHA-256.
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, rmdirSync, readFileSync, appendFileSync, symlinkSync, existsSync } from "node:fs"
+import { basename, dirname, join } from "node:path"
+import { tmpdir } from "node:os"
+import {
+    assertMemberPath, sealPacket, verifyExternal, verifyExternalBytes, verifyPacket, PACKET_BUN_SHA256, type ExternalManifest,
+} from "../scripts/v2/external-manifest"
+
+const COMMIT = "a".repeat(40)
+const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")
+const blob = (bytes: Buffer) => createHash("sha1").update(`blob ${bytes.byteLength}\0`).update(bytes).digest("hex")
+
+/** A packet in scripts/v2/build.ts's shape: files, then a self-excluded MANIFEST.json listing them. */
+function packet(overrides: Record<string, unknown> = {}, extra: Record<string, string> = {}, parent = tmpdir()): string {
+    const root = mkdtempSync(join(parent, "icm-external-manifest-"))
+    const files: Record<string, string> = { "server.js": "export default {}\n", "bin/icm-cmd": "#!/bin/sh\n", "INSTALL.md": "# Install\n", ...extra }
+    for (const [path, text] of Object.entries(files)) {
+        mkdirSync(join(root, path, ".."), { recursive: true })
+        writeFileSync(join(root, path), text)
+    }
+    const entries = Object.keys(files).sort().map((path) => {
+        const bytes = readFileSync(join(root, path))
+        return { path, size: bytes.byteLength, sha256: sha(bytes), gitBlobId: blob(bytes) }
+    })
+    const manifest = { schema: "icm-v2-packet-v2", sourceCommit: COMMIT, sourceDirty: false, hostPin: "b".repeat(40), bun: "1.4.2", manifestSelfExcluded: true, files: entries, ...overrides }
+    writeFileSync(join(root, "MANIFEST.json"), JSON.stringify(manifest, null, 2) + "\n")
+    return root
+}
+const seal = (root: string): ExternalManifest => sealPacket({
+    packet: root, sourceCommit: COMMIT, lockSha256: "c".repeat(64), scriptCommit: COMMIT,
+    materializer: { path: "scripts/v2/external-manifest.ts", commit: COMMIT, gitBlob: "d".repeat(40), sha256: "e".repeat(64) },
+    sealer: { executable: "bun", sha256: PACKET_BUN_SHA256 },
+})
+
+describe("external manifest (seal and verify)", () => {
+    it("seals every packet file, MANIFEST.json included, and verifies the same bytes", () => {
+        const root = packet()
+        try {
+            const manifest = seal(root)
+            assert.deepEqual(manifest.files.map((file) => file.path), ["INSTALL.md", "MANIFEST.json", "bin/icm-cmd", "server.js"])
+            const result = verifyPacket(root, manifest)
+            assert.equal(result.files, 4)
+            assert.equal(result.hostPin, "b".repeat(40))
+            assert.equal(manifest.runtime.version, "1.4.2")
+            assert.match(manifest.notes.coTenancy, /H4 \(owner assertions\) is UNESTABLISHED/)
+        } finally { rmSync(root, { recursive: true, force: true }) }
+    })
+    const broken: [string, (root: string, manifest: ExternalManifest) => void, RegExp][] = [
+        ["one changed byte", (root) => appendFileSync(join(root, "server.js"), " "), /size drift|content drift/],
+        ["an extra file", (root) => writeFileSync(join(root, "extra.js"), "x"), /closure differs/],
+        ["a missing file", (root) => rmSync(join(root, "INSTALL.md")), /closure differs/],
+        ["a root package.json", (root) => writeFileSync(join(root, "package.json"), "{}"), /Forbidden root file/],
+        ["a credential-candidate name", (root) => writeFileSync(join(root, ".env"), "X=1"), /Unsafe or excluded/],
+        ["another runtime", (_root, manifest) => { manifest.runtime.sha256 = "0".repeat(64) }, /identity\/runtime/],
+        ["an unsafe member path", (_root, manifest) => { manifest.files[0].path = "../escape" }, /Unsafe/],
+        ["a rewritten MANIFEST.json", (root) => {
+            const path = join(root, "MANIFEST.json"), value = JSON.parse(readFileSync(path, "utf8"))
+            value.hostPin = "f".repeat(40)
+            writeFileSync(path, JSON.stringify(value, null, 2) + "\n")
+        }, /size drift|content drift/],
+        // Review SHOULD-2: the external descriptor of MANIFEST.json must agree with the verified file, field by field.
+        ["a descriptor naming another path", (_root, manifest) => { manifest.inPacketManifest.path = "NOT-MANIFEST.json" }, /differs from the one sealed/],
+        ["a descriptor naming another schema", (_root, manifest) => { manifest.inPacketManifest.schema = "wrong" }, /descriptor disagrees/],
+        ["a descriptor naming another source", (_root, manifest) => { manifest.inPacketManifest.sourceCommit = "9".repeat(40) }, /descriptor disagrees/],
+        ["a descriptor naming another host pin", (_root, manifest) => { manifest.inPacketManifest.hostPin = "f".repeat(40) }, /descriptor disagrees/],
+    ]
+    for (const [name, damage, error] of broken) {
+        it(`refuses ${name}`, () => {
+            const root = packet()
+            try {
+                const manifest = seal(root)
+                damage(root, manifest)
+                assert.throws(() => verifyPacket(root, manifest, { reparse: false }), error)
+            } finally { rmSync(root, { recursive: true, force: true }) }
+        })
+    }
+    it("refuses to seal a packet whose MANIFEST.json disagrees with its bytes", () => {
+        const root = packet()
+        try {
+            appendFileSync(join(root, "server.js"), " ")
+            assert.throws(() => seal(root), /disagrees with the packet bytes/)
+        } finally { rmSync(root, { recursive: true, force: true }) }
+    })
+    it("refuses to seal a dirty or foreign build", () => {
+        for (const [overrides, error] of [[{ sourceDirty: true }, /dirty/], [{ sourceCommit: "9".repeat(40) }, /names source/], [{ bun: "1.4.3" }, /built with Bun/]] as const) {
+            const root = packet(overrides)
+            try { assert.throws(() => seal(root), error) } finally { rmSync(root, { recursive: true, force: true }) }
+        }
+    })
+
+    // Review SHOULD-3: the co-tenancy harness's member rule (set-files.ps1:33).
+    it("admits ordinary member paths and refuses the names the co-tenancy harness refuses", () => {
+        for (const ok of ["server.js", "node_modules/.bin/tsc", "lib/.github/x.js", "a.gitignore", "tsconfig-review.json", "con-figure.js"])
+            assert.doesNotThrow(() => assertMemberPath(ok), ok)
+        for (const bad of ["accounts.json", "x/ACCOUNTS.JSON", ".git/fixture", "antigravity-accounts.json.bak", "auth.json", ".env.local",
+            "service-local.json", "CON", "con.txt", "x/lpt1.log", "nul", "trailing.", "trailing ", "a//b", "a/./b", "a/../b", "a\\b",
+            "c:x", "tab\tname", "q?.js", "pipe|.js", "/abs"])
+            assert.throws(() => assertMemberPath(bad), /Unsafe or excluded/, JSON.stringify(bad))
+    })
+    it("refuses to seal a packet holding such a name", () => {
+        const extras: Record<string, string>[] = [{ "accounts.json": "{}" }, { ".git/fixture": "x" }]
+        for (const extra of extras) {
+            const root = packet({}, extra)
+            try { assert.throws(() => seal(root), /Unsafe or excluded/) } finally { rmSync(root, { recursive: true, force: true }) }
+        }
+    })
+    it("refuses a packet below a junction or symlinked ancestor, and admits the same packet by its real path", { skip: process.platform !== "win32" }, () => {
+        const parent = mkdtempSync(join(tmpdir(), "icm-external-ancestor-"))
+        const link = `${parent}-link`
+        try {
+            const root = packet({}, {}, parent)
+            const manifest = seal(root)
+            symlinkSync(parent, link, "junction")
+            assert.equal(verifyPacket(root, manifest).files, 4, "the real path verifies")
+            assert.throws(() => verifyPacket(join(link, basename(root)), manifest), /ancestor reparse point/)
+        } finally {
+            if (existsSync(link)) rmdirSync(link) // removes the junction itself, not its target
+            rmSync(parent, { recursive: true, force: true })
+        }
+    })
+    it("with an expected SHA-256, verifies only the manifest file that receipt names", () => {
+        const root = packet()
+        const out = join(dirname(root), `${basename(root)}-manifest.json`)
+        try {
+            const manifest = seal(root)
+            writeFileSync(out, JSON.stringify({ files: manifest.files.length, manifest }, null, 2) + "\n")
+            const right = sha(readFileSync(out))
+            assert.equal(verifyExternal(out, root, right).expectedManifestSha256, "matched")
+            assert.equal(verifyExternal(out, root).expectedManifestSha256, "not given")
+            assert.throws(() => verifyExternal(out, root, "0".repeat(64)), /not the expected/)
+            assert.throws(() => verifyExternal(out, root, "not-a-hash"), /not the expected/)
+        } finally {
+            rmSync(out, { force: true })
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+    it("hashes and verifies the same manifest bytes: A's receipt never admits packet B (review R-S1)", () => {
+        const a = packet(), b = packet({ sourceCommit: COMMIT }, { "server.js": "export default { b: true }\n" })
+        try {
+            const rawA = Buffer.from(JSON.stringify({ manifest: seal(a) }, null, 2) + "\n")
+            const rawB = Buffer.from(JSON.stringify({ manifest: seal(b) }, null, 2) + "\n")
+            const shaA = sha(rawA)
+            assert.equal(verifyExternalBytes(rawA, a, shaA).expectedManifestSha256, "matched", "A, A's manifest, A's receipt")
+            assert.throws(() => verifyExternalBytes(rawA, b, shaA), /drift|closure differs/, "B against A's manifest")
+            assert.throws(() => verifyExternalBytes(rawB, b, shaA), /not the expected/, "B's manifest against A's receipt")
+        } finally {
+            rmSync(a, { recursive: true, force: true })
+            rmSync(b, { recursive: true, force: true })
+        }
+    })
+})

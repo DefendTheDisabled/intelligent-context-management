@@ -1,5 +1,5 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from "fs"
-import { join, dirname } from "path"
+import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, realpathSync } from "fs"
+import { join, dirname, resolve } from "path"
 import { homedir, totalmem } from "os"
 import { parse, parseTree, type Node as JsonNode } from "jsonc-parser"
 import { sendToast } from "./host/notifications"
@@ -1518,6 +1518,28 @@ function findOpencodeDir(startDir: string): string | null {
     return null
 }
 
+/**
+ * Whether two config paths name one file: their resolved real paths, compared without case on Windows.
+ * A path that cannot be resolved (for example, removed between the existence check and here) is
+ * compared as its absolute form.
+ */
+export function isSameConfigFile(
+    first: string,
+    second: string,
+    platform: NodeJS.Platform = process.platform,
+): boolean {
+    const identity = (path: string): string => {
+        let resolved: string
+        try {
+            resolved = realpathSync.native(path)
+        } catch {
+            resolved = resolve(path)
+        }
+        return platform === "win32" ? resolved.toLowerCase() : resolved
+    }
+    return identity(first) === identity(second)
+}
+
 function getConfigPaths(ctx?: ConfigInput): {
     global: string | null
     configDir: string | null
@@ -1560,6 +1582,12 @@ function getConfigPaths(ctx?: ConfigInput): {
                 "[ICM] Using legacy config dcp.json in $OPENCODE_CONFIG_DIR — rename to icm.json",
             )
         }
+    }
+    // A launcher can set $OPENCODE_CONFIG_DIR to the global folder itself. Reading that one file a
+    // second time as the config-dir layer would only repeat the global layer and warn about its
+    // global-only keys (snapshotRetention, dailyLogRetention, memoryLimits), so the layer is skipped.
+    if (configDirPath && globalPath && isSameConfigFile(configDirPath, globalPath)) {
+        configDirPath = null
     }
 
     // Project: <project>/.opencode/icm.jsonc|json (falls back to legacy dcp.jsonc|json)
