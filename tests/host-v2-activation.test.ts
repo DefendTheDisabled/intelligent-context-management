@@ -81,6 +81,7 @@ async function harness(
         assertions: any[] = [],
         definitions = new Map<string, any>(),
         commands = new Map<string, any>(),
+        toasts: any[] = [],
         // M3a: the activation's maintenance schedule, recorded instead of sweeping the shared root.
         maintenance: any[] = []
     const hooks = new Map<string, (...args: any[]) => any>()
@@ -249,7 +250,9 @@ async function harness(
             logger: log,
             cli: "owned-v2-cli.js",
             shim: "owned-bin",
-            toast: async () => {},
+            toast: async (input) => {
+                toasts.push(input)
+            },
             reportInactive: async (text) => {
                 reports.push(text)
             },
@@ -269,6 +272,7 @@ async function harness(
         core,
         trace,
         reports,
+        toasts,
         assertions,
         definitions,
         commands,
@@ -1101,6 +1105,117 @@ test("C-33 reset carrier: the registered execute.after hook appends v1's method 
         const closed = shell()
         await after(closed)
         assert.equal(closed.result.content.length, 1, "a closed activation appends nothing")
+    } finally {
+        await h.dispose()
+    }
+})
+
+// --- Q-AT (CP-ocp-097 v0.73 §17.32; SAMS context-management:2718-2719): ICM's chat receipts and /icm
+// reports are titled user-only notes. Bodies come from pinned v1's own command code (v1Oracle).
+function storeNotes(h: Awaited<ReturnType<typeof harness>>, fail = false) {
+    const notes: Array<{ sessionID: string; title: string; body: string }> = []
+    h.ctx.session.note = async (input: any) => {
+        if (fail) throw new Error("injected note store failure")
+        notes.push(structuredClone(input))
+        return { id: `msg_note_${notes.length}` }
+    }
+    return notes
+}
+const warnings = (h: Awaited<ReturnType<typeof harness>>) => h.toasts.filter((toast) => toast.variant === "warning")
+
+test("Q-AT /icm: each command output is one titled user-only note with pinned v1's text; no operator report, no warning", async () => {
+    const v1 = await v1Oracle()
+    const { h, run } = await commandHarness()
+    const notes = storeNotes(h)
+    try {
+        const result = await h.start()
+        assert.equal(typeof result.client!.session.note, "function", "the kernel client's receipts become notes")
+        const fresh = v1.state.createSessionState()
+        for (const args of ["help", "", "reset", "log-sweep"]) {
+            const before = notes.length
+            assert.deepEqual(await run(args), [], `${args}: no operator report`)
+            assert.equal(notes.length, before + 1, `${args}: one note`)
+            const [expected] = await v1.slash(args, fresh, [], h.config)
+            assert.equal(notes.at(-1)!.sessionID, SESSION)
+            assert.equal(notes.at(-1)!.body, expected, `${args}: v1's chat text`)
+            if (args === "help" || args === "") assert.equal(notes.at(-1)!.title, "ICM · Commands")
+            else {
+                assert.equal(expected.includes("\n"), false, "a one-line refusal")
+                assert.equal(notes.at(-1)!.title, `ICM · ${args} is a CLI command for agents.`, `${args}: the refusal's first sentence`)
+                assert.ok(expected.startsWith(`${args} is a CLI command for agents. `), "taken from v1's own sentence")
+            }
+        }
+        for (const args of ["context", "stats", "sweep"]) {
+            assert.deepEqual(await run(args), [], args)
+            assert.equal(notes.at(-1)!.body, "ICM is not managing this session now; no runtime state is available.")
+            assert.equal(notes.at(-1)!.title, notes.at(-1)!.body, "a sentence naming ICM stands as written")
+        }
+        assert.equal(await h.core.drive.enroll(facts()), true)
+        await h.core.drive.preRender(facts())
+        const state = result.services!.getState(SESSION)!
+        const messages = (await result.client!.session.messages({ path: { id: SESSION } })) as any[]
+        assert.deepEqual(await run("context"), [])
+        assert.equal(notes.at(-1)!.title, "ICM · Context analysis")
+        assert.deepEqual([notes.at(-1)!.body], await v1.slash("context", state, messages, h.config), "v1's /icm context")
+        assert.deepEqual(await run("stats"), [])
+        assert.equal(notes.at(-1)!.title, "ICM · Management statistics")
+        const sessionBlock = (await v1.slash("stats", state, messages, h.config))[0].split("\n")
+        const last = sessionBlock.findIndex((line: string) => line.trimStart().startsWith("Last managed:"))
+        assert.equal(notes.at(-1)!.body, sessionBlock.slice(0, last + 1).join("\n"), "v1's session block (C-33's disclosed difference)")
+        assert.deepEqual(await run("sweep"), [])
+        assert.equal(notes.at(-1)!.title, "ICM · Sweep")
+        assert.ok(notes.at(-1)!.body.trim(), "the sweep report is the body")
+        assert.equal(h.core.drive.snapshot().rows.length, 2, "ICM writes no session row: Core stores the notes")
+        assert.deepEqual(warnings(h), [], "a note-aware Core gets no fallback warning")
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("Q-AT fallback: on a Core without session.note, receipts and /icm keep today's operator reports, with one deferred warning", async (t) => {
+    const v1 = await v1Oracle()
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const { h, emitted, run } = await commandHarness()
+    const warned: string[] = []
+    h.logger.warn = (message: string) => { warned.push(message) }
+    try {
+        const result = await h.start()
+        assert.equal(result.client!.session.note, undefined, "no note writer on an older Core")
+        const [report, ...rest] = await run("help")
+        assert.equal(rest.length, 0)
+        assert.equal(report.kind, "command", "today's command report")
+        assert.deepEqual([report.text], await v1.slash("help", v1.state.createSessionState(), [], h.config))
+        await run("reset")
+        const receipt = await result.client!.session.prompt({ path: { id: SESSION }, body: { noReply: true,
+            parts: [{ type: "text", text: "▣ ICM | Queued prune (1 output, ~2.1K planned)", ignored: true }] } } as any)
+        assert.equal(receipt, undefined)
+        assert.deepEqual({ kind: emitted.at(-1)!.kind, text: emitted.at(-1)!.text },
+            { kind: "notice", text: "▣ ICM | Queued prune (1 output, ~2.1K planned)" }, "a management receipt keeps today's notice report")
+        assert.deepEqual(warnings(h), [], "the warning waits, as config warnings do, so the TUI can show it")
+        t.mock.timers.tick(7001)
+        await new Promise((done) => setImmediate(done))
+        assert.deepEqual(warnings(h).map((toast) => toast.message),
+            ["This OpenCode build cannot keep ICM receipts in chat, so they appear as toasts and dialogs. Update OpenCode to keep them in chat."],
+            "exactly one warning per activation, however many reports")
+        assert.equal(warned.filter((message) => message.includes("no session.note")).length, 1)
+    } finally {
+        await h.dispose()
+    }
+})
+
+test("Q-AT failure: a failed note write never fails the command or the receipt, and never falls back to a report", async () => {
+    const { h, emitted, run } = await commandHarness()
+    storeNotes(h, true)
+    const warned: Array<{ message: string; data: any }> = []
+    h.logger.warn = (message: string, data: any) => { warned.push({ message, data }) }
+    try {
+        const result = await h.start()
+        assert.deepEqual(await run("help"), [], "the command completes without a report")
+        assert.equal(emitted.length, 0)
+        await result.client!.session.note!({ sessionID: SESSION, title: "ICM · Queued prune (1 output, ~2.1K planned)", body: "receipt" })
+        assert.equal(warned.filter((entry) => entry.message === "ICM receipt note failed; the management action is unaffected").length, 2)
+        assert.match(String(warned[0].data.error), /injected note store failure/)
+        assert.deepEqual(warnings(h), [], "the writer exists, so no fallback warning")
     } finally {
         await h.dispose()
     }

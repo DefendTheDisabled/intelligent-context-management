@@ -60,8 +60,8 @@ async function pinnedDrain(pending: number) {
 }
 
 /** The native drain: one actual preparation through the request driver's `prepared` hook. */
-async function nativeDrain(pending: number, preparations = 1) {
-    const h = await harness()
+async function nativeDrain(pending: number, preparations = 1, notes?: Array<{ sessionID: string; text: string }>) {
+    const h = await harness(undefined, notes ? { chat: async (sessionID, text) => { notes.push({ sessionID, text }) } } : {})
     try {
         const shown: string[] = []
         for (let n = 0; n < preparations; n++) {
@@ -135,8 +135,8 @@ async function pinnedUnrenderableDrain(blockIds: number[]) {
     return { state, shown, warnings, build: v1.buildUnrenderableBlocksWarning as (ids: readonly number[]) => string }
 }
 
-async function nativeUnrenderableDrain(blockIds: number[], preparations = 1) {
-    const h = await harness()
+async function nativeUnrenderableDrain(blockIds: number[], preparations = 1, notes?: Array<{ sessionID: string; text: string }>) {
+    const h = await harness(undefined, notes ? { chat: async (sessionID, text) => { notes.push({ sessionID, text }) } } : {})
     try {
         const shown: string[] = []
         let suppressedAfter: number[] = []
@@ -188,4 +188,20 @@ test("F-17 NEGATIVE CONTROL: with nothing newly suppressed, neither pinned v1 no
     const native = await nativeUnrenderableDrain([])
     assert.deepEqual(native.shown, [])
     assert.equal(native.logs.includes("Unrenderable compression blocks reported to the operator"), false)
+})
+
+// Q-AT: v1 put both warnings in chat (V `lib/hooks.ts:972-990` emitUserFacingWarnings via sendIgnoredMessage).
+// Where Core stores user-only notes, each drain is ONE note to its session with v1's text, never the toast.
+test("Q-AT: on a note-aware Core each drained warning is one chat note with v1's text, not a toast", async () => {
+    const v1 = await pinnedDrain(2)
+    const degradeNotes: Array<{ sessionID: string; text: string }> = []
+    const degrade = await nativeDrain(2, 2, degradeNotes)
+    assert.deepEqual(degradeNotes, [{ sessionID: SESSION, text: v2Text(v1.degrade[0].body.parts[0].text) }])
+    assert.deepEqual(degrade.shown, [], "no operator toast")
+    assert.equal(degrade.remaining, 0)
+    const blocks = await pinnedUnrenderableDrain([2, 4])
+    const blockNotes: Array<{ sessionID: string; text: string }> = []
+    const unrenderable = await nativeUnrenderableDrain([2, 4], 2, blockNotes)
+    assert.deepEqual(blockNotes, [{ sessionID: SESSION, text: blocks.shown[0].body.parts[0].text }])
+    assert.deepEqual(unrenderable.shown, [], "no operator toast")
 })

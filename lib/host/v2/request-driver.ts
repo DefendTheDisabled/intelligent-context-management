@@ -131,6 +131,9 @@ export function createIcmV2RequestDriver(options: {
         metadata: { stored_notice: { producer: string; key: string; kind?: string } }
     }) => Promise<{ readonly id: string; readonly kind?: "waiting" | "stored" }>
     warn: (message: string) => Promise<void>
+    /** Q-AT: the warnings v1 put in chat (V `lib/hooks.ts` `emitUserFacingWarnings`: overflow, degraded
+     * commit, unrenderable blocks) become a user-only note where Core stores one; absent, `warn`. */
+    chat?: (sessionID: Session.ID, message: string) => Promise<void>
     /** Once per NEW row, over this event's messages. M2a supplies the figure at
      * this boundary; M2b's policy uses it before v1's producers capture the draft. */
     reconcile: (
@@ -211,10 +214,12 @@ export function createIcmV2RequestDriver(options: {
     }
     const current = (id: Session.ID, entry: IcmV2OwnerSession, policy: SessionState) =>
         entryFor(id) === entry && entry.policy === policy
+    const userWarning = (sessionID: Session.ID, message: string) =>
+        options.chat ? options.chat(sessionID, message) : options.warn(message)
     const warnOverflow = (state: SessionState) => {
         const outcome = state.lastOverflowProjection?.outcome
         const warnings = outcome ? buildOverflowWarnings(outcome) : []
-        for (const warning of warnings) void options.warn(warning.message)
+        for (const warning of warnings) void userWarning(state.sessionId as Session.ID, warning.message)
         return warnings.length > 0
     }
     const rearmUnknownReset = (entry: IcmV2OwnerSession, rows?: Map<string, NoticeReceipt>) => {
@@ -864,7 +869,7 @@ export function createIcmV2RequestDriver(options: {
             if (current(input.sessionID, entry, state) && state.pendingDegradeWarnings > 0) {
                 logger(input.sessionID).debug("Degraded commit reported to the operator", { events: state.pendingDegradeWarnings })
                 state.pendingDegradeWarnings = 0
-                void options.warn(COMMIT_DEGRADED_USER_WARNING)
+                void userWarning(input.sessionID, COMMIT_DEGRADED_USER_WARNING)
             }
             // F-17, v1's next drain (V `lib/hooks.ts:3087-3092`): blocks the policy read newly
             // suppressed (once per block per process, `noteUnrenderableBlocks`) become ONE operator
@@ -873,7 +878,7 @@ export function createIcmV2RequestDriver(options: {
                 const blockIds = [...state.pendingUnrenderableBlockIds]
                 state.pendingUnrenderableBlockIds = []
                 logger(input.sessionID).warn("Unrenderable compression blocks reported to the operator", { blockIds })
-                void options.warn(buildUnrenderableBlocksWarning(blockIds))
+                void userWarning(input.sessionID, buildUnrenderableBlocksWarning(blockIds))
             }
         },
     }

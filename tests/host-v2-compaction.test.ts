@@ -3,6 +3,7 @@ import { test } from "node:test"
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { sessionRows } from "./host-v2-c0-sessions"
 import { facts, fixtureRows, SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import type { ContextDomain, StoredRow } from "../.c0/packages/plugin/src/promise/acf-context"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
@@ -13,7 +14,7 @@ import type { StagedOperation } from "../lib/state/types"
 
 const sid = (id: string) => id as Session.ID
 const id = (id: string) => id as SessionMessage.ID
-const native = () => fixtureRows().filter((row) => row.seq <= 7)
+const native = () => sessionRows((row) => row.seq <= 7)
 function compaction(seq: number, completed = true): StoredRow {
     const source = fixtureRows().find(
         (row) => row.message.id === (completed ? "msg_compaction" : "msg_compacting"),

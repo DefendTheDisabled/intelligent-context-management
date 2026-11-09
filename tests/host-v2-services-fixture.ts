@@ -96,6 +96,8 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     model?: typeof model
     delivery?: "allow" | "refuse"
     synthetic?: Parameters<typeof createIcmV2RequestDriver>[0]["synthetic"]
+    /** Q-AT: the request driver's chat-warning writer (a note-aware Core). */
+    chat?: Parameters<typeof createIcmV2RequestDriver>[0]["chat"]
     snapshot?: Parameters<typeof createFake>[1]["snapshot"]
     core?: ReturnType<typeof createFake>
     /** Mirror assembly.ts's lifecycle ports: invalidate selection and AP work at the START of each lifecycle event
@@ -194,6 +196,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
         synthetic: inputs.synthetic ?? (async () => { throw new Error("The default allow-only service harness must not store a notice") }),
         beginContext: services.beginContext, // mirrors assembly (recheck R3.1)
         warn: async (text) => { logs.push(text) },
+        ...(inputs.chat ? { chat: inputs.chat } : {}),
         reconcile: async (event, f, entry) => {
             reconciles++
             return services.reconcile(event, f, entry, await observation.observe(event, entry))

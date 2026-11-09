@@ -17,6 +17,7 @@ import { test } from "node:test"
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { sessionRows } from "./host-v2-c0-sessions"
 import { decodeRow, facts, fixtureRows, SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import type { StoredRow } from "../.c0/packages/plugin/src/promise/acf-context"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
@@ -44,7 +45,7 @@ import {
 type Core = ReturnType<typeof createFake>
 const sid = (value: string) => value as Session.ID
 const mid = (value: string) => value as SessionMessage.ID
-const native = () => fixtureRows().filter((row) => row.seq <= 7)
+const native = () => sessionRows((row) => row.seq <= 7)
 function compaction(seq: number): StoredRow {
     const source = fixtureRows().find((row) => row.message.id === "msg_compaction")!
     return {

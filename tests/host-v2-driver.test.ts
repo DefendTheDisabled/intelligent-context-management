@@ -13,6 +13,7 @@ import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { loadA3V1 } from "./host-v2-a3-v1"
 import { loadContextRuntime } from "../lib/host/v2/capability"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { sessionRows, eligibleFloorTail } from "./host-v2-c0-sessions"
 import { facts, fixtureRows, SESSION } from "../.c0/packages/core/test/acf/context/suite"
 
 function deferred() {
@@ -35,7 +36,7 @@ function ownerHarness(
     const core =
         overrides.core ??
         createFake(
-            fixtureRows().filter((row) => row.seq <= 7),
+            sessionRows((row) => row.seq <= 7),
             { sessionID: SESSION },
         )
     const logs: Array<[string, unknown]> = []
@@ -245,7 +246,7 @@ test("M2b runtime: handshake precedes load, every hook is gated during it, failu
     const order: string[] = []
     const cause = new Error("runtime missing")
     const core = createFake(
-        fixtureRows().filter((row) => row.seq <= 7),
+        sessionRows((row) => row.seq <= 7),
         { sessionID: SESSION },
     )
     const h = ownerHarness({
@@ -339,7 +340,7 @@ test("M2b disposal: drains a cold publisher and clears even when registration di
     const reached = deferred(),
         release = deferred()
     const core = createFake(
-        fixtureRows().filter((row) => row.seq <= 7),
+        sessionRows((row) => row.seq <= 7),
         { sessionID: SESSION },
     )
     const delegated: string[] = []
@@ -379,7 +380,7 @@ test("M2b disposal: drains a cold publisher and clears even when registration di
         () => hooks.project({ ...facts(), revision: view.revision, assistantMessageID: "msg_attempt" as any,
             attempt: 0, request, sources: new Map() }),
         () => hooks.floor({ sessionID: SESSION, revision: view.revision, mode: "prepare", projected: 100,
-            tailSeq: view.rows.at(-1)!.seq }),
+            tailSeq: eligibleFloorTail(core.drive.snapshot().rows) }),
         () => hooks.prepared({ sessionID: SESSION, assistantMessageID: "msg_attempt" as any, attempt: 0,
             revision: view.revision, boundary: facts().model, population: view.population!, intervals: [], request }),
     ]
@@ -588,7 +589,7 @@ test("M2b lifecycle: a cold reconcile reads its view and its final metadata HEAD
     let reads = 0,
         readings = 0
     const core = createFake(
-        fixtureRows().filter((row) => row.seq <= 7),
+        sessionRows((row) => row.seq <= 7),
         { sessionID: SESSION },
     )
     const h = ownerHarness({
@@ -619,7 +620,7 @@ test("M2b disposal lane: an earlier settled callback cannot erase a newer pendin
     let blocking = false,
         calls = 0
     const core = createFake(
-        fixtureRows().filter((row) => row.seq <= 7),
+        sessionRows((row) => row.seq <= 7),
         { sessionID: SESSION },
     )
     const h = ownerHarness({

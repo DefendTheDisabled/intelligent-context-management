@@ -1,6 +1,7 @@
 /** Actual C0 validation/acceptance + real M2a/services/tool bridge, not native runner/A6. */
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { eligibleFloorTail } from "./host-v2-c0-sessions"
 import { createA3Fixture, hash } from "./host-v2-a3-phaseb-fixture"
 
 function full(text: string, withheld = true) {
@@ -148,7 +149,7 @@ for (const variant of ["no-batch", "foreign-author", "substituted-id"] as const)
             h.window(12000)
             const first = await h.prepare("msg_proof")
             const offered = await h.runtime.driver.hooks.floor({ sessionID: h.sid, mode: "prepare", revision: h.core.drive.snapshot().revision,
-                projected: first.projection.figure, tailSeq: h.core.drive.snapshot().rows.at(-1)!.seq })
+                projected: first.projection.figure, tailSeq: eligibleFloorTail(h.core.drive.snapshot().rows) })
             if (variant === "no-batch") assert.deepEqual(offered, {})
             else {
                 assert.ok(offered.commit)

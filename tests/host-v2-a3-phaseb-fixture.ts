@@ -5,6 +5,7 @@ import { createHash } from "node:crypto"
 import type { Message, LLMRequest } from "@opencode/ai/effect"
 import { DateTime } from "effect"
 import { createFake, type Snapshot } from "../.c0/packages/core/test/acf/context/fake"
+import { eligibleFloorTail } from "./host-v2-c0-sessions"
 import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { Activation } from "../lib/host/v2/activation"
@@ -102,6 +103,8 @@ export async function createA3Fixture(options: {
     floorReprojectionMs?: number
     /** Cost fix S2: run the stored-row index (default: ICM_TEST_ROW_INDEX=1). */
     rowIndex?: boolean
+    /** Q-AT: Core's session.note writer, present on a note-aware Core. */
+    note?: (input: { sessionID: string; title: string; body: string }) => Promise<unknown>
 } = {}) {
     const model = options.model ?? facts().model
     const config = deepCloneConfig(defaultConfig), sid = options.sessionID ?? SESSION
@@ -160,6 +163,7 @@ export async function createA3Fixture(options: {
     const ordinaryCounters = await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger })
     const activation = new Activation()
     runtime = (await assembleIcmV2Driver({ context, session: {
+        ...(options.note ? { note: options.note } : {}),
         hook: async (name: string, callback: any) => { hooks.set(name, callback); return { async dispose() {} } },
         synthetic: async (input: any) => {
             const key = input.metadata.stored_notice.key
@@ -345,7 +349,7 @@ export async function createA3Fixture(options: {
         },
         async floor(step: Awaited<ReturnType<typeof prepare>>, mode: "prepare" | "late" = "prepare") {
             return core.drive.floor({ sessionID: sid, revision: core.drive.snapshot().revision, projected: step.projection.figure,
-                tailSeq: core.drive.snapshot().rows.at(-1)!.seq,
+                tailSeq: eligibleFloorTail(core.drive.snapshot().rows),
                 ...(mode === "late" ? { mode, target: step.projection.figure, rejected: { message: "fixture provider rejection" } } : { mode }) })
         },
         close: async () => { try { await runtime.dispose() } finally { restoreBinding() }
