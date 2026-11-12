@@ -1,7 +1,7 @@
 # Installing the ICM 3.x packet on OpenCode v2 (acf-main-v2)
 
 Author: Partner-Opus 2026-11-09T12:33-06:00
-Edited by: Partner-Opus 2026-11-09T15:01-06:00 - section 0 for the final packet: ICM code commit `de54f0f4` (C0 `dc53`, C-51, C-53, gptlate and this INSTALL); doc-only
+Edited by: Partner-Opus 2026-11-12T05:16-06:00 - notices under CP-ocp-108: section 0 row and section 3 item (with Core `47f0f0eaa9` or later nothing to set; request-only allow is a user opt-in only). Docs only; the sealed `169f92d8` packet's INSTALL predates this
 
 For the v2 migration lead, who installs the packet (ISC 16692). Every claim cites its source. **`S`** below is this
 packet's ICM source commit: `sourceCommit` in the packet's `MANIFEST.json`. Other pins: Core acf-main-v2
@@ -17,6 +17,7 @@ ICM 2.x (v1) canonical `7e205dda`.
 | C0 contract the packet was tested against | `c0-pin.json` → `MANIFEST.json` `hostPin`: **`dc53c8c2c5`** (Q-AW per-hook owner status, Q-AX `outputBudget`), re-pinned at `c8f15042` and in ICM common since `96c291fc` | `c0-pin.json`; `scripts/v2/build.ts` (`hostPin`) |
 | Context API | major **1**, registered without a feature list | `lib/host/v2/capability.ts:3,18-29` |
 | Runtime | Bun **1.4.2**, SHA-256 `15277C59…19CA4` (the launcher's `$OcV2Bun`) | `Start-OcV2.ps1` `$OcV2BunSha`; `scripts/v2/external-manifest.ts` |
+| Notice delivery | **acf-main-v2 `47f0f0eaa9` (CP-ocp-108) or later: every model refuses request-only content** unless the user's own `notices.requestOnly` for that model is `"allow"`; a plugin's `"allow"` is ignored. Before it (including the minimum `011c55d8ae`), the default is allow except for the compact keys ICM sets to refuse | `packages/core/src/session/notice.ts:94-104` at `47f0f0eaa9`; ICM `lib/host/v2/model-defaults.ts` |
 | ICM's Gemini separate-budget claim (C-51) | **In the packet since `96c291fc`.** `project` answers `outputBudget: "separate"` only for first-party Gemini 3 and 2.5 on `google` whose API model ID names it. `antigravity-` routes never claim it and keep R-118's reserve (Sean's choice A, SAMS context-management:2802). It needs a Q-AX Core | `lib/shared-utils.ts` `separateOutputBudget`; `lib/host/v2/accounting.ts:684-685`; CP-ctx-074 R-124 |
 | Floor degradation mark (C-53, rpdeg2) | **In the packet since `4fc65560`** (ICM common `f98133ce`): a byte-priced restoration term after a failed qualified count is marked, and the next figure reads `bytelen-degraded-from-<profile>` with its gate closed, as v1 | `tests/host-v2-rpdeg2-degradation-mark.test.ts`; CP-ctx-074 R-123 |
 | OpenAI count-less late round (gptlate) | **In the packet since `f98133ce`**: on an `openai` late round without a provider count, ICM also withholds 1.66 × the reasoning carry | `lib/host/v2/floor.ts`; `tests/host-v2-late-reasoning.test.ts` |
@@ -190,6 +191,18 @@ On a 1,000,000-token Claude window:
 
 For input-limited routes, `buffer: 20000` reproduces v1 when output ≥ 20,000. The same buffer also sets when native
 compaction fires in unmanaged sessions.
+
+**Notices: nothing to set on acf-main-v2 `47f0f0eaa9` (CP-ocp-108) or later.**
+
+- Core delivers every model's notices as stored messages unless the user's own model setting
+  `notices.requestOnly` is `"allow"` (`packages/core/src/session/notice.ts:94-104`). A plugin's recommendation can
+  only make delivery stricter, so request-only delivery is a user opt-in only. This is Sean's November 11 decision
+  (opencode-pr:2539, :2541).
+- ICM needs no setting of its own. Under refuse its notices are stored once and first seen at the next model call,
+  in every mode (`lib/host/v2/request-driver.ts:523-604`).
+- On a Core before CP-ocp-108 the default is allow. To get stored delivery there, set
+  `"notices": { "requestOnly": "refuse" }` on each model in `opencode.json`.
+- `contextAwareness.statusInjection: "every-step"` applies only under allow.
 
 ## 4. `icm-cmd` and ICM's IPC in v2 shells
 

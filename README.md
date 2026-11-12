@@ -1,5 +1,7 @@
 # Intelligent Context Management (ICM)
 
+Edited by: Partner-Opus 2026-11-12T05:16-06:00 - notices: with acf-main-v2 CP-ocp-108 (`47f0f0eaa9`) or later, Core refuses request-only content on every model unless the user opts a model in; nothing to set. Docs only.
+
 Edited by: Partner-Opus 2026-11-09T01:18-06:00 — ICM 3.x M3f: requirements and the optional-capability table, building and installing the packet, the v1 converter (with M3e's imported receipts), restart on switch-off, and the 3.x modes, thresholds, tools, commands, owner hooks and v2 log-maintenance reporting; retired the earlier line's performance-plus-cache modes, activation/nudge/performance-cap thresholds, manageable-items list and DCP always-on recipe.
 
 Edited by: Partner-GPT 2026-11-04T17:44-06:00 — ICM 3.x Part 2: explicit global installation, handover/return, per-project removal and inactive reporting; remove obsolete compaction-survival and warning claims; no deployment claim.
@@ -512,6 +514,14 @@ On allow/missing policy it runs optimize with one warning instead. Refusal store
 not a moving request-only suffix. Allow retains the existing tails. Stored events stay ordinary
 numbered/compressible history; use `icm-cmd context-status` for live phase/figure. Copied reset
 method text grants no authority; reset is always delivered in its own invoking Bash result.
+
+**Which delivery applies.** Core decides delivery for each serving model. From acf-main-v2
+`47f0f0eaa9` (CP-ocp-108; in `84fdf60235`) every model refuses unless the user's own model setting
+`notices.requestOnly` is `"allow"`. A plugin's recommendation can only make delivery stricter, so
+request-only delivery is a user opt-in only. With such a Core there is nothing to set, and optimize,
+cyclic and compact all store their notices. On an older Core the default is allow, except for the
+compact keys ICM recommends refusing. `contextAwareness.statusInjection: "every-step"` applies only
+under allow: stored delivery ignores it and logs one warning per process.
 
 Mode keys are **exact**, not future-version patterns; add each new serving ID's rule as needed.
 ICM recommends refusal for compact keys where no explicit user setting exists, but cannot override
