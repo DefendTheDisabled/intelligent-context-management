@@ -23,6 +23,7 @@ import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
 import { createSessionState } from "../lib/state/state.js"
 import { prepareStagedQueue, valueQueueApplication } from "../lib/state/staged-queue.js"
 import { guardQueueApplication } from "../lib/tools/guarded-queue-accounting.js"
+import { priceDetailedProjectionView } from "../lib/tools/projection-queue-valuation.js"
 import { productionFixture, message } from "./cp054-production-fixture.js"
 import type { WithParts } from "../lib/state/types.js"
 
@@ -303,6 +304,30 @@ describe("CP-ctx-084 T-5 - converted reasoning where the policy holds", () => {
         const omitted = await run(ANTHROPIC, false)
         assert.equal(omitted.removalAccounting!.pre.removed.reasoning, 0)
         assert.equal(omitted.removalGuard!.preDelta, policy.removalGuard!.preDelta, "no credit either way")
+    })
+    it("v2's applied-change pricing (priceDetailedProjectionView) gives converted reasoning the policy's kind", () => {
+        const f = productionFixture()
+        const r1 = f.raw.find((m) => m.info.id === "R1")!
+        Object.assign(r1.info, { providerID: "openai", modelID: "gpt-6.1-sol" })
+        r1.parts.push(reasoningPart("r1-converted", "CONVERTED THINKING, PRESENTED UNSIGNED") as any)
+        const partition: any = {
+            preAnchorMessageIds: new Set(f.raw.map((m) => m.info.id)),
+            preAnchorSummaryCarrierIds: new Set(),
+            anchorMessageId: "execute-author",
+        }
+        const counter: any = { kind: "test", count: (t: string) => t.length, countBatch: (ts: string[]) => ts.join(" ").length }
+        const kindOf = (route: RemovalRoute) => {
+            const { entries } = priceDetailedProjectionView(f.state, f.raw, counter, partition, "before", route)
+            const found = [...entries].filter(([key]) => key.includes("r1-converted"))
+            assert.equal(found.length, 1)
+            assert.ok(found[0][1].tokens > 0)
+            return found[0][1].kind
+        }
+        assert.equal(kindOf(ANTHROPIC), "reasoning")
+        assert.equal(kindOf(null), "reasoning", "unknown route")
+        assert.equal(kindOf({ providerID: "openai", modelID: "gpt-6-astra" }), "ordinary", "CONTROL: converted, GPT route")
+        assert.equal(kindOf({ providerID: "test", modelID: "test" }), "ordinary", "CONTROL: converted, another route")
+        assert.equal(kindOf({ providerID: "openai", modelID: "gpt-6.1-sol" }), "reasoning", "CONTROL: unconverted")
     })
 })
 

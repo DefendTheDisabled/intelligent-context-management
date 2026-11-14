@@ -1,0 +1,83 @@
+[
+  {
+    "id": "CP084-T1-guard-ignores-the-option",
+    "file": "lib/accounting/removal-guard.ts",
+    "from": "const creditReasoning = options?.creditReasoning ?? true",
+    "to": "const creditReasoning = true",
+    "tests": ["tests/claude-reasoning-removal-credit.test.ts"],
+    "pattern": "creditReasoning:false excludes reasoning from BOTH scopes",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T1-policy-omission-marked-as-withheld",
+    "file": "lib/accounting/removal-guard.ts",
+    "from": "withheldCredit: contradicted,",
+    "to": "withheldCredit: contradicted || !creditReasoning,",
+    "tests": ["tests/claude-reasoning-removal-credit.test.ts"],
+    "pattern": "the policy alone sets no omission mark",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T2-predicate-diverges-from-the-counter",
+    "file": "lib/accounting/reasoning-credit.ts",
+    "from": "return !route || isAnthropicFamilyRoute({ providerId: route.providerID, modelId: route.modelID })",
+    "to": "return !route || route.providerID === \"anthropic\"",
+    "tests": ["tests/claude-reasoning-removal-credit.test.ts"],
+    "pattern": "the predicate matches the overflow counter's Claude arm",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T2-fallback-searches-further-back",
+    "file": "lib/messages/replayed-reasoning.ts",
+    "from": "if (!latest || compareChronological(message, latest) > 0) latest = message",
+    "to": "if (message.info.model && (!latest || compareChronological(message, latest) > 0)) latest = message",
+    "tests": ["tests/claude-reasoning-removal-credit.test.ts"],
+    "pattern": "a latest user without one is unknown",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T4-policy-applied-off-route",
+    "file": "lib/accounting/reasoning-credit.ts",
+    "from": "return !route || isAnthropicFamilyRoute({ providerId: route.providerID, modelId: route.modelID })",
+    "to": "return true",
+    "tests": ["tests/claude-reasoning-removal-credit.test.ts"],
+    "pattern": "replayed encrypted reasoning keeps floor",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T5-kernel-walk-drops-the-policy-term",
+    "file": "lib/tools/compress.ts",
+    "from": "const asReasoning = p.type === \"reasoning\" && (!converted || omitsReasoning)",
+    "to": "const asReasoning = p.type === \"reasoning\" && !converted",
+    "tests": ["tests/claude-reasoning-removal-credit.test.ts"],
+    "pattern": "the kernel walk classifies it as reasoning",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T5-queue-valuation-drops-the-policy-term",
+    "file": "lib/tools/projection-queue-valuation.ts",
+    "from": "part.type === \"reasoning\" && (!converted || omitsReasoningCredit(requestModel))",
+    "to": "part.type === \"reasoning\" && !converted",
+    "tests": ["tests/claude-reasoning-removal-credit.test.ts"],
+    "pattern": "applied-change pricing \\(priceDetailedProjectionView\\) gives converted reasoning",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T10-wrapper-folded-on-every-route",
+    "file": "lib/tools/compress.ts",
+    "from": "const wrapper = collected.omitsReasoningCredit ? (collected.reasoningCount ?? 0) * THINKING_OVERHEAD : 0",
+    "to": "const wrapper = (collected.reasoningCount ?? 0) * THINKING_OVERHEAD",
+    "tests": ["tests/claude-reasoning-removal-credit.test.ts"],
+    "pattern": "on GPT and another non-Anthropic route the allocation",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T10-wrapper-never-folded",
+    "file": "lib/tools/compress.ts",
+    "from": "const wrapper = collected.omitsReasoningCredit ? (collected.reasoningCount ?? 0) * THINKING_OVERHEAD : 0",
+    "to": "const wrapper = 0",
+    "tests": ["tests/claude-reasoning-removal-credit.test.ts"],
+    "pattern": "three reasoning blocks carry their 36 wrapper tokens",
+    "expect": "killed"
+  }
+]
