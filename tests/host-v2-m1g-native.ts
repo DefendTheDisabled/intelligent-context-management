@@ -7,8 +7,11 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
 
-export const NATIVE_V1_PIN = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
-const SOURCE = "C:/ai-work/DTD/context-management/intelligent-context-management"
+import { V1_ORACLE_PIN, v1PhaseOracle } from "./v1-phase-oracle"
+
+export const NATIVE_V1_PIN = V1_ORACLE_PIN
+// The configured pinned oracle (tests/v1-phase-oracle.ts); its own git diff below proves it untouched.
+const SOURCE = v1PhaseOracle()
 export const nativeUsage = {
     input: 10_000,
     output: 1,

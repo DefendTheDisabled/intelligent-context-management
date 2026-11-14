@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url"
 import { resolve } from "node:path"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { loadA3V1 } from "./host-v2-a3-v1"
+import { v1PhaseOracle } from "./v1-phase-oracle"
 import { loadContextRuntime } from "../lib/host/v2/capability"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { sessionRows, eligibleFloorTail } from "./host-v2-c0-sessions"
@@ -522,9 +523,8 @@ test("M2b defaults: exact provider/model precedence matches v1; explicit policy 
     assert.equal(editor.updates.length, 2, "a replayed transform makes no extra update")
     // The v1 comparison runs PINNED v1's config-hook default (the 3.x line no longer carries
     // it): qualified by loadA3V1 before its module is imported, as host-v2-cold-legacy-domain does.
-    const approved = "C:/ai-work/DTD/context-management/intelligent-context-management"
-    const root = process.env.ICM_V1_PHASE_ORACLE ?? approved
-    assert.equal(resolve(root).toLowerCase(), resolve(approved).toLowerCase(), "only the approved external v1 oracle")
+    // The configured pinned oracle, never a silent canonical fallback (tests/v1-phase-oracle.ts).
+    const root = v1PhaseOracle()
     await loadA3V1(root)
     const { recommendCompactDelivery } = await import(pathToFileURL(`${root}/lib/request-mode.ts`).href)
     const legacy: any = {

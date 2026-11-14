@@ -6,6 +6,7 @@ import { isAbsolute, relative, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { test } from "node:test"
 import { loadA3V1, A3_V1_PIN, A3_HOST_PIN } from "./host-v2-a3-v1"
+import { v1PhaseOracle } from "./v1-phase-oracle"
 import { loadA3HostConversion } from "./host-v2-a3-phaseb-host"
 import { harness, id, row, usage, model } from "./host-v2-services-fixture"
 import { createIcmV2Accounting } from "../lib/host/v2/accounting"
@@ -15,7 +16,6 @@ import { readPolicyView } from "../lib/host/v2/policy-view"
 import { generateStableId } from "../lib/messages/utils"
 import { applicationPartition, renderApplicationViews } from "../lib/host/v2/application-accounting"
 
-const APPROVED_V1 = "C:/ai-work/DTD/context-management/intelligent-context-management"
 const ANCHOR = id("legacy_control")
 const SUMMARY = "Retained historical legacy evidence; the unavailable anchor is not new authority."
 const SID = "ses_cold_legacy_domain"
@@ -27,8 +27,8 @@ const logger: any = {
 }
 
 async function pinned() {
-    const root = process.env.ICM_V1_PHASE_ORACLE ?? APPROVED_V1
-    assert.equal(resolve(root).toLowerCase(), resolve(APPROVED_V1).toLowerCase(), "only the approved external v1 oracle")
+    // The configured pinned oracle, never a silent canonical fallback (tests/v1-phase-oracle.ts).
+    const root = v1PhaseOracle()
     const oracle = await loadA3V1(root) // Qualifies all tracked lib/dependency declarations before native imports.
     assert.equal(oracle.evidence.pin, A3_V1_PIN)
     const [transaction, rendering, enrollment] = await Promise.all([

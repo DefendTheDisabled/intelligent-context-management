@@ -23,6 +23,7 @@ import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import { loadA3V1, hostSource } from "./host-v2-a3-v1"
+import { v1PhaseOracle } from "./v1-phase-oracle"
 
 type Mode = "optimize" | "cyclic" | "compact"
 type Carrier = "allow" | "refuse"
@@ -67,7 +68,6 @@ type Decision = {
     exitTier: number | null
 }
 type Oracle = Awaited<ReturnType<typeof loadA3V1>>
-const external = process.env.ICM_V1_PHASE_ORACLE
 const textOf = (messages: readonly Message[]) => messages.map((message) =>
     typeof message.content === "string" ? message.content : message.content
         .filter((part) => part.type === "text").map((part) => part.text).join("\n"))
@@ -405,10 +405,10 @@ async function exercise(oracle: Oracle, c: Case) {
     } finally { await h.runtime.dispose() }
 }
 
-test("A3 bounded assembled differential: external v1 policy/producers, real C0 fake, provider outcome loop", {
-    skip: !external && "set ICM_V1_PHASE_ORACLE to untouched v1 code 92e6c4f (never silently substitute local policy)",
-}, async (t) => {
-    const oracle = await loadA3V1(external!)
+// The external oracle is required, never skipped and never a local or canonical substitute: an unset
+// ICM_V1_PHASE_ORACLE fails naming the variable and the pin (tests/v1-phase-oracle.ts).
+test("A3 bounded assembled differential: external v1 policy/producers, real C0 fake, provider outcome loop", async (t) => {
+    const oracle = await loadA3V1(v1PhaseOracle())
     // Pin the ordering premises used by the contract simulation. This is source corroboration,
     // not execution of SessionStep or its Effect/DB/publisher services.
     const step = hostSource("packages/core/src/session/runner/step.ts")

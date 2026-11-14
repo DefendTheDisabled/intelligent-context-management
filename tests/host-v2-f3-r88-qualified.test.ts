@@ -27,6 +27,7 @@ import { ToolDefinition } from "@opencode/ai/effect"
 import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import { createA3Fixture, tool, v1Input } from "./host-v2-a3-phaseb-fixture"
 import { loadA3V1 } from "./host-v2-a3-v1"
+import { v1PhaseOracle } from "./v1-phase-oracle"
 import { setup, logger, id, usage, request } from "./instruments/icm3-accounting-fixture"
 import { loadClaudeUtokV5OpusCounter, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/claude-utok-all-family"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
@@ -89,12 +90,12 @@ function contentRows(size: number, count: { count(text: string): number }) {
     return rows
 }
 
-/** Pinned canonical v1 (ICM_V1_PHASE_ORACLE), its own whole transform, on the same rows with NO provider reading
- * (or, as the instrument's positive control, with one `reading`-token reading on the last row). */
+/** Pinned v1 (the configured ICM_V1_PHASE_ORACLE, proved untouched by loadA3V1; tests/v1-phase-oracle.ts), its own
+ * whole transform, on the same rows with NO provider reading (or, as the instrument's positive control, with one
+ * `reading`-token reading on the last row). */
 async function v1NoReading(rows: any[], reading?: number) {
     if (reading !== undefined) rows = [...rows.slice(0, -1), { ...rows.at(-1), tokens: usage(reading) }]
-    const root = process.env.ICM_V1_PHASE_ORACLE
-    assert.ok(root, "ICM_V1_PHASE_ORACLE must name canonical v1")
+    const root = v1PhaseOracle()
     const oracle = await loadA3V1(root)
     const capacity = await import(pathToFileURL(`${root}/lib/state/context-count.ts`).href)
     const encode = (input: any) => {
