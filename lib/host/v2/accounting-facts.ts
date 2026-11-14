@@ -266,7 +266,8 @@ export function accountingDelta(value: unknown, counter?: string): AccountingDel
     ) ? value as unknown as AccountingDelta : null
 }
 /** Concrete wire decoder used by the floor and the projection. `pre`/`post`
- * are ALREADY reading-relative; raw is reporting only and must not be corrected again. */
+ * are ALREADY reading-relative; raw is reporting only and must not be corrected again. Only `pre` is spent as
+ * stored credit; `post` (= raw total - pre) can carry reasoning CP-ctx-084 omits and is not relief. */
 export const decodeAccountingDelta = accountingDelta
 /** Coverage of the ORIGINAL price, not statistics adoption or proof of its amounts.
  * Qualified arithmetic must retain its descriptor; a current same-name profile

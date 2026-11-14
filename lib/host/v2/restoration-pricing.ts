@@ -181,8 +181,11 @@ export function markedRestoration(charge: RestorationCharge, terms: string[], so
     }
 }
 
-/** R-72. The total and raw pair remain reportable. The reading-relative pair is
- * the only pair a future projection may debit. All writers call this function. */
+/** R-72. The total and raw pair remain reportable. Of the reading-relative pair, only `pre` is debited by a
+ * future projection (as stored credit; installation measures post-reading growth afresh). `post` is the
+ * remainder `raw.total - pre`: where CP-ctx-084's policy holds it CONTAINS the reasoning the guard omitted, so it
+ * is never removal relief. Counts-only relief is the valuation's observed guarded `relief` (CP-ctx-084 C-5).
+ * All writers call this function. */
 export function composeReadingDelta(
     raw: AccountingDelta, before: WithParts[], after: WithParts[],
     restoration: (messages: WithParts[]) => number,

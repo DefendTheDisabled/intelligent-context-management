@@ -55,7 +55,8 @@ export interface AccountingTokenQuote {
     readonly basis: "profile" | "generic-token-estimate"
     readonly view: CountingView
     readonly restoration: AccountingRequest["restoration"]
-    // Native {input,limit} recovery spends RAW current-view relief in this counter.
+    // Native {input,limit} recovery spends this counter's current-view relief: the raw total off the policy, and
+    // the guarded relief (reasoning omitted) where CP-ctx-084's policy holds - the observation's `relief`.
     // Reading-relative pre/post are separately retained for Core; neither basis claims provider calibration.
     /** Adds this counter to the SAME valuation; primary E/stats and governing P stay unchanged. */
     readonly valueApplication: ValueIcmApplication
