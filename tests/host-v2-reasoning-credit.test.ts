@@ -3,6 +3,10 @@
  * compress producer's wrapper fold), T-12 and T-13. The kernel rows are tests/claude-reasoning-removal-credit.test.ts
  * and the agent-facing preview is tests/claude-reasoning-preview.test.ts.
  *
+ * Review 2026-11-13T20-15 (findings 1-3) added: the five `creditAfterReading` callers' route wiring, each driven to
+ * a pending stored reasoning credit that changes its figure ("T-8 consumer"); zero and negative relief at the floor
+ * consumer ("T-3b counts-only consumer"); and T-13 across the actual overflow trigger.
+ *
  * The policy: on an Anthropic-family route, or an unknown one, a REMOVED reasoning part earns no removal credit
  * (`omitsReasoningCredit(resolveRemovalRoute(state, messages))`). A known non-Anthropic route (GPT, or the
  * fixtures' neutral `test` provider) is credited as before. Every policy assertion here is paired with such a
@@ -30,7 +34,9 @@ import { omitsReasoningCredit, resolveRemovalRoute } from "../lib/messages/reaso
 import type { RemovalAdjustment, ScopedRemovalAccounting } from "../lib/accounting/removal-guard"
 import { guardQueueApplication } from "../lib/tools/guarded-queue-accounting"
 import { prepareStagedQueue, valueQueueApplication } from "../lib/state/staged-queue"
-import { measureMessageTokensFor } from "../lib/tools/compress"
+import { createCompressTool, measureMessageTokensFor } from "../lib/tools/compress"
+import { createPruneTool } from "../lib/tools/prune"
+import { createExecuteTool } from "../lib/tools/execute"
 import { deriveCurrentCompressionSnapshot } from "../lib/messages/apply-management"
 import { productionFixture } from "./cp054-production-fixture"
 import { injectedModernRegistry, INJECTED_OPUS_ALIAS_IDENTITY } from "./cp058-injected-modern-registry"
@@ -55,15 +61,18 @@ const ok = <T>(value: T | Promise<T>, label: string): Promise<T> =>
 
 /** Every reading is 15,000, so any usable window up to ~18.8K opens the capacity phase at the first request. */
 const READING_TOTAL = 15_000
-async function thinkingSession(model: A3Model | undefined, options: { reasoning?: boolean; usable?: number } = {}) {
-    const h = await createA3Fixture({ ...(model ? { model } : {}), initialTotal: READING_TOTAL })
-    h.window(options.usable ?? READING_TOTAL, 1_000_000)
+async function thinkingSession(model: A3Model | undefined, options: { reasoning?: boolean; usable?: number; total?: number } = {}) {
+    // `total` is the synthetic reading every response reports (the fixture's readings are not derived from content),
+    // which is how the contradiction tests below place the reading-relative base.
+    const total = options.total ?? READING_TOTAL
+    const h = await createA3Fixture({ ...(model ? { model } : {}), initialTotal: total })
+    h.window(options.usable ?? total, 1_000_000)
     await ok(h.prepare("msg_think"), "prepare think")
     assert.equal(h.state().contextAwareness.managementPhaseActive, true, "premise: the capacity phase is open from the first request")
-    await h.complete("msg_think", READING_TOTAL, [...(options.reasoning === false ? [] : [{ type: "reasoning", text: REASONING }]),
+    await h.complete("msg_think", total, [...(options.reasoning === false ? [] : [{ type: "reasoning", text: REASONING }]),
         { type: "text", text: CONCLUSION }])
     await ok(h.prepare("msg_anchor"), "prepare anchor")
-    await h.complete("msg_anchor", READING_TOTAL, [{ type: "text", text: "anchor reply" }])
+    await h.complete("msg_anchor", total, [{ type: "text", text: "anchor reply" }])
     const ref = h.state().messageRefs.byRawId.get("msg_think")
     assert.ok(ref, "the reasoning row is numbered")
     return { h, ref }
@@ -193,14 +202,15 @@ for (const [route, serving, policy] of [["Anthropic", SERVING.anthropic, true], 
 // can observe the valuers and the offer; Core's own floor is untouched.
 // ---------------------------------------------------------------------------------------------------------------
 
-async function floorScenario(model: A3Model | undefined, options: { margins?: [number, number] } = {}) {
+async function floorScenario(model: A3Model | undefined, options: { margins?: [number, number]; summary?: string } = {}) {
     const { h, ref } = await thinkingSession(model)
+    const summary = options.summary ?? SUMMARY
     h.config.contextAwareness.overflowProtection.safetyMargin = options.margins?.[0] ?? 0
     h.config.contextAwareness.overflowProtection.operationalRoom = options.margins?.[1] ?? 0
-    await ok(h.stage(SUMMARY, ref, "_floor"), "stage")
+    await ok(h.stage(summary, ref, "_floor"), "stage")
     assert.equal(h.state().stagedOps.length, 1)
     await h.complete("msg_stage_floor", undefined, [tool("call_stage_floor", "staged", "compress", { topic: "primary evidence",
-        content: { startId: ref, endId: ref, summary: SUMMARY } })])
+        content: { startId: ref, endId: ref, summary } })])
     const step = await ok(h.prepare("msg_floor"), "prepare floor request")
     return { h, ref, step }
 }
@@ -297,48 +307,408 @@ test("T-3b a policy-on valuation that emits no counts-only relief is refused, ne
     }
 })
 
-// T-13: the near-trigger floor, v2 tier zero with Core's projection (prepare mode). The recovery target is placed
-// so that the need lies between the guarded relief and the raw relief: credit 0 leaves need > 0 and withholding is
-// selected; raw credit would select none. Control far below the line: no withholding either way.
+/**
+ * Re-project request `id` with the overflow TRIGGER moved onto it: `safetyMargin` lowers the trigger to
+ * `figure - need` (operational room 0, so the recovery target is the trigger), and the prepare-mode need is
+ * exactly `need`. The re-projection is a retry of the same row, so the figure is unchanged.
+ */
+async function placeTrigger(h: A3Fixture, id: string, attempt: number, need: number) {
+    const before = h.services.accounting.getFrame(h.sid)!
+    const cfg = h.config.contextAwareness.overflowProtection
+    cfg.operationalRoom = 0
+    cfg.safetyMargin = before.projection!.effectiveBoundary - (before.figure - need)
+    const step = await ok(h.prepare(id, attempt), "re-project with the trigger placed")
+    const frame = h.services.accounting.getFrame(h.sid)!
+    assert.equal(frame.figure, before.figure, "premise: the same request figure")
+    assert.equal(frame.projection!.triggerThreshold, before.figure - need, "premise: the placed trigger")
+    assert.equal(frame.projection!.recoveryTarget, before.figure - need, "premise: the recovery target is the trigger")
+    return { step, frame }
+}
+const prepareFloor = (h: A3Fixture, figure: number) => ({ sessionID: h.sid, revision: h.core.drive.snapshot().revision, projected: figure,
+    tailSeq: h.core.drive.snapshot().rows.at(-1)!.seq, mode: "prepare" as const })
+
+// T-13: the near-trigger floor, v2 tier zero with Core's projection (prepare mode). Near: the request is placed
+// ACROSS the actual overflow trigger (`overTrigger`), with the need between the guarded relief and the raw relief:
+// credit 0 leaves need > 0 and withholding is selected; raw credit would select none. Control: the same request
+// genuinely below the trigger, where the floor has no need and withholds nothing, either way.
 for (const near of [true, false])
-    test(`T-13 prepare floor ${near ? "near the trigger: credit 0 leaves residual need and withholding is selected" : "CONTROL far below the line: no withholding"}`, async (t) => {
-        // Probe: the raw valuation tier zero prices at this projection, in the projection counter (guard-independent).
-        const probe = await floorScenario(CLAUDE, { margins: [0, 990_000] })
+    test(`T-13 prepare floor ${near ? "across the trigger: credit 0 leaves residual need and withholding is selected" : "CONTROL below the trigger: no withholding"}`, async (t) => {
+        // Probe (guard-independent): the raw valuation tier zero prices, in the projection counter, for a request
+        // just over the trigger (need 1).
+        const probe = await floorScenario(CLAUDE)
         let raw: number, reasoning: number, figure: number
         try {
-            const frame = probe.h.services.accounting.getFrame(probe.h.sid)!
+            const { frame } = await placeTrigger(probe.h, "msg_floor", 1, 1)
             figure = frame.figure
             const { floor, seen } = observedFloor(probe.h, "ordinary")
-            await ok(floor.floor({ sessionID: probe.h.sid, revision: probe.h.core.drive.snapshot().revision, projected: figure,
-                tailSeq: probe.h.core.drive.snapshot().rows.at(-1)!.seq, mode: "prepare" }), "probe floor")
+            await ok(floor.floor(prepareFloor(probe.h, figure)), "probe floor")
             raw = recoveryObservation(seen, frame.counter).delta.raw!.total
             reasoning = frame.counter.countBatch([REASONING])
             assert.ok(reasoning > 500 && raw > reasoning, "premise: the queue removes priced reasoning")
         } finally { await probe.h.close() }
         // Credit 0: tier zero relieves raw - reasoning. Near: the need sits halfway into the omitted reasoning.
         const relief = raw - reasoning
-        const need = near ? relief + Math.floor(reasoning / 2) : 1
-        // recoveryTarget = boundary - safetyMargin - operationalRoom; the boundary is read from the probe's frame.
-        const run = await floorScenario(CLAUDE, { margins: [0, 0] })
+        const need = relief + Math.floor(reasoning / 2)
+        const run = await floorScenario(CLAUDE)
         try {
-            const boundary = run.h.services.accounting.getFrame(run.h.sid)!.projection!.recoveryTarget
-            run.h.config.contextAwareness.overflowProtection.operationalRoom = boundary - (figure - need)
-            const step = await ok(run.h.prepare("msg_floor", 1), "re-project with the placed target")
-            const frame = run.h.services.accounting.getFrame(run.h.sid)!
-            assert.equal(frame.figure, figure, "premise: the same request figure")
-            assert.equal(step.projection.figure - frame.projection!.recoveryTarget, need, "premise: the placed need")
+            if (!near) {
+                const step = run.step, frame = run.h.services.accounting.getFrame(run.h.sid)!
+                assert.equal(step.projection.overTrigger, false, "the control request is below the trigger")
+                assert.ok(frame.figure < frame.projection!.triggerThreshold)
+                const { floor } = observedFloor(run.h, "ordinary")
+                assert.deepEqual(await ok(floor.floor(prepareFloor(run.h, frame.figure)), "floor"), {}, "no need: no batch, so nothing withheld")
+                return
+            }
+            const { step, frame } = await placeTrigger(run.h, "msg_floor", 1, need)
+            assert.equal(frame.figure, figure, "premise: the probe's request figure")
+            assert.equal(step.projection.overTrigger, true, "the request is across the actual overflow trigger")
             const { floor, seen } = observedFloor(run.h, "ordinary")
-            const offered = await ok(floor.floor({ sessionID: run.h.sid, revision: run.h.core.drive.snapshot().revision, projected: figure,
-                tailSeq: run.h.core.drive.snapshot().rows.at(-1)!.seq, mode: "prepare" }), "floor")
+            const offered = await ok(floor.floor(prepareFloor(run.h, figure)), "floor")
             assert.ok(offered.commit && lastOffer(run.h).find((batch) => batch.name === "commit")!.products, "tier zero is offered")
             const withheld = offered.commit.records.filter((record: any) => record.meta?.kind === "withholding")
-            if (near) assert.ok(withheld.length > 0, "credit 0 leaves need > 0: withholding is selected")
-            else assert.equal(withheld.length, 0, "far below the line nothing is withheld")
+            assert.ok(withheld.length > 0, "credit 0 leaves need > 0: withholding is selected (raw credit would cover the need)")
             // The known-projection relief tier zero spent: the request figure less the after-application figure.
             const after = recoveryObservation(seen, frame.counter)
             assert.equal(figure - after.figure!, relief, "tier zero's after-figure keeps the omitted reasoning")
-            t.diagnostic(JSON.stringify({ near, relief, raw, reasoning, need, figure, withheld: withheld.length }))
+            assert.ok(raw >= need && relief < need, "premise: raw relief would cover the need; the credit-0 relief does not")
+            t.diagnostic(JSON.stringify({ near, relief, raw, reasoning, need, figure, trigger: frame.projection!.triggerThreshold, withheld: withheld.length }))
         } finally { await run.h.close() }
+    })
+
+// ---------------------------------------------------------------------------------------------------------------
+// C-5 at the floor CONSUMER (`countsOnlyRelief`, floor.ts): an observed relief of exactly 0 is spent as 0 (never
+// mistaken for a missing one), and a negative relief raises the selection need by its absolute value.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Stage a prune of `ids` from a fresh assistant row, as the fixture's `stage` does for compress. */
+async function stagePrune(h: A3Fixture, model: A3Model, ids: string[], suffix: string) {
+    const id = `msg_stage${suffix}`, call = `call_stage${suffix}`, args = { ids }
+    await ok(h.prepare(id), "prepare the staging row")
+    const created = (h.core.drive.snapshot().clock + 1) * 100
+    h.append({ id, type: "assistant", agent: "build", model, time: { created, completed: created + 1 },
+        content: [tool(call, "staged", "prune", args)], finish: "tool-calls" })
+    const result = String(await ok(createPruneTool(h.toolContext).execute(args, h.invocation(id, call)), "stage prune"))
+    assert.equal(h.state().stagedOps.length, 1, `the prune is staged: ${result}`)
+    return result
+}
+const settleExecute = (h: A3Fixture, suffix: string) =>
+    h.complete(`msg_execute${suffix}`, undefined, [tool(`call_execute${suffix}`, "Executed.", "execute-management", {})])
+
+/** A remaining-debit contradiction that adds nothing: a prune of the compressed block that a later 10-token reading
+ * wholly covers. The block's debit exceeds that reading, so on the policy route the guard withholds the whole debit
+ * and the relief is exactly 0, while the raw total stays positive. */
+const LOW_READING = 10
+async function zeroReliefScenario() {
+    const { h, ref } = await thinkingSession(CLAUDE)
+    try {
+        h.config.contextAwareness.overflowProtection.safetyMargin = 0
+        h.config.contextAwareness.overflowProtection.operationalRoom = 0
+        await stageAndExecute(h, ref, "_z1")
+        await settleExecute(h, "_z1")
+        await ok(h.prepare("msg_low"), "prepare low")
+        await h.complete("msg_low", LOW_READING, [{ type: "text", text: "low reading" }])
+        h.window(LOW_READING, 1_000_000)
+        await stagePrune(h, CLAUDE, ["b1"], "_zero")
+        await h.complete("msg_stage_zero", undefined, [tool("call_stage_zero", "staged", "prune", { ids: ["b1"] })])
+        await ok(h.prepare("msg_zero"), "prepare the floor request")
+        assert.equal((await h.reading())!.assistantMessageID, "msg_low", "premise: the low reading covers the compress")
+        return h
+    } catch (error) { await h.close(); throw error }
+}
+
+for (const valuer of ["token-quote", "ordinary"] as const)
+    test(`T-3b counts-only consumer, ${valuer} valuer: an observed relief of exactly 0 is spent as 0, not refused as missing`, async (t) => {
+        const h = await zeroReliefScenario()
+        try {
+            const { floor, seen, counter } = observedFloor(h, valuer)
+            const offered = await ok(floor.floor(lateCounts(h, 1)), "floor with a zero relief")
+            const observation = recoveryObservation(seen, counter()!)
+            assert.ok(observation.delta.raw!.total > 0, "premise: the raw total is positive")
+            assert.equal(observation.relief, 0, "the guarded relief is exactly 0 (remaining-debit contradiction, no additions)")
+            assert.ok(offered.commit && lastOffer(h).find((batch) => batch.name === "commit")!.products, "tier zero is offered")
+            const saved = withheldSavings(h, offered.commit.records, counter()!)
+            assert.ok(saved.length > 0, "the whole need remains: withholding is selected")
+            t.diagnostic(JSON.stringify({ valuer, relief: observation.relief, raw: observation.delta.raw, saved }))
+        } finally { await h.close() }
+        // CONFUSABLE CONTROL: the same scene with the observation withheld is the missing-relief refusal.
+        const control = await zeroReliefScenario()
+        try {
+            const { floor } = observedFloor(control, valuer, true)
+            await assert.rejects(async () => floor.floor(lateCounts(control, 1)), /emitted no counts-only relief under the reasoning-credit policy/)
+        } finally { await control.close() }
+    })
+
+/** An additive queue: the summary is longer than the guarded debit it replaces, so the relief is negative. */
+const LONG_SUMMARY = "The deliberation weighed each item of the primary evidence in turn and recorded why it mattered. ".repeat(140)
+for (const valuer of ["token-quote", "ordinary"] as const)
+    test(`T-3b counts-only consumer, ${valuer} valuer: a negative relief raises the selection need by its absolute value`, async (t) => {
+        // Probe: the relief and the first (most recent) candidate's saving, at need 1.
+        const probe = await floorScenario(CLAUDE, { summary: LONG_SUMMARY })
+        let relief: number, first: number
+        try {
+            const { floor, seen, counter } = observedFloor(probe.h, valuer)
+            const offered = await ok(floor.floor(lateCounts(probe.h, 1)), "probe floor")
+            relief = recoveryObservation(seen, counter()!).relief!
+            assert.ok(relief < 0, `premise: the queue is additive (relief ${relief})`)
+            const saved = withheldSavings(probe.h, offered.commit!.records, counter()!)
+            assert.equal(saved.length, 1, "premise: one candidate covers 1 + |relief|")
+            first = saved[0]
+            assert.ok(first > -relief, "premise: that candidate alone covers 1 + |relief|")
+        } finally { await probe.h.close() }
+        // The need is covered by the first candidate alone, but not once the negative relief is added to it.
+        const need = first - Math.floor(-relief / 2)
+        const run = await floorScenario(CLAUDE, { summary: LONG_SUMMARY })
+        try {
+            const { floor, seen, counter } = observedFloor(run.h, valuer)
+            const offered = await ok(floor.floor(lateCounts(run.h, need)), "floor")
+            assert.equal(recoveryObservation(seen, counter()!).relief, relief, "premise: the same relief")
+            const saved = withheldSavings(run.h, offered.commit!.records, counter()!)
+            const total = saved.reduce((sum, value) => sum + value, 0)
+            assert.ok(total >= need - relief, `selection covers need + |relief| (${need} + ${-relief}); withheld ${JSON.stringify(saved)}`)
+            assert.ok(saved.length > 1, "need alone would be covered by one candidate; need + |relief| takes another")
+            t.diagnostic(JSON.stringify({ valuer, relief, first, need, saved }))
+        } finally { await run.h.close() }
+    })
+
+// ---------------------------------------------------------------------------------------------------------------
+// C-3's five `creditAfterReading` callers pass the request's route (review finding 1). Each scene leaves a SCOPED
+// stored removal with reasoning PENDING (no newer reading covers it) where that caller re-guards it, so on a known
+// GPT route the caller must keep the stored reasoning credit (an absent route is unknown and would omit it). The
+// Anthropic arm is the policy-on control.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** All stored application valuations, oldest first. */
+async function appliedDeltas(h: A3Fixture) {
+    const view = await h.core.domain.view(h.sid, { presented: false })
+    return view.commits.filter((entry) => (entry.delta as AccountingDelta | undefined)?.raw)
+        .map((entry) => ({ revision: entry.revision, delta: decodeAccountingDelta(entry.delta)! }))
+        .map(({ revision, delta }) => ({ revision, delta, removal: delta.scopes!.find((scope) => scope.removal)!.removal! }))
+}
+const removedDebit = (removal: RemovalAdjustmentLike, reasoning = true) =>
+    removal.pre.removed.ordinary + removal.pre.removed.framing + (reasoning ? removal.pre.removed.reasoning : 0)
+type RemovalAdjustmentLike = NonNullable<NonNullable<AccountingDelta["scopes"]>[number]["removal"]>
+/** One compress of the reasoning row, executed, its row completed with a constant output. */
+async function firstApplication(h: A3Fixture, ref: string, suffix = "_1") {
+    await stageAndExecute(h, ref, suffix)
+    await settleExecute(h, suffix)
+    const [first] = await appliedDeltas(h)
+    const reasoning = first.removal.pre.removed.reasoning
+    return { ...first, reasoning, remaining: removedDebit(first.removal, false) - first.removal.pre.added }
+}
+const ROUTE_ARMS = [["GPT", GPT, false], ["Anthropic control", CLAUDE, true]] as const
+
+/**
+ * The kernel re-guards pending stored credit when its figure stands on a provider reading rather than an installed
+ * HOLD (a HOLD absorbs the applications through `heldThrough`; a cold restart's re-enrollment excludes earlier
+ * ones). That is the settle path: Core accepted the application but ICM's install failed, so the next preparation
+ * reloads live state from Core with no HOLD (driver-services.ts), and the kernel projects the reading less the
+ * accepted application's stored removal, re-guarded on the request's route. Differential arms (with and without
+ * the reasoning part) isolate the reasoning's share.
+ */
+for (const [route, model, policy] of ROUTE_ARMS)
+    test(`T-8 consumer (kernel): after an install fault the ${route} projection spends the accepted application's stored removal ${policy ? "without" : "with"} its reasoning`, async (t) => {
+        const arms = [await thinkingSession(model), await thinkingSession(model, { reasoning: false })]
+        try {
+            const bases: number[] = [], firsts = []
+            for (const { h, ref } of arms) {
+                await ok(h.stage(SUMMARY, ref, "_k"), "stage")
+                await ok(h.prepare("msg_execute_k"), "prepare the executing row")
+                h.append({ id: "msg_execute_k", type: "assistant", agent: "build", model, content: [{ type: "tool", id: "call_execute_k",
+                    name: "execute-management", state: { status: "running", input: {}, metadata: {} }, time: { created: (h.core.drive.snapshot().clock + 1) * 100 } }] })
+                // The bridge's real application, faulted after Core accepted it (host-v2-lane-recovery.test.ts).
+                const real = h.toolContext.commitPolicyGraph!
+                const faulty: typeof real = async (...args) => {
+                    const accepted = await real(...args)
+                    if (!accepted) return accepted
+                    return { ...accepted, beforeInstall: () => { accepted.beforeInstall?.(); throw new Error("planted install fault after Core accepted the application") } }
+                }
+                const outcome = await createExecuteTool({ ...h.toolContext, commitPolicyGraph: faulty }).execute({}, h.invocation("msg_execute_k", "call_execute_k"))
+                    .then((value) => String(value), (error) => `rejected: ${String(error)}`)
+                await settleExecute(h, "_k")
+                const [first] = await appliedDeltas(h)
+                assert.ok(first, `premise: Core accepted the application (${outcome})`)
+                firsts.push({ ...first, reasoning: first.removal.pre.removed.reasoning,
+                    remaining: removedDebit(first.removal, false) - first.removal.pre.added })
+                await ok(h.prepare("msg_next_k"), "the settling preparation")
+                const reading = (await h.reading())!
+                assert.equal(reading.assistantMessageID, "msg_anchor", "premise: no newer reading covers the application")
+                assert.equal(h.state().contextAwareness.postManagementBaseline, null, "premise: no HOLD absorbs it")
+                const frame = h.services.accounting.getFrame(h.sid)!
+                t.diagnostic(JSON.stringify({ route, outcome, reasoning: first.removal.pre.removed.reasoning, pre: first.delta.pre,
+                    components: frame.projection!.components, figure: frame.figure, D: h.state().contextAwareness.lastTokenCount,
+                    provenance: h.state().contextAwareness.lastTokenCountProvenance }))
+                bases.push(frame.projection!.components.baseTokens)
+            }
+            assert.ok(firsts[0].reasoning > 500 && firsts[1].reasoning === 0, "premise: the arms differ by the reasoning")
+            assert.equal(firsts[0].remaining, firsts[1].remaining, "premise: and only by it")
+            assert.equal(bases[0] - bases[1], policy ? 0 : -firsts[0].reasoning,
+                "the projection's base spends the stored reasoning credit only off the policy route")
+        } finally { for (const { h } of arms) await h.close() }
+    })
+
+for (const [route, model, policy] of ROUTE_ARMS)
+    test(`T-8 consumer (installation): a second application's ${route} installation spends the first's pending reasoning credit ${policy ? "as 0" : "as stored"}`, async (t) => {
+        // Differential arms: the same session with and without the reasoning part. The second application (a
+        // compress of msg0001) is identical in both, so only the first's pending credit differs.
+        const arms = [await thinkingSession(model), await thinkingSession(model, { reasoning: false })]
+        try {
+            const counts: number[] = [], firsts = [], seconds = []
+            for (const { h, ref } of arms) {
+                firsts.push(await firstApplication(h, ref))
+                await stageAndExecute(h, "msg0001", "_2")
+                counts.push(h.state().contextAwareness.lastTokenCount!)
+                seconds.push((await appliedDeltas(h)).at(-1)!)
+                assert.equal((await h.reading())!.assistantMessageID, "msg_anchor", "premise: the first application is still pending")
+            }
+            assert.ok(firsts[0].reasoning > 500 && firsts[1].reasoning === 0, "premise: the arms differ by the reasoning")
+            assert.equal(firsts[0].remaining, firsts[1].remaining, "premise: and only by it")
+            assert.deepEqual(seconds[0].removal, seconds[1].removal, "premise: the second application is identical")
+            assert.equal(seconds[0].delta.pre, seconds[1].delta.pre)
+            t.diagnostic(JSON.stringify({ route, counts, reasoning: firsts[0].reasoning, second: seconds[0].removal }))
+            assert.equal(counts[0] - counts[1], policy ? 0 : -firsts[0].reasoning,
+                "the installed HOLD spends the first application's stored reasoning credit only off the policy route")
+        } finally { for (const { h } of arms) await h.close() }
+    })
+
+/**
+ * The value and floor-composition callers spend the stored credit only as their removal guard's BASIS (reading
+ * minus pending credit), so the scene places the reading T where the route decides a contradiction: on GPT, base
+ * = T - (remaining + reasoning) falls half the reasoning BELOW the new removal's debit (contradicted: debits
+ * withheld), while an omitted reasoning credit would leave base = T - remaining half the reasoning ABOVE it
+ * (healthy). On the policy route the base is T - remaining: healthy. `debitOf` probes the new removal at 15,000.
+ */
+const placedReading = (first: { remaining: number; reasoning: number }, newDebit: number) =>
+    first.remaining + first.reasoning + newDebit - Math.floor(first.reasoning / 2)
+
+for (const [route, model, policy] of ROUTE_ARMS)
+    test(`T-8 consumer (value): a second application's ${route} guard basis spends the first's pending reasoning credit ${policy ? "as 0" : "as stored"}`, async (t) => {
+        const second = async (total?: number) => {
+            const session = await thinkingSession(model, total === undefined ? {} : { total, usable: Math.floor(total / 2) })
+            try {
+                const first = await firstApplication(session.h, session.ref)
+                const result = await stageAndExecute(session.h, "msg0001", "_2")
+                const last = (await appliedDeltas(session.h)).at(-1)!
+                assert.equal((await session.h.reading())!.assistantMessageID, "msg_anchor", "premise: the first application is still pending")
+                return { first, last, result, D: session.h.state().contextAwareness.lastTokenCount }
+            } finally { await session.h.close() }
+        }
+        const probe = await second()
+        const total = placedReading(probe.first, removedDebit(probe.last.removal))
+        const run = await second(total)
+        const newDebit = removedDebit(run.last.removal), added = run.last.removal.pre.added
+        assert.equal(run.first.reasoning, probe.first.reasoning, "premise: the same stored reasoning")
+        assert.ok(total - run.first.remaining - run.first.reasoning < newDebit && newDebit <= total - run.first.remaining,
+            "premise: the route decides the contradiction")
+        t.diagnostic(JSON.stringify({ route, total, first: run.first.delta.pre, newDebit, added, pre: run.last.delta.pre, raw: run.last.delta.raw, result: run.result }))
+        assert.equal(run.last.delta.raw!.pre, newDebit - added, "premise: the raw valuation")
+        assert.equal(run.last.delta.pre, policy ? newDebit - added : -added, policy
+            ? "policy route: the basis omits the stored reasoning credit, so the new debit is within it"
+            : "GPT: the basis spends the stored reasoning credit, so the new debit contradicts it and is withheld")
+    })
+
+for (const [route, model, policy] of ROUTE_ARMS)
+    test(`T-8 consumer (floor composition): a withholding batch's ${route} guard basis spends the pending reasoning credit ${policy ? "as 0" : "as stored"}`, async (t) => {
+        const withhold = async (total?: number) => {
+            const session = await thinkingSession(model, total === undefined ? {} : { total })
+            const h = session.h
+            try {
+                const first = await firstApplication(h, session.ref)
+                await ok(h.prepare("msg_fl"), "prepare")
+                const { frame } = await placeTrigger(h, "msg_fl", 1, 1)
+                assert.equal(h.state().stagedOps.length, 0, "premise: no queue, so the batch is withholding alone")
+                const { floor } = observedFloor(h, "ordinary")
+                const offered = await ok(floor.floor(prepareFloor(h, frame.figure)), "floor")
+                assert.ok(offered.commit, "a withholding batch is offered")
+                assert.equal((await h.reading())!.assistantMessageID, "msg_anchor", "premise: the first application is still pending")
+                const delta = decodeAccountingDelta(offered.commit.delta)!
+                const adjustment = lastOffer(h).find((entry) => entry.name === "commit")!.installation!.adjustment
+                return { first, delta, adjustment }
+            } finally { await h.close() }
+        }
+        // A withholding replaces a pre-reading output: its debit is the old output and its raw saving that debit
+        // less the replacement, so the raw pre is a lower bound of the debit the guard tests.
+        const probe = await withhold()
+        assert.ok(probe.delta.raw!.pre > 0 && probe.delta.raw!.pre === probe.delta.pre, "premise: a healthy positive withholding at 15,000")
+        const total = placedReading(probe.first, probe.delta.raw!.pre)
+        const run = await withhold(total)
+        const raw = run.delta.raw!.pre
+        assert.equal(raw, probe.delta.raw!.pre, "premise: the same withholding")
+        assert.ok(total - run.first.remaining - run.first.reasoning < raw, "premise: on GPT the debit exceeds the basis that spends the reasoning credit")
+        t.diagnostic(JSON.stringify({ route, total, raw, pre: run.delta.pre, adjustment: run.adjustment }))
+        if (policy) {
+            assert.equal(run.delta.pre, raw, "policy route: the composition basis omits the stored reasoning credit, so the withholding is credited")
+            assert.equal(run.adjustment.withheldCredit, false)
+        } else {
+            assert.ok(run.delta.pre <= 0, "GPT: the composition basis spends the stored reasoning credit, so the withholding debit contradicts it and only additions remain")
+            assert.equal(run.adjustment.withheldCredit, true, "the contradiction is marked")
+        }
+    })
+
+/**
+ * The revision-price caller (`priceRevision`) prices a Core-normalized application again: its corrected valuation
+ * becomes the stored delta and arms the HOLD. The scene: a second compress over msg_goal..msg_body whose goal row
+ * Core keeps at acceptance (its keep-only predicate changes between ICM's valuation and Core's commit, as in
+ * host-v2-suspended-retry.test.ts), so ICM settles a correction priced against the reading minus the first
+ * application's pending credit. The reading is placed on the CORRECTED removal (msg_body alone).
+ */
+async function normalizedSecond(model: A3Model, total?: number) {
+    const session = await thinkingSession(model, total === undefined ? {} : { total, usable: Math.floor(total / 2) })
+    const h = session.h
+    try {
+        h.config.protectedUserMessages = false
+        const first = await firstApplication(h, session.ref)
+        const refs = h.state().messageRefs.byRawId, start = refs.get("msg_goal"), end = refs.get("msg_body")
+        assert.ok(start && end, "the range is numbered")
+        const args = { topic: "opening", content: { startId: start, endId: end, summary: SUMMARY } }
+        await ok(h.prepare("msg_stage_n"), "prepare the staging row")
+        const created = (h.core.drive.snapshot().clock + 1) * 100
+        h.append({ id: "msg_stage_n", type: "assistant", agent: "build", model, time: { created, completed: created + 1 },
+            content: [tool("call_stage_n", "staged", "compress", args)], finish: "tool-calls" })
+        const staged = String(await ok(createCompressTool(h.toolContext).execute(args, h.invocation("msg_stage_n", "call_stage_n")), "stage"))
+        assert.equal(h.state().stagedOps.length, 1, staged)
+        // Core's keep-only predicate changes after ICM valued the batch and before Core accepts it.
+        const commit = h.context.commit
+        let normalized = false
+        const writable = h.context as { commit: typeof commit }
+        writable.commit = async (...args: Parameters<typeof commit>) => {
+            if (!normalized && (args[1] as any)?.records?.some((record: any) => record.kind === "omit")) {
+                normalized = true
+                const goal = h.core.drive.snapshot().rows.find((row: any) => row.message.id === "msg_goal")!
+                Object.assign(goal.message, { metadata: { source: "goal", goalID: "current-keeper" } })
+            }
+            return commit(...args)
+        }
+        const result = String(await ok(h.execute("_n"), "execute"))
+        writable.commit = commit
+        assert.ok(normalized, "the application's batch reached Core")
+        const view = await h.core.domain.view(h.sid, { presented: false })
+        const original = [...view.commits].reverse().find((entry) => (entry.delta as AccountingDelta | undefined)?.raw)!
+        const correction = view.commits.find((entry) => (entry.delta as any)?.correctsRevision === original.revision)
+        assert.ok(original.normalized?.length, `Core normalized the batch: ${JSON.stringify(original.normalized)}`)
+        assert.ok(correction, "ICM settled the normalization with a correction")
+        const corrected = decodeAccountingDelta((correction.delta as any).value)!
+        assert.equal((await h.reading())!.assistantMessageID, "msg_anchor", "premise: the first application is still pending")
+        return { first, result, original: decodeAccountingDelta(original.delta)!, corrected,
+            removal: corrected.scopes!.find((scope) => scope.removal)!.removal!, D: h.state().contextAwareness.lastTokenCount }
+    } finally { await h.close() }
+}
+
+for (const [route, model, policy] of ROUTE_ARMS)
+    test(`T-8 consumer (revision price): a normalized application's ${route} correction spends the pending reasoning credit ${policy ? "as 0" : "as stored"}`, async (t) => {
+        const probe = await normalizedSecond(model)
+        assert.equal(probe.removal.pre.removed.reasoning, 0)
+        const total = placedReading(probe.first, removedDebit(probe.removal))
+        const run = await normalizedSecond(model, total)
+        const newDebit = removedDebit(run.removal), added = run.removal.pre.added
+        assert.equal(run.first.reasoning, probe.first.reasoning, "premise: the same stored reasoning")
+        assert.ok(total - run.first.remaining - run.first.reasoning < newDebit && newDebit <= total - run.first.remaining,
+            "premise: the route decides the corrected valuation's contradiction")
+        t.diagnostic(JSON.stringify({ route, total, newDebit, added, original: { pre: run.original.pre, raw: run.original.raw },
+            corrected: { pre: run.corrected.pre, raw: run.corrected.raw }, D: run.D, result: run.result }))
+        assert.equal(run.corrected.raw!.pre, newDebit - added, "premise: the corrected raw valuation")
+        assert.equal(run.corrected.pre, policy ? newDebit - added : -added, policy
+            ? "policy route: the correction's basis omits the stored reasoning credit"
+            : "GPT: the correction's basis spends the stored reasoning credit, so its debit contradicts it")
     })
 
 // ---------------------------------------------------------------------------------------------------------------

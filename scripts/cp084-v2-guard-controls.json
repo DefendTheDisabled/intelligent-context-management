@@ -141,5 +141,82 @@
     ],
     "pattern": "unknown|^T-9 |^T-8 \\(a\\)",
     "expect": "killed"
+  },
+  {
+    "id": "CP084v2-review-credit-route-revision-price",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "enrollmentReading(facts, reading) ? \"current\" : \"historical\", resolveRemovalRoute(policy(slot), before)).pre",
+    "to": "enrollmentReading(facts, reading) ? \"current\" : \"historical\", undefined).pre",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-8 consumer \\(revision price\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-review-credit-route-kernel",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "state.overflowBoundEffects.transaction?.base ?? undefined, undefined, undefined, resolveRemovalRoute(state, view.messages))",
+    "to": "state.overflowBoundEffects.transaction?.base ?? undefined, undefined, undefined, undefined)",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-8 consumer \\(kernel\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-review-credit-route-installation",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "resolveRemovalRoute(projected, after.messages))",
+    "to": "undefined)",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-8 consumer \\(installation\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-review-credit-route-value",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "undefined, undefined, undefined, undefined, resolveRemovalRoute(policy(slot), beforeView.messages)).pre",
+    "to": "undefined, undefined, undefined, undefined, undefined).pre",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-8 consumer \\(value\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-review-credit-route-floor",
+    "file": "lib/host/v2/floor.ts",
+    "from": "undefined, undefined, undefined, undefined, resolveRemovalRoute(local, view.messages)).pre",
+    "to": "undefined, undefined, undefined, undefined, undefined).pre",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-8 consumer \\(floor composition\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-review-counts-only-zero-truthiness",
+    "file": "lib/host/v2/floor.ts",
+    "from": "if (observed !== undefined) return observed",
+    "to": "if (observed) return observed",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-3b counts-only consumer",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-review-counts-only-negative-clamped",
+    "file": "lib/host/v2/floor.ts",
+    "from": "if (observed !== undefined) return observed",
+    "to": "if (observed !== undefined) return Math.max(0, observed)",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-3b counts-only consumer",
+    "expect": "killed"
   }
 ]
