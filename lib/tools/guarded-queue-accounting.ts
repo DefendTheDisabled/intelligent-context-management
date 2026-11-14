@@ -22,6 +22,7 @@ import {
     type RemovalScope,
     type ScopedRemovalAccounting,
 } from "../accounting/removal-guard"
+import { omitsReasoningCredit, resolveRemovalRoute } from "../accounting/reasoning-credit"
 
 /** Attach typed effects to the application while preserving every nominal local figure.
  * Source-message attribution replaces the old whole-intent boolean for straddling compresses.
@@ -234,7 +235,10 @@ export function guardQueueApplication(
     // Test pre-anchor removal against the reconstructed held occupancy while
     // preserving the unclamped offset and the same tail in the count arithmetic.
     const preRemovalBasis = held ? base + growth : base
-    const adjustment = guardRemovalApplication(base, growth, accounting, growth, preRemovalBasis)
+    // CP-ctx-084 C-3: no reasoning removal credit on Anthropic-family or unknown routes.
+    const adjustment = guardRemovalApplication(base, growth, accounting, growth, preRemovalBasis, {
+        creditReasoning: !omitsReasoningCredit(resolveRemovalRoute(state, messages)),
+    })
     // The guard changes only contradictory occupancy; normal local before/after estimates
     // and their lifetime statistics retain the incumbent convention, as §7.2 requires.
     return { ...effects, removalAccounting: accounting, removalGuard: adjustment }

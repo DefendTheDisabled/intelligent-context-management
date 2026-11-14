@@ -349,6 +349,21 @@ const byteLength = (text: string): number => (text ? Buffer.byteLength(text, "ut
  */
 export { GPT_GENERATION_CLASS_PATTERN }
 
+/**
+ * CP-ctx-084 C-1 - THE ANTHROPIC-FAMILY ROUTE TEST, extracted from `resolveOverflowTokenCounter`'s Claude arm
+ * so the counter and the removal-credit policy (`lib/accounting/reasoning-credit.ts`) share one rule: a
+ * model ID matching `claude|opus|sonnet|haiku|fable`, or a provider ID containing `anthropic`, after the GPT
+ * check, which therefore takes precedence here too (a GPT-named model on an `anthropic`-named proxy is not
+ * Anthropic). Same trimming and case handling as the counter. A heuristic over route names, not proof of an
+ * arbitrary gateway's backend.
+ */
+export function isAnthropicFamilyRoute(route: { providerId?: string; modelId?: string }): boolean {
+    const model = (route.modelId ?? "").toLowerCase().trim()
+    const provider = (route.providerId ?? "").toLowerCase().trim()
+    if (GPT_GENERATION_CLASS_PATTERN.test(model)) return false
+    return /claude|opus|sonnet|haiku|fable/.test(model) || provider.includes("anthropic")
+}
+
 export function resolveOverflowTokenCounter(params: {
     providerId?: string
     modelId?: string
@@ -368,7 +383,6 @@ export function resolveOverflowTokenCounter(params: {
             ? rawFactor
             : DEFAULT_ANTHROPIC_TOKEN_FACTOR
     const model = (params.modelId ?? "").toLowerCase().trim()
-    const provider = (params.providerId ?? "").toLowerCase().trim()
 
     if (model === "") {
         return { count: countTokens, countBatch: estimateTokensBatch, kind: "claude2" }
@@ -380,7 +394,7 @@ export function resolveOverflowTokenCounter(params: {
             kind: "o200k",
         }
     }
-    if (/claude|opus|sonnet|haiku|fable/.test(model) || provider.includes("anthropic")) {
+    if (isAnthropicFamilyRoute(params)) {
         return {
             count: (text) => Math.ceil(countTokens(text) * factor),
             countBatch: (texts) => Math.ceil(estimateTokensBatch(texts) * factor),

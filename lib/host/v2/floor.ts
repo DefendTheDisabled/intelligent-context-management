@@ -37,6 +37,7 @@ import { creditAfterReading, decodeAccountingDelta, readingCount, sameAccounting
 import { markedRestoration } from "./restoration-pricing"
 import { IcmV2Superseded } from "./superseded"
 import { replyRoomCeiling, servingRouteIdentity } from "../../shared-utils"
+import { omitsReasoningCredit, resolveRemovalRoute } from "../../accounting/reasoning-credit"
 import { applicationPartition, applicationPrice, priceApplicationChange } from "./application-accounting"
 import { encodeIcmV2StateForSession, assertIcmReady, awaitIcmApplication, icmApplicationRunning, beginIcmApplication, settleIcmV2Normalization, icmApplication, commitIcmV2StateRebased, ICM_HOOK_WAIT_SHARE, IcmV2ReadinessDeclined } from "./state-commit"
 import { decodeIcmV2State, type IcmV2State } from "./state"
@@ -572,7 +573,18 @@ export function createIcmV2Floor(options: Accounting & {
             })
             const initial = tier0 ? decodeAccountingDelta(valued!.delta, recovery.kind)! : undefined
             const afterFigure = scopes.get(recovery.kind)!.figure
-            const relief = !tier0 ? 0 : unknown ? initial?.raw?.total ?? initial?.total ?? 0 :
+            // CP-ctx-084 C-5: with no projection, the counts-only selection spends the recovery counter's observed
+            // relief for the first pricing cut: the guard's credited relief where the reasoning-credit policy holds,
+            // the raw total elsewhere (both from the same priceApplicationChange call). A policy-on valuation that
+            // emits none is a wiring defect, never permission to spend the raw total. Signs are kept as given.
+            const countsOnlyRelief = () => {
+                const observed = scopes.get(recovery.kind)!.relief
+                if (observed !== undefined) return observed
+                if (omitsReasoningCredit(resolveRemovalRoute(local, view.messages)))
+                    throw new Error("ICM floor valuation emitted no counts-only relief under the reasoning-credit policy")
+                return initial?.raw?.total ?? initial?.total ?? 0
+            }
+            const relief = !tier0 ? 0 : unknown ? countsOnlyRelief() :
                 data.figure !== undefined && afterFigure !== undefined ? data.figure - afterFigure : 0
             const selectionNeed = Math.max(0, need - relief)
             const selected = selectCandidates(replacements.map((r) => r.candidate), selectionNeed, config.contextAwareness.overflowProtection)
@@ -584,7 +596,8 @@ export function createIcmV2Floor(options: Accounting & {
             const chosen = replacements.filter((r) => selected.includes(r.candidate)), after = replaceIn(view, chosen)
             if (!tier0 && !chosen.length) return
             const composed = counters.map((counter) => composition(local, quotes.get(counter.kind)!, scopes.get(counter.kind)!, after,
-                data.reading, data.reading ? readingCount(data.reading) - creditAfterReading(slot.accounting!, data.reading, counter.kind).pre : null,
+                data.reading, data.reading ? readingCount(data.reading) - creditAfterReading(slot.accounting!, data.reading, counter.kind,
+                    undefined, undefined, undefined, undefined, resolveRemovalRoute(local, view.messages)).pre : null,
                 tier0 ? decodeAccountingDelta(valued!.delta, counter.kind)! : undefined, () => 100 - (clock() - start) > 0,
                 pricing.get(counter.kind)))
             const deltas = composed.map((value) => value.delta)

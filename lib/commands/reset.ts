@@ -42,6 +42,8 @@ import {
     type ResetIneligibilityCode,
 } from "../state/reset-eligibility"
 import { snapshotPersistedSessionState } from "../state/persistence"
+import { omitsReasoningCredit, omittedPlanReasoning, resolveRemovalRoute } from "../accounting/reasoning-credit"
+import { countedQueueTotal } from "../tools/queue-result"
 
 export interface ResetContext {
     client: any
@@ -110,9 +112,17 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
             // text, which §13.1 snapshot-pins. Improving it is a CP revision to propose, not a
             // deviation to make silently.
             const ops = eligibility.queueOpCount ?? 0
+            // CP-ctx-084 C-8: where the removal-credit policy holds, the displayed planned delta is the composed
+            // (counted) queue total less the compress reasoning ICM will not credit. Elsewhere the display is
+            // unchanged. The log below keeps the raw value either way.
+            const route = resolveRemovalRoute(state, ctx.messages)
+            const displayedDelta =
+                eligibility.queuePlannedDelta !== undefined && omitsReasoningCredit(route)
+                    ? countedQueueTotal(state, ctx.messages) - omittedPlanReasoning(state.stagedOps, route)
+                    : eligibility.queuePlannedDelta
             const message =
                 eligibility.queuePlannedDelta !== undefined
-                    ? `icm-cmd reset unavailable: the management queue holds ${ops} staged operation(s) (planned delta ~${eligibility.queuePlannedDelta}). Execute it or use icm-cmd queue-clear; reset made no changes.`
+                    ? `icm-cmd reset unavailable: the management queue holds ${ops} staged operation(s) (planned delta ~${displayedDelta}). Execute it or use icm-cmd queue-clear; reset made no changes.`
                     : `icm-cmd reset unavailable: the management queue holds ${ops} staged operation(s); planned effect not fully estimable. Execute it or use icm-cmd queue-clear; reset made no changes.`
             logger.info("reset rejected — staged queue not empty", {
                 opCount: ops,

@@ -48,6 +48,12 @@ export function addRemoval(a: RemovalComponents, b: RemovalComponents): RemovalC
     }
 }
 
+/** CP-ctx-084 C-2. `creditReasoning: false` is the removal-credit policy for Anthropic-family and unknown
+ * routes (`omitsReasoningCredit`): removed reasoning earns no debit in either scope from the start. */
+export interface RemovalGuardOptions {
+    readonly creditReasoning?: boolean
+}
+
 /** Additions cannot justify a removal: they did not contribute to its basis. */
 export function guardRemovalApplication(
     base: number,
@@ -55,9 +61,16 @@ export function guardRemovalApplication(
     accounting: ScopedRemovalAccounting,
     postRemovalBasis = growth,
     preRemovalBasis = base,
+    options?: RemovalGuardOptions,
 ): RemovalAdjustment {
+    // CP-ctx-084: where the policy withholds reasoning credit, the contradiction test runs on the remaining
+    // debit, and `withheldCredit`/`degraded` report only a contradiction in that remaining debit - never the
+    // policy omission itself. The default (`true`) is byte-identical to the CP-ctx-065 guard.
+    const creditReasoning = options?.creditReasoning ?? true
     const scopedDebit = (scope: RemovalScope, reasoning: boolean) =>
-        scope.removed.ordinary + scope.removed.framing + (reasoning ? scope.removed.reasoning : 0)
+        scope.removed.ordinary +
+        scope.removed.framing +
+        (reasoning && creditReasoning ? scope.removed.reasoning : 0)
     const contradictory = (reasoning: boolean) =>
         scopedDebit(accounting.pre, reasoning) > preRemovalBasis ||
         scopedDebit(accounting.post, reasoning) > Math.max(0, postRemovalBasis) ||
@@ -69,9 +82,12 @@ export function guardRemovalApplication(
                 base + growth)
     const contradicted = contradictory(true)
     const omitReasoning =
-        contradicted &&
-        (accounting.pre.removed.reasoning > 0 || accounting.post.removed.reasoning > 0)
-    const degraded = contradicted && (!omitReasoning || contradictory(false))
+        !creditReasoning ||
+        (contradicted &&
+            (accounting.pre.removed.reasoning > 0 || accounting.post.removed.reasoning > 0))
+    const degraded = creditReasoning
+        ? contradicted && (!omitReasoning || contradictory(false))
+        : contradicted
     const debit = (scope: RemovalScope) =>
         degraded
             ? 0

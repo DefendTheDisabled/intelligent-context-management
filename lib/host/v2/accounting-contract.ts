@@ -78,6 +78,10 @@ export interface ApplicationCountingObservation {
     readonly view: CountingView
     readonly restoration: AccountingRequest["restoration"]
     readonly delta: AccountingDelta & { readonly counter: string }
+    /** CP-ctx-084 C-5, in memory only: the relief a counts-only floor spends for this counter's first pricing cut.
+     * Where the removal-credit policy holds it is the guard's own credited relief (`preDelta + postDelta`);
+     * elsewhere the raw total. A zero or negative value keeps its sign. */
+    readonly relief?: number
 }
 export type ValueIcmApplication = (
     input: RecordApplicationValuation,
