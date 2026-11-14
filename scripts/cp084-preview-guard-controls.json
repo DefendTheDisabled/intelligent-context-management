@@ -46,7 +46,7 @@
   },
   {
     "id": "CP084-T11-helper-off-route",
-    "file": "lib/accounting/reasoning-credit.ts",
+    "file": "lib/messages/reasoning-credit.ts",
     "from": "if (!omitsReasoningCredit(route)) return 0",
     "to": "if (false) return 0",
     "tests": ["tests/claude-reasoning-preview.test.ts"],

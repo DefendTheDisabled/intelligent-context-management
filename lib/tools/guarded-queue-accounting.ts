@@ -22,7 +22,7 @@ import {
     type RemovalScope,
     type ScopedRemovalAccounting,
 } from "../accounting/removal-guard"
-import { omitsReasoningCredit, resolveRemovalRoute } from "../accounting/reasoning-credit"
+import { omitsReasoningCredit, resolveRemovalRoute } from "../messages/reasoning-credit"
 
 /** Attach typed effects to the application while preserving every nominal local figure.
  * Source-message attribution replaces the old whole-intent boolean for straddling compresses.

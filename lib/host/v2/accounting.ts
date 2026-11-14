@@ -12,7 +12,7 @@ import { activeOrdinaryCounter, prepareOrdinaryDependencies, epochBodyDescriptor
 import { createReadingProvenanceHandler, observeReadingCurrency } from "../../state/reading-provenance"
 import { createMissLedger, type RowSource } from "./row-index"
 import { GUARDED_STRUCTURE_REVISION, guardRemovalApplication, type RemovalAdjustment } from "../../accounting/removal-guard"
-import { resolveRemovalRoute } from "../../accounting/reasoning-credit"
+import { resolveRemovalRoute } from "../../messages/reasoning-credit"
 import { armPostManagementBaseline, estimatePostAnchorGrowth, isAtOrBeforeAnchor } from "../../state/post-management-baseline"
 import { prepareApplicationBaseline } from "../../tools/guarded-queue-accounting"
 import { cloneStateForValuation, ProjectionValuationError } from "../../tools/projection-queue-valuation"

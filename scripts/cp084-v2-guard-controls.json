@@ -133,7 +133,7 @@
   },
   {
     "id": "CP084v2-policy-anthropic-test",
-    "file": "lib/accounting/reasoning-credit.ts",
+    "file": "lib/messages/reasoning-credit.ts",
     "from": "return !route || isAnthropicFamilyRoute({ providerId: route.providerID, modelId: route.modelID })",
     "to": "return !!route && isAnthropicFamilyRoute({ providerId: route.providerID, modelId: route.modelID })",
     "tests": [

@@ -1,5 +1,5 @@
 import { replayedReasoningTokens, selectReplayedRequestModel } from "../messages/replayed-reasoning"
-import { omitsReasoningCredit } from "../accounting/reasoning-credit"
+import { omitsReasoningCredit } from "../messages/reasoning-credit"
 import type { OverflowProjectionTransaction, SessionState, WithParts } from "../state/types"
 import type { OverflowTokenCounter } from "../token-utils"
 import { tryCountBatch } from "../messages/overflow-currency"

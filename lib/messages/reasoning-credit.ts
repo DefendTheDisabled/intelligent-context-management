@@ -14,7 +14,7 @@
  * omitted.
  */
 import type { SessionState, StagedOperation, WithParts } from "../state/types"
-import { selectReplayedRequestModel, type ReplayedRequestModel } from "../messages/replayed-reasoning"
+import { selectReplayedRequestModel, type ReplayedRequestModel } from "./replayed-reasoning"
 import { isAnthropicFamilyRoute } from "../token-utils"
 
 /** The route a removal is valued for; `null` is an unknown route. */

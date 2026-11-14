@@ -42,7 +42,7 @@ import {
     type ResetIneligibilityCode,
 } from "../state/reset-eligibility"
 import { snapshotPersistedSessionState } from "../state/persistence"
-import { omitsReasoningCredit, omittedPlanReasoning, resolveRemovalRoute } from "../accounting/reasoning-credit"
+import { omitsReasoningCredit, omittedPlanReasoning, resolveRemovalRoute } from "../messages/reasoning-credit"
 import { countedQueueTotal } from "../tools/queue-result"
 
 export interface ResetContext {

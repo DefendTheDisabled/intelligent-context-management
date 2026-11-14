@@ -19,7 +19,7 @@
   },
   {
     "id": "CP084-T2-predicate-diverges-from-the-counter",
-    "file": "lib/accounting/reasoning-credit.ts",
+    "file": "lib/messages/reasoning-credit.ts",
     "from": "return !route || isAnthropicFamilyRoute({ providerId: route.providerID, modelId: route.modelID })",
     "to": "return !route || route.providerID === \"anthropic\"",
     "tests": ["tests/claude-reasoning-removal-credit.test.ts"],
@@ -37,7 +37,7 @@
   },
   {
     "id": "CP084-T4-policy-applied-off-route",
-    "file": "lib/accounting/reasoning-credit.ts",
+    "file": "lib/messages/reasoning-credit.ts",
     "from": "return !route || isAnthropicFamilyRoute({ providerId: route.providerID, modelId: route.modelID })",
     "to": "return true",
     "tests": ["tests/claude-reasoning-removal-credit.test.ts"],

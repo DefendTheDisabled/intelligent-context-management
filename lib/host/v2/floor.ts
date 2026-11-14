@@ -37,7 +37,7 @@ import { creditAfterReading, decodeAccountingDelta, readingCount, sameAccounting
 import { markedRestoration } from "./restoration-pricing"
 import { IcmV2Superseded } from "./superseded"
 import { replyRoomCeiling, servingRouteIdentity } from "../../shared-utils"
-import { omitsReasoningCredit, resolveRemovalRoute } from "../../accounting/reasoning-credit"
+import { omitsReasoningCredit, resolveRemovalRoute } from "../../messages/reasoning-credit"
 import { applicationPartition, applicationPrice, priceApplicationChange } from "./application-accounting"
 import { encodeIcmV2StateForSession, assertIcmReady, awaitIcmApplication, icmApplicationRunning, beginIcmApplication, settleIcmV2Normalization, icmApplication, commitIcmV2StateRebased, ICM_HOOK_WAIT_SHARE, IcmV2ReadinessDeclined } from "./state-commit"
 import { decodeIcmV2State, type IcmV2State } from "./state"

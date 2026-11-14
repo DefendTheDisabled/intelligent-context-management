@@ -45,7 +45,7 @@ import { isSummaryCompaction } from "../host/v2/source"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 import { replaysEncrypted, replayedReasoning, reasoningAmountTokens, selectReplayedRequestModel } from "../messages/replayed-reasoning"
 import type { ReplayedReasoning, ReplayedRequestModel } from "../messages/replayed-reasoning"
-import { omitsReasoningCredit, resolveRemovalRoute } from "../accounting/reasoning-credit"
+import { omitsReasoningCredit, resolveRemovalRoute } from "../messages/reasoning-credit"
 import {
     invocationCallId,
     isBlockPrune,

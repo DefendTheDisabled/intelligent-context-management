@@ -16,7 +16,7 @@ import {
     type ScopedRemovalAccounting,
 } from "../lib/accounting/removal-guard.js"
 import { isAnthropicFamilyRoute, resolveOverflowTokenCounter } from "../lib/token-utils.js"
-import { omitsReasoningCredit, resolveRemovalRoute, type RemovalRoute } from "../lib/accounting/reasoning-credit.js"
+import { omitsReasoningCredit, resolveRemovalRoute, type RemovalRoute } from "../lib/messages/reasoning-credit.js"
 import { MODEL_REGISTRATIONS, ROUTE_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
 import { collectRemovedMass, priceRemovedMass } from "../lib/tools/compress.js"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"

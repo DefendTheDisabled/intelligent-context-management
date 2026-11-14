@@ -18,7 +18,7 @@ import { getCapacityFigure } from "../state/context-count"
 import { formatManagedItemsList, formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { parseCompoundRef } from "../messages/utils"
 import { resolvePreserveParents } from "../state/preserve-parent-resolver"
-import { omittedPlanReasoning, resolveRemovalRoute } from "../accounting/reasoning-credit"
+import { omittedPlanReasoning, resolveRemovalRoute } from "../messages/reasoning-credit"
 
 export interface QueueResultTarget {
     ref: string

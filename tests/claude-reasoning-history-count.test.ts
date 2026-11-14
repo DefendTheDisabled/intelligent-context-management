@@ -114,9 +114,10 @@ test("T-7 premise: the serving route is one where CP-ctx-084's removal-credit po
     const { messages, sources } = history()
     const { policy } = await fullView(messages, sources)
     assert.deepEqual(policy.requestContext.servingModel, { providerID: "anthropic", modelID: "claude-opus-5" })
-    // Optional: CP-ctx-084's own predicate, absent at the pre-change commit this file was also run on.
-    const credit = await import("../lib/accounting/reasoning-credit").catch(() => null)
-    if (credit) assert.equal(credit.omitsReasoningCredit(policy.requestContext.servingModel), true)
+    // CP-ctx-084's own predicate. (When this file was also run at the pre-change base, where the module is absent,
+    // this check was skipped there; on the candidate it is required, so a moved or missing module fails here.)
+    const credit = await import("../lib/messages/reasoning-credit")
+    assert.equal(credit.omitsReasoningCredit(policy.requestContext.servingModel), true)
 })
 
 test("T-7: the full-view count of a history with earlier Claude reasoning equals the fixed pre-change expectation", async () => {

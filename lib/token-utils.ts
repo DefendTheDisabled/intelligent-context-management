@@ -351,7 +351,7 @@ export { GPT_GENERATION_CLASS_PATTERN }
 
 /**
  * CP-ctx-084 C-1 - THE ANTHROPIC-FAMILY ROUTE TEST, extracted from `resolveOverflowTokenCounter`'s Claude arm
- * so the counter and the removal-credit policy (`lib/accounting/reasoning-credit.ts`) share one rule: a
+ * so the counter and the removal-credit policy (`lib/messages/reasoning-credit.ts`) share one rule: a
  * model ID matching `claude|opus|sonnet|haiku|fable`, or a provider ID containing `anthropic`, after the GPT
  * check, which therefore takes precedence here too (a GPT-named model on an `anthropic`-named proxy is not
  * Anthropic). Same trimming and case handling as the counter. A heuristic over route names, not proof of an
