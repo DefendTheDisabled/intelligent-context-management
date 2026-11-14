@@ -366,24 +366,49 @@ describe("CP065 §7.2 — scoped guard, including the three worked examples", ()
     })
 })
 
-async function guardedFixture(ordinaryToo = false) {
+/**
+ * The impossible-reasoning-removal story. `route` decides where it runs (CP-ctx-084):
+ * - "claude": the injected Opus alias identity, which is an Anthropic-family route. There CP-ctx-084 credits
+ *   NO removed reasoning, so a 500,000-token visible reasoning removal cannot contradict the count: the policy
+ *   alone sets no guard mark (T-1).
+ * - "credit": the neutral non-Anthropic test route, where reasoning removal is still credited. The same
+ *   impossible credit comes from one replayed encrypted reasoning part (per-message floor(0.8 R) = 500,000),
+ *   so CP065's reasoning-contradiction pipeline (qualifier, held figure, pending correction) keeps its
+ *   coverage on the routes where it still exists.
+ */
+async function guardedFixture(ordinaryToo = false, route: "claude" | "credit" = "claude") {
+    if (route === "credit" && ordinaryToo) throw new Error("fixture: the ordinary contradiction is the Claude-counter story")
     const modern = await injectedModernRegistry({
         primitive: (text) =>
             (text.includes("BIG-REASONING") ? 500_000 : 0) +
             (ordinaryToo && text.includes("removable first message") ? 500_000 : 0) +
             LEGACY_BODY_COUNTER.count(text),
     })
-    const f = productionFixture({
-        identity: INJECTED_OPUS_ALIAS_IDENTITY,
-        ordinaryCounters: modern.registry,
-    })
+    const f =
+        route === "claude"
+            ? productionFixture({
+                  identity: INJECTED_OPUS_ALIAS_IDENTITY,
+                  ordinaryCounters: modern.registry,
+              })
+            : productionFixture()
     const r = f.raw.find((m) => m.info.id === "R1")!
-    r.parts.push({
-        id: "reason",
-        type: "reasoning",
-        text: "BIG-REASONING",
-        metadata: { anthropic: { signature: "NEVER-TOKENIZE-SIGNATURE" } },
-    } as any)
+    if (route === "claude")
+        r.parts.push({
+            id: "reason",
+            type: "reasoning",
+            text: "BIG-REASONING",
+            metadata: { anthropic: { signature: "NEVER-TOKENIZE-SIGNATURE" } },
+        } as any)
+    else
+        r.parts.push(
+            {
+                id: "reason",
+                type: "reasoning",
+                text: "",
+                metadata: { openai: { reasoningEncryptedContent: "NEVER-TOKENIZE-ENCRYPTED" } },
+            } as any,
+            { id: "finish", type: "step-finish", tokens: { reasoning: 625_000 } } as any,
+        )
     ;(f.raw.at(-1)!.info as any).tokens.input = 399_999
     f.accept("execute-author")
     f.state.modelInputLimit = f.state.modelContextLimit = 1_000_000
@@ -415,7 +440,7 @@ describe("CP065 accounting producer → bind → persist → install → fresh r
         )
         assert.equal(f.state.overflowBoundEffects!.transaction!.requiresPValuation, false)
     })
-    it("selected counters see visible reasoning but never signature or encrypted metadata; cross-model reasoning is ordinary", async () => {
+    it("selected counters see visible reasoning but never signature or encrypted metadata; cross-model reasoning is ordinary off Anthropic-family routes (CP-ctx-084 C-6)", async () => {
         const seen: string[] = []
         const modern = await injectedModernRegistry({
             primitive: (text) => {
@@ -451,9 +476,20 @@ describe("CP065 accounting producer → bind → persist → install → fresh r
             ),
         )
         Object.assign(r.info, { modelID: "other-model" })
+        // CP-ctx-084 C-6: on this Anthropic-family route converted reasoning is still REASONING (it earns no
+        // removal credit, so classifying it as ordinary would re-credit it). Visible text only: no replayed
+        // per-message floor for a converted message.
         const converted = computeLiveRemoved(f.state, f.config, f.raw, ["R1"], [])!
-        assert.equal(converted.removedComponents.reasoning, 0)
+        assert.ok(converted.removedComponents.reasoning > 0)
+        assert.ok(converted.removedComponents.reasoning < estimate.removedComponents.reasoning)
         assert.ok(converted.removedComponents.ordinary > 0)
+        // CONTROL, the original rule: where the policy does not hold (the request model is a GPT route),
+        // cross-model reasoning is ordinary, as before CP-ctx-084.
+        for (const m of f.raw.filter((m) => m.info.role === "user"))
+            Object.assign(m.info, { model: { providerID: "openai", modelID: "gpt-6.1-sol" } })
+        const offPolicy = computeLiveRemoved(f.state, f.config, f.raw, ["R1"], [])!
+        assert.equal(offPolicy.removedComponents.reasoning, 0)
+        assert.ok(offPolicy.removedComponents.ordinary > 0)
     })
     it("a required counter failure refuses execution and retains the entire queue", async () => {
         let fail = false
@@ -533,8 +569,26 @@ describe("CP065 accounting producer → bind → persist → install → fresh r
             op.removedComponents!.reasoning,
         )
     })
-    it("carries typed visible reasoning; persists the SAME guarded figure and gives the exact qualifier", async () => {
+    it("Anthropic route (CP-ctx-084): carries typed visible reasoning, credits none of it, and needs no qualifier or guard mark", async () => {
         const f = await guardedFixture()
+        const staged = f.state.stagedOps[0]
+        assert.equal(staged.tool, "compress")
+        // The staged components stay raw (statistics and logs); only the debit omits reasoning.
+        assert.ok(staged.removedComponents!.reasoning >= 500_000)
+        const removed = staged.removedComponents!
+        assert.equal(removed.ordinary + removed.reasoning + removed.framing, staged.liveRemoved)
+        const result = String(await f.execute())
+        assert.ok(!result.includes(REMOVAL_GUARD_QUALIFIER), "the policy alone is not a contradiction")
+        const figure = f.state.contextAwareness.lastTokenCount!
+        assert.ok(figure > 390_000 && figure < 400_000, "only ordinary and framing are credited")
+        assert.equal(f.state.contextAwareness.postManagementBaseline!.removalGuard, undefined)
+        assert.equal(f.state.contextCountBasis!.degradation?.status ?? null, null)
+        const saved = await loadSessionState(f.state.sessionId!, f.logger, f.raw)
+        assert.ok(saved)
+        assert.equal(savedBaseline(saved).baselineCount, figure)
+    })
+    it("non-Anthropic route: carries typed reasoning; persists the SAME guarded figure and gives the exact qualifier", async () => {
+        const f = await guardedFixture(false, "credit")
         const staged = f.state.stagedOps[0]
         assert.equal(staged.tool, "compress")
         assert.ok(staged.removedComponents!.reasoning >= 500_000)
@@ -569,17 +623,44 @@ describe("CP065 accounting producer → bind → persist → install → fresh r
         assert.equal(resumed.contextAwareness.postManagementBaseline!.removalGuard, undefined)
         assert.equal(resumed.contextCountBasis!.degradation, null)
     })
+    // Anthropic route (CP-ctx-084): no guard is pending, so the next genuine reading is ordinary. A higher one
+    // accumulates as any coherent application's does; a lower one does not.
     for (const count of [420_000, 300_000])
-        it(`genuine ${count} reading replaces the guard without false accumulation`, async () => {
+        it(`Anthropic route (CP-ctx-084): a genuine ${count} reading replaces an unguarded figure as an ordinary reading`, async () => {
             const f = await guardedFixture()
             await f.execute()
             const previousCounter = f.state.accumulationCounter
+            const figure = f.state.contextAwareness.lastTokenCount!
+            assert.equal(f.state.contextAwareness.postManagementBaseline!.removalGuard, undefined)
             const fresh = message("zz-fresh", 11, [
                 { id: "fresh-text", type: "text", text: "after application" },
             ])
             Object.assign(fresh.info, {
                 providerID: INJECTED_OPUS_ALIAS_IDENTITY.providerId,
                 modelID: INJECTED_OPUS_ALIAS_IDENTITY.modelId,
+                sessionID: f.state.sessionId,
+                tokens: { input: count - 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+            })
+            f.raw.push(fresh)
+            await f.own("zz-fresh")
+            updateContextUsage(f.state, f.config, f.logger, f.raw, new Set(), false)
+            assert.equal(f.state.contextAwareness.lastTokenCount, count)
+            assert.equal(f.state.contextAwareness.postManagementBaseline, null)
+            assert.equal(f.state.accumulationCounter, previousCounter + Math.max(0, count - figure))
+            assert.equal(f.state.contextCountBasis!.degradation, null)
+        })
+    for (const count of [420_000, 300_000])
+        it(`non-Anthropic route: genuine ${count} reading replaces the guard without false accumulation`, async () => {
+            const f = await guardedFixture(false, "credit")
+            await f.execute()
+            const previousCounter = f.state.accumulationCounter
+            const author = f.raw.find((m) => m.info.id === "execute-author")!.info as any
+            const fresh = message("zz-fresh", 11, [
+                { id: "fresh-text", type: "text", text: "after application" },
+            ])
+            Object.assign(fresh.info, {
+                providerID: author.providerID,
+                modelID: author.modelID,
                 sessionID: f.state.sessionId,
                 tokens: { input: count - 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
             })
@@ -848,8 +929,11 @@ describe("CP065 audit repairs — qualified basis, tail and continued correction
     // host-v2-floor "real v1 T0 + withholding ..." (figure = 10000 - delta.pre) and "C9 real
     // stage/commit/install then floor install saves token anchors across growth and restart".
     for (const degraded of [false, true]) {
+        // Nondegraded: CP065's reasoning contradiction, on the non-Anthropic route where it still exists
+        // (CP-ctx-084 credits no reasoning on Anthropic routes). Degraded: the ordinary contradiction, which
+        // CP-ctx-084 keeps marking on the Claude route (T-1).
         it(`guarded A then coherent B retains the pending ${degraded ? "degraded" : "nondegraded"} correction, without B's qualifier`, async () => {
-            const f = await guardedFixture(degraded)
+            const f = await guardedFixture(degraded, degraded ? "claude" : "credit")
             await f.execute()
             await f.body("prune", "keepAA")
             assert.equal(preparedGuard(f).withheldCredit, false)
