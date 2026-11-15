@@ -17,6 +17,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { loadA3V1 } from "./host-v2-a3-v1"
+import { v1PhaseOracle } from "./v1-phase-oracle"
 import { createA3Fixture, initialInputs, v1Input, usage, tool } from "./host-v2-a3-phaseb-fixture"
 
 type Carrier = "allow" | "refuse"
@@ -38,10 +39,9 @@ interface Run {
 }
 
 async function pinned(carrier: Carrier, enabled: boolean): Promise<Run> {
-    const root = process.env.ICM_V1_PHASE_ORACLE
-    assert.equal(root?.replaceAll("\\", "/").replace(/\/$/, ""),
-        "C:/ai-work/DTD/context-management/intelligent-context-management", "explicit untouched oracle required")
-    const oracle = await loadA3V1(root!)
+    // The configured pinned oracle (tests/v1-phase-oracle.ts), proved untouched by loadA3V1.
+    const root = v1PhaseOracle()
+    const oracle = await loadA3V1(root)
     const inputs: any[] = initialInputs()
     inputs[3] = { ...inputs[3], tokens: usage(70000) }
     const encode = (input: any) => {

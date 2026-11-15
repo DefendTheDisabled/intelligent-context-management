@@ -1,4 +1,5 @@
 import { replayedReasoningTokens, selectReplayedRequestModel } from "../messages/replayed-reasoning"
+import { omitsReasoningCredit } from "../messages/reasoning-credit"
 import type { OverflowProjectionTransaction, SessionState, WithParts } from "../state/types"
 import type { OverflowTokenCounter } from "../token-utils"
 import { tryCountBatch } from "../messages/overflow-currency"
@@ -313,7 +314,13 @@ export function priceDetailedProjectionView(
                 requestModel !== null &&
                 (msg.info.providerID !== requestModel.providerID ||
                     msg.info.modelID !== requestModel.modelID)
-            const kind = part.type === "reasoning" && !converted ? "reasoning" : "ordinary"
+            // CP-ctx-084 C-6: where the removal-credit policy holds, converted reasoning is still reasoning (v2's
+            // ordinary Claude adapter omits it; v1 sends it as text, where credit 0 is conservative). Totals are
+            // unchanged; only the guard's debit sees the kind.
+            const kind =
+                part.type === "reasoning" && (!converted || omitsReasoningCredit(requestModel))
+                    ? "reasoning"
+                    : "ordinary"
             // Content equality, not merely equal token count: a replacement priced the same
             // still has a removal and an addition. Signatures/encrypted bytes never enter here.
             const key = JSON.stringify([

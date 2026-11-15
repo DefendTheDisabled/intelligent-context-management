@@ -12,6 +12,7 @@ import { activeOrdinaryCounter, prepareOrdinaryDependencies, epochBodyDescriptor
 import { createReadingProvenanceHandler, observeReadingCurrency } from "../../state/reading-provenance"
 import { createMissLedger, type RowSource } from "./row-index"
 import { GUARDED_STRUCTURE_REVISION, guardRemovalApplication, type RemovalAdjustment } from "../../accounting/removal-guard"
+import { resolveRemovalRoute } from "../../messages/reasoning-credit"
 import { armPostManagementBaseline, estimatePostAnchorGrowth, isAtOrBeforeAnchor } from "../../state/post-management-baseline"
 import { prepareApplicationBaseline } from "../../tools/guarded-queue-accounting"
 import { cloneStateForValuation, ProjectionValuationError } from "../../tools/projection-queue-valuation"
@@ -438,7 +439,7 @@ export function createIcmV2Accounting(options: {
             const price = (after: WithParts[]) => priceApplicationChange(policy(slot), before, after, counter, partition,
                 markedRestoration(restorationPricer({ ...scope, inputs: afterInputs }), degraded, "revision-price"),
                 currentCut ? readingCount(reading!) - creditAfterReading(facts, reading, counter.kind, undefined, undefined, revision,
-                    enrollmentReading(facts, reading) ? "current" : "historical").pre : null,
+                    enrollmentReading(facts, reading) ? "current" : "historical", resolveRemovalRoute(policy(slot), before)).pre : null,
                 { restorationBefore: markedRestoration(restorationPricer({ ...scope, inputs: cached.values }), degraded, "revision-price")(before) })
             const priced = price(after)
             inputPrices.set(key, { ...cached, values: afterInputs })
@@ -547,7 +548,7 @@ export function createIcmV2Accounting(options: {
         const reading = prep.facts.reading, valuation = cloneStateForValuation(change?.state ?? state)
         const held = state.contextAwareness.lastTokenCountProvenance === "derived"
         const credit = creditAfterReading(slot.accounting!, reading, counter.kind, held ? prep.heldThrough : undefined,
-            state.overflowBoundEffects.transaction?.base ?? undefined)
+            state.overflowBoundEffects.transaction?.base ?? undefined, undefined, undefined, resolveRemovalRoute(state, view.messages))
         valuation.lastCompaction = 0
         valuation.icmPopulation = undefined // Core has already selected this final view.
         valuation.modelInputLimit ??= Infinity
@@ -938,7 +939,8 @@ export function createIcmV2Accounting(options: {
         const anchor = after.messages.findLast((message) => message.info.role === "assistant")?.info
         if (!prep?.selected || !reading || !anchor) return
         const restored = delta.restoration?.after ?? 0
-        const credit = creditAfterReading(slot.accounting!, reading, counter.kind, undefined, undefined, exceptRevision)
+        const credit = creditAfterReading(slot.accounting!, reading, counter.kind, undefined, undefined, exceptRevision, undefined,
+            resolveRemovalRoute(projected, after.messages))
         const base = Math.max(0, readingCount(reading) - credit.pre - delta.pre)
         // R-123: the HOLD keeps the degraded terms of the delta and credit it is built from, for the figures built on it.
         const degraded = [...new Set([...delta.degraded ?? [], ...credit.degraded ?? []])]
@@ -1001,7 +1003,8 @@ export function createIcmV2Accounting(options: {
                 const afterInputs = applicationInputPrices(inputPrices, input.beforeInputs, input.afterInputs, afterView.messages, counter)
                 const restore = restorationPricer({ ...scope, inputs: afterInputs })
                 const currentCut = !!cut && cut.assistantMessageID === prep.facts.reading?.assistantMessageID && cut.revision === prep.facts.reading.revision
-                const base = prep.facts.reading ? readingCount(prep.facts.reading) - creditAfterReading(slot.accounting!, prep.facts.reading, counter.kind).pre : 0
+                const base = prep.facts.reading ? readingCount(prep.facts.reading) - creditAfterReading(slot.accounting!, prep.facts.reading, counter.kind,
+                    undefined, undefined, undefined, undefined, resolveRemovalRoute(policy(slot), beforeView.messages)).pre : 0
                 const priced = priceApplicationChange(policy(slot), beforeView.messages, afterView.messages, counter, partition,
                     restore, currentCut ? base : null, { restorationBefore: restorationPricer({ ...scope, inputs: inputPrices })(beforeView.messages) })
                 const { before, restoreBefore, removal, guard } = priced
@@ -1011,7 +1014,7 @@ export function createIcmV2Accounting(options: {
                 primary ??= delta
                 if (cut) scopes.push({ ...cut, pre: delta.pre, post: delta.post, removal, beforePost: before.post, restoration: delta.restoration })
                 if (cut === pricingCuts[0]) {
-                    const observation = { view: afterView, restoration: restore, delta: { ...delta, counter: counter.kind } }
+                    const observation = { view: afterView, restoration: restore, delta: { ...delta, counter: counter.kind }, relief: priced.relief }
                     let figure: number | undefined
                     if (floor && frame?.counter?.kind === counter.kind) {
                         const afterPartition = applicationPartition(afterView.messages, cut)

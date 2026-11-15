@@ -120,6 +120,26 @@ process.env.XDG_CACHE_HOME = join(ownTemp, "cache")
 // Presence marker: lets the guard test distinguish "preload ran" from "this file happened to set
 // its own XDG", which are indistinguishable from the value alone.
 process.env.ICM_TEST_XDG_ISOLATED = "1"
+
+// Host-session bindings. A shell an OpenCode v2 agent runs in carries its home's live config folder and
+// database and ITS OWN session's ICM IPC handle. A test must never read the live config (a second
+// deferred config toast from it failed host-v2-foundation in a v2-home Full) or be able to reach a live
+// session's IPC. Tests that need one of these set their own value and restore it.
+for (const name of [
+    "OPENCODE_CONFIG_DIR",
+    "OPENCODE_CONFIG",
+    "OPENCODE_DB",
+    "OPENCODE_SESSION_ID",
+    "OPENCODE_TOOL_CALL_ID",
+    "ICM_IPC_URL",
+    "ICM_IPC_TOKEN",
+    "ICM_SESSION_ID",
+    "ICM_CALL_ID",
+    "ICM_MESSAGE_ID",
+    "ICM_SHELL_SOURCE",
+    "ICM_CLI",
+])
+    delete process.env[name]
 // Cost fix S1: raw policy-basis rows are shared, not cloned, so every test run freezes the rows
 // `mapRows` creates and any in-place writer throws (`lib/host/v2/evidence.ts` `sealRawRows`).
 // Set `ICM_TEST_RAW_FREEZE=0` only to bisect a failure; the guard test asserts it is on.

@@ -6,13 +6,11 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { loadA3V1, hostSource, A3_V1_PIN } from "./host-v2-a3-v1"
 import { createA3Fixture, initialInputs, v1Input, phaseTrace } from "./host-v2-a3-phaseb-fixture"
+import { v1PhaseOracle } from "./v1-phase-oracle"
 
-const root = process.env.ICM_V1_PHASE_ORACLE
-const requiredOracle = () => {
-    assert.ok(root, "REQUIRED: ICM_V1_PHASE_ORACLE must name pinned canonical v1; no skip or local oracle fallback")
-    assert.equal(root.replaceAll("\\", "/").replace(/\/$/, ""), "C:/ai-work/DTD/context-management/intelligent-context-management")
-    return loadA3V1(root)
-}
+// REQUIRED, no skip or local fallback: the configured pinned oracle (tests/v1-phase-oracle.ts), proved untouched
+// by loadA3V1's own git diff - never the canonical path, which has moved past the pin.
+const requiredOracle = () => loadA3V1(v1PhaseOracle())
 
 /** Different ID/notice accounting currencies are intentional R70 changes. Only the status
  * figure and quantitative topology body are excluded from semantic-notice comparison. The

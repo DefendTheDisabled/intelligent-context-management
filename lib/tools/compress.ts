@@ -45,6 +45,7 @@ import { isSummaryCompaction } from "../host/v2/source"
 import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 import { replaysEncrypted, replayedReasoning, reasoningAmountTokens, selectReplayedRequestModel } from "../messages/replayed-reasoning"
 import type { ReplayedReasoning, ReplayedRequestModel } from "../messages/replayed-reasoning"
+import { omitsReasoningCredit, resolveRemovalRoute } from "../messages/reasoning-credit"
 import {
     invocationCallId,
     isBlockPrune,
@@ -1155,7 +1156,12 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             if (protectedToolIds.size > 0) {
                 compressResult += ` ${protectedToolIds.size} tool output(s) preserved within range.`
             }
-            compressResult += `\nPlanned reduction: ~${formatSignedTopologyTokens(plannedDelta + (stagedInput.siblingEstimate ?? 0))}.`
+            // CP-ctx-084 C-8: the operation's delta minus the reasoning it will not be credited where the
+            // removal-credit policy holds, keeping the sibling allowance. Statistics and logs stay raw.
+            const omittedReasoning = omitsReasoningCredit(resolveRemovalRoute(state, rawMessages))
+                ? (stagedInput.removedComponents?.reasoning ?? 0)
+                : 0
+            compressResult += `\nPlanned reduction: ~${formatSignedTopologyTokens(plannedDelta - omittedReasoning + (stagedInput.siblingEstimate ?? 0))}.`
             compressResult += `\n${buildQueuedProjectionLines(state, ctx.config, rawMessages).join("\n")}`
             if (compositionNotes.length > 0) {
                 compressResult += `\n${compositionNotes.join("\n")}`
@@ -1211,15 +1217,20 @@ export function priceRemovedMass(
     const reasoningBody = !collected.reasoningContents?.length
         ? 0
         : Math.max(0, body - countBody(counter, collected.ordinaryContents ?? collected.contents))
+    // CP-ctx-084 C-7: where the removal-credit policy holds, a reasoning block's wrapper goes with its
+    // reasoning (an unbilled block's wrapper earns no credit either); elsewhere the allocation is unchanged,
+    // so GPT's guard inputs and contradiction/degradation results are untouched. The total never changes.
+    const wrapper = collected.omitsReasoningCredit ? (collected.reasoningCount ?? 0) * THINKING_OVERHEAD : 0
     return {
         ordinary: body - reasoningBody,
         reasoning:
             reasoningBody +
+            wrapper +
             collected.replayedReasoning.reduce(
                 (sum, amount) => sum + reasoningAmountTokens(amount, "removal"),
                 0,
             ),
-        framing: removedMassOverhead(collected),
+        framing: removedMassOverhead(collected) - wrapper,
     }
 }
 
@@ -1281,6 +1292,10 @@ export interface CollectedRemovedMass {
     readonly msgCount: number
     readonly toolCount: number
     readonly thinkingCount: number
+    /** CP-ctx-084 C-7: the thinking blocks classified as reasoning (not converted-as-ordinary). */
+    readonly reasoningCount?: number
+    /** CP-ctx-084: whether the removal-credit policy holds for this walk's route (`omitsReasoningCredit`). */
+    readonly omitsReasoningCredit?: boolean
     /** Typed message components; never part text or encrypted bytes. */
     readonly replayedReasoning: ReplayedReasoning[]
 }
@@ -1299,7 +1314,10 @@ export function collectRemovedMass(
     let msgCount = 0
     let toolCount = 0
     let thinkingCount = 0
+    let reasoningCount = 0
     const reasoning: ReplayedReasoning[] = []
+    // CP-ctx-084 C-6: where the removal-credit policy holds, converted reasoning is classified as reasoning.
+    const omitsReasoning = omitsReasoningCredit(requestModel)
     for (const msg of messages) {
         if (
             !removedIds.has(msg.info.id) ||
@@ -1319,10 +1337,10 @@ export function collectRemovedMass(
                     requestModel !== null &&
                     (msg.info.providerID !== requestModel.providerID ||
                         msg.info.modelID !== requestModel.modelID)
-                ;(p.type === "reasoning" && !converted ? reasoningContents : ordinaryContents).push(
-                    p.text,
-                )
+                const asReasoning = p.type === "reasoning" && (!converted || omitsReasoning)
+                ;(asReasoning ? reasoningContents : ordinaryContents).push(p.text)
                 if (p.type === "reasoning") thinkingCount++
+                if (asReasoning) reasoningCount++
             } else if (p.type === "tool") {
                 const presented = extractOverflowPresentedToolContent(
                     state,
@@ -1342,6 +1360,8 @@ export function collectRemovedMass(
         msgCount,
         toolCount,
         thinkingCount,
+        reasoningCount,
+        omitsReasoningCredit: omitsReasoning,
         replayedReasoning: reasoning,
     }
 }

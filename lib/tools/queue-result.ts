@@ -18,6 +18,7 @@ import { getCapacityFigure } from "../state/context-count"
 import { formatManagedItemsList, formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { parseCompoundRef } from "../messages/utils"
 import { resolvePreserveParents } from "../state/preserve-parent-resolver"
+import { omittedPlanReasoning, resolveRemovalRoute } from "../messages/reasoning-credit"
 
 export interface QueueResultTarget {
     ref: string
@@ -471,7 +472,11 @@ export function buildQueuedProjectionLines(
     messages: readonly WithParts[] = [],
 ): string[] {
     const totals = stagedTotals(state)
-    const plannedTotal = countedQueueTotal(state, messages)
+    // CP-ctx-084 C-8: the composed (counted) total, less the compress reasoning ICM will not credit where the
+    // removal-credit policy holds. Both rendered lines below use it; log totals elsewhere stay raw.
+    const plannedTotal =
+        countedQueueTotal(state, messages) -
+        omittedPlanReasoning(state.stagedOps, resolveRemovalRoute(state, messages))
     const lines = [
         `Queue: ${totals.opCount} operation${totals.opCount === 1 ? "" : "s"}, ~${formatSignedTopologyTokens(plannedTotal)} planned.`,
     ]

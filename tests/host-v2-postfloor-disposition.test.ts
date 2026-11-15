@@ -4,6 +4,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { loadA3V1, A3_V1_PIN } from "./host-v2-a3-v1"
+import { v1PhaseOracle } from "./v1-phase-oracle"
 import { createA3Fixture, initialInputs, v1Input, usage, tool } from "./host-v2-a3-phaseb-fixture"
 import { nativeTerminalFloorScene } from "./native-autonomous-phase-fixture"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle"
@@ -21,10 +22,10 @@ async function pinnedFloor(initialTotal: number, carrier: "allow" | "refuse", op
     /** The native fixture's usable-capacity fact (h.window), which compact's exact PATH A reads. */
     usable?: number
 } = {}) {
-    const root = process.env.ICM_V1_PHASE_ORACLE
-    assert.equal(root?.replaceAll("\\", "/").replace(/\/$/, ""),
-        "C:/ai-work/DTD/context-management/intelligent-context-management", "explicit untouched oracle required")
-    const oracle = await loadA3V1(root!)
+    // The configured oracle, never a literal path (canonical v1 moved past the pin); loadA3V1 proves it is
+    // untouched pinned code with its own git diff. See tests/v1-phase-oracle.ts.
+    const root = v1PhaseOracle()
+    const oracle = await loadA3V1(root)
     const model = { providerID: "openai", id: "gpt-6.1-sol", api: { id: "gpt-6.1-sol" } }
     const inputs: any[] = initialInputs()
     inputs[3] = { ...inputs[3], tokens: usage(initialTotal) }
@@ -248,7 +249,7 @@ test("post-floor native retry: withholding does not erase a real failed action's
 })
 
 test("post-floor captured retry: a completed final contribution cannot erase consumed retry evidence", async (t) => {
-    const oracle = await loadA3V1(process.env.ICM_V1_PHASE_ORACLE!)
+    const oracle = await loadA3V1(v1PhaseOracle())
     const config = oracle.configuration.deepCloneConfig(oracle.configuration.defaultConfig)
     config.contextAwareness.mode = "optimize"
     config.contextAwareness.modelModes = {}
@@ -419,7 +420,7 @@ test("M2fix S2 failed tier zero: pinned catch settlement precedes the suffix and
     const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200,
         terminal: { total: 16000, reasoning: 3000 }, withholding: true })
     try {
-        const oracle = await loadA3V1(process.env.ICM_V1_PHASE_ORACLE!), expected = oracle.factory.createSessionState()
+        const oracle = await loadA3V1(v1PhaseOracle()), expected = oracle.factory.createSessionState()
         const ops = [...state.stagedOps], failure = new Error("M2fix valuation failure after the actual price")
         Object.assign(expected, { stagedOps: [...ops], cooldownPending: true, lastExitTier: 2, stepsSinceManagement: 5,
             turnBoundaryExit: true, turnBoundaryVoluntary: true, lastManagementSucceeded: true })
@@ -925,7 +926,7 @@ test(`N-2 failed tier zero with no accepted batch (${mode}): v1's failure settle
     const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 19200,
         mode, carrier: "refuse", managementPhase: 95, terminal: { total: 15200, reasoning: 3000 } })
     try {
-        const oracle = await loadA3V1(process.env.ICM_V1_PHASE_ORACLE!)
+        const oracle = await loadA3V1(v1PhaseOracle())
         const expected = oracle.factory.createSessionState()
         const error = new Error("tier-zero valuation fault; no withholding candidates")
         const ops = [...state.stagedOps]

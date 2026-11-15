@@ -6,8 +6,15 @@ import { pathToFileURL } from "node:url"
 import ts from "typescript"
 import { Schema } from "effect"
 
-export const V1_ICM = "C:/ai-work/DTD/context-management/intelligent-context-management"
-export const V1_PIN = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
+import { V1_ORACLE_PIN, v1PhaseOracle } from "./v1-phase-oracle"
+
+/**
+ * The pinned v1 oracle, from ICM_V1_PHASE_ORACLE (see tests/v1-phase-oracle.ts for the standard recipe).
+ * Canonical v1 moved past the pin, so it is never assumed; `load()` still proves with `git diff --exit-code`
+ * that the configured checkout is untouched pinned code. Unset fails here, naming the variable and the pin.
+ */
+export const V1_ICM = v1PhaseOracle()
+export const V1_PIN = V1_ORACLE_PIN
 const HOST = "C:/ai-work/DTD/opencode-pr/opencode_main"
 const HOST_PIN = "9d75c7495e"
 const source = (path: string, pin = HOST_PIN) =>

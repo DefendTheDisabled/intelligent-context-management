@@ -15,6 +15,7 @@ import type { AccountingRequestData } from "./accounting-contract"
 import type { Reading } from "./owner-contract"
 import { isNativelyCompacted } from "../../shared-utils"
 import { guardRemovalApplication } from "../../accounting/removal-guard"
+import { omitsReasoningCredit, resolveRemovalRoute } from "../../messages/reasoning-credit"
 import { composeReadingDelta } from "./restoration-pricing"
 import { readRecordHistory, readPolicyRecordGraph, policyRecords, selectWithholdingHeads } from "./records/read"
 import { loadContextRuntime } from "./capability"
@@ -185,9 +186,16 @@ export function priceApplicationChange(state: SessionState, beforeMessages: With
     const restoreBefore = saved?.restorationBefore ?? restore(beforeMessages)
     const raw = { total: before.pre + before.post - after.pre - after.post, pre: before.pre - after.pre, post: before.post - after.post }
     const removal = applicationRemoval(before, after)
-    const guard = guardRemovalApplication((base === null ? before.pre : Math.max(0, base)) + restoreBefore, before.post, removal)
+    // CP-ctx-084 C-3: the route from the policy state (its serving model, else the latest eligible user model).
+    const omitsReasoning = omitsReasoningCredit(resolveRemovalRoute(state, beforeMessages))
+    const guard = guardRemovalApplication((base === null ? before.pre : Math.max(0, base)) + restoreBefore, before.post, removal,
+        undefined, undefined, { creditReasoning: !omitsReasoning })
     const delta = composeReadingDelta({ ...raw, pre: guard.preDelta }, beforeMessages, afterMessages, restore, restoreBefore)
-    return { before, after, restoreBefore, removal, guard, delta: { ...delta, raw } }
+    // CP-ctx-084 C-5: the relief a counts-only floor may spend. Where the policy holds it is the guard's own
+    // credited relief (reasoning omitted, a contradicted remaining debit withheld, additions keeping their
+    // sign); elsewhere it is today's raw total.
+    const relief = omitsReasoning ? guard.preDelta + guard.postDelta : raw.total
+    return { before, after, restoreBefore, removal, guard, relief, delta: { ...delta, raw } }
 }
 
 /** Rebuild ONLY ICM products at a revision on a fresh raw basis. This is a

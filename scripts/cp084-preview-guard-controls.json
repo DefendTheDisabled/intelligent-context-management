@@ -1,0 +1,146 @@
+[
+  {
+    "id": "CP084-T11-planned-raw",
+    "file": "lib/tools/compress.ts",
+    "from": "plannedDelta - omittedReasoning + (stagedInput.siblingEstimate ?? 0)",
+    "to": "plannedDelta + (stagedInput.siblingEstimate ?? 0)",
+    "tests": ["tests/claude-reasoning-preview.test.ts"],
+    "pattern": "T-11 policy single",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T11-planned-no-sibling",
+    "file": "lib/tools/compress.ts",
+    "from": "plannedDelta - omittedReasoning + (stagedInput.siblingEstimate ?? 0)",
+    "to": "plannedDelta - omittedReasoning",
+    "tests": ["tests/claude-reasoning-preview.test.ts"],
+    "pattern": "T-11 composition fully subsumed",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T11-planned-off-route",
+    "file": "lib/tools/compress.ts",
+    "from": "const omittedReasoning = omitsReasoningCredit(resolveRemovalRoute(state, rawMessages))",
+    "to": "const omittedReasoning = true",
+    "tests": ["tests/claude-reasoning-preview.test.ts"],
+    "pattern": "T-11 unchanged default single",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T11-queue-raw",
+    "file": "lib/tools/queue-result.ts",
+    "from": "omittedPlanReasoning(state.stagedOps, resolveRemovalRoute(state, messages))",
+    "to": "0",
+    "tests": ["tests/claude-reasoning-preview.test.ts"],
+    "pattern": "T-11 policy single",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T11-queue-uncomposed",
+    "file": "lib/tools/queue-result.ts",
+    "from": "countedQueueTotal(state, messages) -",
+    "to": "stagedTotals(state).plannedTotal -",
+    "tests": ["tests/claude-reasoning-preview.test.ts"],
+    "pattern": "T-11 composition (fully|partly) subsumed",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T11-helper-off-route",
+    "file": "lib/messages/reasoning-credit.ts",
+    "from": "if (!omitsReasoningCredit(route)) return 0",
+    "to": "if (false) return 0",
+    "tests": ["tests/claude-reasoning-preview.test.ts"],
+    "pattern": "T-11 unchanged default",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T11-reset-raw",
+    "file": "lib/commands/reset.ts",
+    "from": "? countedQueueTotal(state, ctx.messages) - omittedPlanReasoning(state.stagedOps, route)",
+    "to": "? countedQueueTotal(state, ctx.messages)",
+    "tests": ["tests/claude-reasoning-preview.test.ts"],
+    "pattern": "T-11 policy single",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T11-reset-uncomposed",
+    "file": "lib/commands/reset.ts",
+    "from": "? countedQueueTotal(state, ctx.messages) - omittedPlanReasoning(state.stagedOps, route)",
+    "to": "? eligibility.queuePlannedDelta! - omittedPlanReasoning(state.stagedOps, route)",
+    "tests": ["tests/claude-reasoning-preview.test.ts"],
+    "pattern": "T-11 composition (fully|partly) subsumed",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T11-reset-composed-off-route",
+    "file": "lib/commands/reset.ts",
+    "from": "eligibility.queuePlannedDelta !== undefined && omitsReasoningCredit(route)",
+    "to": "eligibility.queuePlannedDelta !== undefined",
+    "tests": ["tests/claude-reasoning-preview.test.ts"],
+    "pattern": "T-11 unchanged gpt subsumed|T-11 reset GPT",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T11-log-staged-adjusted",
+    "file": "lib/tools/compress.ts",
+    "from": "plannedTokens: plannedDelta,",
+    "to": "plannedTokens: plannedDelta - (stagedInput.removedComponents?.reasoning ?? 0),",
+    "tests": ["tests/claude-reasoning-preview.test.ts"],
+    "pattern": "T-11 raw single",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T11-log-clear-adjusted",
+    "file": "lib/commands/queue-clear.ts",
+    "from": "const plannedTokens = targetOps.reduce((sum, op) => sum + op.plannedDelta, 0)",
+    "to": "const plannedTokens = targetOps.reduce((sum, op: any) => sum + op.plannedDelta - (op.tool === \"compress\" ? op.removedComponents?.reasoning ?? 0 : 0), 0)",
+    "tests": ["tests/claude-reasoning-preview.test.ts"],
+    "pattern": "T-11 raw single",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T11-log-discard-adjusted",
+    "file": "lib/messages/inject.ts",
+    "from": "plannedTokens: state.stagedOps.reduce((sum, op) => sum + op.plannedDelta, 0),",
+    "to": "plannedTokens: state.stagedOps.reduce((sum, op: any) => sum + op.plannedDelta - (op.tool === \"compress\" ? op.removedComponents?.reasoning ?? 0 : 0), 0),",
+    "tests": ["tests/claude-reasoning-preview.test.ts"],
+    "pattern": "T-11 raw single",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T11-liveRemoved-adjusted",
+    "file": "lib/tools/compress.ts",
+    "from": "removedComponents.ordinary + removedComponents.reasoning + removedComponents.framing",
+    "to": "removedComponents.ordinary + (collected.omitsReasoningCredit ? 0 : removedComponents.reasoning) + removedComponents.framing",
+    "tests": ["tests/claude-reasoning-preview.test.ts"],
+    "pattern": "T-11 raw single",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T11-stats-adjusted",
+    "file": "lib/tools/guarded-queue-accounting.ts",
+    "from": "return { ...effects, removalAccounting: accounting, removalGuard: adjustment }",
+    "to": "return { ...effects, totalDelta: effects.totalDelta - (omitsReasoningCredit(resolveRemovalRoute(state, messages)) ? accounting.pre.removed.reasoning + accounting.post.removed.reasoning : 0), removalAccounting: accounting, removalGuard: adjustment }",
+    "tests": ["tests/claude-reasoning-preview.test.ts"],
+    "pattern": "T-11 raw single",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T7-F1",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "message.parts.push({ id, type: value.type, text: value.text ?? \"\",",
+    "to": "message.parts.push({ id, type: value.type, text: value.type === \"reasoning\" && request.messages.slice(index + 1).some((later) => later.role === \"user\") ? \"\" : value.text ?? \"\",",
+    "tests": ["tests/claude-reasoning-history-count.test.ts"],
+    "pattern": "T-7: the full-view count",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084-T7-zero-all-reasoning",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "message.parts.push({ id, type: value.type, text: value.text ?? \"\",",
+    "to": "message.parts.push({ id, type: value.type, text: value.type === \"reasoning\" ? \"\" : value.text ?? \"\",",
+    "tests": ["tests/claude-reasoning-history-count.test.ts"],
+    "pattern": "T-7: the full-view count",
+    "expect": "killed"
+  }
+]

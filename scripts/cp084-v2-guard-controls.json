@@ -1,0 +1,222 @@
+[
+  {
+    "id": "CP084v2-reenable-reasoning-credit",
+    "file": "lib/accounting/removal-guard.ts",
+    "from": "const creditReasoning = options?.creditReasoning ?? true",
+    "to": "const creditReasoning = true",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-(3|3b|12|13) ",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-queue-guard-caller-without-policy",
+    "file": "lib/tools/guarded-queue-accounting.ts",
+    "from": "creditReasoning: !omitsReasoningCredit(resolveRemovalRoute(state, messages)),",
+    "to": "creditReasoning: true,",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-3 guardQueueApplication|^T-9 ",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-queue-guard-caller-anthropic-test",
+    "file": "lib/tools/guarded-queue-accounting.ts",
+    "from": "creditReasoning: !omitsReasoningCredit(resolveRemovalRoute(state, messages)),",
+    "to": "creditReasoning: !(resolveRemovalRoute(state, messages) && omitsReasoningCredit(resolveRemovalRoute(state, messages))),",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-3 guardQueueApplication \\+ HOLD unknown|^T-9 ",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-price-guard-caller-without-policy",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "undefined, undefined, { creditReasoning: !omitsReasoning })",
+    "to": "undefined, undefined, { creditReasoning: true })",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-3 v2 |^T-3 priceApplicationChange|^T-3b counts-only floor|^T-12 |^T-13 ",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-price-anthropic-test",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "const omitsReasoning = omitsReasoningCredit(resolveRemovalRoute(state, beforeMessages))",
+    "to": "const omitsReasoning = !!resolveRemovalRoute(state, beforeMessages) && omitsReasoningCredit(resolveRemovalRoute(state, beforeMessages))",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "unknown \\(T-9\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-relief-subtracts-only-reasoning",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "const relief = omitsReasoning ? guard.preDelta + guard.postDelta : raw.total",
+    "to": "const relief = omitsReasoning ? raw.total - removal.pre.removed.reasoning - removal.post.removed.reasoning : raw.total",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-3b counts-only relief",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-relief-not-emitted",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "delta: { ...delta, counter: counter.kind }, relief: priced.relief }",
+    "to": "delta: { ...delta, counter: counter.kind } }",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-3b counts-only floor",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-floor-spends-raw-total",
+    "file": "lib/host/v2/floor.ts",
+    "from": "const relief = !tier0 ? 0 : unknown ? countsOnlyRelief() :",
+    "to": "const relief = !tier0 ? 0 : unknown ? (initial?.raw?.total ?? initial?.total ?? 0) :",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-3b counts-only floor",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-floor-missing-relief-spends-raw",
+    "file": "lib/host/v2/floor.ts",
+    "from": "throw new Error(\"ICM floor valuation emitted no counts-only relief under the reasoning-credit policy\")",
+    "to": "void 0",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-3b a policy-on valuation",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-credit-after-reading-reguard-without-policy",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "scoped.beforePost ?? 0, scoped.removal, undefined, undefined, { creditReasoning },",
+    "to": "scoped.beforePost ?? 0, scoped.removal, undefined, undefined, {},",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-8 ",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-credit-after-reading-anthropic-test",
+    "file": "lib/host/v2/accounting-facts.ts",
+    "from": "const creditReasoning = !omitsReasoningCredit(route)",
+    "to": "const creditReasoning = !(route && omitsReasoningCredit(route))",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-8 \\(a\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-wrapper-fold-anthropic-test",
+    "file": "lib/tools/compress.ts",
+    "from": "const omitsReasoning = omitsReasoningCredit(requestModel)",
+    "to": "const omitsReasoning = !!requestModel && omitsReasoningCredit(requestModel)",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-9 ",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-policy-anthropic-test",
+    "file": "lib/messages/reasoning-credit.ts",
+    "from": "return !route || isAnthropicFamilyRoute({ providerId: route.providerID, modelId: route.modelID })",
+    "to": "return !!route && isAnthropicFamilyRoute({ providerId: route.providerID, modelId: route.modelID })",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "unknown|^T-9 |^T-8 \\(a\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-review-credit-route-revision-price",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "enrollmentReading(facts, reading) ? \"current\" : \"historical\", resolveRemovalRoute(policy(slot), before)).pre",
+    "to": "enrollmentReading(facts, reading) ? \"current\" : \"historical\", undefined).pre",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-8 consumer \\(revision price\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-review-credit-route-kernel",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "state.overflowBoundEffects.transaction?.base ?? undefined, undefined, undefined, resolveRemovalRoute(state, view.messages))",
+    "to": "state.overflowBoundEffects.transaction?.base ?? undefined, undefined, undefined, undefined)",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-8 consumer \\(kernel\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-review-credit-route-installation",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "resolveRemovalRoute(projected, after.messages))",
+    "to": "undefined)",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-8 consumer \\(installation\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-review-credit-route-value",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "undefined, undefined, undefined, undefined, resolveRemovalRoute(policy(slot), beforeView.messages)).pre",
+    "to": "undefined, undefined, undefined, undefined, undefined).pre",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-8 consumer \\(value\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-review-credit-route-floor",
+    "file": "lib/host/v2/floor.ts",
+    "from": "undefined, undefined, undefined, undefined, resolveRemovalRoute(local, view.messages)).pre",
+    "to": "undefined, undefined, undefined, undefined, undefined).pre",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-8 consumer \\(floor composition\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-review-counts-only-zero-truthiness",
+    "file": "lib/host/v2/floor.ts",
+    "from": "if (observed !== undefined) return observed",
+    "to": "if (observed) return observed",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-3b counts-only consumer",
+    "expect": "killed"
+  },
+  {
+    "id": "CP084v2-review-counts-only-negative-clamped",
+    "file": "lib/host/v2/floor.ts",
+    "from": "if (observed !== undefined) return observed",
+    "to": "if (observed !== undefined) return Math.max(0, observed)",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^T-3b counts-only consumer",
+    "expect": "killed"
+  }
+]

@@ -1,5 +1,6 @@
 # Changelog
 
+Edited by: Partner-Opus 2026-11-13T19:12-06:00 - ICM 3.x section: CP-ctx-084 (no reasoning removal credit on Anthropic-family or unknown routes); candidate, not merged or installed.
 Edited by: Partner-Opus 2026-11-09T12:54-06:00 - ICM 3.x section: INSTALL.md, the external manifest and the config-dir same-file fix.
 Edited by: Partner-Opus 2026-11-09T01:18-06:00 - ICM 3.x section (M3f): OpenCode 2.x ownership, compaction replacement, the packet, v1 resume (with M3e's imported receipts), instruction refresh, receipts in chat, v2 log maintenance, memoryLimits, synchronous owns, zod 4.6.7 and the README refresh.
 Edited by: Partner-Opus 2026-11-07T14:17-06:00 - record CP-ctx-081 ICM 3.x snapshot header, allowlist redaction and reader commands (branch candidate, not merged).
@@ -63,6 +64,7 @@ Not published or deployed. Built and validated under CP-ctx-074; the ICM 2.x lin
 - **`/icm help`** states 3.x's undo, compaction replacement, switch-off and `/icm import`.
 - **zod 4.1.8 → 4.6.7**, past GHSA-mrhx-c7xc-m3w5 (high: memory exhaustion validating oversized constrained collections). Tool-argument descriptions now reach the model through zod's own Standard JSON Schema; the separate `toolInput` wrapper is removed.
 - **README**: 3.x requirements, packet installation, the v1 converter, and current modes, thresholds, tools, commands and owner hooks. The earlier line's `performance-plus-cache`-style modes, activation/nudge/performance-cap thresholds, manageable-items list and DCP always-on recipe are removed from the documentation; the old mode names still run as `cyclic`, with a warning.
+- **No removal credit for reasoning on Anthropic-family or unknown routes** (CP-ctx-084). Whether Anthropic bills a kept thinking block depends on its model, whether it is readable and the prefix policy, and ICM does not establish billing block by block, so a removed reasoning part now earns no removal credit on those routes, whichever model produced it: the removal guard, every caller that passes through it, the counts-only floor relief, the classification of converted reasoning, the thinking-block wrapper and the agent-facing "Planned reduction", "Queue: ... planned", "Projected after execution" and reset planned figures all use one policy. Counting is unchanged; GPT and other routes are unchanged; statistics and log fields stay raw. Until the next qualifying provider reading, the figure after such an application stays higher by the reasoning it no longer credits.
 
 ---
 

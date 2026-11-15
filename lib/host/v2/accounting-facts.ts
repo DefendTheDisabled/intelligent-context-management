@@ -3,6 +3,7 @@ import type { SessionState } from "../../state/types"
 import type { RetirementRestoration, RestoredTarget } from "./restoration-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
 import { guardRemovalApplication, type ScopedRemovalAccounting } from "../../accounting/removal-guard"
+import { omitsReasoningCredit, type RemovalRoute } from "../../messages/reasoning-credit"
 import { observeLabelTemplate, type LabelTemplateObservation } from "./labels"
 import { decodeIcmV2State, type IcmV2State } from "./state"
 import { admitIcmV2Reading, enrollmentReading } from "./loaded-state"
@@ -265,7 +266,8 @@ export function accountingDelta(value: unknown, counter?: string): AccountingDel
     ) ? value as unknown as AccountingDelta : null
 }
 /** Concrete wire decoder used by the floor and the projection. `pre`/`post`
- * are ALREADY reading-relative; raw is reporting only and must not be corrected again. */
+ * are ALREADY reading-relative; raw is reporting only and must not be corrected again. Only `pre` is spent as
+ * stored credit; `post` (= raw total - pre) can carry reasoning CP-ctx-084 omits and is not relief. */
 export const decodeAccountingDelta = accountingDelta
 /** Coverage of the ORIGINAL price, not statistics adoption or proof of its amounts.
  * Qualified arithmetic must retain its descriptor; a current same-name profile
@@ -323,8 +325,11 @@ export function pruneAccountingFacts(facts: AccountingFacts, reading: Reading | 
     facts.prunedThrough = reading.revision
 }
 /** Corrections replace the original valuation at its revision; never add a second credit. */
-export function creditAfterReading(facts: AccountingFacts, reading: Reading | undefined, counter?: string, afterRevision?: number, base?: number, exceptRevision?: number, scope: "current" | "historical" = "current"): AccountingDelta {
+/** CP-ctx-084 C-3: `route` is the caller's removal route (`resolveRemovalRoute`); an absent route is unknown, so
+ * a re-guarded stored removal earns no reasoning credit unless a known non-Anthropic route is supplied. */
+export function creditAfterReading(facts: AccountingFacts, reading: Reading | undefined, counter?: string, afterRevision?: number, base?: number, exceptRevision?: number, scope: "current" | "historical" = "current", route?: RemovalRoute): AccountingDelta {
     assertAccountingReading(facts, reading)
+    const creditReasoning = !omitsReasoningCredit(route)
     const result: { total: number; pre: number; post: number; degraded?: string[] } = { total: 0, pre: 0, post: 0 }
     if (reading?.revision === undefined) return result
     const enrollment = scope === "current" ? facts.enrolledSeq : undefined
@@ -340,7 +345,7 @@ export function creditAfterReading(facts: AccountingFacts, reading: Reading | un
         // available when the future cut was valued. Metadata is numeric only.
         const pre = scoped?.removal && scoped.restoration ? guardRemovalApplication(
             Math.max(0, (base ?? readingCount(reading)) - result.pre) + scoped.restoration.before,
-            scoped.beforePost ?? 0, scoped.removal,
+            scoped.beforePost ?? 0, scoped.removal, undefined, undefined, { creditReasoning },
         ).preDelta + scoped.restoration.after - scoped.restoration.before :
             scoped?.pre ?? (value.scopes ? Math.min(0, value.pre) : value.pre)
         result.pre += pre
