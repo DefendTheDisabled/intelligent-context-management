@@ -1,7 +1,7 @@
 # Installing the ICM 3.x packet on OpenCode v2 (acf-main-v2)
 
 Author: Partner-Opus 2026-11-09T12:33-06:00
-Edited by: Partner-Opus 2026-11-13T21:17-06:00 - CP-ctx-084 CANDIDATE packet (branch `agent/icm3-cp084`, not ICM common): section 0's code-commit row names `902aa847`, and a row for the reasoning-credit change. Docs only; it changes no install step
+Edited by: Partner-Opus 2026-11-15T18:16-06:00 - CP-ctx-084 landed: section 0 names the production packet `19e342c1` (in production since 2026-11-14 20:23 CST, field pass closed, merged into common at `bcf4438f`) and minimum Core `84fdf60235`. Docs only; it changes no install step
 
 For the v2 migration lead, who installs the packet (ISC 16692). Every claim cites its source. **`S`** below is this
 packet's ICM source commit: `sourceCommit` in the packet's `MANIFEST.json`. Other pins: Core acf-main-v2
@@ -12,8 +12,8 @@ ICM 2.x (v1) canonical `7e205dda`.
 
 | Fact | Value | Source |
 |---|---|---|
-| ICM code commit | **`902aa847`** (CP-ctx-084 candidate branch `agent/icm3-cp084` on ICM common `53d4d1c5`, full `902aa84788d4eb3d94a58b30374d64c87acb9fad`; a candidate for Sean's decision, not merged into common). The packet's source `S` is the commit directly above it, which changes only this file | `git log`; `MANIFEST.json` `sourceCommit` |
-| Minimum Core | acf-main-v2 at **`011c55d8ae`** or later: it contains Q-AT `d449f7bcef` (user-only notes) and Q-AW/Q-AX (per-hook status, separate output budget) | `git merge-base --is-ancestor d449f7bcef 011c55d8ae` (true); CP-ocp-097 v0.84 |
+| ICM code commit | **Production packet `19e342c1`** (packet source `S`, full `19e342c13b355e7ae2a3aa30d25d70d6c97d6423`; code commit `902aa847` directly below it). In production on the daily home since **2026-11-14 20:23 CST**. Its CP-ctx-084 field pass closed on day 1, 2026-11-15, and it was **merged into ICM common `agent/icm3-v2` at `bcf4438f`** (a no-ff merge of `64a10790`, which adds only the test-only T-6 replay above `S`) | `git log`; `MANIFEST.json` `sourceCommit`; CP-ctx-084 §2.7 |
+| Minimum Core | acf-main-v2 at **`84fdf60235`** or later, the Core this packet runs on in production. It contains `011c55d8ae`, and so Q-AT `d449f7bcef` (user-only notes) and Q-AW/Q-AX (per-hook status, separate output budget). The packet is also qualified, with limits, through `8b36bb56c0` and row-3 Core M `2a781683ad` (SAMS context-management:2899; fake provider only) | `git merge-base --is-ancestor 011c55d8ae 84fdf60235` (true); `--is-ancestor 84fdf60235 8b36bb56c0` and `8b36bb56c0 2a781683ad` (true); CP-ocp-097 v0.84 |
 | C0 contract the packet was tested against | `c0-pin.json` → `MANIFEST.json` `hostPin`: **`dc53c8c2c5`** (Q-AW per-hook owner status, Q-AX `outputBudget`), re-pinned at `c8f15042` and in ICM common since `96c291fc` | `c0-pin.json`; `scripts/v2/build.ts` (`hostPin`) |
 | Context API | major **1**, registered without a feature list | `lib/host/v2/capability.ts:3,18-29` |
 | Runtime | Bun **1.4.2**, SHA-256 `15277C59…19CA4` (the launcher's `$OcV2Bun`) | `Start-OcV2.ps1` `$OcV2BunSha`; `scripts/v2/external-manifest.ts` |
@@ -22,10 +22,10 @@ ICM 2.x (v1) canonical `7e205dda`.
 | Floor degradation mark (C-53, rpdeg2) | **In the packet since `4fc65560`** (ICM common `f98133ce`): a byte-priced restoration term after a failed qualified count is marked, and the next figure reads `bytelen-degraded-from-<profile>` with its gate closed, as v1 | `tests/host-v2-rpdeg2-degradation-mark.test.ts`; CP-ctx-074 R-123 |
 | OpenAI count-less late round (gptlate) | **In the packet since `f98133ce`**: on an `openai` late round without a provider count, ICM also withholds 1.66 × the reasoning carry | `lib/host/v2/floor.ts`; `tests/host-v2-late-reasoning.test.ts` |
 | This INSTALL, the external manifest and the config-dir same-file fix | **In the packet since `de54f0f4`** | `scripts/v2/external-manifest.ts`; `tests/host-v2-config-same-file.test.ts` |
-| No removal credit for reasoning on Anthropic-family or unknown routes (CP-ctx-084) | **In this candidate packet (`902aa847`) only.** A removed reasoning part earns no removal credit on those routes, so after an application that removes Claude reasoning ICM's figure stays higher by that reasoning until the next qualifying provider reading replaces it; the agent-facing planned and projected figures exclude it. Counting, GPT and other routes are unchanged; statistics and log fields stay raw. Nothing to configure | `lib/messages/reasoning-credit.ts`; `lib/accounting/removal-guard.ts`; `CHANGELOG.md`; CP-ctx-084 |
+| No removal credit for reasoning on Anthropic-family or unknown routes (CP-ctx-084) | **In the packet since `902aa847`; merged into common at `bcf4438f`.** A removed reasoning part earns no removal credit on those routes, so after an application that removes Claude reasoning ICM's figure stays higher by that reasoning until the next qualifying provider reading replaces it; the agent-facing planned and projected figures exclude it. Counting, GPT and other routes are unchanged; statistics and log fields stay raw. Nothing to configure | `lib/messages/reasoning-credit.ts`; `lib/accounting/removal-guard.ts`; `CHANGELOG.md`; CP-ctx-084 |
 
 **Never pair ICM 3.x with an older Core.** ICM registers context API major 1 with no feature list
-(`capability.ts:18-29`), so a pre-`011c55d8ae` Core with API major 1 still activates it, with these losses:
+(`capability.ts:18-29`), so an older Core with API major 1 still activates it. Before `011c55d8ae` that means these losses:
 
 - **Before `d449f7bcef` (Q-AT):** sessions that hold user-only notes (ICM receipts, `/icm` output, imported v1 receipts)
   still open, but the notes' text goes to the model as ordinary messages. Nothing stops it (SAMS context-management:2768;
