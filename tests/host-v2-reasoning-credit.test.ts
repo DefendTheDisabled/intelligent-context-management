@@ -651,7 +651,7 @@ for (const [route, model, policy] of ROUTE_ARMS)
  * host-v2-suspended-retry.test.ts), so ICM settles a correction priced against the reading minus the first
  * application's pending credit. The reading is placed on the CORRECTED removal (msg_body alone).
  */
-async function normalizedSecond(model: A3Model, total?: number) {
+async function normalizedSecond<T = undefined>(model: A3Model, total?: number, after?: (h: A3Fixture) => Promise<T>) {
     const session = await thinkingSession(model, total === undefined ? {} : { total, usable: Math.floor(total / 2) })
     const h = session.h
     try {
@@ -691,8 +691,11 @@ async function normalizedSecond(model: A3Model, total?: number) {
         assert.ok(correction, "ICM settled the normalization with a correction")
         const corrected = decodeAccountingDelta((correction.delta as any).value)!
         assert.equal((await h.reading())!.assistantMessageID, "msg_anchor", "premise: the first application is still pending")
+        const D = h.state().contextAwareness.lastTokenCount
+        // CP-ctx-085 T-N4: what the session does next, on the live state the correction installed.
+        const next = after ? await after(h) : undefined
         return { first, result, original: decodeAccountingDelta(original.delta)!, corrected, guardBefore, guardAfter,
-            removal: corrected.scopes!.find((scope) => scope.removal)!.removal!, D: h.state().contextAwareness.lastTokenCount }
+            removal: corrected.scopes!.find((scope) => scope.removal)!.removal!, D, next }
     } finally { await h.close() }
 }
 
@@ -735,7 +738,47 @@ for (const [route, model, policy] of ROUTE_ARMS)
         }
         const pinned = PINNED_UNFIXED_D[route]
         if (pinned) assert.deepEqual([probe.D, run.D], pinned, "T-N3: the installed counts are the unfixed tree's")
+        if (!policy) assert.deepEqual([run.corrected.raw!.pre, run.corrected.pre], [2049, -31],
+            "premise: the placed GPT correction's raw and guarded valuations (CP-ctx-085 §1.3; the CP-084 recheck's reproduction)")
     })
+
+/**
+ * CP-ctx-085 T-N4: the consequence of the guard T-N1 installs. The next strictly newer reading, above the held
+ * occupancy, releases the guarded HOLD (sync.ts: `delta > 0 && !(baseline?.removalGuard && released)`): the session
+ * adopts the reading and does not charge the jump from the held figure as new work. The same live state and the
+ * same reading with only `removalGuard` removed (what an installation without the flags leaves) charges it.
+ */
+const RELEASE_JUMP = 5_000
+test("CP-ctx-085 T-N4: the next qualifying reading releases the normalized correction's guarded HOLD without charging the jump as work", async (t) => {
+    const probe = await normalizedSecond(GPT)
+    const total = placedReading(probe.first, removedDebit(probe.removal))
+    const release = (dropGuard: boolean) => async (h: A3Fixture) => {
+        const baseline = h.state().contextAwareness.postManagementBaseline
+        assert.ok(baseline?.active && baseline.removalGuard, "premise: T-N1's guarded HOLD is live")
+        if (dropGuard) delete (baseline as { removalGuard?: unknown }).removalGuard
+        await ok(h.prepare("msg_next"), "prepare next")
+        const held = h.state().contextAwareness.lastTokenCount!
+        const counterBefore = h.state().accumulationCounter
+        const reading = held + RELEASE_JUMP
+        await h.complete("msg_next", reading, [{ type: "text", text: "next reply" }])
+        await ok(h.prepare("msg_after"), "prepare after the reading")
+        const state = h.state()
+        return { held, reading, counterBefore, counter: state.accumulationCounter, count: state.contextAwareness.lastTokenCount,
+            baseline: state.contextAwareness.postManagementBaseline, provenance: state.contextAwareness.lastTokenCountProvenance,
+            accumulate: h.config.contextAwareness.enabled }
+    }
+    const guarded = (await normalizedSecond(GPT, total, release(false))).next!
+    const dropped = (await normalizedSecond(GPT, total, release(true))).next!
+    t.diagnostic(JSON.stringify({ total, guarded, dropped }))
+    for (const arm of [guarded, dropped]) {
+        assert.equal(arm.accumulate, true, "premise: the session accumulates work")
+        assert.equal(arm.count, arm.reading, "the reading is adopted")
+        assert.equal(arm.baseline, null, "the HOLD is released")
+    }
+    assert.deepEqual([guarded.held, guarded.counterBefore], [dropped.held, dropped.counterBefore], "premise: the arms differ only by the guard")
+    assert.equal(guarded.counter, guarded.counterBefore, "the released guarded HOLD's jump is not charged as work")
+    assert.equal(dropped.counter, dropped.counterBefore + RELEASE_JUMP, "control: without the guard flag the jump is charged")
+})
 
 for (const [route, model, policy] of ROUTE_ARMS)
     test(`T-8 consumer (revision price): a normalized application's ${route} correction spends the pending reasoning credit ${policy ? "as 0" : "as stored"}`, async (t) => {
