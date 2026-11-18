@@ -31,7 +31,7 @@ import { createSessionState } from "../lib/state/state"
 import type { WithParts } from "../lib/state/types"
 import type { OverflowTokenCounter } from "../lib/token-utils"
 import { omitsReasoningCredit, resolveRemovalRoute } from "../lib/messages/reasoning-credit"
-import type { RemovalAdjustment, ScopedRemovalAccounting } from "../lib/accounting/removal-guard"
+import { GUARDED_STRUCTURE_REVISION, REMOVAL_GUARD_QUALIFIER, type RemovalAdjustment, type ScopedRemovalAccounting } from "../lib/accounting/removal-guard"
 import { guardQueueApplication } from "../lib/tools/guarded-queue-accounting"
 import { prepareStagedQueue, valueQueueApplication } from "../lib/state/staged-queue"
 import { createCompressTool, measureMessageTokensFor } from "../lib/tools/compress"
@@ -678,8 +678,11 @@ async function normalizedSecond(model: A3Model, total?: number) {
             }
             return commit(...args)
         }
+        const guardBefore = h.state().contextAwareness.postManagementBaseline?.removalGuard ?? null
         const result = String(await ok(h.execute("_n"), "execute"))
         writable.commit = commit
+        // CP-ctx-085: the live HOLD the accepted correction installed.
+        const guardAfter = h.state().contextAwareness.postManagementBaseline?.removalGuard ?? null
         assert.ok(normalized, "the application's batch reached Core")
         const view = await h.core.domain.view(h.sid, { presented: false })
         const original = [...view.commits].reverse().find((entry) => (entry.delta as AccountingDelta | undefined)?.raw)!
@@ -688,10 +691,51 @@ async function normalizedSecond(model: A3Model, total?: number) {
         assert.ok(correction, "ICM settled the normalization with a correction")
         const corrected = decodeAccountingDelta((correction.delta as any).value)!
         assert.equal((await h.reading())!.assistantMessageID, "msg_anchor", "premise: the first application is still pending")
-        return { first, result, original: decodeAccountingDelta(original.delta)!, corrected,
+        return { first, result, original: decodeAccountingDelta(original.delta)!, corrected, guardBefore, guardAfter,
             removal: corrected.scopes!.find((scope) => scope.removal)!.removal!, D: h.state().contextAwareness.lastTokenCount }
     } finally { await h.close() }
 }
+
+/**
+ * CP-ctx-085 T-N1/T-N3 (context-management:2892; the CP-084 recheck's reproduction). On the warm path the accepted
+ * correction's effects replace the initial ones (records/tool-bridge.ts), so its installation's guard flags are what
+ * the live HOLD and the execute qualifier read. The placed GPT correction is contradicted: its installation must
+ * carry `withheldCredit`, arming a guarded HOLD the session did not hold before and the removal-estimate qualifier.
+ * The healthy twin (unplaced) and the Anthropic control carry neither. The installed count is pinned to the value
+ * the unfixed tree produced: the flags are count-neutral.
+ */
+/** [healthy twin D, placed run D] from this scene at `e88323e7` (before C-6), per route. */
+const PINNED_UNFIXED_D: Record<string, readonly [number, number] | undefined> = {
+    GPT: [12215, 2204],
+    "Anthropic control": [10397, 1516],
+}
+
+for (const [route, model, policy] of ROUTE_ARMS)
+    test(`CP-ctx-085 T-N1/T-N3: a normalized ${route} correction installs its own repriced guard outcome`, async (t) => {
+        const probe = await normalizedSecond(model)
+        const total = placedReading(probe.first, removedDebit(probe.removal))
+        const run = await normalizedSecond(model, total)
+        t.diagnostic(JSON.stringify({ route, total, probe: { D: probe.D, guard: probe.guardAfter, result: probe.result },
+            run: { D: run.D, before: run.guardBefore, guard: run.guardAfter, pre: run.corrected.pre, raw: run.corrected.raw?.pre, result: run.result } }))
+        assert.equal(probe.guardBefore, null, "premise: no guarded HOLD before the healthy twin's correction")
+        assert.equal(run.guardBefore, null, "premise: no guarded HOLD before the placed correction")
+        assert.equal(probe.guardAfter, null, "T-N3: the healthy correction arms no guard")
+        assert.ok(!probe.result.includes(REMOVAL_GUARD_QUALIFIER), `T-N3: no qualifier: ${probe.result}`)
+        if (policy) {
+            assert.equal(run.guardAfter, null, "Anthropic control: the correction's basis omits the reasoning credit; no contradiction")
+            assert.ok(!run.result.includes(REMOVAL_GUARD_QUALIFIER), run.result)
+        } else {
+            assert.ok(run.corrected.pre < 0 && run.corrected.raw!.pre > 0, "premise: the placed GPT correction is contradicted")
+            // The corrected removal (msg_body) holds no reasoning, so the contradiction is in its ordinary remainder:
+            // the guard's degraded case (removal-guard.ts `degraded`), which value() would also carry. Both bits pinned.
+            assert.equal(run.removal.pre.removed.reasoning, 0, "premise: the corrected removal holds no reasoning")
+            assert.deepEqual(run.guardAfter, { structureRevision: GUARDED_STRUCTURE_REVISION, degraded: true },
+                "T-N1: the contradicted correction arms a guarded, degraded HOLD")
+            assert.ok(run.result.endsWith(REMOVAL_GUARD_QUALIFIER), `T-N1: the execute result carries the qualifier: ${run.result}`)
+        }
+        const pinned = PINNED_UNFIXED_D[route]
+        if (pinned) assert.deepEqual([probe.D, run.D], pinned, "T-N3: the installed counts are the unfixed tree's")
+    })
 
 for (const [route, model, policy] of ROUTE_ARMS)
     test(`T-8 consumer (revision price): a normalized application's ${route} correction spends the pending reasoning credit ${policy ? "as 0" : "as stored"}`, async (t) => {

@@ -430,6 +430,9 @@ export function createIcmV2Accounting(options: {
         // R-123: these pricers are non-strict and the delta is cached (repair) or stored (correction), so a failed
         // count's bytes are marked on it.
         const degraded: string[] = []
+        // CP-ctx-085 C-6: the repriced guard outcome, ORed across this counter's cuts as value() does
+        // (`:1011`), from the `after` pricing only. revalue's correction installs with it.
+        const guard = { withheldCredit: false, degraded: false }
         const values = cuts.map((cut) => {
             const partition = applicationPartition(before, cut, after), key = inputPriceKey(cut, counter), cached = prep.inputPrices.get(key)!
             const afterInputs = applicationInputPrices(cached.values, activeInputs(pair[0]), activeInputs(pair[1]), after, counter, original.inputTransitions ?? [])
@@ -442,6 +445,8 @@ export function createIcmV2Accounting(options: {
                     enrollmentReading(facts, reading) ? "current" : "historical", resolveRemovalRoute(policy(slot), before)).pre : null,
                 { restorationBefore: markedRestoration(restorationPricer({ ...scope, inputs: cached.values }), degraded, "revision-price")(before) })
             const priced = price(after)
+            guard.withheldCredit ||= priced.guard.withheldCredit
+            guard.degraded ||= priced.guard.degraded
             inputPrices.set(key, { ...cached, values: afterInputs })
             const delta = cut.revision === undefined ? { ...priced.delta, pre: Math.min(0, priced.delta.pre), post: priced.delta.total - Math.min(0, priced.delta.pre) } : priced.delta
             return { delta, management: original.management && { ...original.management, total: (managementAfter === after ? priced : price(managementAfter)).delta.raw.total },
@@ -451,7 +456,7 @@ export function createIcmV2Accounting(options: {
         check(current)
         return { delta: { ...values[0].delta, counter: counter.kind, body: body ?? undefined, management: values[0].management,
             inputTransitions: original.inputTransitions, scopes: values.map((value) => value.scope), ...(degraded.length ? { degraded } : {}) },
-            inputPrices, before, beforeBasis: pair[0], rendered: rendered[1] }
+            inputPrices, before, beforeBasis: pair[0], rendered: rendered[1], guard }
     }
     const reprice = async (slot: RecordsSession, prep: Preparation, shown: CountingView, counter: OverflowTokenCounter, current?: () => boolean) => {
         const reading = prep.facts.reading, facts = slot.accounting!
@@ -1223,7 +1228,10 @@ export function createIcmV2Accounting(options: {
             const after = applicationCountingView(prep.request, primary.before, rendered.after, prep.request?.revision !== revision - 1, cold ? prep.facts.reading : undefined)
             if (view.commits.find((c) => c.revision === revision)?.authorKind === "tool-call")
                 for (const message of rendered.after) if (!message.host?.row.nativeWindow && !after.messages.some((m) => m.info.id === message.info.id)) after.messages.push(message)
-            const installed = installation(slot, after, rendered.afterState, deltas[0], primary.counter, undefined, prep, revision)
+            // CP-ctx-085 C-6: the correction's own repriced guard outcome, not the defaults: the accepted
+            // correction's effects replace the initial ones (records/tool-bridge.ts), so the HOLD and the
+            // execute qualifier read these flags. Count-neutral (`count` precedes the flags).
+            const installed = installation(slot, after, rendered.afterState, deltas[0], primary.counter, primary.guard, prep, revision)
             const state = correctedManagementState(slot.ownerState, original, deltas[0], revision, !!cold, fresh.basis.view.commits)
             const raw = deltas[0].raw ?? deltas[0], perIntentBefore = new Map<number, number>(), perIntentSummaryAfter = new Map<number, number>()
             const mass = (messages: WithParts[]) => { const p = applicationPrice(slot.policy, messages, primary.counter, applicationPartition(messages)); return p.pre + p.post }
