@@ -424,8 +424,9 @@ the global `icm.jsonc`, or in a project's `.opencode/icm.jsonc` for that project
 ```
 
 ICM reads its settings when it activates for a project (on OpenCode 2.x, a Location). A project ICM
-newly activates for after the edit picks it up; a new chat or window in a project already active does
-not. Restart the OpenCode service so every project does. A project that inherits an opt-in from the
+newly activates for after the edit picks it up; a new chat or window that reuses a project ICM is
+already active for keeps the settings that project loaded. Restart the OpenCode service so every
+project does. A project that inherits an opt-in from the
 global file opts out with an explicit `false` or `"off"`. Capture stops only for the projects that
 load the settings off: the folder is shared, so a project with a setting on still writes to it.
 
@@ -449,8 +450,9 @@ until ICM next activates for a project, or until you run `icm-cmd log-sweep`.
 With both settings off on a fresh folder that ICM can read as empty, ordinary use creates only the
 empty folder. If ICM cannot show the folder's `daily/`, `context/` or `staging/` empty (one it cannot
 read, or a link in its place), it maintains the folder anyway: that can write the reader and sweep
-records and, if maintenance fails, a line in `daily/<UTC date>.log`. `icm-cmd log-sweep` installs the
-reader and records its sweep whenever you run it.
+records and, if maintenance fails, a line in `daily/<UTC date>.log`. `icm-cmd log-sweep` requests a
+sweep whenever you run it, whatever the settings: it installs the reader and sweeps unless another
+sweep holds the lock.
 
 Earlier ICM builds wrote request snapshots by default. To keep them after upgrading, set
 `"snapshots"` explicitly.
@@ -466,9 +468,9 @@ When they are on (see *Diagnostics are off by default*), ICM writes two diagnost
 `"off"` (lifecycle `snapshotRetention`) and, while `debug` is on, one debug log per session in
 `daily/`. An ICM activation maintains them when either setting is on for it, or when `daily/`,
 `context/` or `staging/` holds something or cannot be read as a plain folder; it decides when it
-starts. It attempts maintenance when it starts, then re-checks while it runs: one
-`snapshotRetention.sweepIntervalHours` (24) after a sweep it ran or a failed one, an hour after a
-skipped one. A sweep runs only if this log root has no completed sweep recorded within that
+starts. An activation that maintains them attempts maintenance when it starts, then re-checks while
+it runs: one `snapshotRetention.sweepIntervalHours` (24) after a sweep it ran or a failed one, an
+hour after a skipped one. A sweep runs only if this log root has no completed sweep recorded within that
 interval, so a long-running service keeps sweeping. It does not start with `enabled: false`, on an
 inactive host, without a log root, or with both settings off and those folders shown empty.
 Retention is not a total-disk bound: active sessions and unresolved quarantine can overretain. Both
