@@ -1,7 +1,11 @@
+import { lstatSync, opendirSync } from "node:fs"
+import { join } from "node:path"
 import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
 import { appendBaseDailyLine } from "../../logger"
 import { installArchiveReader } from "../../log-maintenance"
+import { CONTEXT_DIRNAME, STAGING_DIRNAME } from "../../log-maintenance/constants"
+import { DAILY_DIRNAME } from "../../log-maintenance/daily-logs"
 import { runMaintenanceSweep, type SweepSummary } from "../../log-maintenance/sweeper"
 import { currentLogRoot } from "../../log-root"
 import type { Activation } from "./activation"
@@ -59,6 +63,82 @@ export function createDailyLogMaintenanceReporter(
     }
 }
 
+/** The top-level folders the sweep compresses, archives, expires or reconciles: its whole corpus. */
+const CORPUS_FOLDERS = [DAILY_DIRNAME, CONTEXT_DIRNAME, STAGING_DIRNAME] as const
+
+/** What a corpus probe established: nothing to maintain, output present, or neither shown. */
+export type CorpusProbe = "empty" | "holds" | "unknown"
+
+function errnoCode(error: unknown): unknown {
+    return typeof error === "object" && error !== null && "code" in error
+        ? (error as NodeJS.ErrnoException).code
+        : undefined
+}
+
+/**
+ * CP-ctx-085 C-3: whether this log root's corpus holds ICM output, at a bounded synchronous
+ * cost (at most three `lstat` and three `opendir`/one `read`/`close`, constant in folder size).
+ * An absent folder is empty. A link or junction, a non-directory, or any error other than an
+ * absent path is "unknown": the probe cannot show the corpus is empty, so maintenance, with its
+ * own confinement checks and failure reporting, is admitted (D-3). `opendirSync` alone would
+ * follow a link and could read an empty or dangling target as no corpus.
+ */
+export function probeIcmCorpus(root: string): CorpusProbe {
+    let unknown = false
+    for (const name of CORPUS_FOLDERS) {
+        const folder = join(root, name)
+        let stats
+        try {
+            stats = lstatSync(folder)
+        } catch (error) {
+            if (errnoCode(error) === "ENOENT") continue
+            unknown = true
+            continue
+        }
+        if (stats.isSymbolicLink() || !stats.isDirectory()) {
+            unknown = true
+            continue
+        }
+        let dir
+        try {
+            dir = opendirSync(folder)
+        } catch (error) {
+            if (errnoCode(error) !== "ENOENT") unknown = true
+            continue
+        }
+        try {
+            if (dir.readSync() !== null) return "holds"
+        } catch {
+            unknown = true
+        } finally {
+            try {
+                dir.closeSync()
+            } catch {
+                // A failed close leaves nothing this probe relies on.
+            }
+        }
+    }
+    return unknown ? "unknown" : "empty"
+}
+
+/**
+ * CP-ctx-085 C-3: maintenance is wanted while either diagnostic stream is on, or while the corpus
+ * holds output from an earlier opt-in or cannot be shown empty. The probe runs only when both
+ * streams are off, and no probe failure escapes: setup never fails on it.
+ */
+export function maintenanceWanted(
+    config: Pick<PluginConfig, "debug" | "snapshots">,
+    root: string,
+    probe: (root: string) => CorpusProbe = probeIcmCorpus,
+): boolean {
+    if (config.debug || config.snapshots !== "off") return true
+    try {
+        return probe(root) !== "empty"
+    } catch {
+        return true
+    }
+}
+
 /**
  * CP-ctx-074 M3a, SAMS context-management:2605 item 9: v1 installed the archive reader and
  * then swept once when the plugin loaded (canonical `index.ts:139-157`). A v2 service can run
@@ -71,6 +151,11 @@ export function createDailyLogMaintenanceReporter(
  * activation's (`defer`, cleared at close) and the sweep is activation-tracked, so disposal
  * waits for a running sweep before its lock is released. Not started without a log root
  * (CP-ctx-072 D3) or for a disabled or inactive activation (v1 swept neither).
+ *
+ * CP-ctx-085: nor when `maintenanceWanted` is false, decided once, here: with both diagnostic
+ * streams off and an empty corpus, this activation installs no reader, sweeps nothing and
+ * schedules no due-check. Output another activation on this root writes later is maintained by
+ * the next activation that starts (it sees the corpus) or by `icm-cmd log-sweep` (D-2).
  */
 export function startIcmV2Maintenance(options: {
     activation: Activation
@@ -79,9 +164,13 @@ export function startIcmV2Maintenance(options: {
     reporter: V2MaintenanceReporter
     /** Test seam: the sweep this schedule runs. */
     sweep?: typeof runMaintenanceSweep
+    /** Test seam: the corpus probe the gate uses. */
+    probe?: (root: string) => CorpusProbe
 }): void {
     const { activation, config, logger, reporter } = options
-    if (!currentLogRoot().available) return
+    const root = currentLogRoot()
+    if (!root.available) return
+    if (!maintenanceWanted(config, root.path, options.probe)) return
     const sweep = options.sweep ?? runMaintenanceSweep
     const intervalMs = config.snapshotRetention.sweepIntervalHours * 60 * 60 * 1000
     // A wait longer than one timer allows is served in chunks; only the last one runs.

@@ -20,12 +20,12 @@ import { formatHelpMessage } from "../lib/commands/help"
 import { INSTRUCTION_REFRESH_ABSENT, INSTRUCTION_REFRESH_DESCRIPTION } from "../lib/host/v2/instruction-refresh"
 import { loadContextRuntime } from "../lib/host/v2/capability"
 import { hostToolBinding } from "../lib/host/tool-binding"
-import { currentLogRoot } from "../lib/log-root"
+import { currentLogRoot, resetLogRootForTests } from "../lib/log-root"
 import { flushLogs } from "../lib/logger"
 import { createIcmIpcServer } from "../lib/ipc-server"
 import { createIcmV2State } from "../lib/host/v2/state"
 import { commitIcmV2State } from "../lib/host/v2/state-commit"
-import { __resetLogSweepForTests } from "../lib/commands/log-sweep"
+import { __resetLogSweepForTests, handleLogSweep } from "../lib/commands/log-sweep"
 import { execFileSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
 
@@ -303,6 +303,86 @@ async function harness(
         },
     }
 }
+
+/**
+ * CP-ctx-085 T-D2: the packaged entry's real setup on a fresh log root. Must stay first in this
+ * file: the archive reader installs once per process. Each arm moves the log root to its own fresh
+ * XDG config home; the global config file stays where this process first resolved it.
+ */
+async function setupOnFreshRoot(label: string, projectConfig?: Record<string, unknown>) {
+    const original = process.env.XDG_CONFIG_HOME
+    process.env.XDG_CONFIG_HOME = fs.mkdtempSync(join(tmpdir(), `cp085-${label}-`))
+    resetLogRootForTests()
+    const project = fs.mkdtempSync(join(tmpdir(), `cp085-${label}-project-`))
+    if (projectConfig) {
+        fs.mkdirSync(join(project, ".opencode"))
+        fs.writeFileSync(join(project, ".opencode", "icm.jsonc"), JSON.stringify(projectConfig))
+    }
+    const root = currentLogRoot()
+    assert.ok(root.available)
+    const h = await harness()
+    h.ctx.location.directory = project
+    let cleanup: Awaited<ReturnType<typeof server.setup>> = undefined
+    try {
+        cleanup = await server.setup(h.ctx)
+        assert.equal(typeof cleanup, "function")
+        // Closing the activation stops a sweep that has not begun, so let the start sweep finish
+        // first. A gated activation never writes it; the same wait bounds the negative arm.
+        const deadline = Date.now() + 3_000
+        while (!fs.existsSync(join(root.path, ".sweep-state.json")) && Date.now() < deadline)
+            await new Promise((resolve) => setTimeout(resolve, 10))
+    } finally {
+        // Disposal waits for any maintenance this activation started (reader install and sweep).
+        if (typeof cleanup === "function") await cleanup()
+        await h.dispose()
+        await flushLogs()
+    }
+    return {
+        root: root.path,
+        restore: () => {
+            process.env.XDG_CONFIG_HOME = original
+            resetLogRootForTests()
+        },
+    }
+}
+
+test("CP-ctx-085 T-D2: real setup with no ICM config writes nothing under logs/icm; an opt-in still maintains", async () => {
+    const globalConfig = join(String(process.env.XDG_CONFIG_HOME), "opencode", "icm.jsonc")
+    const fresh = await setupOnFreshRoot("defaults")
+    try {
+        assert.ok(fs.existsSync(globalConfig), "the default config template is still written, beside the config")
+        assert.doesNotMatch(fs.readFileSync(globalConfig, "utf8"), /"snapshots"|"debug"/, "the template opts nothing in")
+        assert.deepEqual(fs.readdirSync(fresh.root), [], "no reader, sweep state, debug log or snapshot")
+    } finally {
+        fresh.restore()
+    }
+
+    const snapshots = await setupOnFreshRoot("snapshots", { snapshots: "all" })
+    try {
+        const entries = fs.readdirSync(snapshots.root).sort()
+        assert.ok(entries.includes("archive-reader"), `an opted-in setup installs the reader: ${entries.join(", ")}`)
+        assert.ok(entries.includes(".sweep-state.json"), `and sweeps: ${entries.join(", ")}`)
+    } finally {
+        snapshots.restore()
+    }
+
+    const debug = await setupOnFreshRoot("debug", { debug: true })
+    try {
+        assert.ok(fs.readdirSync(debug.root).includes(".sweep-state.json"), "debug alone admits maintenance")
+    } finally {
+        debug.restore()
+    }
+
+    // D-6: an explicit operator sweep on the gated root still runs and records its sweep.
+    __resetLogSweepForTests()
+    const swept = await handleLogSweep({ config: deepCloneConfig(defaultConfig), logger: { info() {}, error() {} } as any,
+        args: [], logRoot: fresh.root, channel: () => {}, reportingDestination: DAILY_LOG_DESTINATION })
+    assert.equal(swept.success, true, swept.message)
+    const deadline = Date.now() + 60_000
+    while (!fs.existsSync(join(fresh.root, ".sweep-state.json")) && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.ok(fs.existsSync(join(fresh.root, ".sweep-state.json")), "log-sweep is ungated")
+})
 
 test("activation: real enrollment, lifecycle-owned policy, native tools/permission, CLI Core commit and exact-once cleanup", async () => {
     const prior = hostToolBinding()

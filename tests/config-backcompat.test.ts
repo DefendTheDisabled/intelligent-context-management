@@ -273,7 +273,9 @@ describe("overflowProtection config", () => {
 describe("CP-044 snapshot config back-compat", () => {
     it("loads documented defaults when both snapshot keys are omitted", () => {
         const cfg = deepCloneConfig(defaultConfig)
-        assert.equal(cfg.snapshots, "all")
+        // CP-ctx-085: diagnostics are opt-in (CP-044 D-1's "all" reversed).
+        assert.equal(cfg.snapshots, "off")
+        assert.equal(cfg.debug, false)
         assert.deepEqual(cfg.snapshotRetention, {
             plainDays: 14,
             retainDays: 45,

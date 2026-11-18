@@ -117,14 +117,25 @@ function loadLayers(
 describe("CP-044 step 1 — snapshot config", () => {
     it("T-12: snapshots merges independently at global, configDir, and project tiers", () => {
         assert.equal(loadLayers({ snapshots: "management" }).snapshots, "management")
-        assert.equal(loadLayers({}, { snapshots: "off" }).snapshots, "off")
+        // CP-ctx-085: the default is "off", so the config-dir arm sets a non-default value.
+        assert.equal(loadLayers({}, { snapshots: "all" }).snapshots, "all")
         assert.equal(loadLayers({}, undefined, { snapshots: "management" }).snapshots, "management")
+    })
+
+    it("CP-ctx-085 T-D3: an omitted lower key inherits an opt-in; an explicit lower off overrides it", () => {
+        assert.equal(loadLayers({}).snapshots, "off", "no layer sets it: the opt-in default")
+        assert.equal(loadLayers({}).debug, false)
+        assert.equal(loadLayers({ snapshots: "all" }, undefined, {}).snapshots, "all", "inherited")
+        assert.equal(loadLayers({ snapshots: "all" }, undefined, { snapshots: "off" }).snapshots, "off", "overridden")
+        assert.equal(loadLayers({ snapshots: "all" }, { snapshots: "off" }).snapshots, "off", "config dir overrides")
+        assert.equal(loadLayers({ debug: true }, undefined, {}).debug, true, "inherited")
+        assert.equal(loadLayers({ debug: true }, undefined, { debug: false }).debug, false, "overridden")
     })
 
     it("T-13: omitted keys load documented defaults without unknown-key warnings", () => {
         const toasts: any[] = []
         const config = loadLayers({ debug: true }, undefined, undefined, toasts)
-        assert.equal(config.snapshots, "all")
+        assert.equal(config.snapshots, "off", "CP-ctx-085: debug alone does not opt snapshots in")
         assert.deepEqual(config.snapshotRetention, {
             plainDays: 14,
             retainDays: 45,
