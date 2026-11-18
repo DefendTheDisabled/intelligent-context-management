@@ -1,0 +1,182 @@
+[
+  {
+    "id": "CP085-default-snapshots-all",
+    "file": "lib/config.ts",
+    "from": "    snapshots: \"off\",\n    snapshotRetention: {",
+    "to": "    snapshots: \"all\",\n    snapshotRetention: {",
+    "tests": ["tests/host-v2-activation.test.ts"],
+    "pattern": "^CP-ctx-085 T-D2",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-default-snapshots-all-config",
+    "file": "lib/config.ts",
+    "from": "    snapshots: \"off\",\n    snapshotRetention: {",
+    "to": "    snapshots: \"all\",\n    snapshotRetention: {",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-D1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-gate-always-true",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "    if (!maintenanceWanted(config, root.path, options.probe)) return",
+    "to": "    if (false) return",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-G2",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-gate-always-true-real-setup",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "    if (!maintenanceWanted(config, root.path, options.probe)) return",
+    "to": "    if (false) return",
+    "tests": ["tests/host-v2-activation.test.ts"],
+    "pattern": "^CP-ctx-085 T-D2",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-gate-ignores-probe",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "        return probe(root) !== \"empty\"",
+    "to": "        return false",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-G1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-gate-ignores-probe-earlier-output",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "        return probe(root) !== \"empty\"",
+    "to": "        return false",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-G3",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-gate-ignores-debug",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "    if (config.debug || config.snapshots !== \"off\") return true",
+    "to": "    if (config.snapshots !== \"off\") return true",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-G1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-gate-ignores-snapshots",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "    if (config.debug || config.snapshots !== \"off\") return true",
+    "to": "    if (config.debug) return true",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-G1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-probe-daily-only",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "const CORPUS_FOLDERS = [DAILY_DIRNAME, CONTEXT_DIRNAME, STAGING_DIRNAME] as const",
+    "to": "const CORPUS_FOLDERS = [DAILY_DIRNAME] as const",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-G1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-probe-unknown-as-empty",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "    return unknown ? \"unknown\" : \"empty\"",
+    "to": "    return \"empty\"",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-G1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-probe-follows-links",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "        if (stats.isSymbolicLink() || !stats.isDirectory()) {",
+    "to": "        if (!stats.isDirectory() && !stats.isSymbolicLink()) {",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-G1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-gate-probe-failure-escapes",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "    } catch {\n        return true\n    }",
+    "to": "    } catch (error) {\n        throw error\n    }",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-G1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-receipt-recovered",
+    "file": "lib/ui/notification.ts",
+    "from": "formatTokenCount(applied.totalDelta, false)} net removed`",
+    "to": "formatTokenCount(applied.totalDelta, false)} recovered`",
+    "tests": ["tests/host-v2-qat-notes.test.ts"],
+    "pattern": "^CP-ctx-085 T-R1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-receipt-recovered-operator-report",
+    "file": "lib/ui/notification.ts",
+    "from": "formatTokenCount(applied.totalDelta, false)} net removed`",
+    "to": "formatTokenCount(applied.totalDelta, false)} recovered`",
+    "tests": ["tests/tool-staging.test.ts"],
+    "pattern": "^applies the queued records, folds stats once, arms the execute-step baseline",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-receipt-recovered-v1-parity",
+    "file": "lib/ui/notification.ts",
+    "from": "formatTokenCount(applied.totalDelta, false)} net removed`",
+    "to": "formatTokenCount(applied.totalDelta, false)} recovered`",
+    "tests": ["tests/host-v2-qat-notes.test.ts"],
+    "pattern": "^Q-AT stage and execute receipts",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-receipt-ignores-sign",
+    "file": "lib/ui/notification.ts",
+    "from": "formatTokenCount(-applied.totalDelta, false)} net added`",
+    "to": "formatTokenCount(-applied.totalDelta, false)} net removed`",
+    "tests": ["tests/host-v2-qat-notes.test.ts"],
+    "pattern": "^CP-ctx-085 T-R1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-price-revision-default-guard",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "rendered: rendered[1], guard }",
+    "to": "rendered: rendered[1], guard: { withheldCredit: false, degraded: false } }",
+    "tests": ["tests/host-v2-reasoning-credit.test.ts"],
+    "pattern": "^CP-ctx-085 T-N1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-revalue-default-flags",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "primary.counter, primary.guard, prep, revision)",
+    "to": "primary.counter, undefined, prep, revision)",
+    "tests": ["tests/host-v2-reasoning-credit.test.ts"],
+    "pattern": "^CP-ctx-085 T-N1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-guard-drops-degraded-only",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "            guard.degraded ||= priced.guard.degraded\n",
+    "to": "",
+    "tests": ["tests/host-v2-reasoning-credit.test.ts"],
+    "pattern": "^CP-ctx-085 T-N1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-guard-first-cut-only-unexercised",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "            guard.withheldCredit ||= priced.guard.withheldCredit\n            guard.degraded ||= priced.guard.degraded\n",
+    "to": "            if (cut === cuts[0]) { guard.withheldCredit ||= priced.guard.withheldCredit; guard.degraded ||= priced.guard.degraded }\n",
+    "tests": ["tests/host-v2-reasoning-credit.test.ts"],
+    "pattern": "^CP-ctx-085 T-N1",
+    "expect": "survived"
+  }
+]

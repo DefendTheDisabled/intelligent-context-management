@@ -159,13 +159,13 @@ test("CP-ctx-085 T-G1: the gate admits either stream without probing, and a corp
     assert.equal(readdirSync(join(linked, "context")).length, 0, "control: the link's target reads as empty")
     assert.equal(probeIcmCorpus(linked), "unknown", "a linked corpus folder is not followed")
     assert.equal(maintenanceWanted(settings(false, "off"), linked), true)
-    assert.equal(
-        maintenanceWanted(settings(false, "off"), empty, () => {
+    let admitted: boolean | undefined
+    assert.doesNotThrow(() => {
+        admitted = maintenanceWanted(settings(false, "off"), empty, () => {
             throw new Error("probe failure")
-        }),
-        true,
-        "a probe that throws admits maintenance and throws nothing",
-    )
+        })
+    }, "a probe failure never escapes into setup")
+    assert.equal(admitted, true, "a probe that throws admits maintenance")
 })
 
 test("CP-ctx-085 T-G2/T-G6: both off on an empty corpus schedules nothing; the next activation sees later output", async () => {
