@@ -1,4 +1,4 @@
-import { lstatSync, opendirSync } from "node:fs"
+import { lstatSync, opendirSync, realpathSync, type Dir, type Stats } from "node:fs"
 import { join } from "node:path"
 import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
@@ -6,6 +6,7 @@ import { appendBaseDailyLine } from "../../logger"
 import { installArchiveReader } from "../../log-maintenance"
 import { CONTEXT_DIRNAME, STAGING_DIRNAME } from "../../log-maintenance/constants"
 import { DAILY_DIRNAME } from "../../log-maintenance/daily-logs"
+import { comparable } from "../../log-maintenance/path-confinement"
 import { runMaintenanceSweep, type SweepSummary } from "../../log-maintenance/sweeper"
 import { currentLogRoot } from "../../log-root"
 import type { Activation } from "./activation"
@@ -75,48 +76,80 @@ function errnoCode(error: unknown): unknown {
         : undefined
 }
 
+/** The filesystem calls the probe makes; a test seam for their failures. */
+export interface CorpusProbeIo {
+    lstatSync: (path: string) => Stats
+    realpathSync: (path: string) => string
+    opendirSync: (path: string) => Dir
+}
+
+const NODE_IO: CorpusProbeIo = {
+    lstatSync: (path) => lstatSync(path),
+    realpathSync: (path) => realpathSync.native(path),
+    opendirSync: (path) => opendirSync(path),
+}
+
 /**
- * CP-ctx-085 C-3: whether this log root's corpus holds ICM output, at a bounded synchronous
- * cost (at most three `lstat` and three `opendir`/one `read`/`close`, constant in folder size).
- * An absent folder is empty. A link or junction, a non-directory, or any error other than an
- * absent path is "unknown": the probe cannot show the corpus is empty, so maintenance, with its
- * own confinement checks and failure reporting, is admitted (D-3). `opendirSync` alone would
- * follow a link and could read an empty or dangling target as no corpus.
+ * One corpus folder. Only an absent path at the first, no-follow lookup is empty without
+ * reading; a folder is empty only once a read returned no entry and the folder closed. A link,
+ * a reparse point that `lstat` reports as a plain directory (its canonical path differs, as
+ * `assertExistingPathConfined` checks), a non-directory, or any later failure before an entry
+ * was seen is "unknown". The check and the read are not atomic; a folder that changes between
+ * them is caught by the sweep's own confinement, as before.
  */
-export function probeIcmCorpus(root: string): CorpusProbe {
+function probeFolder(folder: string, io: CorpusProbeIo): CorpusProbe {
+    let stats: Stats
+    try {
+        stats = io.lstatSync(folder)
+    } catch (error) {
+        return errnoCode(error) === "ENOENT" ? "empty" : "unknown"
+    }
+    if (stats.isSymbolicLink() || !stats.isDirectory()) return "unknown"
+    let dir: Dir
+    try {
+        if (comparable(io.realpathSync(folder)) !== comparable(folder)) return "unknown"
+        dir = io.opendirSync(folder)
+    } catch {
+        return "unknown"
+    }
+    let seen: CorpusProbe
+    try {
+        seen = dir.readSync() !== null ? "holds" : "empty"
+    } catch {
+        seen = "unknown"
+    }
+    try {
+        dir.closeSync()
+    } catch {
+        if (seen === "empty") seen = "unknown"
+    }
+    return seen
+}
+
+/**
+ * CP-ctx-085 C-3: whether this log root's corpus holds ICM output. It stops at the first folder
+ * holding an entry. An absent folder is empty; anything the probe cannot show empty is "unknown",
+ * and maintenance, with its own confinement checks and failure reporting, is admitted (D-3).
+ *
+ * Cost (D-2, measured): a few `lstat`/`realpath` calls, plus one synchronous listing per present
+ * folder up to the first that holds output. The target Bun lists the whole folder before
+ * `readSync` returns its first entry, so a present folder costs time proportional to its entries:
+ * on Bun 1.4.2, Windows, about 0.7 ms for three empty folders, 0.6 ms with 1,000 entries, 2.8 ms
+ * with 10,000 and 14 ms with 50,000. It runs only for an activation with both streams off, once,
+ * when it starts.
+ */
+export function probeIcmCorpus(root: string, io: CorpusProbeIo = NODE_IO): CorpusProbe {
+    let canonicalRoot: string
+    try {
+        canonicalRoot = io.realpathSync(root)
+    } catch {
+        return "unknown"
+    }
     let unknown = false
     for (const name of CORPUS_FOLDERS) {
-        const folder = join(root, name)
-        let stats
-        try {
-            stats = lstatSync(folder)
-        } catch (error) {
-            if (errnoCode(error) === "ENOENT") continue
-            unknown = true
-            continue
-        }
-        if (stats.isSymbolicLink() || !stats.isDirectory()) {
-            unknown = true
-            continue
-        }
-        let dir
-        try {
-            dir = opendirSync(folder)
-        } catch (error) {
-            if (errnoCode(error) !== "ENOENT") unknown = true
-            continue
-        }
-        try {
-            if (dir.readSync() !== null) return "holds"
-        } catch {
-            unknown = true
-        } finally {
-            try {
-                dir.closeSync()
-            } catch {
-                // A failed close leaves nothing this probe relies on.
-            }
-        }
+        const seen = probeFolder(join(canonicalRoot, name), io)
+        if (seen === "holds") return "holds"
+        if (seen === "unknown") unknown = true
     }
     return unknown ? "unknown" : "empty"
 }

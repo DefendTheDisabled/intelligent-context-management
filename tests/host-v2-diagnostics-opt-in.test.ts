@@ -9,15 +9,18 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
     existsSync,
+    lstatSync,
     mkdirSync,
     mkdtempSync,
+    opendirSync,
     readdirSync,
     readFileSync,
+    realpathSync,
     symlinkSync,
     utimesSync,
     writeFileSync,
 } from "node:fs"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { tmpdir } from "node:os"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { Activation } from "../lib/host/v2/activation"
@@ -26,6 +29,7 @@ import {
     maintenanceWanted,
     probeIcmCorpus,
     startIcmV2Maintenance,
+    type CorpusProbeIo,
 } from "../lib/host/v2/maintenance"
 import { Logger, flushLogs } from "../lib/logger"
 import { currentLogRoot, resetLogRootForTests } from "../lib/log-root"
@@ -168,6 +172,44 @@ test("CP-ctx-085 T-G1: the gate admits either stream without probing, and a corp
     assert.equal(admitted, true, "a probe that throws admits maintenance")
 })
 
+/** Real filesystem calls with one failure injected (review 2026-11-18T17-19 finding 4). */
+function failing(fault: "realpath-root" | "realpath-folder" | "open-enoent" | "read" | "close") {
+    const enoent = () => Object.assign(new Error("ENOENT: injected"), { code: "ENOENT" })
+    const io: CorpusProbeIo = {
+        lstatSync: (path) => lstatSync(path),
+        realpathSync: (path) => {
+            if (fault === "realpath-root" && !/[\\/](daily|context|staging)$/.test(path)) throw new Error("injected")
+            if (fault === "realpath-folder" && /[\\/]context$/.test(path)) return join(path, "..", "elsewhere")
+            return realpathSync.native(path)
+        },
+        opendirSync: (path) => {
+            if (fault === "open-enoent") throw enoent()
+            const dir = opendirSync(path)
+            if (fault === "read") dir.readSync = () => { throw new Error("injected read") }
+            if (fault === "close") dir.closeSync = () => { throw new Error("injected close") }
+            return dir
+        },
+    }
+    return io
+}
+
+test("CP-ctx-085 T-G1: a failure after the folder was found, or a canonical-path mismatch, is unknown, never empty", () => {
+    const empty = freshRoot("io-empty")
+    mkdirSync(join(empty, "context"))
+    const holds = freshRoot("io-holds")
+    mkdirSync(join(holds, "context"))
+    writeFileSync(join(holds, "context", "ses_a.icmsnap"), "x")
+    assert.equal(probeIcmCorpus(empty, failing("close")), "unknown", "a failed close after an empty read")
+    assert.equal(probeIcmCorpus(holds, failing("close")), "holds", "control: an entry seen before a failed close still holds")
+    assert.equal(probeIcmCorpus(empty, failing("read")), "unknown", "a failed read")
+    assert.equal(probeIcmCorpus(empty, failing("open-enoent")), "unknown", "ENOENT at open, after lstat found the folder")
+    assert.equal(probeIcmCorpus(freshRoot("io-absent"), failing("open-enoent")), "empty", "control: ENOENT at lstat is absence")
+    assert.equal(probeIcmCorpus(empty, failing("realpath-folder")), "unknown", "a folder whose canonical path differs (a reparse point lstat calls a directory)")
+    assert.equal(probeIcmCorpus(holds, failing("realpath-folder")), "unknown", "and it is not read")
+    assert.equal(probeIcmCorpus(empty, failing("realpath-root")), "unknown", "an unresolvable log root")
+    assert.equal(probeIcmCorpus(empty), "empty", "control: the same folder without a fault is empty")
+})
+
 test("CP-ctx-085 T-G2/T-G6: both off on an empty corpus schedules nothing; the next activation sees later output", async () => {
     await onFreshLogRoot("handoff", async (root) => {
         const off = settings(false, "off")
@@ -240,20 +282,113 @@ test("CP-ctx-085 T-G3: earlier output with both settings off is still archived a
     })
 })
 
-test("CP-ctx-085 T-G4: the both-off probe costs a few synchronous calls, independent of folder size", (t) => {
-    const empty = freshRoot("cost-empty")
+/**
+ * T-G5: expiry through the gated start. Two sessions from an earlier opt-in are archived by one both-off start;
+ * the recorded activity clock is then made sparse (snapshot-logging T-68's seed-2 shape: activity age is
+ * `activityDay - day(lastKey date)`). A second both-off start, on the archive-only root, expires the archive whose
+ * activity and wall ages have both reached retainDays and keeps its wall-old twin whose recorded activity has not.
+ */
+test("CP-ctx-085 T-G5: with both settings off, an archive-only root is reached by the gated start and expired by its predicate", async () => {
+    await onFreshLogRoot("expiry", async (root) => {
+        const now = new Date()
+        const at = (days: number) => new Date(now.getTime() - days * DAY)
+        const writer = new Logger(false, "all", false)
+        const sessions = { expires: ["ses_cp085_a", 100], kept: ["ses_cp085_b", 60] } as const
+        for (const [session, days] of Object.values(sessions)) {
+            for (const offset of [0, 1000]) {
+                await writer.savePreparedRequest(session, { messages: [] }, {
+                    names: createSnapshotPublicationNames(new Date(at(days).getTime() + offset)),
+                    header: {
+                        sessionID: session, assistantMessageID: "msg_old", attempt: 0, revision: 1,
+                        capture: { mode: "all", reasons: [] }, phase: null, figure: { state: "none" }, floor: null, messages: 0,
+                    },
+                    facts: null,
+                    sources: undefined,
+                } as any)
+            }
+        }
+        await flushLogs()
+        const config = settings(false, "off")
+        config.snapshotRetention = { ...config.snapshotRetention, sweepIntervalHours: 0 }
+        const gatedSweep = async () => {
+            const summaries: SweepSummary[] = []
+            const run = recorded(config, async (options) => {
+                const summary = await runMaintenanceSweep({ ...options, clock: () => now })
+                summaries.push(summary)
+                return summary
+            })
+            await until(() => summaries.length === 1, "a gated start's sweep")
+            await run.activation.dispose()
+            return summaries[0]
+        }
+        const archived = await gatedSweep()
+        assert.equal(archived.archived, 2, JSON.stringify(archived))
+        const context = () => readdirSync(join(root, "context")).sort()
+        // Archive-only: what remains beside each archive (and its `.verified` recovery name) is an emptied session
+        // folder the sweep removes a day later.
+        for (const name of context()) {
+            if (!/\.(icmsnap|verified)$/.test(name)) assert.deepEqual(readdirSync(join(root, "context", name)), [], `premise: no plain snapshot in ${name}`)
+        }
+        assert.equal(probeIcmCorpus(root), "holds", "premise: the archive-only corpus holds output")
+
+        // 46 consecutive active days from the older session's date: its activity age is 45, the newer one's 5.
+        const day = (days: number) => at(days).toISOString().slice(0, 10)
+        const log = Array.from({ length: 46 }, (_, index) => ({ date: day(100 - index), day: index + 1 }))
+        const statePath = join(root, ".sweep-state.json")
+        const state = JSON.parse(readFileSync(statePath, "utf8"))
+        writeFileSync(statePath, JSON.stringify({
+            ...state,
+            activity: { activityDay: 46, lastObservedDate: log[45].date, floorDay: 1, log },
+        }, null, 2))
+
+        const expired = await gatedSweep()
+        assert.equal(expired.status, "swept", JSON.stringify(expired))
+        assert.equal(expired.expired, 1, JSON.stringify(expired))
+        const left = context()
+        assert.equal(left.filter((name) => name.startsWith(`${sessions.expires[0]}.`) && name.endsWith(".icmsnap")).length, 0,
+            `the archive whose activity and wall ages both reached retainDays expired: ${left.join(", ")}`)
+        assert.equal(left.filter((name) => name.startsWith(`${sessions.kept[0]}.`) && name.endsWith(".icmsnap")).length, 1,
+            "the wall-old archive with insufficient recorded activity is kept")
+    })
+})
+
+/**
+ * T-G4: what the both-off probe reads. It lists a present folder (on the target Bun, the whole folder: D-2's
+ * measured cost is the build report's, from a Bun 1.4.2 run, not this Node timing) and stops at the first that
+ * holds output.
+ */
+test("CP-ctx-085 T-G4: the both-off probe opens present folders only, up to the first holding output", (t) => {
+    const opened: string[] = []
+    const counting: CorpusProbeIo = {
+        lstatSync: (path) => lstatSync(path),
+        realpathSync: (path) => realpathSync.native(path),
+        opendirSync: (path) => {
+            opened.push(basename(path))
+            return opendirSync(path)
+        },
+    }
+    const both = freshRoot("cost-both")
+    for (const name of ["daily", "context"]) {
+        mkdirSync(join(both, name))
+        writeFileSync(join(both, name, "entry"), "")
+    }
+    assert.equal(probeIcmCorpus(both, counting), "holds")
+    assert.deepEqual(opened.splice(0), ["daily"], "stops at the first folder holding output")
+    const contextOnly = freshRoot("cost-context")
+    mkdirSync(join(contextOnly, "staging"))
+    mkdirSync(join(contextOnly, "context"))
+    writeFileSync(join(contextOnly, "context", "entry"), "")
+    assert.equal(probeIcmCorpus(contextOnly, counting), "holds")
+    assert.deepEqual(opened.splice(0), ["context"], "an absent daily/ is not opened; context/ holds before staging/ is reached")
+    assert.equal(probeIcmCorpus(freshRoot("cost-absent"), counting), "empty")
+    assert.deepEqual(opened.splice(0), [], "absent folders are never opened")
+
     const full = freshRoot("cost-full")
     mkdirSync(join(full, "context"))
     for (let i = 0; i < 5000; i++) writeFileSync(join(full, "context", `entry-${i}`), "")
-    const time = (root: string) => {
-        const runs = 200
-        const start = process.hrtime.bigint()
-        for (let i = 0; i < runs; i++) probeIcmCorpus(root)
-        return Number(process.hrtime.bigint() - start) / runs / 1e6
-    }
-    const emptyMs = time(empty),
-        fullMs = time(full)
-    t.diagnostic(`CP-ctx-085 T-G4 probe cost: empty root ${emptyMs.toFixed(3)} ms; context/ of 5,000 entries ${fullMs.toFixed(3)} ms`)
-    assert.equal(probeIcmCorpus(full), "holds")
-    assert.ok(emptyMs < 50 && fullMs < 50, `a generous ceiling: ${emptyMs} ms, ${fullMs} ms`)
+    const runs = 50
+    const start = process.hrtime.bigint()
+    for (let i = 0; i < runs; i++) probeIcmCorpus(full)
+    const ms = Number(process.hrtime.bigint() - start) / runs / 1e6
+    t.diagnostic(`CP-ctx-085 T-G4 probe on ${process.versions.bun ? `Bun ${process.versions.bun}` : `Node ${process.version}`}: context/ of 5,000 entries ${ms.toFixed(3)} ms`)
 })

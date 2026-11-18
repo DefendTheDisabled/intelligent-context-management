@@ -10,7 +10,8 @@ function isErrnoCode(error: unknown, code: string): boolean {
     )
 }
 
-function comparable(path: string): string {
+/** A path as the confinement checks compare it: resolved, no trailing separator, case-folded on Windows. */
+export function comparable(path: string): string {
     const normalized = resolve(path).replace(/[\\/]+$/, "")
     return process.platform === "win32" ? normalized.toLowerCase() : normalized
 }
