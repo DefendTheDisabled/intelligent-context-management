@@ -897,7 +897,7 @@ function armCumulativeBaseline(
  * The approximate size of the call's `continuity` addendum, for the OPERATOR's execute report only.
  *
  * The user asked for it (2026-10-09): the addendum stays in context as part of this call, so the
- * report states what it adds beside what the queue recovered. The agent-facing result does not
+ * report states what it adds beside the queue's net change. The agent-facing result does not
  * carry it — the agent wrote the text and holds it (CP-ctx-060 BLOCK 27's rule for that result).
  *
  * Counted with the session's selected body counter, the one the per-operation figures in the same

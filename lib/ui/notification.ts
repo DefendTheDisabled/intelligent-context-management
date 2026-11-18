@@ -326,7 +326,7 @@ export async function sendExecuteNotification(
     /**
      * Approximate tokens of the execute call's `continuity` addendum (`continuityTokenCount`);
      * `null` or omitted renders no line. The addendum stays in context with the call, so the
-     * operator sees what it adds beside what the queue recovered.
+     * operator sees what it adds beside the queue's net change.
      */
     continuityTokens: number | null = null,
 ): Promise<boolean> {
@@ -341,9 +341,17 @@ export async function sendExecuteNotification(
         const after = group.reduce((sum, summary) => sum + summary.afterTokens, 0)
         return [`${toolName} ${group.length} (~${formatTokenCount(before, false)}→~${formatTokenCount(after, false)})`]
     })
-    const totalRecovered = Math.max(0, applied.totalDelta)
+    // CP-ctx-085: the queue's estimated net content change, with its sign. It is not freed input or
+    // headroom: on Anthropic-family and unknown routes removed reasoning earns no removal credit
+    // (CP-ctx-084), and a summary larger than what it replaced is net growth.
+    const net =
+        applied.totalDelta > 0
+            ? `~${formatTokenCount(applied.totalDelta, false)} net removed`
+            : applied.totalDelta < 0
+              ? `~${formatTokenCount(-applied.totalDelta, false)} net added`
+              : "no net change"
     const sessionTotalManaged = Math.max(0, state.stats.totalManageTokens)
-    let message = `Executed management queue — ${applied.opCount} ops: ${groups.join(" · ")} — total ~${formatTokenCount(totalRecovered, false)} recovered; session total ~${formatTokenCount(sessionTotalManaged)} managed.`
+    let message = `Executed management queue — ${applied.opCount} ops: ${groups.join(" · ")} — ${net}; session total ~${formatTokenCount(sessionTotalManaged)} managed.`
 
     if (continuityTokens !== null) {
         message += `\ncontinuity: ~${formatTokenCount(continuityTokens)}`
@@ -368,7 +376,7 @@ export async function sendExecuteNotification(
         return true
     }
 
-    const title = `ICM · Executed management queue: ${applied.opCount} ${applied.opCount === 1 ? "op" : "ops"}, ~${formatTokenCount(totalRecovered, false)} recovered`
+    const title = `ICM · Executed management queue: ${applied.opCount} ${applied.opCount === 1 ? "op" : "ops"}, ${net}`
     await sendIgnoredMessage(client, sessionId, message, params, logger, title)
     return true
 }
