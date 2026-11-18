@@ -1,5 +1,7 @@
 # Intelligent Context Management (ICM)
 
+Edited by: Partner-Opus 2026-11-18T16:54-06:00 - CP-ctx-085: diagnostics are off by default (new *Diagnostics are off by default* section; *Log retention* opening and default configuration follow); status banners say ICM 3.x is in daily use and unpublished.
+
 Edited by: Partner-Opus 2026-11-12T05:16-06:00 - notices: with acf-main-v2 CP-ocp-108 (`47f0f0eaa9`) or later, Core refuses request-only content on every model unless the user opts a model in; nothing to set. Docs only.
 
 Edited by: Partner-Opus 2026-11-09T01:18-06:00 — ICM 3.x M3f: requirements and the optional-capability table, building and installing the packet, the v1 converter (with M3e's imported receipts), restart on switch-off, and the 3.x modes, thresholds, tools, commands, owner hooks and v2 log-maintenance reporting; retired the earlier line's performance-plus-cache modes, activation/nudge/performance-cap thresholds, manageable-items list and DCP always-on recipe.
@@ -28,7 +30,7 @@ Edited by: Partner-Opus 2026-09-18T16:49:06-05:00 — CP-ctx-058 L10c: the user 
 Edited by: Partner-Opus 2026-09-19T19:11:48-05:00 — CP-ctx-058 B-L5: the coverage table restated for THIS branch at `45e7fb7` (five open-weight routes now exact on measured hosted parity; Fable and the GPT routes are NOT promoted here and the note says so rather than borrowing the combined build's state), the route-level/position-fitness bounds stated, the two deliberately-unpromoted routes explained, and the cost paragraph corrected — four vocabularies DO ship on this branch, so the "no model vocabulary ships inside it" claim and its 594-file figure were both false here
 Edited by: Partner-Opus 2026-09-20T02:06-05:00 — CP-ctx-058 Phase-B MERGE: ONE coverage table for the merged line (eleven exact routes — Opus 5, Sonnet 5 and Fable 5.1 at the model level, `gpt-6-astra` and `gpt-5.6-sol` at the route level, and the six Phase-B routes; `gpt-5.6-terra` alone on the class policy; `gemini-3.1-pro` the only unregistered roster route). B-L5's "state of *this branch*" caveat is DELETED rather than merged — it became false the moment both sides' promotions entered one table. The tool-result half of the position bound is restated as B-L6d measured it (three roster routes clean on the raw body, Gemini 3.8 CR-stripping) instead of as unmeasured
 
-> **Status: ICM 3.x for OpenCode 2.x — in development.** Not published or deployed. Requirements, installation, switching ICM off and on, resuming v1 sessions, modes, thresholds, tools, commands and log maintenance describe ICM 3.x on OpenCode built from `acf-main-v2`. The token-counting and mode-compact sections describe policy ICM 3.x keeps from the earlier line and still cite that line's sources. This is not yet a release manual.
+> **Status: ICM 3.x for OpenCode 2.x - in daily use on the ACF fork since November 13, 2026; not yet published.** Requirements, installation, switching ICM off and on, resuming v1 sessions, modes, thresholds, tools, commands and log maintenance describe ICM 3.x on OpenCode built from `acf-main-v2`. The token-counting and mode-compact sections describe policy ICM 3.x keeps from the earlier line and still cite that line's sources. This is not yet a release manual.
 
 A conservation-first context management plugin for [OpenCode](https://github.com/anomalyco/opencode). Forked from [Dynamic Context Pruning (DCP) v2.0.0](https://github.com/Tarquinen/opencode-dynamic-context-pruning), redesigned with a fundamentally different philosophy: context is cognitive architecture, not debt.
 
@@ -123,7 +125,7 @@ Some features need a further OpenCode change. Without one, the rest of ICM still
 
 ## Installation
 
-> **Candidate instructions, not a deployment authorization.** ICM 3.x requires an OpenCode build carrying CP-ocp-097 Part 2: global context ownership, handover/return and the floor window, with context API **major 1**. The package's `>=2.2.5` engine floor alone does not establish that these pre-publication changes are present. Paired-Core native qualification and release/cutover are separate gates. The package is not yet published.
+> **ICM 3.x requires an OpenCode build carrying CP-ocp-097 Part 2**: global context ownership, handover/return and the floor window, with context API **major 1**. The package's `>=2.2.5` engine floor alone does not establish that these pre-publication changes are present; `INSTALL.md` §0 names the minimum Core. The package is not yet published.
 
 Install with an **explicit entry in OpenCode's global configuration**, not only a project configuration or an auto-discovered plugin folder. For a published package, the entry will be:
 
@@ -396,19 +398,73 @@ process; CP065 refreshes only mode from the serving request when the host suppli
 reloads config and derives fresh policy at enrollment/cold recovery; that process-local policy is not
 persisted across restart.
 
+### Diagnostics are off by default
+
+<!-- Author: Partner-Opus 2026-11-18T16:54-06:00 - CP-ctx-085 -->
+
+ICM writes no diagnostic files unless you turn them on. Two independent settings control them; both
+are off by default, and either can be turned on alone:
+
+- **`"debug": true`** writes a structured debug log per session in `daily/` (context figures, phase
+  changes and management events, one line each), plus ICM's base daily log there.
+- **`"snapshots"`** writes request snapshots in `context/<session>/`: `"all"` one per model request
+  ICM's sessions send, `"management"` only at management phases, assessment checkpoints, overflow and
+  accepted floor batches. **A snapshot keeps the conversation, system prompt and tools exactly as
+  OpenCode built them, including any sensitive text they contain**, such as file contents and tool
+  output; other request fields are reduced or omitted (see *ICM 3.x snapshots* below). Snapshots are
+  by far the larger stream.
+
+Both go under `<XDG_CONFIG_HOME>/opencode/logs/icm/` (by default `~/.config/opencode/logs/icm/`), one
+folder shared by every project and not moved by `OPENCODE_CONFIG_DIR`. To turn them on, set them in
+the global `icm.jsonc`, or in a project's `.opencode/icm.jsonc` for that project only:
+
+```jsonc
+"debug": true,
+"snapshots": "management"   // or "all"
+```
+
+ICM reads its settings when it activates for a project. A project opened after the edit picks it up;
+restart OpenCode so every open project does. A project that inherits an opt-in from the global file
+opts out with an explicit `false` or `"off"`.
+
+While either setting is on, or while `daily/`, `context/` or `staging/` holds something or cannot be
+read as a plain folder, ICM maintains that folder (see *Log retention* below): it installs the archive
+reader, records its sweeps in `.sweep-state.json`, archives idle snapshot sessions, compresses idle
+debug logs and deletes old archives and compressed logs. Turning both settings off stops new capture;
+it does not clear the folder or suspend retention. An archive or compressed log is deleted only once
+`retainDays` have passed on the wall clock **and** that many later days carry new output of its kind,
+so after you opt out, what is already there is still archived and compressed, and expires only as far
+as the activity already recorded allows: idle days alone do not age it. To remove it sooner, save
+anything you need, close OpenCode, and delete the contents of `logs/icm/`.
+
+ICM decides whether to maintain the folder when it activates for a project. If the only active
+projects have both settings off and started while the folder held nothing, output that another
+project wrote since then waits until ICM next activates for a project, or until you run
+`icm-cmd log-sweep`.
+
+With both settings off and nothing written earlier, ICM writes nothing there in ordinary use; it only
+creates the empty folder when it loads. `icm-cmd log-sweep` is the exception you choose: it installs
+the reader and records its sweep whenever you run it.
+
+Earlier ICM builds wrote request snapshots by default. To keep them after upgrading, set
+`"snapshots"` explicitly.
+
 ### Log retention and `icm-cmd log-sweep`
 
 <!-- Author: Principal-Opus 2026-10-19 — CP-ctx-071 -->
 <!-- Edited by: Partner-GPT 2026-10-27T02:20-05:00 — CP-ctx-079: host-safe reporting and qualified registry/lock/retention claims. -->
 <!-- Edited by: Partner-Opus 2026-11-07T14:17-06:00 — CP-ctx-081: ICM 3.x snapshot record, redaction and reader commands. -->
 
-ICM writes two diagnostic streams under `<XDG_CONFIG_HOME>/opencode/logs/icm/`: per-step context
-snapshots in `context/` (`snapshots`, lifecycle `snapshotRetention`) and, while `debug` is on, one
-debug log per session in `daily/`. Each ICM activation attempts maintenance when it starts, then
-re-checks while the service runs: one `snapshotRetention.sweepIntervalHours` (24) after a sweep it
-ran or a failed one, an hour after a skipped one. A sweep runs only if this log root has no
-completed sweep recorded within that interval, so a long-running service keeps sweeping. It does
-not start with `enabled: false`, on an inactive host, or without a log root. Retention is not a total-disk bound: active sessions and
+When they are on (see *Diagnostics are off by default*), ICM writes two diagnostic streams under
+`<XDG_CONFIG_HOME>/opencode/logs/icm/`: request snapshots in `context/` while `snapshots` is not
+`"off"` (lifecycle `snapshotRetention`) and, while `debug` is on, one debug log per session in
+`daily/`. An ICM activation maintains them when either setting is on for it, or when `daily/`,
+`context/` or `staging/` holds something or cannot be read as a plain folder; it decides when it
+starts. It attempts maintenance when it starts, then re-checks while it runs: one
+`snapshotRetention.sweepIntervalHours` (24) after a sweep it ran or a failed one, an hour after a
+skipped one. A sweep runs only if this log root has no completed sweep recorded within that
+interval, so a long-running service keeps sweeping. It does not start with `enabled: false`, on an
+inactive host, without a log root, or with both settings off and nothing to maintain. Retention is not a total-disk bound: active sessions and
 unresolved quarantine can overretain. Both retention blocks are **global config only**: every
 project shares the log directory.
 
@@ -436,7 +492,7 @@ conversation, system prompt, tools and generation settings are exactly what Open
 any sensitive text they contain; the model is reduced to named values (provider, model, route kind,
 base URL as scheme, host and path, limits); HTTP settings and provider options keep only their names;
 any other field is written as `{"icm":"omitted"}`. A snapshot is therefore an observation, not a
-replayable request. `snapshots: "all"` (the default) serializes every request on the server's main
+replayable request. `snapshots: "all"` serializes every request on the server's main
 thread after ICM's hook has returned; for sustained high-rate operation with many concurrent agents,
 use `"management"`, which captures management phases, assessment checkpoints, overflow and accepted
 floor batches only. The archive reader's `requests`, `cat --session` and `diff` commands list, print
@@ -473,7 +529,7 @@ nothing. It is maintenance, not context management, and is not described in the 
 
 OpenCode 2.x gives plugins no host log, so maintenance failures are written to ICM's base daily
 log, `daily/<UTC date>.log` under the log root, whether or not `debug` is on: one line each,
-containing `[ICM log-maintenance]`. A healthy sweep writes nothing. `--status` names that
+containing `[ICM log-maintenance]`. A healthy sweep writes no line there. `--status` names that
 destination and reports a failed write in the serving process. If the log root itself fails (a
 full disk, permissions), that line can fail too; `--status` then says so, and
 `.sweep-state.json` keeps its last error when it can be saved. Saved status and reader quarantine entries are
@@ -571,7 +627,7 @@ On OpenCode 2.x, Core passes each session's agent to `owns`. A session whose age
 >     // Debug logs under logs/icm/daily, one per session
 >     "debug": false,
 >     // Request snapshots: "off" | "management" | "all"
->     "snapshots": "all",
+>     "snapshots": "off",
 >     // Management receipts: "off" | "minimal" | "detailed"
 >     "manageNotification": "detailed",
 >     // "chat" (user-only notes where OpenCode supports them) or "toast"
