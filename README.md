@@ -1,6 +1,6 @@
 # Intelligent Context Management (ICM)
 
-Edited by: Partner-Opus 2026-11-18T16:54-06:00 - CP-ctx-085: diagnostics are off by default (new *Diagnostics are off by default* section; *Log retention* opening and default configuration follow); status banners say ICM 3.x is in daily use and unpublished.
+Edited by: Partner-Opus 2026-11-18T17:34-06:00 - CP-ctx-085: diagnostics are off by default (new *Diagnostics are off by default* section, revised after code review: shared-folder capture, Location adoption, stopping the service before deletion, when maintenance can still write; *Log retention* opening and default configuration follow); status banners say ICM 3.x is in daily use and unpublished.
 
 Edited by: Partner-Opus 2026-11-12T05:16-06:00 - notices: with acf-main-v2 CP-ocp-108 (`47f0f0eaa9`) or later, Core refuses request-only content on every model unless the user opts a model in; nothing to set. Docs only.
 
@@ -402,7 +402,7 @@ persisted across restart.
 
 <!-- Author: Partner-Opus 2026-11-18T16:54-06:00 - CP-ctx-085 -->
 
-ICM writes no diagnostic files unless you turn them on. Two independent settings control them; both
+ICM captures no diagnostics unless you turn them on. Two independent settings control capture; both
 are off by default, and either can be turned on alone:
 
 - **`"debug": true`** writes a structured debug log per session in `daily/` (context figures, phase
@@ -423,9 +423,11 @@ the global `icm.jsonc`, or in a project's `.opencode/icm.jsonc` for that project
 "snapshots": "management"   // or "all"
 ```
 
-ICM reads its settings when it activates for a project. A project opened after the edit picks it up;
-restart OpenCode so every open project does. A project that inherits an opt-in from the global file
-opts out with an explicit `false` or `"off"`.
+ICM reads its settings when it activates for a project (on OpenCode 2.x, a Location). A project ICM
+newly activates for after the edit picks it up; a new chat or window in a project already active does
+not. Restart the OpenCode service so every project does. A project that inherits an opt-in from the
+global file opts out with an explicit `false` or `"off"`. Capture stops only for the projects that
+load the settings off: the folder is shared, so a project with a setting on still writes to it.
 
 While either setting is on, or while `daily/`, `context/` or `staging/` holds something or cannot be
 read as a plain folder, ICM maintains that folder (see *Log retention* below): it installs the archive
@@ -435,16 +437,20 @@ it does not clear the folder or suspend retention. An archive or compressed log 
 `retainDays` have passed on the wall clock **and** that many later days carry new output of its kind,
 so after you opt out, what is already there is still archived and compressed, and expires only as far
 as the activity already recorded allows: idle days alone do not age it. To remove it sooner, save
-anything you need, close OpenCode, and delete the contents of `logs/icm/`.
+anything you need, then stop everything that writes to or sweeps this folder: the OpenCode service
+itself (on OpenCode 2.x, closing its windows does not stop the service) and any other OpenCode process
+using the same config home. Then delete only what you mean to remove under `logs/icm/`.
 
-ICM decides whether to maintain the folder when it activates for a project. If the only active
-projects have both settings off and started while the folder held nothing, output that another
-project wrote since then waits until ICM next activates for a project, or until you run
-`icm-cmd log-sweep`.
+ICM decides whether to maintain the folder when it activates for a project, and only an activation
+that decided to maintain it re-checks while it runs. If the only active projects have both settings
+off and started while the folder held nothing, output that another project wrote since then waits
+until ICM next activates for a project, or until you run `icm-cmd log-sweep`.
 
-With both settings off and nothing written earlier, ICM writes nothing there in ordinary use; it only
-creates the empty folder when it loads. `icm-cmd log-sweep` is the exception you choose: it installs
-the reader and records its sweep whenever you run it.
+With both settings off on a fresh folder that ICM can read as empty, ordinary use creates only the
+empty folder. If ICM cannot show the folder's `daily/`, `context/` or `staging/` empty (one it cannot
+read, or a link in its place), it maintains the folder anyway: that can write the reader and sweep
+records and, if maintenance fails, a line in `daily/<UTC date>.log`. `icm-cmd log-sweep` installs the
+reader and records its sweep whenever you run it.
 
 Earlier ICM builds wrote request snapshots by default. To keep them after upgrading, set
 `"snapshots"` explicitly.
@@ -464,9 +470,9 @@ starts. It attempts maintenance when it starts, then re-checks while it runs: on
 `snapshotRetention.sweepIntervalHours` (24) after a sweep it ran or a failed one, an hour after a
 skipped one. A sweep runs only if this log root has no completed sweep recorded within that
 interval, so a long-running service keeps sweeping. It does not start with `enabled: false`, on an
-inactive host, without a log root, or with both settings off and nothing to maintain. Retention is not a total-disk bound: active sessions and
-unresolved quarantine can overretain. Both retention blocks are **global config only**: every
-project shares the log directory.
+inactive host, without a log root, or with both settings off and those folders shown empty.
+Retention is not a total-disk bound: active sessions and unresolved quarantine can overretain. Both
+retention blocks are **global config only**: every project shares the log directory.
 
 The log root is resolved once per OpenCode process. Links above ICM's `icm` folder are followed
 and canonicalized, so a linked config home or `logs` folder can relocate the whole root; the `icm`

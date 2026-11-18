@@ -92,10 +92,55 @@
   {
     "id": "CP085-probe-follows-links",
     "file": "lib/host/v2/maintenance.ts",
-    "from": "        if (stats.isSymbolicLink() || !stats.isDirectory()) {",
-    "to": "        if (!stats.isDirectory() && !stats.isSymbolicLink()) {",
+    "from": "    if (stats.isSymbolicLink() || !stats.isDirectory()) return \"unknown\"\n    let dir: Dir\n    try {\n        if (comparable(io.realpathSync(folder)) !== comparable(folder)) return \"unknown\"\n",
+    "to": "    if (!stats.isDirectory() && !stats.isSymbolicLink()) return \"unknown\"\n    let dir: Dir\n    try {\n",
     "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
     "pattern": "^CP-ctx-085 T-G1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-probe-link-check-alone-unexercised",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "    if (stats.isSymbolicLink() || !stats.isDirectory()) return \"unknown\"",
+    "to": "    if (!stats.isDirectory() && !stats.isSymbolicLink()) return \"unknown\"",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-G1",
+    "expect": "survived"
+  },
+  {
+    "id": "CP085-probe-no-canonical-check",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "        if (comparable(io.realpathSync(folder)) !== comparable(folder)) return \"unknown\"\n",
+    "to": "",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-G1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-probe-open-failure-empty",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "        dir = io.opendirSync(folder)\n    } catch {\n        return \"unknown\"\n    }",
+    "to": "        dir = io.opendirSync(folder)\n    } catch {\n        return \"empty\"\n    }",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-G1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-probe-close-failure-ignored",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "        if (seen === \"empty\") seen = \"unknown\"\n",
+    "to": "",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-G1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-gate-ignores-probe-expiry",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "        return probe(root) !== \"empty\"",
+    "to": "        return false",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-G5",
     "expect": "killed"
   },
   {
@@ -168,6 +213,24 @@
     "to": "",
     "tests": ["tests/host-v2-reasoning-credit.test.ts"],
     "pattern": "^CP-ctx-085 T-N1",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-release-charges-guarded-jump",
+    "file": "lib/messages/sync.ts",
+    "from": "        if (delta > 0 && !(baseline?.removalGuard && diagBaseline?.released)) nextCounter += delta",
+    "to": "        if (delta > 0) nextCounter += delta",
+    "tests": ["tests/host-v2-reasoning-credit.test.ts"],
+    "pattern": "^CP-ctx-085 T-N4",
+    "expect": "killed"
+  },
+  {
+    "id": "CP085-revalue-default-flags-release",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "primary.counter, primary.guard, prep, revision)",
+    "to": "primary.counter, undefined, prep, revision)",
+    "tests": ["tests/host-v2-reasoning-credit.test.ts"],
+    "pattern": "^CP-ctx-085 T-N4",
     "expect": "killed"
   },
   {
