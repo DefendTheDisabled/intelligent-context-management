@@ -94,8 +94,9 @@ const NODE_IO: CorpusProbeIo = {
  * reading; a folder is empty only once a read returned no entry and the folder closed. A link,
  * a reparse point that `lstat` reports as a plain directory (its canonical path differs, as
  * `assertExistingPathConfined` checks), a non-directory, or any later failure before an entry
- * was seen is "unknown". The check and the read are not atomic; a folder that changes between
- * them is caught by the sweep's own confinement, as before.
+ * was seen is "unknown". The check and the read are not atomic. An admitted sweep rechecks
+ * confinement independently; a change that leaves the probe reading "empty" skips the sweep, and
+ * nothing reports it.
  */
 function probeFolder(folder: string, io: CorpusProbeIo): CorpusProbe {
     let stats: Stats
@@ -139,15 +140,16 @@ function probeFolder(folder: string, io: CorpusProbeIo): CorpusProbe {
  * when it starts.
  */
 export function probeIcmCorpus(root: string, io: CorpusProbeIo = NODE_IO): CorpusProbe {
-    let canonicalRoot: string
+    // `root` is the process's selected root, already canonical (`resolveIcmLogRoot`). One that no
+    // longer resolves to itself was replaced after selection: its new target is not probed.
     try {
-        canonicalRoot = io.realpathSync(root)
+        if (comparable(io.realpathSync(root)) !== comparable(root)) return "unknown"
     } catch {
         return "unknown"
     }
     let unknown = false
     for (const name of CORPUS_FOLDERS) {
-        const seen = probeFolder(join(canonicalRoot, name), io)
+        const seen = probeFolder(join(root, name), io)
         if (seen === "holds") return "holds"
         if (seen === "unknown") unknown = true
     }

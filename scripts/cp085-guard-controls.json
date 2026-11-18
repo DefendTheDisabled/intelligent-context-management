@@ -108,6 +108,15 @@
     "expect": "survived"
   },
   {
+    "id": "CP085-probe-follows-replaced-root",
+    "file": "lib/host/v2/maintenance.ts",
+    "from": "        if (comparable(io.realpathSync(root)) !== comparable(root)) return \"unknown\"",
+    "to": "        root = io.realpathSync(root)",
+    "tests": ["tests/host-v2-diagnostics-opt-in.test.ts"],
+    "pattern": "^CP-ctx-085 T-G1",
+    "expect": "killed"
+  },
+  {
     "id": "CP085-probe-no-canonical-check",
     "file": "lib/host/v2/maintenance.ts",
     "from": "        if (comparable(io.realpathSync(folder)) !== comparable(folder)) return \"unknown\"\n",

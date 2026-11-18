@@ -16,6 +16,7 @@ import {
     readdirSync,
     readFileSync,
     realpathSync,
+    rmdirSync,
     symlinkSync,
     utimesSync,
     writeFileSync,
@@ -47,9 +48,10 @@ function settings(debug: boolean, snapshots: "off" | "management" | "all") {
     return config
 }
 
-/** A fresh temporary directory standing for a log root; never the process's live root. */
+/** A fresh temporary directory standing for a log root; never the process's live root. Canonical, as
+ *  `resolveIcmLogRoot` returns the root. */
 function freshRoot(label: string): string {
-    return mkdtempSync(join(tmpdir(), `cp085-${label}-`))
+    return realpathSync.native(mkdtempSync(join(tmpdir(), `cp085-${label}-`)))
 }
 
 /** Run `body` with this process's log root moved to a fresh XDG config home, then restore it. */
@@ -186,7 +188,13 @@ function failing(fault: "realpath-root" | "realpath-folder" | "open-enoent" | "r
             if (fault === "open-enoent") throw enoent()
             const dir = opendirSync(path)
             if (fault === "read") dir.readSync = () => { throw new Error("injected read") }
-            if (fault === "close") dir.closeSync = () => { throw new Error("injected close") }
+            if (fault === "close") {
+                const close = dir.closeSync.bind(dir)
+                dir.closeSync = () => {
+                    close()
+                    throw new Error("injected close")
+                }
+            }
             return dir
         },
     }
@@ -208,6 +216,39 @@ test("CP-ctx-085 T-G1: a failure after the folder was found, or a canonical-path
     assert.equal(probeIcmCorpus(holds, failing("realpath-folder")), "unknown", "and it is not read")
     assert.equal(probeIcmCorpus(empty, failing("realpath-root")), "unknown", "an unresolvable log root")
     assert.equal(probeIcmCorpus(empty), "empty", "control: the same folder without a fault is empty")
+})
+
+test("CP-ctx-085 T-G1: the probe stays on the selected root; a linked ancestor is resolved by the root resolver", async () => {
+    // The selected root replaced after selection by a link to an empty folder: its target is not probed.
+    const parent = freshRoot("replaced-parent")
+    const target = freshRoot("replaced-target")
+    mkdirSync(join(target, "context"))
+    symlinkSync(target, join(parent, "icm"), process.platform === "win32" ? "junction" : "dir")
+    assert.equal(probeIcmCorpus(target), "empty", "control: the target itself reads empty")
+    assert.equal(probeIcmCorpus(join(parent, "icm")), "unknown", "a selected root that no longer resolves to itself")
+
+    // A supported layout: the config home reached through a link. The resolver canonicalizes the root.
+    const realHome = freshRoot("ancestor-real")
+    const linkParent = freshRoot("ancestor-link")
+    const linkedHome = join(linkParent, "home")
+    symlinkSync(realHome, linkedHome, process.platform === "win32" ? "junction" : "dir")
+    const original = process.env.XDG_CONFIG_HOME
+    const had = Object.hasOwn(process.env, "XDG_CONFIG_HOME")
+    process.env.XDG_CONFIG_HOME = linkedHome
+    resetLogRootForTests()
+    try {
+        const root = currentLogRoot()
+        assert.ok(root.available, "the root resolves through a linked config home")
+        assert.equal(root.path, realpathSync.native(join(realHome, "opencode", "logs", "icm")))
+        assert.equal(probeIcmCorpus(root.path), "empty", "a root under a linked ancestor is probed, not refused")
+        mkdirSync(join(root.path, "daily"))
+        writeFileSync(join(root.path, "daily", "2026-11-01.log"), "x")
+        assert.equal(probeIcmCorpus(root.path), "holds")
+    } finally {
+        if (had) process.env.XDG_CONFIG_HOME = original
+        else delete process.env.XDG_CONFIG_HOME
+        resetLogRootForTests()
+    }
 })
 
 test("CP-ctx-085 T-G2/T-G6: both off on an empty corpus schedules nothing; the next activation sees later output", async () => {
@@ -290,7 +331,8 @@ test("CP-ctx-085 T-G3: earlier output with both settings off is still archived a
  */
 test("CP-ctx-085 T-G5: with both settings off, an archive-only root is reached by the gated start and expired by its predicate", async () => {
     await onFreshLogRoot("expiry", async (root) => {
-        const now = new Date()
+        // Noon UTC yesterday: every key below sits mid-day, so no offset crosses a UTC date.
+        const now = new Date(Math.floor(Date.now() / DAY) * DAY - DAY / 2)
         const at = (days: number) => new Date(now.getTime() - days * DAY)
         const writer = new Logger(false, "all", false)
         const sessions = { expires: ["ses_cp085_a", 100], kept: ["ses_cp085_b", 60] } as const
@@ -327,7 +369,10 @@ test("CP-ctx-085 T-G5: with both settings off, an archive-only root is reached b
         // Archive-only: what remains beside each archive (and its `.verified` recovery name) is an emptied session
         // folder the sweep removes a day later.
         for (const name of context()) {
-            if (!/\.(icmsnap|verified)$/.test(name)) assert.deepEqual(readdirSync(join(root, "context", name)), [], `premise: no plain snapshot in ${name}`)
+            if (/\.(icmsnap|verified)$/.test(name)) continue
+            assert.deepEqual(readdirSync(join(root, "context", name)), [], `premise: no plain snapshot in ${name}`)
+            // Removed, so only the archives can admit the second start.
+            rmdirSync(join(root, "context", name))
         }
         assert.equal(probeIcmCorpus(root), "holds", "premise: the archive-only corpus holds output")
 
