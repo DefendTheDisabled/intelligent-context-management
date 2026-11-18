@@ -17,8 +17,13 @@ let server: ReturnType<typeof Bun.serve> | undefined
 const checks: string[] = []
 try {
     await cp(source, packet, { recursive: true })
-    const env = {
-        ...process.env,
+    // CP-ctx-085 C-7: isolation from an ICM-managed shell (not a sanitized environment). A v2 agent shell
+    // binds ICM_SHELL_SOURCE (with the stale ICM_SESSION_ID below, the CLI then discards its identity),
+    // ICM_MESSAGE_ID (forwarded silently) and the home's live config (OPENCODE_CONFIG_DIR, read by both
+    // setup probes; OPENCODE_CONFIG). Those, and every name this script sets itself, are dropped from the
+    // inherited environment, without regard to letter case on Windows, before the script's own values.
+    const fold = (name: string) => (process.platform === "win32" ? name.toUpperCase() : name)
+    const own = {
         HOME: scratch,
         USERPROFILE: scratch,
         NODE_PATH: "",
@@ -36,6 +41,17 @@ try {
         ICM_CALL_ID: "stale-v1-call",
         OPENCODE_SESSION_ID: "packet-session",
         OPENCODE_TOOL_CALL_ID: "packet-call",
+    }
+    const dropped = new Set(
+        [...Object.keys(own), "ICM_MESSAGE_ID", "ICM_SHELL_SOURCE", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "ICM_IPC_URL", "ICM_IPC_TOKEN"].map(fold),
+    )
+    const env: Record<string, string> = {
+        ...Object.fromEntries(
+            Object.entries(process.env).filter(
+                (entry): entry is [string, string] => entry[1] !== undefined && !dropped.has(fold(entry[0])),
+            ),
+        ),
+        ...own,
     }
     for (const key of [
         "XDG_CONFIG_HOME",
@@ -182,8 +198,11 @@ try {
     assert.match(stdout, /packet-only-cli/)
     assert.equal(request.sessionId, "packet-session")
     assert.equal(request.invokerCallId, "packet-call")
+    // CP-ctx-085 C-7: nothing from a managed shell's invocation reaches the stub.
+    assert.equal("messageID" in request, false, `no inherited message ID: ${JSON.stringify(request)}`)
+    assert.equal("shellSource" in request, false, `no inherited shell source: ${JSON.stringify(request)}`)
     checks.push(
-        "packet's native platform shim and CLI ran against an owned loopback stub, v2 IDs forwarded",
+        "packet's native platform shim and CLI ran against an owned loopback stub, v2 IDs forwarded, no inherited message ID or shell source",
     )
     // A stock host and the packed ACF host, on the packed server.js (C-23). The host's plugin
     // package is read at the C0 pin and packed as the host's pack step does
