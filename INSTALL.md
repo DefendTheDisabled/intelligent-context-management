@@ -10,8 +10,8 @@ ICM 3.x runs only on **acf-opencode**, a build of OpenCode 2.x with a context su
 OpenCode does not have. Install the acf-opencode release ICM requires,
 [`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1), following
 its own instructions. Later releases ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases))
-load ICM as long as they keep the same context API version, but this ICM release has been tested only
-against the required one.
+may work if they keep the interfaces ICM relies on, but this ICM release is tested only against the
+required one.
 
 On stock OpenCode 2.x, ICM reports itself inactive and installs no management tools or hooks. ICM keeps
 its receipts, `/icm` output and warnings in chat as notes the model does not see. An acf-opencode build
@@ -47,18 +47,29 @@ the context-subsystem module, and simulates a stock host (where ICM must report 
 acf-opencode host. It records its results in `packet/verification.json`, reads OpenCode's plugin package
 from your clone with `git show`, and changes nothing there.
 
-Then copy the packet to a folder of its own, one folder per ICM version, and install that copy:
+Then copy the packet to a new folder of its own, one folder per build, and install that copy. These
+commands name the folder after ICM's version and the commit it was built from, and stop if the folder
+already exists:
 
 ```bash
+dest=~/opencode-plugins/icm-$(node -p "require('./package.json').version")-$(git rev-parse --short=8 HEAD)
 mkdir -p ~/opencode-plugins
-cp -R packet/v2 ~/opencode-plugins/icm-3.0.0
+if [ -e "$dest" ]; then echo "$dest already exists: choose another folder"; else cp -R packet/v2 "$dest" && echo "installed $dest"; fi
 ```
 
-In PowerShell: `Copy-Item -Recurse packet\v2 "$HOME\opencode-plugins\icm-3.0.0"` (create the parent
-folder first). The packet runs from any folder it is copied to. Installing a copy matters: OpenCode
-watches an installed plugin's folder and reloads plugins when it changes, while the build deletes and
-rewrites `packet/v2`. A separate folder per version keeps rebuilds away from the plugin OpenCode is
-running and leaves the previous version in place to roll back to.
+In PowerShell:
+
+```powershell
+$dest = "$HOME\opencode-plugins\icm-$(node -p "require('./package.json').version")-$(git rev-parse --short=8 HEAD)"
+New-Item -ItemType Directory -Force "$HOME\opencode-plugins" | Out-Null
+if (Test-Path $dest) { Write-Error "$dest already exists: choose another folder" } else { Copy-Item -Recurse packet\v2 $dest; "installed $dest" }
+```
+
+The packet runs from any folder it is copied to. Installing a copy matters: OpenCode watches an
+installed plugin's folder and reloads plugins when it changes, while the build deletes and rewrites
+`packet/v2`. Copying onto a folder that already exists could change the plugin OpenCode is running, or
+put the packet inside it. A new folder per build keeps rebuilds away from the running plugin and leaves
+the previous build in place to roll back to.
 
 Install the packet, not the repository root: the root's `package.json` is not an installable plugin.
 
@@ -72,12 +83,13 @@ installed packet folder to its `plugins` list, keeping the plugins already there
 {
     "plugins": [
         // ...any plugins you already have...
-        "file:///home/you/opencode-plugins/icm-3.0.0"
+        "file:///home/you/opencode-plugins/icm-3.0.0-1a2b3c4d"
     ]
 }
 ```
 
-On Windows the entry takes the form `"file:///C:/Users/you/opencode-plugins/icm-3.0.0"`. A plain
+Use the folder the copy step printed. On Windows the entry takes the form
+`"file:///C:/Users/you/opencode-plugins/icm-3.0.0-1a2b3c4d"`. A plain
 absolute path to the folder also works. ICM takes no plugin options.
 
 - **Global, not project.** A project-only installation hands sessions back and forth between ICM and
@@ -158,15 +170,19 @@ section before turning them on.
    the acf-opencode commit whose context API the build was made against. That is a record of the
    build, not a reading of the OpenCode you are running.
 
-If ICM says it is **inactive in this Location**, it did not find acf-opencode's context API: check the
-acf-opencode version. If it says another context-management plugin is already registered, that plugin
-stays the owner; remove one of them.
+ICM can report itself **inactive in this Location** for two reasons, and the message says which:
+
+- **It needs acf-opencode.** This OpenCode does not provide the context API this ICM was built for: it
+  is stock OpenCode, or an acf-opencode release with a different API. Install the required release
+  (step 1).
+- **Another context-management plugin is already registered as the owner.** That plugin stays the
+  owner. Remove one of the two from your configuration.
 
 ## 7. Upgrade, roll back or uninstall
 
-**Upgrade.** Pull the new source, rebuild and recheck the packet (step 2), and copy it to a **new**
-folder, for example `~/opencode-plugins/icm-3.0.1`. Change the plugin entry to the new folder and
-restart OpenCode. Keep the previous folder. Do not rebuild or copy over the folder OpenCode is
+**Upgrade.** Pull the new source, rebuild and recheck the packet, and copy it to a **new** folder with
+the commands in step 2, which name it after the new build and refuse an existing folder. Change the
+plugin entry to the new folder and restart OpenCode. Keep the previous folder. Do not rebuild or copy over the folder OpenCode is
 loading: OpenCode reloads plugins when that folder changes, and could do so while it is half
 written.
 

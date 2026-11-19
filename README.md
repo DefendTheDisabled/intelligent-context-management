@@ -53,8 +53,10 @@ sessions.
 - **acf-opencode.** ICM 3.x runs only on acf-opencode, which adds a context subsystem to OpenCode 2.x.
   These changes are not in upstream OpenCode. ICM requires the acf-opencode release
   [`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1)
-  ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)). On stock OpenCode
-  2.x, ICM reports itself inactive and installs no management tools or hooks.
+  ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)). Later releases may
+  work if they keep the interfaces ICM relies on, but this ICM release is tested only against the
+  required one. On stock OpenCode 2.x, ICM reports itself inactive and installs no management tools
+  or hooks.
 - **Tested with:** [[TESTED-BUILD]] <!-- fill at cut time from the acf-opencode build ICM was actually run and tested on; live now: Core 8c4b46df, 9a91fc34 after the Nov 19 update -->
 - **Older acf-opencode builds.** ICM keeps its receipts, `/icm` output and warnings in chat as notes
   the model does not see, which needs a build that understands them. On an older build without them,
@@ -104,11 +106,12 @@ results in `packet/verification.json`. `ICM_HOST_REPO` names a clone of acf-open
 the commit in `c0-pin.json`; the script reads OpenCode's plugin package from it with `git show` and
 changes nothing there.
 
-Then copy `packet/v2` to a folder of its own, one per ICM version, for example
-`~/opencode-plugins/icm-3.0.0`, and install that copy. OpenCode watches an installed plugin's folder
-and reloads plugins when it changes, while the build deletes and rewrites `packet/v2`; a separate
-folder per version keeps rebuilds away from the running plugin and leaves the previous version in
-place to roll back to.
+Then copy `packet/v2` to a new folder of its own, one per build, for example
+`~/opencode-plugins/icm-3.0.0-1a2b3c4d` (the version and the commit it was built from), and install
+that copy. Copy only into a folder that does not exist yet: [INSTALL.md](INSTALL.md) gives commands
+that refuse an existing one. OpenCode watches an installed plugin's folder and reloads plugins when it
+changes, while the build deletes and rewrites `packet/v2`; a separate folder per build keeps rebuilds
+away from the running plugin and leaves the previous build in place to roll back to.
 
 ### 3. Add ICM to your global configuration
 
@@ -120,12 +123,12 @@ and add the installed packet folder to its `plugins` list, keeping any plugins a
 {
     "plugins": [
         // ...any plugins you already have...
-        "file:///home/you/opencode-plugins/icm-3.0.0"
+        "file:///home/you/opencode-plugins/icm-3.0.0-1a2b3c4d"
     ]
 }
 ```
 
-On Windows the entry takes the form `"file:///C:/Users/you/opencode-plugins/icm-3.0.0"`.
+On Windows the entry takes the form `"file:///C:/Users/you/opencode-plugins/icm-3.0.0-1a2b3c4d"`.
 
 ### 4. Restart and check
 
@@ -143,8 +146,9 @@ session ICM manages, and ICM takes a session on at its first model request.
 - **Install the packet, not the checkout.** The repository root is not itself an installable plugin,
   although its `package.json` names `dist/server.js`: the server needs files that only the packet's
   layout provides.
-- **Upgrading.** Build and check the new version, copy it to a new folder, point the plugin entry at
-  that folder and restart OpenCode. Never rebuild into, or copy over, the folder OpenCode is loading.
+- **Upgrading.** Build and check the new version, copy it to a new folder that does not exist yet,
+  point the plugin entry at that folder and restart OpenCode. Never rebuild into, or copy over, the
+  folder OpenCode is loading.
 
 ### OpenCode settings
 
@@ -216,9 +220,10 @@ attempt finishes; a later step performs the handover.
 
 ### If ICM reports itself inactive
 
-Without acf-opencode's context API, ICM reports that it needs the context subsystem and is
-**inactive in this Location**. An ownership conflict instead reports that another context-management
-plugin is already registered; that first owner stays in place. An inactive or failing ICM is not an
+When OpenCode does not provide the context API this ICM was built for, as on stock OpenCode or an
+incompatible acf-opencode, ICM reports that it needs acf-opencode and is **inactive in this
+Location**; install the required release. An ownership conflict instead reports that another
+context-management plugin is already registered as the owner; that first owner stays in place. An inactive or failing ICM is not an
 uninstall signal and never silently switches a managed session to raw native history. Repair the
 installation, or deliberately disable or remove it to choose compaction.
 
@@ -329,7 +334,7 @@ addressed by a compound reference such as `msg0042-task_result`, for `prune` and
 its message reference, `msg0042`, is what `compress` ranges and `preserve` take. A raw region needs
 no promotion unless `task` is in `tools.settings.protectedTools`; when it is, `icm-cmd promote
 msg0042`, run in a management phase once the callback is past the recent-step hold, grants the region
-for that phase. That protection covers the region in every form, raw or already distilled. While
+for that phase, provided promotion is enabled (`contextAwareness.promotion.enabled`, on by default). That protection covers the region in every form, raw or already distilled. While
 `protectedDistilledOutputs` is on, a region already replaced by `extract-distill` also needs a phase
 grant before further body management, even when `task` is not protected.
 Body operations replace only the named region and keep the surrounding task record, so the outcome
@@ -415,10 +420,10 @@ OpenCode's tool registry and `/icm` as a native command.
 **Cache-aware placement.** A provider can reuse cached input only as far as the request is unchanged,
 so ICM keeps what changes rarely ahead of what changes often. This makes reuse possible; it does not
 guarantee a cache hit.
-- ICM's part of the system prompt changes only when what it describes changes: the mode, notice
-  delivery, whether the conversation holds a stored notice yet, the available tools and the
-  protection settings. Between such changes it stays in the cacheable prefix; tool definitions are
-  fixed from the first turn.
+- ICM's part of the system prompt stays the same while what it describes is unchanged, including the
+  mode, notice delivery, whether the conversation holds a stored notice yet, the available tools and
+  the protection settings. Between such changes it stays in the cacheable prefix; tool definitions
+  are fixed from the first turn.
 - Notices and status lines arrive at the newest end of the conversation.
 - Applying a queue, by `execute-management` or by overflow protection, can make the next request
   reprocess the whole conversation, wherever the changes sit. Applying a plan in one application

@@ -79,14 +79,18 @@ describe("history pins", { skip }, () => {
         )
     })
 
-    test("every pinned commit exists in this clone", () => {
+    test("every pinned commit is in the checked-out history", () => {
+        // Existence alone is not enough: a repository can keep objects that the published history no
+        // longer reaches, such as the commits a history rewrite replaced. A public clone has only
+        // what HEAD's history reaches, so that is the test.
         const present = commits(manifest.pins.map((pin) => pin.commit))
-        const missing = manifest.pins.filter((pin) => !present.has(pin.commit))
+        const reachable = new Set(git(["rev-list", "HEAD"]).stdout.split("\n").filter(Boolean))
+        const missing = manifest.pins.filter((pin) => !present.has(pin.commit) || !reachable.has(pin.commit))
         assert.deepEqual(
-            missing.map((pin) => `${pin.commit} (${pin.use})`),
+            missing.map((pin) => `${pin.commit} (${pin.use})${present.has(pin.commit) ? ": present, but not in HEAD's history" : ""}`),
             [],
-            `${MANIFEST} names commits this clone does not have. A shallow clone lacks them; a rewritten ` +
-                "history needs its pins moved to the rewritten commits, in every file the manifest lists.",
+            `${MANIFEST} names commits that are not in this checkout's history. A shallow clone lacks them; ` +
+                "a rewritten history needs its pins moved to the rewritten commits, in every file the manifest lists.",
         )
     })
 

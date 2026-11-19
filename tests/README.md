@@ -7,8 +7,8 @@ files.
 
 Clone with full history (an ordinary `git clone`, not `--depth 1`): some tests read earlier versions of
 ICM's own files with `git show`. `tests/history-pins.json` lists every commit they read, and
-`tests/history-pins.test.ts` fails, naming the commit, when one is missing from your clone. A test that
-reads a new commit from Git needs an entry there; the same test fails until it has one.
+`tests/history-pins.test.ts` fails, naming the commit, when one is missing from your clone's history.
+A test that reads a new commit from Git needs an entry there; the same test fails until it has one.
 
 ## Without acf-opencode: `npm run test:public`
 
