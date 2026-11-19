@@ -6,6 +6,8 @@ import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import { ICM_NOT_MANAGING } from "../lib/host/v2/handover"
 import * as handover from "../lib/host/v2/handover"
 import { createIcmIpcServer, type IpcPayload } from "../lib/ipc-server"
+import type { ShellSource } from "../lib/ipc-credential"
+import { shellCredential } from "./ipc-test-credential"
 import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
 import { commitIcmV2StateRebased } from "../lib/host/v2/state-commit"
 import { observeStateOnlyAccountingCommit } from "../lib/host/v2/accounting-facts"
@@ -119,9 +121,14 @@ function ipc(t: CommandFixture) {
         server = createIcmIpcServer({ client: {}, native: t.native, config: t.h.config, logger: t.h.logger })
     } finally { (globalThis as any).Bun = prior }
     assert.equal(typeof fetch, "function")
+    // CP-ctx-086: the fixture's own shell (its source fixed at harness creation, not per request).
+    const shell: ShellSource = t.payload.shellSource === "session"
+        ? { type: "session", sessionID: SESSION, messageID: t.payload.messageID! }
+        : { type: "tool", sessionID: SESSION, messageID: t.payload.messageID!, callID: t.payload.invokerCallId! }
+    const token = shellCredential(server, shell)
     return { stop: server.stop, async invoke(payload = t.payload) {
         const response = await fetch(new Request(`${server.url}/command`, { method: "POST",
-            headers: { authorization: `Bearer ${server.token}` }, body: JSON.stringify(payload) }))
+            headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(payload) }))
         return { status: response.status, ...(await response.json() as { success: boolean; message: string }) }
     } }
 }

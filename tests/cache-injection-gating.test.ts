@@ -2104,7 +2104,7 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
     })
 
     it("M2: icm-cmd reset → next transform injects status AND the reset manageable-items list", async () => {
-        const { createA3Fixture, tool, texts } = await import("./host-v2-a3-phaseb-fixture")
+        const { createA3Fixture, tool, runningTool, texts } = await import("./host-v2-a3-phaseb-fixture")
         const { createPruneTool } = await import("../lib/tools/prune")
         const { createIcmV2CommandServices } = await import("../lib/host/v2/command-services")
         const { appendNativeShellReset } = await import("../lib/host/v2/reset")
@@ -2126,7 +2126,8 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         assert.equal(state.contextAwareness.managementPhaseActive, true)
         const messageID = "msg_cli_reset", callID = "call_cli_reset"
         await h.prepare(messageID)
-        await h.complete(messageID, undefined, [tool(callID, "pending", "shell", { command: "icm-cmd reset" })])
+        // CP-ctx-086: the reset is authorized while its shell call is still running.
+        await h.complete(messageID, undefined, [runningTool(callID, "shell", { command: "icm-cmd reset" })])
         const commands = createIcmV2CommandServices({ context: h.context, config: h.config,
             logger: h.toolContext.logger, activation: { closed: false },
             getSlot: (sid) => h.runtime.owner.sessions.get(sid) })

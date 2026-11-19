@@ -23,6 +23,7 @@ import { hostToolBinding } from "../lib/host/tool-binding"
 import { currentLogRoot, resetLogRootForTests } from "../lib/log-root"
 import { flushLogs } from "../lib/logger"
 import { createIcmIpcServer } from "../lib/ipc-server"
+import { readerShell, shellCredential } from "./ipc-test-credential"
 import { createIcmV2State } from "../lib/host/v2/state"
 import { commitIcmV2State } from "../lib/host/v2/state-commit"
 import { __resetLogSweepForTests, handleLogSweep } from "../lib/commands/log-sweep"
@@ -454,7 +455,9 @@ test("activation: real enrollment, lifecycle-owned policy, native tools/permissi
             },
         }
         h.hooks.get("shell")!(shell)
-        assert.equal(shell.env.ICM_IPC_TOKEN, result.ipc!.token)
+        // CP-ctx-086: the hook issues this listener's credential for exactly Core's source.
+        const credential: string = shell.env.ICM_IPC_TOKEN
+        assert.equal(credential, result.ipc!.mint(shell.source))
         slot.policy!.resolvedMode = "compact"
         const command = {
             command: "init-management",
@@ -464,26 +467,27 @@ test("activation: real enrollment, lifecycle-owned policy, native tools/permissi
             messageID: "msg_invoker",
             invokerCallId: "call_invoker",
         }
+        // CP-ctx-086: a body naming another call or source than the credential is refused before
+        // anything is read (an omitted ID is filled from the credential; ipc-session-binding covers it).
         for (const wrong of [
-            { ...command, invokerCallId: undefined },
             { ...command, invokerCallId: "call_wrong" },
             { ...command, shellSource: "session", invokerCallId: undefined },
         ]) {
             const refusal = await h.fetch(
                 new Request(`${result.ipc!.url}/command`, {
                     method: "POST",
-                    headers: { authorization: `Bearer ${result.ipc!.token}` },
+                    headers: { authorization: `Bearer ${credential}` },
                     body: JSON.stringify(wrong),
                 }),
             )
-            assert.equal(refusal.status, 400)
+            assert.equal(refusal.status, 403)
             assert.equal(slot.policy!.contextAwareness.managementPhaseActive, false)
             assert.equal(slot.ownerState.initControlRecord, null)
         }
         const response = await h.fetch(
             new Request(`${result.ipc!.url}/command`, {
                 method: "POST",
-                headers: { authorization: `Bearer ${result.ipc!.token}` },
+                headers: { authorization: `Bearer ${credential}` },
                 body: JSON.stringify(command),
             }),
         )
@@ -799,7 +803,7 @@ test("native activation IPC: maintenance starts last, reporting to ICM's base da
             const reply = await h.fetch(
                 new Request(`${result.ipc!.url}/command`, {
                     method: "POST",
-                    headers: { authorization: `Bearer ${result.ipc!.token}` },
+                    headers: { authorization: `Bearer ${shellCredential(result.ipc!, readerShell("ses_unknown"))}` },
                     body: JSON.stringify({ command: "log-sweep", args, sessionId: "ses_unknown" }),
                 }),
             )
@@ -893,7 +897,7 @@ test("native IPC explicit reporter seam: real log-sweep delivery and failed-deli
         const reply = await h.fetch(
             new Request(`${ipc.url}/command`, {
                 method: "POST",
-                headers: { authorization: `Bearer ${ipc.token}` },
+                headers: { authorization: `Bearer ${shellCredential(ipc, readerShell("ses_unknown"))}` },
                 body: JSON.stringify({ command: "log-sweep", args, sessionId: "ses_unknown" }),
             }),
         )
@@ -1407,7 +1411,8 @@ async function statusThroughActivation(model: { providerID: string; id: string }
         state.contextAwareness.lastUsagePct = Math.round(240_000 / getDisplayCeiling(state) * 100)
         const response = await h.fetch(new Request(`${result.ipc!.url}/command`, {
             method: "POST",
-            headers: { authorization: `Bearer ${result.ipc!.token}` },
+            headers: { authorization: `Bearer ${shellCredential(result.ipc!,
+                { type: "tool", sessionID: SESSION, messageID: "msg_invoker", callID: "call_invoker" })}` },
             body: JSON.stringify({ command: "context-status", args: [], sessionId: SESSION, shellSource: "tool",
                 messageID: "msg_invoker", invokerCallId: "call_invoker" }),
         }))

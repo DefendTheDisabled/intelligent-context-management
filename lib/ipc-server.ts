@@ -1,4 +1,4 @@
-import { randomUUID } from "crypto"
+import { createShellCredentials, type ShellCredentials, type ShellSource } from "./ipc-credential"
 import type { PluginConfig } from "./config"
 import type { Logger } from "./logger"
 import type { SessionState, ToolCallBoundary, WithParts } from "./state"
@@ -33,9 +33,14 @@ interface BunRuntime {
 
 export interface IcmIpcServer {
     url: string
-    token: string
+    /** CP-ctx-086 §2.1: the credential for one Core shell source, issued by this listener only. */
+    mint: (source: ShellSource) => string | undefined
     stop: () => void
 }
+
+/** CP-ctx-086 §2.2: a session command naming another session, call or source than its credential. */
+export const IDENTITY_MISMATCH_MESSAGE =
+    "ICM refused this command: it names a different session or call from the shell that ran it."
 
 export interface IcmIpcServerOptions {
     activation?: import("./host/v2/activation").Activation
@@ -53,6 +58,8 @@ export interface IcmIpcServerOptions {
     logger: Logger
     /** `destination` names where the channel delivers (v2: ICM's base daily log, D-1). */
     maintenanceReporter?: MaintenanceReporter & { destination?: string }
+    /** Tests only: a known key. Production makes a fresh in-memory key per listener. */
+    credentials?: ShellCredentials
 }
 
 export interface IpcPayload {
@@ -75,6 +82,9 @@ export interface IcmNativeCommandAuthority {
     readonly check: () => void
     /** Synchronous installation handoff, distinct from later lifetime-only reply checks. */
     beforeInstall(): import("./commands/types").CommandInstallation | void
+    /** CP-ctx-086 §2.4.3: re-prove the stored invoker live, inside the mutation lane, just before a
+     * local mutation (`promote`, `queue-clear`) is dispatched. Throws when it has finished. */
+    confirmLive(): Promise<void>
     persistCandidate(
         command: "init-management" | "reset",
         candidate: ReturnType<typeof import("./state/persistence").snapshotPersistedSessionState>,
@@ -156,7 +166,9 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
     // daily log (M3a, D-1). Without a reporter log-sweep's guard refuses; never manufacture
     // a dead v1 app.log client.
     const reporter = options.maintenanceReporter
-    const token = randomUUID()
+    // CP-ctx-086 §2.1: one key per listener, held only here; a credential minted by another
+    // listener (an earlier activation, or a second one in this process) does not verify.
+    const credentials = options.credentials ?? createShellCredentials()
     const validCommands = ICM_CLI_COMMANDS as readonly string[]
     const bun = (globalThis as { Bun?: BunRuntime }).Bun
 
@@ -179,16 +191,23 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     return reject("Invalid IPC endpoint.")
                 }
 
-                if (request.headers.get("authorization") !== `Bearer ${token}`) {
+                // CP-ctx-086 §2.2: the caller is the source its credential names, never what the
+                // body says. Malformed, oversized, foreign and absent credentials share one reply
+                // that echoes nothing.
+                const authorization = request.headers.get("authorization")
+                const source = authorization?.startsWith("Bearer ")
+                    ? credentials.verify(authorization.slice("Bearer ".length))
+                    : undefined
+                if (!source) {
                     return reject("Authentication failed.", 401)
                 }
 
-                const payload = await readPayload(request)
-                if (typeof payload === "string") {
-                    return reject(payload)
+                const requested = await readPayload(request)
+                if (typeof requested === "string") {
+                    return reject(requested)
                 }
 
-                if (!validCommands.includes(payload.command)) {
+                if (!validCommands.includes(requested.command)) {
                     return reject("Unknown ICM CLI command.")
                 }
 
@@ -200,17 +219,40 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                 // outside `AUTHORITY_COMMANDS`, the fence and the lane (it changes no ICM authority
                 // or session state), acts only on this process's own resolved log root, and takes no
                 // path. Every other command keeps its path below unchanged.
-                if (payload.command === "log-sweep") {
+                // CP-ctx-086 §2.2: any valid credential; its session field selects nothing.
+                if (requested.command === "log-sweep") {
                     const result = await handleLogSweep({
                         config,
                         logger,
-                        args: payload.args,
+                        args: requested.args,
                         channel: reporter?.channel,
                         reportingFailure: reporter?.failure,
                         reportingDestination: reporter?.destination,
                         activation: options.activation,
                     })
                     return jsonResponse(result, result.success ? 200 : 400)
+                }
+
+                // CP-ctx-086 §2.2: before any routing, lane, state lookup, session log or Core read,
+                // every identity the body names must be the credential's; a call ID with a `!`
+                // credential is a mismatch. The refusal therefore says nothing about the other session.
+                const signedCall = source.type === "tool" ? source.callID : undefined
+                if (
+                    requested.sessionId !== source.sessionID ||
+                    (requested.messageID !== undefined && requested.messageID !== source.messageID) ||
+                    (requested.shellSource !== undefined && requested.shellSource !== source.type) ||
+                    (requested.invokerCallId !== undefined && requested.invokerCallId !== signedCall)
+                ) {
+                    return reject(IDENTITY_MISMATCH_MESSAGE, 403)
+                }
+                // Downstream sees only the verified identity; the body contributes command and args.
+                const payload: IpcPayload = {
+                    command: requested.command,
+                    args: requested.args,
+                    sessionId: source.sessionID,
+                    messageID: source.messageID,
+                    shellSource: source.type,
+                    ...(signedCall ? { invokerCallId: signedCall } : {}),
                 }
 
                 const sessionCommand = async (): Promise<Response> => {
@@ -269,6 +311,13 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
 
                     const dispatch = async (): Promise<CommandResult> => {
                         nativeInvocation?.check()
+                        // CP-ctx-086 §2.4.3: the local mutations act right after this, possibly after
+                        // waiting for the lane; their invoker must still be stored as running now.
+                        // `init-management` and `reset` re-prove before each durable write instead.
+                        if (payload.command === "promote" || payload.command === "queue-clear") {
+                            await nativeAuthority!.confirmLive()
+                            nativeInvocation?.check()
+                        }
                         if (payload.command === "init-management") {
                             return await handleInitManagement({
                                 client,
@@ -394,7 +443,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
 
     return {
         url,
-        token,
+        mint: (source) => credentials.mint(source),
         stop: () => server.stop?.(),
     }
 }

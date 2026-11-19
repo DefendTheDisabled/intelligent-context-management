@@ -31,6 +31,9 @@ type Proof = {
 }
 const unresolved =
     "ICM could not authorize this command: the invoking shell tool call could not be resolved in this session."
+/** CP-ctx-086 §2.4.2: only for terminal evidence (a terminal status or a completion time). */
+export const FINISHED_INVOKER_MESSAGE =
+    "ICM could not authorize this command: the shell call that ran it has already finished. Authority commands must run inside a live shell call."
 
 /** C-15's existing IPC adapter, not another command grammar or raw-history ledger. */
 export function createIcmV2CommandServices(options: {
@@ -72,7 +75,6 @@ export function createIcmV2CommandServices(options: {
             await sleep(50)
         } while (true)
         if (rows.length !== 1 || rows[0].id !== payload.messageID) throw new Error(unresolved)
-        const row = rows[0]
         view ??= await context.view(id, { presented: false, boundary: "latest" })
         check()
         const handover = await readHandoverBoundary(context, id, view, true)
@@ -80,22 +82,36 @@ export function createIcmV2CommandServices(options: {
         view = scopeToHandover(view, handover)
         check()
         if (view.owner !== "icm") throw new Error(unresolved)
-        const metadata = view.rows.find((item) => item.id === row.id)
+        const metadata = view.rows.find((item) => item.id === payload.messageID)
         if (!metadata || (expected && metadata.seq !== expected.seq)) throw new Error(unresolved)
+        // CP-ctx-086 §2.4.1: identity and liveness are judged on a fresh read of the invoking row,
+        // taken after the view and handover awaits, never on the arrival snapshot. Liveness is
+        // Core's stored state (`running`, no completion time), not the OS process.
+        const fresh = await context.bodies(id, [payload.messageID as SessionMessage.ID], { presented: false })
+        check()
+        if (fresh.length !== 1 || fresh[0].id !== payload.messageID) throw new Error(unresolved)
+        const row = fresh[0]
         if (payload.shellSource === "session") {
             if (row.type !== "shell" || metadata.type !== "shell") throw new Error(unresolved)
+            if (row.status !== "running" || row.time.completed !== undefined) throw new Error(FINISHED_INVOKER_MESSAGE)
             return { source: "session", messageID: row.id, seq: metadata.seq }
         }
         if (row.type !== "assistant") throw new Error(unresolved)
         const matches = row.content.flatMap((item, ordinal) =>
             item.type === "tool" && item.id === payload.invokerCallId ? [{ item, ordinal }] : [],
         )
+        // `executed` is Core's provider-executed marker (a hosted call), not completion: no local
+        // shell can run icm-cmd from a hosted call, whatever its state.
         if (
             matches.length !== 1 ||
             v2ToolRow(matches[0].item.name).kind !== "shell" ||
             matches[0].item.executed
         )
             throw new Error(unresolved)
+        const call = matches[0].item
+        if (call.state.status === "streaming") throw new Error(unresolved)
+        if (call.state.status !== "running" || call.time.completed !== undefined)
+            throw new Error(FINISHED_INVOKER_MESSAGE)
         const invoker: ToolCallBoundary = {
             kind: "tool-call",
             messageId: row.id,
@@ -132,6 +148,11 @@ export function createIcmV2CommandServices(options: {
                 return {
                     check,
                     beforeInstall() { check(); return installation?.() },
+                    async confirmLive() {
+                        check()
+                        await prove(payload, check, proof)
+                        check()
+                    },
                     invoker: proof.invoker,
                     async persistCandidate(command, candidate) {
                         check()

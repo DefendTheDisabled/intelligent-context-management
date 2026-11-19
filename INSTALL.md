@@ -230,13 +230,25 @@ compaction fires in unmanaged sessions.
   - It prepends the packet's `bin/` to `PATH`.
 - **PTY terminals, and shells created without a source, receive nothing.** Core's `create.before` hook carries the
   source (`packages/core/src/shell.ts:300-302`).
-- **The CLI reads only these coordinates.** It sends the host's session and S3 call IDs, or the session ID for a `!`
-  shell (`lib/host/cli-env.ts:16-31`).
-- **Authority-changing commands are proved against stored history before they act:** `init-management`, `promote`,
-  `reset` and `queue-clear` (`lib/ipc-server.ts:90-95,227-236`). A tool command must name an unexecuted native shell
-  call in that assistant row; a `!` command must name the session's shell row (`lib/host/v2/command-services.ts:56-112`).
-  The diagnostic reads `context-status` and `enumerate` acquire no authority and are not proved (`ipc-server.ts:319-335`);
-  `log-sweep` is process-level maintenance, authenticated by the bearer token alone (`:203-214`).
+- **Each shell gets its own credential (CP-ctx-086).** `ICM_IPC_TOKEN` names that shell's Core source (tool call or
+  `!` shell, with its session, message and call) and is signed with a key held only in that ICM listener's memory
+  (`lib/ipc-credential.ts`; `lib/host/v2/shell.ts`). The listener reads the caller from the credential, never from the
+  request: each of the six session commands (`init-management`, `promote`, `reset`, `queue-clear`, `context-status`,
+  `enumerate`) must name the credential's session, and any message, call or source the request names must match it
+  (`lib/ipc-server.ts`). `log-sweep` is process-level maintenance and accepts any valid credential.
+- **The CLI reads only these coordinates.** It sends the credential as its bearer, and the host's session and S3 call
+  IDs, or the session ID for a `!` shell (`lib/host/cli-env.ts:16-31`).
+- **Authority-changing commands act only while their invoking call is stored as running:** `init-management`,
+  `promote`, `reset` and `queue-clear`. A tool command's call must be the native shell call in that assistant row, not
+  provider-executed (a hosted call), stored `running` with no completion time; a `!` command's shell row must be stored
+  `running` with no completion time (`lib/host/v2/command-services.ts`). The check is Core's stored state, not the OS
+  process: a background shell whose tool call has returned cannot run them. `promote` and `queue-clear` re-check just
+  before they act, inside the session's mutation lane; `init-management` and `reset` before each durable write. The
+  diagnostic reads `context-status` and `enumerate` acquire no authority and are bound to the session only.
+- **The boundary this gives.** A holder of only its own credential cannot select another session through these six
+  commands. It is a bearer, not a sandbox: a copy taken while its call runs can act until Core stores the call as
+  finished, and any copy can read its session and request `log-sweep` until that listener is disposed or replaced.
+  Same-user processes, which can already read the database and Core's API credentials, are out of scope.
 
 **Stray `ICM_*` variables in a v2 shell cannot drive a v1 ICM.** The lead's earlier NEED, answered from source:
 

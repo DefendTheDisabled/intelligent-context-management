@@ -40,6 +40,7 @@ import {
 } from "../lib/messages/reset-carrier.js"
 import { appendNativeShellReset } from "../lib/host/v2/reset.js"
 import { ipcNativeStub } from "./ipc-native-stub"
+import { shellCredential } from "./ipc-test-credential"
 import { saveSessionState } from "./v1-sidecar-save.js"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
@@ -453,6 +454,8 @@ function startHarness(state: any, config: any, invoker?: any): Harness {
     })
     const fetchHandler = box.fetch
     assert.ok(fetchHandler, "Bun.serve stub captured the fetch handler")
+    // CP-ctx-086: requests come from the fenced reset shell (`msg_a`, call_bash_reset).
+    const shell = { type: "tool", sessionID: SES, messageID: "msg_a", callID: "call_bash_reset" } as const
     return {
         request: (body: unknown) =>
             Promise.resolve(
@@ -460,7 +463,7 @@ function startHarness(state: any, config: any, invoker?: any): Harness {
                     new Request("http://127.0.0.1:9999/command", {
                         method: "POST",
                         headers: {
-                            authorization: `Bearer ${server.token}`,
+                            authorization: `Bearer ${shellCredential(server, shell)}`,
                             "content-type": "application/json",
                         },
                         body: JSON.stringify(body),

@@ -368,7 +368,7 @@ export async function activateIcmV2Services(
         const env = createShellEnvironment(
             {
                 url: ipc.url,
-                token: ipc.token,
+                mint: ipc.mint,
                 runtime: process.execPath,
                 cli: options.cli,
                 shim: options.shim,

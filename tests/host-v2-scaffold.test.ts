@@ -48,14 +48,21 @@ describe("CP-ctx-074 architecture-independent scaffold", () => {
     })
 
     it("SHELL-2: owned Core tool/session sources get their route; absent/foreign sources get none", () => {
+        // CP-ctx-086: each listener mints a credential for exactly the source it is handed.
         const a = {
             url: "http://127.0.0.1:1",
-            token: "A",
+            mint: (s: { type: string; messageID: string }) => `A:${s.type}:${s.messageID}`,
             runtime: "bun",
             cli: "a.js",
             shim: "a-bin",
         }
-        const b = { ...a, url: "http://127.0.0.1:2", token: "B", cli: "b.js", shim: "b-bin" }
+        const b = {
+            ...a,
+            url: "http://127.0.0.1:2",
+            mint: (s: { type: string; messageID: string }) => `B:${s.type}:${s.messageID}`,
+            cli: "b.js",
+            shim: "b-bin",
+        }
         const source = {
             type: "tool" as const,
             sessionID: "actual-session",
@@ -85,7 +92,8 @@ describe("CP-ctx-074 architecture-independent scaffold", () => {
         createShellEnvironment(a, owned, process.platform, {})(first)
         createShellEnvironment(b, userOwned, process.platform, {})(second)
         assert.equal(first.env.ICM_IPC_URL, a.url)
-        assert.equal(second.env.ICM_IPC_TOKEN, "B")
+        assert.equal(first.env.ICM_IPC_TOKEN, "A:tool:msg_shell")
+        assert.equal(second.env.ICM_IPC_TOKEN, "B:session:msg_user_shell")
         assert.equal(first.env.PATH, "a-bin" + delimiter + "prior")
         assert.equal(second.env.PATH, "b-bin" + delimiter + "prior")
         assert.equal(second.env.ICM_MESSAGE_ID, userSource.messageID)

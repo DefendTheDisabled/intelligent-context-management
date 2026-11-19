@@ -2,7 +2,7 @@
  * Capacity credit, command proof/commit, reset transition and shell appender all execute.
  * A3's source-qualified host schedule is a component instrument, not Native runner acceptance. */
 import assert from "node:assert/strict"
-import { createA3Fixture, tool, type A3Fixture } from "./host-v2-a3-phaseb-fixture"
+import { createA3Fixture, tool, runningTool, type A3Fixture } from "./host-v2-a3-phaseb-fixture"
 import type { SessionState } from "../lib/state/types"
 import { createPruneTool } from "../lib/tools/prune"
 import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
@@ -30,7 +30,8 @@ export async function nativeResetScene(mode: "optimize" | "cyclic" | "compact", 
         assert.equal(state.contextAwareness.managementPhaseActive, true)
         const messageID = "msg_reset_scene_command"
         await h.prepare(messageID)
-        await h.complete(messageID, undefined, [tool(callID, "pending", "shell", { command: "icm-cmd reset" })])
+        // CP-ctx-086: the reset is authorized while its shell call is still running.
+        await h.complete(messageID, undefined, [runningTool(callID, "shell", { command: "icm-cmd reset" })])
         const commands = createIcmV2CommandServices({ context: h.context, config: h.config,
             logger: h.toolContext.logger, activation: { closed: false },
             getSlot: (sid) => h.runtime.owner.sessions.get(sid) })

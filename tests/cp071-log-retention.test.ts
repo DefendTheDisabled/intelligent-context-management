@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { join, relative, resolve, sep } from "node:path"
 import { gunzipSync, gzipSync } from "node:zlib"
 import { ipcNativeStub } from "./ipc-native-stub.js"
+import { readerShell, shellCredential } from "./ipc-test-credential.js"
 
 /**
  * CP-ctx-071 - debug-log retention (Part A) and `icm-cmd log-sweep` (Part B).
@@ -687,7 +688,7 @@ describe("CP-ctx-071 B - icm-cmd log-sweep", () => {
                 new Request("http://127.0.0.1:9999/command", {
                     method: "POST",
                     headers: {
-                        authorization: `Bearer ${server.token}`,
+                        authorization: `Bearer ${shellCredential(server, readerShell("ses_cp071"))}`,
                         "content-type": "application/json",
                     },
                     body: JSON.stringify({
@@ -873,7 +874,7 @@ describe("CP-ctx-071 review fold-ins (Associate-GPT F1, F3, F5, F8)", () => {
                     new Request("http://127.0.0.1:9999/command", {
                         method: "POST",
                         headers: {
-                            authorization: `Bearer ${server.token}`,
+                            authorization: `Bearer ${shellCredential(server, readerShell("ses_unknown"))}`,
                             "content-type": "application/json",
                         },
                         body: JSON.stringify({ command, args, sessionId: "ses_unknown" }),
