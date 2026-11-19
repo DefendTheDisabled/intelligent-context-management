@@ -1,7 +1,7 @@
 # Intelligent Context Management (ICM)
 
 ICM is a context-management plugin for [OpenCode](https://github.com/anomalyco/opencode). It lets the
-agent doing the work decide what stays in its context window, the working memory it reasons from,
+agent doing the work decide what stays in its context window, the active workspace it reasons from,
 and in the sessions it manages it replaces OpenCode's built-in compaction. It runs on
 [acf-opencode](https://github.com/DefendTheDisabled/acf-opencode), a build of OpenCode 2.x that adds
 the context subsystem ICM is built on.
@@ -43,9 +43,10 @@ own context.
 ICM makes no other automatic decisions about content: it does not deduplicate, purge errors or prune
 on a schedule. Every judgment of what an output is worth is the agent's.
 
-The idea behind it: context is the agent's working memory, to be refined by the agent that uses it,
-not overhead to be minimized. [Benchmarks](#benchmarks) compares how much pertinent material each
-approach retained in four replayed sessions.
+The idea behind it: context is the agent's active workspace, to be refined by the agent that uses it,
+not overhead to be minimized. It is where the agent builds its working model of the problem.
+[Benchmarks](#benchmarks) compares how much pertinent material each approach retained in four replayed
+sessions.
 
 ## Requirements
 
