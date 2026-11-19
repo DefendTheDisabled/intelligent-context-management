@@ -4,8 +4,12 @@
  * maintainer. Tier 1: the converter against C0's import fake, compared with v1's own rendering.
  * Tier 2 (native Core) is testing/icm3-converter-trial/; it reads the copies and oracles this file writes.
  *
+ *   ICM_CONVERTER_TRIAL_VENUE=<venue> (set for every command, including init; --run must name the same folder)
+ *
  *   node --import tsx --import ./tests/xdg-isolate.mjs tests/instruments/icm3-converter-trial.ts init --run <venue>
  *       First, with TEMP left as it is: creates <venue>, which must not exist, and marks it as the trial's.
+ *       Inside it, the names copies, oracle, packets, tmp, sample.json, tier1.json, tier1-<n>.json and
+ *       candidates.json are reserved for the trial: `clean` removes them whoever wrote them.
  *
  *   TEMP=<venue>\tmp TMP=<venue>\tmp node --max-old-space-size=12288 --import tsx --import ./tests/xdg-isolate.mjs \
  *       tests/instruments/icm3-converter-trial.ts <command> --run <venue> ...
