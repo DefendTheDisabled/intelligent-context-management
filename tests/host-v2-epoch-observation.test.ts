@@ -21,7 +21,6 @@ import type { Snapshot } from "../.c0/packages/core/test/acf/context/fake"
 import { decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import { DateTime } from "effect"
 import { plantDemandGapForTests } from "../lib/host/v2/row-index"
-import { v1OracleSkip } from "./v1-phase-oracle"
 
 // v1's refusal (V `lib/tools/execute.ts:132,182`), then ruling 5's way out.
 const V1_STALE = "Queued management was staged under a different ordinary counter epoch; queue retained."
@@ -172,8 +171,8 @@ test("epoch: with no prior preparation, a declined project still records the req
     assert.deepEqual(t.slot.policy!.ordinaryRequestObservations.get(id("cold")), expected)
 })
 
-test("epoch: the stale refusal is v1's text plus the command that recovers", { skip: v1OracleSkip() }, () => {
-    const v1 = execFileSync("git", ["-C", process.env.ICM_V1_PHASE_ORACLE!, "show", "7e205dda:lib/tools/execute.ts"], { encoding: "utf8" })
+test("epoch: the stale refusal is v1's text plus the command that recovers", () => {
+    const v1 = execFileSync("git", ["show", "7e205dda:lib/tools/execute.ts"], { cwd: new URL("..", import.meta.url), encoding: "utf8" })
     assert.equal(v1.split(JSON.stringify(V1_STALE)).length - 1, 2, "canonical v1 refuses with exactly this text at both sites")
     assert.equal(STALE, `${V1_STALE} Run \`icm-cmd queue-clear\`, then stage again the operations you still want.`)
 })

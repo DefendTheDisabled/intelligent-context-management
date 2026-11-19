@@ -2,8 +2,18 @@
 //
 // The C0 export (`.c0/`, written by `npm run c0:export` from an acf-opencode clone at the commit in
 // `c0-pin.json`) holds the pinned sources of acf-opencode's context API. A test file is left out
-// when it, or any file it reaches through relative imports, refers to `.c0/`. Everything else runs
-// with the same preloads as `npm test`. `npm test` remains the full suite and keeps its C0 check.
+// when it, or any file it reaches through relative imports, mentions `.c0/` anywhere, comments
+// included. Everything else runs with the same preloads as `npm test`. `npm test` remains the full
+// suite and keeps its C0 check.
+//
+// The rule is conservative, not a proof. Import edges are the union of TypeScript's own import
+// scan (static, re-export, side-effect and literal dynamic imports, comments ignored) and a
+// pattern that also counts quoted relative paths after `from`, `import` and `require(`, even in
+// comments; a doubtful edge leaves a file out rather than in. Two kinds of reach are invisible to
+// it: an import whose path is computed at run time, and the lazy import of acf-opencode's context
+// runtime in lib/host/v2/capability.ts, which tests/c0-runtime-alias.mjs maps to `.c0/`. CI runs
+// the selection in a fresh checkout with no `.c0/`, so a file that reaches the export either way
+// fails there rather than passing unnoticed.
 //
 //   npm run test:public                              run the selected files
 //   npm run test:public -- --test-concurrency=8      extra arguments go to `node --test`
@@ -12,11 +22,12 @@ import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import ts from "typescript"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const testsDir = join(root, "tests")
-// Static `import … from`, `export … from`, side-effect `import "…"` and literal dynamic `import("…")`.
-const RELATIVE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["'](\.{1,2}\/[^"']+)["']/g
+// Quoted relative paths after `from`, `import`, `import(` and `require(`, in any quote style.
+const RELATIVE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|\brequire\s*\(\s*)["'`](\.{1,2}\/[^"'`]+)["'`]/g
 const C0_REFERENCE = /\.c0\//
 
 const sources = new Map()
@@ -44,9 +55,13 @@ function resolveImport(from, specifier) {
 const edges = new Map()
 function importsOf(file) {
     if (!edges.has(file)) {
+        const text = read(file)
+        const specifiers = new Set([...text.matchAll(RELATIVE_IMPORT)].map((match) => match[1]))
+        for (const { fileName } of ts.preProcessFile(text, true, true).importedFiles)
+            if (/^\.{1,2}\//.test(fileName)) specifiers.add(fileName)
         const found = []
-        for (const match of read(file).matchAll(RELATIVE_IMPORT)) {
-            const target = resolveImport(file, match[1])
+        for (const specifier of specifiers) {
+            const target = resolveImport(file, specifier)
             if (target && /\.(?:[cm]?[jt]sx?)$/.test(target)) found.push(target)
         }
         edges.set(file, found)

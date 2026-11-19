@@ -3,10 +3,12 @@
 ICM's tests run under Node.js's built-in test runner with `tsx`. Each test file runs in its own process,
 with a preload (`tests/xdg-isolate.mjs`) that gives the process its own temporary folder and its own
 XDG config, data, state and cache folders, so a test run never reads or writes your real OpenCode or ICM
-files. Pass `--test-concurrency=8` (or another number) after `--` to run several files at once.
+files.
 
 Clone with full history (an ordinary `git clone`, not `--depth 1`): some tests read earlier versions of
-ICM's own files with `git show`.
+ICM's own files with `git show`. `tests/history-pins.json` lists every commit they read, and
+`tests/history-pins.test.ts` fails, naming the commit, when one is missing from your clone. A test that
+reads a new commit from Git needs an entry there; the same test fails until it has one.
 
 ## Without acf-opencode: `npm run test:public`
 
@@ -15,13 +17,19 @@ npm ci --ignore-scripts --legacy-peer-deps
 npm run test:public -- --test-concurrency=8
 ```
 
+`--test-concurrency` sets how many test files run at once; Node's default is one fewer than your
+processor count.
+
 This runs every test file that needs no export of acf-opencode's sources: about two thirds of the suite,
 and what pull requests run in CI, on Windows. On Linux it also passes except for two log-maintenance tests
 that fail intermittently there (`cp079-log-maintenance.test.ts`, "final-unlink disappearance is benign
 only on the already verified gzip path", and `host-v2-diagnostics-opt-in.test.ts`, T-G3); they are not
-yet fixed. `scripts/test-public.mjs` chooses the files. It leaves a file out when
-the file, or anything it imports through a relative path, refers to `.c0/`, and prints how many it chose.
-`node scripts/test-public.mjs --list` prints the selection without running it.
+yet fixed. `scripts/test-public.mjs` chooses the files. It leaves a file out when the file, or anything
+it imports through a relative path, mentions `.c0/`, and prints how many it chose. The rule is
+deliberately conservative rather than exact: it would rather leave out a file that could have run. It
+cannot see an import whose path is computed at run time; CI runs the selection in a fresh checkout
+with no `.c0/`, so such a file fails there instead of passing unnoticed. `node scripts/test-public.mjs
+--list` prints the selection without running it.
 
 ## The full suite: `npm test` and `npm run typecheck`
 
@@ -34,12 +42,14 @@ named in `c0-pin.json`) and run:
 ```bash
 ICM_HOST_REPO=/path/to/acf-opencode npm run c0:export
 npm run typecheck
-npm test -- --test-concurrency=8
+npm test
 ```
 
 (Or `npm run c0:export -- <commit> /path/to/acf-opencode`.) The export reads the clone with `git show` and
 `git archive` and changes nothing in it. It checks every exported file against the hashes the pinned
-commit records.
+commit records. `npm test` runs at Node's default concurrency: its script names the test files last, and
+Node ignores test-runner options that come after them. For another setting, run Node directly:
+`node --import tsx --import ./tests/xdg-isolate.mjs --test --test-concurrency=8 tests/*.test.ts`.
 
 **A known limit.** A few full-suite files still expect the maintainers' own folder layout: they read
 acf-opencode or run Bun 1.4.2 from fixed paths, or load ICM's earlier line from a fixed checkout,
@@ -68,8 +78,9 @@ npm ci --ignore-scripts --legacy-peer-deps
 npm run generate:prompts
 ```
 
-then set `ICM_V1_PHASE_ORACLE` to that folder. Commits `92e6c4f` and `7e205dda`, which the oracle tests
-read, are ancestors of the published line, so any full clone has them.
+then set `ICM_V1_PHASE_ORACLE` to that folder. That commit, like every commit the tests read from Git, is
+in this repository's published history; `tests/history-pins.json` lists them. Where a test needs only a
+v1 file's text, not v1 running, it reads the file from Git at its pinned commit and needs no oracle.
 
 The presenter oracle needs a v1 commit carrying CP-ctx-083. That commit is not in the published line
 yet, so for now the one comparison that needs it skips.
