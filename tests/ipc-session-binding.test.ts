@@ -56,7 +56,7 @@ function captureLogger(lines: Lines, selected: string[] = []): any {
 }
 
 /** `productionKey`: no injected signer, so the listener makes its own key as production does. */
-function harness(options: { finished?: () => string | undefined; key?: Buffer; productionKey?: boolean; reporter?: any } = {}) {
+function harness(options: { finished?: () => string | undefined; key?: Buffer; productionKey?: boolean; reporter?: any; config?: any } = {}) {
     const priorBun = (globalThis as any).Bun
     const box: { fetch: ((r: Request) => Response | Promise<Response>) | null } = { fetch: null }
     ;(globalThis as any).Bun = {
@@ -89,7 +89,7 @@ function harness(options: { finished?: () => string | undefined; key?: Buffer; p
     const server = createIcmIpcServer({
         client: {},
         native: stub.native,
-        config: deepCloneConfig(defaultConfig),
+        config: options.config ?? deepCloneConfig(defaultConfig),
         logger: captureLogger(lines, sessionLoggers),
         ...(options.productionKey ? {} : { credentials: createShellCredentials(options.key ?? KEY) }),
         ...(options.reporter ? { maintenanceReporter: options.reporter } : {}),
@@ -100,17 +100,19 @@ function harness(options: { finished?: () => string | undefined; key?: Buffer; p
     })
     ;(globalThis as any).Bun = priorBun
     assert.ok(box.fetch, "FIXTURE: the production fetch handler was captured")
-    const send = async (body: unknown, authorization?: string) => {
+    /** The request body is passed through as given: a string goes to the listener byte for byte. */
+    const sendText = async (bodyText: string, authorization?: string) => {
         const response = await box.fetch!(
             new Request("http://127.0.0.1:9999/command", {
                 method: "POST",
                 headers: { ...(authorization === undefined ? {} : { authorization }), "content-type": "application/json" },
-                body: JSON.stringify(body),
+                body: bodyText,
             }),
         )
         const text = await response.text()
         return { status: response.status, text, body: parseReply(text) }
     }
+    const send = (body: unknown, authorization?: string) => sendText(JSON.stringify(body), authorization)
     return {
         server,
         states,
@@ -120,6 +122,7 @@ function harness(options: { finished?: () => string | undefined; key?: Buffer; p
         routed,
         send: (body: unknown, shell: ShellSource = TOOL_A) => send(body, `Bearer ${server.mint(shell)}`),
         raw: send,
+        rawText: sendText,
     }
 }
 
@@ -374,22 +377,31 @@ describe("CP-ctx-086 listener: authentication and log-sweep", () => {
     })
 
     it("log-sweep dispatch is witnessed at the maintenance handler: a valid credential enters it for any body session; a refused one never does", async () => {
-        // The witness is the maintenance handler itself: --status asks the reporter for its delivery failure exactly once
-        // per entry, and a bare sweep with no reporting channel answers its own no-channel line (no sweep runs).
+        // Two witnesses at the maintenance handler itself. Common entry: handleLogSweep's first act, for every form, is to
+        // parse its arguments against the configured snapshot retention, so a read of retainDays marks entry for --status
+        // and a bare sweep alike (nothing else in this listener reads it). Status: the reporter's delivery-failure query,
+        // asked once per --status entry. A bare sweep with no reporting channel answers its own no-channel line (no sweep runs).
         let entered = 0
+        let parsed = 0
         const reporter = { failure: () => (entered++, undefined) }
-        const h = harness({ reporter })
+        const config = deepCloneConfig(defaultConfig)
+        const retainDays = config.snapshotRetention.retainDays
+        Object.defineProperty(config.snapshotRetention, "retainDays", { get: () => (parsed++, retainDays), enumerable: true })
+        const h = harness({ reporter, config })
         for (const [index, sessionId] of [A, "ses_unrelated_sentinel"].entries()) {
-            const before = entered
+            const before = { entered, parsed }
             const reply = await h.send({ command: "log-sweep", args: ["--status"], sessionId })
             assert.equal(reply.status, 200, `status #${index}`)
             assert.ok(/^ICM log sweep status/.test(reply.body.message), `status #${index}: the handler's report`)
-            assert.equal(entered, before + 1, `status #${index}: the maintenance handler was entered once`)
+            assert.equal(entered, before.entered + 1, `status #${index}: the status report was entered once`)
+            assert.ok(parsed > before.parsed, `status #${index}: the handler's common entry was reached`)
         }
+        const beforeBare = parsed
         const bare = await h.send({ command: "log-sweep", args: [], sessionId: "ses_unrelated_sentinel" })
         assert.ok(bare.body.message === "No host-safe maintenance reporting channel; no sweep was started.", "a bare sweep reaches the handler and runs nothing")
+        assert.ok(parsed > beforeBare, "the bare sweep reached the handler's common entry")
         const good = h.server.mint(TOOL_A)!
-        const enteredBefore = entered
+        const before = { entered, parsed }
         for (const [index, authorization] of [undefined, "Bearer bogus", `Bearer ${good.slice(0, -2)}`, good].entries()) {
             for (const args of [["--status"], []]) {
                 const reply = await h.raw({ command: "log-sweep", args, sessionId: A }, authorization)
@@ -397,7 +409,8 @@ describe("CP-ctx-086 listener: authentication and log-sweep", () => {
                 assert.ok(reply.body.message === "Authentication failed.", `refused form #${index}: constant message`)
             }
         }
-        assert.equal(entered, enteredBefore, "no refused request entered the maintenance handler")
+        assert.equal(entered, before.entered, "no refused --status request entered the status report")
+        assert.equal(parsed, before.parsed, "no refused request, --status or bare, reached the handler's common entry")
         assert.equal(h.calls.getState, 0)
         assert.deepEqual(h.sessionLoggers, [])
     })
@@ -538,14 +551,22 @@ describe("CP-ctx-086 non-disclosure", () => {
     it("the real CLI through the real listener: its own call acts, a foreign session is refused, and neither stream carries the bearer", async () => {
         const h = harness()
         const token = h.server.mint(TOOL_A)!
-        // A loopback bridge hands each request to the production fetch handler unchanged.
+        // A loopback bridge hands each request's raw body and header to the production fetch handler unchanged; a bridge
+        // failure answers a fixed label, never the input.
+        let bridgeFailures = 0
         const server = createServer((request, response) => {
             let body = ""
             request.on("data", (chunk) => (body += chunk))
             request.on("end", async () => {
-                const reply = await h.raw(JSON.parse(body), request.headers.authorization)
-                response.writeHead(reply.status, { "content-type": "application/json" })
-                response.end(reply.text)
+                try {
+                    const reply = await h.rawText(body, request.headers.authorization)
+                    response.writeHead(reply.status, { "content-type": "application/json" })
+                    response.end(reply.text)
+                } catch {
+                    bridgeFailures++
+                    response.writeHead(500, { "content-type": "application/json" })
+                    response.end(JSON.stringify({ success: false, message: "FIXTURE: bridge failure" }))
+                }
             })
         })
         await new Promise<void>((done) => server.listen(0, "127.0.0.1", () => done()))
@@ -583,6 +604,7 @@ describe("CP-ctx-086 non-disclosure", () => {
             assert.ok(own.code === 0, "the own-call command exits 0")
             assert.ok(/Cleared 1 staged operation/.test(own.stdout), "it reports the clear on stdout")
             assert.equal(h.states.get(A).stagedOps.length, 0, "A's queue actually cleared")
+            assert.equal(bridgeFailures, 0, "the bridge passed both requests through")
             for (const result of [foreign, own]) {
                 assert.ok(!result.stdout.includes(token) && !result.stderr.includes(token), "no stream carries the bearer")
                 for (const form of forms(KEY)) assert.ok(!result.stdout.includes(form) && !result.stderr.includes(form), "no key form")
