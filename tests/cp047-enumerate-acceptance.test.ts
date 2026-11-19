@@ -28,6 +28,7 @@ import { ICM_CLI_COMMANDS } from "../lib/commands/types.js"
 import { createIcmIpcServer } from "../lib/ipc-server.js"
 import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 import { ipcNativeStub } from "./ipc-native-stub.js"
+import { readerShell, shellCredential } from "./ipc-test-credential.js"
 
 const SES = "ses_cp047_accept"
 const CALL_A = "toolu_01NFqKaaaa"
@@ -488,7 +489,7 @@ describe("CP-ctx-047 §4.3 — the 8 KiB payload limit is INBOUND only", () => {
                 new Request("http://127.0.0.1:9999/command", {
                     method: "POST",
                     headers: {
-                        Authorization: `Bearer ${server.token}`,
+                        Authorization: `Bearer ${shellCredential(server, readerShell(SES))}`,
                         "Content-Type": "application/json",
                     },
                     body: JSON.stringify({ command: "enumerate", args: [], sessionId: SES }),

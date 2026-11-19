@@ -55,9 +55,14 @@ function invokerMessages(callID = "call_bash_1"): any[] {
 
 interface Harness {
     request: (body: unknown, token?: string) => Promise<Response>
+    /** CP-ctx-086: the listener's credential for an intended shell source (never derived from a body). */
+    mint: (source: import("../lib/ipc-credential.js").ShellSource) => string
     stop: () => void
     calls: ReturnType<typeof ipcNativeStub>["calls"]
 }
+
+/** The intended shell: the fixture's one Bash call in `msg_a`. */
+const INTENDED = { type: "tool", sessionID: SESSION, messageID: "msg_a", callID: "call_bash_1" } as const
 
 type FetchHandler = (req: Request) => Response | Promise<Response>
 
@@ -90,8 +95,10 @@ function startHarness(
     const fetchHandler = box.fetch
     assert.ok(fetchHandler, "Bun.serve stub captured the fetch handler")
 
+    const mint = (source: import("../lib/ipc-credential.js").ShellSource) => server.mint(source)!
     return {
-        request: (body: unknown, token = server.token) =>
+        mint,
+        request: (body: unknown, token = mint(INTENDED)) =>
             Promise.resolve(
                 fetchHandler(
                     new Request("http://127.0.0.1:9999/command", {
@@ -170,12 +177,15 @@ describe("CP-038 1f — the fence refuses authority commands before any mutation
         const state = stagedState()
         harness = startHarness(state, invokerMessages(), undefined,
             "ICM could not authorize this command: the invoking shell tool call could not be resolved in this session.")
+        // CP-ctx-086: a matching credential for a call whose raw row is gone, so the refusal is the
+        // authorizer's, not the identity check's.
+        const cleaned = { ...INTENDED, callID: "call_that_was_cleaned_up" }
         const response = await harness.request({
             command: "queue-clear",
             args: [],
             sessionId: SESSION,
             invokerCallId: "call_that_was_cleaned_up",
-        })
+        }, harness.mint(cleaned))
         const body = (await response.json()) as any
         assert.equal(response.status, 400)
         assert.equal(body.success, false)

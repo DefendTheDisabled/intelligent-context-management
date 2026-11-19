@@ -1,6 +1,9 @@
+import type { ShellSource } from "../../ipc-credential"
+
 export interface ShellCoordinates {
     url: string
-    token: string
+    /** CP-ctx-086 §2.3: the listener's credential for this shell's Core source. */
+    mint(source: ShellSource): string | undefined
     runtime: string
     cli: string
     shim: string
@@ -91,8 +94,12 @@ export function createShellEnvironment(
         for (const key of reserved) event.env[key] = ""
         if (!shellMayReceiveIpc(event, () => true) || !mayReceive(event)) return
         const source = event.source!
+        // CP-ctx-086 §2.3: a credential naming exactly this source. When the source cannot be
+        // credentialed (oversized IDs), the shell launches without IPC rather than failing.
+        const token = coordinates.mint(source)
+        if (!token) return
         event.env.ICM_IPC_URL = coordinates.url
-        event.env.ICM_IPC_TOKEN = coordinates.token
+        event.env.ICM_IPC_TOKEN = token
         event.env.ICM_RUNTIME = coordinates.runtime
         event.env.ICM_CLI = coordinates.cli
         event.env.ICM_SESSION_ID = source.sessionID

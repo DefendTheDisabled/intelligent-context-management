@@ -9,6 +9,7 @@ import {
     mkdtempSync,
     readdirSync,
     readFileSync,
+    rmSync,
     writeFileSync,
 } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
@@ -16,7 +17,13 @@ import { fileURLToPath } from "node:url"
 import { controlOutcome, matchedPassingTest } from "./m1b-control-outcome.mjs"
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "..")
-const parent = "C:/Users/Sean/AppData/Local/Temp/opencode"
+// The copy is working data, not a program's temporary file: it goes in the agent work folder
+// (its owner.json is the folder's owner marker), or where ICM_CONTROL_PARENT names. A campaign
+// whose every control matches removes the copy and keeps only its evidence (owner.json,
+// results.json, baselines.json, source-manifest.json, receipts/) unless --keep-copy is given;
+// any other outcome, an interruption included, leaves the whole copy for diagnosis.
+const parent = process.env.ICM_CONTROL_PARENT ?? "C:/ai-work/scratch"
+const keepCopy = process.argv.includes("--keep-copy")
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
 const idArgs = process.argv.slice(2).filter((arg) => arg.startsWith("--ids="))
 assert.ok(idArgs.length <= 1, "supply --ids only once")
@@ -26,7 +33,7 @@ if (selected) {
     assert.equal(new Set(selected).size, selected.length, "selected IDs must be unique")
 }
 const specPaths = process.argv.slice(2).filter((arg) => !arg.startsWith("--ids=") &&
-    !["--preflight", "--m2a", "--m2c", "--m2b", "--m1f", "--m1g"].includes(arg))
+    !["--preflight", "--keep-copy", "--m2a", "--m2c", "--m2b", "--m1f", "--m1g"].includes(arg))
 assert.ok(specPaths.length, "supply exact control-spec JSON paths")
 const campaign = process.argv.includes("--m2a")
     ? "M2a"
@@ -112,19 +119,32 @@ if (process.argv.includes("--preflight")) {
 const root = mkdtempSync(join(parent, `icm3-${campaign.toLowerCase()}-guards-`))
 const receipts = join(root, "receipts")
 mkdirSync(receipts)
+// The marker meets the work-folder census (/sub-workspace-hygiene: session, project, purpose, release). The caller
+// names the current owner (ICM_CONTROL_OWNER, agent@project:ses_...) and, optionally, the release condition
+// (ICM_CONTROL_RELEASE); the historical per-campaign owners remain only as a fallback, with a warning.
+if (!process.env.ICM_CONTROL_OWNER)
+    console.error("warning: ICM_CONTROL_OWNER is unset; the copy's owner marker names the campaign's historical owner")
+const owner =
+    process.env.ICM_CONTROL_OWNER ??
+    (campaign === "M2a"
+          ? "Partner-GPT@context-management:ses_e6c50bab7ffeL7sxS4kU871lwO"
+          : campaign === "M2c"
+         ? "Partner-GPT@context-management:ses_e6c4fdd14ffeRfkIHsWAqYUmvx"
+         : campaign === "M2b"
+           ? "Partner-GPT@context-management:ses_e6c504137ffeE5DeS4w3qSPQ3S"
+         : "Partner-GPT@context-management:ses_e6e34f7a8ffeOEXm47JkuIUb3u")
+const ownerSession = /(ses_[A-Za-z0-9]+)/.exec(owner)?.[1]
+assert.ok(ownerSession, "ICM_CONTROL_OWNER must name a session (agent@project:ses_...)")
 const marker = {
-    owner:
-        process.env.ICM_CONTROL_OWNER ??
-        (campaign === "M2a"
-              ? "Partner-GPT@context-management:ses_e6c50bab7ffeL7sxS4kU871lwO"
-              : campaign === "M2c"
-             ? "Partner-GPT@context-management:ses_e6c4fdd14ffeRfkIHsWAqYUmvx"
-             : campaign === "M2b"
-               ? "Partner-GPT@context-management:ses_e6c504137ffeE5DeS4w3qSPQ3S"
-             : "Partner-GPT@context-management:ses_e6e34f7a8ffeOEXm47JkuIUb3u"),
+    session: ownerSession,
+    project: /@([A-Za-z0-9._-]+):/.exec(owner)?.[1] ?? "context-management",
     purpose:
         process.env.ICM_CONTROL_PURPOSE ??
         `CP-ctx-074 ${campaign} physical guard controls; retain receipts; no disposal granted`,
+    release:
+        process.env.ICM_CONTROL_RELEASE ??
+        "Delete once the campaign's results are recorded in its report; a complete campaign already removed its copy",
+    owner,
     source,
     specSha256: sha(Buffer.concat(specs.map((spec) => spec.bytes))),
     specs: specs.map((spec) => ({ path: spec.path, sha256: sha(spec.bytes) })),
@@ -305,3 +325,11 @@ assert.ok(
     results.every((item) => item.expected === item.actual),
     "every guard must be assertion-killed; equivalent control must survive",
 )
+if (!keepCopy) {
+    // Every control matched: the copy has served; keep only the campaign's evidence.
+    const evidence = new Set(["owner.json", "results.json", "baselines.json", "source-manifest.json", "receipts"])
+    for (const name of readdirSync(root)) if (!evidence.has(name)) rmSync(join(root, name), { recursive: true, force: true })
+    marker.phase = "complete; copy removed, evidence kept"
+    mark()
+    console.log(JSON.stringify({ root, kept: [...evidence] }))
+}

@@ -18,6 +18,7 @@ import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { __resetLogSweepForTests, handleLogSweep } from "../lib/commands/log-sweep.js"
 import { createIcmIpcServer } from "../lib/ipc-server.js"
 import { ipcNativeStub } from "./ipc-native-stub.js"
+import { readerShell, shellCredential } from "./ipc-test-credential.js"
 
 // The runner's preload owns all TEMP/XDG homes; no live OpenCode instance is used.
 delete process.env.OPENCODE_CONFIG_DIR
@@ -264,7 +265,7 @@ describe("CP-ctx-079 C1 — host-safe reporting", () => {
             const reply = await fetch(
                 new Request("http://127.0.0.1:9999/command", {
                     method: "POST",
-                    headers: { authorization: `Bearer ${server.token}` },
+                    headers: { authorization: `Bearer ${shellCredential(server, readerShell("ses_unknown"))}` },
                     body: JSON.stringify({
                         command: "log-sweep",
                         args: [],
