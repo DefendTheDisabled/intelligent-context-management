@@ -37,6 +37,15 @@ function stagedState(sessionId: string): any {
     return state
 }
 
+/** A reply body that is not JSON fails with its length only: a diagnostic never carries reply text. */
+function parseReply(text: string): { success: boolean; message: string } {
+    try {
+        return JSON.parse(text)
+    } catch {
+        throw new Error(`FIXTURE: the listener's reply is not JSON (${text.length} characters, not shown)`)
+    }
+}
+
 type Lines = string[]
 function captureLogger(lines: Lines, selected: string[] = []): any {
     const logger: any = {}
@@ -47,7 +56,7 @@ function captureLogger(lines: Lines, selected: string[] = []): any {
 }
 
 /** `productionKey`: no injected signer, so the listener makes its own key as production does. */
-function harness(options: { finished?: () => string | undefined; key?: Buffer; productionKey?: boolean } = {}) {
+function harness(options: { finished?: () => string | undefined; key?: Buffer; productionKey?: boolean; reporter?: any } = {}) {
     const priorBun = (globalThis as any).Bun
     const box: { fetch: ((r: Request) => Response | Promise<Response>) | null } = { fetch: null }
     ;(globalThis as any).Bun = {
@@ -83,6 +92,7 @@ function harness(options: { finished?: () => string | undefined; key?: Buffer; p
         config: deepCloneConfig(defaultConfig),
         logger: captureLogger(lines, sessionLoggers),
         ...(options.productionKey ? {} : { credentials: createShellCredentials(options.key ?? KEY) }),
+        ...(options.reporter ? { maintenanceReporter: options.reporter } : {}),
         runSession: async (id, work) => {
             routed.push(id)
             return work()
@@ -99,7 +109,7 @@ function harness(options: { finished?: () => string | undefined; key?: Buffer; p
             }),
         )
         const text = await response.text()
-        return { status: response.status, text, body: JSON.parse(text) as { success: boolean; message: string } }
+        return { status: response.status, text, body: parseReply(text) }
     }
     return {
         server,
@@ -200,8 +210,9 @@ describe("CP-ctx-086 credential (lib/ipc-credential)", () => {
 
     it("mint refuses a source too large to carry (the hook then gives that shell no IPC)", () => {
         const credentials = createShellCredentials(KEY)
-        assert.equal(credentials.mint({ ...TOOL_A, callID: "c".repeat(MAX_CREDENTIAL_LENGTH) }), undefined)
-        assert.equal(credentials.mint({ ...TOOL_A, messageID: "" }), undefined)
+        // Boolean checks with fixed labels: a failure must not print the credential it minted.
+        assert.ok(credentials.mint({ ...TOOL_A, callID: "c".repeat(MAX_CREDENTIAL_LENGTH) }) === undefined, "an oversize source mints nothing")
+        assert.ok(credentials.mint({ ...TOOL_A, messageID: "" }) === undefined, "an empty message ID mints nothing")
         let minted: string | undefined = "unset"
         const hook = createShellEnvironment(
             {
@@ -217,8 +228,8 @@ describe("CP-ctx-086 credential (lib/ipc-credential)", () => {
         )
         const event: any = { env: { PATH: "prior" }, source: { ...TOOL_A, callID: "c".repeat(MAX_CREDENTIAL_LENGTH) } }
         hook(event)
-        assert.equal(minted, undefined)
-        for (const key of ["ICM_IPC_TOKEN", "ICM_IPC_URL", "ICM_SESSION_ID", "ICM_CALL_ID"]) assert.equal(event.env[key], "", key)
+        assert.ok(minted === undefined, "the hook minted nothing for the oversize source")
+        for (const key of ["ICM_IPC_TOKEN", "ICM_IPC_URL", "ICM_SESSION_ID", "ICM_CALL_ID"]) assert.ok(event.env[key] === "", `${key} blanked`)
         assert.equal(event.env.PATH, "prior", "no shim for a shell without IPC")
     })
 })
@@ -232,7 +243,7 @@ describe("CP-ctx-086 listener: identity comes from the credential", () => {
             const h = harness()
             const reply = await h.send({ command, args: args(command), sessionId: B })
             assert.equal(reply.status, 403, command)
-            assert.equal(reply.body.message, IDENTITY_MISMATCH_MESSAGE, command)
+            assert.ok(reply.body.message === IDENTITY_MISMATCH_MESSAGE, `${command}: the mismatch refusal`)
             assert.deepEqual(h.routed, [], `${command}: not routed`)
             assert.equal(h.calls.getState, 0, `${command}: no state lookup`)
             assert.deepEqual(h.calls.capture, [], `${command}: no capture`)
@@ -267,7 +278,7 @@ describe("CP-ctx-086 listener: identity comes from the credential", () => {
         for (const shell of [TOOL_A, BANG_A]) {
             const h = harness()
             const reply = await h.send({ command: "queue-clear", args: [], sessionId: A }, shell)
-            assert.equal(reply.status, 200, reply.text)
+            assert.equal(reply.status, 200, `${shell.type}: admitted`)
             assert.equal(h.states.get(A).stagedOps.length, 0, "the queue actually cleared")
             assert.deepEqual(h.calls.payloads[0], {
                 command: "queue-clear",
@@ -291,7 +302,7 @@ describe("CP-ctx-086 listener: identity comes from the credential", () => {
             shellSource: "tool",
             invokerCallId: (TOOL_A as any).callID,
         })
-        assert.equal(reply.status, 200, reply.text)
+        assert.equal(reply.status, 200, "the matching body is admitted")
         assert.equal(h.calls.payloads[0].invokerCallId, "call_a_shell")
     })
 })
@@ -328,11 +339,11 @@ describe("CP-ctx-086 listener: local mutations re-prove their invoker inside the
                 assert.equal(h.calls.confirmLive, 1)
                 if (finishes) {
                     assert.equal(reply.body.success, false)
-                    assert.match(reply.body.message, /already finished/)
+                    assert.ok(/already finished/.test(reply.body.message), "the finished-call refusal")
                     assert.equal(state.stagedOps.length, before.queue, "no clear")
                     assert.equal(grants(), before.grants, "no grant")
                 } else {
-                    assert.equal(reply.body.success, true, reply.text)
+                    assert.equal(reply.body.success, true, "the live control is admitted")
                     assert.equal(state.stagedOps.length, 0, "the live control clears")
                 }
             }
@@ -360,6 +371,35 @@ describe("CP-ctx-086 listener: authentication and log-sweep", () => {
                 assert.deepEqual(h.sessionLoggers, [], "no session logger selected")
             }
         }
+    })
+
+    it("log-sweep dispatch is witnessed at the maintenance handler: a valid credential enters it for any body session; a refused one never does", async () => {
+        // The witness is the maintenance handler itself: --status asks the reporter for its delivery failure exactly once
+        // per entry, and a bare sweep with no reporting channel answers its own no-channel line (no sweep runs).
+        let entered = 0
+        const reporter = { failure: () => (entered++, undefined) }
+        const h = harness({ reporter })
+        for (const [index, sessionId] of [A, "ses_unrelated_sentinel"].entries()) {
+            const before = entered
+            const reply = await h.send({ command: "log-sweep", args: ["--status"], sessionId })
+            assert.equal(reply.status, 200, `status #${index}`)
+            assert.ok(/^ICM log sweep status/.test(reply.body.message), `status #${index}: the handler's report`)
+            assert.equal(entered, before + 1, `status #${index}: the maintenance handler was entered once`)
+        }
+        const bare = await h.send({ command: "log-sweep", args: [], sessionId: "ses_unrelated_sentinel" })
+        assert.ok(bare.body.message === "No host-safe maintenance reporting channel; no sweep was started.", "a bare sweep reaches the handler and runs nothing")
+        const good = h.server.mint(TOOL_A)!
+        const enteredBefore = entered
+        for (const [index, authorization] of [undefined, "Bearer bogus", `Bearer ${good.slice(0, -2)}`, good].entries()) {
+            for (const args of [["--status"], []]) {
+                const reply = await h.raw({ command: "log-sweep", args, sessionId: A }, authorization)
+                assert.equal(reply.status, 401, `refused form #${index} ${args.length ? "status" : "bare"}`)
+                assert.ok(reply.body.message === "Authentication failed.", `refused form #${index}: constant message`)
+            }
+        }
+        assert.equal(entered, enteredBefore, "no refused request entered the maintenance handler")
+        assert.equal(h.calls.getState, 0)
+        assert.deepEqual(h.sessionLoggers, [])
     })
 
     it("two real listeners in one process make their own keys: one's credential gets 401 at the other", async () => {
@@ -490,6 +530,63 @@ describe("CP-ctx-086 non-disclosure", () => {
             assert.ok(seen.body && !seen.body.includes(token), "the body never carries the bearer")
             assert.ok(!output.includes(token), "the CLI prints no bearer (stdout and stderr)")
             for (const form of forms(KEY)) assert.ok(!output.includes(form) && !seen.body!.includes(form), "no key form")
+        } finally {
+            server.close()
+        }
+    })
+
+    it("the real CLI through the real listener: its own call acts, a foreign session is refused, and neither stream carries the bearer", async () => {
+        const h = harness()
+        const token = h.server.mint(TOOL_A)!
+        // A loopback bridge hands each request to the production fetch handler unchanged.
+        const server = createServer((request, response) => {
+            let body = ""
+            request.on("data", (chunk) => (body += chunk))
+            request.on("end", async () => {
+                const reply = await h.raw(JSON.parse(body), request.headers.authorization)
+                response.writeHead(reply.status, { "content-type": "application/json" })
+                response.end(reply.text)
+            })
+        })
+        await new Promise<void>((done) => server.listen(0, "127.0.0.1", () => done()))
+        const port = (server.address() as any).port
+        const run = (session: string) =>
+            new Promise<{ code: number | null; stdout: string; stderr: string }>((done, fail) => {
+                const env: Record<string, string> = { ...process.env } as any
+                for (const key of Object.keys(env)) if (/^(ICM_|OPENCODE_)/i.test(key)) delete env[key]
+                Object.assign(env, {
+                    ICM_IPC_URL: `http://127.0.0.1:${port}`,
+                    ICM_IPC_TOKEN: token,
+                    ICM_SESSION_ID: session,
+                    ICM_MESSAGE_ID: TOOL_A.messageID,
+                    ICM_SHELL_SOURCE: "tool",
+                    ICM_CALL_ID: "call_a_shell",
+                    OPENCODE_SESSION_ID: session,
+                    OPENCODE_TOOL_CALL_ID: "call_a_shell",
+                })
+                const child = spawn(process.execPath, ["--import", "tsx", "lib/cli.ts", "queue-clear"], { env })
+                let stdout = ""
+                let stderr = ""
+                child.stdout.on("data", (chunk) => (stdout += chunk))
+                child.stderr.on("data", (chunk) => (stderr += chunk))
+                child.on("error", fail)
+                child.on("close", (code) => done({ code, stdout, stderr }))
+            })
+        try {
+            // Boolean checks with fixed labels: no diagnostic carries either stream or the bearer.
+            const foreign = await run(B)
+            assert.ok(foreign.code !== 0, "the foreign-session command exits non-zero")
+            assert.ok(foreign.stderr.includes(IDENTITY_MISMATCH_MESSAGE), "it reports the mismatch refusal on stderr")
+            assert.equal(h.states.get(A).stagedOps.length, 1, "A's queue untouched by the foreign command")
+            assert.equal(h.calls.getState, 0, "no session work for the foreign command")
+            const own = await run(A)
+            assert.ok(own.code === 0, "the own-call command exits 0")
+            assert.ok(/Cleared 1 staged operation/.test(own.stdout), "it reports the clear on stdout")
+            assert.equal(h.states.get(A).stagedOps.length, 0, "A's queue actually cleared")
+            for (const result of [foreign, own]) {
+                assert.ok(!result.stdout.includes(token) && !result.stderr.includes(token), "no stream carries the bearer")
+                for (const form of forms(KEY)) assert.ok(!result.stdout.includes(form) && !result.stderr.includes(form), "no key form")
+            }
         } finally {
             server.close()
         }

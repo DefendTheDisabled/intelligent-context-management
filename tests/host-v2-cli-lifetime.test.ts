@@ -20,7 +20,7 @@ import { v2ToolRow } from "../lib/host/tool-binding"
 import { observeManagementTools } from "../lib/host/v2/management-capabilities"
 import { handleInitManagement } from "../lib/commands/init-management"
 import { handleReset } from "../lib/commands/reset"
-import { runLocalMutation } from "../lib/state/mutation-lane"
+import { isLaneHeld, runLocalMutation } from "../lib/state/mutation-lane"
 import { stageOperation } from "../lib/state/staged-queue"
 import { harness, id, row, restoreLifetime, type ServicesFixture } from "./host-v2-services-fixture"
 
@@ -403,24 +403,32 @@ function finishInvoker(t: CommandFixture) {
 for (const command of ["promote", "queue-clear"] as const) {
     test(`CP-ctx-086 IPC lane: ${command} authorized while the lane is held acts only if its call is still running when it is admitted`, async () => {
         for (const finishes of [false, true]) {
-            const t = await commandFixture(), hold = gate(), proved = gate(), server = ipc(t)
+            const t = await commandFixture(), hold = gate(), server = ipc(t)
             t.payload.command = command
             t.state.contextAwareness.managementPhaseActive = true
             if (command === "promote") t.payload.args = [t.goalRef]
             if (command === "queue-clear") stageOperation(t.state, { tool: "prune", callIDs: ["call_read"],
                 origins: new Map(), plannedDelta: 10 })
+            // Witness where the late proof runs: the real confirmLive records whether the lane is held at its start.
+            let authorized!: () => void
+            const authorizedP = new Promise<void>((done) => { authorized = done })
+            const confirms: boolean[] = []
             const authorize = t.native.authorize.bind(t.native)
-            t.native.authorize = async (...args) => { const value = await authorize(...args); await proved.pause(); return value }
+            t.native.authorize = async (...args) => {
+                const value = await authorize(...args)
+                authorized()
+                return { ...value, async confirmLive() { confirms.push(isLaneHeld(SESSION)); return value.confirmLive() } }
+            }
             const holder = runLocalMutation(SESSION, () => hold.pause())
             const before = { queue: t.state.stagedOps.length, grants: [...t.state.promotedCallIds] }
             try {
                 await hold.entered
                 const pending = server.invoke()
-                // Authorization completed (the invoker was running) while the lane is still held.
-                await proved.entered
-                if (finishes) finishInvoker(t) // only the stored invoker's liveness changes
-                proved.resume()
-                await Promise.resolve()
+                // Authorization returned (the invoker was running); the command then joins the held lane.
+                await authorizedP
+                for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done, 0))
+                assert.deepEqual(confirms, [], "still waiting for the lane: the late proof has not run")
+                if (finishes) finishInvoker(t) // only the stored invoker's liveness changes, during the lane wait
                 hold.resume(); await holder
                 const result = await pending
                 const granted = [...t.state.promotedCallIds].filter((key) => !before.grants.includes(key))
@@ -437,7 +445,8 @@ for (const command of ["promote", "queue-clear"] as const) {
                     assert.equal(t.state.stagedOps.length, 0, "live queue-clear clears the staged operation")
                 }
                 assert.equal(controlWrites(t).length, 0, "local commands write nothing durable")
-            } finally { hold.resume(); proved.resume(); await holder; server.stop(); await t.h.close() }
+                assert.deepEqual(confirms, [true], "the late proof ran once, inside the session's mutation lane")
+            } finally { hold.resume(); await holder; server.stop(); await t.h.close() }
         }
     })
 }

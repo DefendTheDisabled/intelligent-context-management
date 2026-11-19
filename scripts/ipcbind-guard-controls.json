@@ -99,6 +99,15 @@
     "expect": "killed"
   },
   {
+    "id": "IPCBIND-late-proof-before-lane",
+    "file": "lib/ipc-server.ts",
+    "from": "                        nativeAuthority = await options.native.authorize(payload, nativeInvocation)",
+    "to": "                        nativeAuthority = await options.native.authorize(payload, nativeInvocation); { const early = nativeAuthority; const proof = early.confirmLive(); proof.catch(() => undefined); nativeAuthority = { ...early, confirmLive: () => proof } }",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "CP-ctx-086 IPC lane",
+    "expect": "killed"
+  },
+  {
     "id": "IPCBIND-utf8-not-strict",
     "file": "lib/ipc-credential.ts",
     "from": "                return parseSource(JSON.parse(UTF8.decode(raw)))",
