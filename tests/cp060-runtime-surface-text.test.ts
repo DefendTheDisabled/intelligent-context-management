@@ -16,6 +16,8 @@ import { censusComposition, decideObservationCounter } from "../lib/messages/con
 import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
 import { withLegacyProtection } from "./legacy-protection-fixture.js"
 import { ipcNativeStub } from "./ipc-native-stub.js"
+import { readerShell, shellCredential } from "./ipc-test-credential.js"
+import type { ShellSource } from "../lib/ipc-credential.js"
 
 /**
  * CP-ctx-060 — agent-facing runtime text.
@@ -135,7 +137,7 @@ describe("CP-ctx-060 T-19 — transport accuracy corrections (BLOCKS 35-37)", ()
 // --- T-19 / BLOCK 38: driven through the real producer -----------------------
 
 interface Harness {
-    request: (body: unknown) => Promise<Response>
+    request: (body: unknown, shell?: ShellSource) => Promise<Response>
     stop: () => void
 }
 
@@ -162,13 +164,13 @@ function startHarness(state: any): Harness {
     assert.ok(fetchHandler, "Bun.serve stub captured the fetch handler")
 
     return {
-        request: (body: unknown) =>
+        request: (body: unknown, shell: ShellSource = readerShell(SESSION)) =>
             Promise.resolve(
                 fetchHandler(
                     new Request("http://127.0.0.1:9999/command", {
                         method: "POST",
                         headers: {
-                            authorization: `Bearer ${server.token}`,
+                            authorization: `Bearer ${shellCredential(server, shell)}`,
                             "content-type": "application/json",
                         },
                         body: JSON.stringify(body),
@@ -195,7 +197,7 @@ describe("CP-ctx-060 T-19 — BLOCK 38, absent session state names the real cond
             command: "context-status",
             args: [],
             sessionId: "ses_never_registered",
-        })
+        }, readerShell("ses_never_registered"))
         const body = (await response.json()) as any
 
         assert.equal(body.success, false)

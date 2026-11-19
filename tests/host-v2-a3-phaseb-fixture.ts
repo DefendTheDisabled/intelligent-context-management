@@ -35,6 +35,11 @@ export const tool = (id: string, text: string, name = "read", input: object = { 
     type: "tool", id, name, state: { status: "completed", input, content: [{ type: "text", text }] },
     time: { created: 200, completed: 201 },
 })
+/** CP-ctx-086: a call Core has admitted and is still running (the state an `icm-cmd` invoker is in). */
+export const runningTool = (id: string, name = "shell", input: object = { command: "icm-cmd" }) => ({
+    type: "tool", id, name, state: { status: "running", input, metadata: {} },
+    time: { created: 200, ran: 200 },
+})
 export const initialInputs = () => [
     { id: "msg_goal", type: "user", text: "Investigate the evidence", time: { created: 100 } },
     { id: "msg_body", type: "assistant", agent: "build", model,

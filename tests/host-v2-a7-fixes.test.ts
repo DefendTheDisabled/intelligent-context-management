@@ -14,6 +14,7 @@ import { applyEnrollmentContextAwarenessPolicy } from "../lib/enrollment"
 import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
 import { recordsToolBridge } from "../lib/host/v2/records/tool-bridge"
 import { createIcmIpcServer } from "../lib/ipc-server"
+import { shellCredential } from "./ipc-test-credential"
 import { createCommandExecuteHandler } from "../lib/hooks"
 import { setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
 import { handleInitManagement } from "../lib/commands/init-management"
@@ -73,7 +74,9 @@ function ipc(scene: Awaited<ReturnType<typeof boundaryScene>>) {
     } finally { (globalThis as any).Bun = prior }
     return { stop: () => server.stop(), async invoke() {
         const response = await fetch(new Request(`${server.url}/command`, { method: "POST",
-            headers: { authorization: `Bearer ${server.token}` }, body: JSON.stringify({ command: "queue-clear", args: [],
+            headers: { authorization: `Bearer ${shellCredential(server,
+                { type: "tool", sessionID: SESSION, messageID: INVOKER, callID: CALL })}` },
+            body: JSON.stringify({ command: "queue-clear", args: [],
                 sessionId: SESSION, shellSource: "tool", messageID: INVOKER, invokerCallId: CALL }) }))
         return { status: response.status, ...(await response.json() as { success: boolean; message: string }) }
     } }

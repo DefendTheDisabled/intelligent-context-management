@@ -26,39 +26,57 @@ const mid = "msg_native_shell" as any
 const call = "call_native_shell"
 const log: any = { forSession: () => log, warn() {}, info() {}, error() {}, debug() {} }
 // Initial history keeps sequence 2; a row that arrives after enrollment must take the next durable sequence.
-const shellRow = (seq = 2) => ({
-    seq,
-    message: decodeRow({
-        id: mid,
-        type: "shell",
-        command: "icm-cmd init-management",
-        shellID: "sh_123456789abc",
-        status: "running",
-        time: { created: 2 },
-    }),
+/** CP-ctx-086: the stored states an invoker can be in; only `live` may authorize. */
+type InvokerVariant =
+    | "live"
+    | "completed" // terminal status + completion time
+    | "status-only" // terminal status, completion time missing
+    | "time-only" // still `running`, but a completion time is set
+    | "streaming" // admitted input not yet run: unresolved, not "finished"
+    | "executed" // a provider-executed (hosted) part, otherwise live
+const shellInput = (variant: InvokerVariant = "live") => ({
+    id: mid,
+    type: "shell",
+    command: "icm-cmd init-management",
+    shellID: "sh_123456789abc",
+    status: variant === "completed" || variant === "status-only" ? "exited" : "running",
+    ...(variant === "completed" || variant === "status-only" ? { exit: 0 } : {}),
+    time: { created: 2, ...(variant === "completed" || variant === "time-only" ? { completed: 3 } : {}) },
 })
-const toolRow = (name = "shell") => ({
-    seq: 2,
-    message: decodeRow({
-        id: mid,
-        type: "assistant",
-        agent: "build",
-        model: facts().model,
-        content: [
-            {
-                type: "tool",
-                id: call,
-                name,
-                state: {
-                    status: "running",
-                    input: { command: "icm-cmd init-management" },
-                    metadata: {},
-                },
-                time: { created: 2, ran: 2 },
+const toolInput = (name = "shell", variant: InvokerVariant = "live") => ({
+    id: mid,
+    type: "assistant",
+    agent: "build",
+    model: facts().model,
+    content: [
+        {
+            type: "tool",
+            id: call,
+            name,
+            ...(variant === "executed" ? { executed: true } : {}),
+            state:
+                variant === "streaming"
+                    ? { status: "streaming", input: "" }
+                    : variant === "completed" || variant === "status-only"
+                      ? {
+                            status: "completed",
+                            input: { command: "icm-cmd init-management" },
+                            content: [{ type: "text", text: "done" }],
+                        }
+                      : { status: "running", input: { command: "icm-cmd init-management" }, metadata: {} },
+            time: {
+                created: 2,
+                ...(variant === "streaming" ? {} : { ran: 2 }),
+                ...(variant === "completed" || variant === "time-only" ? { completed: 3 } : {}),
             },
-        ],
-        time: { created: 2 },
-    }),
+        },
+    ],
+    time: { created: 2 },
+})
+const shellRow = (seq = 2, variant: InvokerVariant = "live") => ({ seq, message: decodeRow(shellInput(variant)) })
+const toolRow = (name = "shell", variant: InvokerVariant = "live") => ({
+    seq: 2,
+    message: decodeRow(toolInput(name, variant)),
 })
 
 async function harness(
@@ -70,6 +88,12 @@ async function harness(
         absent?: boolean
         stale?: boolean
         arriveAt?: number
+        /** CP-ctx-086: the invoker's stored state at the start. */
+        variant?: InvokerVariant
+        /** CP-ctx-086: with `stale`, the invoker finishes before the rebase re-proof. */
+        finishBeforeRebase?: boolean
+        /** CP-ctx-086: the invoker finishes while the proof awaits its first view. */
+        finishOnFirstView?: boolean
     } = {},
 ) {
     const rows = [
@@ -82,7 +106,9 @@ async function harness(
                 time: { created: 1 },
             }),
         },
-        ...(!options.absent ? [options.session ? shellRow() : toolRow(options.name)] : []),
+        ...(!options.absent
+            ? [options.session ? shellRow(2, options.variant) : toolRow(options.name, options.variant)]
+            : []),
     ]
     const core = createFake(rows, { sessionID: SESSION })
     const config = deepCloneConfig(defaultConfig)
@@ -133,8 +159,24 @@ async function harness(
     let tick = 0,
         delays = 0
     let first = true
+    /** CP-ctx-086: Core projects the invoker's end (row, owner and phase stay as they are). */
+    const finish = () => {
+        const row: any = core.drive.snapshot().rows.find((item: any) => item.message.id === mid)!
+        // A new message object, as a fresh read from storage would return: a body read taken
+        // before this keeps its own (running) object, so stale-snapshot use stays detectable.
+        row.message = decodeRow(options.session ? shellInput("completed") : toolInput(options.name ?? "shell", "completed"))
+    }
+    let viewed = false
     const context: ContextDomain = {
         ...core.domain,
+        view: async (...args) => {
+            const result = await core.domain.view(...args)
+            if (options.finishOnFirstView && !viewed) {
+                viewed = true
+                finish()
+            }
+            return result
+        },
         bodies: async (...args) => {
             reads.push(args[1])
             return core.domain.bodies(...args)
@@ -175,6 +217,7 @@ async function harness(
                     ).ok,
                     true,
                 )
+                if (options.finishBeforeRebase) finish()
                 return { ok: false, rejected: [{ code: "stale-base", message: "control" }] } as any
             }
             return core.domain.commit(id, input)
@@ -228,6 +271,7 @@ async function harness(
         init,
         reads,
         commits,
+        finish,
         delays: () => delays,
         dispose: registration.dispose,
     }
@@ -498,7 +542,9 @@ test("native reset: real handler and Core writer retire the control and settle o
 test("native shell environment and CLI: exact source only, inherited variants cleared, v1 default unchanged", () => {
     const coords = {
         url: "http://127.0.0.1:1",
-        token: "owned-token",
+        // CP-ctx-086: the credential names the exact source the hook was handed.
+        mint: (s: { type: string; sessionID: string; messageID: string; callID?: string }) =>
+            `owned:${s.type}:${s.sessionID}:${s.messageID}:${s.callID ?? "-"}`,
         runtime: "bun",
         cli: "v2-cli.js",
         shim: "bin",
@@ -535,7 +581,7 @@ test("native shell environment and CLI: exact source only, inherited variants cl
             },
         }
         hook(event)
-        assert.equal(event.env.ICM_IPC_TOKEN, coords.token)
+        assert.equal(event.env.ICM_IPC_TOKEN, `owned:${type}:${SESSION}:${mid}:${type === "tool" ? call : "-"}`)
         assert.equal(event.env.ICM_MESSAGE_ID, mid)
         assert.equal(event.env.ICM_SHELL_SOURCE, type)
         assert.equal(event.env.ICM_SESSION_ID, SESSION)
@@ -559,4 +605,151 @@ test("native shell environment and CLI: exact source only, inherited variants cl
         sessionID: "old",
         callID: "call-old",
     })
+})
+
+// === CP-ctx-086 §2.4 — the invoker must be stored as running at the last proof ===
+
+const FINISHED = /the shell call that ran it has already finished/
+const UNRESOLVED = /could not be resolved/
+
+test("CP-ctx-086 liveness: each conjunct on each source; streaming and hosted parts are unresolved, not finished", async () => {
+    for (const session of [false, true]) {
+        for (const variant of ["completed", "status-only", "time-only"] as const) {
+            const h = await harness({ session, variant })
+            try {
+                await assert.rejects(h.adapter.authorize(h.payload), FINISHED, `${session ? "!" : "tool"} ${variant}`)
+                assert.equal(h.commits.length, 0)
+            } finally {
+                await h.dispose()
+            }
+        }
+        const live = await harness({ session })
+        try {
+            await assert.doesNotReject(live.adapter.authorize(live.payload), `${session ? "!" : "tool"} live control`)
+        } finally {
+            await live.dispose()
+        }
+    }
+    for (const variant of ["streaming", "executed"] as const) {
+        const h = await harness({ variant })
+        try {
+            await assert.rejects(
+                h.adapter.authorize(h.payload),
+                (error: Error) => UNRESOLVED.test(error.message) && !FINISHED.test(error.message),
+                variant,
+            )
+        } finally {
+            await h.dispose()
+        }
+    }
+})
+
+test("CP-ctx-086 liveness is judged on a fresh read after the view awaits, not the arrival snapshot", async () => {
+    for (const session of [false, true]) {
+        // Core projects the end while prove awaits its view: the arrival read saw `running`.
+        const h = await harness({ session, finishOnFirstView: true })
+        try {
+            await assert.rejects(h.adapter.authorize(h.payload), FINISHED)
+            assert.equal(h.commits.length, 0)
+        } finally {
+            await h.dispose()
+        }
+    }
+})
+
+test("CP-ctx-086 confirmLive: proves the stored invoker again and refuses once it has finished", async () => {
+    for (const session of [false, true]) {
+        const h = await harness({ session })
+        try {
+            const authority = await h.adapter.authorize(h.payload)
+            await assert.doesNotReject(authority.confirmLive())
+            h.finish()
+            await assert.rejects(authority.confirmLive(), FINISHED)
+        } finally {
+            await h.dispose()
+        }
+    }
+})
+
+async function armReset(h: Awaited<ReturnType<typeof harness>>) {
+    h.payload.command = "reset"
+    const current = await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })
+    const stored = decodeIcmV2State(current.state)
+    stored.activated = true
+    stored.capacityManagementOccurred = true
+    const seed = await h.core.domain.commit(SESSION, {
+        base: current.revision,
+        author: { kind: "operator" },
+        records: [],
+        state: encodeIcmV2State(stored),
+    })
+    assert.equal(seed.ok, true)
+    h.entry.ownerState = stored
+    h.state.contextAwareness.activated = true
+    h.state.capacityManagementOccurred = true
+    h.state.contextAwareness.managementPhaseActive = true
+    h.state.phaseHadManagementTool = true
+    h.config.contextAwareness.reset.enabled = true
+    observeManagementTools({ tools: { prune: {}, "execute-management": {} } } as any, h.state, h.config)
+}
+
+async function durable(h: Awaited<ReturnType<typeof harness>>, finishAfterAuthorize = false) {
+    const command = h.payload.command as "init-management" | "reset"
+    const authority = await h.adapter.authorize(h.payload)
+    if (finishAfterAuthorize) h.finish()
+    const input = {
+        client: {},
+        state: h.state,
+        config: h.config,
+        logger: log,
+        sessionId: SESSION,
+        messages: [],
+        invoker: authority.invoker,
+        check: authority.beforeInstall,
+        persistCandidate: (candidate: any) => authority.persistCandidate(command, candidate),
+    }
+    return runLocalMutation(SESSION, () =>
+        command === "reset" ? handleReset(input) : handleInitManagement(input),
+    ).then(
+        (result) => ({ result, error: undefined as Error | undefined }),
+        (error: Error) => ({ result: undefined, error }),
+    )
+}
+
+test("CP-ctx-086 durable writes: an invoker that finished before compose or before the rebase commits and installs nothing", async () => {
+    for (const command of ["init-management", "reset"] as const) {
+        for (const when of ["before-compose", "before-rebase"] as const) {
+            const h = await harness(when === "before-rebase" ? { stale: true, finishBeforeRebase: true } : {})
+            try {
+                if (command === "reset") await armReset(h)
+                const priorCycles = h.state.contextAwareness.managementCycleCount
+                const seededCommits = h.commits.length
+                const { result, error } = await durable(h, when === "before-compose")
+                const message = error?.message ?? result?.message ?? ""
+                assert.ok(error || result?.success === false, `${command} ${when}: refused`)
+                assert.match(message, FINISHED, `${command} ${when}`)
+                // before-compose submits nothing; before-rebase only the stale first attempt.
+                assert.equal(h.commits.length - seededCommits, when === "before-rebase" ? 1 : 0, `${command} ${when} commits`)
+                assert.equal(h.state.initManagementUsedThisEpoch, false, `${command} ${when}: no opportunity spent`)
+                assert.equal(h.state.resetActive, false, `${command} ${when}: no reset installed`)
+                assert.equal(h.state.contextAwareness.managementCycleCount, priorCycles)
+                if (command === "init-management")
+                    assert.equal(h.state.contextAwareness.managementPhaseActive, false, `${command} ${when}: no phase installed`)
+            } finally {
+                await h.dispose()
+            }
+        }
+        // Still-running control through the same forced rebase: the write lands.
+        const control = await harness({ stale: true })
+        try {
+            if (command === "reset") await armReset(control)
+            const seededCommits = control.commits.length
+            const { result, error } = await durable(control)
+            assert.equal(error, undefined, `${command} control: ${error?.message}`)
+            assert.equal(result!.success, true, `${command} control: ${result!.message}`)
+            assert.equal(control.commits.length - seededCommits, 2)
+        } finally {
+            await control.dispose()
+        }
+    }
 })

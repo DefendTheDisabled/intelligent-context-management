@@ -9,6 +9,7 @@ import {
     mkdtempSync,
     readdirSync,
     readFileSync,
+    rmSync,
     writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -17,8 +18,14 @@ import { fileURLToPath } from "node:url"
 import { controlOutcome, matchedPassingTest } from "./m1b-control-outcome.mjs"
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "..")
-// Owned copies go under the process's temporary folder (a test run gives each process its own).
-const parent = tmpdir()
+// The copy is working data, not a program's temporary file: it goes where ICM_CONTROL_PARENT names,
+// else in the agent work folder OPENCODE_WORK_DIR names, else under the process's temporary folder
+// (a test run gives each process its own). Its owner.json is the folder's owner marker. A campaign
+// whose every control matches removes the copy and keeps only its evidence (owner.json,
+// results.json, baselines.json, source-manifest.json, receipts/) unless --keep-copy is given;
+// any other outcome, an interruption included, leaves the whole copy for diagnosis.
+const parent = process.env.ICM_CONTROL_PARENT ?? process.env.OPENCODE_WORK_DIR ?? tmpdir()
+const keepCopy = process.argv.includes("--keep-copy")
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
 const idArgs = process.argv.slice(2).filter((arg) => arg.startsWith("--ids="))
 assert.ok(idArgs.length <= 1, "supply --ids only once")
@@ -28,7 +35,7 @@ if (selected) {
     assert.equal(new Set(selected).size, selected.length, "selected IDs must be unique")
 }
 const specPaths = process.argv.slice(2).filter((arg) => !arg.startsWith("--ids=") &&
-    !["--preflight", "--m2a", "--m2c", "--m2b", "--m1f", "--m1g"].includes(arg))
+    !["--preflight", "--keep-copy", "--m2a", "--m2c", "--m2b", "--m1f", "--m1g"].includes(arg))
 assert.ok(specPaths.length, "supply exact control-spec JSON paths")
 const campaign = process.argv.includes("--m2a")
     ? "M2a"
@@ -114,12 +121,21 @@ if (process.argv.includes("--preflight")) {
 const root = mkdtempSync(join(parent, `icm3-${campaign.toLowerCase()}-guards-`))
 const receipts = join(root, "receipts")
 mkdirSync(receipts)
+// The marker carries a work-folder census's fields (session, project, purpose, release). The caller names
+// the owner with ICM_CONTROL_OWNER (for example agent@project:ses_..., or a person) and, optionally, the
+// release condition with ICM_CONTROL_RELEASE; without an owner the marker names the run itself.
+const owner = process.env.ICM_CONTROL_OWNER ?? `ICM ${campaign} guard-control run`
+const ownerSession = /(ses_[A-Za-z0-9]+)/.exec(owner)?.[1] ?? null
 const marker = {
-    // Who ran the controls; set ICM_CONTROL_OWNER to record a person or session.
-    owner: process.env.ICM_CONTROL_OWNER ?? `ICM ${campaign} guard-control run`,
+    session: ownerSession,
+    project: /@([A-Za-z0-9._-]+):/.exec(owner)?.[1] ?? "intelligent-context-management",
     purpose:
         process.env.ICM_CONTROL_PURPOSE ??
         `CP-ctx-074 ${campaign} physical guard controls; retain receipts; no disposal granted`,
+    release:
+        process.env.ICM_CONTROL_RELEASE ??
+        "Delete once the campaign's results are recorded in its report; a complete campaign already removed its copy",
+    owner,
     source,
     specSha256: sha(Buffer.concat(specs.map((spec) => spec.bytes))),
     specs: specs.map((spec) => ({ path: spec.path, sha256: sha(spec.bytes) })),
@@ -300,3 +316,11 @@ assert.ok(
     results.every((item) => item.expected === item.actual),
     "every guard must be assertion-killed; equivalent control must survive",
 )
+if (!keepCopy) {
+    // Every control matched: the copy has served; keep only the campaign's evidence.
+    const evidence = new Set(["owner.json", "results.json", "baselines.json", "source-manifest.json", "receipts"])
+    for (const name of readdirSync(root)) if (!evidence.has(name)) rmSync(join(root, name), { recursive: true, force: true })
+    marker.phase = "complete; copy removed, evidence kept"
+    mark()
+    console.log(JSON.stringify({ root, kept: [...evidence] }))
+}
