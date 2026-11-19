@@ -106,7 +106,7 @@
     "tests": [
       "tests/host-v2-errored-labels.test.ts"
     ],
-    "pattern": "review #1",
+    "pattern": "C13 review 1",
     "expect": "killed"
   },
   {
@@ -117,7 +117,7 @@
     "tests": [
       "tests/host-v2-errored-labels.test.ts"
     ],
-    "pattern": "review #1",
+    "pattern": "C13 review 1",
     "expect": "killed"
   },
   {
@@ -128,7 +128,7 @@
     "tests": [
       "tests/host-v2-errored-labels.test.ts"
     ],
-    "pattern": "review #1",
+    "pattern": "C13 review 1",
     "expect": "killed"
   },
   {
@@ -139,7 +139,7 @@
     "tests": [
       "tests/host-v2-errored-labels.test.ts"
     ],
-    "pattern": "review #1",
+    "pattern": "C13 review 1",
     "expect": "killed"
   },
   {
@@ -150,7 +150,7 @@
     "tests": [
       "tests/host-v2-errored-labels.test.ts"
     ],
-    "pattern": "review #2",
+    "pattern": "C13 review 2",
     "expect": "killed"
   },
   {
@@ -161,7 +161,7 @@
     "tests": [
       "tests/host-v2-errored-labels.test.ts"
     ],
-    "pattern": "review #2",
+    "pattern": "C13 review 2",
     "expect": "killed"
   },
   {
@@ -172,7 +172,7 @@
     "tests": [
       "tests/host-v2-errored-labels.test.ts"
     ],
-    "pattern": "review #3",
+    "pattern": "C13 review 3",
     "expect": "killed"
   }
 ]

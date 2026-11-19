@@ -365,7 +365,7 @@ const mixedRow = (keep: readonly string[]) => [{ info: info("msg_mix"), parts: [
         state: { status: "error", input: { q: "x" }, error: "search failed", metadata: { icmErrorContent: "", icmErrorAttachments: [] } } },
 ].filter((part) => keep.includes(part.callID)) }] as any[]
 
-test("C13 review #1: a dropped label carrier's label moves to the row's successor (Core's rule) and is never credited", () => {
+test("C13 review 1: a dropped label carrier's label moves to the row's successor (Core's rule) and is never credited", () => {
     // Independent render: Core's own planner on the row before and after the drop.
     assert.deepEqual(carriers([coreRead, coreEdit, coreSearch]), ["call_err"], "PREMISE: Core labels the edit before the drop")
     assert.deepEqual(carriers([coreRead, coreSearch]), ["call_ok"], "PREMISE: Core moves the label to the read after the drop")
@@ -385,7 +385,7 @@ test("C13 review #1: a dropped label carrier's label moves to the row's successo
     assert.equal(occurrences(omitted, ERR), 0, "control: a removed row takes its label with it")
 })
 
-test("C13 review #1: a row left with no tool keeps its label as trailing text (Core's no-tool rule)", () => {
+test("C13 review 1: a row left with no tool keeps its label as trailing text (Core's no-tool rule)", () => {
     assert.deepEqual(carriers([coreEdit], "try"), ["call_err"], "PREMISE: Core labels the errored edit")
     assert.deepEqual(carriers([], "try"), ["trailing"], "PREMISE: with no tool left, Core labels the row's text")
     const frame: any = { view: errorView() }
@@ -433,14 +433,14 @@ async function droppedEdit(order: "moving" | "fixed") {
     } finally { await h.close() }
 }
 
-test("C13 review #1 (explicit execute): dropping a failed edit that carried the row label is valued like one that did not", async () => {
+test("C13 review 1 (explicit execute): dropping a failed edit that carried the row label is valued like one that did not", async () => {
     // Tier zero values its queue through the same applicationCountingView (accounting.ts value(), floor = true).
     const moving = await droppedEdit("moving"), fixed = await droppedEdit("fixed")
     assert.ok(Number.isFinite(moving.delta) && Number.isFinite(fixed.delta), "PREMISE: both applications recorded a valuation")
     assert.equal(moving.delta, fixed.delta, "the moved label is not credited as removed")
 })
 
-test("C13 review #2: a non-string error diagnostic is counted, never read as a label carrier", () => {
+test("C13 review 2: a non-string error diagnostic is counted, never read as a label carrier", () => {
     const a: any = { role: "assistant", id: "msg_num", content: [{ type: "tool-call", id: "call_num", name: "edit", input: {} },
         { type: "tool-call", id: "call_str", name: "edit", input: {} }] }
     const n: any = { role: "tool", content: [{ type: "tool-result", id: "call_num", name: "edit", result: { type: "error", value: { error: { message: 42 }, content: [] } } }] }
@@ -497,14 +497,14 @@ async function numericDiagnostic(stripCarrier: boolean) {
     } finally { await h.close() }
 }
 
-test("C13 review #2 (A3): a numeric diagnostic keeps projection working; the real carrier is still priced", async () => {
+test("C13 review 2 (A3): a numeric diagnostic keeps projection working; the real carrier is still priced", async () => {
     const all = await numericDiagnostic(false), bare = await numericDiagnostic(true)
     assert.ok(all.replaced && bare.replaced && bare.stripped, "PREMISE: the generic result was injected (and the carrier label cut in the control)")
     assert.ok(Number.isFinite(all.figure) && Number.isFinite(bare.figure), "projection stays finite")
     assert.equal(all.figure - bare.figure, all.labelTokens, "the string carrier's label is priced once")
 })
 
-test("C13 review #3: raw application valuation keeps a provider-executed result's text; a local echo is stripped", async () => {
+test("C13 review 3: raw application valuation keeps a provider-executed result's text; a local echo is stripped", async () => {
     const { setup } = await import("./instruments/icm3-accounting-fixture")
     const { readPolicyView } = await import("../lib/host/v2/policy-view")
     const { renderApplicationViews } = await import("../lib/host/v2/application-accounting")
