@@ -109,6 +109,10 @@ export function cleanSources(messages: readonly WithParts[], enabled: boolean): 
             ) {
                 const output = stripIcmMessageIdTags(part.state.output)
                 if (output !== part.state.output) next = { ...part, state: { ...part.state, output } }
+            } else if (part.type === "tool" && part.metadata?.providerExecuted !== true && part.state.status === "error" && typeof part.state.error === "string") {
+                // CP-ctx-087 C13: Core strips an echo from a local error.message too (CP-ocp-097 17.44).
+                const error = stripIcmMessageIdTags(part.state.error)
+                if (error !== part.state.error) next = { ...part, state: { ...part.state, error } }
             }
             if (next) (parts ??= [...message.parts])[index] = next
         })

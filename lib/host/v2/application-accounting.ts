@@ -80,9 +80,15 @@ export function renderApplicationViews(
                 else if (strip && part.type === "text") {
                     const text = stripIcmMessageIdTags(part.text)
                     if (text !== part.text) next = { ...part, text }
-                } else if (strip && part.type === "tool" && part.state.status === "completed") {
+                } else if (strip && part.type === "tool" && (part as any).metadata?.providerExecuted !== true && part.state.status === "completed") {
+                    // Core never strips a provider-executed result (present.ts), so neither does this basis (C13 review #3).
                     const output = stripIcmMessageIdTags(part.state.output)
                     if (output !== part.state.output) next = { ...part, state: { ...part.state, output } }
+                } else if (strip && part.type === "tool" && (part as any).metadata?.providerExecuted !== true &&
+                    part.state.status === "error" && typeof part.state.error === "string") {
+                    // CP-ctx-087 C13: Core also strips an echo from a local error.message (CP-ocp-097 17.44).
+                    const error = stripIcmMessageIdTags(part.state.error)
+                    if (error !== part.state.error) next = { ...part, state: { ...part.state, error } }
                 }
                 if (next) (parts ??= [...kept])[index] = next
             })
@@ -216,6 +222,39 @@ export async function applicationBasisAt(basis: PolicyBasis, revision: number, h
     return { ...basis, view, history, policyGraph }
 }
 
+/** CP-ctx-087 C13 review #1: an application dropped this row's label carrier but kept the row. Core plans the
+ * row's one label on the row as it is after the application (CP-ocp-097 17.44, labels.ts plan), so the label
+ * moves rather than leaving the request: the last tool when it is local, else the last local terminal tool
+ * (completed or error); none while a local tool is unfinished; a trailing label when no tool can carry it. It is
+ * placed once, so its tokens are never credited as removed. A trailing placement is also used where the row's
+ * failed-empty state cannot be read here: it withholds removal credit rather than claiming it.
+ * Placed as Core places it (identity.ts): inline on an error message or a text result; as a new text item on a
+ * content result, which the canonical mapper joins with the result's join (`icmLabelJoin`); as a new text item at
+ * the row's end when trailing. The receiver records the moved label as its suffix (C13 recheck), so a withholding
+ * of that receiver in the same batch keeps the label out of the withheld body, as Core keeps it on the notice. */
+function placeRowLabel(message: WithParts, suffix: string): void {
+    const hosted = (part: any) => part.metadata?.providerExecuted === true
+    const tools = message.parts.filter((part) => part.type === "tool") as any[]
+    const last = tools.at(-1)
+    const local = !last ? undefined : hosted(last)
+        ? tools.findLast((part) => !hosted(part) && (part.state.status === "completed" || part.state.status === "error"))
+        : last
+    if (local) {
+        if (local.state.status === "error" && typeof local.state.error === "string") {
+            if (!local.state.error.endsWith(suffix)) local.state.error += suffix
+            local.state.metadata = { ...local.state.metadata, icmFloorSuffix: suffix }
+        } else if (local.state.status === "completed" && typeof local.state.output === "string") {
+            const join = typeof local.state.metadata?.icmLabelJoin === "string" ? local.state.metadata.icmLabelJoin : ""
+            if (!local.state.output.endsWith(suffix)) local.state.output += join + suffix
+            local.state.metadata = { ...local.state.metadata, icmFloorSuffix: suffix } // a withholding in the same batch keeps it
+        }
+        return
+    }
+    if (tools.some((part) => !hosted(part))) return
+    message.parts.push({ id: `${message.info.id}#icm-row-label`, sessionID: message.info.sessionID, messageID: message.info.id,
+        type: "text", text: suffix, metadata: { icmFloorSuffix: suffix } } as any)
+}
+
 /** Apply only the ICM counterfactual to the original final request adapter. This
  * retains each surviving candidate's genuine address/canonical coordinates and
  * hook additions. It is not a second Core render or a prediction of co-tenants. */
@@ -233,17 +272,33 @@ export function applicationCountingView(frame: AccountingRequestData | undefined
         message.host = previous.host
         const priorParts = new Map(previous.parts.map((part) => [part.id, part]))
         const afterParts = new Map(successor.parts.map((part) => [part.id, part]))
+        let carried: string | undefined
         message.parts = message.parts.flatMap((part) => {
             const previous = priorParts.get(part.id), successor = afterParts.get(part.id)
             if (!previous) return [part]
-            if (!successor) return []
+            if (!successor) {
+                // CP-ctx-087 C13 review #1: Core plans the row's label after the application, so a dropped
+                // carrier's label moves to the row's next carrier rather than leaving the request.
+                const suffix = part.type === "tool" ? (part as any).state?.metadata?.icmFloorSuffix : (part as any).metadata?.icmFloorSuffix
+                if (typeof suffix === "string" && suffix) carried = suffix
+                return []
+            }
             if (!force && JSON.stringify(previous) === JSON.stringify(successor)) return [part]
             const result = structuredClone(successor) as any
             const suffix = (part as any).state?.metadata?.icmFloorSuffix
             if (part.type === "tool" && result.type === "tool") {
                 result.state.metadata = { ...result.state.metadata, ...(part.state as any).metadata }
+                // C13 recheck: Core presents a replaced output as one text item ahead of the result's files
+                // (present.ts), so a moved label joins it only when files make the result a content list.
+                if (result.state.status === "completed" && (previous as any).state?.output !== (successor as any).state?.output)
+                    result.state.metadata.icmLabelJoin = result.state.attachments?.length ? "\n\n" : ""
                 if (typeof suffix === "string" && result.state.status === "completed" && !result.state.output.endsWith(suffix) && !result.state.metadata?.icmCounted)
                     result.state.output += suffix
+                // CP-ctx-087 C13: Core keeps a changed errored call's error text and labels it again, so the
+                // label is not removed (the suffix is set only for local errors, canonical-counting.ts).
+                else if (typeof suffix === "string" && result.state.status === "error" && typeof result.state.error === "string" &&
+                    !result.state.error.endsWith(suffix) && !result.state.metadata?.icmCounted)
+                    result.state.error += suffix
             } else if (part.type === "text" && result.type === "text") {
                 // A changed callback body keeps Core's already-placed label once.
                 const suffix = (part as any).metadata?.icmFloorSuffix
@@ -252,6 +307,7 @@ export function applicationCountingView(frame: AccountingRequestData | undefined
             }
             return [result]
         })
+        if (carried) placeRowLabel(message, carried)
         return [message]
     })
     for (const [index, message] of after.entries()) {

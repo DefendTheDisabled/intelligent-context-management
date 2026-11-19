@@ -275,6 +275,12 @@ export function convertWithV2(jobs: ConversionJob[], prepared = converterSetup()
                         placed(label)
                         return { ...part, result: { ...part.result, value: [...part.result.value, { type: "text", text: label.text }] } }
                     }
+                    // CP-ocp-097 17.44: Core appends an errored tool's label to its error.message.
+                    if (part.result.type === "error" && label.format === "error") {
+                        placed(label)
+                        const value = part.result.value
+                        return { ...part, result: { ...part.result, value: { ...value, error: { ...value.error, message: value.error.message + label.text } } } }
+                    }
                     return part
                 })
                 if (trailing.has(row) && last.get(row) === index) {
@@ -371,6 +377,38 @@ export function converterProbe() {
             ],
         },
     ])
+    // CP-ocp-097 17.44 (declared host binding): an errored local tool's label is placed once, at the end of its
+    // error.message. Without the mirror's error branch this job throws "A1 label placement count 0".
+    const [errored] = convertWithV2(
+        [
+            {
+                ...request,
+                rows: [
+                    {
+                        id: "msg_err",
+                        type: "assistant",
+                        model: request.model,
+                        content: [
+                            {
+                                type: "tool",
+                                id: "call_err",
+                                name: "read",
+                                state: { status: "error", input: {}, error: { type: "tool.execution", message: "probe failed" } },
+                                time: { created: 1, completed: 2 },
+                            },
+                        ],
+                    },
+                ],
+                labels: [{ kind: "tool", messageID: "msg_err", callID: "call_err", format: "error", text: "label" }],
+            },
+        ],
+        prepared,
+    )
+    const erroredResult = errored
+        .flatMap((message: any) => message.content)
+        .find((part: any) => part.type === "tool-result")
+    assert.equal(erroredResult?.output?.type, "error")
+    assert.equal(erroredResult?.output?.value?.error?.message, "probe failedlabel", "the error label is placed once, in error.message")
     const refuses = (input: Omit<Conversion, "step">, reason: RegExp) =>
         assert.throws(
             () => convertWithV2([input], prepared),
@@ -426,7 +464,7 @@ export function converterProbe() {
             converter: V2,
             packages: 4,
             probe,
-            positionControls: 4,
+            positionControls: 5,
             negativeControls: 5,
         }),
     )

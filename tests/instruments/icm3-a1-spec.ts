@@ -132,7 +132,7 @@ export const bindings = {
         "Retain real native order. Default fold places the wrapper at the native marker seam. Only wrapperBinding may change that fold: R68-marker has no separate Core marker input, uses the summary-start Core counterpart, and is a known host difference/not red; R73/R74 place the wrapper after the declared block. Never derive wrapper position from compiled records. S7 preserves As with ordinary block-before-wrapper folding.",
     structuredOutput:
         "Preserve files; replace the first text item; drop later text items; prepend text if absent. A changed assistant text loses its native proof. Structured-result labels are separate final items.",
-    labels: "Stable Core ordinals and final label-item placement are host bindings. Filter hosted calls only in the v1 tagger binding view; hosted-only rows use the adopted trailing binding.",
+    labels: "Stable Core ordinals and final label-item placement are host bindings. Filter hosted calls only in the v1 tagger binding view; hosted-only rows use the adopted trailing binding. A terminal errored local tool that v1 leaves untagged (v1 tags only a completed last tool) carries the row label inside its error.message (CP-ocp-097 17.44, C0 e025): a declared host difference, not v1 parity.",
     terminal:
         "Retain diagnostic rows/ordinals/labels. Conversion suppresses only the qualified terminal suffix of otherwise-empty assistant label placeholders; never meaningful or nonterminal turns. This is the accepted Core guard, not v1 host-byte equality.",
     nativeWindows:

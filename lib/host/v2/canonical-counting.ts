@@ -20,8 +20,9 @@ export interface CountingView {
 }
 const zero = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
 const tool = (part: any): boolean => part.type === "tool-call" || part.type === "tool-result"
-export function labelSuffix(text: string, template?: LabelTemplate | null, previous = false): string {
-    if (!template || (!template.emit && !previous) || !text.endsWith(template.close)) return ""
+export function labelSuffix(text: unknown, template?: LabelTemplate | null, previous = false): string {
+    // Total over unknown input: a canonical error value may carry a non-string diagnostic (C13 review #2).
+    if (typeof text !== "string" || !template || (!template.emit && !previous) || !text.endsWith(template.close)) return ""
     const start = text.lastIndexOf(template.separator + template.open)
     if (start < 0) return ""
     const value = text.slice(start + template.separator.length + template.open.length, -template.close.length)
@@ -81,15 +82,22 @@ const resultState = (result: any, resultType?: string) => {
                 .map((part: any) => ({ type: "file", mime: part.mime, filename: part.name, url: part.uri })),
         },
     } }
-    if (result.type === "content") return {
-        status: "completed", input: {},
-        output: result.value.filter((part: any) => part.type === "text").map((part: any) => part.text).join("\n\n"),
-        attachments: result.value.filter((part: any) => part.type === "file").map((part: any) => ({
-            type: "file", mime: part.mime, filename: part.name, url: part.uri,
-        })),
+    // icmLabelJoin: what a row label Core appends to this result adds before the label in this view. Core appends a
+    // label inline to a text result and as a new text item to a content result (identity.ts), which the join below
+    // separates from any earlier text item (CP-ctx-087 C13 recheck).
+    if (result.type === "content") {
+        const texts = result.value.filter((part: any) => part.type === "text")
+        return {
+            status: "completed", input: {},
+            output: texts.map((part: any) => part.text).join("\n\n"),
+            attachments: result.value.filter((part: any) => part.type === "file").map((part: any) => ({
+                type: "file", mime: part.mime, filename: part.name, url: part.uri,
+            })),
+            metadata: { icmLabelJoin: texts.length ? "\n\n" : "" },
+        }
     }
     return { status: "completed", input: {}, output: result.type === "text" ?
-        String(result.value) : JSON.stringify(result.value), attachments: [] }
+        String(result.value) : JSON.stringify(result.value), attachments: [], metadata: { icmLabelJoin: "" } }
 }
 
 /** Lossless counting adapter, not an authority or a second transcript. This view
@@ -165,6 +173,13 @@ export function canonicalCountingView(
                     if (pair && source?.item !== undefined) mapped.id = `${row}#${source.item}`
                     if (mapped.state.status === "completed") mapped.state.metadata = {
                         ...mapped.state.metadata, icmFloorSuffix: labelSuffix(mapped.state.output, options.template),
+                    }
+                    // CP-ctx-087 C13: Core labels a local errored result inside error.message (CP-ocp-097 17.44).
+                    // Recorded for application valuation only: an error result stays non-addressable below,
+                    // so the floor never withholds errored content (R-35).
+                    // Only a string message carries Core's label (identity.ts declines other payloads; C13 review #2).
+                    else if (mapped.state.status === "error" && value.providerExecuted !== true && typeof mapped.state.error === "string") mapped.state.metadata = {
+                        ...mapped.state.metadata, icmFloorSuffix: labelSuffix(mapped.state.error, options.template),
                     }
                     if (!pair) message.parts.push(mapped)
                     if (source) addresses.set(mapped.id, {
