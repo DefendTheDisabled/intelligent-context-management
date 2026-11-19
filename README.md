@@ -16,22 +16,22 @@ fixed template, for "another agent to resume the work". Nothing older than the t
 was, and the next compaction updates that summary rather than returning to the original.
 
 With ICM, the agent manages its own context as part of its thinking. At an *assessment checkpoint*
-after a set amount of work, when context reaches a capacity threshold, or, as its mode allows, when it
-chooses to, the agent assesses what it holds and decides what the work ahead needs: what to keep as it
-is, what to cut down to exact extracts, which finished stretches to replace with a synthesis it writes
-itself, and what to drop. Choosing well requires understanding what it has done and what it will need
-next, so managing its context is part of working the problem, and ICM is built so that each pass
-refines the agent's working model instead of eroding it. The session runs work → manage → work, not
-work → compact → recover. ICM acts on its own in one case: before sending a request projected to exceed
-the model's input limit, it applies the plan the agent has staged and, if more room is needed, sets
-aside tool output that can be read again or re-run, then tells the agent.
+after a set amount of work, at a capacity threshold, or whenever it chooses, the agent assesses what it
+holds. Then it decides what the work ahead needs: what to keep as it is, what to cut down to exact
+extracts, which finished stretches to replace with a synthesis it writes itself, and what to drop.
+Choosing well requires understanding what it has done and what it will need next. So managing context
+is part of working the problem, and ICM is built so that each pass can refine the agent's working
+model rather than erode it. The session runs work → manage → work, not work → compact → recover.
 
-In a [replay study](#benchmarks) of four recorded sessions, a reader with no tools answered questions
-about pertinent material from each context. After three and after six management cycles it scored
-higher from ICM's context in all four sessions, against both compaction variants tested: family
-averages of 88–94% against 29–63%. ICM's contexts were larger, and the questions leaned toward early
-work and details deep in long tool outputs, where compaction is most at risk. The study measured what
-each context held, not task performance.
+ICM acts on its own in one case. Before sending a request projected to exceed the model's input limit,
+it applies any usable plan the agent has staged and, if more room is needed, sets aside tool output
+that can be read again or re-run. Then it tells the agent.
+
+In a [replay study](#benchmarks) of four recorded sessions, a reader without tools answered selected
+questions about pertinent material from each context. After three and after six management cycles it
+scored higher from ICM's context in all four sessions than from either compaction variant run at the
+same points: family averages of 88–94% against 29–63%. The study measured what was answerable from
+context, not task performance.
 
 ICM is a component of the [Agentic Collaboration Framework (ACF)](https://github.com/DefendTheDisabled/agentic-collaboration-framework).
 It needs acf-opencode, but none of ACF's other parts.
@@ -61,16 +61,24 @@ by-product: a context at 60% of the window that is all signal is better optimize
 that lost what the work needed. So ICM sets no utilization target. When room does run short, the agent
 recovers what it needs by giving up what serves the work least.
 
-### Managing context forces understanding
+### More than context management
 
-To decide whether a 400-line test log can go, the agent has to know whether the failure it records is
-fixed and whether its next step depends on it. Every management decision is like that: choosing with
-confidence what to keep exactly, what to extract, what to summarize and what is noise takes an
-understanding of what the agent has done, what it is doing and what it will need next. So assessment is
-part of the work itself, even when the right decision is to change nothing. It closes a feedback loop:
-the agent understands its work better, manages better, starts the next stretch from better context and
-sees more clearly at its next assessment. That this makes agents measurably more capable at their tasks
-is ICM's founding thesis; [Design philosophy](#design-philosophy) states where it stands.
+Approaches that aim mainly to recover capacity or cut token use treat context as a cost. ICM is a
+workflow built around a metacognitive process instead: it makes reflection on what the work needs part
+of the work. To decide what to keep, the agent thinks about its past, current and future work: what
+information it needs now and later, and why; what it still has to find out; what the problem is and
+what its solution will take. Whether a 400-line test log can go depends on whether the failure it
+records is fixed and whether the next step relies on it. Choosing what to keep exactly, what to
+extract, what to summarize and what is noise takes that understanding. In ICM, context management is
+active orientation to the work: a calibration of the agent's cognition and understanding. The
+assessment is worth doing even when nothing should change.
+
+ICM is designed to make this a loop. Understanding the work helps the agent decide what to keep;
+deciding deepens the understanding; and well-chosen edits give the next stretch of work, and the next
+assessment, a better starting point. Over a session the context window becomes a state the agent
+refines in cycles, in Sean's words "like the initial draft of a hypothesis constructively refined into
+a PhD thesis." That this makes agents measurably more capable at their tasks is ICM's founding thesis;
+[Design philosophy](#design-philosophy) states where it stands.
 
 ### Work, then manage, then work
 
@@ -78,12 +86,11 @@ Work phases let context accumulate on purpose: a full context gives the agent th
 relevance from. Management phases turn that load into higher-signal context, so each stretch of work
 starts from a better base. The pattern is modelled on allostatic loading in biology: load, recovery,
 adaptation. In the modes that use them, assessment checkpoints invite the agent, after a set amount of
-work, to assess its context, and continuing to work is a valid answer. A management phase opens when
-the agent chooses one (as its mode allows), when context reaches a capacity threshold, or when a
-request is about to overflow, and the agent then decides what changes. Overflow protection's own step,
-setting aside recoverable output, is described [below](#superseding-automatic-compaction). Refinement
-has a natural end, the *optimization-plateau*: the point where every further pass would cost more
-signal than it adds.
+work, to assess its context. A management phase opens when the agent chooses one (as its mode allows),
+when context reaches a capacity threshold, or when a request is about to overflow, and the agent then
+decides what changes. Overflow protection's own step, setting aside recoverable output, is described
+[below](#superseding-automatic-compaction). Refinement has a natural end, the *optimization-plateau*:
+the point where every further pass would cost more signal than it adds.
 
 ### Conservation over loss
 
@@ -139,19 +146,12 @@ the one ICM replaces. Read in its source at OpenCode 2.2.5 and in acf-opencode, 
 | **How much it replaces** | Everything older than a recent text tail of about 15,000 tokens | Only what the agent names; everything else stays as it was |
 | **The next time** | The previous summary is updated with the conversation since | A summary is rewritten only if the agent names it |
 
-The replay study under [Benchmarks](#benchmarks) forced compaction at ICM's management points, with
-the stock prompt, on a reasoning-free copy of the history, using an earlier OpenCode build that cut
-every tool output given to the summarizer at 2,000 characters. Where compaction was given about the
-same room as ICM (within 15%), ICM still led by 27–49 points in both Claude sessions after three
-cycles; after one cycle, compaction won one such case by 11 points and the other two were level or
-nearly so. That shows what each context held, not that the agent's selection beats a summary of the
-same size.
+The replay study under [Benchmarks](#benchmarks) tested an earlier OpenCode build, which cut every tool
+output given to the summarizer at 2,000 characters.
 
 Both approaches remove detail from what the model is shown: ICM's compress, distill and prune lose
-detail too. The difference is who decides, with what in view, and how much at a time. A compaction
-replaces everything older than the tail at a moment the harness picks; each ICM edit is chosen by the
-agent that will rely on the result, and leaves the rest alone. Over many cycles the difference
-compounds:
+detail too. The difference is who decides, with what in view, and how much at a time. Over many cycles
+that difference compounds:
 
 > Multiple compactions lead to generational information loss. Multiple iterations of context
 > optimization result in building and refining a working model which further advances understanding,
@@ -196,11 +196,11 @@ for anyone who prefers compaction. Details: [ICM on acf-opencode](docs/acf-openc
   agent's own selective management, gathered into one deliberate pass that renews its whole working
   context, to reduce its exposure to those costs.
 - **Judgment can err.** An agent can release something it later needs. It can re-read a file or re-run
-  a command, and the raw record stays in storage, but ICM has no recall tool of its own. Mistakes also
-  happen in the mechanics: in the first five and a half days of ICM 3.x's daily use, ICM refused 211 of
-  1,159 staging calls, 162 of them because the agent had copied ICM's own placeholder text instead of
-  writing a summary. Five lightly edited copies got past the guard of the time and displaced real
-  context from the agent's view; the guard has since been tightened against that pattern.
+  a command, but ICM has no recall tool of its own. Mistakes also happen in the mechanics: in the first
+  five and a half days of ICM 3.x's daily use, ICM refused 211 of 1,159 staging calls, 162 of them
+  because the agent had copied ICM's own placeholder text instead of writing a summary. Five lightly
+  edited copies got past the guard of the time and displaced real context from the agent's view; the
+  guard has since been tightened against that pattern.
 - **A patched host.** ICM 3.x requires acf-opencode and does not run on stock OpenCode.
 
 ### Where ICM stands
@@ -426,7 +426,7 @@ checkpoint opens, assess what you hold against the work ahead, and "keep working
 manage only inside a management phase (your mode decides when you may open one), with the least lossy
 operation that serves; stage your edits and apply them together with `execute-management`, since a
 plan still staged when the phase closes is discarded. If overflow protection sets output aside, its
-notice tells you how to get it back. The raw history stays in storage throughout.
+notice tells you how to get it back.
 
 If you were sent to find an alternative to compaction: ICM needs acf-opencode, and
 [INSTALL.md](INSTALL.md) walks through setting it up, starting from acf-opencode.
