@@ -76,7 +76,7 @@ nothing is compared against a substitute.
 
 | Variable | What it names |
 |---|---|
-| `ICM_V1_PHASE_ORACLE` | A checkout at `92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e`, untouched: each suite proves it with `git diff --exit-code` against that commit. |
+| `ICM_V1_PHASE_ORACLE` | A checkout at `92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e`, untouched. Before any test uses it, the tests check that the folder is the top of a Git checkout holding that commit and that its tracked `lib`, `package.json`, `package-lock.json` and `tests/ordinary-epoch-fixture.ts` match the commit; otherwise the test fails, naming the variable. |
 | `ICM_V1_PRESENTER_ORACLE` | A v1 checkout carrying CP-ctx-083's applied-call presentation, for comparisons in `host-v2-applied-calls`, `host-v2-policy-population`, `host-v2-records` and `host-v2-tool-bridge`. |
 | `ICM_V1_ORACLE_GIT_ROOT` | Optional: the repository the in-process v1 loader (`tests/instruments/icm3-pinned-v1.ts`) reads pinned files from. It defaults to this checkout. |
 

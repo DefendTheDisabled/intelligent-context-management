@@ -386,9 +386,9 @@ Agents use a separate command line, `icm-cmd`. It reaches the OpenCode process s
 through ICM's local IPC server, a connection on the same machine, using identities OpenCode sets in
 the shell's environment. Apart from `version`, it therefore works only in a shell OpenCode created for
 a managed session: the agent's own shell tool, or the session's `!` shell; an ordinary terminal has
-none of those identities. `icm-cmd` works only for the agent's own session: commands that change ICM's
-state act only while the agent's own invocation is running. Entered as `/icm <command>`, the agent
-commands answer that they are agent commands, and `/icm version` shows the help.
+none of those identities. Its session commands act only on the session whose shell runs them. Entered
+as `/icm <command>`, the agent commands answer that they are agent commands, and `/icm version` shows
+the help.
 
 | `icm-cmd` command | What it does |
 |---|---|

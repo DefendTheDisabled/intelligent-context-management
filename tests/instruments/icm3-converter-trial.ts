@@ -16,8 +16,12 @@
  *       importer projection at --host (one isolated child per session), the extractor, the dry run and the
  *       apply against C0's import fake, then the window suite's comparisons. Writes <run>/tier1.json (counts,
  *       codes and IDs only), <run>/oracle/<id>.json (IDs and labels only) and <run>/packets/<id>.json.
- *   clean
- *       Deletes everything under <run> except the content-free results; lists what remains and the bytes removed.
+ *   clean [--keep <name,...>]
+ *       Deletes the trial's own outputs under <run> except those kept (the content-free results); lists what
+ *       remains and the bytes removed. Anything the trial did not write is left and listed.
+ *
+ * The run folder is the trial's own: `sample` creates it, or claims one holding only trial outputs, by writing
+ * a marker file; `tier1` and `clean` refuse a folder without that marker.
  *
  * Privacy: no message, part, summary or tool text reaches stdout, stderr or a result file. An identifier appears
  * only if it is a trusted key of the copied session or a block label its certified graph creates; every error is
@@ -46,11 +50,43 @@ import { computeOracle, engineFor, rebuildMessages } from "../fixtures/v1-import
 import { releasePinnedV1At } from "./icm3-pinned-v1-at"
 import { importerSetup, projectV1 } from "./icm3-m3d-host-import"
 
-/** The trial's run folder, from ICM_CONVERTER_TRIAL_VENUE. */
+/** The trial's run folder, from ICM_CONVERTER_TRIAL_VENUE; `--run` must name the same folder. */
 const venue = () => {
     const v = process.env.ICM_CONVERTER_TRIAL_VENUE
     if (!v) throw new Error("Set ICM_CONVERTER_TRIAL_VENUE to the trial's run folder")
     return v
+}
+
+/**
+ * The trial owns its run folder. `sample` claims a new folder, or one holding only trial outputs, by writing
+ * VENUE_MARKER; `tier1` and `clean` refuse a folder without it, and `clean` removes only TRIAL_OUTPUTS, so a
+ * mistyped or reused path cannot lose anything the trial did not write.
+ */
+const VENUE_MARKER = "icm3-converter-trial-venue.json"
+const VENUE_MARKER_SCHEMA = "icm3-converter-trial-venue-v1"
+/** What the trial and its selection script write under the run folder; TEMP's folder is `tmp`. */
+const TRIAL_OUTPUTS = new Set(["copies", "oracle", "packets", "tmp", "sample.json", "tier1.json", "candidates.json"])
+const isTrialOutput = (name: string) => TRIAL_OUTPUTS.has(name) || /^tier1-\d+\.json$/.test(name)
+const ownsVenue = (run: string): boolean => {
+    const marker = join(run, VENUE_MARKER)
+    if (!existsSync(marker)) return false
+    try {
+        return JSON.parse(readFileSync(marker, "utf8"))?.schema === VENUE_MARKER_SCHEMA
+    } catch {
+        return false
+    }
+}
+function claimVenue(run: string) {
+    if (ownsVenue(run)) return
+    if (existsSync(run)) {
+        const foreign = readdirSync(run).filter((name) => !isTrialOutput(name))
+        if (foreign.length > 0)
+            throw new Error(`the run folder holds ${foreign.length} item(s) the trial did not write; use a new folder`)
+    } else mkdirSync(run, { recursive: true })
+    writeFileSync(join(run, VENUE_MARKER), JSON.stringify({ schema: VENUE_MARKER_SCHEMA, at: new Date().toISOString() }) + "\n", { flag: "wx" })
+}
+function requireVenue(run: string) {
+    if (!ownsVenue(run)) throw new Error(`the run folder carries no ${VENUE_MARKER}: only a folder \`sample\` created is used`)
 }
 const COPY_FORMAT = "icm.m3d-dry-run-copy/1"
 const ORACLE_PIN = "92e6c4f4" as const
@@ -97,8 +133,9 @@ const bytesUnder = (path: string): number => {
 
 // ---------------------------------------------------------------------------------------------------- sample
 export function sample(input: { run: string; sourceDb: string; sourceStorage: string; sessions: readonly string[] }) {
-    if (!inside(venue(), input.run) && resolve(input.run).toLowerCase() !== venue().toLowerCase()) throw new Error("--run must be the trial venue")
+    if (resolve(input.run).toLowerCase() !== resolve(venue()).toLowerCase()) throw new Error("--run must be the trial venue")
     for (const source of [input.sourceDb, input.sourceStorage]) if (inside(venue(), source)) throw new Error("a source lies in the venue")
+    claimVenue(input.run)
     const copies = join(input.run, "copies")
     mkdirSync(copies, { recursive: true })
     const db = new DatabaseSync(input.sourceDb, { readOnly: true })
@@ -354,6 +391,7 @@ async function compareAsync(entry: Tier1Session, copy: Copy, packet: V1ImportPac
     check("direct-selection-is-v1-D", badD, { exactRecords: exact })
 }
 export async function tier1(input: { run: string; host?: string; only?: readonly string[] }) {
+    requireVenue(input.run)
     if (!inside(input.run, tmpdir())) throw new Error(`TEMP must lie inside the run folder (it is ${tmpdir()})`)
     const host = input.host ?? DEFAULT_HOST
     const prepared = importerSetup(host)
@@ -400,11 +438,12 @@ export async function tier1(input: { run: string; host?: string; only?: readonly
 
 // ---------------------------------------------------------------------------------------------------- clean
 export function clean(run: string, keep: readonly string[]) {
-    if (resolve(run).toLowerCase() !== venue().toLowerCase()) throw new Error("clean runs only on the trial venue")
+    if (resolve(run).toLowerCase() !== resolve(venue()).toLowerCase()) throw new Error("clean runs only on the trial venue")
+    requireVenue(run)
     let removed = 0
     const gone: string[] = []
     for (const name of readdirSync(run)) {
-        if (keep.includes(name)) continue
+        if (keep.includes(name) || !isTrialOutput(name)) continue
         const path = join(run, name)
         removed += bytesUnder(path)
         rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
@@ -424,7 +463,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         const args = new Map<string, string>()
         for (let index = 0; index < rest.length; index += 2) args.set(rest[index], rest[index + 1] ?? "")
         const run = args.get("--run") ?? ""
-        if (resolve(run).toLowerCase() !== venue().toLowerCase()) throw new Error("--run must be the trial venue")
+        if (resolve(run).toLowerCase() !== resolve(venue()).toLowerCase()) throw new Error("--run must be the trial venue")
         if (command === "sample") {
             const out = sample({ run, sourceDb: args.get("--source-db") ?? "", sourceStorage: args.get("--source-storage") ?? "",
                 sessions: (args.get("--sessions") ?? "").split(",").filter(Boolean) })

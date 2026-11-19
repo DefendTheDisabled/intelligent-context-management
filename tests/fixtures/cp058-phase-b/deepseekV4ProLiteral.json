@@ -4,7 +4,7 @@
  "profileId": "deepseekV4ProLiteral",
  "oracleRoute": "deepseek-v4-pro",
  "source": {
-  "b1Relay": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md",
+  "b1Relay": "the maintainers' CP-ctx-058 B1 backend-selection report (2026-09-11)",
   "scratchRoot": "<maintainer scratch folder>/cp058-b1-20260911",
   "fixtureSet": {
    "file": "fixtures/raw-body-fixtures.json",

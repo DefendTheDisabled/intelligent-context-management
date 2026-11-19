@@ -724,7 +724,7 @@ test("T-PV-7/10 prepared holes and tail growth share v1 chronology without count
     assert.equal(state.policy!.toolParameters.get("call_first_output")?.step, 1)
 })
 
-test("T-PV-11 token reduction membership follows population, then canonical v1 time fallback when absent", async () => {
+test("T-PV-11 token reduction membership follows population, then canonical v1 time fallback when absent", async (t) => {
     const core = await setup([
         row(5, "before_time_late", "assistant", {
             time: { created: 100, completed: 101 },
@@ -772,19 +772,21 @@ test("T-PV-11 token reduction membership follows population, then canonical v1 t
     assertMembership(new Set([id("before_time_late")]))
     state.policy!.icmPopulation = undefined
     const fallback = assertMembership(new Set([id("after_time_early")]))
-    const [shared, tokens] = await Promise.all([
-        oracle("shared-utils.ts"),
-        oracle("token-utils.ts"),
-    ])
-    for (const message of read.rawMessages)
-        assert.equal(
-            isNativelyCompacted(state.policy!, message),
-            shared.isNativelyCompacted(state.policy!, message),
+    await t.test("the time fallback matches canonical v1", { skip: v1PresenterOracleSkip() }, async () => {
+        const [shared, tokens] = await Promise.all([
+            oracle("shared-utils.ts"),
+            oracle("token-utils.ts"),
+        ])
+        for (const message of read.rawMessages)
+            assert.equal(
+                isNativelyCompacted(state.policy!, message),
+                shared.isNativelyCompacted(state.policy!, message),
+            )
+        assert.deepEqual(
+            fallback,
+            tokens.calculateToolTokenReductions(state.policy!, read.rawMessages, targets, new Set()),
         )
-    assert.deepEqual(
-        fallback,
-        tokens.calculateToolTokenReductions(state.policy!, read.rawMessages, targets, new Set()),
-    )
+    })
 })
 
 const SHELL_ID = "sh_population_fixture"
@@ -967,7 +969,7 @@ test("T-SHELL mapped ! result obeys native and legacy protectedTools spellings; 
     }
 })
 
-test("T-SHELL prune/distill compile only the body, price the joined string, and preserve native-shell counting", async () => {
+test("T-SHELL prune/distill compile only the body, price the joined string, and preserve native-shell counting", async (t) => {
     const command = "echo very-long-command-".repeat(180),
         body = "captured shell output ".repeat(300)
     for (const operation of ["prune", "extract-distill"] as const) {
@@ -983,8 +985,10 @@ test("T-SHELL prune/distill compile only the body, price the joined string, and 
         const original = shellText(command, body)
         assert.deepEqual(collectMessageContents(mapped), [original])
         assert.deepEqual(extractToolContent(native), [JSON.stringify({ command }), body])
-        const v1Tokens = await oracle("token-utils.ts")
-        assert.deepEqual(extractToolContent(native), v1Tokens.extractToolContent(native))
+        await t.test(`${operation}: native-shell content matches canonical v1`, { skip: v1PresenterOracleSkip() }, async () => {
+            const v1Tokens = await oracle("token-utils.ts")
+            assert.deepEqual(extractToolContent(native), v1Tokens.extractToolContent(native))
+        })
         const counter = selectedBodyCounter(state.policy!)
         const empty = new Set<string>()
         const shellRemoved = collectRemovedMass(
@@ -1033,18 +1037,20 @@ test("T-SHELL prune/distill compile only the body, price the joined string, and 
             counter,
         )
         assert.equal(nativePrice, countBody(counter, nativeRemoved.contents) + 15 + 65)
-        const v1Compress = await oracle("tools/compress.ts")
-        assert.equal(
-            nativePrice,
-            v1Compress.sumRemovedMessages(
-                state.policy!,
-                new Set([id("native_shell")]),
-                before.rawMessages,
-                empty,
-                counter,
-            ),
-            "the ordinary native-shell counter-control is canonical v1, not this worktree's renderer",
-        )
+        await t.test(`${operation}: native-shell price matches canonical v1`, { skip: v1PresenterOracleSkip() }, async () => {
+            const v1Compress = await oracle("tools/compress.ts")
+            assert.equal(
+                nativePrice,
+                v1Compress.sumRemovedMessages(
+                    state.policy!,
+                    new Set([id("native_shell")]),
+                    before.rawMessages,
+                    empty,
+                    counter,
+                ),
+                "the ordinary native-shell counter-control is canonical v1, not this worktree's renderer",
+            )
+        })
         const span = shellResultSpan(
             (
                 await core.domain.bodies(SESSION, [id("shell_result")], { presented: false })
