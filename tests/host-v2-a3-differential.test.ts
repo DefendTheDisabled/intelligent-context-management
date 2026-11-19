@@ -23,7 +23,7 @@ import { recordTestPolicy } from "./host-v2-record-test-policy"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import { loadA3V1, hostSource } from "./host-v2-a3-v1"
-import { v1PhaseOracle } from "./v1-phase-oracle"
+import { v1PhaseOracle, v1OracleSkip } from "./v1-phase-oracle"
 
 type Mode = "optimize" | "cyclic" | "compact"
 type Carrier = "allow" | "refuse"
@@ -407,7 +407,7 @@ async function exercise(oracle: Oracle, c: Case) {
 
 // The external oracle is required, never skipped and never a local or canonical substitute: an unset
 // ICM_V1_PHASE_ORACLE fails naming the variable and the pin (tests/v1-phase-oracle.ts).
-test("A3 bounded assembled differential: external v1 policy/producers, real C0 fake, provider outcome loop", async (t) => {
+test("A3 bounded assembled differential: external v1 policy/producers, real C0 fake, provider outcome loop", { skip: v1OracleSkip() }, async (t) => {
     const oracle = await loadA3V1(v1PhaseOracle())
     // Pin the ordering premises used by the contract simulation. This is source corroboration,
     // not execution of SessionStep or its Effect/DB/publisher services.

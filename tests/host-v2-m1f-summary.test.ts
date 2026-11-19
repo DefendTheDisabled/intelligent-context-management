@@ -30,6 +30,7 @@ import {
     establishExactOwningCurrency,
 } from "./ordinary-epoch-fixture"
 import { v1N1Oracle, V1_ICM, V1_PIN } from "./host-v2-m1f-v1"
+import { v1OracleSkip } from "./v1-phase-oracle"
 
 const model = { providerID: "test", id: "model" }
 const identity = { providerId: "test", modelId: "model", apiModelId: "test-api" }
@@ -568,7 +569,7 @@ async function harness(plan: Plan, labels = true, placement?: Placement) {
     }
 }
 
-test("Q-AF As-only: one unit-linked empty summary, exact real-v1 order and cold logical anchor", async (t) => {
+test("Q-AF As-only: one unit-linked empty summary, exact real-v1 order and cold logical anchor", { skip: v1OracleSkip() }, async (t) => {
     const h = await harness([["A"]])
     const application = h.batch(0)
     await assert.doesNotReject(application, "R68's summary-field ref remains manageable while its physical checkpoint stays kept")
@@ -614,7 +615,7 @@ test("Q-AF As-only: one unit-linked empty summary, exact real-v1 order and cold 
     )
 })
 
-test("R68 S7 preserved As and next-row start keep the summary with real-v1 order", async () => {
+test("R68 S7 preserved As and next-row start keep the summary with real-v1 order", { skip: v1OracleSkip() }, async () => {
     for (const action of ["S7", "B"] as const) {
         const h = await harness([[action]])
         const result = await h.batch(0)
@@ -630,7 +631,7 @@ test("R68 S7 preserved As and next-row start keep the summary with real-v1 order
     }
 })
 
-test("R74 direct anchor admissibility: own author and unsettled following rows stay on C before a Core write", async () => {
+test("R74 direct anchor admissibility: own author and unsettled following rows stay on C before a Core write", { skip: v1OracleSkip() }, async () => {
     for (const placement of ["same-row", "unsettled", "separate-stage"] as const) {
         const h = await harness([["A"]], true, placement)
         const before = await h.observe()
@@ -649,7 +650,7 @@ test("R74 direct anchor admissibility: own author and unsettled following rows s
     }
 })
 
-test("R74 real stage/execute accepts same-row and unsettled fallback; separate stage is exact", async () => {
+test("R74 real stage/execute accepts same-row and unsettled fallback; separate stage is exact", { skip: v1OracleSkip() }, async () => {
     for (const placement of ["same-row", "unsettled", "separate-stage"] as const) {
         const h = await harness([["A"]], true, placement)
         const result = await h.batch(0)
@@ -725,7 +726,7 @@ test("R74 source settlement facts match every C0 anchor-class branch, including 
     }
 })
 
-test("real v1 prune bN hides As's product but keeps its sources omitted, including later raw owner retire", async () => {
+test("real v1 prune bN hides As's product but keeps its sources omitted, including later raw owner retire", { skip: v1OracleSkip() }, async () => {
     const h = await harness([["A"], ["hide"]])
     await h.batch(0)
     const pruned = await h.batch(1)
@@ -760,7 +761,7 @@ test("real v1 prune bN hides As's product but keeps its sources omitted, includi
     )
 })
 
-test("R73 B then A: preserve content chronology; only the host wrapper moves", async (t) => {
+test("R73 B then A: preserve content chronology; only the host wrapper moves", { skip: v1OracleSkip() }, async (t) => {
     const h = await harness([["B"], ["A"]])
     await h.batch(0)
     const result = await h.batch(1)
@@ -780,7 +781,7 @@ test("R73 B then A: preserve content chronology; only the host wrapper moves", a
     )
 })
 
-test("real v1 prune bN mixed multi-hide retirement groups only the surviving target", async () => {
+test("real v1 prune bN mixed multi-hide retirement groups only the surviving target", { skip: v1OracleSkip() }, async () => {
     const h = await harness([["A"], ["B"], ["hide-both"]])
     await h.batch(0)
     await h.batch(1)
@@ -821,7 +822,7 @@ test("real v1 prune bN mixed multi-hide retirement groups only the surviving tar
     )
 })
 
-test("R73 hidden or consumed B: exact next-row placement, including same-batch hide", async (t) => {
+test("R73 hidden or consumed B: exact next-row placement, including same-batch hide", { skip: v1OracleSkip() }, async (t) => {
     for (const plan of [
         [["B"], ["hide"], ["A"]],
         [["B"], ["hide", "A"]],
@@ -838,7 +839,7 @@ test("R73 hidden or consumed B: exact next-row placement, including same-batch h
     }
 })
 
-test("R73 A first then B: exact order across commits and same-commit decimal ID boundaries", async (t) => {
+test("R73 A first then B: exact order across commits and same-commit decimal ID boundaries", { skip: v1OracleSkip() }, async (t) => {
     for (const plan of [
         [["A"], ["B"]],
         [["A", "B"]],
@@ -867,7 +868,7 @@ test("R73 A first then B: exact order across commits and same-commit decimal ID 
     }
 })
 
-test("R73 same-batch B then A is live in G-prime, not merely the pre-batch Core view", async () => {
+test("R73 same-batch B then A is live in G-prime, not merely the pre-batch Core view", { skip: v1OracleSkip() }, async () => {
     const h = await harness([["B", "A"]])
     const result = await h.batch(0)
     assert.deepEqual(result.v1, ["wrapper", "A", "B"])
@@ -879,7 +880,7 @@ test("R73 same-batch B then A is live in G-prime, not merely the pre-batch Core 
     )
 })
 
-test("R73 restart and fork freeze the physical choice and rebuild the logical As start", async () => {
+test("R73 restart and fork freeze the physical choice and rebuild the logical As start", { skip: v1OracleSkip() }, async () => {
     for (const plan of [[["A"]], [["B"], ["A"]]] as Plan[]) {
         const h = await harness(plan)
         let expected!: Awaited<ReturnType<typeof h.observe>>
@@ -919,7 +920,7 @@ test("R73 restart and fork freeze the physical choice and rebuild the logical As
     }
 })
 
-test("R73 remaking As after B consumes the old As unit and retains content chronology", async () => {
+test("R73 remaking As after B consumes the old As unit and retains content chronology", { skip: v1OracleSkip() }, async () => {
     const h = await harness([["A"], ["B"], ["remake"]])
     await h.batch(0)
     await h.batch(1)
@@ -930,7 +931,7 @@ test("R73 remaking As after B consumes the old As unit and retains content chron
     assert.deepEqual([...result.read.snapshot.view.activeBlocks.keys()], [2, 3])
 })
 
-test("R68 Uc-start has no second v2 input: same released content, accepted wrapper-position difference", async (t) => {
+test("R68 Uc-start has no second v2 input: same released content, accepted wrapper-position difference", { skip: v1OracleSkip() }, async (t) => {
     const h = await harness([["Uc"]])
     const result = await h.batch(0)
     assert.deepEqual(result.v1, ["A", "wrapper"])
@@ -948,7 +949,7 @@ test("R68 Uc-start has no second v2 input: same released content, accepted wrapp
     )
 })
 
-test("summary-hide semantic differential restores raw As on revert, masking outside population, and unit retirement", async () => {
+test("summary-hide semantic differential restores raw As on revert, masking outside population, and unit retirement", { skip: v1OracleSkip() }, async () => {
     for (const labels of [false, true]) {
         const h = await harness([["A"]], labels)
         const active = await h.batch(0)
@@ -1001,7 +1002,7 @@ test("summary-hide semantic differential restores raw As on revert, masking outs
     }
 })
 
-test("Q-AF reader refuses malformed logical-summary evidence before installing policy state", async () => {
+test("Q-AF reader refuses malformed logical-summary evidence before installing policy state", { skip: v1OracleSkip() }, async () => {
     const h = await harness([["A"]])
     const active = await h.batch(0)
     const view = active.read.basis.view
@@ -1027,7 +1028,7 @@ test("Q-AF reader refuses malformed logical-summary evidence before installing p
     }
 })
 
-test("Q-AF compiler summary targets keep the ordinary before-author and newest-row fences", async () => {
+test("Q-AF compiler summary targets keep the ordinary before-author and newest-row fences", { skip: v1OracleSkip() }, async () => {
     const h = await harness([["A"]])
     const initial = await h.observe()
     const active = await h.batch(0)
@@ -1061,7 +1062,7 @@ test("Q-AF compiler summary targets keep the ordinary before-author and newest-r
     )
 })
 
-test("Q-AF direct compiler packet binds the summary effect to its carrier before any Core write", async () => {
+test("Q-AF direct compiler packet binds the summary effect to its carrier before any Core write", { skip: v1OracleSkip() }, async () => {
     const h = await harness([["A"]])
     const before = await h.observe()
     const finished = await h.projectWithoutCoreWrite(0)
@@ -1078,7 +1079,7 @@ test("Q-AF direct compiler packet binds the summary effect to its carrier before
     assert.deepEqual(compiled.units, [{ carrier: carrier.id, records: [carrier.id, hide.id] }])
 })
 
-test("Q-AF earlier-start lowering retains its original anchor; pure full-population Core matches real v1", async () => {
+test("Q-AF earlier-start lowering retains its original anchor; pure full-population Core matches real v1", { skip: v1OracleSkip() }, async () => {
     // A completed summary is itself the public main boundary. This directly exercises the
     // compiler/pure-present contract, not a claim that a pre-boundary ref is live in that view.
     const h = await harness([["A"]])

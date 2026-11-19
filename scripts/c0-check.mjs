@@ -9,6 +9,7 @@ try {
 } catch {
     throw new Error(
         `Missing or stale C0 export in ${fileURLToPath(new URL("..", import.meta.url))}. ` +
-            "Run `npm run c0:export` before the full tests or typecheck; a new pin requires `-- <commit> <host Git repository> <Core results.json>`.",
+            "Run `npm run c0:export` with ICM_HOST_REPO naming an acf-opencode clone (or `npm run c0:export -- <commit> <acf-opencode repository>`) before the full tests or typecheck; " +
+            "a new pin also requires `<Core results.json>`. Without acf-opencode, `npm run test:public` runs the tests that need no export (tests/README.md).",
     )
 }

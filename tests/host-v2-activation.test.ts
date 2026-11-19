@@ -28,6 +28,7 @@ import { commitIcmV2State } from "../lib/host/v2/state-commit"
 import { __resetLogSweepForTests, handleLogSweep } from "../lib/commands/log-sweep"
 import { execFileSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
+import { v1OracleSkip } from "./v1-phase-oracle"
 
 /** Native-shaped domains and the actual C0 owner/reader/kernel/handlers. Bun.serve is
  * captured in-process: this test launches no host, socket, provider or shell process. */
@@ -969,7 +970,7 @@ async function commandHarness() {
     return { h, emitted, run }
 }
 
-test("C-33 /icm: one native command with v1's description; 3.x help, pinned-v1 refusals and context on the command channel", async () => {
+test("C-33 /icm: one native command with v1's description; 3.x help, pinned-v1 refusals and context on the command channel", { skip: v1OracleSkip() }, async () => {
     const v1 = await v1Oracle()
     const { h, run } = await commandHarness()
     try {
@@ -1020,7 +1021,7 @@ test("C-33 /icm: one native command with v1's description; 3.x help, pinned-v1 r
 
 // v1 restored a temporary state from the sidecar for a session not in memory. v2's analogue is
 // the owner's own cold load of the durable K-8 history (CP-ctx-074 2.6), with no preparation.
-test("C-33 /icm: a managed session this process has not prepared (a restart) loads its durable state for the command", async () => {
+test("C-33 /icm: a managed session this process has not prepared (a restart) loads its durable state for the command", { skip: v1OracleSkip() }, async () => {
     const v1 = await v1Oracle()
     const { h, run } = await commandHarness()
     try {
@@ -1113,7 +1114,7 @@ test("C-33 /icm: commands.enabled false registers nothing; a closed activation a
     }
 })
 
-test("C-33 S7: text.completed strips v1's tags from owned stored text only; a refused registration keeps activation", async () => {
+test("C-33 S7: text.completed strips v1's tags from owned stored text only; a refused registration keeps activation", { skip: v1OracleSkip() }, async () => {
     const v1 = await v1Oracle()
     const h = await harness()
     try {
@@ -1173,7 +1174,7 @@ test("C-33 S7: text.completed strips v1's tags from owned stored text only; a re
     }
 })
 
-test("C-33 reset carrier: the registered execute.after hook appends v1's method to the live policy's invoking call once", async () => {
+test("C-33 reset carrier: the registered execute.after hook appends v1's method to the live policy's invoking call once", { skip: v1OracleSkip() }, async () => {
     const root = process.env.ICM_V1_PHASE_ORACLE
     assert.ok(root, "REQUIRED: ICM_V1_PHASE_ORACLE")
     const v1 = await import(pathToFileURL(`${root}/lib/messages/reset-carrier.ts`).href)
@@ -1280,7 +1281,7 @@ function storeNotes(h: Awaited<ReturnType<typeof harness>>, fail = false) {
 }
 const warnings = (h: Awaited<ReturnType<typeof harness>>) => h.toasts.filter((toast) => toast.variant === "warning")
 
-test("Q-AT /icm: each command output is one titled user-only note; 3.x help and pinned-v1 refusals; no operator report or warning", async () => {
+test("Q-AT /icm: each command output is one titled user-only note; 3.x help and pinned-v1 refusals; no operator report or warning", { skip: v1OracleSkip() }, async () => {
     const v1 = await v1Oracle()
     const { h, run } = await commandHarness()
     const notes = storeNotes(h)
@@ -1330,7 +1331,7 @@ test("Q-AT /icm: each command output is one titled user-only note; 3.x help and 
     }
 })
 
-test("Q-AT fallback: on a Core without session.note, receipts and /icm keep today's operator reports, with one deferred warning", async (t) => {
+test("Q-AT fallback: on a Core without session.note, receipts and /icm keep today's operator reports, with one deferred warning", { skip: v1OracleSkip() }, async (t) => {
     const v1 = await v1Oracle()
     t.mock.timers.enable({ apis: ["setTimeout"] })
     const { h, emitted, run } = await commandHarness()

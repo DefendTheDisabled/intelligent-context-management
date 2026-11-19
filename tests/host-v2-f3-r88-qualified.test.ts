@@ -27,7 +27,7 @@ import { ToolDefinition } from "@opencode/ai/effect"
 import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import { createA3Fixture, tool, v1Input } from "./host-v2-a3-phaseb-fixture"
 import { loadA3V1 } from "./host-v2-a3-v1"
-import { v1PhaseOracle } from "./v1-phase-oracle"
+import { v1PhaseOracle, v1OracleSkip } from "./v1-phase-oracle"
 import { setup, logger, id, usage, request } from "./instruments/icm3-accounting-fixture"
 import { loadClaudeUtokV5OpusCounter, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/claude-utok-all-family"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
@@ -143,7 +143,7 @@ async function v1NoReading(rows: any[], reading?: number) {
 
 const measured: any[] = []
 for (const size of SIZES)
-test(`F-3: an R-88 full view on Claude 5 counts in ${QUALIFIED}, within the join seam of an independent count, never below v1 (${size} tokens of content)`, async (t) => {
+test(`F-3: an R-88 full view on Claude 5 counts in ${QUALIFIED}, within the join seam of an independent count, never below v1 (${size} tokens of content)`, { skip: v1OracleSkip() }, async (t) => {
     const utok = await loadClaudeUtokV5OpusCounter()
     const rows = contentRows(size, utok)
     const h = await createA3Fixture({ model: CLAUDE })

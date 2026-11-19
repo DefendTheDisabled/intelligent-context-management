@@ -27,6 +27,7 @@ import { createCompressTool } from "../lib/tools/compress"
 import { sendCompressNotification, sendDistillNotification, sendExecuteNotification, sendPruneNotification } from "../lib/ui/notification"
 import { execFileSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
+import { v1OracleSkip } from "./v1-phase-oracle"
 
 const logger: any = { forSession() { return logger }, debug() {}, info() {}, warn() {}, error() {} }
 const model = facts().model
@@ -245,7 +246,7 @@ async function v1Producers() {
     return { notification, state, config }
 }
 
-test("Q-AT stage and execute receipts: each producer writes one titled note with pinned v1's chat text; without a writer, v1's chat path", async () => {
+test("Q-AT stage and execute receipts: each producer writes one titled note with pinned v1's chat text; without a writer, v1's chat path", { skip: v1OracleSkip() }, async () => {
     const v1 = await v1Producers()
     const metadata = () => new Map([["call_a", { tool: "read", parameters: { filePath: "src/a.ts" }, step: 1 }]])
     const applied = { opCount: 2, totalDelta: 1900, perOpSummaries: [

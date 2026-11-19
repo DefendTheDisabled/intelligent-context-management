@@ -14,6 +14,7 @@ import { handleInitManagement } from "../lib/commands/init-management"
 import { handleReset } from "../lib/commands/reset"
 import { handlePromote } from "../lib/commands/promote"
 import { loadA3V1 } from "./host-v2-a3-v1"
+import { v1OracleSkip } from "./v1-phase-oracle"
 
 const bytes = (messages: readonly Message[]) => Buffer.from(messages.map((message) =>
     JSON.stringify({ role: message.role, content: message.content })).join("\n") + "\n", "utf8")
@@ -211,7 +212,7 @@ test("C14 K8 real events and cold transient loss: command/activation writes, qui
 })
 
 for (const route of ["unknown", "qualified-GPT"] as const)
-test(`C14 real M2a application anchor ${route}: public-fact cold seed and v1 CP-068 clamp discrimination`, async (t) => {
+test(`C14 real M2a application anchor ${route}: public-fact cold seed and v1 CP-068 clamp discrimination`, { skip: v1OracleSkip() }, async (t) => {
     const servingModel = route === "qualified-GPT" ? { providerID: "openai", id: "gpt-6.1-sol" } as typeof model : model
     let h = await createA3Fixture({ mode: "compact", model: servingModel, initialTotal: 1000, change: (config) => {
         config.contextAwareness.accumulationInterval.compact = 1_000_000

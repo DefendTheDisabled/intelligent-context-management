@@ -118,8 +118,8 @@ These items **stay as-is** to preserve tarquinen's credit:
 |------|-------|-------------|
 | `package.json` license | `"MIT"` | ICM is MIT-licensed. DCP's pre-AGPL code is used under its original MIT licence, and its later code under MIT with Daniel Smolsky's permission, granted November 18, 2026. |
 | `LICENSE` file | MIT text | ICM's own MIT licence. DCP's attribution and original MIT licence text are reproduced in `THIRD_PARTY_NOTICES.md`. |
-| Git history | All DCP commits | Foundation record. Never rewritten. |
-| README Heritage section | Links to DCP repo and tarquinen | Permanent acknowledgment. |
+| Git history | All DCP commits | Foundation record: DCP's commits stay unchanged, hashes and signatures included. At publication, a one-time rewrite replaces only the contact address on ICM's own commits after the fork point; development continues on that rewritten line. |
+| README "Licence and credits" section | Links to DCP repo and tarquinen | Permanent acknowledgment. |
 | Code comment `lib/hooks.ts:74` | `"backward compatible with DCP"` | Useful context, credits origin. |
 | `THIRD_PARTY_NOTICES.md` | DCP origin, tarquinen authorship | Added with the MIT relicensing. |
 

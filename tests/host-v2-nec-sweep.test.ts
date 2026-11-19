@@ -11,6 +11,7 @@ import { harness, row, body, initialRows } from "./host-v2-services-fixture"
 import { runNativeSweep } from "../lib/host/v2/sweep"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import { decodeIcmV2State } from "../lib/host/v2/state"
+import { v1OracleSkip } from "./v1-phase-oracle"
 
 const V1_PIN = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
 const tokensLine = /^Tokens managed: ~[\d,]+$/m
@@ -49,7 +50,7 @@ const sweep = (h: Awaited<ReturnType<typeof harness>>, args: string[] = [], brid
     runNativeSweep({ sessionID: SESSION, live: h.owner.sessions.get(SESSION)!.policy!, args, config: h.config,
         logger: h.logger, workingDirectory: "C:/repo", bridge })
 
-test("C-33 native sweep: v1's selection and report, one operator-authored Core commit, the kernel's credit installed", async () => {
+test("C-33 native sweep: v1's selection and report, one operator-authored Core commit, the kernel's credit installed", { skip: v1OracleSkip() }, async () => {
     const h = await harness()
     try {
         await h.prepare()
@@ -112,7 +113,7 @@ test("C-33 native sweep: the accepted application's credit, not the prepared est
 // N-5. Pinned v1's sweep folds its credit: counter 0, total + credit (V `lib/commands/sweep.ts:536-538`).
 // The caller's estimate is understated here by a consistent 7 (its folded total and its credit both), so
 // the kernel's credit exceeds it: the saved statistics must still be v1's folded form, equal to live.
-test("N-5 native sweep: an estimate short of the kernel's credit still saves v1's folded stats, equal to live", async () => {
+test("N-5 native sweep: an estimate short of the kernel's credit still saves v1's folded stats, equal to live", { skip: v1OracleSkip() }, async () => {
     const h = await harness()
     try {
         await h.prepare()

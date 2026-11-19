@@ -6,14 +6,14 @@ import { pathToFileURL } from "node:url"
 import ts from "typescript"
 import { Schema } from "effect"
 
-import { V1_ORACLE_PIN, v1PhaseOracle } from "./v1-phase-oracle"
+import { V1_ORACLE_PIN, configuredV1PhaseOracle, v1PhaseOracle } from "./v1-phase-oracle"
 
 /**
- * The pinned v1 oracle, from ICM_V1_PHASE_ORACLE (see tests/v1-phase-oracle.ts for the standard recipe).
- * Canonical v1 moved past the pin, so it is never assumed; `load()` still proves with `git diff --exit-code`
- * that the configured checkout is untouched pinned code. Unset fails here, naming the variable and the pin.
+ * The pinned v1 oracle, from ICM_V1_PHASE_ORACLE (tests/v1-phase-oracle.ts); "" when unset. `load()` fails
+ * first in that case, naming the variable and the pin, and otherwise proves with `git diff --exit-code` that
+ * the configured checkout is untouched pinned code. Tests that use it carry `{ skip: v1OracleSkip() }`.
  */
-export const V1_ICM = v1PhaseOracle()
+export const V1_ICM = configuredV1PhaseOracle() ?? ""
 export const V1_PIN = V1_ORACLE_PIN
 const HOST = "C:/ai-work/DTD/opencode-pr/opencode_main"
 const HOST_PIN = "9d75c7495e"
@@ -44,6 +44,7 @@ const errorGates = (text: string) =>
 let pending: ReturnType<typeof load> | undefined
 export const v1N1Oracle = () => (pending ??= load())
 async function load() {
+    v1PhaseOracle() // Unset: fail naming the variable, before any path is used.
     execFileSync(
         "git",
         ["diff", "--exit-code", V1_PIN, "--", "lib", "package.json", "package-lock.json"],

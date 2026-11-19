@@ -148,6 +148,8 @@ const manifest = {
     // v2: no bundled host schema to record (the former runtimeSchema hashed a private path the
     // published @opencode/ai does not ship); the host pin is the C0 contract ICM is tested against.
     schema: "icm-v2-packet-v2",
+    // The package version, for `icm-cmd version` (lib/commands/version.ts).
+    version: JSON.parse(await readFile(join(root, "package.json"), "utf8")).version,
     sourceCommit: git("rev-parse", "HEAD"),
     sourceDirty: git("status", "--porcelain", "--untracked-files=normal") !== "",
     hostPin: JSON.parse(await readFile(join(root, "c0-pin.json"), "utf8")).commit,

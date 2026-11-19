@@ -1,59 +1,40 @@
 # Changelog
 
-Edited by: Partner-Opus 2026-11-18T17:34-06:00 - ICM 3.x section: CP-ctx-085 (diagnostics opt-in, the signed execute receipt, normalized guard flags, verify-packet shell isolation), branch candidate; code-review wording on maintenance coverage and the probe's cost. Status at this edit: ICM 3.x in daily use since 2026-11-13; CP-ctx-084 merged into common at `bcf4438f` and in production as packet `19e342c1` since 2026-11-14.
-Edited by: Partner-Opus 2026-11-13T19:12-06:00 - ICM 3.x section: CP-ctx-084 (no reasoning removal credit on Anthropic-family or unknown routes); candidate at the time.
-Edited by: Partner-Opus 2026-11-09T12:54-06:00 - ICM 3.x section: INSTALL.md, the external manifest and the config-dir same-file fix.
-Edited by: Partner-Opus 2026-11-09T01:18-06:00 - ICM 3.x section (M3f): OpenCode 2.x ownership, compaction replacement, the packet, v1 resume (with M3e's imported receipts), instruction refresh, receipts in chat, v2 log maintenance, memoryLimits, synchronous owns, zod 4.6.7 and the README refresh.
-Edited by: Partner-Opus 2026-11-07T14:17-06:00 - record CP-ctx-081 ICM 3.x snapshot header, allowlist redaction and reader commands (branch candidate, not merged).
-Edited by: Principal-Opus 2026-10-29T14:41-05:00 — record CP-ctx-079 (its entry was omitted when it landed with CP-ctx-077 at `92e6c4f`).
-Edited by: Partner-GPT 2026-10-26T05:14-05:00 — CP-ctx-077 Revision 6: counter-checked input forms, exact startup restoration charge and audit fixes; not deployed.
-
-Edited by: Principal-Opus 2026-10-25T21:01-05:00 — CP-ctx-078 revision 3: evaluate at first use after all config hooks; describe deny-by-default agents, whose phase indicator and phase-close notice continue; isolated candidate, not deployed.
-Edited by: Partner-GPT 2026-10-25T13:04-05:00 — CP-ctx-075 revision 3: normalize host permission writes to allow/deny and disclose the per-agent guidance limit; isolated candidate, not deployed.
-Edited by: Partner-GPT 2026-10-25T00:28-05:00 — CP-ctx-073 entry-relative over-management-floor retirement; isolated candidate, not deployed.
-
-Edited by: Partner-GPT 2026-10-19T17:41-05:00 — CP-ctx-072 audit C-2 keeps logging's recreated folders owner-only; candidate, not a landing or release receipt.
-
-Edited by: Principal-Opus 2026-10-19T13:34-05:00 — record CP-ctx-071 r4 empty-folder removal (worktree candidate, not landed).
-Edited by: Principal-Opus 2026-10-19T03:08-05:00 — record CP-ctx-071 debug-log retention and `icm-cmd log-sweep` (worktree candidate, not landed).
-Edited by: Principal-Opus 2026-10-13T22:51-05:00 — record CP-ctx-070 optimize whole-model management (prompt text only).
-Edited by: Partner-GPT 2026-10-12T20:20-05:00 — record CP-ctx-065 canonical landing at `9acf6b1`; documentation only, no rebuild.
-
-Edited by: Principal-GPT 2026-07-31T02:49 — record CP-042 turn-completion and staged-queue lifecycle implementation
-Edited by: Partner-GPT 2026-08-08T23:20-06:00 — record CP-046 context-accounting bootstrap and provenance
-Edited by: Partner-Opus 2026-08-27T17:10-05:00 — record CP-040 asynchronous Task-return parity (lane B8 release-artifact pass)
-Edited by: Partner-GPT 2026-09-03T02:40-05:00 — record CP-ctx-053 Phase-A accepted-reading counter epochs
-Edited by: Partner-GPT 2026-09-03T02:46-05:00 — record CP-ctx-054 relation-scoped protection coherence
-Edited by: Partner-GPT 2026-09-05T13:25-05:00 — record the bounded CP-ctx-053 reading-provenance repair
-Edited by: Partner-GPT 2026-09-05T15:00-05:00 — record owner-bound apply authority and explicitly weaker unbound compatibility
-Edited by: Partner-GPT 2026-09-05T23:20-05:00 — record CP-ctx-053 Phase-C exact-Opus ordinary body-counter integration
-Edited by: Principal-GPT 2026-09-06T02:47-05:00 — record the independently exercised legacy-base defect and adapted GPT-successor routing repair
-Edited by: Partner-Opus 2026-09-06T21:18-05:00 — merge CP-ctx-053 into the CP055+CP-ctx-054 integration branch; both CPs' entries retained, no new product entry
-Edited by: Partner-Opus 2026-09-10T00:50-05:00 — record CP-ctx-057 region composition feedback, body-tool integrity refusal, queue-failure diagnostics, and the corrected region-liveness comments
-Edited by: Partner-Opus 2026-09-10T01:17-05:00 — record CP-ctx-056 validator/producer coherence, whose entry the CP required and the implementation omitted
-Edited by: Partner-Opus 2026-09-29T08:33-05:00 — record CP-ctx-066 capacity-management guidance, overflow follow-up and step-hold visibility
-Edited by: Partner-Opus 2026-09-30T04:18-05:00 - record CP-ctx-067 Part A protection by configuration
-Edited by: Partner-Opus 2026-10-03T03:05-05:00 - record CP-ctx-068 restart fidelity
-Edited by: Principal-Opus 2026-10-03T03:11-05:00 - record CP-ctx-069 legacy counter tokenizer reuse
-Edited by: Principal-Opus 2026-10-03T12:39-05:00 - merge CP-ctx-068 into the CP-ctx-069 branch; both entries retained, no new product entry
-
 All notable changes to ICM (Intelligent Context Management) are documented in this file.
 
-Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-ICM does not yet use semantic versioning — entries are organized by session date.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Releases from 3.0.0 on carry
+version numbers; earlier entries, from development before the first release, are organized by date or
+development session.
 
 ---
 
-## [3.x — Unreleased] ICM 3.x for OpenCode 2.x
+## [3.0.0] — not yet released
 
-Not published; in daily use on the ACF fork since November 13, 2026. Built and validated under CP-ctx-074; the ICM 2.x line for OpenCode v1 continues separately.
+The first public release: ICM 3.x for OpenCode 2.x, running on
+[acf-opencode](https://github.com/DefendTheDisabled/acf-opencode).
+
+- **Runs on acf-opencode.** ICM registers as the context-management owner through acf-opencode's context
+  API and replaces native compaction in the sessions it manages. On stock OpenCode 2.x it reports itself
+  inactive and registers nothing. It is installed as a packet built from source ([INSTALL.md](INSTALL.md)).
+- **MIT licence.** ICM is released under the MIT licence. DCP, which ICM began from, is credited with its
+  original licence in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); tokenizer data keeps its own
+  licences ([lib/accounting/licenses/NOTICES.md](lib/accounting/licenses/NOTICES.md)).
+- **Diagnostics are off by default.** Debug logs and request snapshots are written only when `debug` or
+  `snapshots` is configured.
+- **`icm-cmd version`** reports ICM's version, the commit a packet was built from and the acf-opencode
+  commit whose context API it is tested against.
+- **Tests without acf-opencode.** `npm run test:public` runs the tests that need no export of acf-opencode's
+  sources; pull requests run it in CI ([tests/README.md](tests/README.md)).
+- **Removed:** DCP's demo images and session-analysis scripts.
+
+The development history of 3.x before its release follows.
 
 ### Added
 - **ICM 3.x on OpenCode 2.x (`acf-main-v2`)**: ICM registers once per Location as the context-management owner through Core's context subsystem (CP-ocp-097, context API major 1) and keeps its management policy and accounting. Core stores ICM's records and owner state and presents the managed view. On stock OpenCode 2.x ICM reports itself inactive and registers nothing.
 - **ICM replaces native compaction in the sessions it manages**: `/compact` answers "/compact is disabled while a context-management plugin is active." Removing ICM's plugin entry, a project `"-icm"` directive or `"enabled": false` hands sessions to native compaction at their next use; enabling ICM again returns them. Subagents named in `disabledAgents` use native compaction.
 - **The packet** (`scripts/v2/build.ts`, `scripts/v2/verify-packet.ts`): a self-contained build in `packet/v2`, installed by naming its directory in the global configuration. It carries no OpenCode source, and its one runtime OpenCode import is the context-subsystem module. Verification checks the manifest, loads the packet on a stock host (inactive report) and on a packed ACF host, and records `packet/verification.json`. Building needs Bun 1.4.2 or later; the packet runs on Bun 1.3.14.
 - **Resuming v1 sessions**: `scripts/v2/v1-import-extract.ts` extracts a v1 session's ICM state into a packet. `/icm import` dry-runs it, reporting numbered losses, and `/icm import --apply` converts the session; the import must come before ICM's first write in that session. Tested on state format 7 from the builds of October 3 to November 8, 2026; older state files convert best effort, labelled so. With an OpenCode importer carrying CP-ocp-106, v1's receipts arrive as user-only notes; the converter excludes them as ICM's view does and refuses by name (`receipt-anchor`) a v1 block or output anchored at one. Not yet qualified on a real host with OpenCode's importer.
-- **INSTALL.md and the external manifest** (`scripts/v2/external-manifest.ts`): the packet carries `INSTALL.md`, the installer's guide to the plugin entry, minimum Core, settings, OpenCode settings, shells and IPC, switch-day conversion and rollback, with each claim cited. `external-manifest.ts seal` writes a per-file SHA-256 manifest outside the packet in SAMS's sealed-packet shape, bound to the in-packet `MANIFEST.json`; `external-manifest.ts verify`, shipped in the packet too, checks a copied packet against it, read-only: against a recorded manifest SHA-256 (`--expect-sha256`), with the co-tenancy harness's member-name and ancestor-reparse rules, and with the in-packet `MANIFEST.json` descriptor bound to the verified file.
+- **INSTALL.md and the external manifest** (`scripts/v2/external-manifest.ts`): the packet carries `INSTALL.md`, the installation guide. `external-manifest.ts seal` writes a per-file SHA-256 manifest outside the packet in SAMS's sealed-packet shape, bound to the in-packet `MANIFEST.json`; `external-manifest.ts verify`, shipped in the packet too, checks a copied packet against it, read-only: against a recorded manifest SHA-256 (`--expect-sha256`), with the co-tenancy harness's member-name and ancestor-reparse rules, and with the in-packet `MANIFEST.json` descriptor bound to the verified file.
 - **The config-dir layer is read once when it is the global file.** A launcher home sets `$OPENCODE_CONFIG_DIR` to the global folder; ICM now compares resolved real paths (case-insensitive on Windows) and skips that layer, so a global-only key (`snapshotRetention`, `dailyLogRetention`, `memoryLimits`) no longer warns once per activation. A different config-dir file and a project file still load and warn as before (`isSameConfigFile`; `tests/host-v2-config-same-file.test.ts`).
 - **Instruction refresh**: `execute-management` takes an optional `refreshInstructions` argument on OpenCode builds with `session.refreshInstructions` (CP-ctx-080).
 - **Receipts in chat**: management receipts, `/icm` output and ICM's user-facing warnings are user-only chat notes where OpenCode has `session.note` (CP-ocp-097 Q-AT, acf-main-v2 `d449f7bcef` or later). Elsewhere they are toasts and dialogs, with one warning per activation. A session that holds notes must stay on a note-aware OpenCode: an older build sends the notes' text to the model. Roll back only with fresh sessions or sessions without notes.
@@ -75,7 +56,9 @@ Not published; in daily use on the ACF fork since November 13, 2026. Built and v
 
 ---
 
-## [Unreleased]
+## [Unreleased] — ICM 2.x for OpenCode 1.x
+
+Development of ICM's earlier line for OpenCode 1.x after March 8, 2026. That line was not released separately; 3.0.0 carries its management policy and accounting forward.
 
 ### Added
 - **CP-ctx-081 ICM 3.x snapshot header, allowlist redaction and reader commands** (ICM 3.x only; ICM 2.x is unchanged): Each captured request is one compact record, `{"icmSnapshot":1,"header":…,"request":…,"sources":…}`, published under the same `<ISO-ms>.json` name and protocol. The header names the request (`sessionID`, `assistantMessageID`, `attempt`, `revision`), why it was captured (`capture.mode`, and under `management` its `reasons`), ICM's phase (the five management-predicate flags, mode and cycle, sampled where the capture decision is sampled, or `null` when no policy entry exists), ICM's figure for the request (`done`, `pending`, `failed` or `none`), Core's floor outcome and the message count; it is frozen synchronously at `prepared`. The request is an allowlist projection: `system`, `messages`, `tools`, `toolChoice`, `generation`, `cache` and `promptCacheKey` are Core's values, byte-identical to their own serialization; the model is a descriptor of named values (provider, model ID, project facts, route kind, base URL as scheme/host/path, limits); `http` keeps header names, query names and body keys; `providerOptions` keeps option names; every other field, present or future, is `{"icm":"omitted"}`. `sources` carries Core's per-message source row (and tool-result item) for this exact request object, carried from `project` to `prepared`, or `available: false` with every entry `null`. The `Prepared observed` debug line gains `snapshot` (the file name allocated at `prepared`, or `none`). The archive reader gains `requests --session`, `cat --session (--key | --message id[/attempt]) [--part header|request|sources]` (exact member bytes, only for canonical JSON) and `diff` (matching by source row, item and occurrence, unsourced messages by content and labelled so); existing commands are unchanged. The `snapshots` default stays `"all"`; the schema documents `"management"` for sustained high-rate operation. (`lib/host/v2/snapshot-record.ts`, `lib/host/v2/request-driver.ts`, `lib/logger.ts`, `scripts/templates/archive-reader/`, `icm.schema.json`, `README.md`, `tests/host-v2-snapshot-record.test.ts`, `tests/host-v2-request-driver.test.ts`, `tests/snapshot-logging.test.ts`)
@@ -116,7 +99,7 @@ Not published; in daily use on the ACF fork since November 13, 2026. Built and v
 ### Fixed
 - **CP-ctx-079 log-maintenance reporting and false-hold convergence**: Log-maintenance failures, from the automatic sweep at load and from `icm-cmd log-sweep`, are now reported through OpenCode's host log (service `icm.log-maintenance`) whether or not `debug` is on, with no fallback to the raw console, so they no longer write over the TUI. `icm-cmd log-sweep --status` reports a failed host-log delivery in the serving process. A read, open or stat failure on a snapshot original is recorded as a retryable `io-failure` observation instead of divergence, and a later sweep clears it only after verifying the full archive and its recovery pair with no originals left. Records the previous build wrote for wholly unreadable originals are recognized by a strict match on their generated wording and treated as retryable. Measured divergence, collisions, unknown reasons and other malformed entries keep their holds. The registry is reloaded and merged just before it is saved, which narrows the overlap race without removing it: concurrent saves can still drop or resurrect an observation. A file that disappears inside the confined log tree during a sweep counts as absent rather than failed, and path-identity mismatches report the expected and resolved paths. Status and archive-reader wording no longer claims escalation or that quarantined generations are unarchived. No new store, config key, command, dependency or retention rule; the sweep lock remains economy-only. (`lib/log-maintenance/reporting.ts`, `quarantine.ts`, `reconcile.ts`, `archive-writer.ts`, `daily-logs.ts`, `path-confinement.ts`, `sweeper.ts`, `lib/commands/log-sweep.ts`, `index.ts`, `lib/ipc-server.ts`, `scripts/templates/archive-reader/`)
 - **CP-ctx-078 per-agent tool rules (candidate)**: ICM now works out which of its tools OpenCode's configuration removes for each agent, built-in or configured. It reads OpenCode's merged config the first time it needs the answer, after every plugin's `config` hook has run, and evaluates the global and agent rules as OpenCode's `Permission.disabled` does. The old reader looked only at the project's `opencode.json`, for an `agents.<name>.tools` shape OpenCode does not use, so it never found a rule. An agent whose rules remove all three staging tools, such as a `"*": "deny"` allow-list, no longer receives ICM's management prompt or its management entry directive; status lines, including the phase indicator, and the phase-close notice continue. Session and request overrides are not read. (`lib/config.ts`, `lib/state/reset-eligibility.ts`, `index.ts`, `README.md`)
-- **CP-ctx-072 Linux readiness (candidate):** Snapshot/archive and daily-log authorizations carry creation time as well as device and inode, distinguishing recycled-inode successors without treating ICM's own hardlinks or timestamp updates as replacements. Mixed creation-time availability refuses; two unavailable creation times retain the device/inode fallback (DD-4(a), pending Sean). Sweep completion logs count encountered zero-birth comparisons without changing saved state. The canonical and legacy launchers select Bun mode only for their CLI child; the package declares `icm-cmd` and an OpenCode `>=1.3.14` installer floor. One process-wide canonical log root follows ancestor links, refuses a linked ICM leaf, and disables logging rather than context management when that root is unavailable after config loading. Optional default-config template creation warns with its path and error code instead of aborting startup; existing parsing, validation and later config layers are unchanged. A missing `context/` is an empty index, not a sweep failure; populated staging remains accounted for. Fresh POSIX log/state leaves and logging's recreated directories are `0700`, without tightening existing permissions. Test temp roots are private and UID-specific on POSIX; Windows behavior is preserved. Context-management prompts, configuration keys and saved/archive formats are unchanged.
+- **CP-ctx-072 Linux readiness (candidate):** Snapshot/archive and daily-log authorizations carry creation time as well as device and inode, distinguishing recycled-inode successors without treating ICM's own hardlinks or timestamp updates as replacements. Mixed creation-time availability refuses; two unavailable creation times retain the device/inode fallback (DD-4(a), pending the maintainer's confirmation). Sweep completion logs count encountered zero-birth comparisons without changing saved state. The canonical and legacy launchers select Bun mode only for their CLI child; the package declares `icm-cmd` and an OpenCode `>=1.3.14` installer floor. One process-wide canonical log root follows ancestor links, refuses a linked ICM leaf, and disables logging rather than context management when that root is unavailable after config loading. Optional default-config template creation warns with its path and error code instead of aborting startup; existing parsing, validation and later config layers are unchanged. A missing `context/` is an empty index, not a sweep failure; populated staging remains accounted for. Fresh POSIX log/state leaves and logging's recreated directories are `0700`, without tightening existing permissions. Test temp roots are private and UID-specific on POSIX; Windows behavior is preserved. Context-management prompts, configuration keys and saved/archive formats are unchanged.
 - **CP-ctx-069 the legacy counter reuses one tokenizer**: On routes counted by the legacy Claude-2 counter — including Opus 5.5 and Sonnet 5.5 **before CP-ctx-065's modern class default** — every request ICM prepared during a management phase stalled for roughly 13–190 s, and the stall froze every other session in the same OpenCode process. The library's `countTokens` built a new tokenizer from its ~696 KB rank table on every call (~27 ms), and the management census counts each context unit twice per request. `countLegacyBody` now builds one instance from the library's own `getTokenizer()` on its first non-empty count and reuses it for the life of the process, encoding exactly as `countTokens` does (NFKC normalization, every special token allowed). Every count is identical — checked on edge cases, every `lib/` source file, and 8.3 MB of saved real context counted singly and joined — so the counter's identity, persisted epochs, routing and failure policies are unchanged. Counting a 614K-token Opus 5.5 context twice fell from about 70 s to about 0.4 s in a local run. Cost: the instance (tens of MB) stays in memory in each process that makes a legacy count; a process that never does pays nothing. (`lib/accounting/legacy-body-counter.ts`)
 - **CP-ctx-068 restart fidelity**: A resumed OpenCode process now continues a session as the process that started it would, from evidence ICM already saves or OpenCode already stores. No saved field, config key, version or prompt text is added. Four repairs:
   - **Checkpoint accumulation survives a same-model restart.** ICM saves the effective accumulation anchor (`lastTokenCount - accumulationCounter`, floored at 0), rather than the raw anchor, for legacy and modern arithmetic alike. It saves a modern post-management hold too. The first ordinary counted step after the restart, held or clean, rebuilds the counter. A request-mismatch freeze keeps that rebuild. Reset settlement, overflow entry, late capacity entry, checkpoint fire and capacity entry cancel a pending rebuild, so a completed reset cannot be resurrected. A full fork transfers a modern hold and its reasoning carry.
@@ -267,7 +250,7 @@ Not published; in daily use on the ACF fork since November 13, 2026. Built and v
 
 ### Design Notes
 - **Cross-model audit pattern**: Implementation audited by three independent agents: Principal-Partner (Opus, systematic completeness), Associate-Codex (temporal/interaction analysis — found stale-signal bugs), Associate-Gemini (character-level prompt comparison — found header text deviation). Each found distinct issues the others missed. Pattern validated for future high-stakes implementations.
-- **SPEC v2.5 source**: `Artifacts_Agents/SPEC-icm-phase-boundary-design-v2.5.md`. Delegation prompt: `Artifacts_Agents/relay-files/2026-03-02T22-06_delegation_spec-v25-implementation.md`. Orchestration index: `Artifacts_Agents/relay-files/2026-03-02T19-43_index_spec-v25-orchestration-index.md`.
+- **SPEC v2.5 source**: the project's phase-boundary design specification, version 2.5 (kept in the project's design records, not in this repository).
 - **Pure function extraction rationale**: Associate-Codex suggested a full state-machine refactor (centralized phase transitions). Deferred as premature — Phase 3 will introduce more transitions. Instead, only the exit-tier evaluation was extracted into a pure function (`evaluateExitCondition`) for deterministic testability without structural churn.
 - **Future design considerations (from Gemini audit)**: Cycle stagnation (consecutive zero-action management cycles) identified as a potentially better Phase 3 trigger than pure utilization. System-executed consolidation tool proposed (plugin writes files from agent-specified IDs rather than agent-authored output) — saves output tokens and prevents hallucination during write. User noted system-execution as "worth considering" for future SAMS dependency.
 - **ACF baseline impact**: Context loading test revealed ACF mandatory state reading establishes ~46-50% baseline utilization in production sessions. Test protocol updated to halve filler file requirements. This real-world constraint informs context management design — agents in ACF projects start with roughly half their usable capacity already consumed.
@@ -288,7 +271,7 @@ Not published; in daily use on the ACF fork since November 13, 2026. Built and v
 - **compress.ts missing `lastManagementSucceeded = false` at invocation start**: Prune/distill (via `prune-shared.ts` L28) set `lastManagementSucceeded = false` at invocation start ("assume failure until success proves otherwise"). Compress did not, leaving a stale `true` from a prior prune if compress then failed. Added the same pattern for consistency. (`lib/tools/compress.ts`)
 
 ### Design Notes
-- **Discovery**: First real-world debug log analysis (session `ses_35a7576a`). Three independent analyses (Associate-Opus, Associate-Gemini, Principal-Partner) converged on identical root cause.
+- **Discovery**: First real-world debug log analysis (a development session). Three independent analyses (Associate-Opus, Associate-Gemini, Principal-Partner) converged on identical root cause.
 - **Impact in observed session**: Management phase stayed active for the entire agentic loop. Prunable-tools list and compress-context injected on every work-phase step. Agent behavior was unaffected (model exercised good judgment and did not over-manage), but the sunset fallback mechanism was completely non-functional.
 - **Turn-end closure verified NOT a bug**: Associates initially flagged turn-end closure as broken. Principal assessment: turn-end closure correctly fires at actual turn boundary (next user message) — it simply had no opportunity to fire within a single-turn agentic loop. Turn-end is the PRIMARY exit; sunset is the WITHIN-TURN fallback.
 
@@ -360,8 +343,8 @@ Not published; in daily use on the ACF fork since November 13, 2026. Built and v
 - **compress.ts never set `lastManagementSucceeded`**: Latent bug from Session 38 — compress operations didn't signal success to the cooldown system. In the old pre-turn-end-closure design, this meant cooldown could fire on stale state from a prior prune/distill. In the new design, this also meant compress wouldn't participate in the success filter. Fixed: compress.ts now sets `lastManagementSucceeded = true` on success. (`lib/tools/compress.ts`)
 
 ### Design Notes (Turn-End Closure)
-- **Proposal document**: `Artifacts_Agents/proposals/PROPOSAL-turn-end-management-phase-closure.md` — formal design with mechanism specification, state field designs, pseudocode, and edge case analysis.
-- **Motivation**: Debug log analysis (Partner) of session `ses_35cfc2f84ffeGgnFGlZKiD8MvZ` showed management spread across 2 turns with 3 cache invalidation events. Sunset counter never completed — only 1 non-management step elapsed before the agent managed again in the next turn (provoked by prunable-tools list visibility during sunset). The turn-end closure directly addresses this: management phase closes when the agent's turn ends, preventing the next turn from seeing the tools list.
+- **Proposal document**: a formal design proposal (kept in the project's design records) — with mechanism specification, state field designs, pseudocode, and edge case analysis.
+- **Motivation**: Debug log analysis (Partner) of a development session showed management spread across 2 turns with 3 cache invalidation events. Sunset counter never completed — only 1 non-management step elapsed before the agent managed again in the next turn (provoked by prunable-tools list visibility during sunset). The turn-end closure directly addresses this: management phase closes when the agent's turn ends, preventing the next turn from seeing the tools list.
 - **Path A (above threshold) unchanged**: When utilization remains above the management-phase threshold, the turn-end signal is consumed without acting. Threshold is authoritative — the agent SHOULD keep managing if utilization is still high.
 - **Entry path defensive clear**: When entering management phase (not previously active), any stale `turnBoundaryExit` signal is cleared. Prevents a scenario where the signal was set but the phase exited through another path before it could be consumed.
 - **Audit**: Principal-Partner (Opus) — PASS, all proposal elements faithfully implemented. Associate-Codex — PASS with one Important finding: sunset counter reset used `lastStepHadManagementTool` (presence-only) instead of `lastManagementSucceeded` (success-filtered). Fixed in commit `6656526`.
@@ -379,7 +362,7 @@ Not published; in daily use on the ACF fork since November 13, 2026. Built and v
 - Unused imports from `message-ids.ts`: `createSyntheticToolPart`, `getLastUserMessage`, `UserMessage` type, and `toolModelId` computation — all only served the old synthetic tool part fallback.
 
 ### Design Notes
-- **Root cause analysis**: Debug log from context-loading test session (`ses_3626e9304ffeW6oQWggV05HmCB`) showed agent calling `context_info` during dormant with intermittent "unavailable tool" errors. Investigation revealed two separate systems using the same `tool: "context_info"` synthetic part: (1) context injection (`inject.ts`) — correctly gated on activation + thresholds, (2) message-ID tagging (`message-ids.ts`) — always-on for compress boundaries. The tagging system's fallback was creating phantom tool parts that the model conflated with the injection system.
+- **Root cause analysis**: Debug log from context-loading test session showed agent calling `context_info` during dormant with intermittent "unavailable tool" errors. Investigation revealed two separate systems using the same `tool: "context_info"` synthetic part: (1) context injection (`inject.ts`) — correctly gated on activation + thresholds, (2) message-ID tagging (`message-ids.ts`) — always-on for compress boundaries. The tagging system's fallback was creating phantom tool parts that the model conflated with the injection system.
 - **DCP v1.2.7 had explicit warning** ("context_info tool is only available to the environment — do not attempt to call it") which ICM's redesigned prompts removed. The phantom tool parts made this worse — models saw `context_info` in their context and tried to replicate the pattern.
 - **Audited by Associate-Codex and Associate-Gemini**: Both PASS. Codex identified the append-fail guard improvement. Gemini confirmed pipeline ordering (`insertPruneToolContext` before `insertMessageIdContext`) means context injection tool parts are always available for tag appending during management phase — no coexistence issue.
 
@@ -398,7 +381,7 @@ Not published; in daily use on the ACF fork since November 13, 2026. Built and v
 - **Structural overhead constants in token estimation (~4-5K impact)**: API token counts include message wrappers, tool_use/tool_result JSON structures, base64 IDs, and content block markers not present in text content. Added empirically-derived constants: MSG_OVERHEAD=15 (per message), TOOL_OVERHEAD=65 (per tool cycle), THINKING_OVERHEAD=12 (per thinking block). Applied in both compress estimation and `calculateTokensSaved`. (`lib/tools/compress.ts`, `lib/strategies/utils.ts`)
 
 ### Design Notes
-- **Three-system analysis**: Investigated token counting across Anthropic API, OpenCode, and ICM. Key discoveries: (1) `tokens.reasoning=0` for Opus 4.6 — thinking tokens counted in input/cache, not reasoning field; (2) TUI and ICM formulas are identical; (3) thinking blocks persist in conversation and are marked non-cacheable; (4) stable cache prefix = 34,413 tokens across all logs. Analysis relay file: `2026-02-27T01-00_report_token-estimation-systems-analysis.md`.
+- **Three-system analysis**: Investigated token counting across Anthropic API, OpenCode, and ICM. Key discoveries: (1) `tokens.reasoning=0` for Opus 4.6 — thinking tokens counted in input/cache, not reasoning field; (2) TUI and ICM formulas are identical; (3) thinking blocks persist in conversation and are marked non-cacheable; (4) stable cache prefix = 34,413 tokens across all logs.
 - **Cumulative impact**: All gaps underestimate savings (overestimate remaining tokens). Combined ~31K token improvement expected. Observed discrepancy was ICM=124K vs TUI=83.5K (40K gap); remaining ~9K gap is from text/reasoning of fully-removed messages (P2, deferred — requires restructuring prune flow).
 
 ---
@@ -422,7 +405,7 @@ Not published; in daily use on the ACF fork since November 13, 2026. Built and v
 - **Dual-denominator system confirmed working**: `displayPct` uses contextLimit/200K (matches TUI, shown to model), `thresholdPct` uses usableCapacity/168K (internal threshold comparisons), "before compaction" uses usableCapacity. Both signals present — agents get TUI-aligned percentage AND real operational headroom.
 - **Cooldown utilization already works by construction**: `buildContextStatus()` pushes to contentParts before the cooldown branch in `insertPruneToolContext()`. No code change needed — agents see utilization data alongside cooldown message.
 - **Automatic strategies don't need turn-lag compensation**: Typical savings 0-5K tokens/step (<2.5%), no conflicting signals, no writeback.
-- **Investigation**: Relay file `2026-02-26T12-19_report_turn-lag-design-investigation.md`. Debug analysis by Principal-Partner (code) and Associate-Gemini (log files) identified the token scan bug from 41 context snapshots showing 13 assistant steps without management tools — well past the 6-turn sunset.
+- **Investigation**: Debug analysis by Principal-Partner (code) and Associate-Gemini (log files) identified the token scan bug from 41 context snapshots showing 13 assistant steps without management tools — well past the 6-turn sunset.
 
 ---
 
@@ -565,7 +548,7 @@ Not published; in daily use on the ACF fork since November 13, 2026. Built and v
 ## [Session 18] - 2026-02-10/11 — Management Cycle Evaluation
 
 ### Added
-- **ICM management cycle evaluation report**: First live management cycle (ses_3b4fd063) analyzed by 4 agents. 480-line report with per-operation assessment, information loss catalog, pressure analysis, prompt language evaluation.
+- **ICM management cycle evaluation report**: First live management cycle analyzed by 4 agents. 480-line report with per-operation assessment, information loss catalog, pressure analysis, prompt language evaluation.
 - **Confabulation finding**: Agent used ICM tools at 43% utilization when ICM was dormant. Inverse prompt permeability — analytical knowledge of injection code bled into operational behavior. Caused ~50K token cache shift.
 - **step-finish data** confirmed as authoritative for cache analysis (per-API-call); ICM debug logs are supplementary (per-turn, conflate agentic loop).
 - **DCP analysis scripts** made portable: `--storage` flag + `OPENCODE_STORAGE` env var + UTF-8 encoding.
@@ -581,7 +564,7 @@ Not published; in daily use on the ACF fork since November 13, 2026. Built and v
 - **ICM README v1.0.0**: 397-line comprehensive README. Two-phase: Partner draft from codebase/specs, then ChatGPT + Gemini parallel review catching 7 corrections.
 - **ICM forked as independent project**: `intelligent-context-management-v1.0.0/` — DCP modifications evolved into fundamentally different philosophy and architecture.
 - **Project renamed**: `context-pruning` → `context-management`.
-- **Package identity resolved**: `@defendthedisabled/intelligent-context-management`, npm account ready.
+- **Package identity resolved**: `@defendthedisabled/intelligent-context-management`.
 
 ### Changed
 - **Multi-model refinement insight**: Modes section's unique contribution is narrow — adds scheduling semantics for when management becomes appropriate. How/why/what already established in existing prompt sections.

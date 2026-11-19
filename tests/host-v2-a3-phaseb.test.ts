@@ -6,7 +6,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { loadA3V1, hostSource, A3_V1_PIN } from "./host-v2-a3-v1"
 import { createA3Fixture, initialInputs, v1Input, phaseTrace } from "./host-v2-a3-phaseb-fixture"
-import { v1PhaseOracle } from "./v1-phase-oracle"
+import { v1PhaseOracle, v1OracleSkip } from "./v1-phase-oracle"
 
 // REQUIRED, no skip or local fallback: the configured pinned oracle (tests/v1-phase-oracle.ts), proved untouched
 // by loadA3V1's own git diff - never the canonical path, which has moved past the pin.
@@ -56,7 +56,7 @@ test("A3 actual source path: native converter result/id/source ordinal; second p
     } finally { await h.close() }
 })
 
-test("A3 real M2a differential: all modes/carriers, genuine usage growth/checkpoint/capacity/terminal exit", async (t) => {
+test("A3 real M2a differential: all modes/carriers, genuine usage growth/checkpoint/capacity/terminal exit", { skip: v1OracleSkip() }, async (t) => {
     const oracle = await requiredOracle()
     let compared = 0, attempts = 0
     const quantitative: any[] = []

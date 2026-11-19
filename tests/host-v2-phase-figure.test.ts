@@ -6,16 +6,13 @@ import { createSessionState } from "../lib/state/state"
 import { deepCloneConfig, defaultConfig, ensureEnrolledContextAwarenessPolicy } from "../lib/config"
 import { computeReconciliation, reconcilePhaseOnFigure } from "../lib/messages/sync"
 import { TEST_ORDINARY_CURRENCY, establishTestOrdinaryEpoch } from "./ordinary-epoch-fixture"
+import { v1OracleSkip } from "./v1-phase-oracle"
 
 const canonical = process.env.ICM_V1_PHASE_ORACLE
 
 test(
     "M2b phase extraction: complete transitions equal pinned v1 across modes, delivery, boundaries and first sight",
-    {
-        skip:
-            !canonical &&
-            "External oracle: set ICM_V1_PHASE_ORACLE to an untouched v1 checkout at code 92e6c4f",
-    },
+    { skip: v1OracleSkip() },
     async () => {
         assert.ok(canonical)
         // Opt-in cross-check only, not a runtime dependency of the v2 package. Refuse

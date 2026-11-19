@@ -6,44 +6,49 @@ import { fileURLToPath } from "node:url"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 const read = (path: string): string => readFileSync(join(ROOT, path), "utf8")
+// README prose is rewrapped freely; its pins compare text with whitespace runs collapsed.
+const flat = (text: string): string => text.replace(/\s+/g, " ")
+const readme = (): string => flat(read("README.md"))
 
 describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
     it("documents context disclosure and fail-closed sweep in the command table", () => {
-        const source = read("README.md")
+        // The public README (publication cut) states these rows in plain terms; the pinned
+        // properties are protection disclosure, sweep's honored holds and reported skips, and
+        // stats' per-session scope.
+        const source = readme()
         assert.ok(
             source.includes(
-                "| `/icm context` | Token usage breakdown by category (system, user, assistant, tools), management savings, and the effective protection configuration (`Protection (effective)`: the three protected-tool lists, user-message protection, compressed-block and distilled-output protection, file patterns, the governing step hold, promotion) |",
+                "| `/icm context` | Token usage by category (system, user, assistant, tools), management savings, and the protection in force |",
             ),
         )
         assert.ok(
             source.includes(
-                "| `/icm sweep` | Prune all tool outputs since the last user message. Optional count: `/icm sweep 10` prunes the last 10. Honors `commands.protectedTools`, `protectedFilePatterns`, `protectedUserMessages`, and step protection. Known bodyless or nonterminal outputs are skipped as inoperable; missing protection metadata is reported separately as unknown. Each output counts under its first matching skip category |",
+                "Honors `commands.protectedTools`, `protectedFilePatterns`, `protectedUserMessages` and step protection; outputs it cannot or may not prune are skipped and reported.",
             ),
         )
         // ICM 3.x (M3f review F-4): v2 passes loadAllTime: null (lib/hooks.ts), so /icm stats has no saved-session total.
-        assert.ok(source.includes("| `/icm stats` | This session's figures: cumulative tokens managed (an estimate), active managed tool outputs, messages omitted now, and when management last ran. On OpenCode 2.x there is no saved-session total: each session keeps its counters in its own Core state |"))
+        assert.ok(source.includes("| `/icm stats` | This session's figures: tokens managed (an estimate), managed tool outputs, messages omitted now, and when management last ran. There is no total across sessions |"))
         assert.doesNotMatch(source, /Saved-session counts sum only readable histories/)
     })
 
     it("documents replacement lists, the protect-a-tool example, per-relation parity, and additive file patterns", () => {
-        const source = read("README.md")
+        const source = readme()
         // CP-ctx-067 Part A (§A5) rewrote the table's lead and the worked example: protection is
         // opt-in, so the example now protects a tool rather than unprotecting Task.
         for (const required of [
-            "Every protection is a setting, and **by default ICM protects only user-authored messages**",
+            "Every protection is a setting. **By default ICM protects only user-authored messages",
             "| `protectedCompressedBlocks` |",
             "| `protectedDistilledOutputs` |",
-            "**Each list replaces, it does not add.**",
+            "**Each list replaces; it does not add.**",
             "`protectedFilePatterns` is the one list that accumulates across layers.",
             "**Task protection is representation-independent, per relation.**",
-            "**Worked example — protect a tool.**",
+            "**Example: protect Task returns.**",
             '"commands": { "protectedTools": ["task"] },',
             '"compress": { "protectedTools": ["task"] }',
             "`/icm context` prints the protection in force",
-            "any tool's `filePath` parameter",
-            "Neither promotion nor an in-session reset lifts the hold.",
-            "This is the one protection list that accumulates across config files",
-            "Overflow protection does not consult it.",
+            "any tool's `filePath`, `multiedit`'s per-edit `filePath`",
+            "neither promotion nor an in-session reset lifts the hold.",
+            "Overflow protection does not consult file patterns.",
         ]) {
             assert.ok(source.includes(required), `README missing ${JSON.stringify(required)}`)
         }
@@ -62,7 +67,7 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
         )
         assert.ok(
             source.includes(
-                "// multiedit's per-edit filePath, and apply_patch patchText; see details below.",
+                "// multiedit's per-edit filePath, and apply_patch patchText (see Protection).",
             ),
         )
         assert.doesNotMatch(source, /Patterns match tool parameters\.filePath/)
@@ -147,19 +152,22 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
     it("does not make raw S0 callback addressing depend on promotion", () => {
         const source = read("README.md")
         assert.doesNotMatch(
-            source,
+            flat(source),
             /promote msgNNNN` grants it, after which its \*\*returned content\*\*/,
         )
+        // One README paragraph, rewrapped lines joined.
         const paragraph = source
-            .split("\n")
-            .find((line) =>
-                line.startsWith("**Asynchronous Task returns are reached at two scales."),
+            .replace(/\r\n/g, "\n")
+            .split("\n\n")
+            .map(flat)
+            .find((block) =>
+                block.startsWith("**Asynchronous Task returns are reached at two scales."),
             )
         assert.ok(paragraph)
         assert.match(paragraph, /returned content.*compound ref/is)
         assert.match(paragraph, /raw region needs no promotion.*tools\.settings\.protectedTools/is)
         // CP-ctx-067 Part A: the journal-body grant is conditional on `protectedDistilledOutputs`.
-        assert.match(paragraph, /journal body.*requires a phase grant.*only while `protectedDistilledOutputs` is on/is)
+        assert.match(paragraph, /already replaced by `extract-distill`.*needs a phase grant.*only while `protectedDistilledOutputs` is on/is)
         assert.match(paragraph, /message ref.*compress.*preserve/is)
     })
 })

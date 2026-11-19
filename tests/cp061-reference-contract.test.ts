@@ -142,11 +142,12 @@ describe("CP-ctx-061 T-9 — in-package source and operator text", () => {
     })
 
     it("BLOCKS 10-13 — README protection prose distinguishes the two populations", () => {
+        // The public README (publication cut) rewraps its prose: compare with whitespace collapsed.
         pinPair(
-            readPackage("README.md"),
+            readPackage("README.md").replace(/\s+/g, " "),
             "README.md",
             [
-                "| `tools.settings.protectedTools` | extract-distill and prune —",
+                "| `tools.settings.protectedTools` | extract-distill and prune of synchronous tool outputs and asynchronous Task callback regions",
                 "a protected synchronous output remains with its containing message's reasoning and assistant text",
                 "can independently keep a message from being folded regardless of any one promotion",
                 "A matching synchronous output is held from every deliberate management operation",

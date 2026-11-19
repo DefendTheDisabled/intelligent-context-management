@@ -1,0 +1,75 @@
+# ICM's tests
+
+ICM's tests run under Node.js's built-in test runner with `tsx`. Each test file runs in its own process,
+with a preload (`tests/xdg-isolate.mjs`) that gives the process its own temporary folder and its own
+XDG config, data, state and cache folders, so a test run never reads or writes your real OpenCode or ICM
+files. Pass `--test-concurrency=8` (or another number) after `--` to run several files at once.
+
+Clone with full history (an ordinary `git clone`, not `--depth 1`): some tests read earlier versions of
+ICM's own files with `git show`.
+
+## Without acf-opencode: `npm run test:public`
+
+```bash
+npm ci --ignore-scripts --legacy-peer-deps
+npm run test:public -- --test-concurrency=8
+```
+
+This runs every test file that needs no export of acf-opencode's sources: about two thirds of the suite,
+and what pull requests run in CI. `scripts/test-public.mjs` chooses the files. It leaves a file out when
+the file, or anything it imports through a relative path, refers to `.c0/`, and prints how many it chose.
+`node scripts/test-public.mjs --list` prints the selection without running it.
+
+## The full suite: `npm test` and `npm run typecheck`
+
+The rest of the suite, and the type check, compile against a pinned export of acf-opencode's
+context-API sources (the *C0 export*, in `.c0/`). Both scripts check that export first and stop with
+instructions when it is missing or stale. To create it, clone
+[acf-opencode](https://github.com/DefendTheDisabled/acf-opencode) (any clone that contains the commit
+named in `c0-pin.json`) and run:
+
+```bash
+ICM_HOST_REPO=/path/to/acf-opencode npm run c0:export
+npm run typecheck
+npm test -- --test-concurrency=8
+```
+
+(Or `npm run c0:export -- <commit> /path/to/acf-opencode`.) The export reads the clone with `git show` and
+`git archive` and changes nothing in it. It checks every exported file against the hashes the pinned
+commit records.
+
+**A known limit.** A few full-suite files still expect the maintainers' own folder layout: they read
+acf-opencode or run Bun 1.4.2 from fixed paths, or load ICM's earlier line from a fixed checkout,
+rather than from `ICM_HOST_REPO` and the variables below. Outside that layout those files fail.
+Converting them is still to do; `npm run test:public` includes none of them.
+
+## Comparisons with ICM's earlier line (the v1 oracles)
+
+Some tests check that ICM 3.x behaves as ICM's earlier line for OpenCode 1.x (*v1*) did, by running that
+line's own code. Each such test needs a separate checkout of this repository at a v1 commit, named by an
+environment variable. When the variable is unset, those tests are **skipped** with a message naming it;
+nothing is compared against a substitute.
+
+| Variable | What it names |
+|---|---|
+| `ICM_V1_PHASE_ORACLE` | A checkout at `92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e`, untouched: each suite proves it with `git diff --exit-code` against that commit. |
+| `ICM_V1_PRESENTER_ORACLE` | A v1 checkout carrying CP-ctx-083's applied-call presentation, for one comparison in `host-v2-applied-calls.test.ts`. |
+| `ICM_V1_ORACLE_GIT_ROOT` | Optional: the repository the in-process v1 loader (`tests/instruments/icm3-pinned-v1.ts`) reads pinned files from. It defaults to this checkout. |
+
+To make the phase oracle, from your clone of this repository:
+
+```bash
+git worktree add --detach ../icm-v1-oracle 92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e
+cd ../icm-v1-oracle
+npm ci --ignore-scripts --legacy-peer-deps
+npm run generate:prompts
+```
+
+then set `ICM_V1_PHASE_ORACLE` to that folder. Commits `92e6c4f` and `7e205dda`, which the oracle tests
+read, are ancestors of the published line, so any full clone has them.
+
+The presenter oracle needs a v1 commit carrying CP-ctx-083. That commit is not in the published line
+yet, so for now the one comparison that needs it skips.
+
+Set `ICM_REQUIRE_V1_ORACLES=1` to make an unset oracle a failure instead of a skip, so that a full run
+cannot pass by skipping these tests.

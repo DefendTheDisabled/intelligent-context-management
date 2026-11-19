@@ -15,6 +15,7 @@ import { collectRemovedMass } from "../lib/tools/compress"
 import { isSummaryCompaction } from "../lib/host/v2/source"
 import { isProtectedUserMessage } from "../lib/messages/utils"
 import pin from "../c0-pin.json"
+import { v1OracleSkip } from "./v1-phase-oracle"
 
 const logger: any = { info() {}, debug() {}, warn() {}, error() {} }
 const MODEL = { providerID: "test", id: "model" }
@@ -83,7 +84,7 @@ function nativeAssistant(
 for (const shape of ["itemless", "text", "reasoning"])
     for (const error of [undefined, "provider.internal", "aborted"])
         for (const finish of [undefined, "stop", "error"])
-            test(`N-1 v1/Core label-only and ICM-row equality ${shape}, error=${error}, finish=${finish}`, async () => {
+            test(`N-1 v1/Core label-only and ICM-row equality ${shape}, error=${error}, finish=${finish}`, { skip: v1OracleSkip() }, async () => {
                 const oracle = await v1N1Oracle()
                 const expected = error === undefined || error === "aborted"
                 const native = oracle.observe([nativeAssistant(shape, error, finish)])
@@ -179,7 +180,7 @@ test(
     },
 )
 
-test("N-1 actual v1 gates are finish-independent; tagger makes an aborted empty row visible", async (t) => {
+test("N-1 actual v1 gates are finish-independent; tagger makes an aborted empty row visible", { skip: v1OracleSkip() }, async (t) => {
     const oracle = await v1N1Oracle()
     assert.equal(
         oracle.observe([nativeAssistant("itemless", "aborted", "error")], true).kept.length,

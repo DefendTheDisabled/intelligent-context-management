@@ -139,7 +139,7 @@ export function sealPacket(input: {
         notes: {
             relocation: "Plain-copy the whole directory; verify every file before loading. The packet carries its runtime dependencies (node_modules) and no OpenCode code; the host supplies @opencode/plugin.",
             dependencyInstallRecipe: [],
-            coTenancy: "H4 (owner assertions) is UNESTABLISHED: no owner manifest is supplied. An honest one needs in-process probes or a discovery channel ICM does not expose, and an all-na manifest would pass vacuously (porter guide 4.4). Source census: no conflict with SAMS 3.x, ISC v2, console or Interlink; ISC loads last. See INSTALL.md section 1.",
+            coTenancy: "No owner-assertion manifest is supplied: ICM exposes no channel through which an outside check could probe its runtime owner state, and a manifest of not-applicable entries would pass vacuously. ICM registers as its Location's one context-management owner; INSTALL.md describes the plugin entry and its position.",
         },
     }
 }

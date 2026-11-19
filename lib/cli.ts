@@ -1,4 +1,6 @@
+import { fileURLToPath } from "node:url"
 import { ICM_CLI_COMMANDS } from "./commands/types.js"
+import { formatVersion, readVersionInfo } from "./commands/version.js"
 import { cliIdentity } from "./host/cli-env.js"
 
 const USAGE = `Usage: icm-cmd <command> [args]
@@ -10,7 +12,8 @@ Commands:
   queue-clear [tool]     Clear queued management operations
   context-status         Read current context figure and checkpoint distance
   reset                  Initiate in-session reset
-  log-sweep [--status]   Compress and expire ICM's logs now, or report the last sweep`
+  log-sweep [--status]   Compress and expire ICM's logs now, or report the last sweep
+  version                Show ICM's version, source commit and host pin`
 
 interface IpcResponse {
     success: boolean
@@ -51,6 +54,12 @@ async function main(): Promise<void> {
     const command = args[0]
     const commandArgs = args.slice(1)
     const validCommands = ICM_CLI_COMMANDS as readonly string[]
+
+    // Answered here, not by the IPC server: it needs no session (lib/commands/version.ts).
+    if (command === "version") {
+        console.log(formatVersion(readVersionInfo(fileURLToPath(import.meta.url))))
+        return
+    }
 
     if (!command || !validCommands.includes(command)) {
         fail(USAGE)

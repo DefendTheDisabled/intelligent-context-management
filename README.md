@@ -70,6 +70,9 @@ approach retained in four replayed sessions.
 
 ## Installation
 
+These steps, with upgrading, rolling back and uninstalling, are also in [INSTALL.md](INSTALL.md), which
+travels inside the packet.
+
 ### 1. Install acf-opencode
 
 Install and run acf-opencode from the required release (see [Requirements](#requirements)); its own
@@ -310,9 +313,12 @@ off (restart to change it).
 **Asynchronous Task returns are reached at two scales.** When a background Task finishes, OpenCode
 delivers its result as a callback message rather than a tool output. Its returned content is
 addressed by a compound reference such as `msg0042-task_result`, for `prune` and `extract-distill`;
-its message reference, `msg0042`, is what `compress` ranges and `preserve` take. Body operations
-replace only the named region and keep the surrounding task record, so the outcome and the child
-session handle survive and the full transcript stays retrievable.
+its message reference, `msg0042`, is what `compress` ranges and `preserve` take. A raw region needs
+no promotion unless `task` is in `tools.settings.protectedTools`; when it is, `icm-cmd promote
+msg0042` grants the region for the current phase. A region already replaced by `extract-distill`
+needs a phase grant before further body management only while `protectedDistilledOutputs` is on.
+Body operations replace only the named region and keep the surrounding task record, so the outcome
+and the child session handle survive and the full transcript stays retrievable.
 
 **Permissions.** Each staging tool can be set to `"allow"` (registered; the default) or `"deny"` (not
 registered) in `icm.jsonc`; `"ask"` from older configs behaves as `"allow"`. ICM does not prompt on
@@ -350,7 +356,7 @@ These are for you, the operator. Their output appears in chat as notes that the 
 |---|---|
 | `/icm`, `/icm help` | Show the commands, what undo restores, and how to switch ICM off and on |
 | `/icm context` | Token usage by category (system, user, assistant, tools), management savings, and the protection in force |
-| `/icm stats` | This session's figures: tokens managed (an estimate), managed tool outputs, messages omitted now, and when management last ran |
+| `/icm stats` | This session's figures: tokens managed (an estimate), managed tool outputs, messages omitted now, and when management last ran. There is no total across sessions |
 | `/icm sweep` | Prune all tool outputs since the last user message; `/icm sweep 10` prunes the last 10. Honors `commands.protectedTools`, `protectedFilePatterns`, `protectedUserMessages` and step protection; outputs it cannot or may not prune are skipped and reported. Needs ICM to have prepared the session since OpenCode started: send a message first |
 | `/icm import [--apply] [<packet>]` | Convert a session from ICM's earlier, unpublished line for OpenCode 1.x; a dry run unless `--apply`. Of use only to those who ran that line: bring the session in with OpenCode's own 1.x importer first, then run this before anything is sent in it |
 
@@ -360,7 +366,7 @@ Agents use a separate command line, `icm-cmd`. It reaches the OpenCode process s
 through ICM's local IPC server, a connection on the same machine, using identities OpenCode sets in
 the shell's environment. It therefore works only in a shell OpenCode created for a managed session:
 the agent's own shell tool, or the session's `!` shell; an ordinary terminal has none of those
-identities. Entered as `/icm <command>`, these answer that they are agent commands.
+identities. Entered as `/icm <command>`, all but `version` answer that they are agent commands.
 
 | `icm-cmd` command | What it does |
 |---|---|
@@ -371,6 +377,7 @@ identities. Entered as `/icm <command>`, these answer that they are agent comman
 | `context-status` | Report the current phase, the context figure and the distance to the next checkpoint |
 | `reset` | Start an in-session reset (`contextAwareness.reset`); its method arrives in the command's own result |
 | `log-sweep [--status] [--snapshot-plain-days N]` | Log maintenance, not context management (see [Log retention](#log-retention-and-icm-cmd-log-sweep)) |
+| `version` | Show which ICM is loaded: its version, the commit the packet was built from, and the acf-opencode commit whose context API it is tested against. You can run it yourself in the session's `!` shell; from an ordinary terminal, run `bun packet/v2/cli.js version` in your ICM clone |
 
 ### How ICM runs inside acf-opencode
 
@@ -648,15 +655,18 @@ else is managed directly, until you configure it as protected.
 | Setting | Governs | Default |
 |---|---|---|
 | `tools.settings.protectedTools` | extract-distill and prune of synchronous tool outputs and asynchronous Task callback regions, by tool name | `[]` |
-| `tools.compress.protectedTools` | compress: a protected synchronous output stays with its message's reasoning and text; a protected asynchronous Task callback keeps its whole message | `[]` |
+| `tools.compress.protectedTools` | compress: a protected synchronous output remains with its containing message's reasoning and assistant text, while other outputs in that message remain compress candidates; a protected asynchronous Task callback keeps its whole message | `[]` |
 | `commands.protectedTools` | `/icm sweep` | `[]` |
 | `protectedCompressedBlocks` | prune of a compressed block (`bN`), and rewriting it through compress's `replace` | `false` |
 | `protectedDistilledOutputs` | extract-distill and prune of content already replaced by extract-distill | `false` |
 | `protectedUserMessages` | compress folding user-authored messages, and the stored session-start context notice; extract-distill and prune of tool outputs inside them | `true` |
 
 A protected item can still be managed: `icm-cmd promote` makes it eligible for the current phase, and
-promotions clear when the phase ends. Promotion does not lift the step hold or a file-pattern hold. Carrying a block unchanged with `(bN)` never needs a promotion,
-and rewriting a block always requires naming it in compress's `replace`.
+promotions clear when the phase ends. Promotion does not lift the step hold or a file-pattern hold.
+Another protected output, a user-authored message or an output named in `preserve` can independently
+keep a message from being folded regardless of any one promotion. Carrying a block unchanged with
+`(bN)` never needs a promotion, and rewriting a block always requires naming it in compress's
+`replace`.
 
 **Each list replaces; it does not add.** An absent key inherits the default or the lower layer's list;
 an explicit list is used exactly as written; `[]` turns that protection off. To extend a lower layer's
@@ -678,10 +688,16 @@ Each key can be set alone. Without `task` in the compress list, a compress range
 return's whole message into its summary unless it is named in `preserve`. `/icm context` prints the
 protection in force, so a mistyped key or the wrong file shows before it costs a session.
 
+**Task protection is representation-independent, per relation.** A Task return may arrive as a
+synchronous tool output or as an asynchronous callback. `tools.settings.protectedTools` governs
+extract-distill and prune for both forms, and `tools.compress.protectedTools` governs compress for
+both.
+
 **Protected file patterns.** `protectedFilePatterns` takes glob patterns (`**`, `*`, `?`) matched
 against the file paths a tool call names: any tool's `filePath`, `multiedit`'s per-edit `filePath`, and
-the file lines in `apply_patch`'s `patchText`. A matching output is held from every deliberate
-management operation, and neither promotion nor an in-session reset lifts the hold.
+the file lines in `apply_patch`'s `patchText`. A matching synchronous output is held from every
+deliberate management operation, and neither promotion nor an in-session reset lifts the hold.
+Overflow protection does not consult file patterns.
 
 ```jsonc
 { "protectedFilePatterns": ["**/project-state.md", "**/AGENTS.md"] }
@@ -721,7 +737,8 @@ The most-used settings and their defaults; [`icm.schema.json`](icm.schema.json) 
         "protectedTools": []
     },
 
-    // Protect matching file paths from deliberate management
+    // Protect matching file paths from deliberate management. Covers any tool's filePath,
+    // multiedit's per-edit filePath, and apply_patch patchText (see Protection).
     "protectedFilePatterns": [],
     // What is protected (see Protection): by default user-authored messages and the session-start notice
     "protectedUserMessages": true,

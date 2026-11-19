@@ -10,8 +10,9 @@ import { pathToFileURL } from "node:url"
 import { V1_ORACLE_PIN, v1PhaseOracle } from "./v1-phase-oracle"
 
 export const NATIVE_V1_PIN = V1_ORACLE_PIN
-// The configured pinned oracle (tests/v1-phase-oracle.ts); its own git diff below proves it untouched.
-const SOURCE = v1PhaseOracle()
+// The configured pinned oracle (tests/v1-phase-oracle.ts), read when the harness loads so an unset
+// variable fails that test, naming it; its own git diff below proves the checkout untouched.
+const source = () => v1PhaseOracle()
 export const nativeUsage = {
     input: 10_000,
     output: 1,
@@ -45,7 +46,7 @@ async function load() {
             "package-lock.json",
             "tests/ordinary-epoch-fixture.ts",
         ],
-        { cwd: SOURCE, stdio: "pipe" },
+        { cwd: source(), stdio: "pipe" },
     )
     const names = [
         "lib/state/state.ts",
@@ -70,7 +71,7 @@ async function load() {
         "tests/ordinary-epoch-fixture.ts",
     ]
     const modules = await Promise.all(
-        names.map((file) => import(pathToFileURL(`${SOURCE}/${file}`).href)),
+        names.map((file) => import(pathToFileURL(`${source()}/${file}`).href)),
     )
     return Object.assign({}, ...modules) as Record<string, any>
 }
