@@ -7,6 +7,7 @@ import * as AI from "@opencode/ai/effect"
 import { Option, Schema } from "effect"
 import ts from "typescript"
 import { A3_HOST_PIN, hostSource } from "./host-v2-a3-v1"
+import { userOnly } from "../.c0/packages/plugin/src/effect/acf-context"
 
 const hashes: Record<string, string> = {}
 function source(path: string) {
@@ -35,7 +36,8 @@ function execute(text: string, bindings: Record<string, unknown>, excluded: stri
 }
 
 function buildHostConversion() {
-    const recent = execute(source("packages/core/src/session/recent-text.ts"), {})
+    // Since Q-AT the pinned sources import the plugin's userOnly classifier; bind C0's portable copy.
+    const recent = execute(source("packages/core/src/session/recent-text.ts"), { userOnly })
     const identity = execute(source("packages/core/src/acf/context/identity.ts"), {
         Message: AI.Message, SessionRecentText: recent,
     })
@@ -43,7 +45,7 @@ function buildHostConversion() {
     const recovered = /export const RECOVERED = ("[^"\n]*")/.exec(snapshot)
     assert.ok(recovered, "source-qualified recovery text exists")
     const convert = execute(source("packages/core/src/session/runner/to-llm-message.ts"), {
-        ...AI, Option, Schema, fileURLToPath, SessionRecentText: recent,
+        ...AI, Option, Schema, fileURLToPath, userOnly, SessionRecentText: recent,
         SessionSnapshot: { RECOVERED: JSON.parse(recovered[1]) }, ContextIdentity: identity,
         decodeNativeWindow: () => { throw new Error("A3 fake fixture cannot execute the private NativeWindow codec") },
     }, ["decodeNativeWindow"])

@@ -83,6 +83,11 @@ export function renderApplicationViews(
                 } else if (strip && part.type === "tool" && part.state.status === "completed") {
                     const output = stripIcmMessageIdTags(part.state.output)
                     if (output !== part.state.output) next = { ...part, state: { ...part.state, output } }
+                } else if (strip && part.type === "tool" && (part as any).metadata?.providerExecuted !== true &&
+                    part.state.status === "error" && typeof part.state.error === "string") {
+                    // CP-ctx-087 C13: Core also strips an echo from a local error.message (CP-ocp-097 17.44).
+                    const error = stripIcmMessageIdTags(part.state.error)
+                    if (error !== part.state.error) next = { ...part, state: { ...part.state, error } }
                 }
                 if (next) (parts ??= [...kept])[index] = next
             })
@@ -244,6 +249,11 @@ export function applicationCountingView(frame: AccountingRequestData | undefined
                 result.state.metadata = { ...result.state.metadata, ...(part.state as any).metadata }
                 if (typeof suffix === "string" && result.state.status === "completed" && !result.state.output.endsWith(suffix) && !result.state.metadata?.icmCounted)
                     result.state.output += suffix
+                // CP-ctx-087 C13: Core keeps a changed errored call's error text and labels it again, so the
+                // label is not removed (the suffix is set only for local errors, canonical-counting.ts).
+                else if (typeof suffix === "string" && result.state.status === "error" && typeof result.state.error === "string" &&
+                    !result.state.error.endsWith(suffix) && !result.state.metadata?.icmCounted)
+                    result.state.error += suffix
             } else if (part.type === "text" && result.type === "text") {
                 // A changed callback body keeps Core's already-placed label once.
                 const suffix = (part as any).metadata?.icmFloorSuffix

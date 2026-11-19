@@ -1,0 +1,101 @@
+[
+  {
+    "id": "ERRLABELS-F1-walk-ignores-error",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                        ? (part.state.error ?? \"\")",
+    "to": "                        ? \"\"",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 T1 \\(F1\\)|C13 mixed",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-F1-hosted-guard-dropped",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                    : part.type === \"tool\" && part.state.status === \"error\" && (part as any).metadata?.providerExecuted !== true",
+    "to": "                    : part.type === \"tool\" && part.state.status === \"error\"",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 mixed",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-F2-no-error-suffix",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "                    else if (mapped.state.status === \"error\" && value.providerExecuted !== true) mapped.state.metadata = {",
+    "to": "                    else if (false) mapped.state.metadata = {",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 T2 \\(F2\\)|C13 T3 \\(F3\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-F2-hosted-suffix",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "                    else if (mapped.state.status === \"error\" && value.providerExecuted !== true) mapped.state.metadata = {",
+    "to": "                    else if (mapped.state.status === \"error\") mapped.state.metadata = {",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 T2 \\(F2\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-R35-errors-addressable",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "                            value.resultType !== \"error\" && mapped.state.status === \"completed\" &&",
+    "to": "                            (mapped.state.status === \"completed\" || mapped.state.status === \"error\") &&",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 T2 \\(F2\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-F3-no-error-readd",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "                    result.state.error += suffix",
+    "to": "                    result.state.error += \"\"",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 T3 \\(F3\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-F4-app-no-error-strip",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "                    const error = stripIcmMessageIdTags(part.state.error)",
+    "to": "                    const error = part.state.error",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "application valuation strips",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-F4-policy-no-error-strip",
+    "file": "lib/host/v2/policy-view.ts",
+    "from": "                const error = stripIcmMessageIdTags(part.state.error)",
+    "to": "                const error = part.state.error",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "echo stripping mirrors Core",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-F4-policy-hosted-error-stripped",
+    "file": "lib/host/v2/policy-view.ts",
+    "from": "            } else if (part.type === \"tool\" && part.metadata?.providerExecuted !== true && part.state.status === \"error\" && typeof part.state.error === \"string\") {",
+    "to": "            } else if (part.type === \"tool\" && part.state.status === \"error\" && typeof part.state.error === \"string\") {",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "echo stripping mirrors Core",
+    "expect": "killed"
+  }
+]

@@ -854,6 +854,28 @@ export function projectNative(
                     kind: "trailing",
                     text: added.map((part: any) => part.text).join(""),
                 })
+            else if (out.type === "assistant" && spec.emit !== false) {
+                // Declared host binding (CP-ocp-097 17.44, C0 e025): a terminal errored LOCAL tool carries the
+                // row label in its error.message. v1 left such a row untagged, so this fires only where v1 did.
+                const tools = (out.content ?? []).filter((part: any) => part.type === "tool")
+                const last = tools.at(-1)
+                const local = (part: any) => part.executed !== true
+                const target = last && local(last)
+                    ? last
+                    : tools.findLast((part: any) => local(part) &&
+                          (part.state.status === "completed" || part.state.status === "error"))
+                if (target?.state.status === "error") {
+                    const ref = byRawId.get(out.id)
+                    assert.ok(ref, `A1 errored-label binding needs the row's stable ordinal: ${out.id}`)
+                    labels.push({
+                        messageID: out.id,
+                        kind: "tool",
+                        callID: target.id,
+                        format: "error",
+                        text: v1.formatMessageIdTag(ref),
+                    })
+                }
+            }
         }
     }
     const nativeOrder = rows.map((row) => row.message.id)

@@ -1,5 +1,6 @@
 # Intelligent Context Management (ICM)
 
+Edited by: Partner-Opus 2026-11-19T08:05-06:00 - Installation note: from CP-ctx-087 C13 the minimum Core is acf-main-v2 `07c901eb81` (errored-tool labels).
 Edited by: Partner-Opus 2026-11-18T17:34-06:00 - CP-ctx-085: diagnostics are off by default (new *Diagnostics are off by default* section, revised after code review: shared-folder capture, Location adoption, stopping the service before deletion, when maintenance can still write; *Log retention* opening and default configuration follow); status banners say ICM 3.x is in daily use and unpublished.
 
 Edited by: Partner-Opus 2026-11-12T05:16-06:00 - notices: with acf-main-v2 CP-ocp-108 (`47f0f0eaa9`) or later, Core refuses request-only content on every model unless the user opts a model in; nothing to set. Docs only.
@@ -125,7 +126,7 @@ Some features need a further OpenCode change. Without one, the rest of ICM still
 
 ## Installation
 
-> **ICM 3.x requires an OpenCode build carrying CP-ocp-097 Part 2**: global context ownership, handover/return and the floor window, with context API **major 1**. The package's `>=2.2.5` engine floor alone does not establish that these pre-publication changes are present; `INSTALL.md` §0 names the minimum Core. The package is not yet published.
+> **ICM 3.x requires an OpenCode build carrying CP-ocp-097 Part 2**: global context ownership, handover/return and the floor window, with context API **major 1**. The package's `>=2.2.5` engine floor alone does not establish that these pre-publication changes are present; `INSTALL.md` §0 names the minimum Core. From CP-ctx-087 C13 that minimum is acf-main-v2 `07c901eb81` (failed tool calls carry their `msgNNNN` label in the error text, CP-ocp-097 17.44): ICM accounts for those labels and must not run on an older build. The package is not yet published.
 
 Install with an **explicit entry in OpenCode's global configuration**, not only a project configuration or an auto-discovered plugin folder. For a published package, the entry will be:
 

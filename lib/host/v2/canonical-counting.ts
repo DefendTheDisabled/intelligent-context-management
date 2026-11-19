@@ -166,6 +166,12 @@ export function canonicalCountingView(
                     if (mapped.state.status === "completed") mapped.state.metadata = {
                         ...mapped.state.metadata, icmFloorSuffix: labelSuffix(mapped.state.output, options.template),
                     }
+                    // CP-ctx-087 C13: Core labels a local errored result inside error.message (CP-ocp-097 17.44).
+                    // Recorded for application valuation only: an error result stays non-addressable below,
+                    // so the floor never withholds errored content (R-35).
+                    else if (mapped.state.status === "error" && value.providerExecuted !== true) mapped.state.metadata = {
+                        ...mapped.state.metadata, icmFloorSuffix: labelSuffix(mapped.state.error, options.template),
+                    }
                     if (!pair) message.parts.push(mapped)
                     if (source) addresses.set(mapped.id, {
                         row, callID: value.id, item: source.item, canonical,
