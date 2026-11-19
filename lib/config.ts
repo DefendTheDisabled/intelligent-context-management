@@ -1410,7 +1410,8 @@ function showConfigValidationWarnings(
 export const defaultConfig: PluginConfig = {
     enabled: true,
     debug: false,
-    snapshots: "all",
+    // CP-ctx-085: diagnostics are opt-in. Snapshots record request content, sensitive text included.
+    snapshots: "off",
     snapshotRetention: {
         plainDays: 14,
         retainDays: 45,

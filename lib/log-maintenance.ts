@@ -242,10 +242,12 @@ let installation: Promise<ArchiveReaderInstallResult> | null = null
 /**
  * Install the co-located archive reader once per process (C-21, D-U4).
  *
- * Runs at plugin initialization, before the sweeper starts, and is **not**
- * gated on `snapshots`: the trigger is the existence of a reader-needing
- * corpus, not the decision to keep writing to it. Failure is non-fatal and
- * logged once — the reader is a convenience; the archives are the artifact.
+ * Runs when maintenance runs, before the sweeper starts. It is **not** gated
+ * on `snapshots` alone: on v2 it follows CP-ctx-085's maintenance gate, so it
+ * is installed when a diagnostic stream is on or a reader-needing corpus
+ * exists (or cannot be shown absent), and by an explicit `icm-cmd log-sweep`.
+ * Failure is non-fatal and logged once — the reader is a convenience; the
+ * archives are the artifact.
  */
 export function installArchiveReader(
     logger: Pick<Logger, "info" | "error">,

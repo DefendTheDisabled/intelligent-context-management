@@ -197,7 +197,7 @@ for (const covered of [true, false]) test(`Q-AT compress ${covered ? "spanning a
         domain.commit = commit
         assert.match(String(executed), /^Executed: 1 op, /)
         assert.equal(notes.length, 2, "the execute receipt is a note")
-        assert.match(notes[1].title, /^ICM · Executed management queue: 1 op, ~\S+ recovered$/)
+        assert.match(notes[1].title, /^ICM · Executed management queue: 1 op, (~\S+ net (removed|added)|no net change)$/)
         assert.equal(notes[1].after, "msg_execute", "written after the in-progress execute row")
         const applied = results.filter((result) => result.ok)
         assert.ok(applied.length >= 1, JSON.stringify(results))
@@ -273,18 +273,49 @@ test("Q-AT stage and execute receipts: each producer writes one titled note with
             tui: { showToast: async () => { throw new Error("a chat receipt is not a toast") } } })
         assert.equal(notes.length, 1, `${name}: one note`)
         assert.equal(notes[0].sessionID, SESSION)
-        assert.equal(notes[0].body, expected[0], `${name}: the body is v1's chat text`)
+        // CP-ctx-085: the execute receipt's one intended difference from pinned v1 is its total, now the
+        // signed net change. Every other byte, and every other producer, keeps v1's text.
+        const recovered = /total ~(\S+) recovered;/g
+        const spans = name === "execute" ? [...expected[0].matchAll(recovered)] : []
+        if (name === "execute") assert.equal(spans.length, 1, "pinned v1's execute body states its total once")
+        const body = name === "execute" ? expected[0].replace(recovered, "~$1 net removed;") : expected[0]
+        assert.equal(notes[0].body, body, `${name}: the body is v1's chat text${name === "execute" ? ", with the net phrase" : ""}`)
         const headline = expected[0].split("\n")[0]
         const title = name === "execute"
-            ? `ICM · Executed management queue: ${applied.opCount} ops, ~${/total ~(\S+) recovered/.exec(expected[0])![1]} recovered`
+            ? `ICM · Executed management queue: ${applied.opCount} ops, ~${spans[0][1]} net removed`
             : `ICM · ${headline.replace(/^▣ ICM \| /, "")}`
         assert.equal(notes[0].title, title, `${name}: the title is the receipt's own headline`)
         assert.ok(!notes[0].title.includes("\n") && notes[0].title.trim() === notes[0].title, `${name}: one line`)
         const fallback: string[] = []
         await ours[name](prompted(fallback))
-        assert.deepEqual(fallback, expected, `${name}: without a note writer, v1's chat path and text`)
+        assert.deepEqual(fallback, [body], `${name}: without a note writer, v1's chat path and text`)
     }
 })
+test("CP-ctx-085 T-R1: the execute receipt states the signed net change on the note, chat and toast channels", async () => {
+    const cases = [
+        { totalDelta: 1900, phrase: "~1.9K net removed" },
+        { totalDelta: 0, phrase: "no net change" },
+        { totalDelta: -31, phrase: "~31 net added" },
+    ]
+    for (const { totalDelta, phrase } of cases) {
+        const applied = { opCount: 1, totalDelta, perOpSummaries: [{ tool: "compress", beforeTokens: 0, afterTokens: 31 }] } as any
+        const config = deepCloneConfig(defaultConfig)
+        const notes: any[] = [], prompts: string[] = [], toasts: any[] = []
+        await sendExecuteNotification({ session: { note: async (input: any) => { notes.push(input); return { id: "msg_note" } } } },
+            logger, config, createSessionState(), SESSION, applied, {}, false, null)
+        await sendExecuteNotification({ session: { prompt: async ({ body }: any) => { prompts.push(body.parts.map((part: any) => part.text).join("\n")) } } },
+            logger, config, createSessionState(), SESSION, applied, {}, false, null)
+        config.manageNotificationType = "toast"
+        await sendExecuteNotification({ tui: { showToast: async ({ body }: any) => { toasts.push(body) } } },
+            logger, config, createSessionState(), SESSION, applied, {}, false, null)
+        assert.equal(notes[0].title, `ICM · Executed management queue: 1 op, ${phrase}`, `${totalDelta}: title`)
+        for (const [channel, text] of [["note", notes[0].body], ["chat", prompts[0]], ["toast", toasts[0].message]] as const) {
+            assert.ok(text.includes(` — ${phrase}; session total `), `${totalDelta} ${channel}: ${text}`)
+            assert.doesNotMatch(text, /recovered/, `${totalDelta} ${channel}: no "recovered"`)
+        }
+    }
+})
+
 test("Q-AT failure: a rejected receipt write never fails or replays the management action", async () => {
     const h = await createA3Fixture({ change: (config) => { config.manageNotification = "detailed" } })
     try {

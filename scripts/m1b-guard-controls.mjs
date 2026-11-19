@@ -172,6 +172,8 @@ for (const path of [
     "tsconfig.json",
     "tsconfig.typecheck.json",
     "tsconfig.v2.json",
+    // CP-ctx-085: the schema's defaults are asserted beside the config's.
+    "icm.schema.json",
 ])
     if (existsSync(join(source, path))) copy(path)
 // M3d: the FX2 importer root's owner marker names its checkout. Every source file under it is

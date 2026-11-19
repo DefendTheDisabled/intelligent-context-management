@@ -1,7 +1,7 @@
 # Installing the ICM 3.x packet on OpenCode v2 (acf-main-v2)
 
 Author: Partner-Opus 2026-11-09T12:33-06:00
-Edited by: Partner-Opus 2026-11-15T18:16-06:00 - CP-ctx-084 landed: section 0 names the production packet `19e342c1` (in production since 2026-11-14 20:23 CST, field pass closed, merged into common at `bcf4438f`) and minimum Core `84fdf60235`. Docs only; it changes no install step
+Edited by: Partner-Opus 2026-11-18T18:02-06:00 - CP-ctx-085 CANDIDATE packet (branch `agent/icm3-nextcut`, not ICM common): section 0's code-commit row names `32b85b55` and keeps production `19e342c1` in its own row; a row for the diagnostics opt-in; section 2's config-read sentence and a carry-over bullet. It changes no install step
 
 For the v2 migration lead, who installs the packet (ISC 16692). Every claim cites its source. **`S`** below is this
 packet's ICM source commit: `sourceCommit` in the packet's `MANIFEST.json`. Other pins: Core acf-main-v2
@@ -12,8 +12,9 @@ ICM 2.x (v1) canonical `7e205dda`.
 
 | Fact | Value | Source |
 |---|---|---|
-| ICM code commit | **Production packet `19e342c1`** (packet source `S`, full `19e342c13b355e7ae2a3aa30d25d70d6c97d6423`; code commit `902aa847` directly below it). In production on the daily home since **2026-11-14 20:23 CST**. Its CP-ctx-084 field pass closed on day 1, 2026-11-15, and it was **merged into ICM common `agent/icm3-v2` at `bcf4438f`** (a no-ff merge of `64a10790`, which adds only the test-only T-6 replay above `S`) | `git log`; `MANIFEST.json` `sourceCommit`; CP-ctx-084 §2.7 |
-| Minimum Core | acf-main-v2 at **`84fdf60235`** or later, the Core this packet runs on in production. It contains `011c55d8ae`, and so Q-AT `d449f7bcef` (user-only notes) and Q-AW/Q-AX (per-hook status, separate output budget). The packet is also qualified, with limits, through `8b36bb56c0` and row-3 Core M `2a781683ad` (SAMS context-management:2899; fake provider only) | `git merge-base --is-ancestor 011c55d8ae 84fdf60235` (true); `--is-ancestor 84fdf60235 8b36bb56c0` and `8b36bb56c0 2a781683ad` (true); CP-ocp-097 v0.84 |
+| ICM code commit | **`32b85b55`** (CP-ctx-085 candidate branch `agent/icm3-nextcut` on ICM common `e88323e7`, full `32b85b55e4007ee84c80995f293d7a95c3034c2c`; a candidate for the Principal's deployment decision, not merged into common). The packet's source `S` is the commit directly above it, which changes only this file | `git log`; `MANIFEST.json` `sourceCommit` |
+| Production packet | **`19e342c1`** (packet source full `19e342c13b355e7ae2a3aa30d25d70d6c97d6423`; code commit `902aa847` directly below it). In production on the daily home since **2026-11-14 20:23 CST**. Its CP-ctx-084 field pass closed on day 1, 2026-11-15, and it was **merged into ICM common `agent/icm3-v2` at `bcf4438f`** (a no-ff merge of `64a10790`, which adds only the test-only T-6 replay above `S`) | `git log`; `MANIFEST.json` `sourceCommit`; CP-ctx-084 §2.7 |
+| Minimum Core | acf-main-v2 at **`84fdf60235`** or later, the Core the production packet `19e342c1` runs on. This candidate keeps the same C0 contract (`dc53c8c2c5`, below) and has not yet run on a live Core. It contains `011c55d8ae`, and so Q-AT `d449f7bcef` (user-only notes) and Q-AW/Q-AX (per-hook status, separate output budget). The packet is also qualified, with limits, through `8b36bb56c0` and row-3 Core M `2a781683ad` (SAMS context-management:2899; fake provider only) | `git merge-base --is-ancestor 011c55d8ae 84fdf60235` (true); `--is-ancestor 84fdf60235 8b36bb56c0` and `8b36bb56c0 2a781683ad` (true); CP-ocp-097 v0.84 |
 | C0 contract the packet was tested against | `c0-pin.json` → `MANIFEST.json` `hostPin`: **`dc53c8c2c5`** (Q-AW per-hook owner status, Q-AX `outputBudget`), re-pinned at `c8f15042` and in ICM common since `96c291fc` | `c0-pin.json`; `scripts/v2/build.ts` (`hostPin`) |
 | Context API | major **1**, registered without a feature list | `lib/host/v2/capability.ts:3,18-29` |
 | Runtime | Bun **1.4.2**, SHA-256 `15277C59…19CA4` (the launcher's `$OcV2Bun`) | `Start-OcV2.ps1` `$OcV2BunSha`; `scripts/v2/external-manifest.ts` |
@@ -23,6 +24,7 @@ ICM 2.x (v1) canonical `7e205dda`.
 | OpenAI count-less late round (gptlate) | **In the packet since `f98133ce`**: on an `openai` late round without a provider count, ICM also withholds 1.66 × the reasoning carry | `lib/host/v2/floor.ts`; `tests/host-v2-late-reasoning.test.ts` |
 | This INSTALL, the external manifest and the config-dir same-file fix | **In the packet since `de54f0f4`** | `scripts/v2/external-manifest.ts`; `tests/host-v2-config-same-file.test.ts` |
 | No removal credit for reasoning on Anthropic-family or unknown routes (CP-ctx-084) | **In the packet since `902aa847`; merged into common at `bcf4438f`.** A removed reasoning part earns no removal credit on those routes, so after an application that removes Claude reasoning ICM's figure stays higher by that reasoning until the next qualifying provider reading replaces it; the agent-facing planned and projected figures exclude it. Counting, GPT and other routes are unchanged; statistics and log fields stay raw. Nothing to configure | `lib/messages/reasoning-credit.ts`; `lib/accounting/removal-guard.ts`; `CHANGELOG.md`; CP-ctx-084 |
+| Diagnostics opt-in (CP-ctx-085) | **In this candidate only.** `snapshots` defaults to `"off"` (was `"all"`); `debug` stays `false`. A Location with both off installs no archive reader and runs no log maintenance unless `logs/icm`'s `daily/`, `context/` or `staging/` holds output or cannot be shown empty. A file that sets both explicitly (Sean's does) sees no change. Also in it: the execute receipt's signed net change, a normalized correction keeping its guard flags, and `verify-packet` running from a managed shell | `lib/config.ts`; `lib/host/v2/maintenance.ts`; README *Diagnostics are off by default*; `CHANGELOG.md`; CP-ctx-085 |
 
 **Never pair ICM 3.x with an older Core.** ICM registers context API major 1 with no feature list
 (`capability.ts:18-29`), so an older Core with API major 1 still activates it. Before `011c55d8ae` that means these losses:
@@ -115,13 +117,18 @@ Settings stay in **`icm.jsonc`**; v2 adds no OpenCode-side ICM setting. ICM read
    **the same file**, so ICM skips this layer and reads the file once (below).
 3. **Project:** the nearest `.opencode/icm.jsonc` walking up from the Location directory (`config.ts:1507-1519,1593-1614`).
 
-Config is read at activation. Restart the service after a change.
+Config is read when ICM activates for a Location: a Location activated after an edit picks it up in the running service;
+restart the service so every Location adopts it.
 
 **Carrying v1's file over.** Copy v1's global file (`C:\ai-work\DTD\test-home\config\opencode\icm.jsonc`) to
 `<home>\config\opencode\icm.jsonc`.
 
 - **No key is retired.** The v2 schema keeps all 75 v1 key paths (`icm.schema.json` @ `7e205dda` vs `9675e6ae`).
 - **New keys:** `memoryLimits.rowIndexPoolBytes` and `memoryLimits.recoveryRetentionBytes` (both `"auto"` or bytes).
+- **Diagnostics are off by default from CP-ctx-085 on.** With no `"snapshots"` set in any layer, ICM now writes no
+  request snapshots; without `"debug": true`, no debug logs. To keep v1's diagnostics, set both: `"debug": true` and
+  `"snapshots": "all"` (or `"management"`). Sean's carried file already sets both. README *Diagnostics are off by
+  default* says what each writes and how retention treats existing output.
 - **Global-only keys:** `snapshotRetention`, `dailyLogRetention` and `memoryLimits` are read from the global file only;
   elsewhere they are ignored with a warning (`config.ts` `globalOnlyRetentionWarning`, `:2665-2683`).
 - Earlier mode names still run as `cyclic`, with a warning. A tool permission of `"ask"` behaves as `"allow"`

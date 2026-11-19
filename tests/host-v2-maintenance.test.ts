@@ -28,6 +28,13 @@ import { handleLogSweep, __resetLogSweepForTests } from "../lib/commands/log-swe
 
 const silent: any = { forSession: () => silent, info() {}, debug() {}, warn() {}, error() {} }
 
+/** CP-ctx-085: diagnostics are opt-in, so a schedule these tests expect to sweep opts snapshots in. */
+function optedIn() {
+    const config = deepCloneConfig(defaultConfig)
+    config.snapshots = "all"
+    return config
+}
+
 function rootPath(): string {
     const root = currentLogRoot()
     assert.ok(root.available, "the preload's isolated log root is available")
@@ -58,7 +65,7 @@ function captured(results: Array<"swept" | "skipped" | { reject: unknown }>, hou
         unrefs.push(unref)
         callbacks.push(callback)
     }
-    const config = deepCloneConfig(defaultConfig)
+    const config = optedIn()
     config.snapshotRetention.sweepIntervalHours = hours
     const reporter = { channel: (line: string) => lines.push(line), failure: () => undefined, destination: "x" }
     startIcmV2Maintenance({
@@ -105,7 +112,7 @@ test("M3a: the reader is installed before the first sweep, and disposal waits fo
     try {
         startIcmV2Maintenance({
             activation,
-            config: deepCloneConfig(defaultConfig),
+            config: optedIn(),
             logger: silent,
             reporter: createDailyLogMaintenanceReporter(),
             sweep: async () => {
@@ -230,7 +237,7 @@ test("M3a: with the real sweep, a due-check inside the spacing skips and one aft
         delays.push(ms)
         callbacks.push(callback)
     }
-    const config = deepCloneConfig(defaultConfig)
+    const config = optedIn()
     startIcmV2Maintenance({
         activation,
         config,
@@ -288,7 +295,8 @@ test("M3a: the real sweep at activation, debug off: healthy writes no daily file
     const root = rootPath()
     await rm(dailyFile(), { force: true })
     await rm(join(root, SWEEP_STATE_FILENAME), { force: true })
-    const config = deepCloneConfig(defaultConfig)
+    // CP-ctx-085: snapshots opted in; the debug log stays off, as this test requires.
+    const config = optedIn()
     config.debug = false
     const logger = new Logger(false, "off", false)
     const run = async (gate?: Promise<void>, entered?: () => void) => {

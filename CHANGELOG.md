@@ -1,6 +1,7 @@
 # Changelog
 
-Edited by: Partner-Opus 2026-11-13T19:12-06:00 - ICM 3.x section: CP-ctx-084 (no reasoning removal credit on Anthropic-family or unknown routes); candidate, not merged or installed.
+Edited by: Partner-Opus 2026-11-18T17:34-06:00 - ICM 3.x section: CP-ctx-085 (diagnostics opt-in, the signed execute receipt, normalized guard flags, verify-packet shell isolation), branch candidate; code-review wording on maintenance coverage and the probe's cost. Status at this edit: ICM 3.x in daily use since 2026-11-13; CP-ctx-084 merged into common at `bcf4438f` and in production as packet `19e342c1` since 2026-11-14.
+Edited by: Partner-Opus 2026-11-13T19:12-06:00 - ICM 3.x section: CP-ctx-084 (no reasoning removal credit on Anthropic-family or unknown routes); candidate at the time.
 Edited by: Partner-Opus 2026-11-09T12:54-06:00 - ICM 3.x section: INSTALL.md, the external manifest and the config-dir same-file fix.
 Edited by: Partner-Opus 2026-11-09T01:18-06:00 - ICM 3.x section (M3f): OpenCode 2.x ownership, compaction replacement, the packet, v1 resume (with M3e's imported receipts), instruction refresh, receipts in chat, v2 log maintenance, memoryLimits, synchronous owns, zod 4.6.7 and the README refresh.
 Edited by: Partner-Opus 2026-11-07T14:17-06:00 - record CP-ctx-081 ICM 3.x snapshot header, allowlist redaction and reader commands (branch candidate, not merged).
@@ -45,7 +46,7 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ## [3.x — Unreleased] ICM 3.x for OpenCode 2.x
 
-Not published or deployed. Built and validated under CP-ctx-074; the ICM 2.x line for OpenCode v1 continues separately.
+Not published; in daily use on the ACF fork since November 13, 2026. Built and validated under CP-ctx-074; the ICM 2.x line for OpenCode v1 continues separately.
 
 ### Added
 - **ICM 3.x on OpenCode 2.x (`acf-main-v2`)**: ICM registers once per Location as the context-management owner through Core's context subsystem (CP-ocp-097, context API major 1) and keeps its management policy and accounting. Core stores ICM's records and owner state and presents the managed view. On stock OpenCode 2.x ICM reports itself inactive and registers nothing.
@@ -56,7 +57,7 @@ Not published or deployed. Built and validated under CP-ctx-074; the ICM 2.x lin
 - **The config-dir layer is read once when it is the global file.** A launcher home sets `$OPENCODE_CONFIG_DIR` to the global folder; ICM now compares resolved real paths (case-insensitive on Windows) and skips that layer, so a global-only key (`snapshotRetention`, `dailyLogRetention`, `memoryLimits`) no longer warns once per activation. A different config-dir file and a project file still load and warn as before (`isSameConfigFile`; `tests/host-v2-config-same-file.test.ts`).
 - **Instruction refresh**: `execute-management` takes an optional `refreshInstructions` argument on OpenCode builds with `session.refreshInstructions` (CP-ctx-080).
 - **Receipts in chat**: management receipts, `/icm` output and ICM's user-facing warnings are user-only chat notes where OpenCode has `session.note` (CP-ocp-097 Q-AT, acf-main-v2 `d449f7bcef` or later). Elsewhere they are toasts and dialogs, with one warning per activation. A session that holds notes must stay on a note-aware OpenCode: an older build sends the notes' text to the model. Roll back only with fresh sessions or sessions without notes.
-- **Log maintenance on OpenCode 2.x**: each activation sweeps when it starts and re-checks while running. Failures go to ICM's base daily log, `daily/<UTC date>.log`, whether or not `debug` is on; `icm-cmd log-sweep --status` names that destination.
+- **Log maintenance on OpenCode 2.x**: an activation that maintains the log folder (from CP-ctx-085, one with a diagnostic setting on, or with earlier output present or a corpus folder it cannot show empty) sweeps when it starts and re-checks while running. Failures go to ICM's base daily log, `daily/<UTC date>.log`, whether or not `debug` is on; `icm-cmd log-sweep --status` names that destination.
 - **`memoryLimits`** (global config only): `rowIndexPoolBytes` and `recoveryRetentionBytes`, limits on ICM's estimated retained bytes (not on the process's memory), each `"auto"` (1.25% of RAM, clamped to 256 MiB–2 GiB) or a byte count.
 
 ### Changed
@@ -65,6 +66,12 @@ Not published or deployed. Built and validated under CP-ctx-074; the ICM 2.x lin
 - **zod 4.1.8 → 4.6.7**, past GHSA-mrhx-c7xc-m3w5 (high: memory exhaustion validating oversized constrained collections). Tool-argument descriptions now reach the model through zod's own Standard JSON Schema; the separate `toolInput` wrapper is removed.
 - **README**: 3.x requirements, packet installation, the v1 converter, and current modes, thresholds, tools, commands and owner hooks. The earlier line's `performance-plus-cache`-style modes, activation/nudge/performance-cap thresholds, manageable-items list and DCP always-on recipe are removed from the documentation; the old mode names still run as `cyclic`, with a warning.
 - **No removal credit for reasoning on Anthropic-family or unknown routes** (CP-ctx-084). Whether Anthropic bills a kept thinking block depends on its model, whether it is readable and the prefix policy, and ICM does not establish billing block by block, so a removed reasoning part now earns no removal credit on those routes, whichever model produced it: the removal guard, every caller that passes through it, the counts-only floor relief, the classification of converted reasoning, the thinking-block wrapper and the agent-facing "Planned reduction", "Queue: ... planned", "Projected after execution" and reset planned figures all use one policy. Counting is unchanged; GPT and other routes are unchanged; statistics and log fields stay raw. Until the next qualifying provider reading, the figure after such an application stays higher by the reasoning it no longer credits.
+- **Diagnostics are opt-in** (CP-ctx-085). `snapshots` now defaults to `"off"` (it was `"all"`); `debug` stays `false`. An activation with both off installs no archive reader, runs no log maintenance and schedules none, unless `daily/`, `context/` or `staging/` under `logs/icm` holds output from an earlier opt-in or cannot be read as a plain folder; then it keeps maintaining that output under the unchanged retention rules. Each activation decides when it starts: if no activation that maintains the folder remains, output another project writes later waits for the next activation or `icm-cmd log-sweep`. The probe lists a present folder synchronously (about 3 ms at 10,000 entries on Bun 1.4.2). Set `"snapshots"` explicitly to keep request snapshots. (`lib/config.ts`, `icm.schema.json`, `lib/host/v2/maintenance.ts`, `lib/log-maintenance.ts`)
+- **The execute receipt states a signed net change** (CP-ctx-085): `~X net removed`, `~X net added` or `no net change`, in place of `total ~X recovered`, which clamped growth to zero. The figure is the estimated content change; on Anthropic-family and unknown routes removed reasoning earns no removal credit (CP-ctx-084), so the context figure can fall by less. (`lib/ui/notification.ts`)
+
+### Fixed
+- **A Core-normalized explicit application keeps its repriced guard outcome** (CP-ctx-085). The correction's installation carries its own repricing's `withheldCredit`/`degraded` flags, so a contradicted correction keeps its HOLD guard and the removal-estimate qualifier. Counts are unchanged. A restart still reconstructs the HOLD without guard flags, as before. (`lib/host/v2/accounting.ts`)
+- **`scripts/v2/verify-packet.ts` runs from an ICM-managed shell** (CP-ctx-085). Its child no longer inherits the shell's `ICM_MESSAGE_ID`, `ICM_SHELL_SOURCE`, `OPENCODE_CONFIG_DIR` or `OPENCODE_CONFIG`, and its stub check asserts that no message ID or shell source reaches the CLI request.
 
 ---
 
