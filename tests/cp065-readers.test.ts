@@ -613,7 +613,8 @@ describe('CP-ctx-065 §4.3 / P24 — `"context"` notice protection', () => {
         const state = managementState(messages)
         const result = await promote(state, managementConfig(), messages, "msg0003")
         assert.equal(result.success, false)
-        assert.match(result.message, /nothing in this message has protection that promotion lifts/)
+        // CP-ctx-087 C4 (T-4a's event-notice arm): the complete result, ref and punctuation included.
+        assert.equal(result.message, "Not promoted:\nmsg0003: nothing in this message has protection that promotion lifts.")
         assert.equal(state.promotedCallIds.has(messageGrantKey("n_evt")), false)
     })
 

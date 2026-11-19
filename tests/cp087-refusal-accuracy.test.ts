@@ -281,16 +281,19 @@ describe("CP-ctx-087 T-4 — a message-ref promote with nothing protection holds
 
     it("T-4a: outputs with no configured protection; a text-only message; a pending call; step-held outputs — each gets the C4 failure", async () => {
         const f = productionFixture()
+        // A call still pending (no input settled yet) and one running: neither has output protection could hold.
         const pending = message("PEND", 9.5, [{ id: "p-pendCC", type: "tool", callID: "pendCCCCCC", tool: "read",
+            state: { status: "pending", input: {}, raw: "" } }])
+        const running = message("RUNN", 9.6, [{ id: "p-runnCC", type: "tool", callID: "runnCCCCCC", tool: "read",
             state: { status: "running", input: {}, title: "read", metadata: {}, time: { start: 1 } } }])
-        Object.assign(pending.info as any, { sessionID: f.state.sessionId })
-        f.raw = [...f.raw, pending]
+        for (const row of [pending, running]) Object.assign(row.info as any, { sessionID: f.state.sessionId })
+        f.raw = [...f.raw, pending, running]
         f.ready()
-        for (const id of ["P", "R1", "PEND"]) {
+        for (const id of ["P", "R1", "PEND", "RUNN"]) {
             const ref = f.ref(id)
             const result: any = await promote(f, ref)
             assert.equal(result.success, false, id)
-            assert.ok(result.message.includes(`Not promoted:\n${C4(ref)}`), `${id}: ${result.message}`)
+            assert.equal(result.message, `Not promoted:\n${C4(ref)}`, id)
         }
         assert.equal(f.state.promotedCallIds.size, 0, "nothing granted")
         // Step-held outputs: promotion does not lift a step hold, and nothing else holds them.
@@ -300,7 +303,7 @@ describe("CP-ctx-087 T-4 — a message-ref promote with nothing protection holds
         const ref = held.ref("P")
         const result: any = await promote(held, ref)
         assert.equal(result.success, false)
-        assert.ok(result.message.includes(C4(ref)), result.message)
+        assert.equal(result.message, `Not promoted:\n${C4(ref)}`)
     })
 
     it("T-4b: CONTROL — an output whose tool is in a protection list is promoted", async () => {
@@ -530,6 +533,29 @@ describe("CP-ctx-087 T-11 — the copy guard also refuses edited placeholders", 
         assert.equal(f.state.stagedOps.length, 1)
     })
 
+    it("T-11b: a substantive bracket and a placeholder line followed by a synthesis stage through real compress and extract-distill", async () => {
+        const cp = "[this text is a placeholder stub; this call's summary was applied as block b1]"
+        const values = [
+            "[this text is a placeholder stub; the CI run failed on the lockfile and the retry passed]",
+            `${cp}\nThe range established the producer's identity and its limits.`,
+        ]
+        for (const value of values) {
+            const c = cp077Fixture()
+            const queued = String(await appendCompress(c, "cmp-confusable", { startId: c.ref("R1"), endId: c.ref("R1"), summary: value }))
+            assert.match(queued, /^Queued compress for message range /, queued)
+            assert.equal(c.state.stagedOps.length, 1, "the compress staged")
+            const d = productionFixture()
+            d.ready()
+            await d.own("body-author")
+            const target = d.outputRef("keepAA")
+            const result = String(await createDistillTool(d.context).execute({ targets: [{ id: target, distillation: value }] } as any,
+                d.callContext("body-author", "distill-call")))
+            assert.match(result, /^Queued extract-distill for 1 target\(s\):/, result)
+            assert.ok(!result.includes("Failed:"), result)
+            assert.equal(d.state.stagedOps.length, 1, "the extract-distill staged")
+        }
+    })
+
     it("T-11c: the four exact forms, old and new, with surrounding whitespace, stay refused", () => {
         for (const value of [
             "  [this text is a placeholder stub; this call's summary was applied as block b9]\n",
@@ -578,5 +604,35 @@ describe("CP-ctx-087 T-12 — the copy refusals and the compress suffix", () => 
         // compress-utils.ts: three misplaced-field refusals, the copy refusal, the hidden-only interval,
         // the combined-issues frame, and the frame's docblock.
         assert.equal(utils.split(SUFFIX).length - 1, 7)
+        // Per site: each refusal's own literal carries the suffix after its causes. Every one of these literals is
+        // on one line, so the next suffix after the site's opening must follow on that line, outside any comment,
+        // with no other refusal (`throw`) in between.
+        const site = (name: string, source: string, opening: string) => {
+            const at = source.indexOf(opening)
+            assert.ok(at >= 0 && source.indexOf(opening, at + 1) < 0, `${name}: one site opens with ${opening}`)
+            const end = source.indexOf(SUFFIX, at)
+            const between = end > at ? source.slice(at, end) : "\n"
+            assert.ok(!/\n|\/\//.test(between), `${name}: ${opening} carries the suffix in its own literal`)
+            assert.ok(!/\bthrow\b|new Error\(/.test(between), `${name}: no other refusal between ${opening} and its suffix`)
+        }
+        for (const opening of [
+            "Compress failed: the range covers the instruction you are currently executing",
+            "Nothing to compress in range \u2014 every message and tool output is retained",
+            "is not a compressed-block ID. Use the canonical form",
+            "is not eligible for management. Make it eligible",
+            "is already targeted by a queued",
+            "Compress failed: this would only re-wrap",
+        ]) site("compress.ts", compress, opening)
+        for (const opening of [
+            "Compress failed: `content.replace` and `content.preserve` are misplaced",
+            "Compress failed: `content.replace` is misplaced",
+            "Compress failed: `content.preserve` is misplaced",
+            "Compress failed: `content.summary` holds an applied-call placeholder",
+            "so the range holds nothing to compress",
+            'throwCombinedIssues(issues, { prefix: "Compress failed:", suffix:',
+        ]) site("compress-utils.ts", utils, opening)
+        // The empty-range step-hold form inserts its sentence after the causes and keeps the literal's suffix.
+        assert.ok(compress.includes(`retained by compress protection, user-message protection, a file-pattern or step hold, or \`preserve\`. ${SUFFIX}`))
+        assert.ok(compress.includes("and promotion does not lift it.${refusal.slice(causesEnd)}`"))
     })
 })

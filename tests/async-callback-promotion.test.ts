@@ -1203,12 +1203,11 @@ describe("CP-040 4.4 - callback delivery age", () => {
         const r: any = await handlePromote(cmdCtx(state, makeConfig(), messages, [callbackRef]))
         assert.match(r.message, /clears on its own/)
         assert.doesNotMatch(r.message, /exposes no promotable region/)
-        // CP-ctx-087 C10 (T-10a): the region form, exactly; "no action needed" is gone.
-        assert.ok(
-            r.message.includes(
-                "was delivered too recently to manage (0 steps ago). Step protection clears on its own, and promotion does not lift it.",
-            ),
+        // CP-ctx-087 C10 (T-10a): the region form, exactly - the complete result, its ref and region prefix
+        // included; "no action needed" is gone.
+        assert.equal(
             r.message,
+            `Not promoted:\n${callbackRef}: its task_result region was delivered too recently to manage (0 steps ago). Step protection clears on its own, and promotion does not lift it.`,
         )
         assert.doesNotMatch(r.message, /no action needed/)
     })

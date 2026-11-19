@@ -145,9 +145,10 @@ export function certifiedClosureAgentText(
     // L10e split this text by whether there is a target to NAME. Naming one is not enough: the
     // move offered has to be one the agent can actually make. For an output whose message has
     // left the conversation — compressed away by an earlier block, or behind a host compaction —
-    // `preserve` is not merely unhelpful, compress REJECTS it: `parentIsSelectedAndCurrent`
-    // (`compress.ts:255`) requires the parent to be in the model view, so the agent would spend a
-    // management step to be told `preserve ref <ref>: not found`. That is precisely the failure
+    // `preserve` is not merely unhelpful, compress REJECTS it: its parent gate (`parentGate` in
+    // `compress.ts`) requires the parent to be in the model view, so the agent would spend a
+    // management step to be told `preserve ref <ref>: its message is not available in the current
+    // conversation context` (CP-ctx-087 C1). That is precisely the failure
     // L10e removed in the other direction ("telling an agent to retry something that cannot
     // succeed is worse than saying nothing").
     //

@@ -401,6 +401,15 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
         const alreadyActive = createSessionState()
         setReading(alreadyActive)
         alreadyActive.contextAwareness.managementPhaseActive = true
+        // Non-default sentinels, so an accidental clear or rewrite is visible (a default compared
+        // with a default would not be).
+        alreadyActive.sessionId = "ses_cp087_noop"
+        alreadyActive.phaseReason = "capacity-threshold"
+        alreadyActive.initControlRecord = {
+            invoker: { kind: "tool-call", messageId: "msg_sentinel", partId: "prt_sentinel", callId: "call_sentinel" },
+            preCommandInitManagementUsedThisEpoch: false,
+            checkpointEpoch: 7,
+        }
         const before = JSON.stringify({
             used: alreadyActive.initManagementUsedThisEpoch,
             reason: alreadyActive.phaseReason,

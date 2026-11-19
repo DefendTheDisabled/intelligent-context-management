@@ -110,6 +110,17 @@
         "expect": "killed"
     },
     {
+        "id": "CP087-M10b-noop-persists",
+        "file": "lib/commands/init-management.ts",
+        "from": "        logger.info(\"init-management no-op — management phase already open\")\n        return { success: true, message }",
+        "to": "        logger.info(\"init-management no-op — management phase already open\")\n        await ctx.persistCandidate(snapshotPersistedSessionState(state))\n        return { success: true, message }",
+        "tests": [
+            "tests/cli-gating.test.ts"
+        ],
+        "pattern": "CP-ctx-087 C8",
+        "expect": "killed"
+    },
+    {
         "id": "CP087-M11-noop-fails",
         "file": "lib/commands/init-management.ts",
         "from": "        logger.info(\"init-management no-op — management phase already open\")\n        return { success: true, message }",
@@ -180,6 +191,17 @@
         "file": "lib/tools/compress.ts",
         "from": "and re-queue. This call staged nothing and did not change your queue.`",
         "to": "and re-queue. No changes applied.`",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-12b",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M23b-suffix-moved-out",
+        "file": "lib/tools/compress.ts",
+        "from": "Use the canonical form, e.g. b3. This call staged nothing and did not change your queue.`,",
+        "to": "Use the canonical form, e.g. b3.`, // This call staged nothing and did not change your queue.",
         "tests": [
             "tests/cp087-refusal-accuracy.test.ts"
         ],

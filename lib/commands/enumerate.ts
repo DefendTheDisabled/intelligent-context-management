@@ -450,9 +450,11 @@ export const unresolvedMessageRef = (ref: string): string =>
  * CP-ctx-087 C3 — appended to `enumerate unavailable (no observation captured yet)`. The spine is
  * recorded while a model request is processed with the phase open and a staging tool enabled
  * (`host/v2/driver-services.ts`); a deferred capture runs after the request has gone, hence
- * "processing". All of one batch's tool calls run before the next model request, so a retry in the
- * same batch fails the same way. Conditional: an agent with every staging tool disabled never
- * gets a record, and the phase can close before the next request is processed.
+ * "processing". All of one batch's tool calls run before the next model request, and a shell retry
+ * does not itself cause a capture; within the batch, only a sibling management tool call can
+ * complete a deferred capture (`host/v2/request-driver.ts`, `beforeTool`). Conditional: an agent
+ * with every staging tool disabled never gets a record, and the phase can close before the next
+ * request is processed.
  */
 export const NO_OBSERVATION_GUIDANCE =
     "ICM records the messages that enumerate reads only while processing a model request with a management phase open and extract-distill, compress or prune enabled for you. Calls in one batch all run before the next model request, so if the phase stays open and one of those tools is enabled for you, run enumerate again in your next batch of tool calls."
