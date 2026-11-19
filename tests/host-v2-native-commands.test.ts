@@ -161,11 +161,10 @@ async function harness(
     let first = true
     /** CP-ctx-086: Core projects the invoker's end (row, owner and phase stay as they are). */
     const finish = () => {
-        const row = core.drive.snapshot().rows.find((item: any) => item.message.id === mid)!
-        Object.assign(
-            row.message,
-            decodeRow(options.session ? shellInput("completed") : toolInput(options.name ?? "shell", "completed")),
-        )
+        const row: any = core.drive.snapshot().rows.find((item: any) => item.message.id === mid)!
+        // A new message object, as a fresh read from storage would return: a body read taken
+        // before this keeps its own (running) object, so stale-snapshot use stays detectable.
+        row.message = decodeRow(options.session ? shellInput("completed") : toolInput(options.name ?? "shell", "completed"))
     }
     let viewed = false
     const context: ContextDomain = {

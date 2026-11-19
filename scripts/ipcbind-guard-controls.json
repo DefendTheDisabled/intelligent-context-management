@@ -1,0 +1,101 @@
+[
+  {
+    "id": "IPCBIND-equality-dropped-for-reads",
+    "file": "lib/ipc-server.ts",
+    "from": "                    requested.sessionId !== source.sessionID ||",
+    "to": "                    (AUTHORITY_COMMANDS.has(requested.command) && requested.sessionId !== source.sessionID) ||",
+    "tests": ["tests/ipc-session-binding.test.ts"],
+    "pattern": "each of the six session commands naming another session",
+    "expect": "killed"
+  },
+  {
+    "id": "IPCBIND-equality-dropped-for-authority",
+    "file": "lib/ipc-server.ts",
+    "from": "                    requested.sessionId !== source.sessionID ||",
+    "to": "                    (!AUTHORITY_COMMANDS.has(requested.command) && requested.sessionId !== source.sessionID) ||",
+    "tests": ["tests/ipc-session-binding.test.ts"],
+    "pattern": "each of the six session commands naming another session",
+    "expect": "killed"
+  },
+  {
+    "id": "IPCBIND-identity-from-body",
+    "file": "lib/ipc-server.ts",
+    "from": "                    messageID: source.messageID,",
+    "to": "                    messageID: requested.messageID,",
+    "tests": ["tests/ipc-session-binding.test.ts"],
+    "pattern": "omitted identity fields are filled from the credential",
+    "expect": "killed"
+  },
+  {
+    "id": "IPCBIND-mac-comparison-skipped",
+    "file": "lib/ipc-credential.ts",
+    "from": "            if (!timingSafeEqual(presented, sign(body))) return undefined",
+    "to": "            if (false) return undefined",
+    "tests": ["tests/ipc-session-binding.test.ts"],
+    "pattern": "round-trips tool and ! sources",
+    "expect": "killed"
+  },
+  {
+    "id": "IPCBIND-log-sweep-unverified",
+    "file": "lib/ipc-server.ts",
+    "from": "                if (!source) {",
+    "to": "                if (!source && !(await request.clone().text()).includes(\"log-sweep\")) {",
+    "tests": ["tests/ipc-session-binding.test.ts"],
+    "pattern": "missing, malformed, foreign and bare-UUID credentials get 401",
+    "expect": "killed"
+  },
+  {
+    "id": "IPCBIND-confirmLive-dropped",
+    "file": "lib/ipc-server.ts",
+    "from": "                            await nativeAuthority!.confirmLive()",
+    "to": "                            void 0",
+    "tests": ["tests/ipc-session-binding.test.ts"],
+    "pattern": "an invoker that finishes while the command waits for the lane",
+    "expect": "killed"
+  },
+  {
+    "id": "IPCBIND-tool-liveness-dropped",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "        if (call.state.status !== \"running\" || call.time.completed !== undefined)",
+    "to": "        if (false)",
+    "tests": ["tests/host-v2-native-commands.test.ts"],
+    "pattern": "CP-ctx-086 liveness: each conjunct on each source",
+    "expect": "killed"
+  },
+  {
+    "id": "IPCBIND-bang-liveness-dropped",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "            if (row.status !== \"running\" || row.time.completed !== undefined) throw new Error(FINISHED_INVOKER_MESSAGE)",
+    "to": "            if (false) throw new Error(FINISHED_INVOKER_MESSAGE)",
+    "tests": ["tests/host-v2-native-commands.test.ts"],
+    "pattern": "CP-ctx-086 liveness: each conjunct on each source",
+    "expect": "killed"
+  },
+  {
+    "id": "IPCBIND-executed-exclusion-dropped",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "            matches[0].item.executed",
+    "to": "            false",
+    "tests": ["tests/host-v2-native-commands.test.ts"],
+    "pattern": "CP-ctx-086 liveness: each conjunct on each source",
+    "expect": "killed"
+  },
+  {
+    "id": "IPCBIND-liveness-on-arrival-snapshot",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "        const fresh = await context.bodies(id, [payload.messageID as SessionMessage.ID], { presented: false })",
+    "to": "        const fresh = rows",
+    "tests": ["tests/host-v2-native-commands.test.ts"],
+    "pattern": "fresh read after the view awaits",
+    "expect": "killed"
+  },
+  {
+    "id": "IPCBIND-durable-reproof-liveness-dropped",
+    "file": "lib/host/v2/command-services.ts",
+    "from": "        if (call.state.status !== \"running\" || call.time.completed !== undefined)",
+    "to": "        if (expected === undefined && (call.state.status !== \"running\" || call.time.completed !== undefined))",
+    "tests": ["tests/host-v2-native-commands.test.ts"],
+    "pattern": "an invoker that finished before compose or before the rebase",
+    "expect": "killed"
+  }
+]
