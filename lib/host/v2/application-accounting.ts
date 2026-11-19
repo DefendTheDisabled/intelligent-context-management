@@ -80,7 +80,8 @@ export function renderApplicationViews(
                 else if (strip && part.type === "text") {
                     const text = stripIcmMessageIdTags(part.text)
                     if (text !== part.text) next = { ...part, text }
-                } else if (strip && part.type === "tool" && part.state.status === "completed") {
+                } else if (strip && part.type === "tool" && (part as any).metadata?.providerExecuted !== true && part.state.status === "completed") {
+                    // Core never strips a provider-executed result (present.ts), so neither does this basis (C13 review #3).
                     const output = stripIcmMessageIdTags(part.state.output)
                     if (output !== part.state.output) next = { ...part, state: { ...part.state, output } }
                 } else if (strip && part.type === "tool" && (part as any).metadata?.providerExecuted !== true &&
@@ -221,6 +222,34 @@ export async function applicationBasisAt(basis: PolicyBasis, revision: number, h
     return { ...basis, view, history, policyGraph }
 }
 
+/** CP-ctx-087 C13 review #1: an application dropped this row's label carrier but kept the row. Core plans the
+ * row's one label on the row as it is after the application (CP-ocp-097 17.44, labels.ts plan), so the label
+ * moves rather than leaving the request: the last tool when it is local, else the last local terminal tool
+ * (completed or error); none while a local tool is unfinished; a trailing label when no tool can carry it. It is
+ * placed once, so its tokens are never credited as removed. A trailing placement is also used where the row's
+ * failed-empty state cannot be read here: it withholds removal credit rather than claiming it. */
+function placeRowLabel(message: WithParts, suffix: string): void {
+    const hosted = (part: any) => part.metadata?.providerExecuted === true
+    const tools = message.parts.filter((part) => part.type === "tool") as any[]
+    const last = tools.at(-1)
+    const local = !last ? undefined : hosted(last)
+        ? tools.findLast((part) => !hosted(part) && (part.state.status === "completed" || part.state.status === "error"))
+        : last
+    if (local) {
+        if (local.state.status === "error" && typeof local.state.error === "string") {
+            if (!local.state.error.endsWith(suffix)) local.state.error += suffix
+        } else if (local.state.status === "completed" && typeof local.state.output === "string") {
+            if (!local.state.output.endsWith(suffix)) local.state.output += suffix
+        }
+        return
+    }
+    if (tools.some((part) => !hosted(part))) return
+    const text = message.parts.findLast((part) => part.type === "text") as any
+    if (text) { if (!text.text.endsWith(suffix)) text.text += suffix; return }
+    message.parts.push({ id: `${message.info.id}#icm-row-label`, sessionID: message.info.sessionID, messageID: message.info.id,
+        type: "text", text: suffix } as any)
+}
+
 /** Apply only the ICM counterfactual to the original final request adapter. This
  * retains each surviving candidate's genuine address/canonical coordinates and
  * hook additions. It is not a second Core render or a prediction of co-tenants. */
@@ -238,10 +267,17 @@ export function applicationCountingView(frame: AccountingRequestData | undefined
         message.host = previous.host
         const priorParts = new Map(previous.parts.map((part) => [part.id, part]))
         const afterParts = new Map(successor.parts.map((part) => [part.id, part]))
+        let carried: string | undefined
         message.parts = message.parts.flatMap((part) => {
             const previous = priorParts.get(part.id), successor = afterParts.get(part.id)
             if (!previous) return [part]
-            if (!successor) return []
+            if (!successor) {
+                // CP-ctx-087 C13 review #1: Core plans the row's label after the application, so a dropped
+                // carrier's label moves to the row's next carrier rather than leaving the request.
+                const suffix = part.type === "tool" ? (part as any).state?.metadata?.icmFloorSuffix : (part as any).metadata?.icmFloorSuffix
+                if (typeof suffix === "string" && suffix) carried = suffix
+                return []
+            }
             if (!force && JSON.stringify(previous) === JSON.stringify(successor)) return [part]
             const result = structuredClone(successor) as any
             const suffix = (part as any).state?.metadata?.icmFloorSuffix
@@ -262,6 +298,7 @@ export function applicationCountingView(frame: AccountingRequestData | undefined
             }
             return [result]
         })
+        if (carried) placeRowLabel(message, carried)
         return [message]
     })
     for (const [index, message] of after.entries()) {

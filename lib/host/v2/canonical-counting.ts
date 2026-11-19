@@ -20,8 +20,9 @@ export interface CountingView {
 }
 const zero = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
 const tool = (part: any): boolean => part.type === "tool-call" || part.type === "tool-result"
-export function labelSuffix(text: string, template?: LabelTemplate | null, previous = false): string {
-    if (!template || (!template.emit && !previous) || !text.endsWith(template.close)) return ""
+export function labelSuffix(text: unknown, template?: LabelTemplate | null, previous = false): string {
+    // Total over unknown input: a canonical error value may carry a non-string diagnostic (C13 review #2).
+    if (typeof text !== "string" || !template || (!template.emit && !previous) || !text.endsWith(template.close)) return ""
     const start = text.lastIndexOf(template.separator + template.open)
     if (start < 0) return ""
     const value = text.slice(start + template.separator.length + template.open.length, -template.close.length)
@@ -169,7 +170,8 @@ export function canonicalCountingView(
                     // CP-ctx-087 C13: Core labels a local errored result inside error.message (CP-ocp-097 17.44).
                     // Recorded for application valuation only: an error result stays non-addressable below,
                     // so the floor never withholds errored content (R-35).
-                    else if (mapped.state.status === "error" && value.providerExecuted !== true) mapped.state.metadata = {
+                    // Only a string message carries Core's label (identity.ts declines other payloads; C13 review #2).
+                    else if (mapped.state.status === "error" && value.providerExecuted !== true && typeof mapped.state.error === "string") mapped.state.metadata = {
                         ...mapped.state.metadata, icmFloorSuffix: labelSuffix(mapped.state.error, options.template),
                     }
                     if (!pair) message.parts.push(mapped)

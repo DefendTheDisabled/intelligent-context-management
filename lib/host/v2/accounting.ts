@@ -617,8 +617,8 @@ export function createIcmV2Accounting(options: {
                 // appending the label to its error.message; a provider-executed error is never labelled.
                 const text = part.type === "text" ? part.text
                     : part.type === "tool" && part.state.status === "completed" ? part.state.output
-                    : part.type === "tool" && part.state.status === "error" && (part as any).metadata?.providerExecuted !== true
-                        ? (part.state.error ?? "")
+                    : part.type === "tool" && part.state.status === "error" && (part as any).metadata?.providerExecuted !== true &&
+                        typeof part.state.error === "string" ? part.state.error
                     : ""
                 // A late emit-off/width change cannot erase a label already in
                 // this request. R's text label was never in its measured output.

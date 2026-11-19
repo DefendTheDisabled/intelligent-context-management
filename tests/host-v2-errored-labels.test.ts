@@ -155,10 +155,10 @@ test("C13 residual clears at a fresh reading: the label is inside the reading, n
 })
 
 // ---- F2-F4 on the counting and application views (Appendix A.2 shapes) ----
-function errorView(hostedError = false) {
+function errorView(hostedError = false, name = "edit") {
     const a1: any = { role: "assistant", id: "msg_err", content: [{ type: "text", text: "try" },
-        { type: "tool-call", id: "call_err", name: "edit", input: { path: "a.ts" }, ...(hostedError ? { providerExecuted: true } : {}) }] }
-    const t1: any = { role: "tool", content: [{ type: "tool-result", id: "call_err", name: "edit", ...(hostedError ? { providerExecuted: true } : {}),
+        { type: "tool-call", id: "call_err", name, input: { path: "a.ts" }, ...(hostedError ? { providerExecuted: true } : {}) }] }
+    const t1: any = { role: "tool", content: [{ type: "tool-result", id: "call_err", name, ...(hostedError ? { providerExecuted: true } : {}),
         result: { type: "error", value: { error: { type: "tool.execution", message: "edit failed" + ERR }, content: [] } } }] }
     const a2: any = { role: "assistant", id: "msg_ok", content: [{ type: "tool-call", id: "call_ok", name: "read", input: { path: "b.ts" } }] }
     const t2: any = { role: "tool", content: [{ type: "tool-result", id: "call_ok", name: "read", result: { type: "text", value: "out" + OK } }] }
@@ -180,9 +180,10 @@ test("C13 T2 (F2): a local errored result records its label suffix; errors stay 
 })
 
 test("C13 T3 (F3): a changed errored call keeps Core's label in valuation; only the input change counts", () => {
-    const view = errorView(), frame: any = { view }
+    // A read error: its prune scrubs the input and keeps the error (an edit/write prune drops the item; review #1 below).
+    const view = errorView(false, "read"), frame: any = { view }
     const model = (scrubbed: boolean) => [
-        { info: info("msg_err"), parts: [{ id: "msg_err#1", type: "tool", callID: "call_err", tool: "edit",
+        { info: info("msg_err"), parts: [{ id: "msg_err#1", type: "tool", callID: "call_err", tool: "read",
             state: { status: "error", input: scrubbed ? { path: "[input removed due to failed tool call]" } : { path: "a.ts" },
                 error: "edit failed", metadata: { icmErrorContent: "", icmErrorAttachments: [] } } }] },
         { info: info("msg_ok"), parts: [{ id: "msg_ok#0", type: "tool", callID: "call_ok", tool: "read",
@@ -199,7 +200,7 @@ test("C13 T3 (F3): a changed errored call keeps Core's label in valuation; only 
     assert.equal(chars(before) - chars(after), inputDelta, "characters removed are the input change only, never the label")
 })
 
-test("C13 T4 (F4): echo stripping mirrors Core: local error.message stripped, hosted error and output kept", () => {
+test("C13 T4 (F4): echo stripping mirrors Core: local error.message stripped, hosted error kept, local output stripped", () => {
     const raw: any[] = [{ info: info("msg_echo"), parts: [
         { id: "msg_echo#0", type: "tool", callID: "call_local", tool: "shell", state: { status: "error", input: {}, error: "boom" + ECHO, metadata: {} } },
         { id: "msg_echo#1", type: "tool", callID: "call_hosted", tool: "search", metadata: { providerExecuted: true },
@@ -327,4 +328,252 @@ test("C13 hosted and mixed: C0 never labels a provider-executed error; [complete
     const labels = plan([mixed], ordinals([mixed]), t as any) as any[]
     assert.deepEqual(labels.map((label) => [label.kind, label.callID, label.format]), [["tool", "c2", "error"]],
         "the label moves from the completed tool to the later local error (the one label-move class)")
+})
+
+// ---- Code review 2026-11-19T08-23 (#1 a dropped carrier's label moves; #2 non-string diagnostics; #3 hosted output; #4 transition) ----
+const viewChars = (v: any) => v.messages.reduce((n: number, m: any) => n + collectMessageContents(m).join("").length, 0)
+const occurrences = (v: any, needle: string) => v.messages.flatMap((m: any) => collectMessageContents(m)).join("").split(needle).length - 1
+const coreRow = (content: any[], text?: string) => ({ seq: 1, message: { id: "msg_mix", type: "assistant", agent: "build", model,
+    finish: "tool-calls", content: [...(text ? [{ type: "text", text }] : []), ...content], time: { created: 100, completed: 101 } } } as any)
+const coreRead = { type: "tool", id: "call_ok", name: "read", state: { status: "completed", input: {}, content: [{ type: "text", text: "out" }] }, time: { created: 1, completed: 2 } }
+const coreEdit = { type: "tool", id: "call_err", name: "edit", state: { status: "error", input: {}, error: { type: "tool.execution", message: "edit failed" } }, time: { created: 1, completed: 2 } }
+const coreSearch = { type: "tool", id: "call_host", name: "web_search", executed: true, state: { status: "error", input: {}, error: { type: "provider", message: "search failed" } }, time: { created: 1, completed: 2 } }
+const carriers = (content: any[], text?: string) => {
+    const row = coreRow(content, text)
+    return (plan([row], ordinals([row]), { ...template, emit: true } as any) as any[]).map((label) => label.kind === "tool" ? label.callID : label.kind)
+}
+/** One canonical row [local completed read, local errored edit, hosted errored search], one result per tool message
+ * (items 0-2). Core labels the edit: the last local terminal tool before a hosted final tool. */
+function mixedView() {
+    const a: any = { role: "assistant", id: "msg_mix", content: [
+        { type: "tool-call", id: "call_ok", name: "read", input: { path: "b.ts" } },
+        { type: "tool-call", id: "call_err", name: "edit", input: { path: "a.ts" } },
+        { type: "tool-call", id: "call_host", name: "web_search", input: { q: "x" }, providerExecuted: true }] }
+    const ok: any = { role: "tool", content: [{ type: "tool-result", id: "call_ok", name: "read", result: { type: "text", value: "out" } }] }
+    const err: any = { role: "tool", content: [{ type: "tool-result", id: "call_err", name: "edit",
+        result: { type: "error", value: { error: { type: "tool.execution", message: "edit failed" + ERR }, content: [] } } }] }
+    const host: any = { role: "tool", content: [{ type: "tool-result", id: "call_host", name: "web_search", providerExecuted: true,
+        result: { type: "error", value: { error: { type: "provider", message: "search failed" }, content: [] } } }] }
+    const sources = new Map<any, any>([[a, { row: "msg_mix" }], [ok, { row: "msg_mix", item: 0 }], [err, { row: "msg_mix", item: 1 }], [host, { row: "msg_mix", item: 2 }]])
+    return canonicalCountingView({ messages: [a, ok, err, host] } as any, undefined, policyAnchor, sources as any, { sessionID: "ses_c13", template })
+}
+const mixedRow = (keep: readonly string[]) => [{ info: info("msg_mix"), parts: [
+    { id: "msg_mix#0", type: "tool", callID: "call_ok", tool: "read", state: { status: "completed", input: { path: "b.ts" }, output: "out", title: "", attachments: [] } },
+    { id: "msg_mix#1", type: "tool", callID: "call_err", tool: "edit", state: { status: "error", input: { path: "a.ts" }, error: "edit failed",
+        metadata: { icmErrorContent: "", icmErrorAttachments: [] } } },
+    { id: "msg_mix#2", type: "tool", callID: "call_host", tool: "web_search", metadata: { providerExecuted: true },
+        state: { status: "error", input: { q: "x" }, error: "search failed", metadata: { icmErrorContent: "", icmErrorAttachments: [] } } },
+].filter((part) => keep.includes(part.callID)) }] as any[]
+
+test("C13 review #1: a dropped label carrier's label moves to the row's successor (Core's rule) and is never credited", () => {
+    // Independent render: Core's own planner on the row before and after the drop.
+    assert.deepEqual(carriers([coreRead, coreEdit, coreSearch]), ["call_err"], "PREMISE: Core labels the edit before the drop")
+    assert.deepEqual(carriers([coreRead, coreSearch]), ["call_ok"], "PREMISE: Core moves the label to the read after the drop")
+    const frame: any = { view: mixedView() }, all = ["call_ok", "call_err", "call_host"]
+    const before = applicationCountingView(frame, mixedRow(all), mixedRow(all), false)
+    assert.ok(String(partOf(before, "call_err").state.error).endsWith(ERR), "PREMISE: the frame carries the label on the edit")
+    const edit = viewChars({ messages: [{ info: info("msg_mix"), parts: [partOf(before, "call_err")] }] })
+    for (const force of [false, true]) {
+        const after = applicationCountingView(frame, mixedRow(all), mixedRow(["call_ok", "call_host"]), force)
+        assert.ok(String(partOf(after, "call_ok").state.output).endsWith(ERR), `the read carries the moved label (force=${force})`)
+        assert.equal(occurrences(after, ERR), 1, "placed exactly once")
+        assert.ok(!String(partOf(after, "call_host").state.error).includes(ERR), "never on the hosted error")
+        assert.equal(viewChars(before) - viewChars(after), edit - ERR.length, "the edit's own content is removed; its label is not")
+    }
+    // Confusable control: omitting the whole row really removes its label.
+    const omitted = applicationCountingView(frame, mixedRow(all), [], false)
+    assert.equal(occurrences(omitted, ERR), 0, "control: a removed row takes its label with it")
+})
+
+test("C13 review #1: a row left with no tool keeps its label as trailing text (Core's no-tool rule)", () => {
+    assert.deepEqual(carriers([coreEdit], "try"), ["call_err"], "PREMISE: Core labels the errored edit")
+    assert.deepEqual(carriers([], "try"), ["trailing"], "PREMISE: with no tool left, Core labels the row's text")
+    const frame: any = { view: errorView() }
+    const ok = { info: info("msg_ok"), parts: [{ id: "msg_ok#0", type: "tool", callID: "call_ok", tool: "read",
+        state: { status: "completed", input: { path: "b.ts" }, output: "out", title: "", attachments: [] } }] }
+    const err = { info: info("msg_err"), parts: [{ id: "msg_err#1", type: "tool", callID: "call_err", tool: "edit",
+        state: { status: "error", input: { path: "a.ts" }, error: "edit failed", metadata: { icmErrorContent: "", icmErrorAttachments: [] } } }] }
+    const after = applicationCountingView(frame, [err, ok] as any, [{ ...err, parts: [] }, ok] as any, false)
+    const row = after.messages.find((message: any) => message.info.id === "msg_err")!
+    assert.ok(!row.parts.some((part: any) => part.type === "tool"), "PREMISE: the edit was dropped")
+    assert.ok(String((row.parts.findLast((part: any) => part.type === "text") as any)?.text).endsWith(ERR), "the label stays on the row as trailing text")
+    assert.equal(occurrences(after, ERR), 1, "placed exactly once")
+})
+
+/** A real prune of a failed EDIT (dropItem) through the A3 fixture: in the moving arm Core's label sits on the edit and
+ * moves to the read; in the fixed arm it sits on the read throughout. The same content is removed in both. */
+async function droppedEdit(order: "moving" | "fixed") {
+    const h = await createA3Fixture({ carrier: "allow", initialTotal: 18200, captureWaitMs: 40 })
+    try {
+        h.window(20000)
+        const read = tool("call_ok", "control output"), edit = errored("call_err", "edit failed: oldString not found"),
+            search = errored("call_host", "provider search failed", "web_search", true)
+        h.append({ id: "msg_mix", type: "assistant", agent: "build", model, finish: "tool-calls",
+            content: order === "moving" ? [read, edit, search] : [edit, read, search], time: { created: now(h), completed: now(h) + 1 } })
+        const step = await h.prepare("msg_entry")
+        assert.equal(h.state().contextAwareness.managementPhaseActive, true, "PREMISE: capacity management entered")
+        const label = step.labels.find((entry: any) => entry.messageID === "msg_mix") as any
+        assert.equal(label?.callID, order === "moving" ? "call_err" : "call_ok", "PREMISE: Core's carrier before the drop")
+        const ref = `${label.text.trim().slice(template.open.length, -template.close.length)}-err`
+        const args = { ids: [ref] }
+        await h.complete("msg_entry", undefined, [tool("call_prune_err", "staging", "prune", args)])
+        await h.runtime.driver.beforeTool(h.sid)
+        const { createPruneTool } = await import("../lib/tools/prune")
+        const staged = String(await createPruneTool(h.toolContext).execute(args, h.invocation("msg_entry", "call_prune_err")))
+        assert.match(staged, /^Queued prune/, `PREMISE: the prune of the failed edit was staged (${staged.split("\n")[0]})`)
+        const executed = String(await h.execute())
+        assert.match(executed, /^Executed/, `PREMISE: the queue applied (${executed.split("\n")[0]})`)
+        const after = await h.prepare("msg_after")
+        const parts = after.request.messages.flatMap((message: any) => message.content)
+        assert.ok(!parts.some((part: any) => part.id === "call_err"), "PREMISE: the failed edit was dropped from the request")
+        const read2 = parts.find((part: any) => part.type === "tool-result" && part.id === "call_ok")
+        assert.ok(String(read2?.result?.value).endsWith(label.text), "PREMISE: real Core places the row label on the read after the drop")
+        const applied = [...(h.entry().accounting?.commits?.values() ?? [])].filter((commit: any) => commit.delta).at(-1) as any
+        return { delta: applied?.delta?.total as number }
+    } finally { await h.close() }
+}
+
+test("C13 review #1 (explicit execute): dropping a failed edit that carried the row label is valued like one that did not", async () => {
+    // Tier zero values its queue through the same applicationCountingView (accounting.ts value(), floor = true).
+    const moving = await droppedEdit("moving"), fixed = await droppedEdit("fixed")
+    assert.ok(Number.isFinite(moving.delta) && Number.isFinite(fixed.delta), "PREMISE: both applications recorded a valuation")
+    assert.equal(moving.delta, fixed.delta, "the moved label is not credited as removed")
+})
+
+test("C13 review #2: a non-string error diagnostic is counted, never read as a label carrier", () => {
+    const a: any = { role: "assistant", id: "msg_num", content: [{ type: "tool-call", id: "call_num", name: "edit", input: {} },
+        { type: "tool-call", id: "call_str", name: "edit", input: {} }] }
+    const n: any = { role: "tool", content: [{ type: "tool-result", id: "call_num", name: "edit", result: { type: "error", value: { error: { message: 42 }, content: [] } } }] }
+    const s: any = { role: "tool", content: [{ type: "tool-result", id: "call_str", name: "edit",
+        result: { type: "error", value: { error: { type: "tool.execution", message: "bad" + ERR }, content: [] } } }] }
+    // The generic result is hook-style: it has no source identity.
+    const sources = new Map<any, any>([[a, { row: "msg_num" }], [s, { row: "msg_num", item: 1 }]])
+    const view = canonicalCountingView({ messages: [a, n, s] } as any, undefined, policyAnchor, sources as any, { sessionID: "ses_c13", template })
+    assert.equal(partOf(view, "call_num").state.metadata?.icmFloorSuffix, undefined, "no suffix on the generic error")
+    assert.equal(partOf(view, "call_str").state.metadata?.icmFloorSuffix, ERR, "control: the string error carries its suffix")
+    const total = (() => { try { return labelSuffix(42, template) } catch { return "threw" } })()
+    assert.equal(total, "", "the suffix reader is total over unknown input")
+})
+
+/** Two errored rows before a reading, then a template change (T1's path, so their labels are growth); in the probe
+ * request one result is replaced by a hook-style error with a numeric diagnostic and no source identity. */
+async function numericDiagnostic(stripCarrier: boolean) {
+    const h = await createA3Fixture()
+    try {
+        h.append({ id: "msg_err", type: "assistant", agent: "build", model, finish: "tool-calls",
+            content: [errored("call_err", "edit failed: oldString not found")], time: { created: now(h), completed: now(h) + 1 } })
+        h.append({ id: "msg_num", type: "assistant", agent: "build", model, finish: "tool-calls",
+            content: [errored("call_num", "other edit failed")], time: { created: now(h), completed: now(h) + 1 } })
+        await h.prepare("msg_r2", 0)
+        await h.complete("msg_r2", 12000)
+        h.core.drive.reading({ assistantMessageID: "msg_r2" as any, tokens: usage(12000) })
+        await h.prepare("msg_r2b", 0)
+        const wider = { ...icmLabelTemplate(defaultConfig), minDigits: icmLabelTemplate(defaultConfig).minDigits + 2 }
+        assert.ok((await commitLabelTemplate(h.core.domain, h.sid, await h.core.domain.view(h.sid, { presented: false }), wider, h.entry() as any))?.ok, "template change committed")
+        const label = (h.core.drive.present({}, model).labels as any[]).find((entry) => entry.messageID === "msg_err")
+        let replaced = false, stripped = false
+        const step = await h.prepare("msg_probe", 0, { mutate: (request, sources) => {
+            request.messages = request.messages.map((message) => {
+                let generic = false, changed = false
+                const content = message.content.map((part: any) => {
+                    if (part.type !== "tool-result") return part
+                    if (part.id === "call_num") { generic = replaced = true
+                        return { ...part, result: { type: "error", value: { error: { message: 42 }, content: [] } } } }
+                    if (stripCarrier && part.id === "call_err" && part.result?.type === "error" && part.result.value.error.message.endsWith(label.text)) {
+                        changed = stripped = true
+                        return { ...part, result: { ...part.result, value: { ...part.result.value, error: { ...part.result.value.error,
+                            message: part.result.value.error.message.slice(0, -label.text.length) } } } }
+                    }
+                    return part
+                })
+                if (!generic && !changed) return message
+                const next = new AI.Message({ ...message, content } as any)
+                if (!generic) sources.set(next, sources.get(message))
+                return next
+            })
+        } })
+        const counted = tryCount(h.services.accounting.getFrame(h.sid)!.counter as any, label.text)
+        return { figure: step.projection?.figure, replaced, stripped, labelTokens: counted.ok ? counted.value : NaN }
+    } finally { await h.close() }
+}
+
+test("C13 review #2 (A3): a numeric diagnostic keeps projection working; the real carrier is still priced", async () => {
+    const all = await numericDiagnostic(false), bare = await numericDiagnostic(true)
+    assert.ok(all.replaced && bare.replaced && bare.stripped, "PREMISE: the generic result was injected (and the carrier label cut in the control)")
+    assert.ok(Number.isFinite(all.figure) && Number.isFinite(bare.figure), "projection stays finite")
+    assert.equal(all.figure - bare.figure, all.labelTokens, "the string carrier's label is priced once")
+})
+
+test("C13 review #3: raw application valuation keeps a provider-executed result's text; a local echo is stripped", async () => {
+    const { setup } = await import("./instruments/icm3-accounting-fixture")
+    const { readPolicyView } = await import("../lib/host/v2/policy-view")
+    const { renderApplicationViews } = await import("../lib/host/v2/application-accounting")
+    const { activeOrdinaryCounter } = await import("../lib/state/ordinary-accounting")
+    const { SESSION } = await import("../.c0/packages/core/test/acf/context/suite")
+    const silent: any = { debug() {}, info() {}, warn() {}, error() {} }
+    const hosted = { type: "tool", id: "call_host", name: "web_search", executed: true,
+        state: { status: "completed", input: {}, content: [{ type: "text", text: "hosted " + ECHO + " tail" }] }, time: { created: 100, completed: 101 } }
+    const t = await setup({}, "local " + ECHO + " tail", { path: "a" }, [hosted])
+    const read = await readPolicyView(t.fake.domain, SESSION, t.slot, t.config, silent)
+    const ordinary = activeOrdinaryCounter(t.slot.policy!)
+    const input: any = { basis: { ...read.basis, view: { ...read.basis.view, template } },
+        finished: { graph: read.basis.policyGraph.graph, regions: read.basis.policyGraph.regions, state: t.slot.ownerState },
+        counter: { kind: ordinary.profileId, count: (text: string) => ordinary.count(text), countBatch: (texts: string[]) => ordinary.countBatch(texts) },
+        effects: { representation: "bound-real", totalDelta: 0, preAnchorDelta: 0, postAnchorDelta: 0, credit: 0,
+            perIntentSummaryAfter: new Map(), perIntentSiblingDelta: new Map() }, beforeInputs: [], afterInputs: [] }
+    const before = renderApplicationViews(input, t.slot.policy!, t.config, silent).before
+    const parts = before.flatMap((message) => message.parts) as any[]
+    const local = parts.find((part) => part.callID === "call_body"), remote = parts.find((part) => part.callID === "call_host")
+    assert.equal(remote?.metadata?.providerExecuted, true, "PREMISE: the hosted part is mapped as provider-executed")
+    assert.ok(String(remote?.state?.output).includes(ECHO), "a provider-executed result keeps its text (Core never strips it)")
+    assert.ok(local && !String(local.state.output).includes(ECHO), "control: a local result's echo is stripped")
+})
+
+/** The accepted residual through the real path: the reading's request as the OLD Core rendered it (no label on the
+ * errored result) or as the new one does; the reading reports ICM's own full-view count of that actual request. */
+async function transition(oldBase: boolean) {
+    const h = await createA3Fixture()
+    try {
+        h.append({ id: "msg_err", type: "assistant", agent: "build", model, finish: "tool-calls",
+            content: [errored("call_err", "edit failed: oldString not found")], time: { created: now(h), completed: now(h) + 1 } })
+        let stripped = false
+        const r2 = await h.prepare("msg_r2", 0, { mutate: (request, sources) => {
+            if (!oldBase) return
+            request.messages = request.messages.map((message) => {
+                const content = message.content.map((part: any) => {
+                    if (part.type !== "tool-result" || part.id !== "call_err" || part.result?.type !== "error") return part
+                    const suffix = labelSuffix(part.result.value.error.message, template)
+                    if (!suffix) return part
+                    stripped = true
+                    return { ...part, result: { ...part.result, value: { ...part.result.value, error: { ...part.result.value.error,
+                        message: part.result.value.error.message.slice(0, -suffix.length) } } } }
+                })
+                if (content.every((part: any, index: number) => part === message.content[index])) return message
+                const next = new AI.Message({ ...message, content } as any); sources.set(next, sources.get(message)); return next
+            })
+        } })
+        const count = Math.round(r2.projection.figure)
+        await h.complete("msg_r2", count)
+        h.core.drive.reading({ assistantMessageID: "msg_r2" as any, tokens: usage(count) })
+        const next = await h.prepare("msg_next", 0)
+        const frame = h.services.accounting.getFrame(h.sid)!
+        const label = next.labels.find((entry: any) => entry.messageID === "msg_err") as any
+        const placed = next.request.messages.flatMap((message: any) => message.content).some((part: any) => part.type === "tool-result" &&
+            part.id === "call_err" && String(part.result?.value?.error?.message).endsWith(label?.text))
+        const counted = tryCount(frame.counter as any, label?.text ?? "")
+        return { count, figure: next.projection.figure, reading: frame.reading?.assistantMessageID, anchorIndex: frame.view.anchorIndex,
+            stripped, placed, labelTokens: counted.ok ? counted.value : NaN }
+    } finally { await h.close() }
+}
+
+test("C13 accepted residual, transition: an old base under-counts by exactly the label; a fresh base does not", async () => {
+    const old = await transition(true), fresh = await transition(false)
+    for (const arm of [old, fresh]) {
+        assert.equal(arm.reading, "msg_r2", "PREMISE: msg_r2's reading anchors the next request")
+        assert.ok(arm.anchorIndex >= 0, "PREMISE: anchored")
+        assert.ok(arm.placed, "PREMISE: the new Core labels the errored result in the next request")
+    }
+    assert.ok(old.stripped, "PREMISE: the old-base reading's request had no label on the errored result")
+    assert.equal(fresh.count - old.count, fresh.labelTokens, "PREMISE: the two readings' requests differ by exactly the label")
+    assert.equal(fresh.figure - old.figure, fresh.labelTokens, "the old base's deficit is exactly the label (the accepted residual)")
 })

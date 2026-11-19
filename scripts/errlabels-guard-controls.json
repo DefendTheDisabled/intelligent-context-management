@@ -2,8 +2,8 @@
   {
     "id": "ERRLABELS-F1-walk-ignores-error",
     "file": "lib/host/v2/accounting.ts",
-    "from": "                        ? (part.state.error ?? \"\")",
-    "to": "                        ? \"\"",
+    "from": "                        typeof part.state.error === \"string\" ? part.state.error",
+    "to": "                        false ? part.state.error",
     "tests": [
       "tests/host-v2-errored-labels.test.ts"
     ],
@@ -24,7 +24,7 @@
   {
     "id": "ERRLABELS-F2-no-error-suffix",
     "file": "lib/host/v2/canonical-counting.ts",
-    "from": "                    else if (mapped.state.status === \"error\" && value.providerExecuted !== true) mapped.state.metadata = {",
+    "from": "                    else if (mapped.state.status === \"error\" && value.providerExecuted !== true && typeof mapped.state.error === \"string\") mapped.state.metadata = {",
     "to": "                    else if (false) mapped.state.metadata = {",
     "tests": [
       "tests/host-v2-errored-labels.test.ts"
@@ -35,8 +35,8 @@
   {
     "id": "ERRLABELS-F2-hosted-suffix",
     "file": "lib/host/v2/canonical-counting.ts",
-    "from": "                    else if (mapped.state.status === \"error\" && value.providerExecuted !== true) mapped.state.metadata = {",
-    "to": "                    else if (mapped.state.status === \"error\") mapped.state.metadata = {",
+    "from": "                    else if (mapped.state.status === \"error\" && value.providerExecuted !== true && typeof mapped.state.error === \"string\") mapped.state.metadata = {",
+    "to": "                    else if (mapped.state.status === \"error\" && typeof mapped.state.error === \"string\") mapped.state.metadata = {",
     "tests": [
       "tests/host-v2-errored-labels.test.ts"
     ],
@@ -96,6 +96,83 @@
       "tests/host-v2-errored-labels.test.ts"
     ],
     "pattern": "echo stripping mirrors Core",
+    "expect": "killed"
+  },
+  {
+    "id": "REVIEW1-moved-label-not-placed",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "        if (carried) placeRowLabel(message, carried)",
+    "to": "        if (false) placeRowLabel(message, carried)",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "review #1",
+    "expect": "killed"
+  },
+  {
+    "id": "REVIEW1-dropped-carrier-not-captured",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "                if (typeof suffix === \"string\" && suffix) carried = suffix",
+    "to": "                if (false) carried = suffix",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "review #1",
+    "expect": "killed"
+  },
+  {
+    "id": "REVIEW1-hosted-final-taken-as-carrier",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "    const local = !last ? undefined : hosted(last)",
+    "to": "    const local = !last ? undefined : false",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "review #1",
+    "expect": "killed"
+  },
+  {
+    "id": "REVIEW1-trailing-label-not-placed",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "    if (text) { if (!text.text.endsWith(suffix)) text.text += suffix; return }",
+    "to": "    if (text) { return }",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "review #1",
+    "expect": "killed"
+  },
+  {
+    "id": "REVIEW2-f2-string-guard-dropped",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "                    else if (mapped.state.status === \"error\" && value.providerExecuted !== true && typeof mapped.state.error === \"string\") mapped.state.metadata = {",
+    "to": "                    else if (mapped.state.status === \"error\" && value.providerExecuted !== true) mapped.state.metadata = {",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "review #2",
+    "expect": "killed"
+  },
+  {
+    "id": "REVIEW2-suffix-reader-not-total",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "    if (typeof text !== \"string\" || !template || (!template.emit && !previous) || !text.endsWith(template.close)) return \"\"",
+    "to": "    if (!template || (!template.emit && !previous) || !(text as string).endsWith(template.close)) return \"\"",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "review #2",
+    "expect": "killed"
+  },
+  {
+    "id": "REVIEW3-hosted-completed-output-stripped",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "                } else if (strip && part.type === \"tool\" && (part as any).metadata?.providerExecuted !== true && part.state.status === \"completed\") {",
+    "to": "                } else if (strip && part.type === \"tool\" && part.state.status === \"completed\") {",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "review #3",
     "expect": "killed"
   }
 ]
