@@ -1,21 +1,21 @@
 # Installing the ICM 3.x packet on OpenCode v2 (acf-main-v2)
 
 Author: Partner-Opus 2026-11-09T12:33-06:00
-Edited by: Partner-Opus 2026-11-18T18:02-06:00 - CP-ctx-085 CANDIDATE packet (branch `agent/icm3-nextcut`, not ICM common): section 0's code-commit row names `32b85b55` and keeps production `19e342c1` in its own row; a row for the diagnostics opt-in; section 2's config-read sentence and a carry-over bullet. It changes no install step
+Edited by: Partner-Opus 2026-11-19T10:05-06:00 - CP-ctx-087 C13 CANDIDATE packet (branch `agent/icm3-errlabels`, not ICM common): section 0 names its code commit, production packet `10d2272a`, minimum Core `07c901eb81` (errored-tool labels) and the test-only C0 `7de7ae1b28`; rows for CP-ctx-085/086/087; section 0's pairing list and section 8's launcher pin follow the new minimum. It changes no install step
 
 For the v2 migration lead, who installs the packet (ISC 16692). Every claim cites its source. **`S`** below is this
 packet's ICM source commit: `sourceCommit` in the packet's `MANIFEST.json`. Other pins: Core acf-main-v2
-`011c55d8ae`; the v2 launcher `Artifacts_Agents/oc-migrations/v1-v2/launch/Start-OcV2.ps1` at opencode-pr `1c27feaf`;
+`07c901eb81`; the v2 launcher `Artifacts_Agents/oc-migrations/v1-v2/launch/Start-OcV2.ps1` at opencode-pr `1c27feaf`;
 ICM 2.x (v1) canonical `7e205dda`.
 
 ## 0. Version-sensitive facts (update these lines when the packet moves)
 
 | Fact | Value | Source |
 |---|---|---|
-| ICM code commit | **`32b85b55`** (CP-ctx-085 candidate branch `agent/icm3-nextcut` on ICM common `e88323e7`, full `32b85b55e4007ee84c80995f293d7a95c3034c2c`; a candidate for the Principal's deployment decision, not merged into common). The packet's source `S` is the commit directly above it, which changes only this file | `git log`; `MANIFEST.json` `sourceCommit` |
-| Production packet | **`19e342c1`** (packet source full `19e342c13b355e7ae2a3aa30d25d70d6c97d6423`; code commit `902aa847` directly below it). In production on the daily home since **2026-11-14 20:23 CST**. Its CP-ctx-084 field pass closed on day 1, 2026-11-15, and it was **merged into ICM common `agent/icm3-v2` at `bcf4438f`** (a no-ff merge of `64a10790`, which adds only the test-only T-6 replay above `S`) | `git log`; `MANIFEST.json` `sourceCommit`; CP-ctx-084 §2.7 |
-| Minimum Core | acf-main-v2 at **`84fdf60235`** or later, the Core the production packet `19e342c1` runs on. This candidate keeps the same C0 contract (`dc53c8c2c5`, below) and has not yet run on a live Core. It contains `011c55d8ae`, and so Q-AT `d449f7bcef` (user-only notes) and Q-AW/Q-AX (per-hook status, separate output budget). The packet is also qualified, with limits, through `8b36bb56c0` and row-3 Core M `2a781683ad` (SAMS context-management:2899; fake provider only) | `git merge-base --is-ancestor 011c55d8ae 84fdf60235` (true); `--is-ancestor 84fdf60235 8b36bb56c0` and `8b36bb56c0 2a781683ad` (true); CP-ocp-097 v0.84 |
-| C0 contract the packet was tested against | `c0-pin.json` → `MANIFEST.json` `hostPin`: **`dc53c8c2c5`** (Q-AW per-hook owner status, Q-AX `outputBudget`), re-pinned at `c8f15042` and in ICM common since `96c291fc` | `c0-pin.json`; `scripts/v2/build.ts` (`hostPin`) |
+| ICM code commit | **`d06de593`** (CP-ctx-087 C13 candidate branch `agent/icm3-errlabels`: the C13 work on ICM common `58bb61c5`, merged with common `d03a32f5`, which carries CP-ctx-087 stage 1; a candidate for the Principal's deployment decision, not merged into common). The packet's source `S` is the commit directly above it, which changes only this file | `git log`; `MANIFEST.json` `sourceCommit` |
+| Production packet | **`10d2272a`** (CP-ctx-086, packet source full `10d2272a8fbe01d5ab6d49855d87957b3cf5454e`). In production on the daily home since **2026-11-19 06:18 CST**, with Core `2ec7a83d48`; **merged into ICM common `agent/icm3-v2` at `58bb61c5`**. Before it: CP-ctx-085 `c2de0b31` (merged at `5e107751`) and CP-ctx-084 `19e342c1` (merged at `bcf4438f`) | `git log`; `MANIFEST.json` `sourceCommit` |
+| Minimum Core | acf-main-v2 **`07c901eb81`** (full `07c901eb815620740f5316ce21cf87d51d9a69a6`) **or a descendant that contains it**: Core's errored-tool labels (CP-ocp-097 17.44, v0.87), a no-ff merge of `69f13f2435` (same tree `7bf809f9`) onto `2ec7a83d48`. Older Cores are not alternatives: the context API (major 1, no feature list) cannot refuse this pairing, so do not activate this packet on an older Core, and do not land Core's errored labels ahead of it (see the list below). It contains `011c55d8ae`, and so Q-AT `d449f7bcef` (user-only notes) and Q-AW/Q-AX (per-hook status, separate output budget) | `git merge-base --is-ancestor 2ec7a83d48 07c901eb81` (true); CP-ocp-097 v0.87 |
+| C0 contract the packet was tested against (test-only) | `c0-pin.json` = `MANIFEST.json` `hostPin`: **`7de7ae1b28`** (full `7de7ae1b28108e339ed07a23260160a9ce9a24c2`), a test-only child of C0 `e025d18e61` (v0.87, errored labels; census 191 cases, 944 steps, 84 rows, 17 codes, 54 controls). It is the contract ICM's tests read, not a Core build; `dc53c8c2c5` and earlier pins are historical | `c0-pin.json`; `scripts/v2/build.ts` (`hostPin`); opencode-pr `cp097-sp-k4/results.json` at outer `a1a9d997` |
 | Context API | major **1**, registered without a feature list | `lib/host/v2/capability.ts:3,18-29` |
 | Runtime | Bun **1.4.2**, SHA-256 `15277C59…19CA4` (the launcher's `$OcV2Bun`) | `Start-OcV2.ps1` `$OcV2BunSha`; `scripts/v2/external-manifest.ts` |
 | Notice delivery | **acf-main-v2 `47f0f0eaa9` (CP-ocp-108) or later: every model refuses request-only content** unless the user's own `notices.requestOnly` for that model is `"allow"`; a plugin's `"allow"` is ignored. Before it (including the minimum `011c55d8ae`), the default is allow except for the compact keys ICM sets to refuse | `packages/core/src/session/notice.ts:94-104` at `47f0f0eaa9`; ICM `lib/host/v2/model-defaults.ts` |
@@ -24,16 +24,23 @@ ICM 2.x (v1) canonical `7e205dda`.
 | OpenAI count-less late round (gptlate) | **In the packet since `f98133ce`**: on an `openai` late round without a provider count, ICM also withholds 1.66 × the reasoning carry | `lib/host/v2/floor.ts`; `tests/host-v2-late-reasoning.test.ts` |
 | This INSTALL, the external manifest and the config-dir same-file fix | **In the packet since `de54f0f4`** | `scripts/v2/external-manifest.ts`; `tests/host-v2-config-same-file.test.ts` |
 | No removal credit for reasoning on Anthropic-family or unknown routes (CP-ctx-084) | **In the packet since `902aa847`; merged into common at `bcf4438f`.** A removed reasoning part earns no removal credit on those routes, so after an application that removes Claude reasoning ICM's figure stays higher by that reasoning until the next qualifying provider reading replaces it; the agent-facing planned and projected figures exclude it. Counting, GPT and other routes are unchanged; statistics and log fields stay raw. Nothing to configure | `lib/messages/reasoning-credit.ts`; `lib/accounting/removal-guard.ts`; `CHANGELOG.md`; CP-ctx-084 |
-| Diagnostics opt-in (CP-ctx-085) | **In this candidate only.** `snapshots` defaults to `"off"` (was `"all"`); `debug` stays `false`. A Location with both off installs no archive reader and runs no log maintenance unless `logs/icm`'s `daily/`, `context/` or `staging/` holds output or cannot be shown empty. A file that sets both explicitly (Sean's does) sees no change. Also in it: the execute receipt's signed net change, a normalized correction keeping its guard flags, and `verify-packet` running from a managed shell | `lib/config.ts`; `lib/host/v2/maintenance.ts`; README *Diagnostics are off by default*; `CHANGELOG.md`; CP-ctx-085 |
+| Diagnostics opt-in (CP-ctx-085) | **In the packet since `c2de0b31`; merged into common at `5e107751`.** `snapshots` defaults to `"off"` (was `"all"`); `debug` stays `false`. A Location with both off installs no archive reader and runs no log maintenance unless `logs/icm`'s `daily/`, `context/` or `staging/` holds output or cannot be shown empty. A file that sets both explicitly (Sean's does) sees no change. Also in it: the execute receipt's signed net change, a normalized correction keeping its guard flags, and `verify-packet` running from a managed shell | `lib/config.ts`; `lib/host/v2/maintenance.ts`; README *Diagnostics are off by default*; `CHANGELOG.md`; CP-ctx-085 |
+| `icm-cmd` bound to its own session and live shell call (CP-ctx-086) | **In the packet since `10d2272a`; merged into common at `58bb61c5`.** Each shell gets its own credential bound to Core's shell source; a command naming another session or call is refused, and authority commands act only inside a live shell call (4) | `lib/ipc-credential.ts`; `lib/ipc-server.ts`; `CHANGELOG.md`; CP-ctx-086 |
+| Management refusals that state what is true (CP-ctx-087 stage 1) | **In the packet since common `d03a32f5`.** Refusal texts name the real cause; `init-management` with a phase open succeeds; edited placeholders are refused | `CHANGELOG.md`; CP-ctx-087 |
+| Failed tool calls carry their `msgNNNN` label inside the error text (CP-ctx-087 C13) | **In this candidate only; needs the minimum Core above.** When Core selects a local errored result for an assistant row's label, ICM prices that label as Core places it, keeps errored content non-addressable, and does not credit the label as removed when the call is pruned or its carrier is dropped. On the first request after the coordinated update, a reading taken by the older Core does not price errored labels before its anchor (a disclosed one-request residual, cleared at the next reading) | `lib/host/v2/accounting.ts`; `canonical-counting.ts`; `application-accounting.ts`; `policy-view.ts`; `CHANGELOG.md`; CP-ctx-087 C13 |
 
 **Never pair ICM 3.x with an older Core.** ICM registers context API major 1 with no feature list
-(`capability.ts:18-29`), so an older Core with API major 1 still activates it. Before `011c55d8ae` that means these losses:
+(`capability.ts:18-29`), so an older Core with API major 1 still activates it, with these losses:
 
 - **Before `d449f7bcef` (Q-AT):** sessions that hold user-only notes (ICM receipts, `/icm` output, imported v1 receipts)
   still open, but the notes' text goes to the model as ordinary messages. Nothing stops it (SAMS context-management:2768;
   README *Requirements*). ICM itself falls back to toasts and warns once per activation (`lib/host/v2/activation-services.ts:198-212`).
 - **Before Q-AX (`011c55d8ae`):** Core ignores the `outputBudget: "separate"` claim, so a claimed Gemini route gets
   the 1,024-token minimum reply at the trigger and 5,514 at recovery (CP-ctx-074 R-124). C-51 is in this packet, so this applies.
+- **Before `07c901eb81` (CP-ocp-097 17.44, errored-tool labels):** the older Core places no label in error text and does
+  not strip label-shaped echoes from it, while this packet strips such echoes from local error text and prices a label
+  there, so its figures can miss an echo the request still carries. Core's errored labels without this packet are the
+  converse: an ICM 3.x packet before C13 counts each such label as body and credits it as removed when the call is pruned.
 
 ## 1. The plugin entry
 
@@ -422,7 +429,7 @@ This packet does not build or launch OpenCode. Native activation is a separate s
 
 - **The launcher's Core pin must move first.** `Start-OcV2.ps1` at opencode-pr `1c27feaf` pins
   `$OcV2CodePin = ff09510cec…` (`:12`), older than this packet's minimum Core `011c55d8ae` (§0). Loading ICM 3.x
-  there pairs it with an older Core; move the launcher's run checkout and pin to `011c55d8ae` or later first.
+  there pairs it with an older Core; move the launcher's run checkout and pin to `07c901eb81` or a descendant first.
 - **Scratch homes** are the launcher's: only `C:\ai-work\testing\_test-runs\<name>`, with `<name>` matching
   `[a-z][a-z0-9]{0,8}`, in the single layout (`Start-OcV2.ps1:53-63`).
 - **The launcher's scratch-config guard must admit ICM's settings file, also first.** At `1c27feaf`,
