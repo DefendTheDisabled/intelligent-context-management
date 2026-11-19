@@ -4,6 +4,9 @@
  * maintainer. Tier 1: the converter against C0's import fake, compared with v1's own rendering.
  * Tier 2 (native Core) is testing/icm3-converter-trial/; it reads the copies and oracles this file writes.
  *
+ *   node --import tsx --import ./tests/xdg-isolate.mjs tests/instruments/icm3-converter-trial.ts init --run <venue>
+ *       First, with TEMP left as it is: creates <venue>, which must not exist, and marks it as the trial's.
+ *
  *   TEMP=<venue>\tmp TMP=<venue>\tmp node --max-old-space-size=12288 --import tsx --import ./tests/xdg-isolate.mjs \
  *       tests/instruments/icm3-converter-trial.ts <command> --run <venue> ...
  *
@@ -20,8 +23,9 @@
  *       Deletes the trial's own outputs under <run> except those kept (the content-free results); lists what
  *       remains and the bytes removed. Anything the trial did not write is left and listed.
  *
- * The run folder is the trial's own: `sample` creates it, or claims one holding only trial outputs, by writing
- * a marker file; `tier1` and `clean` refuse a folder without that marker.
+ * The run folder is the trial's own: only `init` creates it, and only as a new folder, marked at once; `sample`,
+ * `tier1`, `clean` and the selection script refuse a folder without that marker. No command adopts an existing
+ * folder, so a failed command can never leave a marker on one.
  *
  * Privacy: no message, part, summary or tool text reaches stdout, stderr or a result file. An identifier appears
  * only if it is a trusted key of the copied session or a block label its certified graph creates; every error is
@@ -31,7 +35,7 @@
 import { DatabaseSync } from "node:sqlite"
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, relative, resolve, sep } from "node:path"
+import { dirname, join, relative, resolve, sep } from "node:path"
 import { performance } from "node:perf_hooks"
 import { fileURLToPath } from "node:url"
 import { createFake } from "../../.c0/packages/core/test/acf/context/fake"
@@ -58,11 +62,12 @@ const venue = () => {
 }
 
 /**
- * The trial owns its run folder. `sample` claims a new folder, or one holding only trial outputs, by writing
- * VENUE_MARKER; `tier1` and `clean` refuse a folder without it, and `clean` removes only TRIAL_OUTPUTS, so a
- * mistyped or reused path cannot lose anything the trial did not write.
+ * The trial owns its run folder from the moment it exists. `init` creates the folder, which must not exist yet,
+ * and writes VENUE_MARKER into it before anything else can; no command ever adopts an existing folder, whatever
+ * it holds. Every other command, and the selection script, refuses a folder without the marker, and `clean`
+ * removes only TRIAL_OUTPUTS, so a mistyped or reused path cannot lose anything the trial did not write.
  */
-const VENUE_MARKER = "icm3-converter-trial-venue.json"
+export const VENUE_MARKER = "icm3-converter-trial-venue.json"
 const VENUE_MARKER_SCHEMA = "icm3-converter-trial-venue-v1"
 /** What the trial and its selection script write under the run folder; TEMP's folder is `tmp`. */
 const TRIAL_OUTPUTS = new Set(["copies", "oracle", "packets", "tmp", "sample.json", "tier1.json", "candidates.json"])
@@ -76,17 +81,15 @@ const ownsVenue = (run: string): boolean => {
         return false
     }
 }
-function claimVenue(run: string) {
-    if (ownsVenue(run)) return
-    if (existsSync(run)) {
-        const foreign = readdirSync(run).filter((name) => !isTrialOutput(name))
-        if (foreign.length > 0)
-            throw new Error(`the run folder holds ${foreign.length} item(s) the trial did not write; use a new folder`)
-    } else mkdirSync(run, { recursive: true })
+/** Creates the run folder, which must not exist, and marks it as the trial's. */
+export function initVenue(run: string) {
+    if (resolve(run).toLowerCase() !== resolve(venue()).toLowerCase()) throw new Error("--run must be the trial venue")
+    mkdirSync(dirname(resolve(run)), { recursive: true })
+    mkdirSync(run) // throws EEXIST for any existing folder: init never adopts one
     writeFileSync(join(run, VENUE_MARKER), JSON.stringify({ schema: VENUE_MARKER_SCHEMA, at: new Date().toISOString() }) + "\n", { flag: "wx" })
 }
 function requireVenue(run: string) {
-    if (!ownsVenue(run)) throw new Error(`the run folder carries no ${VENUE_MARKER}: only a folder \`sample\` created is used`)
+    if (!ownsVenue(run)) throw new Error(`the run folder carries no ${VENUE_MARKER}: create it with \`init\``)
 }
 const COPY_FORMAT = "icm.m3d-dry-run-copy/1"
 const ORACLE_PIN = "92e6c4f4" as const
@@ -135,7 +138,7 @@ const bytesUnder = (path: string): number => {
 export function sample(input: { run: string; sourceDb: string; sourceStorage: string; sessions: readonly string[] }) {
     if (resolve(input.run).toLowerCase() !== resolve(venue()).toLowerCase()) throw new Error("--run must be the trial venue")
     for (const source of [input.sourceDb, input.sourceStorage]) if (inside(venue(), source)) throw new Error("a source lies in the venue")
-    claimVenue(input.run)
+    requireVenue(input.run)
     const copies = join(input.run, "copies")
     mkdirSync(copies, { recursive: true })
     const db = new DatabaseSync(input.sourceDb, { readOnly: true })
@@ -464,7 +467,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         for (let index = 0; index < rest.length; index += 2) args.set(rest[index], rest[index + 1] ?? "")
         const run = args.get("--run") ?? ""
         if (resolve(run).toLowerCase() !== resolve(venue()).toLowerCase()) throw new Error("--run must be the trial venue")
-        if (command === "sample") {
+        if (command === "init") {
+            initVenue(run)
+            process.stdout.write(JSON.stringify({ initialized: true }) + "\n")
+        } else if (command === "sample") {
             const out = sample({ run, sourceDb: args.get("--source-db") ?? "", sourceStorage: args.get("--source-storage") ?? "",
                 sessions: (args.get("--sessions") ?? "").split(",").filter(Boolean) })
             process.stdout.write(JSON.stringify({ sampled: out.length, bytes: out.reduce((s, x) => s + x.copyBytes, 0) }) + "\n")
@@ -473,7 +479,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             process.stdout.write(JSON.stringify(result.totals) + "\n")
         } else if (command === "clean") {
             process.stdout.write(JSON.stringify(clean(run, (args.get("--keep") ?? "").split(",").filter(Boolean)), null, 1) + "\n")
-        } else throw new Error("command must be sample, tier1 or clean")
+        } else throw new Error("command must be init, sample, tier1 or clean")
         return 0
     } catch (error) {
         fail(error)
