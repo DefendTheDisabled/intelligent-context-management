@@ -60,8 +60,22 @@ environment (`tests/local-checkouts.ts`), and fail naming the variable when it i
 
 | Variable | What it names |
 |---|---|
-| `ICM_HOST_REPO` | The acf-opencode clone, as for the C0 export. It must hold every acf-opencode commit these tests name, not only `c0-pin.json`'s. |
+| `ICM_HOST_REPO` | The acf-opencode clone, as for the C0 export. It must hold the acf-opencode commits these tests read, not only `c0-pin.json`'s. |
 | `ICM_HOST_BUN` | The Bun 1.4.2 executable. |
+
+**Public and maintainer-only host commits.** `tests/host-pins.json` lists every acf-opencode commit the
+tests, instruments and scripts name. The public ones are in acf-opencode's published history, so a clone
+of acf-opencode holds them. Three come from acf-opencode's unpublished 1.x line and are maintainer-only:
+`9d75c7495e` and `f92dc8607a`, which two tests read, and `d8c23abcb`, which comments only cite. A test that
+reads a maintainer-only commit skips when your clone lacks it, with a message naming the commit; the
+other tests in its file still run. `tests/host-pins.test.ts` proves that against a repository without
+those commits.
+
+**Maintainer instruments.** The scripts in `tests/instruments/` are run by hand, not by `npm test`. Those
+that write run output take its folder from the environment: `ICM_TEST_RUN_ROOT` for the import dry-run
+census, and `ICM_CONVERTER_TRIAL_VENUE` for the converter trial. The trial's `init` command creates that
+folder, which must not exist yet, and marks it as the trial's; its other commands refuse a folder without
+the mark, and its `clean` removes only the trial's own outputs.
 
 **A known limit.** One full-suite file, `reset-integration.test.ts`, reads a design document the
 maintainers keep outside this repository, and fails without it. `npm run test:public` includes none of
@@ -94,7 +108,8 @@ in this repository's published history; `tests/history-pins.json` lists them. Wh
 v1 file's text, not v1 running, it reads the file from Git at its pinned commit and needs no oracle.
 
 The presenter oracle needs a v1 commit carrying CP-ctx-083. That commit is not in the published line
-yet, so for now the comparisons that need it skip.
+yet, so for now the comparisons that need it skip. With no fixed commit to check it against, the tests
+use the presenter oracle as you name it; only the phase oracle is checked.
 
-Set `ICM_REQUIRE_V1_ORACLES=1` to make an unset oracle a failure instead of a skip, so that a full run
-cannot pass by skipping these tests.
+Set `ICM_REQUIRE_V1_ORACLES=1` to make an unset oracle, or a missing maintainer-only acf-opencode commit
+(above), a failure instead of a skip, so that a full maintainer run cannot pass by skipping these tests.

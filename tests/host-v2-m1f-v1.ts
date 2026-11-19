@@ -6,8 +6,8 @@ import { pathToFileURL } from "node:url"
 import ts from "typescript"
 import { Schema } from "effect"
 
-import { hostRepo } from "./local-checkouts"
-import { V1_ORACLE_PIN, configuredV1PhaseOracle, v1PhaseOracle } from "./v1-phase-oracle"
+import { hostRepo, maintainerHostCommitSkip } from "./local-checkouts"
+import { V1_ORACLE_PIN, configuredV1PhaseOracle, v1OracleSkip, v1PhaseOracle } from "./v1-phase-oracle"
 
 /**
  * The pinned v1 oracle, from ICM_V1_PHASE_ORACLE (tests/v1-phase-oracle.ts); "" when unset. `load()` fails
@@ -16,7 +16,17 @@ import { V1_ORACLE_PIN, configuredV1PhaseOracle, v1PhaseOracle } from "./v1-phas
  */
 export const V1_ICM = configuredV1PhaseOracle() ?? ""
 export const V1_PIN = V1_ORACLE_PIN
+/** The v1 host whose sources the oracle checks: maintainer-only (tests/host-pins.json). */
 const HOST_PIN = "9d75c7495e"
+
+/**
+ * The `skip` option for a test that loads this oracle: it needs the v1 phase oracle AND the maintainer-only
+ * host commit HOST_PIN in ICM_HOST_REPO. Each reason names what is missing; ICM_REQUIRE_V1_ORACLES=1 makes
+ * both failures instead.
+ */
+export function m1fV1Skip(): string | false {
+    return v1OracleSkip() || maintainerHostCommitSkip(HOST_PIN)
+}
 const source = (path: string, pin = HOST_PIN) =>
     execFileSync("git", ["show", `${pin}:${path}`], { cwd: hostRepo(), encoding: "utf8" })
 const logger: any = { debug() {}, warn() {}, info() {}, error() {} }
