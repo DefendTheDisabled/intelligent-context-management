@@ -1,6 +1,7 @@
 import { tool } from "../host/tool"
 import type { ManageToolContext } from "./types"
 import { executePruneOperation } from "./prune-shared"
+import { PHASE_GATE_REFUSAL } from "./manage-rejects"
 import { loadPrompt } from "../prompts"
 import { invocationCallId } from "../state/staged-queue"
 
@@ -24,7 +25,7 @@ export function createPruneTool(ctx: ManageToolContext): ReturnType<typeof tool>
             // session's per-session file. executePruneOperation self-scopes too.
             const slog = ctx.logger.forSession(toolCtx.sessionID)
             if (!state.contextAwareness.managementPhaseActive) {
-                throw new Error("Invalid ICM tool use; respect phase boundaries.")
+                throw new Error(PHASE_GATE_REFUSAL)
             }
 
             try {

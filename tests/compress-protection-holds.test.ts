@@ -203,7 +203,7 @@ async function compress(
 }
 
 const EMPTY_COMPRESS_RESULT =
-    "Nothing to compress in range — every message and tool output is retained by compress protection, user-message protection, a file-pattern or step hold, or `preserve`. No changes applied. Choose a range containing at least one eligible message or tool output."
+    "Nothing to compress in range — every message and tool output is retained by compress protection, user-message protection, a file-pattern or step hold, or `preserve`. This call staged nothing and did not change your queue. Choose a range containing at least one eligible message or tool output."
 
 async function assertEmptyCompress(
     messages: any[],
@@ -232,7 +232,7 @@ async function assertEmptyCompress(
 const namedStepHoldResult = (heldRef: string): string =>
     "Nothing to compress in range — every message and tool output is retained by compress protection, user-message protection, a file-pattern or step hold, or `preserve`. From `" +
     heldRef +
-    "` on, this range holds outputs delivered too recently to manage; step protection clears on its own. No changes applied. Choose a range containing at least one eligible message or tool output."
+    "` on, this range holds outputs delivered too recently to manage; step protection clears on its own, and promotion does not lift it. This call staged nothing and did not change your queue. Choose a range containing at least one eligible message or tool output."
 
 async function assertNamedStepHold(
     messages: any[],

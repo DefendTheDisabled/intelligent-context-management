@@ -757,7 +757,7 @@ export function buildOverflowDirectiveText(
     // false — a state that could not arise before CP-036, because a staged queue implied an
     // active phase and nothing closed one here. Both the closing line and the no-withheld
     // action line then became false in the same breath: management tools are NOT licensed
-    // (a call throws "Invalid ICM tool use; respect phase boundaries.") and the addressing
+    // (a call throws `PHASE_GATE_REFUSAL`, `tools/manage-rejects.ts`) and the addressing
     // surfaces are NOT offered (injection gates the management carrier on the same flag).
     //
     // Conditional on the live flag, matching the `queueAppliedLine` pattern above. The audit's

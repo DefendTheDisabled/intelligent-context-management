@@ -1093,7 +1093,7 @@ describe("CP-039 true consumers and diagnostics", () => {
         })
         assert.equal(
             zero.message,
-            "No accumulation checkpoint is scheduled for the effective cyclic mode.\nICM · WORK PHASE\nNo usable token reading is available since OpenCode last started. The conversation itself is unchanged; this implies nothing about how full the context is.",
+            "init-management unavailable: the management opportunity has been used, and the effective cyclic mode schedules no assessment checkpoint.\nICM · WORK PHASE\nNo usable token reading is available since OpenCode last started. The conversation itself is unchanged; this implies nothing about how full the context is.",
         )
         assert.doesNotMatch(zero.message, /~0K/)
 

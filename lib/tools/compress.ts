@@ -30,6 +30,7 @@ import {
 import { createToolOutputRefResolver } from "../messages/tool-output-ref-resolution"
 import { classifyAsyncCallbacks, isClassifiedAsyncCallback } from "../messages/async-task-return"
 import { sendCompressNotification } from "../ui/notification"
+import { PHASE_GATE_REFUSAL } from "./manage-rejects"
 import { parseBoundaryId } from "../boundary-refs"
 import {
     applyManagement,
@@ -178,7 +179,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
 
             // Phase-based tool gating: management tools only during management phase
             if (!state.contextAwareness.managementPhaseActive) {
-                throw new Error("Invalid ICM tool use; respect phase boundaries.")
+                throw new Error(PHASE_GATE_REFUSAL)
             }
 
             // Assume failure until successful processing proves otherwise
@@ -315,28 +316,48 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     messageIdsByRef: state.messageRefs.byRef,
                     raw: rawIndexForStageGuards,
                 })
-                // THREE INTERNALLY DISTINCT CAUSES, ONE VISIBLE BODY (§4.3): unresolved sticky
-                // mapping, parent outside the selected range, parent outside the active view. The
-                // agent holds its own range and the visible IDs and acts identically for all
-                // three, so the text states the one fact it lacks and invents no direction.
-                const parentUnavailable = (ref: string): Error =>
-                    new Error(`preserve ref ${ref}: not found`)
-                const parentIsSelectedAndCurrent = (rawId: string): boolean => {
-                    if (!rangeMessageIdSet.has(rawId)) return false
+                // ONE BODY PER CAUSE (CP-ctx-087 C1, reversing CP-ctx-061 §4.3's single body). A
+                // shared `not found` sent agents looking for a message that exists. Precedence:
+                // an unknown parent; a parent outside the active view (compression omission,
+                // native-compaction boundary or a Core-skipped row), which wins over the range
+                // because no range can admit it; a parent outside the selected bounds, by raw
+                // index against both endpoints of this same snapshot; and an in-bounds row that
+                // the range does not hold as a member (an all-ignored user row), which reads as
+                // unknown. "Its message" because a compound ref's parent is judged before its
+                // output is looked up.
+                type ParentGate = "ok" | "not-found" | "outside-view" | "outside-range"
+                const parentGate = (rawId: string): ParentGate => {
                     const parentMessage = indexedMessage(rawId)
-                    if (!parentMessage) return false
-                    return !isMessageOutsideModelView(
-                        state,
-                        parentMessage,
-                        compressionOmittedMessageIds,
-                    )
+                    if (!parentMessage) return "not-found"
+                    if (isMessageOutsideModelView(state, parentMessage, compressionOmittedMessageIds)) {
+                        return "outside-view"
+                    }
+                    const index = rawIndexForStageGuards.messageIndexById.get(rawId)!
+                    if (index < startReference.rawIndex || index > endReference.rawIndex) {
+                        return "outside-range"
+                    }
+                    return rangeMessageIdSet.has(rawId) ? "ok" : "not-found"
                 }
+                // The bounds check 3 tested, spelled as refs: the canonical form of the agent's
+                // own argument, or the ref CP-ctx-082 normalization moved that side to. Never the
+                // raw argument, which may carry whitespace (`boundaryRefForLog`).
+                const shownEndpoint = (side: "start" | "end", arg: string): string =>
+                    normalized.find((n) => n.side === side)?.used ?? boundaryRefForLog(arg)
+                const rangeText = `${shownEndpoint("start", compressArgs.content.startId)}..${shownEndpoint("end", compressArgs.content.endId)}`
+                const parentRefusal = (ref: string, gate: Exclude<ParentGate, "ok">): Error =>
+                    new Error(
+                        gate === "outside-view"
+                            ? `preserve ref ${ref}: its message is not available in the current conversation context`
+                            : gate === "outside-range"
+                              ? `preserve ref ${ref}: its message is outside the range ${rangeText}`
+                              : `preserve ref ${ref}: not found`,
+                    )
                 for (const ref of preserveRefs) {
                     if (isMessageRef(ref)) {
                         const rawId = state.messageRefs.byRef.get(ref)
-                        if (!rawId || !parentIsSelectedAndCurrent(rawId)) {
-                            throw parentUnavailable(ref)
-                        }
+                        if (!rawId) throw parentRefusal(ref, "not-found")
+                        const gate = parentGate(rawId)
+                        if (gate !== "ok") throw parentRefusal(ref, gate)
                         preserveMessageIds.add(rawId)
                         continue
                     }
@@ -346,10 +367,9 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                             `preserve ref ${ref}: not a valid message ref or synchronous tool-output compound ref`,
                         )
                     }
-                    if (parent.kind === "unknown-message") throw parentUnavailable(ref)
-                    if (!parentIsSelectedAndCurrent(parent.target.parentMessageId)) {
-                        throw parentUnavailable(ref)
-                    }
+                    if (parent.kind === "unknown-message") throw parentRefusal(ref, "not-found")
+                    const parentGateResult = parentGate(parent.target.parentMessageId)
+                    if (parentGateResult !== "ok") throw parentRefusal(ref, parentGateResult)
                     // CONCRETE LOOKUP BEFORE GRAMMAR KIND. Only a genuine zero synchronous match
                     // may reach the region verdict.
                     const output = refResolver.resolveOutput(parent.target)
@@ -748,7 +768,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     const ref = state.messageRefs.byRawId.get(instruction.info.id)
                     const named = ref ? ` (${ref})` : ""
                     throw new Error(
-                        `Compress failed: the range covers the instruction you are currently executing${named}, which cannot be compressed. No changes applied. End the range before that message.`,
+                        `Compress failed: the range covers the instruction you are currently executing${named}, which cannot be compressed. This call staged nothing and did not change your queue. End the range before that message.`,
                     )
                 }
             }
@@ -759,7 +779,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // held range is genuinely empty. Error with actionable feedback rather than grow.
             if (manageableMessageIds.length === 0 && manageableToolIds.length === 0) {
                 const refusal =
-                    "Nothing to compress in range — every message and tool output is retained by compress protection, user-message protection, a file-pattern or step hold, or `preserve`. No changes applied. Choose a range containing at least one eligible message or tool output."
+                    "Nothing to compress in range — every message and tool output is retained by compress protection, user-message protection, a file-pattern or step hold, or `preserve`. This call staged nothing and did not change your queue. Choose a range containing at least one eligible message or tool output."
                 // CP-ctx-066 P6(c) — when a step hold with a KNOWN delivery step retains part of
                 // the range, say where it starts, so the agent can end the range before that
                 // message or wait. The cause-complete refusal stays one literal, byte-identical;
@@ -772,7 +792,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 if (heldRef === undefined) throw new Error(refusal)
                 const causesEnd = refusal.indexOf("`preserve`.") + "`preserve`.".length
                 throw new Error(
-                    `${refusal.slice(0, causesEnd)} From \`${heldRef}\` on, this range holds outputs delivered too recently to manage; step protection clears on its own.${refusal.slice(causesEnd)}`,
+                    `${refusal.slice(0, causesEnd)} From \`${heldRef}\` on, this range holds outputs delivered too recently to manage; step protection clears on its own, and promotion does not lift it.${refusal.slice(causesEnd)}`,
                 )
             }
 
@@ -797,7 +817,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 const blockId = parseBlockRef(ref)
                 if (blockId === null) {
                     throw new Error(
-                        `Compress failed: "${ref}" is not a compressed-block ID. Use the canonical form, e.g. b3. No changes applied.`,
+                        `Compress failed: "${ref}" is not a compressed-block ID. Use the canonical form, e.g. b3. This call staged nothing and did not change your queue.`,
                     )
                 }
                 if (
@@ -806,7 +826,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     !state.promotedCallIds.has(blockGrantKey(blockId))
                 ) {
                     throw new Error(
-                        `Compress failed: b${blockId} is not eligible for management. Make it eligible with \`icm-cmd promote b${blockId}\`, or carry its text with (b${blockId}) instead. No changes applied.`,
+                        `Compress failed: b${blockId} is not eligible for management. Make it eligible with \`icm-cmd promote b${blockId}\`, or carry its text with (b${blockId}) instead. This call staged nothing and did not change your queue.`,
                     )
                 }
                 // Staged-ownership is NOT checked here. It moved to one check over every
@@ -897,7 +917,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 // rather than generic.
                 const queued = isBlockPrune(owner) ? "prune" : "compress"
                 throw new Error(
-                    `Compress failed: b${blockId} is already targeted by a queued ${queued} operation. Execute the queue first, or run \`icm-cmd queue-clear ${queued}\` and re-queue. No changes applied.`,
+                    `Compress failed: b${blockId} is already targeted by a queued ${queued} operation. Execute the queue first, or run \`icm-cmd queue-clear ${queued}\` and re-queue. This call staged nothing and did not change your queue.`,
                 )
             }
 
@@ -948,7 +968,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             ) {
                 const only = range.requiredBlockIds[0]
                 throw new Error(
-                    `Compress failed: this would only re-wrap b${only} under a new block ID — its text is carried verbatim, nothing else in the range is removed, and your summary adds nothing beyond the (b${only}) marker. No changes applied. Widen the range to consolidate conversation alongside it, or ${blocksProtected ? `make b${only} eligible and name it in replace` : `name b${only} in replace`} to supersede its text.`,
+                    `Compress failed: this would only re-wrap b${only} under a new block ID — its text is carried verbatim, nothing else in the range is removed, and your summary adds nothing beyond the (b${only}) marker. This call staged nothing and did not change your queue. Widen the range to consolidate conversation alongside it, or ${blocksProtected ? `make b${only} eligible and name it in replace` : `name b${only} in replace`} to supersede its text.`,
                 )
             }
 
@@ -1081,7 +1101,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // CP-ctx-065: an empty execute may close the phase while this call awaits validation.
             // Recheck immediately before the synchronous queue commit, not only at tool entry.
             if (!state.contextAwareness.managementPhaseActive) {
-                throw new Error("Invalid ICM tool use; respect phase boundaries.")
+                throw new Error(PHASE_GATE_REFUSAL)
             }
             const staged = stageOperation(state, stagedInput)
             policyView.retainQueueBasis()

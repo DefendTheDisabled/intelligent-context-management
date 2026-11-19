@@ -1070,7 +1070,7 @@ function promoteAsyncCallbackMessage(
         return {
             successes: [],
             failures: [
-                `${msgRef}: ${region} was delivered too recently to manage (${age} step${age === 1 ? "" : "s"} ago). Step protection clears on its own — no action needed.`,
+                `${msgRef}: ${region} was delivered too recently to manage (${age} step${age === 1 ? "" : "s"} ago). Step protection clears on its own, and promotion does not lift it.`,
             ],
         }
     }
@@ -1322,7 +1322,11 @@ function promoteMessageRef(
     }
 
     if (promotableParts.length === 0) {
-        failures.push(`${msgRef}: no promotable tool parts in this message.`)
+        // CP-ctx-087 C4: true whenever this branch is reached (no user-message hold to release,
+        // and no tool call held by a protection a grant lifts). It does not claim the outputs
+        // exist or are eligible: step and file holds are not promotion's to lift, and only the
+        // compound path checks them.
+        failures.push(`${msgRef}: nothing in this message has protection that promotion lifts.`)
         return { successes, failures }
     }
 

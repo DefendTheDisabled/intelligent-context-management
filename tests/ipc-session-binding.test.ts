@@ -20,6 +20,7 @@ import { createShellEnvironment } from "../lib/host/v2/shell.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { ipcNativeStub } from "./ipc-native-stub.js"
+import { NO_OBSERVATION_GUIDANCE } from "../lib/commands/enumerate.js"
 
 const A = "ses_binding_a"
 const B = "ses_binding_b"
@@ -609,6 +610,101 @@ describe("CP-ctx-086 non-disclosure", () => {
                 assert.ok(!result.stdout.includes(token) && !result.stderr.includes(token), "no stream carries the bearer")
                 for (const form of forms(KEY)) assert.ok(!result.stdout.includes(form) && !result.stderr.includes(form), "no key form")
             }
+        } finally {
+            server.close()
+        }
+    })
+
+    it("CP-ctx-087 T-8b: the real CLI exits 0 with stdout for init-management with a phase open, recorded or not, so `&&` reaches enumerate; a refusal exits 1 with stderr", async () => {
+        const h = harness()
+        const token = h.server.mint(TOOL_A)!
+        let bridgeFailures = 0
+        const server = createServer((request, response) => {
+            let body = ""
+            request.on("data", (chunk) => (body += chunk))
+            request.on("end", async () => {
+                try {
+                    const reply = await h.rawText(body, request.headers.authorization)
+                    response.writeHead(reply.status, { "content-type": "application/json" })
+                    response.end(reply.text)
+                } catch {
+                    bridgeFailures++
+                    response.writeHead(500, { "content-type": "application/json" })
+                    response.end(JSON.stringify({ success: false, message: "FIXTURE: bridge failure" }))
+                }
+            })
+        })
+        await new Promise<void>((done) => server.listen(0, "127.0.0.1", () => done()))
+        const port = (server.address() as any).port
+        const run = (command = "init-management") =>
+            new Promise<{ code: number | null; stdout: string; stderr: string }>((done, fail) => {
+                const env: Record<string, string> = { ...process.env } as any
+                for (const key of Object.keys(env)) if (/^(ICM_|OPENCODE_)/i.test(key)) delete env[key]
+                Object.assign(env, {
+                    ICM_IPC_URL: `http://127.0.0.1:${port}`,
+                    ICM_IPC_TOKEN: token,
+                    ICM_SESSION_ID: A,
+                    ICM_MESSAGE_ID: TOOL_A.messageID,
+                    ICM_SHELL_SOURCE: "tool",
+                    ICM_CALL_ID: "call_a_shell",
+                    OPENCODE_SESSION_ID: A,
+                    OPENCODE_TOOL_CALL_ID: "call_a_shell",
+                })
+                const child = spawn(process.execPath, ["--import", "tsx", "lib/cli.ts", ...command.split(" ")], { env })
+                let stdout = ""
+                let stderr = ""
+                child.stdout.on("data", (chunk) => (stdout += chunk))
+                child.stderr.on("data", (chunk) => (stderr += chunk))
+                child.on("error", fail)
+                child.on("close", (code) => done({ code, stdout, stderr }))
+            })
+        // Shell composition is decided by the exit code alone (`a && b` runs b only when a exits 0). This models `&&` with
+        // the real CLI's exit code; it invokes no shell and runs no `||` fallback. Each case runs init-management, then the
+        // `&& icm-cmd enumerate` successor only after exit 0; its answer shows which observation state the phase holds.
+        const composed = async (successor: string) => {
+            const first = await run()
+            const second = first.code === 0 ? await run(successor) : undefined
+            return { first, second }
+        }
+        try {
+            const state = h.states.get(A)
+            const snapshot = () => JSON.stringify({ used: state.initManagementUsedThisEpoch, reason: state.phaseReason,
+                control: state.initControlRecord ?? null, staged: state.stagedOps.length })
+            const results: { code: number | null; stdout: string; stderr: string }[] = []
+            // 1. Phase open, NO observation recorded: exit 0 on stdout, and `&&` reaches an enumerate that reports C3.
+            assert.equal(state.observationSpine ?? null, null, "FIXTURE GUARD: no observation recorded")
+            const before = snapshot()
+            const unrecorded = await composed("enumerate")
+            assert.equal(unrecorded.first.code, 0, "the already-open no-op exits 0")
+            assert.ok(unrecorded.first.stdout.startsWith("Management phase already open.\n"), "it reports on stdout")
+            assert.equal(unrecorded.first.stderr, "", "and nothing on stderr")
+            assert.equal(snapshot(), before, "the no-op changes nothing")
+            assert.equal(unrecorded.second?.code, 0, "`&&` ran its successor, which answers")
+            assert.equal(unrecorded.second?.stdout.trimEnd(), `enumerate unavailable (no observation captured yet): ${NO_OBSERVATION_GUIDANCE}`)
+            // 2. Phase open WITH a recorded observation. This fixture records an unavailable cause rather than a census, so
+            //    the successor answers the bare recorded form (no C3 guidance); a successful browse of an available record
+            //    through the real host is A6 refusal-texts' next-batch row.
+            state.observationSpine = { kind: "unavailable", transformGeneration: 1, cause: "census incomplete" }
+            const recorded = await composed("enumerate")
+            assert.equal(recorded.first.code, 0, "the no-op exits 0 whatever the observation state")
+            assert.ok(recorded.first.stdout.startsWith("Management phase already open.\n"))
+            assert.equal(recorded.first.stderr, "")
+            assert.equal(snapshot(), before, "the no-op changes nothing")
+            assert.equal(recorded.second?.code, 0)
+            assert.equal(recorded.second?.stdout.trimEnd(), "enumerate unavailable (census incomplete)")
+            // 3. CONTROL: phase closed, opportunity spent - a genuine refusal exits exactly 1 on stderr, so `||` runs its fallback.
+            state.contextAwareness.managementPhaseActive = false
+            state.contextAwareness.activated = true
+            state.initManagementUsedThisEpoch = true
+            const refused = await composed("enumerate")
+            assert.equal(refused.first.code, 1, "a refusal exits 1, so `||` runs its fallback and `&&` does not")
+            assert.equal(refused.second, undefined)
+            assert.ok(refused.first.stderr.startsWith("init-management unavailable"), "it reports on stderr")
+            assert.equal(refused.first.stdout, "")
+            assert.equal(bridgeFailures, 0)
+            results.push(unrecorded.first, unrecorded.second!, recorded.first, recorded.second!, refused.first)
+            for (const result of results)
+                assert.ok(!result.stdout.includes(token) && !result.stderr.includes(token), "no stream carries the bearer")
         } finally {
             server.close()
         }

@@ -832,7 +832,7 @@ describe("CP065 §5.4/5.5 — manual entry and compact close", () => {
         assert.equal(state.contextAwareness.managementPhaseActive, false)
         assert.equal(state.initControlRecord, null)
     })
-    it("ordinary init-management retains both refusals; compact retains already-in-management refusal", async () => {
+    it("ordinary init-management retains both refusals; compact with a phase open is a no-op success (CP-ctx-087 C8)", async () => {
         const state = compactState()
         const cfg = config()
         const ctx: any = {
@@ -853,7 +853,10 @@ describe("CP065 §5.4/5.5 — manual entry and compact close", () => {
         }
         state.resolvedMode = "compact"
         state.contextAwareness.managementPhaseActive = true
-        assert.match((await handleInitManagement(ctx)).message, /already in management phase/)
+        // CP-ctx-087 C8: a phase already open is a no-op success in every mode, compact included.
+        const open = await handleInitManagement(ctx)
+        assert.equal(open.success, true)
+        assert.match(open.message, /^Management phase already open\.\n/)
     })
     it("compact skips sunset but keeps execute and graded terminal; ordinary modes retain sunset", () => {
         assert.equal(
@@ -1125,7 +1128,7 @@ describe("CP065 §5.4/5.5 — manual entry and compact close", () => {
                 assert.equal(state.contextAwareness.managementPhaseActive, false)
                 const rejected = assert.rejects(
                     stage,
-                    /Invalid ICM tool use; respect phase boundaries\./,
+                    /No management phase is open; respect phase boundaries\./,
                 )
                 release()
                 await rejected

@@ -367,7 +367,7 @@ describe("CP-ctx-082 C1 — refusals", () => {
         const s = scene([user("u0"), assistant("a1"), await receipt("r2"), await receipt("r3"), assistant("a4")])
         assert.equal(
             s.refusal(s.ref("r2"), s.ref("r3")),
-            "Compress failed: none of the messages from msg0002 to msg0003 is shown to you (they are hidden records, such as ICM receipts), so the range holds nothing to compress. No changes applied. Choose injected IDs visible in context.",
+            "Compress failed: none of the messages from msg0002 to msg0003 is shown to you (they are hidden records, such as ICM receipts), so the range holds nothing to compress. This call staged nothing and did not change your queue. Choose injected IDs visible in context.",
         )
         assert.equal(s.refusal(s.ref("r2"), s.ref("r3")), HIDDEN_ONLY_INTERVAL_REFUSAL("msg0002", "msg0003"))
         // A single stored-only row is an interval of one.
@@ -1075,7 +1075,7 @@ describe("CP-ctx-082 C1 — tool-level guards and consumers equal direct naming 
         const viaNeighbour = await stageCompress(messages, "msg0002", "msg0002", { callID: VIA_NEIGHBOUR, stepHold: 2 })
         assert.ok(
             viaNeighbour.error?.startsWith("Nothing to compress in range") &&
-                viaNeighbour.error.includes("From `msg0002` on, this range holds outputs delivered too recently to manage; step protection clears on its own."),
+                viaNeighbour.error.includes("From `msg0002` on, this range holds outputs delivered too recently to manage; step protection clears on its own, and promotion does not lift it."),
             `FIXTURE GUARD: the neighbour range gets the P6(c) refusal; got ${viaNeighbour.error}`,
         )
         assert.equal(viaNamed.error, viaNeighbour.error)

@@ -631,11 +631,12 @@ describe("CP077 E1 — application and presentation", () => {
             assert.ok(!result.includes("[this text") && !result.includes("[Applied"), result)
             assert.equal(f.state.stagedOps.length, 0)
         }
-        // The final wording, pinned verbatim (CP-ctx-082 Revision 2 §3 C2).
+        // The final wording, pinned verbatim (CP-ctx-082 Revision 2 §3 C2; revised by CP-ctx-087 C12,
+        // which keeps the opening sentences and states the field's function, not the display).
         assert.equal(COMPRESS_PLACEHOLDER_COPY_REFUSAL,
-            "Compress failed: `content.summary` holds an applied-call placeholder. That bracketed form is how ICM displays an already-applied call's text; it is not input for a new call, and ICM assigns block IDs when the queue is applied. Write this range's full summary in `content.summary`, including on retries. No changes applied.")
+            "Compress failed: `content.summary` holds an applied-call placeholder. A placeholder marks an earlier call whose text was applied; it is not a synthesis. `content.summary` stages this call's synthesis of the range, and ICM assigns block IDs when the queue is applied. Write that synthesis in full, including on retries. This call staged nothing and did not change your queue.")
         assert.equal(DISTILL_PLACEHOLDER_COPY_REFUSAL("msg0003-abcdef"),
-            "Target msg0003-abcdef not staged: its distillation holds an applied-call placeholder. That bracketed form is how ICM displays an already-applied call's text; it is not input for a new call. Write this target's full distillation, including on retries.")
+            "Target msg0003-abcdef not staged: its distillation holds an applied-call placeholder. A placeholder marks an earlier call whose text was applied; it is not a synthesis. `distillation` stages a synthesis of this target, or of what its extractions leave. Write that synthesis in full, including on retries.")
         for (const value of [`${cp} is a historical marker; actual evidence follows.`, `The agent applied as block b7 and retained the evidence. ${dp}`,
             `${OLD_CP} is a historical marker; actual evidence follows.`]) {
             assert.equal(isAppliedCallPlaceholder(value), false)
@@ -655,6 +656,7 @@ describe("CP077 E1 — application and presentation", () => {
         assert.ok(result.includes(`Target ${rejected} not staged: `), result)
         assert.match(result, /Queued extract-distill for 1 target/)
         assert.doesNotMatch(result, /No changes applied\./)
+        assert.doesNotMatch(result, /This call staged nothing/, "compress's C12b suffix stays compress's (CP-ctx-087)")
         assert.equal(f.state.stagedOps.length, 1, "the valid sibling really staged")
         await execute(f, true)
         assert.deepEqual(input(render(f, f.raw), "distill-call"), { targets }, "a partial call remains wholly verbatim")

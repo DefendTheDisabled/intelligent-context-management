@@ -542,7 +542,12 @@ it("compress: an opaque ref's parent gate runs before any output lookup, so a mi
         for (const opaque of [ref("msg_rt_acf", "acf_3_"), ref("msg_rt_acf", "acf_9_")]) {
             await assert.rejects(() => createCompressTool(h.toolContext).execute({ topic: "gate", content: { startId, endId: startId,
                 summary: "s" }, preserve: [opaque] }, h.invocation("msg_rt_render", "call_rt_gate")),
-                (error: any) => { assert.equal(error?.message, `preserve ref ${opaque}: not found`); return true })
+                // CP-ctx-087 C1: the parent lies outside the single-message range, and both refs
+                // still read alike, now with the range body.
+                (error: any) => {
+                    assert.equal(error?.message, `preserve ref ${opaque}: its message is outside the range ${startId}..${startId}`)
+                    return true
+                })
         }
         assert.equal(state.stagedOps.length, 0)
     } finally { await h.close() }
