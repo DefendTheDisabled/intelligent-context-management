@@ -53,9 +53,10 @@ commit records. `npm test` runs at Node's default concurrency: its script names 
 Node ignores test-runner options that come after them. For another setting, run Node directly:
 `node --import tsx --import ./tests/xdg-isolate.mjs --test --test-concurrency=8 tests/*.test.ts`.
 
-**Other checkouts and tools.** Some full-suite files read acf-opencode's sources at commits they pin, or
-start host code with the Bun that acf-opencode's build runs on. They take both from the environment
-(`tests/local-checkouts.ts`), and fail naming the variable when it is unset:
+**Other checkouts and tools.** Some full-suite files, and maintainer instruments such as the A1 parity
+check (`tests/instruments/icm3-a1-export.ts --check`), read acf-opencode's sources at commits they
+pin, or start host code with the Bun that acf-opencode's build runs on. They take both from the
+environment (`tests/local-checkouts.ts`), and fail naming the variable when it is unset:
 
 | Variable | What it names |
 |---|---|
