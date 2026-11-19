@@ -32,6 +32,7 @@ import { bodyToolLane, createToolOutputRefResolver } from "../messages/tool-outp
 import { parseMessageRef } from "../ref-grammar"
 import { getManageableRegionBody } from "../messages/async-task-return"
 import {
+    PHASE_GATE_REFUSAL,
     regionAbsenceReject,
     regionAuthorityReject,
     regionMatrixReject,
@@ -55,13 +56,16 @@ import { reRefinementGrantRequired, type ManagedContentProtection } from "../mes
 const EXTRACT_DISTILL_DESCRIPTION = loadPrompt("extract-distill-tool-spec")
 
 /**
- * CP-ctx-082 C2 / DD-7 — the per-target refusal for a distillation that is wholly an applied-call
- * placeholder, either form: compress's distinction (display, not input; write it in full on a
- * retry) without the block-ID clause, since extract-distill allocates none. It quotes no
- * placeholder. Valid sibling targets still stage, so the text carries no "No changes applied."
+ * The per-target refusal for a distillation that is wholly an applied-call placeholder (CP-ctx-082
+ * C2 / DD-7; text revised by CP-ctx-087 C12). Its opening sentence is CP-ctx-082's, byte for byte.
+ * It carries compress's facts (what a placeholder marks; what the field stages; write it in full
+ * on a retry) without the block-ID clause, since extract-distill allocates none, and says nothing
+ * about how applied calls are displayed. A target may carry extractions too, and its distillation
+ * then covers what they leave, hence "or of what its extractions leave". It quotes no placeholder.
+ * Valid sibling targets still stage, so it carries no "nothing staged" suffix.
  */
 export const DISTILL_PLACEHOLDER_COPY_REFUSAL = (ref: string): string =>
-    `Target ${ref} not staged: its distillation holds an applied-call placeholder. That bracketed form is how ICM displays an already-applied call's text; it is not input for a new call. Write this target's full distillation, including on retries.`
+    `Target ${ref} not staged: its distillation holds an applied-call placeholder. A placeholder marks an earlier call whose text was applied; it is not a synthesis. \`distillation\` stages a synthesis of this target, or of what its extractions leave. Write that synthesis in full, including on retries.`
 
 // --- Boundary String Matching (SPEC §12.3) ---
 
@@ -409,7 +413,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
 
             // Phase gate: management tools only during management phase (SPEC §5.4)
             if (!state.contextAwareness.managementPhaseActive) {
-                throw new Error("Invalid ICM tool use; respect phase boundaries.")
+                throw new Error(PHASE_GATE_REFUSAL)
             }
 
             // Assume failure until successful processing
@@ -831,7 +835,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     for (const s of regionSuccesses) {
                         // CP-ctx-065: entry preceded awaits; empty execution may have closed it.
                         if (!state.contextAwareness.managementPhaseActive) {
-                            throw new Error("Invalid ICM tool use; respect phase boundaries.")
+                            throw new Error(PHASE_GATE_REFUSAL)
                         }
                         const staged = stageOperation(state, {
                             tool: "extract-distill",
@@ -860,7 +864,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                             })
                         }
                         if (!state.contextAwareness.managementPhaseActive) {
-                            throw new Error("Invalid ICM tool use; respect phase boundaries.")
+                            throw new Error(PHASE_GATE_REFUSAL)
                         }
                         const staged = stageOperation(state, {
                             tool: "extract-distill",

@@ -770,7 +770,7 @@ describe("CP-040 4c — the pre-existing message-ref meanings are unchanged", ()
         const state = stateFor(messages)
         const result = await handlePromote(cmdCtx(state, makeConfig(), messages, ["msg0001"]))
         assert.equal(result.success, false)
-        assert.match(result.message, /no promotable tool parts/)
+        assert.match(result.message, /nothing in this message has protection that promotion lifts/)
     })
 })
 
@@ -1056,7 +1056,9 @@ describe("CP-040 §4.6 — compress consumes the region grant", () => {
         // already signals failure and preserve resolution precedes `stageOperation`, so the
         // retired `No changes applied` tail restated two facts the agent already held. Exact
         // equality is what proves the prefix, direction and queue-status text are all gone.
-        assert.equal(r.error, "preserve ref msg0004: not found")
+        // CP-ctx-087 C1: the out-of-range parent has its own body, naming the selected range
+        // (preserve's bodies carry no compress-wide suffix).
+        assert.equal(r.error, "preserve ref msg0004: its message is outside the range msg0000..msg0003")
     })
 })
 
@@ -1201,6 +1203,13 @@ describe("CP-040 4.4 - callback delivery age", () => {
         const r: any = await handlePromote(cmdCtx(state, makeConfig(), messages, [callbackRef]))
         assert.match(r.message, /clears on its own/)
         assert.doesNotMatch(r.message, /exposes no promotable region/)
+        // CP-ctx-087 C10 (T-10a): the region form, exactly - the complete result, its ref and region prefix
+        // included; "no action needed" is gone.
+        assert.equal(
+            r.message,
+            `Not promoted:\n${callbackRef}: its task_result region was delivered too recently to manage (0 steps ago). Step protection clears on its own, and promotion does not lift it.`,
+        )
+        assert.doesNotMatch(r.message, /no action needed/)
     })
 
     it("reset bypasses step protection (13.5.3), matching tool-output behaviour", async () => {

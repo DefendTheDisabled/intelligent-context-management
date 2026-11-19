@@ -929,10 +929,10 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
             expect: `${PROMOTE_REF}: already promoted`,
         },
         {
-            branch: "message-ref with no promotable tool parts",
+            branch: "message-ref with nothing promotion lifts",
             run: () =>
                 promote(promoteState(), promoteMessages(promotePart()), ["msg0001"], makeConfig()),
-            expect: `msg0001: no promotable tool parts in this message.`,
+            expect: `msg0001: nothing in this message has protection that promotion lifts.`,
         },
         {
             branch: "message-ref naming no message",

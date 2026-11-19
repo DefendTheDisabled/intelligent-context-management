@@ -236,7 +236,7 @@ describe("CP-ctx-061 T-9 — grounding, drift, SPEC and changelog", () => {
         assert.ok(body.includes("Partner-Opus"), "the removal is recorded in the provenance")
     })
 
-    it("BLOCK 14 — SPEC E.11 carries all five exact bodies and drops the single false verdict", (t) => {
+    it("BLOCK 14 - SPEC E.11 carries all seven exact bodies (CP-ctx-087 C1) and drops the single false verdict", (t) => {
         const body = readOuter("Artifacts_Agents", "SPEC-icm-v2-mode-optimize.md")
         if (body === null) return t.skip("outer project tree not reachable from this checkout")
         pinPair(
@@ -245,6 +245,9 @@ describe("CP-ctx-061 T-9 — grounding, drift, SPEC and changelog", () => {
             [
                 "preserve ref ${ref}: not a valid message ref or synchronous tool-output compound ref",
                 "preserve ref ${ref}: not found",
+                // CP-ctx-087 C1: the view and range causes have their own bodies.
+                "preserve ref ${ref}: its message is not available in the current conversation context",
+                "preserve ref ${ref}: its message is outside the range ${rangeText}",
                 "preserve ref ${ref}: no match",
                 "preserve ref ${ref}: ambiguous, ${candidateCount} candidates",
                 "preserve ref ${ref}: region refs not accepted",

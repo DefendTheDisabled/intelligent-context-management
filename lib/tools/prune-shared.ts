@@ -40,6 +40,7 @@ import {
     authorityReject,
     identityReject,
     matrixReject,
+    PHASE_GATE_REFUSAL,
     protectedFileReject,
     regionAuthorityReject,
     regionAbsenceReject,
@@ -84,7 +85,7 @@ export async function executePruneOperation(
 
     // Phase-based tool gating: management tools only during management phase
     if (!state.contextAwareness.managementPhaseActive) {
-        throw new Error("Invalid ICM tool use; respect phase boundaries.")
+        throw new Error(PHASE_GATE_REFUSAL)
     }
 
     // Assume failure until successful processing proves otherwise
@@ -455,7 +456,7 @@ export async function executePruneOperation(
         tokensSaved = Object.values(targetDeltas).reduce((sum, value) => sum + value, 0)
         // CP-ctx-065: an empty execute can close the phase during pre-commit awaits.
         if (!state.contextAwareness.managementPhaseActive) {
-            throw new Error("Invalid ICM tool use; respect phase boundaries.")
+            throw new Error(PHASE_GATE_REFUSAL)
         }
         const staged = stageOperation(state, {
             tool: "prune",
@@ -485,7 +486,7 @@ export async function executePruneOperation(
             0,
         )
         if (!state.contextAwareness.managementPhaseActive) {
-            throw new Error("Invalid ICM tool use; respect phase boundaries.")
+            throw new Error(PHASE_GATE_REFUSAL)
         }
         const stagedRegions = stageOperation(state, {
             tool: "prune",
@@ -839,7 +840,7 @@ async function stageBlockPrune(
     state.lastManagementSucceeded = true
 
     if (!state.contextAwareness.managementPhaseActive) {
-        throw new Error("Invalid ICM tool use; respect phase boundaries.")
+        throw new Error(PHASE_GATE_REFUSAL)
     }
     const staged = stageOperation(state, {
         tool: "prune",

@@ -1202,7 +1202,11 @@ describe("CP-040 §3.5.2 — a region inside a folding compress gets its subsump
         assert.equal(outsideResult.ok, false)
         // Its parent lies outside the SELECTED RANGE, so it fails on the parent cause and never
         // reaches sibling enumeration or the region verdict — §3.2's precedence, observable.
-        assert.equal(outsideResult.message, `preserve ref ${REGION_REF}: not found`)
+        // CP-ctx-087 C1: that parent cause now has its own body, naming the selected range.
+        assert.equal(
+            outsideResult.message,
+            `preserve ref ${REGION_REF}: its message is outside the range msg0000..msg0001`,
+        )
 
         const cases: ReadonlyArray<readonly [string, string]> = [
             [

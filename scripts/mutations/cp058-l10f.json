@@ -35,7 +35,7 @@
     },
     {
       "id": "l10f-c",
-      "description": "ITEM 3 - THE REACH IS NOT WIRED TO THE BODYLESS REFUSAL. The throw stops passing `reachFor`, so it falls back to the addressable default and an out-of-view member is once again told to put the output in `preserve` - a call compress REJECTS at `parentIsSelectedAndCurrent`, costing the agent a management step to learn what ICM already knew. The sentence itself is untouched by this row, which is the point: it measures the WIRING, and `l10f-d` measures the words.",
+      "description": "ITEM 3 - THE REACH IS NOT WIRED TO THE BODYLESS REFUSAL. The throw stops passing `reachFor`, so it falls back to the addressable default and an out-of-view member is once again told to put the output in `preserve` - a call compress REJECTS at its parent gate (`parentGate`; `parentIsSelectedAndCurrent` before CP-ctx-087), costing the agent a management step to learn what ICM already knew. The sentence itself is untouched by this row, which is the point: it measures the WIRING, and `l10f-d` measures the words.",
       "file": "lib/messages/certified-closure-valuation.ts",
       "find": "                            `cannot be resolved`,\n                        refFor(callId),\n                        undefined,\n                        reachFor(callId),",
       "replace": "                            `cannot be resolved`,\n                        refFor(callId),",

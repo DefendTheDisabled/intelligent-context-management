@@ -129,7 +129,7 @@ function compoundRef(state: any, messages: any[], messageId: string, callID: str
 }
 
 const heldLine = (ref: string): string =>
-    `${ref}: delivered too recently to manage — step protection clears on its own; no action needed.`
+    `${ref}: delivered too recently to manage; step protection clears on its own, and promotion does not lift it.`
 const notAddressableLine = (ref: string): string =>
     `${ref}: present in the conversation but not addressable by ref now; compress may still reach its containing message.`
 

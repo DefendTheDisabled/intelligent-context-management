@@ -1092,7 +1092,7 @@ describe("CP-ctx-062 T-DISPLAY - R04's four call sites render N.NK through their
         }
     })
 
-    it("init-management refusals append the same readout; the refusal's own distance is outside R04", async () => {
+    it("init-management results (the already-open no-op and the refusals) append the same readout; the refusal's own distance is outside R04", async () => {
         const logger: any = { info() {}, debug() {}, warn() {}, error() {} }
         const run = (state: any, config: any = displayConfig()) =>
             handleInitManagement({ client: {}, state, config, logger, sessionId: "ses_t_display", messages: [] })
@@ -1100,9 +1100,10 @@ describe("CP-ctx-062 T-DISPLAY - R04's four call sites render N.NK through their
 
         const active = displayState(240_000, 1_000_000, 24)
         active.contextAwareness.managementPhaseActive = true
+        // CP-ctx-087 C8: a phase already open is a no-op success with the same readout.
         assert.deepEqual(await run(active), {
-            success: false,
-            message: `init-management unavailable: already in management phase.\nICM · MANAGEMENT PHASE · cycle 1\n${figure}`,
+            success: true,
+            message: `Management phase already open.\nICM · MANAGEMENT PHASE · cycle 1\n${figure}`,
         })
 
         // CP §12.8, the user-directed follow-up to §12.4 item 1: `init-management.ts` renders this

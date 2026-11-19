@@ -559,12 +559,16 @@ describe("CP-ctx-061 T-3 — the five exact bodies, and the queue is untouched b
         assert.equal(await refusal(["msg0001-zzzzzz"]), "preserve ref msg0001-zzzzzz: no match")
     })
 
-    it("out-of-range parent and unknown parent share ONE visible body", async () => {
-        // Internally distinct causes (out-of-range vs unknown mapping); one body, because the
-        // agent holds its own range and the visible IDs and acts identically for both.
+    it("an out-of-range parent names the range; an unknown parent keeps `not found` (CP-ctx-087 C1)", async () => {
+        // CP-ctx-061 gave both one body; CP-ctx-087 C1 separates them, because `not found` sent
+        // agents looking for a message that exists. The range text is the call's own bounds.
         assert.equal(
             await refusal(["msg0001-skill0"], "msg0002", "msg0002"),
-            "preserve ref msg0001-skill0: not found",
+            "preserve ref msg0001-skill0: its message is outside the range msg0002..msg0002",
+        )
+        assert.equal(
+            await refusal(["msg0001"], "msg0002", "msg0002"),
+            "preserve ref msg0001: its message is outside the range msg0002..msg0002",
         )
         assert.equal(await refusal(["msg9999-abcdef"]), "preserve ref msg9999-abcdef: not found")
         assert.equal(await refusal(["msg9999"]), "preserve ref msg9999: not found")
@@ -581,6 +585,8 @@ describe("CP-ctx-061 T-3 — the five exact bodies, and the queue is untouched b
                 "Compress failed:",
                 "not found in range",
                 "No changes applied",
+                // CP-ctx-087 C12b's compress-wide suffix is not part of preserve's bodies either.
+                "This call staged nothing",
                 "Verify the compound ref",
                 "Remove it",
                 "icm-cmd enumerate",
@@ -629,7 +635,11 @@ describe("CP-ctx-061 T-4 — a parent outside the model's view cannot be preserv
             s.state.lastCompaction = 250 // a1 was created at 200
             const result = await compressWith(s, [ref])
             assert.equal(result.ok, false, `${ref} must be refused when its parent left the view`)
-            assert.equal(result.error, `preserve ref ${ref}: not found`)
+            // CP-ctx-087 C1: the view cause has its own body.
+            assert.equal(
+                result.error,
+                `preserve ref ${ref}: its message is not available in the current conversation context`,
+            )
         }
     })
 
