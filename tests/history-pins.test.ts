@@ -121,6 +121,7 @@ describe("history pins", { skip }, () => {
         const jsonLiteral = /(")([0-9a-f]{7,40})(?=\1|[:^]|\.\.)/g
         const quoted = new Map<string, Set<string>>()
         for (const file of tracked) {
+            if (file === MANIFEST) continue
             if (!/^(tests|scripts)\//.test(file) || !/\.(ts|mts|mjs|js|cjs|json)$/.test(file)) continue
             const literal = file.endsWith(".json") ? jsonLiteral : codeLiteral
             const lines = readFileSync(join(ROOT, file), "utf8").split(/\r?\n/)
