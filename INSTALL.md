@@ -2,7 +2,9 @@
 
 This guide installs Intelligent Context Management (ICM) 3.x into OpenCode. The
 [README](https://github.com/DefendTheDisabled/intelligent-context-management#readme) explains what ICM
-does and every setting; this file covers getting it running, checking it, and taking it out again.
+is and why it works the way it does, and the
+[docs](https://github.com/DefendTheDisabled/intelligent-context-management/tree/main/docs) folder
+covers every setting; this file covers getting it running, checking it, and taking it out again.
 
 ## 1. Get acf-opencode
 
@@ -43,8 +45,8 @@ ICM_HOST_REPO=/path/to/acf-opencode bun scripts/v2/verify-packet.ts
 In PowerShell, set the variable on its own line first: `$env:ICM_HOST_REPO = "C:\path\to\acf-opencode"`,
 then run `bun scripts/v2/verify-packet.ts`. The check runs no OpenCode and calls no model. It compares
 every packet file with the manifest, confirms that the packet's only runtime import from OpenCode is
-the context-subsystem module, and simulates a stock host (where ICM must report itself inactive) and an
-acf-opencode host. It records its results in `packet/verification.json`, reads OpenCode's plugin package
+the context-subsystem module, and simulates a stock host (where ICM must report itself inactive and leave no management
+registrations active) and an acf-opencode host. It records its results in `packet/verification.json`, reads OpenCode's plugin package
 from your clone with `git show`, and changes nothing there.
 
 Then copy the packet to a new folder of its own, one folder per build, and install that copy. These
@@ -72,6 +74,7 @@ put the packet inside it. A new folder per build keeps rebuilds away from the ru
 the previous build in place to roll back to.
 
 Install the packet, not the repository root: the root's `package.json` is not an installable plugin.
+Although it names `dist/server.js`, the server needs files that only the packet's layout provides.
 
 ## 3. Add the plugin entry
 
@@ -92,15 +95,15 @@ Use the folder the copy step printed. On Windows the entry takes the form
 `"file:///C:/Users/you/opencode-plugins/icm-3.0.0-1a2b3c4d"`. A plain
 absolute path to the folder also works. ICM takes no plugin options.
 
-- **Global, not project.** A project-only installation hands sessions back and forth between ICM and
-  native compaction as you move between projects. Keep the plugin's ID, `icm`, stable across upgrades.
+- **Global, not project.** A project-only or auto-discovered installation hands sessions back and
+  forth between ICM and native compaction as you move between projects. Keep the plugin's ID, `icm`, stable across upgrades.
 - **Position.** ICM has no position requirement. When OpenCode reloads its plugins after a change, it
   restarts the plugin that changed and every plugin listed after it, so an entry placed before plugins
   you change often is restarted less often. Plugins that edit the conversation run in list order;
   ICM accounts for messages other plugins add wherever they appear.
-- **One context-management plugin.** Installing ICM makes it the context-management owner. Only one
-  owner can register for a project; a second plugin that tries is refused rather than displacing the
-  first.
+- **One context-management plugin.** There is no owner-selector setting: installing ICM makes it the
+  context-management owner. Only one owner can register in a *Location* (OpenCode 2.x's runtime for a
+  project); a second plugin that tries is refused rather than displacing the first.
 
 ## 4. OpenCode's compaction settings
 
@@ -149,15 +152,15 @@ A small example:
 ```
 
 [`icm.schema.json`](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/icm.schema.json)
-lists every key; the README's
-[Configuration](https://github.com/DefendTheDisabled/intelligent-context-management#configuration) section
+lists every key, and
+[docs/configuration.md](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/configuration.md)
 explains them.
 
 **Diagnostics are off by default.** ICM writes no debug logs and no request snapshots unless you set
 `"debug": true` or `"snapshots"` (`"management"` or `"all"`). Request snapshots keep the conversation
-exactly as OpenCode built it, including any sensitive text in it. See the README's
-[Diagnostics](https://github.com/DefendTheDisabled/intelligent-context-management#diagnostics-are-off-by-default)
-section before turning them on.
+exactly as OpenCode built it, including any sensitive text in it. Read
+[Diagnostics are off by default](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/configuration.md#diagnostics-are-off-by-default)
+before turning them on.
 
 ## 6. Restart and check
 
@@ -212,6 +215,6 @@ uninstall: its sessions stay managed and the failure is reported. To leave ICM, 
 `"enabled": false` deliberately.
 
 After uninstalling, you can delete ICM's own files: its `icm.jsonc` files and its log folder,
-`$XDG_CONFIG_HOME/opencode/logs/icm` (by default `~/.config/opencode/logs/icm`). The README's
-[Switching to compaction, and back](https://github.com/DefendTheDisabled/intelligent-context-management#switching-to-compaction-and-back)
-section has the details.
+`$XDG_CONFIG_HOME/opencode/logs/icm` (by default `~/.config/opencode/logs/icm`).
+[Switching to compaction, and back](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/acf-opencode.md#switching-to-compaction-and-back)
+has the details.

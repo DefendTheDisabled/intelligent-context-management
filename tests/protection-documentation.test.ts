@@ -6,18 +6,21 @@ import { fileURLToPath } from "node:url"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 const read = (path: string): string => readFileSync(join(ROOT, path), "utf8")
-// README prose is rewrapped freely; its pins compare text with whitespace runs collapsed.
+// Documentation prose is rewrapped freely; its pins compare text with whitespace runs collapsed.
+// At the publication cut the operator reference moved from the README into docs/: the command
+// table to docs/commands.md, protection to docs/configuration.md, and the tools to docs/tools.md.
 const flat = (text: string): string => text.replace(/\s+/g, " ")
-const readme = (): string => flat(read("README.md"))
+const doc = (path: string): string => flat(read(path))
+const PUBLIC_DOCS = ["README.md", "INSTALL.md", "docs/acf-opencode.md", "docs/commands.md", "docs/configuration.md", "docs/models.md", "docs/modes.md", "docs/tools.md"]
 
 describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
     it("documents context disclosure and fail-closed sweep in the command table", () => {
-        // The public README (publication cut) states these rows in plain terms; the pinned
+        // docs/commands.md states these rows in plain terms; the pinned
         // properties are protection disclosure, sweep's honored holds and reported skips, and
         // stats' per-session scope. The commands' own output is pinned where it is produced:
         // the complete `Protection (effective)` block in protection-operator-disclosure.test.ts,
         // and sweep's inoperable-versus-unknown skip report in sweep-protection.test.ts.
-        const source = readme()
+        const source = doc("docs/commands.md")
         assert.ok(
             source.includes(
                 "| `/icm context` | Token usage by category (system, user, assistant, tools), management savings, and the protection in force |",
@@ -34,7 +37,7 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
     })
 
     it("documents replacement lists, the protect-a-tool example, per-relation parity, and additive file patterns", () => {
-        const source = readme()
+        const source = doc("docs/configuration.md")
         // CP-ctx-067 Part A (§A5) rewrote the table's lead and the worked example: protection is
         // opt-in, so the example now protects a tool rather than unprotecting Task.
         for (const required of [
@@ -52,7 +55,7 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
             "neither promotion nor an in-session reset lifts the hold.",
             "Overflow protection does not consult file patterns.",
         ]) {
-            assert.ok(source.includes(required), `README missing ${JSON.stringify(required)}`)
+            assert.ok(source.includes(required), `docs/configuration.md missing ${JSON.stringify(required)}`)
         }
         assert.doesNotMatch(
             source,
@@ -152,12 +155,15 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
     })
 
     it("does not make raw S0 callback addressing depend on promotion", () => {
-        const source = read("README.md")
-        assert.doesNotMatch(
-            flat(source),
-            /promote msgNNNN` grants it, after which its \*\*returned content\*\*/,
-        )
-        // One README paragraph, rewrapped lines joined.
+        const source = read("docs/tools.md")
+        for (const path of PUBLIC_DOCS) {
+            assert.doesNotMatch(
+                doc(path),
+                /promote msgNNNN` grants it, after which its \*\*returned content\*\*/,
+                path,
+            )
+        }
+        // One paragraph of docs/tools.md, rewrapped lines joined.
         const paragraph = source
             .replace(/\r\n/g, "\n")
             .split("\n\n")

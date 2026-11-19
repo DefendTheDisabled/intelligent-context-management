@@ -26,6 +26,9 @@ The first public release: ICM 3.x for OpenCode 2.x, running on
 - **`icm-cmd`'s session commands act only on the session whose shell runs them** (CP-ctx-086).
 - **Tests without acf-opencode.** `npm run test:public` runs the tests that need no export of acf-opencode's
   sources; pull requests run it in CI ([tests/README.md](tests/README.md)).
+- **Documentation.** The README sets out what ICM is, why it works the way it does and the evidence so
+  far; the reference for modes, tools, commands, configuration, models and the host moved to
+  [docs/](docs/).
 - **Removed:** DCP's demo images and session-analysis scripts.
 
 The development history of 3.x before its release follows.
