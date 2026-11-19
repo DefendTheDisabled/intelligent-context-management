@@ -612,7 +612,7 @@ describe("CP-ctx-087 T-12 — the copy refusals and the compress suffix", () => 
             assert.ok(at >= 0 && source.indexOf(opening, at + 1) < 0, `${name}: one site opens with ${opening}`)
             const end = source.indexOf(SUFFIX, at)
             const between = end > at ? source.slice(at, end) : "\n"
-            assert.ok(!/\n|\/\//.test(between), `${name}: ${opening} carries the suffix in its own literal`)
+            assert.ok(!/\n|\/\/|\/\*/.test(between), `${name}: ${opening} carries the suffix in its own literal`)
             assert.ok(!/\bthrow\b|new Error\(/.test(between), `${name}: no other refusal between ${opening} and its suffix`)
         }
         for (const opening of [

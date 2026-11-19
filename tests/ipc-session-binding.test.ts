@@ -658,9 +658,9 @@ describe("CP-ctx-086 non-disclosure", () => {
                 child.on("error", fail)
                 child.on("close", (code) => done({ code, stdout, stderr }))
             })
-        // Shell composition is decided by the exit code alone (`a && b` runs b when a exits 0; `a || b` runs b otherwise),
-        // so each case runs init-management, then the successor its exit code selects: `&& icm-cmd enumerate` after a
-        // success, the `||` fallback after a refusal. The successor's answer shows which observation state the phase holds.
+        // Shell composition is decided by the exit code alone (`a && b` runs b only when a exits 0). This models `&&` with
+        // the real CLI's exit code; it invokes no shell and runs no `||` fallback. Each case runs init-management, then the
+        // `&& icm-cmd enumerate` successor only after exit 0; its answer shows which observation state the phase holds.
         const composed = async (successor: string) => {
             const first = await run()
             const second = first.code === 0 ? await run(successor) : undefined
