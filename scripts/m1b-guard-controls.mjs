@@ -11,12 +11,14 @@ import {
     readFileSync,
     writeFileSync,
 } from "node:fs"
+import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { controlOutcome, matchedPassingTest } from "./m1b-control-outcome.mjs"
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "..")
-const parent = "C:/Users/Sean/AppData/Local/Temp/opencode"
+// Owned copies go under the process's temporary folder (a test run gives each process its own).
+const parent = tmpdir()
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
 const idArgs = process.argv.slice(2).filter((arg) => arg.startsWith("--ids="))
 assert.ok(idArgs.length <= 1, "supply --ids only once")

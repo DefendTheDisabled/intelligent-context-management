@@ -16,7 +16,10 @@ npm run test:public -- --test-concurrency=8
 ```
 
 This runs every test file that needs no export of acf-opencode's sources: about two thirds of the suite,
-and what pull requests run in CI. `scripts/test-public.mjs` chooses the files. It leaves a file out when
+and what pull requests run in CI, on Windows. On Linux it also passes except for two log-maintenance tests
+that fail intermittently there (`cp079-log-maintenance.test.ts`, "final-unlink disappearance is benign
+only on the already verified gzip path", and `host-v2-diagnostics-opt-in.test.ts`, T-G3); they are not
+yet fixed. `scripts/test-public.mjs` chooses the files. It leaves a file out when
 the file, or anything it imports through a relative path, refers to `.c0/`, and prints how many it chose.
 `node scripts/test-public.mjs --list` prints the selection without running it.
 
