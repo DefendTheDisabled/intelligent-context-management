@@ -551,7 +551,7 @@ describe("CP-ctx-067 T4 — extract-distilled outputs under the defaults", () =>
         const { state, messages } = distilledState(true)
         const result = await promoteOn(state, defaultsConfig(), messages, ["msg0001"])
         assert.equal(result.success, false)
-        assert.match(result.message, /msg0001: no promotable tool parts in this message\./)
+        assert.match(result.message, /msg0001: nothing in this message has protection that promotion lifts\./)
         assert.equal(state.promotedCallIds.size, 0)
     })
 

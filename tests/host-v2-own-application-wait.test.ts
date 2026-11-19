@@ -9,6 +9,7 @@ import { COMMIT_DEGRADED_USER_WARNING } from "../lib/state/bind"
 import { createPruneTool } from "../lib/tools/prune"
 import { createExecuteTool } from "../lib/tools/execute"
 import { createA3Fixture, tool, type A3Fixture } from "./host-v2-a3-phaseb-fixture"
+import { handleEnumerate, NO_OBSERVATION_GUIDANCE } from "../lib/commands/enumerate"
 import { nativeTerminalFloorScene } from "./native-autonomous-phase-fixture"
 
 /** An own application whose stop the test controls. `waited` settles when the `nth` hook starts waiting behind
@@ -198,6 +199,44 @@ test("a management tool during a running own application waits, runs its row's d
         assert.ok(deferred.h.writes.some((write) => write.key === "prep:msg_wait_entry"), "its notice took the stored carrier")
         assert.equal(deferred.h.core.drive.status().status, "active")
     } finally { await control.h.close(); await waited.h.close(); await late.h.close(); await deferred.h.close() }
+})
+
+test("CP-ctx-087 T-3d: while a row's capture is deferred, enumerate gives C3's text; a management tool's beforeTool records the view, and an icm-cmd command does not", { timeout: 60_000 }, async () => {
+    const h = await createA3Fixture({ carrier: "allow", initialTotal: 18200, captureWaitMs: 40,
+        model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+        change(config) {
+            config.contextAwareness.thresholds.managementPhase = 90
+            config.contextAwareness.overflowProtection.safetyMargin = 2000
+            config.contextAwareness.overflowProtection.operationalRoom = 1000
+        } })
+    try {
+        h.window(20000)
+        const browse = () => handleEnumerate({ state: h.state(), config: h.config, logger: h.toolContext.logger, args: ["tools"] })
+        // CONTROL row: its own capture enters capacity management and records the view.
+        await h.prepare("msg_t3d_open")
+        assert.equal(h.state().contextAwareness.managementPhaseActive, true, "PREMISE: the phase is open before the deferred row")
+        assert.doesNotMatch(browse().message, /enumerate unavailable/, "CONTROL: a captured row leaves a recorded view")
+        await h.complete("msg_t3d_open")
+        // The next row prepares behind ICM's own running application, so its capture defers past its bound.
+        const own = ownApplication(h, 3)
+        const from = h.logs.length
+        await h.prepare("msg_t3d_row")
+        assert.ok(h.logs.slice(from).some((log) => log.message === "ICM row capture deferred behind its own running application"),
+            "PREMISE: the row's capture was deferred")
+        assert.equal(h.state().contextAwareness.managementPhaseActive, true, "PREMISE: the phase is still open")
+        // Arm 1: enumerate alone (an icm-cmd command runs no beforeTool) finds nothing recorded for this row.
+        const first = browse()
+        assert.equal(first.success, true)
+        assert.equal(first.message, `enumerate unavailable (no observation captured yet): ${NO_OBSERVATION_GUIDANCE}`)
+        assert.equal(browse().message, first.message, "a second command in the same batch meets the same text")
+        // Arm 2: a management tool's beforeTool runs the deferred capture; enumerate then reads the recorded view.
+        const tooling = h.runtime.driver.beforeTool(h.sid)
+        await own.waited
+        own.app.finish()
+        await tooling
+        assert.equal(h.state().observationSpine?.kind, "available", "the deferred capture recorded the view")
+        assert.doesNotMatch(browse().message, /enumerate unavailable/)
+    } finally { await h.close() }
 })
 
 test("CONTROL: a management tool that does not wait first meets the deferred row's absent policy", { timeout: 60_000 }, async () => {

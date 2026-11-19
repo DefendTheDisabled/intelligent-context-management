@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import { it } from "node:test"
 import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
-import { handleEnumerate, positionPct } from "../lib/commands/enumerate"
+import { handleEnumerate, NO_OBSERVATION_GUIDANCE, positionPct } from "../lib/commands/enumerate"
 import { currentPresentationCoordinate } from "../lib/messages/utils"
 import { classifyAsyncCallbacks, matchCallbackEnvelope, callbackEnvelopePrefix, callbackEnvelopeSuffix } from "../lib/messages/async-task-return"
 import { canonicalCallbackTextSha256 } from "../lib/messages/async-task-return"
@@ -324,6 +324,39 @@ it("Native repair: failed new-row capture retires coordinates and enumeration, w
         assert.equal(state.transformGeneration, failedGeneration + 1)
         assert.ok(currentPresentationCoordinate(state))
         assert.doesNotMatch(browse().message, /enumerate unavailable/)
+    } finally { await h.close() }
+})
+
+it("CP-ctx-087 T-3c: a management render with every staging tool disabled records no view, and enumerate says what recording needs; enabling one records it", async () => {
+    const h = await harness()
+    try {
+        await h.prepare()
+        await h.driver.context(h.event("t3c-warm"))
+        const state = h.services.getState(SESSION)
+        state.contextAwareness.managementPhaseActive = true
+        state.managementPhaseActiveLastStep = true
+        state.contextAwareness.managementPhaseShown = true
+        const browse = () => handleEnumerate({ state, config: h.config, logger: h.logger, args: ["tools"] })
+        const tools = h.config.tools
+        const saved = { prune: tools.prune.permission, distill: tools.distill.permission, compress: tools.compress.permission }
+        try {
+            tools.prune.permission = tools.distill.permission = tools.compress.permission = "deny"
+            await h.driver.context(h.event("t3c-denied"))
+            assert.equal(state.contextAwareness.managementPhaseActive, true, "PREMISE: the phase stays open")
+            assert.equal(state.observationSpine, null, "with no staging tool enabled, the management render records nothing")
+            const denied = browse()
+            assert.equal(denied.success, true)
+            assert.equal(denied.message, `enumerate unavailable (no observation captured yet): ${NO_OBSERVATION_GUIDANCE}`)
+            // CONTROL: the same render with one staging tool enabled records the view.
+            tools.compress.permission = saved.compress
+            await h.driver.context(h.event("t3c-one"))
+            assert.equal((state.observationSpine as { kind?: string } | null)?.kind, "available", "one enabled staging tool is enough to record")
+            assert.doesNotMatch(browse().message, /enumerate unavailable/)
+        } finally {
+            tools.prune.permission = saved.prune
+            tools.distill.permission = saved.distill
+            tools.compress.permission = saved.compress
+        }
     } finally { await h.close() }
 })
 

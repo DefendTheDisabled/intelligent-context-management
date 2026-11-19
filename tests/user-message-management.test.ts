@@ -540,7 +540,7 @@ describe("CP-037 C-2 — `promote msgNNNN` reaches a user-authored message", () 
         // path reports that. No grant is written, because none would buy anything — the veto's
         // first conjunct is already false.
         assert.equal(result.success, false)
-        assert.match(result.message, /no promotable tool parts/)
+        assert.match(result.message, /nothing in this message has protection that promotion lifts/)
         assert.equal(state.promotedCallIds.size, 0)
     })
 })

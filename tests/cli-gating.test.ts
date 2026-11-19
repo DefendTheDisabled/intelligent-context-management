@@ -396,18 +396,44 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
         )
     })
 
-    it("all five init-management refusal branches append the pure context figure", async () => {
+    it("CP-ctx-087 C8: with a phase already open, init-management succeeds as a no-op with the figure", async () => {
         const config = makeConfig()
-        const cases: { label: string; state: any; reason: RegExp }[] = []
-
         const alreadyActive = createSessionState()
         setReading(alreadyActive)
         alreadyActive.contextAwareness.managementPhaseActive = true
-        cases.push({
-            label: "already active",
-            state: alreadyActive,
-            reason: /already in management/,
+        const before = JSON.stringify({
+            used: alreadyActive.initManagementUsedThisEpoch,
+            reason: alreadyActive.phaseReason,
+            control: alreadyActive.initControlRecord ?? null,
         })
+        let persisted = 0
+        const result = await handleInitManagement({
+            ...cmdCtx(alreadyActive, config),
+            persistCandidate: async () => {
+                persisted++
+                return true
+            },
+        })
+        assert.equal(result.success, true)
+        assert.match(result.message, /^Management phase already open\.\nICM · MANAGEMENT PHASE/)
+        assert.match(result.message, /\nICM · \[context: 250\.0K\/1000\.0K tokens \(25%\)/)
+        assert.doesNotMatch(result.message, /unavailable/)
+        assert.equal(persisted, 0, "a no-op persists nothing")
+        assert.equal(
+            JSON.stringify({
+                used: alreadyActive.initManagementUsedThisEpoch,
+                reason: alreadyActive.phaseReason,
+                control: alreadyActive.initControlRecord ?? null,
+            }),
+            before,
+            "latch, phase reason and control record unchanged",
+        )
+        assert.equal(alreadyActive.managementStatusDueThisStep, false, "no follow-on status injection armed")
+    })
+
+    it("all four init-management refusal branches append the pure context figure", async () => {
+        const config = makeConfig()
+        const cases: { label: string; state: any; reason: RegExp }[] = []
 
         const notActivated = createSessionState()
         setReading(notActivated)
@@ -431,7 +457,8 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
         cases.push({
             label: "zero interval",
             state: zeroInterval,
-            reason: /No accumulation checkpoint/,
+            // CP-ctx-087 C5
+            reason: /^init-management unavailable: the management opportunity has been used, and the effective cyclic mode schedules no assessment checkpoint\.\n/,
         })
 
         const epochUsed = createSessionState()

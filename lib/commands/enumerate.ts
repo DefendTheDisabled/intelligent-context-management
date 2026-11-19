@@ -435,6 +435,29 @@ export interface MessageSetResolution {
 }
 
 /**
+ * CP-ctx-087 C2 — a message-set ref that did not resolve: unmapped in the current ref map, or
+ * mapped to a message absent from the recorded spine. One body for both sides of a range, so they
+ * cannot drift. "Is not in this conversation" was false for a message folded into a block. The
+ * spine is written only by a management render (C3's condition) and holds the PRESENTED messages,
+ * so its two fixed exclusions are stated as facts about the record, not as a diagnosis of this
+ * ref. "Removed from view", not "compressed into a block": ICM can compress a native checkpoint's
+ * text and keep the emptied checkpoint in view, in the record.
+ */
+export const unresolvedMessageRef = (ref: string): string =>
+    `${ref} could not be resolved in the messages ICM last recorded for management. That record does not include messages that compression had removed from view before it was taken, or messages added since.`
+
+/**
+ * CP-ctx-087 C3 — appended to `enumerate unavailable (no observation captured yet)`. The spine is
+ * recorded while a model request is processed with the phase open and a staging tool enabled
+ * (`host/v2/driver-services.ts`); a deferred capture runs after the request has gone, hence
+ * "processing". All of one batch's tool calls run before the next model request, so a retry in the
+ * same batch fails the same way. Conditional: an agent with every staging tool disabled never
+ * gets a record, and the phase can close before the next request is processed.
+ */
+export const NO_OBSERVATION_GUIDANCE =
+    "ICM records the messages that enumerate reads only while processing a model request with a management phase open and extract-distill, compress or prune enabled for you. Calls in one batch all run before the next model request, so if the phase stays open and one of those tools is enabled for you, run enumerate again in your next batch of tool calls."
+
+/**
  * Resolve a message set to raw message IDs against the PRESENTED array.
  *
  * A ref outside the presented array is REJECTED rather than skipped (§4.3): silently narrowing to
@@ -457,8 +480,8 @@ export function resolveMessageSet(
         const toRaw = state.messageRefs?.byRef?.get(member.to)
         const fromIdx = fromRaw === undefined ? undefined : indexOf.get(fromRaw)
         const toIdx = toRaw === undefined ? undefined : indexOf.get(toRaw)
-        if (fromIdx === undefined) return { ids: null, error: `${member.from} is not in this conversation.` }
-        if (toIdx === undefined) return { ids: null, error: `${member.to} is not in this conversation.` }
+        if (fromIdx === undefined) return { ids: null, error: unresolvedMessageRef(member.from) }
+        if (toIdx === undefined) return { ids: null, error: unresolvedMessageRef(member.to) }
         if (toIdx < fromIdx) {
             return { ids: null, error: `${member.from}..${member.to} is reversed; give the earlier ref first.` }
         }
@@ -600,7 +623,12 @@ export function handleEnumerate(input: EnumerateHandlerInput): CommandResult {
     if (!spine || spine.kind !== "available") {
         const cause = spine?.kind === "unavailable" ? spine.cause : "no observation captured yet"
         logger.info("enumerate unavailable", { cause })
-        return { success: true, message: `enumerate unavailable (${cause})` }
+        // CP-ctx-087 C3: with nothing recorded, say what recording needs and when to retry. A
+        // recorded `unavailable` cause is a different fault and keeps its bare form.
+        return {
+            success: true,
+            message: spine ? `enumerate unavailable (${cause})` : `enumerate unavailable (${cause}): ${NO_OBSERVATION_GUIDANCE}`,
+        }
     }
 
     const capabilities = resolveManagementCapabilities(state, config)

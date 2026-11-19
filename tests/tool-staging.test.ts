@@ -1871,11 +1871,11 @@ function blockFixture(anchorParts: any[] = [text("anchor message")]) {
 }
 
 const MISPLACED_REPLACE_ERROR =
-    "Compress failed: `content.replace` is misplaced; `replace` is a top-level argument. Move it outside `content` and retry. No changes applied."
+    "Compress failed: `content.replace` is misplaced; `replace` is a top-level argument. Move it outside `content` and retry. This call staged nothing and did not change your queue."
 const MISPLACED_PRESERVE_ERROR =
-    "Compress failed: `content.preserve` is misplaced; `preserve` is a top-level argument. Move it outside `content` and retry. No changes applied."
+    "Compress failed: `content.preserve` is misplaced; `preserve` is a top-level argument. Move it outside `content` and retry. This call staged nothing and did not change your queue."
 const MISPLACED_BOTH_ERROR =
-    "Compress failed: `content.replace` and `content.preserve` are misplaced; both are top-level arguments. Move them outside `content` and retry. No changes applied."
+    "Compress failed: `content.replace` and `content.preserve` are misplaced; both are top-level arguments. Move them outside `content` and retry. This call staged nothing and did not change your queue."
 
 function compressShapeHarness(
     state: any,
@@ -2165,7 +2165,7 @@ describe("CP-ctx-048 — compress argument-shape validation at the real tool ent
             },
         })
 
-        await expectCompressShapeError(harness, "Invalid ICM tool use; respect phase boundaries.")
+        await expectCompressShapeError(harness, "No management phase is open; respect phase boundaries.")
 
         assert.equal(harness.observed.permissionRequests, 0)
         assert.equal(harness.observed.messageFetches, 0)

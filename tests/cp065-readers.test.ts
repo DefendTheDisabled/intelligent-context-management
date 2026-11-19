@@ -613,7 +613,7 @@ describe('CP-ctx-065 §4.3 / P24 — `"context"` notice protection', () => {
         const state = managementState(messages)
         const result = await promote(state, managementConfig(), messages, "msg0003")
         assert.equal(result.success, false)
-        assert.match(result.message, /no promotable tool parts/)
+        assert.match(result.message, /nothing in this message has protection that promotion lifts/)
         assert.equal(state.promotedCallIds.has(messageGrantKey("n_evt")), false)
     })
 

@@ -49,6 +49,15 @@ import { classifyAsyncRegionOperation, DECLINED_PRIOR_OUTPUT } from "../messages
 
 const check = (_: never): never => _
 
+/**
+ * CP-ctx-087 C6 — the phase gate's refusal, single-homed for the eleven throw sites in compress,
+ * extract-distill, prune and execute-management (entry checks, and late checks after the phase
+ * closed while the call awaited). It states the condition, which is true at every site; the old
+ * wording called a late-checked invocation invalid when it was valid when made.
+ * "respect phase boundaries" stays exact: the system prompt binds that phrase to Phase Discipline.
+ */
+export const PHASE_GATE_REFUSAL = "No management phase is open; respect phase boundaries."
+
 // --- Causes resolved BEFORE the matrix (identity and authority, not form) ------------------
 //
 // These four are not §2.11 rows. Identity failures happen while resolving a ref to an
@@ -91,11 +100,18 @@ export const identityReject = (ref: string): string =>
  *
  * `identityReject` is false for it: the output is in the conversation, but the tool cache admits
  * an output only once its hold clears (`tool-cache.ts:100-102`), and the address map is built from
- * that cache. The text is the one `icm-cmd promote` already gave for the same case, moved here
- * unchanged so extract-distill, prune and promote share one wording.
+ * that cache. The text was the one `icm-cmd promote` already gave for the same case, moved here
+ * so extract-distill, prune and promote share one wording.
+ *
+ * CP-ctx-087 C10 replaced its ending, which told the agent no action was needed: in extract-distill and prune the ref
+ * was NOT staged, so it read as though the operation would finish by itself. The text must hold in
+ * all three callers. "Clears on its own" implies the retry; "promotion does not lift it" is the
+ * fact the old phrase meant in promote (which grants over protection, never over recency) and
+ * stops the body tools' reader from promoting the held output. No directive: "name it again" is
+ * right for the body tools but would send promote's reader to promote again.
  */
 export const stepHeldReject = (ref: string): string =>
-    `${ref}: delivered too recently to manage — step protection clears on its own; no action needed.`
+    `${ref}: delivered too recently to manage; step protection clears on its own, and promotion does not lift it.`
 
 /* --- CP-040 §3.5.5 — async-callback region causes ------------------------------------------ *
  *

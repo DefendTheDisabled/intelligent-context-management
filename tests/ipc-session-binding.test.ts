@@ -614,6 +614,79 @@ describe("CP-ctx-086 non-disclosure", () => {
         }
     })
 
+    it("CP-ctx-087 T-8b: the real CLI exits 0 with stdout for init-management with a phase open, and 1 with stderr for a refusal", async () => {
+        const h = harness()
+        const token = h.server.mint(TOOL_A)!
+        let bridgeFailures = 0
+        const server = createServer((request, response) => {
+            let body = ""
+            request.on("data", (chunk) => (body += chunk))
+            request.on("end", async () => {
+                try {
+                    const reply = await h.rawText(body, request.headers.authorization)
+                    response.writeHead(reply.status, { "content-type": "application/json" })
+                    response.end(reply.text)
+                } catch {
+                    bridgeFailures++
+                    response.writeHead(500, { "content-type": "application/json" })
+                    response.end(JSON.stringify({ success: false, message: "FIXTURE: bridge failure" }))
+                }
+            })
+        })
+        await new Promise<void>((done) => server.listen(0, "127.0.0.1", () => done()))
+        const port = (server.address() as any).port
+        const run = () =>
+            new Promise<{ code: number | null; stdout: string; stderr: string }>((done, fail) => {
+                const env: Record<string, string> = { ...process.env } as any
+                for (const key of Object.keys(env)) if (/^(ICM_|OPENCODE_)/i.test(key)) delete env[key]
+                Object.assign(env, {
+                    ICM_IPC_URL: `http://127.0.0.1:${port}`,
+                    ICM_IPC_TOKEN: token,
+                    ICM_SESSION_ID: A,
+                    ICM_MESSAGE_ID: TOOL_A.messageID,
+                    ICM_SHELL_SOURCE: "tool",
+                    ICM_CALL_ID: "call_a_shell",
+                    OPENCODE_SESSION_ID: A,
+                    OPENCODE_TOOL_CALL_ID: "call_a_shell",
+                })
+                const child = spawn(process.execPath, ["--import", "tsx", "lib/cli.ts", "init-management"], { env })
+                let stdout = ""
+                let stderr = ""
+                child.stdout.on("data", (chunk) => (stdout += chunk))
+                child.stderr.on("data", (chunk) => (stderr += chunk))
+                child.on("error", fail)
+                child.on("close", (code) => done({ code, stdout, stderr }))
+            })
+        try {
+            const state = h.states.get(A)
+            const before = JSON.stringify({ used: state.initManagementUsedThisEpoch, reason: state.phaseReason, staged: state.stagedOps.length })
+            // A phase already open: a no-op success, so `&&` runs its next command and `||` skips its fallback.
+            const open = await run()
+            assert.equal(open.code, 0, "the already-open no-op exits 0")
+            assert.ok(open.stdout.startsWith("Management phase already open.\n"), "it reports on stdout")
+            assert.equal(open.stderr, "", "and nothing on stderr")
+            assert.equal(state.contextAwareness.managementPhaseActive, true)
+            assert.equal(
+                JSON.stringify({ used: state.initManagementUsedThisEpoch, reason: state.phaseReason, staged: state.stagedOps.length }),
+                before,
+                "the no-op changes nothing",
+            )
+            // CONTROL: a genuine refusal (phase closed, opportunity spent) still exits non-zero on stderr.
+            state.contextAwareness.managementPhaseActive = false
+            state.contextAwareness.activated = true
+            state.initManagementUsedThisEpoch = true
+            const refused = await run()
+            assert.notEqual(refused.code, 0, "a refusal exits non-zero, so `||` runs its fallback")
+            assert.ok(refused.stderr.includes("init-management unavailable"), "it reports on stderr")
+            assert.equal(refused.stdout, "")
+            assert.equal(bridgeFailures, 0)
+            for (const result of [open, refused])
+                assert.ok(!result.stdout.includes(token) && !result.stderr.includes(token), "no stream carries the bearer")
+        } finally {
+            server.close()
+        }
+    })
+
     it("on Windows, a stale inherited case variant cannot shadow the issued bearer in a real child", { skip: process.platform !== "win32" }, async () => {
         const credentials = createShellCredentials(KEY)
         const inherited = { Icm_Ipc_Token: "stale-inherited", icm_session_id: "stale" }
