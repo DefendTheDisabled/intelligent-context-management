@@ -53,7 +53,6 @@ export default [
             "lib/prompts/_codegen/",
             "scripts/",
             "tests/",
-            "Cai-work*",
         ],
     },
     prettier,

@@ -1,6 +1,7 @@
 // 567cc26a's additional-6/T2 data and existing pinned conversion instrument.
 // Actual owned kernel/floor + C0; no unmerged C5 driver, NativeWindow or provider.
 import assert from "node:assert/strict"
+import { hostRepo } from "./local-checkouts"
 import test from "node:test"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -37,7 +38,7 @@ function peerConversion() {
         "packages/core/src/session/snapshot-coverage.ts", "packages/core/src/session/runner/to-llm-message.ts"])
     const hostSource = (path: string) => {
         assert.ok(allowed.has(path))
-        return execFileSync("git", ["show", `fe23ae1491:${path}`], { cwd: "C:/ai-work/DTD/opencode-pr/opencode_main", encoding: "utf8" })
+        return execFileSync("git", ["show", `fe23ae1491:${path}`], { cwd: hostRepo(), encoding: "utf8" })
     }
     const bindings = { assert, createHash, fileURLToPath, AI, Option, Schema, ts, A3_HOST_PIN: "fe23ae1491", hostSource }
     const exported: any = {}

@@ -14,7 +14,7 @@ import type { WithParts } from "../state"
  * WHY REPLICATED AND NOT IMPORTED, which is the whole reason this file exists. The metadata key
  * is `acf.branch_closure` — the `acf.` prefix marks branch closure an ACF-FORK feature, not
  * upstream OpenCode. ICM has a standing publication constraint (pure plugin, no dependency on
- * features absent from OpenCode upstream; SAMS `context-management:311`), so importing
+ * features absent from OpenCode upstream), so importing
  * `@opencode-ai/core/session/closure-record` would make a fork-only module a hard dependency and
  * break it. Replicating structurally, with the key as a plain string literal, satisfies both
  * obligations at once: where upstream never sets the key, `object(part.metadata)` fails on the

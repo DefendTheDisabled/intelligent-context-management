@@ -2,7 +2,7 @@
  * Q-AT (CP-ocp-097 v0.73 §17.32): user-only notes (ICM's receipts) in a session. Core keeps a note
  * out of model input, ordinals, targets, anchors and authors; ICM must keep it out of its own model
  * view, turn and author logic. Expected values are Core's: its presentation, ordinals and binding
- * on the C0 fake (pin e492e68c65), never ICM's own output. SAMS context-management:2718-2720.
+ * on the C0 fake (pin e492e68c65), never ICM's own output.
  */
 import assert from "node:assert/strict"
 import test from "node:test"

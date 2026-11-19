@@ -381,7 +381,7 @@ export async function sendExecuteNotification(
     return true
 }
 
-/** A receipt's one-line chat title (Q-AT, SAMS context-management:2719): the first sentence of its
+/** A receipt's one-line chat title (Q-AT): the first sentence of its
  * own headline, about what it holds. Frame lines are skipped; `▣ ICM | X` and `[ICM] X` read
  * `ICM · X`; a sentence that already names ICM stands as written. The body keeps the full text. */
 export function receiptTitle(text: string): string {

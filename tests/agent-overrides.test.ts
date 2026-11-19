@@ -693,7 +693,7 @@ describe("CP-039 policy resolution and lifecycle", () => {
     // through its owner: ownership by `owns` (host-v2-m1c "C-5: each ownership gate discriminates
     // independently" - a configured name declines a subagent, not a primary of that name;
     // host-v2-part2 "P2 W6: successful primary and subagent parentage is memoized per session"), and
-    // a missing agent is OWNED under ICM 3.x's ownership rule (SAMS context-management:2482), not left unenrolled (host-v2-part2 "P2 W3:
+    // a missing agent is OWNED under ICM 3.x's ownership rule, not left unenrolled (host-v2-part2 "P2 W3:
     // a missing agent is owned without a parent lookup"). The policy is applied once per entry at
     // its first preparation (host-v2-activation "activation: real enrollment, lifecycle-owned
     // policy, ..."; "lets a fork target derive its own authoritative policy on current native

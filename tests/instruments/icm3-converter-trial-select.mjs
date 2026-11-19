@@ -10,7 +10,8 @@ import { DatabaseSync } from "node:sqlite"
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, relative, resolve } from "node:path"
 
-const VENUE = "C:\\ai-work\\testing\\_test-runs\\icm3-converter-trial"
+const VENUE = process.env.ICM_CONVERTER_TRIAL_VENUE
+if (!VENUE) throw new Error("Set ICM_CONVERTER_TRIAL_VENUE to the trial's run folder")
 const args = new Map()
 for (let i = 2; i < process.argv.length; i += 2) args.set(process.argv[i], process.argv[i + 1])
 const sourceDb = args.get("--source-db"), sidecars = args.get("--sidecars"), out = args.get("--out")

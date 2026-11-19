@@ -62,7 +62,7 @@ In PowerShell:
 ```powershell
 $dest = "$HOME\opencode-plugins\icm-$(node -p "require('./package.json').version")-$(git rev-parse --short=8 HEAD)"
 New-Item -ItemType Directory -Force "$HOME\opencode-plugins" | Out-Null
-if (Test-Path $dest) { Write-Error "$dest already exists: choose another folder" } else { Copy-Item -Recurse packet\v2 $dest; "installed $dest" }
+if (Test-Path -LiteralPath $dest) { Write-Error "$dest already exists: choose another folder" } else { Copy-Item -Recurse -LiteralPath packet\v2 -Destination $dest -ErrorAction Stop; "installed $dest" }
 ```
 
 The packet runs from any folder it is copied to. Installing a copy matters: OpenCode watches an

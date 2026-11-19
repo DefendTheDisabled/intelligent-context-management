@@ -1,4 +1,4 @@
-// fix4 (context-management:2552 survival, epochq rulings 3-4): ICM's own timing never fails Core's project, and project
+// fix4 (survival, epochq rulings 3-4): ICM's own timing never fails Core's project, and project
 // never answers 0 while the window is known. The 100-session restart burst threw 38 times from `check` (accounting.ts):
 // each a cold session whose own preparation committed after Core rendered the request, so its accounting had moved
 // past the request's presentation. Those, a newer preparation or projection, ICM's own application and a missing

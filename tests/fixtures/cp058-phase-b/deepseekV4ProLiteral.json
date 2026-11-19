@@ -5,7 +5,7 @@
  "oracleRoute": "deepseek-v4-pro",
  "source": {
   "b1Relay": "Artifacts_Agents/relay-files/2026-09-11T17-15_report_cp-ctx-058-b1-backend-selection.md",
-  "scratchRoot": "C:/Users/Sean/AppData/Local/Temp/opencode/cp058-b1-20260911",
+  "scratchRoot": "<maintainer scratch folder>/cp058-b1-20260911",
   "fixtureSet": {
    "file": "fixtures/raw-body-fixtures.json",
    "bytes": 2726115,

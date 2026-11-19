@@ -1,7 +1,7 @@
 {
   "_provenance": {
     "purpose": "CP-040 13.2 - REAL RENDERED BYTES. Produced by EXECUTING OpenCode's own session/task-return.ts render path (renderOutput / renderSelectedTask / renderCancelledTask), never transcribed from the CP. A template-vs-template comparison passes while both are wrong together, which is how the pre-Revision-8 classifier came to match nothing.",
-    "openCodeRepo": "C:/ai-work/DTD/opencode-pr/opencode_main",
+    "openCodeRepo": "acf-opencode",
     "openCodeHead": "d8c23abcb43b8c590d2116e023348582db54f56f",
     "renderPath": "packages/opencode/src/session/task-return.ts",
     "capturedAt": "2026-08-26T17:07:18.242Z",

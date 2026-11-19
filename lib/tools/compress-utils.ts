@@ -292,7 +292,7 @@ type BoundaryEndpoint =
 /**
  * CP-ctx-082 C1 — receipt-boundary normalization (CP §3 steps 1–7).
  *
- * ICM numbers every stored message and keeps the numbers stable (context-management:1965), but
+ * ICM numbers every stored message and keeps the numbers stable, but
  * the host never sends a stored-only row (`isStoredOnlyUserRow`: a stored user message ICM did not
  * build with no part not marked `ignored`, such as an operator receipt) and ICM gives it no
  * `<icm-id>` tag. An agent that computes "the message after my last execute" from the gaps in its

@@ -1,7 +1,7 @@
 // Author: Partner-Opus 2026-11-09T02:27-06:00
 /**
- * M3d converter TRIAL on copies of real recent v1 sessions (Sean's per-run grant of 2026-11-09, relayed by the
- * director; opencode-pr:1860). Tier 1: the converter against C0's import fake, compared with v1's own rendering.
+ * M3d converter TRIAL on copies of real recent v1 sessions, each run approved by the
+ * maintainer. Tier 1: the converter against C0's import fake, compared with v1's own rendering.
  * Tier 2 (native Core) is testing/icm3-converter-trial/; it reads the copies and oracles this file writes.
  *
  *   TEMP=<venue>\tmp TMP=<venue>\tmp node --max-old-space-size=12288 --import tsx --import ./tests/xdg-isolate.mjs \
@@ -46,7 +46,12 @@ import { computeOracle, engineFor, rebuildMessages } from "../fixtures/v1-import
 import { releasePinnedV1At } from "./icm3-pinned-v1-at"
 import { importerSetup, projectV1 } from "./icm3-m3d-host-import"
 
-export const VENUE = "C:\\ai-work\\testing\\_test-runs\\icm3-converter-trial"
+/** The trial's run folder, from ICM_CONVERTER_TRIAL_VENUE. */
+const venue = () => {
+    const v = process.env.ICM_CONVERTER_TRIAL_VENUE
+    if (!v) throw new Error("Set ICM_CONVERTER_TRIAL_VENUE to the trial's run folder")
+    return v
+}
 const COPY_FORMAT = "icm.m3d-dry-run-copy/1"
 const ORACLE_PIN = "92e6c4f4" as const
 const DEFAULT_HOST = "2e71d6f82affeae1a5ea04b6169c92b2ed7e533f"
@@ -92,8 +97,8 @@ const bytesUnder = (path: string): number => {
 
 // ---------------------------------------------------------------------------------------------------- sample
 export function sample(input: { run: string; sourceDb: string; sourceStorage: string; sessions: readonly string[] }) {
-    if (!inside(VENUE, input.run) && resolve(input.run).toLowerCase() !== VENUE.toLowerCase()) throw new Error("--run must be the trial venue")
-    for (const source of [input.sourceDb, input.sourceStorage]) if (inside(VENUE, source)) throw new Error("a source lies in the venue")
+    if (!inside(venue(), input.run) && resolve(input.run).toLowerCase() !== venue().toLowerCase()) throw new Error("--run must be the trial venue")
+    for (const source of [input.sourceDb, input.sourceStorage]) if (inside(venue(), source)) throw new Error("a source lies in the venue")
     const copies = join(input.run, "copies")
     mkdirSync(copies, { recursive: true })
     const db = new DatabaseSync(input.sourceDb, { readOnly: true })
@@ -395,7 +400,7 @@ export async function tier1(input: { run: string; host?: string; only?: readonly
 
 // ---------------------------------------------------------------------------------------------------- clean
 export function clean(run: string, keep: readonly string[]) {
-    if (resolve(run).toLowerCase() !== VENUE.toLowerCase()) throw new Error("clean runs only on the trial venue")
+    if (resolve(run).toLowerCase() !== venue().toLowerCase()) throw new Error("clean runs only on the trial venue")
     let removed = 0
     const gone: string[] = []
     for (const name of readdirSync(run)) {
@@ -419,7 +424,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         const args = new Map<string, string>()
         for (let index = 0; index < rest.length; index += 2) args.set(rest[index], rest[index + 1] ?? "")
         const run = args.get("--run") ?? ""
-        if (resolve(run).toLowerCase() !== VENUE.toLowerCase()) throw new Error("--run must be the trial venue")
+        if (resolve(run).toLowerCase() !== venue().toLowerCase()) throw new Error("--run must be the trial venue")
         if (command === "sample") {
             const out = sample({ run, sourceDb: args.get("--source-db") ?? "", sourceStorage: args.get("--source-storage") ?? "",
                 sessions: (args.get("--sessions") ?? "").split(",").filter(Boolean) })

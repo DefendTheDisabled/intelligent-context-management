@@ -6,7 +6,7 @@
  *
  * The load-bearing property under test is NOT "promote works". It is that block eligibility
  * joins the ONE existing grant without minting a second store or a second namespace authority
- * (CP-038 RA-1). SAMS `context-management:1019` records why that is the risk worth pinning: the
+ * (CP-038 RA-1). Why that is the risk worth pinning: the
  * grant is a bare `Set<string>`, every consuming read asks `.has(<a raw callID>)`, and NOTHING
  * iterates it — so a colliding key would be silently indistinguishable from a legitimate one
  * and no downstream check could catch it. The collision tests below are therefore the point of

@@ -1268,7 +1268,7 @@ test("CP-ctx-080 I12: no absent-seam report for a missing, incompatible, failed 
     }
 })
 
-// --- Q-AT (CP-ocp-097 v0.73 §17.32; SAMS context-management:2718-2719): ICM's chat receipts and /icm
+// --- Q-AT (CP-ocp-097 v0.73 §17.32): ICM's chat receipts and /icm
 // reports are titled user-only notes. Bodies come from pinned v1's own command code (v1Oracle).
 function storeNotes(h: Awaited<ReturnType<typeof harness>>, fail = false) {
     const notes: Array<{ sessionID: string; title: string; body: string }> = []

@@ -4,12 +4,12 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
 import ts from "typescript"
+import { hostRepo } from "./local-checkouts"
 
 export const A3_V1_PIN = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
 export const A3_HOST_PIN = "fe23ae1491"
-export const A3_HOST = "C:/ai-work/DTD/opencode-pr/opencode_main"
 export const hostSource = (path: string) =>
-    execFileSync("git", ["show", `${A3_HOST_PIN}:${path}`], { cwd: A3_HOST, encoding: "utf8" })
+    execFileSync("git", ["show", `${A3_HOST_PIN}:${path}`], { cwd: hostRepo(), encoding: "utf8" })
 
 export async function loadA3V1(root: string) {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim()

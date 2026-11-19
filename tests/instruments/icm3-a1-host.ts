@@ -2,6 +2,7 @@
 // Edited by: Associate-GPT 2026-11-04T15:56-06:00 — retain owned pinned sources; use host git show only for converter construction.
 // CP-ctx-074 S-71. Pure host converter instrument; imports only Node builtins.
 import assert from "node:assert/strict"
+import { hostBun, hostRepo } from "../local-checkouts"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -10,10 +11,8 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 export const V2_PIN = "56e72bb8c8"
 export const V2 = V2_PIN
-export const HOST = "C:/ai-work/DTD/opencode-pr/opencode_main"
 export const A1_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 export const CONVERTER = join(A1_ROOT, ".c0/a1-converter")
-export const BUN = "C:/ai-work/testing/runtime/bun-1.4.2/bun.exe"
 export const sha = (value: Buffer | string) => createHash("sha256").update(value).digest("hex")
 
 /** Owned, retained test assets. Host access is git show only: no mutable checkout
@@ -110,11 +109,11 @@ export function converterSetup() {
         "patches",
         ...packages.flatMap((name) => [`packages/${name}/package.json`, `packages/${name}/src`]),
     ]
-    const { source } = ownedGitSource("a1-converter", HOST, V2, paths)
+    const { source } = ownedGitSource("a1-converter", hostRepo(), V2, paths)
     const env: NodeJS.ProcessEnv = {
         SystemRoot: process.env.SystemRoot,
         ComSpec: process.env.ComSpec,
-        PATH: `${dirname(BUN)};${process.env.SystemRoot}/System32`,
+        PATH: `${dirname(hostBun())};${process.env.SystemRoot}/System32`,
         HOME: join(CONVERTER, "runtime/home"),
         USERPROFILE: join(CONVERTER, "runtime/home"),
         APPDATA: join(CONVERTER, "runtime/appdata"),
@@ -142,7 +141,7 @@ export function converterSetup() {
         "XDG_DATA_HOME",
     ])
         mkdirSync(env[key]!, { recursive: true })
-    assert.equal(execFileSync(BUN, ["--version"], { env, encoding: "utf8" }).trim(), "1.4.2")
+    assert.equal(execFileSync(hostBun(), ["--version"], { env, encoding: "utf8" }).trim(), "1.4.2")
     const root = JSON.parse(readFileSync(join(source, "package.json"), "utf8"))
     const dependencies: Record<string, string> = {}
     for (const name of packages) {
@@ -197,7 +196,7 @@ export function converterSetup() {
     if (existsSync(aliasPath)) assert.equal(readFileSync(aliasPath, "utf8"), aliasBytes)
     else writeFileSync(aliasPath, aliasBytes)
     if (!existsSync(join(CONVERTER, "node_modules")))
-        execFileSync(BUN, ["install", "--ignore-scripts", "--backend=copyfile", "--no-env-file"], {
+        execFileSync(hostBun(), ["install", "--ignore-scripts", "--backend=copyfile", "--no-env-file"], {
             cwd: CONVERTER,
             env,
             stdio: "inherit",
@@ -303,7 +302,7 @@ export function convertWithV2(jobs: ConversionJob[], prepared = converterSetup()
         console.log(JSON.stringify(outputs))
     `
     const result = JSON.parse(
-        execFileSync(BUN, ["--no-env-file", "--no-install", "--eval", program], {
+        execFileSync(hostBun(), ["--no-env-file", "--no-install", "--eval", program], {
             cwd: CONVERTER,
             env,
             input: JSON.stringify(jobs),

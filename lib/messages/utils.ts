@@ -634,7 +634,7 @@ export const messageGrantKey = (rawMessageId: string): string =>
  * CP-033 §4.1 — the promotion grant's compressed-block variant.
  *
  * Co-homed with `messageGrantKey` deliberately: that adjacency IS the design, not tidiness
- * (SAMS `context-management:1019`). The grant is ONE datum, so every key class inside it must
+ * (a recorded design decision). The grant is ONE datum, so every key class inside it must
  * be minted from ONE site. Two independently-authored prefixes in a shared `Set<string>` is
  * how a collision becomes creatable, and nothing downstream could detect one: the protected
  * bypass reads all ask `.has(<a raw callID>)` and NOTHING iterates the grant, so a colliding
@@ -657,7 +657,7 @@ export const blockGrantKey = (blockId: number): string => `${BLOCK_GRANT_KEY_PRE
  * CP-040 §4.4 — the promotion grant's async-callback-region variant.
  *
  * Minted HERE because the two docblocks above say the next class belongs here, and that
- * instruction is the design rather than tidiness (SAMS `context-management:1019`). Three
+ * instruction is the design rather than tidiness. Three
  * prefixes now share one `Set<string>`; a fourth authored anywhere else is how a collision
  * becomes creatable, and NOTHING iterates the grant, so nothing downstream could detect one.
  *

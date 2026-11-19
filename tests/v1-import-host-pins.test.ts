@@ -30,12 +30,10 @@ import {
     type Json,
 } from "./fixtures/v1-import/probe/generate-probe"
 import {
-    BUN,
     checkV2,
     ENTRIES,
     FIXTURES,
     gitBlobId,
-    HOST,
     HOST_PIN,
     hostTree,
     IMPORTER,
@@ -56,6 +54,10 @@ import {
     type V2File,
 } from "./instruments/icm3-m3d-host-import"
 
+// From the environment (tests/local-checkouts.ts). Unset, the live tests skip and say so.
+const BUN = process.env.ICM_HOST_BUN ?? ""
+const HOST = process.env.ICM_HOST_REPO ?? ""
+
 /** Core 2e71d6f82a: acf-main-v2 with CP-ocp-106's receipt fix landed (a fast-forward from d449f7bc). Re-pinned from the
  *  task-branch commit 2e71d6f82a: its importer projects all 24 window fixtures byte-identically (only `host` differs). */
 const PIN = "2e71d6f82affeae1a5ea04b6169c92b2ed7e533f"
@@ -70,7 +72,7 @@ const PROBE_V2 = join(FIXTURES, "probe/v2")
 const noC0 =
     !existsSync(join(C0, "suite.ts")) &&
     "C0 export absent (npm run c0:export, then git checkout -- c0-pin.json)"
-const noBun = !existsSync(BUN) && `Bun runtime absent: ${BUN}`
+const noBun = !BUN ? "ICM_HOST_BUN is not set" : !existsSync(BUN) && `Bun runtime absent: ${BUN}`
 const noPin = (pin: string, label: string) => {
     try {
         return hostTree(pin).size > 0 ? false : `${label} tree is empty in ${HOST}`
@@ -78,7 +80,7 @@ const noPin = (pin: string, label: string) => {
         return `${label} (${pin.slice(0, 10)}) is not readable in ${HOST}`
     }
 }
-const noHosts = noPin(HOST_PIN, "default pin") || noPin(PIN, "CP-ocp-106 pin")
+const noHosts = !HOST ? "ICM_HOST_REPO is not set" : noPin(HOST_PIN, "default pin") || noPin(PIN, "CP-ocp-106 pin")
 const live = noBun || noC0 || noHosts
 const noFilterSource = (() => {
     try {

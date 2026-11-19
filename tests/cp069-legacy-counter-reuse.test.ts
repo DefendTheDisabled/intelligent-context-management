@@ -49,7 +49,7 @@ const LONG_RUN = "The quick brown fox, 42 times; jumps over the lazy dog.\n"
 const JSON_BODY = JSON.stringify(
     {
         tool: "read",
-        filePath: "C:\\ai-work\\DTD\\context-management\\lib\\hooks.ts",
+        filePath: "C:\\projects\\icm\\lib\\hooks.ts",
         output: Array.from(
             { length: 40 },
             (_, i) => `${i + 1}: export const value${i} = { "k": [${i}, ${i * 2}] }`,

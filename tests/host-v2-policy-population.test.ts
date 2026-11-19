@@ -39,6 +39,7 @@ import {
     establishExactOwningCurrency,
 } from "./ordinary-epoch-fixture"
 
+import { v1PresenterOracle, v1PresenterOracleSkip } from "./v1-phase-oracle"
 // CP-ctx-074 M1b, C-6/C-28. Reader/compiler fixtures only: no importer proof,
 // floor integration, lifecycle implementation, private Core or model calls.
 const id = (name: string) => `msg_${name}` as CoreRow["message"]["id"]
@@ -521,8 +522,8 @@ const beforeCompaction = () => [
         summary: "Checkpoint",
     }),
 ]
-const canonicalRoot = "C:/ai-work/DTD/context-management/intelligent-context-management/lib/"
-const oracle = (file: string) => import(pathToFileURL(canonicalRoot + file).href)
+const canonicalRoot = () => v1PresenterOracle().replaceAll("\\", "/").replace(/\/?$/, "/lib/")
+const oracle = (file: string) => import(pathToFileURL(canonicalRoot() + file).href)
 async function canonicalChronology(read: Policy, loaded = read.rawMessages) {
     const [utils, factory] = await Promise.all([oracle("state/utils.ts"), oracle("state/state.ts")])
     const state = factory.createSessionState()
@@ -540,7 +541,7 @@ async function canonicalChronology(read: Policy, loaded = read.rawMessages) {
     return expected
 }
 
-test("T-PV-6/10 one phase observes freshness and age-four admission with stable refs, including cold operator reads", async () => {
+test("T-PV-6/10 one phase observes freshness and age-four admission with stable refs, including cold operator reads", { skip: v1PresenterOracleSkip() }, async () => {
     let core = await setup([
         ...beforeCompaction(),
         row(11, "first", "assistant", { content: [tool("call_first_output")] }),
@@ -640,7 +641,7 @@ async function prepared(core: Fake, state: RecordsSession, assistant: string) {
     return event
 }
 
-test("T-PV-7/10 prepared holes and tail growth share v1 chronology without counting the invoking step early", async () => {
+test("T-PV-7/10 prepared holes and tail growth share v1 chronology without counting the invoking step early", { skip: v1PresenterOracleSkip() }, async () => {
     const core = await setup([
         ...beforeCompaction(),
         row(11, "first", "assistant", { content: [tool("call_first_output")] }),

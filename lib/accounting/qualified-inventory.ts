@@ -969,7 +969,7 @@ export function qualifiedProfilesForAsset(assetId: string): readonly QualifiedPr
  * binding must never be handed a profile with no family. Stating that as a rule to remember is how
  * this portfolio's recurring defect is written; taking a NARROWED type instead makes the wrong call
  * fail at compile time, because the fields the wrong implementation would need are absent from the
- * parameter (SAMS `context-management:1048` technique 1).
+ * parameter (narrow the type rather than warn).
  */
 export function qualifiedWasmAsset(assetId: string): QualifiedWasmAsset {
     const asset = qualifiedAsset(assetId)

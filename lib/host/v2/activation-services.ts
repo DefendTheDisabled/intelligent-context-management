@@ -195,7 +195,7 @@ export async function activateIcmV2Services(
         const refreshInstructions = assembly.instructionRefresh
         releaseBinding = acquireBinding()
         output = await createOperatorOutput(ctx)
-        // Q-AT (SAMS context-management:2718): receipts and /icm reports stay in chat as user-only
+        // Q-AT: receipts and /icm reports stay in chat as user-only
         // notes. An older Core has no writer; its reports keep today's toast and dialog.
         const coreNote = sessionNoteWriter(ctx.session)
         const note = coreNote && createReceiptNote(coreNote, (sessionID, error) =>

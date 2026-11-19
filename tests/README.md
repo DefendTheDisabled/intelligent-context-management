@@ -40,7 +40,9 @@ instructions when it is missing or stale. To create it, clone
 named in `c0-pin.json`) and run:
 
 ```bash
-ICM_HOST_REPO=/path/to/acf-opencode npm run c0:export
+export ICM_HOST_REPO=/path/to/acf-opencode
+export ICM_HOST_BUN=/path/to/bun-1.4.2/bun
+npm run c0:export
 npm run typecheck
 npm test
 ```
@@ -51,11 +53,18 @@ commit records. `npm test` runs at Node's default concurrency: its script names 
 Node ignores test-runner options that come after them. For another setting, run Node directly:
 `node --import tsx --import ./tests/xdg-isolate.mjs --test --test-concurrency=8 tests/*.test.ts`.
 
-**A known limit.** A few full-suite files still expect the maintainers' own folder layout: they read
-acf-opencode or run Bun 1.4.2 from fixed paths, or load ICM's earlier line from a fixed checkout,
-rather than from `ICM_HOST_REPO` and the variables below. One, `reset-integration.test.ts`, also reads
-a design document the maintainers keep outside this repository. Outside that layout those files fail.
-Converting them is still to do; `npm run test:public` includes none of them.
+**Other checkouts and tools.** Some full-suite files read acf-opencode's sources at commits they pin, or
+start host code with the Bun that acf-opencode's build runs on. They take both from the environment
+(`tests/local-checkouts.ts`), and fail naming the variable when it is unset:
+
+| Variable | What it names |
+|---|---|
+| `ICM_HOST_REPO` | The acf-opencode clone, as for the C0 export. It must hold every acf-opencode commit these tests name, not only `c0-pin.json`'s. |
+| `ICM_HOST_BUN` | The Bun 1.4.2 executable. |
+
+**A known limit.** One full-suite file, `reset-integration.test.ts`, reads a design document the
+maintainers keep outside this repository, and fails without it. `npm run test:public` includes none of
+the files in this section.
 
 ## Comparisons with ICM's earlier line (the v1 oracles)
 
@@ -67,7 +76,7 @@ nothing is compared against a substitute.
 | Variable | What it names |
 |---|---|
 | `ICM_V1_PHASE_ORACLE` | A checkout at `92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e`, untouched: each suite proves it with `git diff --exit-code` against that commit. |
-| `ICM_V1_PRESENTER_ORACLE` | A v1 checkout carrying CP-ctx-083's applied-call presentation, for one comparison in `host-v2-applied-calls.test.ts`. |
+| `ICM_V1_PRESENTER_ORACLE` | A v1 checkout carrying CP-ctx-083's applied-call presentation, for comparisons in `host-v2-applied-calls`, `host-v2-policy-population`, `host-v2-records` and `host-v2-tool-bridge`. |
 | `ICM_V1_ORACLE_GIT_ROOT` | Optional: the repository the in-process v1 loader (`tests/instruments/icm3-pinned-v1.ts`) reads pinned files from. It defaults to this checkout. |
 
 To make the phase oracle, from your clone of this repository:
@@ -84,7 +93,7 @@ in this repository's published history; `tests/history-pins.json` lists them. Wh
 v1 file's text, not v1 running, it reads the file from Git at its pinned commit and needs no oracle.
 
 The presenter oracle needs a v1 commit carrying CP-ctx-083. That commit is not in the published line
-yet, so for now the one comparison that needs it skips.
+yet, so for now the comparisons that need it skip.
 
 Set `ICM_REQUIRE_V1_ORACLES=1` to make an unset oracle a failure instead of a skip, so that a full run
 cannot pass by skipping these tests.

@@ -46,7 +46,8 @@ import { mapRows, type StoredRow } from "../lib/host/v2/evidence"
 import { CoreRecordReadRefusal } from "../lib/host/v2/records/errors"
 import type { CoreRecord, RecordCore } from "../lib/host/v2/records/types"
 import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/active-representation"
-import { V1_ICM, V1_PIN } from "./host-v2-m1f-v1"
+import { V1_PIN } from "./host-v2-m1f-v1"
+import { v1PhaseOracle } from "./v1-phase-oracle"
 import { setHostToolBinding, V2_HOST_BINDING } from "../lib/host/tool-binding"
 import { policyRecords, readAppliedCallEvidence } from "../lib/host/v2/records/read"
 import { readRecordGraph } from "./host-v2-record-oracle"
@@ -503,6 +504,7 @@ interface V1Spec {
 let v1Loaded: ReturnType<typeof loadV1> | undefined
 async function loadV1() {
     // The tracked canonical source must equal the real pin BEFORE anything is imported from it.
+    const V1_ICM = v1PhaseOracle()
     execFileSync(
         "git",
         ["diff", "--exit-code", V1_PIN, "--", "lib", "package.json", "package-lock.json"],

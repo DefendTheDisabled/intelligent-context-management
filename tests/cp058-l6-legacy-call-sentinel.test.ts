@@ -622,7 +622,7 @@ describe("CP-ctx-058 L6 — legacy-call sentinel: the twin is never invoked, per
     it("INSTRUMENT SCOPE: swapping `.legacy` alone CANNOT observe a descriptor-resolved legacy count", async () => {
         // ⚠ A MEASURED BOUND ON THIS FILE'S OTHER INSTRUMENT, recorded because an unstated
         // instrument scope is how an absence comes to mean more than it should. SAMS
-        // `context-management:1048` technique 8: a negative is bounded by what its signature can
+        // A negative is bounded by what its signature can
         // express, and here the signature is "a producer that reads `state.ordinaryCounters.legacy`
         // directly". A producer that resolves the same arithmetic through
         // `resolveDescriptor` is outside it.
@@ -906,8 +906,8 @@ describe("CP-ctx-058 L6 — legacy-call sentinel: the twin is never invoked, per
     it("POSITIVE CONTROL: a genuine legacy route MUST invoke the legacy counter — and still must after L6", async () => {
         // THE CONTROL THAT MAKES EVERY ZERO ABOVE MEAN SOMETHING. CP §10.3: "A true legacy route
         // must invoke legacy." Without it, L6's removal could be satisfied by an instrument that
-        // cannot observe a call at all — the self-referential-control failure mode SAMS
-        // `context-management:1048` technique 2 records, where a control passes while proving
+        // cannot observe a call at all — the self-referential-control failure mode,
+        // where a control passes while proving
         // nothing.
         //
         // NOT SUPERSEDED BY L6. The Claude-2 COUNTER is not retired: it remains the declared

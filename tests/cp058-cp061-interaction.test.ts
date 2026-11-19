@@ -23,7 +23,7 @@
  * combined candidate `0e60f82`, SHOULD-FIX 1.)
  *
  * ============================================================================================
- * THE POPULATION IS THE FIELD-WITNESSED ONE (SAMS `context-management:1268`)
+ * THE POPULATION IS THE FIELD-WITNESSED ONE
  * ============================================================================================
  *
  * An output that was extract-distilled and COMMITTED in an earlier management phase is a

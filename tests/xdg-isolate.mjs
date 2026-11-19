@@ -19,8 +19,8 @@
  *
  * TEMP FOLDERS HAVE THE SAME SHAPE. Fixtures call `mkdtempSync(join(tmpdir(), …))` and almost none
  * remove what they made. Agent shells point `TEMP`/`TMP`/`TMPDIR` at a shared root nothing cleans,
- * and by 2026-09-30 about 215,000 fixture folders (~2.9 TB) had piled up there (SAMS
- * context-management:1706). So this preload also gives each process its own temp folder and
+ * and by 2026-09-30 about 215,000 fixture folders (~2.9 TB) had piled up there.
+ * So this preload also gives each process its own temp folder and
  * removes it at exit:
  *
  *     <inherited temp>/icm-test-<uid>/<pid>/    one per test-file process (POSIX)

@@ -1,6 +1,6 @@
 // Author: Partner-Opus 2026-11-08T23:40-06:00
 /**
- * M3e (CP-ctx-074 2.15; SAMS context-management:2605, 2724, 2725): imported v1 receipts. The host
+ * M3e (CP-ctx-074 2.15): imported v1 receipts. The host
  * importer's CP-ocp-106 (landed as acf-main-v2 2e71d6f8) writes a v1 ignored-only user message, which is how v1's
  * sendIgnoredMessage stores an ICM receipt, as a Q-AT user-only NOTE; a801, its base, wrote an
  * empty synthetic row. Both projections are the REAL importer (tests/instruments/icm3-m3d-host-import.ts)

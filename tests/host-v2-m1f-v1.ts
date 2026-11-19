@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url"
 import ts from "typescript"
 import { Schema } from "effect"
 
+import { hostRepo } from "./local-checkouts"
 import { V1_ORACLE_PIN, configuredV1PhaseOracle, v1PhaseOracle } from "./v1-phase-oracle"
 
 /**
@@ -15,10 +16,9 @@ import { V1_ORACLE_PIN, configuredV1PhaseOracle, v1PhaseOracle } from "./v1-phas
  */
 export const V1_ICM = configuredV1PhaseOracle() ?? ""
 export const V1_PIN = V1_ORACLE_PIN
-const HOST = "C:/ai-work/DTD/opencode-pr/opencode_main"
 const HOST_PIN = "9d75c7495e"
 const source = (path: string, pin = HOST_PIN) =>
-    execFileSync("git", ["show", `${pin}:${path}`], { cwd: HOST, encoding: "utf8" })
+    execFileSync("git", ["show", `${pin}:${path}`], { cwd: hostRepo(), encoding: "utf8" })
 const logger: any = { debug() {}, warn() {}, info() {}, error() {} }
 
 function nodes(text: string, predicate: (node: ts.Node) => boolean) {
