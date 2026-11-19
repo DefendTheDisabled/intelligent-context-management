@@ -227,7 +227,11 @@ export async function applicationBasisAt(basis: PolicyBasis, revision: number, h
  * moves rather than leaving the request: the last tool when it is local, else the last local terminal tool
  * (completed or error); none while a local tool is unfinished; a trailing label when no tool can carry it. It is
  * placed once, so its tokens are never credited as removed. A trailing placement is also used where the row's
- * failed-empty state cannot be read here: it withholds removal credit rather than claiming it. */
+ * failed-empty state cannot be read here: it withholds removal credit rather than claiming it.
+ * Placed as Core places it (identity.ts): inline on an error message or a text result; as a new text item on a
+ * content result, which the canonical mapper joins with the result's join (`icmLabelJoin`); as a new text item at
+ * the row's end when trailing. The receiver records the moved label as its suffix (C13 recheck), so a withholding
+ * of that receiver in the same batch keeps the label out of the withheld body, as Core keeps it on the notice. */
 function placeRowLabel(message: WithParts, suffix: string): void {
     const hosted = (part: any) => part.metadata?.providerExecuted === true
     const tools = message.parts.filter((part) => part.type === "tool") as any[]
@@ -238,16 +242,17 @@ function placeRowLabel(message: WithParts, suffix: string): void {
     if (local) {
         if (local.state.status === "error" && typeof local.state.error === "string") {
             if (!local.state.error.endsWith(suffix)) local.state.error += suffix
+            local.state.metadata = { ...local.state.metadata, icmFloorSuffix: suffix }
         } else if (local.state.status === "completed" && typeof local.state.output === "string") {
-            if (!local.state.output.endsWith(suffix)) local.state.output += suffix
+            const join = typeof local.state.metadata?.icmLabelJoin === "string" ? local.state.metadata.icmLabelJoin : ""
+            if (!local.state.output.endsWith(suffix)) local.state.output += join + suffix
+            local.state.metadata = { ...local.state.metadata, icmFloorSuffix: suffix } // a withholding in the same batch keeps it
         }
         return
     }
     if (tools.some((part) => !hosted(part))) return
-    const text = message.parts.findLast((part) => part.type === "text") as any
-    if (text) { if (!text.text.endsWith(suffix)) text.text += suffix; return }
     message.parts.push({ id: `${message.info.id}#icm-row-label`, sessionID: message.info.sessionID, messageID: message.info.id,
-        type: "text", text: suffix } as any)
+        type: "text", text: suffix, metadata: { icmFloorSuffix: suffix } } as any)
 }
 
 /** Apply only the ICM counterfactual to the original final request adapter. This
@@ -283,6 +288,10 @@ export function applicationCountingView(frame: AccountingRequestData | undefined
             const suffix = (part as any).state?.metadata?.icmFloorSuffix
             if (part.type === "tool" && result.type === "tool") {
                 result.state.metadata = { ...result.state.metadata, ...(part.state as any).metadata }
+                // C13 recheck: Core presents a replaced output as one text item ahead of the result's files
+                // (present.ts), so a moved label joins it only when files make the result a content list.
+                if (result.state.status === "completed" && (previous as any).state?.output !== (successor as any).state?.output)
+                    result.state.metadata.icmLabelJoin = result.state.attachments?.length ? "\n\n" : ""
                 if (typeof suffix === "string" && result.state.status === "completed" && !result.state.output.endsWith(suffix) && !result.state.metadata?.icmCounted)
                     result.state.output += suffix
                 // CP-ctx-087 C13: Core keeps a changed errored call's error text and labels it again, so the

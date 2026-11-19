@@ -134,8 +134,8 @@
   {
     "id": "REVIEW1-trailing-label-not-placed",
     "file": "lib/host/v2/application-accounting.ts",
-    "from": "    if (text) { if (!text.text.endsWith(suffix)) text.text += suffix; return }",
-    "to": "    if (text) { return }",
+    "from": "    message.parts.push({ id: `${message.info.id}#icm-row-label`, sessionID: message.info.sessionID, messageID: message.info.id,",
+    "to": "    if (false) message.parts.push({ id: `${message.info.id}#icm-row-label`, sessionID: message.info.sessionID, messageID: message.info.id,",
     "tests": [
       "tests/host-v2-errored-labels.test.ts"
     ],
@@ -173,6 +173,50 @@
       "tests/host-v2-errored-labels.test.ts"
     ],
     "pattern": "C13 review 3",
+    "expect": "killed"
+  },
+  {
+    "id": "RECHECK-receiver-suffix-not-recorded",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "            local.state.metadata = { ...local.state.metadata, icmFloorSuffix: suffix } // a withholding in the same batch keeps it",
+    "to": "            // receiver suffix not recorded",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 recheck",
+    "expect": "killed"
+  },
+  {
+    "id": "RECHECK-join-ignored",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "            if (!local.state.output.endsWith(suffix)) local.state.output += join + suffix",
+    "to": "            if (!local.state.output.endsWith(suffix)) local.state.output += suffix",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 recheck",
+    "expect": "killed"
+  },
+  {
+    "id": "RECHECK-replaced-output-join-kept",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "                    result.state.metadata.icmLabelJoin = result.state.attachments?.length ? \"\\n\\n\" : \"\"",
+    "to": "                    void 0",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 recheck",
+    "expect": "killed"
+  },
+  {
+    "id": "RECHECK-content-join-missing",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "            metadata: { icmLabelJoin: texts.length ? \"\\n\\n\" : \"\" },",
+    "to": "            metadata: { icmLabelJoin: \"\" },",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 recheck",
     "expect": "killed"
   }
 ]

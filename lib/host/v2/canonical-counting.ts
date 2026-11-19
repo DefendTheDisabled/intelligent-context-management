@@ -82,15 +82,22 @@ const resultState = (result: any, resultType?: string) => {
                 .map((part: any) => ({ type: "file", mime: part.mime, filename: part.name, url: part.uri })),
         },
     } }
-    if (result.type === "content") return {
-        status: "completed", input: {},
-        output: result.value.filter((part: any) => part.type === "text").map((part: any) => part.text).join("\n\n"),
-        attachments: result.value.filter((part: any) => part.type === "file").map((part: any) => ({
-            type: "file", mime: part.mime, filename: part.name, url: part.uri,
-        })),
+    // icmLabelJoin: what a row label Core appends to this result adds before the label in this view. Core appends a
+    // label inline to a text result and as a new text item to a content result (identity.ts), which the join below
+    // separates from any earlier text item (CP-ctx-087 C13 recheck).
+    if (result.type === "content") {
+        const texts = result.value.filter((part: any) => part.type === "text")
+        return {
+            status: "completed", input: {},
+            output: texts.map((part: any) => part.text).join("\n\n"),
+            attachments: result.value.filter((part: any) => part.type === "file").map((part: any) => ({
+                type: "file", mime: part.mime, filename: part.name, url: part.uri,
+            })),
+            metadata: { icmLabelJoin: texts.length ? "\n\n" : "" },
+        }
     }
     return { status: "completed", input: {}, output: result.type === "text" ?
-        String(result.value) : JSON.stringify(result.value), attachments: [] }
+        String(result.value) : JSON.stringify(result.value), attachments: [], metadata: { icmLabelJoin: "" } }
 }
 
 /** Lossless counting adapter, not an authority or a second transcript. This view
