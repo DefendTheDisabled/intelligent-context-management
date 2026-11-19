@@ -49,8 +49,8 @@
     "file": "lib/ipc-server.ts",
     "from": "                            await nativeAuthority!.confirmLive()",
     "to": "                            void 0",
-    "tests": ["tests/ipc-session-binding.test.ts"],
-    "pattern": "an invoker that finishes while the command waits for the lane",
+    "tests": ["tests/host-v2-cli-lifetime.test.ts"],
+    "pattern": "CP-ctx-086 IPC lane",
     "expect": "killed"
   },
   {
@@ -96,6 +96,33 @@
     "to": "        if (expected === undefined && (call.state.status !== \"running\" || call.time.completed !== undefined))",
     "tests": ["tests/host-v2-native-commands.test.ts"],
     "pattern": "an invoker that finished before compose or before the rebase",
+    "expect": "killed"
+  },
+  {
+    "id": "IPCBIND-utf8-not-strict",
+    "file": "lib/ipc-credential.ts",
+    "from": "                return parseSource(JSON.parse(UTF8.decode(raw)))",
+    "to": "                return parseSource(JSON.parse(raw.toString(\"utf8\")))",
+    "tests": ["tests/ipc-session-binding.test.ts"],
+    "pattern": "a correctly signed body that is not UTF-8 is refused",
+    "expect": "killed"
+  },
+  {
+    "id": "IPCBIND-size-bound-off-by-one",
+    "file": "lib/ipc-credential.ts",
+    "from": "            if (typeof token !== \"string\" || token.length > MAX_CREDENTIAL_LENGTH) return undefined",
+    "to": "            if (typeof token !== \"string\" || token.length > MAX_CREDENTIAL_LENGTH + 1) return undefined",
+    "tests": ["tests/ipc-session-binding.test.ts"],
+    "pattern": "the size bound is exact",
+    "expect": "killed"
+  },
+  {
+    "id": "IPCBIND-shared-default-key",
+    "file": "lib/ipc-credential.ts",
+    "from": "export function createShellCredentials(key: Uint8Array = randomBytes(32)): ShellCredentials {",
+    "to": "export function createShellCredentials(key: Uint8Array = ((globalThis as any).__icmSharedKey ??= randomBytes(32))): ShellCredentials {",
+    "tests": ["tests/ipc-session-binding.test.ts"],
+    "pattern": "two real listeners in one process make their own keys",
     "expect": "killed"
   }
 ]

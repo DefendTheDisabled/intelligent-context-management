@@ -389,6 +389,59 @@ for (const command of ["init-management", "promote", "queue-clear"] as const) {
     })
 }
 
+/** CP-ctx-086: Core projects the invoking shell call's end; nothing else about the session changes. */
+function finishInvoker(t: CommandFixture) {
+    const stored: any = t.h.core.drive.snapshot().rows.find((item: any) => item.message.id === messageID)
+    assert.ok(stored, "FIXTURE: the invoking row is stored")
+    stored.message = row(stored.seq, "cli_f1", "assistant", { content: [{
+        type: "tool", id: callID, name: "shell",
+        state: { status: "completed", input: { command: "icm-cmd init-management" }, content: [{ type: "text", text: "done" }] },
+        time: { created: 1000, ran: 1000, completed: 1001 },
+    }] }).message
+}
+
+for (const command of ["promote", "queue-clear"] as const) {
+    test(`CP-ctx-086 IPC lane: ${command} authorized while the lane is held acts only if its call is still running when it is admitted`, async () => {
+        for (const finishes of [false, true]) {
+            const t = await commandFixture(), hold = gate(), proved = gate(), server = ipc(t)
+            t.payload.command = command
+            t.state.contextAwareness.managementPhaseActive = true
+            if (command === "promote") t.payload.args = [t.goalRef]
+            if (command === "queue-clear") stageOperation(t.state, { tool: "prune", callIDs: ["call_read"],
+                origins: new Map(), plannedDelta: 10 })
+            const authorize = t.native.authorize.bind(t.native)
+            t.native.authorize = async (...args) => { const value = await authorize(...args); await proved.pause(); return value }
+            const holder = runLocalMutation(SESSION, () => hold.pause())
+            const before = { queue: t.state.stagedOps.length, grants: [...t.state.promotedCallIds] }
+            try {
+                await hold.entered
+                const pending = server.invoke()
+                // Authorization completed (the invoker was running) while the lane is still held.
+                await proved.entered
+                if (finishes) finishInvoker(t) // only the stored invoker's liveness changes
+                proved.resume()
+                await Promise.resolve()
+                hold.resume(); await holder
+                const result = await pending
+                const granted = [...t.state.promotedCallIds].filter((key) => !before.grants.includes(key))
+                if (finishes) {
+                    assert.equal(result.success, false, `${command}: finished invoker refused`)
+                    assert.match(result.message, /already finished/)
+                    assert.equal(t.state.stagedOps.length, before.queue, `${command}: no clear`)
+                    assert.deepEqual(granted, [], `${command}: no grant`)
+                } else if (command === "promote") {
+                    assert.equal(result.success, true, "live promote succeeds")
+                    assert.deepEqual(granted, [`msg:${id("goal")}`], "live promote grants exactly the named user message")
+                } else {
+                    assert.equal(result.success, true, "live queue-clear succeeds")
+                    assert.equal(t.state.stagedOps.length, 0, "live queue-clear clears the staged operation")
+                }
+                assert.equal(controlWrites(t).length, 0, "local commands write nothing durable")
+            } finally { hold.resume(); proved.resume(); await holder; server.stop(); await t.h.close() }
+        }
+    })
+}
+
 test("CLI-F1 adapter contract: exact policy identity is required even when the entry object stays", async () => {
     const t = await commandFixture(), pause = gate()
     const bodies = t.h.context.bodies.bind(t.h.context)
@@ -533,6 +586,36 @@ for (const command of ["init-management", "reset"] as const) {
             assert.equal(controlWrites(t).length, 1)
             // Handover, set-aside and return drop only A's local lifetime; Core keeps the accepted commit fact.
             assert.ok((await t.h.core.domain.view(SESSION, { presented: false })).commits.some((item) => item.revision === revision))
+        } finally { pause.resume(); server.stop(); await t.h.close() }
+    })
+
+    test(`CP-ctx-086 accepted ${command}: the invoker finishing after submission keeps the accepted write, its install and its receipt`, async () => {
+        const t = await commandFixture(), pause = gate(), server = ipc(t)
+        if (command === "reset") resetReady(t)
+        const commit = t.h.context.commit.bind(t.h.context)
+        let revision = -1
+        t.context.commit = async (...args) => {
+            const result = await commit(...args)
+            if (isCommand(args[1])) {
+                assert.equal(result.ok, true, "Core accepted the command's write while its invoker ran")
+                if (result.ok) revision = result.revision
+                await pause.pause()
+            }
+            return result
+        }
+        try {
+            const pending = server.invoke()
+            await pause.entered
+            finishInvoker(t) // only the stored invoker's liveness changes: owner and eligibility stay
+            pause.resume()
+            const result = await pending
+            assert.equal(result.success, true, "an accepted write is not cancelled by its call finishing")
+            assert.doesNotMatch(result.message, /already finished|authorization is no longer current/)
+            assert.equal(controlWrites(t).length, 1)
+            assert.ok((await t.h.core.domain.view(SESSION, { presented: false })).commits.some((item) => item.revision === revision))
+            assert.equal(t.state.contextAwareness.managementPhaseActive, true, "the ordinary local install happened")
+            if (command === "reset") assert.equal(t.state.resetActive, true)
+            else assert.equal(t.state.initManagementUsedThisEpoch, true)
         } finally { pause.resume(); server.stop(); await t.h.close() }
     })
 

@@ -9,7 +9,7 @@
  */
 import { describe, it, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
-import { createHmac } from "node:crypto"
+import { createHash, createHmac } from "node:crypto"
 import { spawn } from "node:child_process"
 import { createServer } from "node:http"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
@@ -38,15 +38,16 @@ function stagedState(sessionId: string): any {
 }
 
 type Lines = string[]
-function captureLogger(lines: Lines): any {
+function captureLogger(lines: Lines, selected: string[] = []): any {
     const logger: any = {}
     for (const level of ["info", "debug", "warn", "error"])
         logger[level] = (message: string, data?: unknown) => lines.push(`${level} ${message} ${JSON.stringify(data ?? {})}`)
-    logger.forSession = () => logger
+    logger.forSession = (id: string) => (selected.push(id), logger)
     return logger
 }
 
-function harness(options: { finished?: () => string | undefined; key?: Buffer } = {}) {
+/** `productionKey`: no injected signer, so the listener makes its own key as production does. */
+function harness(options: { finished?: () => string | undefined; key?: Buffer; productionKey?: boolean } = {}) {
     const priorBun = (globalThis as any).Bun
     const box: { fetch: ((r: Request) => Response | Promise<Response>) | null } = { fetch: null }
     ;(globalThis as any).Bun = {
@@ -74,13 +75,14 @@ function harness(options: { finished?: () => string | undefined; key?: Buffer } 
         }
     }
     const lines: Lines = []
+    const sessionLoggers: string[] = []
     const routed: string[] = []
     const server = createIcmIpcServer({
         client: {},
         native: stub.native,
         config: deepCloneConfig(defaultConfig),
-        logger: captureLogger(lines),
-        credentials: createShellCredentials(options.key ?? KEY),
+        logger: captureLogger(lines, sessionLoggers),
+        ...(options.productionKey ? {} : { credentials: createShellCredentials(options.key ?? KEY) }),
         runSession: async (id, work) => {
             routed.push(id)
             return work()
@@ -104,6 +106,7 @@ function harness(options: { finished?: () => string | undefined; key?: Buffer } 
         states,
         calls: stub.calls,
         lines,
+        sessionLoggers,
         routed,
         send: (body: unknown, shell: ShellSource = TOOL_A) => send(body, `Bearer ${server.mint(shell)}`),
         raw: send,
@@ -111,6 +114,25 @@ function harness(options: { finished?: () => string | undefined; key?: Buffer } 
 }
 
 const args = (command: string) => (command === "promote" ? ["msg0005-01NFqK"] : [])
+
+/** Malformed credential forms derived from a valid one (parser and 401 matrices share them). */
+function malformed(token: string): Array<string | null | undefined> {
+    const [, body, tag] = token.split(".")
+    return [
+        undefined,
+        null,
+        "",
+        token.slice(1),
+        `${token}.x`,
+        `icm2.${body}.${tag}`,
+        `icm1.${body}.${tag}=`,
+        `icm1.${body}=.${tag}`,
+        `icm1.${body}.${tag.slice(0, -2)}`,
+        `icm1.${body}+.${tag}`,
+        crypto.randomUUID(),
+        `icm1.${"A".repeat(MAX_CREDENTIAL_LENGTH)}.${tag}`,
+    ]
+}
 
 describe("CP-ctx-086 credential (lib/ipc-credential)", () => {
     it("round-trips tool and ! sources; another key, a changed body or tag, and malformed forms do not verify", () => {
@@ -133,21 +155,47 @@ describe("CP-ctx-086 credential (lib/ipc-credential)", () => {
             const t = createHmac("sha256", KEY).update(`icm1.${b}`).digest("base64url")
             assert.equal(credentials.verify(`icm1.${b}.${t}`), undefined, JSON.stringify(shape))
         }
-        for (const bad of [
-            undefined,
-            null,
-            "",
-            token.slice(1),
-            `${token}.x`,
-            `icm2.${body}.${tag}`,
-            `icm1.${body}.${tag}=`,
-            `icm1.${body}=.${tag}`,
-            `icm1.${body}.${tag.slice(0, -2)}`,
-            `icm1.${body}+.${tag}`,
-            crypto.randomUUID(),
-            `icm1.${"A".repeat(MAX_CREDENTIAL_LENGTH)}.${tag}`,
-        ])
-            assert.equal(credentials.verify(bad as any), undefined, String(bad).slice(0, 40))
+        // Fixed labels only: a failing assertion never prints credential material.
+        malformed(token).forEach((bad, index) => assert.ok(credentials.verify(bad as any) === undefined, `malformed form #${index}`))
+    })
+
+    it("a correctly signed body that is not UTF-8 is refused (strict decoding, no replacement characters)", () => {
+        const credentials = createShellCredentials(KEY)
+        const json = Buffer.from(JSON.stringify(["tool", A, "msg_x", "call_x"]), "utf8")
+        // The same tuple with one byte of the message ID replaced by a lone continuation byte.
+        const at = json.indexOf("msg_x") + 3
+        const invalid = Buffer.from(json)
+        invalid[at] = 0x80
+        for (const [label, bytes, expected] of [
+            ["valid UTF-8 control", json, true],
+            ["lone continuation byte", invalid, false],
+        ] as const) {
+            const b = bytes.toString("base64url")
+            const t = createHmac("sha256", KEY).update(`icm1.${b}`).digest("base64url")
+            assert.ok((credentials.verify(`icm1.${b}.${t}`) !== undefined) === expected, label)
+        }
+    })
+
+    it("the size bound is exact: a credential of MAX_CREDENTIAL_LENGTH verifies and mints; one more character does not", () => {
+        const credentials = createShellCredentials(KEY)
+        // Find a callID length whose credential is exactly the bound (base64url growth is stepwise).
+        let exact: string | undefined
+        let over: string | undefined
+        for (let n = 1; n < MAX_CREDENTIAL_LENGTH && !(exact && over); n++) {
+            const source = { ...TOOL_A, callID: "c".repeat(n) }
+            const b = Buffer.from(JSON.stringify(["tool", A, TOOL_A.messageID, source.callID])).toString("base64url")
+            const t = createHmac("sha256", KEY).update(`icm1.${b}`).digest("base64url")
+            const token = `icm1.${b}.${t}`
+            if (token.length === MAX_CREDENTIAL_LENGTH) exact = token
+            if (token.length === MAX_CREDENTIAL_LENGTH + 1) over = token
+        }
+        assert.ok(exact && over, "FIXTURE: both boundary lengths are reachable")
+        assert.ok(credentials.verify(exact) !== undefined, "exactly the bound verifies")
+        assert.ok(credentials.verify(over) === undefined, "one over the bound is refused")
+        const at = JSON.parse(Buffer.from(exact!.split(".")[1], "base64url").toString("utf8"))[3] as string
+        assert.ok(credentials.mint({ ...TOOL_A, callID: at }) === exact, "mint issues a credential exactly at the bound")
+        const past = JSON.parse(Buffer.from(over!.split(".")[1], "base64url").toString("utf8"))[3] as string
+        assert.ok(credentials.mint({ ...TOOL_A, callID: past }) === undefined, "mint refuses one past the bound")
     })
 
     it("mint refuses a source too large to carry (the hook then gives that shell no IPC)", () => {
@@ -190,6 +238,7 @@ describe("CP-ctx-086 listener: identity comes from the credential", () => {
             assert.deepEqual(h.calls.capture, [], `${command}: no capture`)
             assert.deepEqual(h.calls.authorize, [], `${command}: no authorization`)
             assert.equal(h.calls.readMessages, 0, `${command}: no Core read`)
+            assert.deepEqual(h.sessionLoggers, [], `${command}: no session logger selected`)
             assert.equal(h.states.get(B).stagedOps.length, 1, `${command}: B's queue intact`)
             // Same request from B's own shell is served (the opposing control).
             const own = await h.send({ command, args: args(command), sessionId: B }, { ...TOOL_A, sessionID: B })
@@ -251,7 +300,9 @@ describe("CP-ctx-086 listener: local mutations re-prove their invoker inside the
     beforeEach(() => __resetLanesForTests())
     afterEach(() => __resetLanesForTests())
 
-    for (const command of ["promote", "queue-clear"] as const) {
+    // promote's real grant under the same race (real adapter over Core's fake, stored liveness
+    // changed while the lane is held) is in host-v2-cli-lifetime ("CP-ctx-086 IPC lane: ...").
+    for (const command of ["queue-clear"] as const) {
         it(`${command}: an invoker that finishes while the command waits for the lane changes nothing; a live one acts`, async () => {
             for (const finishes of [true, false]) {
                 let finished = false
@@ -280,12 +331,9 @@ describe("CP-ctx-086 listener: local mutations re-prove their invoker inside the
                     assert.match(reply.body.message, /already finished/)
                     assert.equal(state.stagedOps.length, before.queue, "no clear")
                     assert.equal(grants(), before.grants, "no grant")
-                } else if (command === "queue-clear") {
+                } else {
                     assert.equal(reply.body.success, true, reply.text)
                     assert.equal(state.stagedOps.length, 0, "the live control clears")
-                } else {
-                    // promote's own ref gates may refuse this fixture's ref; the lane proof ran and did not refuse.
-                    assert.doesNotMatch(reply.body.message, /already finished/)
                 }
             }
         })
@@ -301,22 +349,39 @@ describe("CP-ctx-086 listener: local mutations re-prove their invoker inside the
 })
 
 describe("CP-ctx-086 listener: authentication and log-sweep", () => {
-    it("log-sweep accepts any valid credential, from either session, with no session lookup", async () => {
-        for (const shell of [TOOL_A, { ...TOOL_A, sessionID: B }, BANG_A, { ...TOOL_A, sessionID: "ses_unknown" }]) {
-            const h = harness()
-            const reply = await h.send({ command: "log-sweep", args: ["--status"], sessionId: shell.sessionID }, shell)
-            assert.equal(reply.status, 200, reply.text)
-            assert.equal(h.calls.getState, 0)
-            assert.deepEqual(h.routed, [])
+    it("log-sweep accepts any valid credential whatever session the body names, with no session work", async () => {
+        for (const [index, shell] of [TOOL_A, { ...TOOL_A, sessionID: B }, BANG_A, { ...TOOL_A, sessionID: "ses_unknown" }].entries()) {
+            for (const sessionId of [shell.sessionID, "ses_unrelated_sentinel"]) {
+                const h = harness()
+                const reply = await h.send({ command: "log-sweep", args: ["--status"], sessionId }, shell)
+                assert.equal(reply.status, 200, `log-sweep shell #${index} body ${sessionId === shell.sessionID ? "own" : "unrelated"}`)
+                assert.equal(h.calls.getState, 0)
+                assert.deepEqual(h.routed, [])
+                assert.deepEqual(h.sessionLoggers, [], "no session logger selected")
+            }
         }
     })
 
-    it("missing, malformed, foreign and bare-UUID credentials get 401 with nothing echoed, for log-sweep and session commands", async () => {
+    it("two real listeners in one process make their own keys: one's credential gets 401 at the other", async () => {
+        const first = harness({ productionKey: true })
+        const second = harness({ productionKey: true })
+        const fromFirst = first.server.mint(TOOL_A)!
+        for (const command of ["log-sweep", "context-status", "queue-clear"]) {
+            const own = await first.raw({ command, args: command === "log-sweep" ? ["--status"] : [], sessionId: A }, `Bearer ${fromFirst}`)
+            assert.notEqual(own.status, 401, `${command}: accepted by the listener that minted it`)
+            const other = await second.raw({ command, args: [], sessionId: A }, `Bearer ${fromFirst}`)
+            assert.equal(other.status, 401, `${command}: refused by another listener`)
+        }
+        assert.equal(second.calls.getState, 0)
+        assert.equal(second.states.get(A).stagedOps.length, 1)
+    })
+
+    it("missing, malformed, foreign and bare-UUID credentials get 401 with nothing echoed or dispatched, for log-sweep and session commands", async () => {
         const h = harness()
         const good = h.server.mint(TOOL_A)!
         const [, body, tag] = good.split(".")
         const other = createShellCredentials(Buffer.alloc(32, 3)).mint(TOOL_A)!
-        for (const authorization of [
+        const forms: Array<string | undefined> = [
             undefined,
             "",
             `Bearer ${crypto.randomUUID()}`,
@@ -326,16 +391,24 @@ describe("CP-ctx-086 listener: authentication and log-sweep", () => {
             `Basic ${good}`,
             good,
             `Bearer ${"x".repeat(MAX_CREDENTIAL_LENGTH + 1)}`,
-        ]) {
+            ...malformed(good).filter((bad): bad is string => typeof bad === "string").map((bad) => `Bearer ${bad}`),
+        ]
+        const linesBefore = h.lines.length
+        for (const [index, authorization] of forms.entries()) {
             for (const command of ["log-sweep", "queue-clear", "context-status"]) {
                 const reply = await h.raw({ command, args: [], sessionId: A }, authorization)
-                assert.equal(reply.status, 401, `${command} ${String(authorization).slice(0, 30)}`)
-                assert.equal(reply.body.message, "Authentication failed.")
-                if (authorization) assert.ok(!reply.text.includes(authorization.slice(7, 40)), "nothing echoed")
+                // Fixed labels only: a failing assertion never prints credential material.
+                assert.equal(reply.status, 401, `${command} form #${index}`)
+                assert.ok(reply.body.message === "Authentication failed.", `${command} form #${index}: constant message`)
+                const echo = authorization?.slice(7, 40)
+                if (echo) assert.ok(!reply.text.includes(echo), `${command} form #${index}: nothing echoed`)
             }
         }
         assert.equal(h.calls.getState, 0)
         assert.deepEqual(h.calls.authorize, [])
+        assert.deepEqual(h.routed, [])
+        assert.deepEqual(h.sessionLoggers, [])
+        assert.equal(h.lines.length, linesBefore, "no command was dispatched (nothing logged)")
         assert.equal(h.states.get(A).stagedOps.length, 1)
     })
 })
@@ -368,7 +441,7 @@ describe("CP-ctx-086 non-disclosure", () => {
         )
         const event: any = { env: { PATH: "prior" }, source: TOOL_A }
         hook(event)
-        assert.equal(event.env.ICM_IPC_TOKEN, tokens[0])
+        assert.ok(event.env.ICM_IPC_TOKEN === tokens[0], "the shell's ICM_IPC_TOKEN is its own credential")
         for (const [name, value] of Object.entries(event.env)) {
             for (const form of forms(KEY)) assert.ok(!String(value).includes(form), name)
             if (name !== "ICM_IPC_TOKEN") assert.ok(!String(value).includes(tokens[0]), name)
@@ -412,10 +485,11 @@ describe("CP-ctx-086 non-disclosure", () => {
                 child.on("error", fail)
                 child.on("close", () => done(text))
             })
-            assert.equal(seen.authorization, `Bearer ${token}`)
+            // Boolean checks with fixed labels: no assertion diagnostic carries the bearer.
+            assert.ok(seen.authorization === `Bearer ${token}`, "the CLI sends its bearer in the Authorization header")
             assert.ok(seen.body && !seen.body.includes(token), "the body never carries the bearer")
-            assert.ok(!output.includes(token), "the CLI prints no bearer")
-            for (const form of forms(KEY)) assert.ok(!output.includes(form) && !seen.body!.includes(form))
+            assert.ok(!output.includes(token), "the CLI prints no bearer (stdout and stderr)")
+            for (const form of forms(KEY)) assert.ok(!output.includes(form) && !seen.body!.includes(form), "no key form")
         } finally {
             server.close()
         }
@@ -432,14 +506,25 @@ describe("CP-ctx-086 non-disclosure", () => {
         )
         const event: any = { env: { Path: process.env.Path ?? process.env.PATH ?? "", ...inherited }, source: TOOL_A }
         hook(event)
-        const env = { ...process.env, ...event.env }
-        const seen = await new Promise<string>((done, fail) => {
-            const child = spawn(process.execPath, ["-e", "process.stdout.write(JSON.stringify([process.env.ICM_IPC_TOKEN, process.env.ICM_SESSION_ID]))"], { env })
+        // The hook blanks each inherited case variant individually, not only by winning a lookup.
+        assert.ok(event.env.Icm_Ipc_Token === "", "inherited Icm_Ipc_Token blanked")
+        assert.ok(event.env.icm_session_id === "", "inherited icm_session_id blanked")
+        const env: Record<string, string | undefined> = { ...process.env, ...event.env }
+        // The child reports only Booleans (exit status and a fixed label), never the credential.
+        env.A6_EXPECT_SHA256 = createHash("sha256").update(credentials.mint(TOOL_A)!).digest("hex")
+        env.A6_EXPECT_SESSION = A
+        const script =
+            "const { createHash } = require('node:crypto');" +
+            "const token = createHash('sha256').update(process.env.ICM_IPC_TOKEN ?? '').digest('hex') === process.env.A6_EXPECT_SHA256;" +
+            "const session = process.env.ICM_SESSION_ID === process.env.A6_EXPECT_SESSION;" +
+            "process.stdout.write(JSON.stringify({ token, session })); process.exit(token && session ? 0 : 1)"
+        const seen = await new Promise<{ code: number | null; text: string }>((done, fail) => {
+            const child = spawn(process.execPath, ["-e", script], { env: env as NodeJS.ProcessEnv })
             let text = ""
             child.stdout.on("data", (chunk) => (text += chunk))
             child.on("error", fail)
-            child.on("close", () => done(text))
+            child.on("close", (code) => done({ code, text }))
         })
-        assert.deepEqual(JSON.parse(seen), [credentials.mint(TOOL_A), A])
+        assert.ok(seen.code === 0, `the real child sees the issued credential and session: ${seen.text}`)
     })
 })

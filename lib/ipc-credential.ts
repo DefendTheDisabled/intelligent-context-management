@@ -25,6 +25,7 @@ const VERSION = "icm1"
 export const MAX_CREDENTIAL_LENGTH = 4096
 const TAG_BYTES = 32
 const SEGMENT = /^[A-Za-z0-9_-]+$/
+const UTF8 = new TextDecoder("utf-8", { fatal: true })
 
 const encode = (bytes: Buffer) => bytes.toString("base64url")
 
@@ -67,7 +68,8 @@ export function createShellCredentials(key: Uint8Array = randomBytes(32)): Shell
             const raw = Buffer.from(body, "base64url")
             if (encode(raw) !== body) return undefined
             try {
-                return parseSource(JSON.parse(raw.toString("utf8")))
+                // Strict UTF-8: a signed body whose bytes are not UTF-8 is malformed, not repaired.
+                return parseSource(JSON.parse(UTF8.decode(raw)))
             } catch {
                 return undefined
             }

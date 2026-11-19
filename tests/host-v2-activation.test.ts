@@ -457,7 +457,7 @@ test("activation: real enrollment, lifecycle-owned policy, native tools/permissi
         h.hooks.get("shell")!(shell)
         // CP-ctx-086: the hook issues this listener's credential for exactly Core's source.
         const credential: string = shell.env.ICM_IPC_TOKEN
-        assert.equal(credential, result.ipc!.mint(shell.source))
+        assert.ok(credential === result.ipc!.mint(shell.source), "the hook issued this listener's credential for Core's source")
         slot.policy!.resolvedMode = "compact"
         const command = {
             command: "init-management",
