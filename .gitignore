@@ -47,8 +47,11 @@ test-update.ts
 # Coverage (c8 / test output)
 coverage/
 
-# Documentation (local development only)
+# Documentation (local development only), except the published docs/benchmarks/
 docs/
+!/docs/
+/docs/*
+!/docs/benchmarks/
 SCHEMA_NOTES.md
 
 repomix-output.xml

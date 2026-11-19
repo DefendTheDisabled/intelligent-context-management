@@ -226,7 +226,13 @@ describe("CP-ctx-053 C1 — source runtime asset closure", () => {
             packageJson.scripts.build,
             "npm run clean && tsc && node scripts/copy-runtime-assets.mjs",
         )
-        assert.deepEqual(packageJson.files, ["dist/", "bin/", "README.md", "LICENSE"])
+        assert.deepEqual(packageJson.files, [
+            "dist/",
+            "bin/",
+            "README.md",
+            "LICENSE",
+            "THIRD_PARTY_NOTICES.md",
+        ])
         assert.equal(packageJson.dependencies["@anthropic-ai/tokenizer"], "^0.0.4")
         assert.equal("ctok" in packageJson.dependencies, false)
     })

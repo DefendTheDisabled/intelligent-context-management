@@ -18,24 +18,27 @@ import {
  * format version bump. The engine grew 972 bytes for the lookup; the `unicode-case` tables GLM's
  * `(?i:…)` pattern needs cost 46,850 more, leaving 13.2% under the 1 MiB bound.
  *
- * REGISTERED BUT NOT ROUTED, as `gemma4E4bItCompact` and `deepseekV4ProCompact` are, and for
- * DeepSeek's reason rather than Gemma's. `opencode-go/glm-5.3` is a proxy, and whether it serves the
- * open-weight tokenizer this table was packed from is simply unestablished — B1 recorded that
- * boundary and the oracle manifest states it as its own epistemic limit. Reproducing 229/229
- * offline matches the RULE; it never establishes that a host SERVES that tokenizer. A proxy serving
- * a different tokenizer would produce a confident wrong number, which is worse than the declared
- * fallback because the fallback is legible as an estimate. B-L6 settles it by usage-differencing
- * through an authorized route.
+ * ROUTED EXACT SINCE B-L6 (2026-09-19). `opencode-go/glm-5.3` and `opencode-go/glm-5.3-flash`
+ * select this profile as `exact`, each on its own evidence: glm-5.3 by hosted parity, glm-5.3-flash
+ * by a frame-consistency rule, because its gateway's request overhead drifts (see their
+ * registrations in `model-registrations.ts`).
+ *
+ * B-L3 landed it registered but routed by nothing, for DeepSeek's reason rather than Gemma's.
+ * `opencode-go/glm-5.3` is a proxy, and whether it served the open-weight tokenizer this table was
+ * packed from was then unestablished — B1 recorded that boundary and the oracle manifest states it
+ * as its own epistemic limit. Reproducing 229/229 offline matches the RULE; it never establishes
+ * that a host SERVES that tokenizer. A proxy serving a different tokenizer would produce a confident
+ * wrong number, which is worse than the declared fallback because the fallback is legible as an
+ * estimate. B-L6 settled it on measurement through each route.
  *
  * ONE DISCLOSURE THIS PROFILE OWES THAT THE OTHER TWO DO NOT. Its packed table carries 893 upstream
- * surface forms (8,492 bytes of decoded UTF-8) — the count-equivalent reduction of a 154,820-entry
- * vocabulary, not the vocabulary. The other two tables carry ids and merge ranks only. That is a
- * redistribution fact, so it is stated in `licenses/NOTICES.md` §3 rather than left in the bytes.
+ * multi-character surface forms (8,492 bytes of decoded UTF-8) — the count-equivalent reduction of a
+ * 154,820-entry vocabulary, not the vocabulary. The other two tables carry no multi-character surface
+ * forms. That is a redistribution fact, so it is stated in `licenses/NOTICES.md` §3 rather than left
+ * in the bytes.
  *
- * Cost of registering without routing is package bytes, not runtime work: preparation is keyed per
- * dependency, so this engine and its table load only when something actually names this descriptor.
- *
- * Reversal: B-L6 evidence that the route's live counts match, or a user ruling.
+ * Preparation is keyed per dependency, so this engine and its table load only when a selected route
+ * names this descriptor.
  */
 const PROFILE_ID = "glm53Compact"
 const PROFILE = qualifiedVocabularyProfile(PROFILE_ID)

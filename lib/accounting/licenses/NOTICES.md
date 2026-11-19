@@ -46,10 +46,11 @@ HuggingFace models, and `tiktoken.model` plus `tokenization_kimi.py` for Kimi K3
 surface text a table carries is decided by its RULE, not by policy**, and the three rules differ so
 sharply that the answer is stated per rule rather than in general.
 
-**None — Gemma-4 and DeepSeek V4 Pro.** Their tables contain **token ids and merge ranks only, no
-upstream token surface forms**: `hf-bpe-spm` resolves its merges to id pairs offline and initialises
-from code points, and `hf-bpe-bytelevel` initialises from a 256-entry byte→id map, so neither engine
-path reads a vocabulary string in order to count.
+**No multi-character surface forms — Gemma-4 and DeepSeek V4 Pro.** Their tables contain **token
+ids and merge ranks, and no multi-character surface forms**: `hf-bpe-spm` resolves its merges to id
+pairs offline and initialises from code points, so Gemma-4's table carries single-character
+(code point, id) pairs and nothing longer, and `hf-bpe-bytelevel` initialises from a 256-entry
+byte→id map, so neither engine path reads a multi-character vocabulary string in order to count.
 
 **A reduction — GLM-5.3.** Its vocabulary sets HuggingFace's `ignore_merges`, which emits a single
 token for any pre-token that is itself a vocabulary entry — a membership test that cannot be performed

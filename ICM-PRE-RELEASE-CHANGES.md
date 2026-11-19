@@ -26,7 +26,7 @@ If and when tarquinen considers merging ICM back into DCP, the attribution trail
 | `package.json` bugs | tarquinen's DCP issues URL | `https://github.com/DefendTheDisabled/intelligent-context-management/issues` | |
 | `package.json` homepage | tarquinen's DCP readme URL | `https://github.com/DefendTheDisabled/intelligent-context-management#readme` | |
 | `package.json` author | `tarquinen` | `defendthedisabled` | ICM author is its builder. Tarquinen credited via README heritage + git history. |
-| `package.json` script `"dcp"` | `"dcp": "tsx scripts/print.ts"` | `"icm": "tsx scripts/print.ts"` | Dev convenience script |
+| `package.json` script `"dcp"` | `"dcp": "tsx scripts/print.ts"` | ~~`"icm": "tsx scripts/print.ts"`~~ | **Resolved by removal**: the script and `scripts/print.ts` were removed |
 | `package-lock.json` name | `@tarquinen/opencode-dcp` | Regenerates from package.json | |
 
 ### 2. Config Files
@@ -93,19 +93,21 @@ If and when tarquinen considers merging ICM back into DCP, the attribution trail
 
 | Item | Current (DCP) | Target (ICM) | File |
 |------|---------------|--------------|------|
-| Script filename | `opencode-dcp-stats` | `opencode-icm-stats` | `scripts/opencode-dcp-stats` |
-| Script internal refs | DCP references throughout | Update | `scripts/opencode-dcp-stats` |
-| Test script filename | `test-dcp-cache.sh` | `test-icm-cache.sh` | `tests/test-dcp-cache.sh` |
-| Test script refs | DCP references | Update | `tests/test-dcp-cache.sh` |
-| Print script usage | `"bun run dcp [TYPE]..."` | `"bun run icm [TYPE]..."` | `scripts/print.ts` line 37 |
-| Scripts README | DCP CLI references throughout | Update | `scripts/README.md` |
+| Script filename | `opencode-dcp-stats` | **Resolved by removal** | `scripts/opencode-dcp-stats` (removed) |
+| Script internal refs | DCP references throughout | **Resolved by removal** | `scripts/opencode-dcp-stats` (removed) |
+| Test script filename | `test-dcp-cache.sh` | **Resolved by removal** | `tests/test-dcp-cache.sh` (removed) |
+| Test script refs | DCP references | **Resolved by removal** | `tests/test-dcp-cache.sh` (removed) |
+| Print script usage | `"bun run dcp [TYPE]..."` | **Resolved by removal** | `scripts/print.ts` (removed) |
+| Scripts README | DCP CLI references throughout | **Resolved by removal** | `scripts/README.md` (removed; it documented only `scripts/print.ts`) |
+
+The other DCP analysis scripts, `scripts/opencode-find-session`, `scripts/opencode-session-timeline` and `scripts/opencode-token-stats`, were removed with them, as were the `assets/images/dcp-demo*.png` images.
 
 ### 8. Documentation Files
 
 | Item | Current (DCP) | Target (ICM) | File |
 |------|---------------|--------------|------|
 | CONTRIBUTING.md | `"Contributing to DCP"` / `"Dynamic Context Pruning (DCP)"` | Rewrite for ICM | `CONTRIBUTING.md` |
-| CONTRIBUTING.md CLA | References "project maintainer(s)" | Keep CLA structure, update project name | `CONTRIBUTING.md` |
+| CONTRIBUTING.md CLA | References "project maintainer(s)" | **Deferred**: CONTRIBUTING.md is to be rewritten with the ACF-wide contribution standards; its AGPL/CLA text is not current policy | `CONTRIBUTING.md` |
 | **README.md** | Already updated for ICM | **Done** — verify after other changes | `README.md` |
 
 ### 9. Explicitly Retained (Attribution)
@@ -114,12 +116,12 @@ These items **stay as-is** to preserve tarquinen's credit:
 
 | Item | Value | Why Retained |
 |------|-------|-------------|
-| `package.json` license | `"AGPL-3.0-or-later"` | His license choice, respected. |
-| `LICENSE` file | Full AGPL text | Unchanged. |
+| `package.json` license | `"MIT"` | ICM is MIT-licensed. DCP's pre-AGPL code is used under its original MIT licence, and its later code under MIT with Daniel Smolsky's permission, granted November 18, 2026. |
+| `LICENSE` file | MIT text | ICM's own MIT licence. DCP's attribution and original MIT licence text are reproduced in `THIRD_PARTY_NOTICES.md`. |
 | Git history | All DCP commits | Foundation record. Never rewritten. |
 | README Heritage section | Links to DCP repo and tarquinen | Permanent acknowledgment. |
 | Code comment `lib/hooks.ts:74` | `"backward compatible with DCP"` | Useful context, credits origin. |
-| Any future `NOTICE` or `ATTRIBUTION` file | DCP origin, tarquinen authorship | Add if project grows. |
+| `THIRD_PARTY_NOTICES.md` | DCP origin, tarquinen authorship | Added with the MIT relicensing. |
 
 ---
 
@@ -168,7 +170,7 @@ Suggested order for implementing these changes:
 5. **Storage/Logging** — persistence.ts, logger.ts (with migration fallbacks)
 6. **Internal sentinels** — error strings in hooks.ts (cleanup)
 7. **Scripts and tests** — rename files, update references (dev tooling)
-8. **Documentation** — CONTRIBUTING.md, scripts/README.md (already done: README.md)
+8. **Documentation** — CONTRIBUTING.md (already done: README.md; scripts/README.md removed with the scripts)
 9. **Migration logic** — config fallback, state fallback, command alias
 10. **Final pass** — grep for remaining `dcp`/`DCP` references, verify build, verify README accuracy
 

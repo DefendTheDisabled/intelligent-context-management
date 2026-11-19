@@ -69,7 +69,13 @@ const result = await Bun.build({
 if (!result.success) throw new AggregateError(result.logs, "v2 bundle failed")
 const lf = (text: string) => text.replace(/\r\n/g, "\n")
 for (const file of result.outputs) await writeFile(file.path, lf(await file.text()))
-for (const name of ["LICENSE", "INSTALL.md", "bin/icm-cmd", "bin/icm-cmd.cmd"]) {
+for (const name of [
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "INSTALL.md",
+    "bin/icm-cmd",
+    "bin/icm-cmd.cmd",
+]) {
     const target = join(packet, name)
     await mkdir(dirname(target), { recursive: true })
     await writeFile(target, lf(await readFile(join(root, name), "utf8")))
