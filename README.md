@@ -57,10 +57,10 @@ sessions.
   2.x, ICM reports itself inactive and installs no management tools or hooks.
 - **Tested with:** [[TESTED-BUILD]] <!-- fill at cut time from the acf-opencode build ICM was actually run and tested on; live now: Core 8c4b46df, 9a91fc34 after the Nov 19 update -->
 - **Older acf-opencode builds.** ICM keeps its receipts, `/icm` output and warnings in chat as notes
-  the model does not see, which needs a build that understands them. An older build can still load
-  ICM but sends those notes' text to the model as ordinary messages. Keep sessions that hold notes on
-  the required release or later; to go back to an older build, use fresh sessions or sessions
-  without notes.
+  the model does not see, which needs a build that understands them. On an older build without them,
+  ICM shows new reports as pop-ups instead, but notes already in a session reach the model as ordinary
+  messages when that session continues. Keep sessions that hold notes on the required release; to go
+  back to an older build, use fresh sessions or sessions without notes.
 - **Bun.** OpenCode runs ICM under Bun. The packet (below) loads and passes its checks under Bun
   1.3.14. Building it needs Bun 1.4.2 or later, because Bun 1.3.14's parser rejects TypeScript syntax
   ICM's source uses; the build script stops with a message naming both versions.
@@ -104,22 +104,28 @@ results in `packet/verification.json`. `ICM_HOST_REPO` names a clone of acf-open
 the commit in `c0-pin.json`; the script reads OpenCode's plugin package from it with `git show` and
 changes nothing there.
 
+Then copy `packet/v2` to a folder of its own, one per ICM version, for example
+`~/opencode-plugins/icm-3.0.0`, and install that copy. OpenCode watches an installed plugin's folder
+and reloads plugins when it changes, while the build deletes and rewrites `packet/v2`; a separate
+folder per version keeps rebuilds away from the running plugin and leaves the previous version in
+place to roll back to.
+
 ### 3. Add ICM to your global configuration
 
 Edit your **global** OpenCode configuration file (for example `~/.config/opencode/opencode.json`)
-and add the packet directory to its `plugins` list, keeping any plugins already there:
+and add the installed packet folder to its `plugins` list, keeping any plugins already there:
 
 ```jsonc
 // GLOBAL OpenCode configuration. OpenCode 2.x uses "plugins", not 1.x's "plugin"
 {
     "plugins": [
         // ...any plugins you already have...
-        "file:///absolute/path/to/intelligent-context-management/packet/v2"
+        "file:///home/you/opencode-plugins/icm-3.0.0"
     ]
 }
 ```
 
-On Windows the entry takes the form `"file:///C:/path/to/intelligent-context-management/packet/v2"`.
+On Windows the entry takes the form `"file:///C:/Users/you/opencode-plugins/icm-3.0.0"`.
 
 ### 4. Restart and check
 
@@ -137,17 +143,20 @@ session ICM manages, and ICM takes a session on at its first model request.
 - **Install the packet, not the checkout.** The repository root is not itself an installable plugin,
   although its `package.json` names `dist/server.js`: the server needs files that only the packet's
   layout provides.
-- **After a source change,** rebuild and reverify the packet, then restart OpenCode.
+- **Upgrading.** Build and check the new version, copy it to a new folder, point the plugin entry at
+  that folder and restart OpenCode. Never rebuild into, or copy over, the folder OpenCode is loading.
 
 ### OpenCode settings
 
 - **Do not set `compaction.auto: false`.** Sessions ICM declines or hands over (below) still use native
   compaction, including automatic compaction, and need it on.
 - **Usable capacity.** ICM's thresholds are percentages of the usable capacity OpenCode reports for the
-  serving model. That is the window minus `compaction.buffer` when a buffer is set and smaller than
-  the window; otherwise the window minus the larger of 15% and 16,000 tokens for windows of 32,000
-  tokens or more, and minus 15% below that. On a 1,000,000-token window, `"compaction": { "buffer": 20000 }` gives 980,000
-  usable tokens, against 850,000 with no buffer set. The same buffer sets when native compaction
+  serving model. OpenCode starts from the model's input window: its input limit or its context
+  window, whichever is smaller (or whichever one is known). Usable capacity is that window minus
+  `compaction.buffer` when a buffer is set and smaller than the window; otherwise the window minus the
+  larger of 15% and 16,000 tokens for windows of 32,000 tokens or more, and minus 15% below that. On a
+  1,000,000-token input window, `"compaction": { "buffer": 20000 }` gives 980,000 usable tokens,
+  against 850,000 with no buffer set. The same buffer sets when native compaction
   fires in sessions ICM does not manage.
 
 ### ICM replaces native compaction
@@ -171,8 +180,8 @@ missing agent name alone does not decline a session.
 Choose the scope you intend:
 
 - **Everywhere:** remove every installation of ICM you have configured, or keep it installed and set
-  `"enabled": false` so that it is in effect in every project: a project's own `icm.jsonc` can
-  override the global file. A disabled ICM registers a minimal owner that declines every session,
+  `"enabled": false` so that it is in effect in every project: a later settings layer, the
+  `$OPENCODE_CONFIG_DIR` file or a project's own `icm.jsonc`, can override the global file. A disabled ICM registers a minimal owner that declines every session,
   with no labels, management tools, IPC (the local connection its command-line tool uses) or shell
   environment.
 - **One project:** add a removal directive to that project's OpenCode configuration:
@@ -186,7 +195,9 @@ Choose the scope you intend:
 - **Selected subagents:** list them in `contextAwareness.disabledAgents`.
 
 Restart OpenCode after any of these. The switch then takes effect **when each session is next used**,
-not as a rewrite of every saved session. OpenCode writes one copy of the session's presented context,
+not as a rewrite of every saved session. A use that resumes an interrupted reply, or a handover that
+cannot finish, leaves the session managed for that turn, and the handover is tried again at a later
+use. OpenCode writes one copy of the session's presented context,
 with ICM's edits, at a handover boundary, and native compaction continues from it. The copy keeps the
 presented text; it does not promise identical provider bytes or that the model's earlier reasoning
 carries over.
@@ -306,8 +317,9 @@ operations; `execute-management` applies everything staged as one transformation
 
 **Applied calls show a placeholder.** Once a staged `compress` or `extract-distill` is fully applied,
 its summary or distillation lives in the result, so the old tool call shows a short placeholder in
-place of that text rather than a second copy, when the call as a whole then counts smaller. Rejected,
-cleared and partly applied calls stay whole. OpenCode's storage keeps every input unchanged, and undoing the
+place of that text rather than a second copy. ICM uses the placeholder when it is shorter than the
+text and the call's whole input then counts fewer tokens; if counting fails, being shorter is enough.
+Rejected, cleared and partly applied calls stay whole. OpenCode's storage keeps every input unchanged, and undoing the
 application restores the full text. `tools.settings.appliedCallPlaceholders: false` turns this
 off (restart to change it).
 
@@ -316,8 +328,10 @@ delivers its result as a callback message rather than a tool output. Its returne
 addressed by a compound reference such as `msg0042-task_result`, for `prune` and `extract-distill`;
 its message reference, `msg0042`, is what `compress` ranges and `preserve` take. A raw region needs
 no promotion unless `task` is in `tools.settings.protectedTools`; when it is, `icm-cmd promote
-msg0042` grants the region for the current phase. A region already replaced by `extract-distill`
-needs a phase grant before further body management only while `protectedDistilledOutputs` is on.
+msg0042`, run in a management phase once the callback is past the recent-step hold, grants the region
+for that phase. That protection covers the region in every form, raw or already distilled. While
+`protectedDistilledOutputs` is on, a region already replaced by `extract-distill` also needs a phase
+grant before further body management, even when `task` is not protected.
 Body operations replace only the named region and keep the surrounding task record, so the outcome
 and the child session handle survive and the full transcript stays retrievable.
 
@@ -365,9 +379,10 @@ These are for you, the operator. Their output appears in chat as notes that the 
 
 Agents use a separate command line, `icm-cmd`. It reaches the OpenCode process serving that agent
 through ICM's local IPC server, a connection on the same machine, using identities OpenCode sets in
-the shell's environment. It therefore works only in a shell OpenCode created for a managed session:
-the agent's own shell tool, or the session's `!` shell; an ordinary terminal has none of those
-identities. Entered as `/icm <command>`, all but `version` answer that they are agent commands.
+the shell's environment. Apart from `version`, it therefore works only in a shell OpenCode created for
+a managed session: the agent's own shell tool, or the session's `!` shell; an ordinary terminal has
+none of those identities. Entered as `/icm <command>`, the agent commands answer that they are agent
+commands, and `/icm version` shows the help.
 
 | `icm-cmd` command | What it does |
 |---|---|
@@ -378,7 +393,7 @@ identities. Entered as `/icm <command>`, all but `version` answer that they are 
 | `context-status` | Report the current phase, the context figure and the distance to the next checkpoint |
 | `reset` | Start an in-session reset (`contextAwareness.reset`); its method arrives in the command's own result |
 | `log-sweep [--status] [--snapshot-plain-days N]` | Log maintenance, not context management (see [Log retention](#log-retention-and-icm-cmd-log-sweep)) |
-| `version` | Show which ICM is loaded: its version, the commit the packet was built from, and the acf-opencode commit whose context API it is tested against. You can run it yourself in the session's `!` shell; from an ordinary terminal, run `bun packet/v2/cli.js version` in your ICM clone |
+| `version` | Show a packet's ICM version, the commit it was built from, and its host pin: the acf-opencode commit whose context API the build was made against. This records the build; it does not read the OpenCode you are running. In a managed session's `!` shell it answers for the packet that session loaded; from an ordinary terminal, `bun <packet folder>/cli.js version` answers for the packet you name |
 
 ### How ICM runs inside acf-opencode
 
@@ -400,8 +415,10 @@ OpenCode's tool registry and `/icm` as a native command.
 **Cache-aware placement.** A provider can reuse cached input only as far as the request is unchanged,
 so ICM keeps what changes rarely ahead of what changes often. This makes reuse possible; it does not
 guarantee a cache hit.
-- The system prompt stays the same while the mode, notice delivery and available tools are
-  unchanged, so it stays in the cacheable prefix; tool definitions are fixed from the first turn.
+- ICM's part of the system prompt changes only when what it describes changes: the mode, notice
+  delivery, whether the conversation holds a stored notice yet, the available tools and the
+  protection settings. Between such changes it stays in the cacheable prefix; tool definitions are
+  fixed from the first turn.
 - Notices and status lines arrive at the newest end of the conversation.
 - Applying a queue, by `execute-management` or by overflow protection, can make the next request
   reprocess the whole conversation, wherever the changes sit. Applying a plan in one application

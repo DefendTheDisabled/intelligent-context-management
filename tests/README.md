@@ -53,7 +53,8 @@ Node ignores test-runner options that come after them. For another setting, run 
 
 **A known limit.** A few full-suite files still expect the maintainers' own folder layout: they read
 acf-opencode or run Bun 1.4.2 from fixed paths, or load ICM's earlier line from a fixed checkout,
-rather than from `ICM_HOST_REPO` and the variables below. Outside that layout those files fail.
+rather than from `ICM_HOST_REPO` and the variables below. One, `reset-integration.test.ts`, also reads
+a design document the maintainers keep outside this repository. Outside that layout those files fail.
 Converting them is still to do; `npm run test:public` includes none of them.
 
 ## Comparisons with ICM's earlier line (the v1 oracles)

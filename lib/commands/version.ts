@@ -2,8 +2,10 @@
  * `icm-cmd version`: which ICM this is. The CLI answers it itself, with no session or IPC call.
  *
  * A built packet reads its own `MANIFEST.json`, written by `scripts/v2/build.ts`: the package
- * version, the commit it was built from (`sourceCommit`) and the host pin (`hostPin`, the
- * acf-opencode commit whose context API the build was tested against, from `c0-pin.json`).
+ * version, the commit it was built from (`sourceCommit`, and `sourceDirty` when the checkout had
+ * uncommitted changes) and the host pin (`hostPin`, the acf-opencode commit whose context API the
+ * build was made against, from `c0-pin.json`). The host pin records the build; it is not a reading
+ * of the OpenCode that is running.
  * Run from a source checkout, it reads `package.json` and `c0-pin.json` and asks Git for HEAD.
  */
 import { execFileSync } from "node:child_process"
@@ -17,6 +19,8 @@ export interface IcmVersionInfo {
     origin: "packet" | "source"
     version: string | undefined
     sourceCommit: string | undefined
+    /** A packet built from a checkout with uncommitted changes. Source checkouts do not report it. */
+    sourceDirty?: boolean
     hostPin: string | undefined
 }
 
@@ -61,6 +65,7 @@ export function readVersionInfo(
             origin: "packet",
             version: text(manifest.version),
             sourceCommit: text(manifest.sourceCommit),
+            ...(manifest.sourceDirty === true ? { sourceDirty: true } : {}),
             hostPin: text(manifest.hostPin),
         }
     for (let at = directory; ; at = dirname(at)) {
@@ -81,13 +86,13 @@ export function formatVersion(info: IcmVersionInfo | undefined): string {
         return "Intelligent Context Management: version unknown (no packet MANIFEST.json or ICM package.json found beside this CLI)"
     const commit =
         info.origin === "packet"
-            ? `Packet built from commit ${info.sourceCommit ?? "(not recorded)"}`
+            ? `Packet built from commit ${info.sourceCommit ?? "(not recorded)"}${info.sourceDirty ? ", with uncommitted changes" : ""}`
             : info.sourceCommit
               ? `Source checkout at commit ${info.sourceCommit}`
               : "source (unknown commit)"
     return [
         `Intelligent Context Management ${info.version ?? "(version not recorded)"}`,
         commit,
-        `Host pin ${info.hostPin ?? "(not recorded)"}: the acf-opencode commit whose context API this build is tested against`,
+        `Host pin ${info.hostPin ?? "(not recorded)"}: the acf-opencode commit whose context API this build was made against (a record of the build, not of the running OpenCode)`,
     ].join("\n")
 }

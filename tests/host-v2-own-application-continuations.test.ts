@@ -1,4 +1,4 @@
-/** Fresh review F1, F2, F4, F5 (Associate-GPT ses_e4e9ac1eaffe7rgUZaLKz2DYVv, at b38778f5) and its re-check F6, F8, F9,
+/** Fresh review F1, F2, F4, F5 (Associate-GPT, at b38778f5) and its re-check F6, F8, F9,
  * F10 (at 3904ecac; F7 is in host-v2-epoch-observation). ICM's own application can
  * begin across any await of a hook or a row capture, not only before it (rulings 3-4). Each case runs the actual
  * assembly, services and kernel on Core's fake, with a control that differs only in that interleaving. */

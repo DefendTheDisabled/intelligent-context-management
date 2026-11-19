@@ -474,8 +474,8 @@ describe("CP-033 §4.4 — every in-range block gets an explicit disposition", (
     //
     // THE FIELD DEFECT. `BLOCK_PLACEHOLDER_REGEX` carried an `i` flag, so an agent citing the
     // A/B option labels of a document it was summarizing — "(B1)", "(B2)" — had that ordinary
-    // prose captured as block-carry directives. Session `ses_f5cfa4865ffeCME0Onmk7CRrWv`, compress
-    // `toolu_016Zqdzhwr2M8n1B5fmjTaTv`: fifteen capital-B citations, zero lowercase, and the call
+    // prose captured as block-carry directives. In a field compress call: fifteen capital-B
+    // citations, zero lowercase, and the call
     // failed with `Invalid block placeholders for selected range: (b1), (b2)` plus
     // `Duplicate block placeholders are not allowed: (b1), (b2)`.
     //

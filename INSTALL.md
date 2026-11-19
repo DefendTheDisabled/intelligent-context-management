@@ -8,14 +8,16 @@ does and every setting; this file covers getting it running, checking it, and ta
 
 ICM 3.x runs only on **acf-opencode**, a build of OpenCode 2.x with a context subsystem that upstream
 OpenCode does not have. Install the acf-opencode release ICM requires,
-[`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1) or a later
-one ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)), following its own
-instructions.
+[`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1), following
+its own instructions. Later releases ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases))
+load ICM as long as they keep the same context API version, but this ICM release has been tested only
+against the required one.
 
-On stock OpenCode 2.x, ICM reports itself inactive and installs no management tools or hooks. On an
-acf-opencode build older than the required release, ICM can load but sends the text of its chat notes
-(receipts, `/icm` output, warnings) to the model as ordinary messages; keep sessions that hold such
-notes on the required release or later.
+On stock OpenCode 2.x, ICM reports itself inactive and installs no management tools or hooks. ICM keeps
+its receipts, `/icm` output and warnings in chat as notes the model does not see. An acf-opencode build
+older than the required release may lack those notes: ICM then shows new reports as pop-ups instead, but
+notes already in a session reach the model as ordinary messages when that session continues. Keep
+sessions that hold notes on the required release.
 
 ## 2. Get the ICM packet
 
@@ -45,26 +47,38 @@ the context-subsystem module, and simulates a stock host (where ICM must report 
 acf-opencode host. It records its results in `packet/verification.json`, reads OpenCode's plugin package
 from your clone with `git show`, and changes nothing there.
 
-Install the packet folder, not the repository root: the root's `package.json` is not an installable
-plugin.
+Then copy the packet to a folder of its own, one folder per ICM version, and install that copy:
+
+```bash
+mkdir -p ~/opencode-plugins
+cp -R packet/v2 ~/opencode-plugins/icm-3.0.0
+```
+
+In PowerShell: `Copy-Item -Recurse packet\v2 "$HOME\opencode-plugins\icm-3.0.0"` (create the parent
+folder first). The packet runs from any folder it is copied to. Installing a copy matters: OpenCode
+watches an installed plugin's folder and reloads plugins when it changes, while the build deletes and
+rewrites `packet/v2`. A separate folder per version keeps rebuilds away from the plugin OpenCode is
+running and leaves the previous version in place to roll back to.
+
+Install the packet, not the repository root: the root's `package.json` is not an installable plugin.
 
 ## 3. Add the plugin entry
 
 Edit your **global** OpenCode configuration (for example `~/.config/opencode/opencode.json`) and add the
-packet folder to its `plugins` list, keeping the plugins already there:
+installed packet folder to its `plugins` list, keeping the plugins already there:
 
 ```jsonc
 // Global OpenCode configuration. OpenCode 2.x uses "plugins", not 1.x's "plugin".
 {
     "plugins": [
         // ...any plugins you already have...
-        "file:///absolute/path/to/intelligent-context-management/packet/v2"
+        "file:///home/you/opencode-plugins/icm-3.0.0"
     ]
 }
 ```
 
-On Windows the entry takes the form `"file:///C:/path/to/intelligent-context-management/packet/v2"`. A
-plain absolute path to the folder also works. ICM takes no plugin options.
+On Windows the entry takes the form `"file:///C:/Users/you/opencode-plugins/icm-3.0.0"`. A plain
+absolute path to the folder also works. ICM takes no plugin options.
 
 - **Global, not project.** A project-only installation hands sessions back and forth between ICM and
   native compaction as you move between projects. Keep the plugin's ID, `icm`, stable across upgrades.
@@ -88,19 +102,21 @@ OpenCode configuration still matter:
 ```
 
 - **Set `compaction.buffer`.** ICM's thresholds are percentages of the usable capacity OpenCode reports
-  for the model in use: the context window minus `compaction.buffer`, when a buffer is set and smaller
-  than the window. With no buffer, OpenCode subtracts the larger of 15% and 16,000 tokens (15% for
-  windows under 32,000 tokens). On a 1,000,000-token window, a buffer of 20,000 gives 980,000 usable
-  tokens, against 850,000 without one.
+  for the model in use. OpenCode starts from the model's input window, which is its input limit or its
+  context window, whichever is smaller (or whichever one is known), and subtracts `compaction.buffer`
+  when a buffer is set and smaller than that window. With no buffer, it subtracts the larger of 15% and
+  16,000 tokens (15% for windows under 32,000 tokens). On a 1,000,000-token input window, a buffer of
+  20,000 gives 980,000 usable tokens, against 850,000 without one.
 - **Do not set `compaction.auto` to `false`.** Sessions ICM does not manage, such as subagents you
   exclude, and sessions handed over when you switch ICM off, still use native compaction, including
   automatic compaction.
 
 ## 5. ICM's own settings (`icm.jsonc`)
 
-ICM needs no settings to run. When no global settings file exists, it writes a minimal default
-`icm.jsonc` at `$XDG_CONFIG_HOME/opencode/icm.jsonc` (by default `~/.config/opencode/icm.jsonc`). It
-reads, in order, each overriding the one before:
+ICM needs no settings to run. When no global settings file exists, it tries to write a minimal default
+`icm.jsonc` at `$XDG_CONFIG_HOME/opencode/icm.jsonc` (by default `~/.config/opencode/icm.jsonc`); if it
+cannot, for example in a read-only folder, it warns and runs on its defaults. It reads, in order, each
+overriding the one before:
 
 1. the global file above;
 2. `$OPENCODE_CONFIG_DIR/icm.jsonc`, when that variable names a different folder;
@@ -120,7 +136,8 @@ A small example:
 }
 ```
 
-[`icm.schema.json`](icm.schema.json) lists every key; the README's
+[`icm.schema.json`](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/icm.schema.json)
+lists every key; the README's
 [Configuration](https://github.com/DefendTheDisabled/intelligent-context-management#configuration) section
 explains them.
 
@@ -136,8 +153,10 @@ section before turning them on.
    the service.
 2. **Send a first message in a session**, then run **`/icm context`**. It answers only in a session ICM
    manages, and ICM takes a session on at its first model request.
-3. **Optionally run `!icm-cmd version`** in that session's `!` shell. It shows ICM's version, the commit
-   the packet was built from, and the acf-opencode commit whose context API it is tested against.
+3. **Optionally run `!icm-cmd version`** in that session's `!` shell. It shows the version of the
+   packet whose command-line tool answered, the commit that packet was built from, and its host pin:
+   the acf-opencode commit whose context API the build was made against. That is a record of the
+   build, not a reading of the OpenCode you are running.
 
 If ICM says it is **inactive in this Location**, it did not find acf-opencode's context API: check the
 acf-opencode version. If it says another context-management plugin is already registered, that plugin
@@ -145,12 +164,15 @@ stays the owner; remove one of them.
 
 ## 7. Upgrade, roll back or uninstall
 
-**Upgrade.** Pull the new source, rebuild and recheck the packet (step 2), and restart OpenCode. Keep
-the same plugin entry.
+**Upgrade.** Pull the new source, rebuild and recheck the packet (step 2), and copy it to a **new**
+folder, for example `~/opencode-plugins/icm-3.0.1`. Change the plugin entry to the new folder and
+restart OpenCode. Keep the previous folder. Do not rebuild or copy over the folder OpenCode is
+loading: OpenCode reloads plugins when that folder changes, and could do so while it is half
+written.
 
-**Roll back ICM.** Build the packet from the earlier commit or release and restart. Management that a
-session has already applied stays applied: going back to earlier code does not undo it. An earlier
-build may not read records a later one wrote, so after rolling back, prefer fresh sessions.
+**Roll back ICM.** Point the plugin entry back at the previous version's folder and restart. Management
+that a session has already applied stays applied: going back to earlier code does not undo it. An
+earlier build may not read records a later one wrote, so after rolling back, prefer fresh sessions.
 
 **Roll back acf-opencode.** Do not run ICM on an acf-opencode older than the required release (step 1).
 To go back to one anyway, continue only fresh sessions or sessions without ICM's chat notes.
@@ -158,14 +180,16 @@ To go back to one anyway, continue only fresh sessions or sessions without ICM's
 **Switch ICM off, or uninstall it.** Choose the scope:
 
 - **Everywhere:** remove ICM's plugin entry from every configuration that lists it, or keep it and set
-  `"enabled": false` in the global `icm.jsonc` (and in any project `icm.jsonc` that overrides it).
+  `"enabled": false` in the global `icm.jsonc`. A later settings layer, the `$OPENCODE_CONFIG_DIR` file or
+  a project's file, can set `enabled` again, so set it there too wherever one does.
 - **One project:** add `{ "plugins": ["-icm"] }` to that project's OpenCode configuration.
 - **Selected subagents:** list them in `contextAwareness.disabledAgents`.
 
-Then restart OpenCode. Each session ICM managed is handed to native compaction **when it is next used**:
-OpenCode writes one copy of the session's presented context, with ICM's edits, and native compaction
-continues from there. Turning ICM back on returns sessions at their next use, with a fresh management
-state.
+Then restart OpenCode. Each session ICM managed is handed to native compaction **at a later use, normally
+the next**: OpenCode writes one copy of the session's presented context, with ICM's edits, and native
+compaction continues from there. A use that resumes an interrupted reply, or a handover that cannot
+finish, leaves the session managed for that turn; the handover is tried again at a later use. Turning
+ICM back on returns sessions at their next use, with a fresh management state.
 
 A failing, reloading or missing installation that your configuration still lists is **not** an
 uninstall: its sessions stay managed and the failure is reported. To leave ICM, remove its entry or set

@@ -1,7 +1,5 @@
-// Author: Partner-Opus 2026-11-09T12:33-06:00 — ICM 3.x install: per-file SHA-256 external manifest and verifier, in SAMS's
-// sealed-packet shape (state-model sams-3.x scripts/v2/materialize-packet.ts, verify-packet.ts) and the co-tenancy harness's
-// packet ingress (opencode-pr Artifacts_Agents/scripts/house08/cotenancy/set-files.ps1 PacketSource). Builtins only, no
-// imports from the ICM source tree, so the copy shipped inside the packet runs on its own.
+// ICM 3.x install: a per-file SHA-256 external manifest for a built packet, and its verifier. Builtins only, no imports
+// from the ICM source tree, so the copy shipped inside the packet runs on its own.
 //
 //   seal:   bun scripts/v2/external-manifest.ts seal <packet dir> <external manifest>     (from the ICM checkout that built it)
 //   verify: bun external-manifest.ts verify <external manifest> <packet dir> [--expect-sha256 <hex>]   (anywhere; read-only)
@@ -13,10 +11,11 @@ import { execFileSync } from "node:child_process"
 import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { isAbsolute, join, relative, resolve } from "node:path"
 
-/** The launcher's pinned Bun 1.4.2 (opencode-pr launch/Start-OcV2.ps1 $OcV2BunSha), which the co-tenancy harness and SAMS also require. */
+/** The pinned Bun runtime for sealing: version 1.4.2, identified by the SHA-256 of its Windows x64 executable. */
 export const PACKET_BUN_VERSION = "1.4.2"
 export const PACKET_BUN_SHA256 = "15277C59CCD6C6C20F8DC9716C2B59C1776320D606B6A8658F70BE8799519CA4"
-export const PACKET_BUN_EXECUTABLE = "C:\\ai-work\\testing\\runtime\\bun-1.4.2\\bun.exe"
+/** How the external manifest names that runtime: by version and digest, not by where one machine keeps it. */
+export const PACKET_BUN_EXECUTABLE = `the Bun ${PACKET_BUN_VERSION} executable with SHA-256 ${PACKET_BUN_SHA256}`
 export const EXTERNAL_SCHEMA = "icm-v2-external-manifest-1"
 const IN_PACKET = "MANIFEST.json"
 const SCRIPT = "scripts/v2/external-manifest.ts"
@@ -38,8 +37,7 @@ export interface ExternalManifest {
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 const gitBlob = (bytes: Uint8Array) => createHash("sha1").update(`blob ${bytes.byteLength}\0`).update(bytes).digest("hex")
 /**
- * The co-tenancy harness's member rule, so the two admit the same packets (opencode-pr
- * Artifacts_Agents/scripts/house08/cotenancy/set-files.ps1:33, PacketSource, at outer bbf96d2e): no backslash, colon,
+ * The member rule, kept the same as the one the maintainers' installer applies so the two admit the same packets: no backslash, colon,
  * control or Windows-invalid character; no empty, `.` or `..` segment; no segment ending in a space or dot; no Windows
  * device name; no credential, account-store or Git name. Case-insensitive, as PowerShell's -match.
  */
@@ -74,8 +72,8 @@ function walkPacket(root: string): string[] {
 }
 
 /**
- * Windows reparse points Node does not report as links (SAMS verify-packet.ts assertNoWindowsReparse), in the packet and,
- * as the co-tenancy harness's PacketPlain requires (set-files.ps1:9-11), in every ancestor of its root.
+ * Windows reparse points Node does not report as links, in the packet and in every ancestor of its root: a packet is read
+ * through plain directories only.
  */
 function assertNoWindowsReparse(root: string): void {
     if (process.platform !== "win32") return
@@ -212,10 +210,10 @@ export function parseExternalManifest(raw: Uint8Array): ExternalManifest {
 
 function runningBun(): { version: string; executable: string; sha256: string } {
     const version = (globalThis as { Bun?: { version: string } }).Bun?.version
-    if (!version) throw new Error(`Run with the pinned Bun ${PACKET_BUN_VERSION} executable (${PACKET_BUN_EXECUTABLE})`)
+    if (!version) throw new Error(`Run with ${PACKET_BUN_EXECUTABLE}`)
     const digest = sha256(readFileSync(process.execPath)).toUpperCase()
     if (version !== PACKET_BUN_VERSION || digest !== PACKET_BUN_SHA256)
-        throw new Error(`Run with the pinned Bun ${PACKET_BUN_VERSION} executable (${PACKET_BUN_EXECUTABLE}); this is Bun ${version}, SHA-256 ${digest}`)
+        throw new Error(`Run with ${PACKET_BUN_EXECUTABLE}; this is Bun ${version}, SHA-256 ${digest}`)
     return { version, executable: process.execPath, sha256: digest }
 }
 

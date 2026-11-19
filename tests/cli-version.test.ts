@@ -46,9 +46,22 @@ test("version: a packet reports its MANIFEST.json version, source commit and hos
         [
             "Intelligent Context Management 3.0.0",
             `Packet built from commit ${COMMIT}`,
-            `Host pin ${PIN}: the acf-opencode commit whose context API this build is tested against`,
+            `Host pin ${PIN}: the acf-opencode commit whose context API this build was made against (a record of the build, not of the running OpenCode)`,
         ].join("\n"),
     )
+})
+
+test("version: a packet built from a dirty checkout says so; a clean one does not", () => {
+    const dirty = readVersionInfo(
+        packet({ schema: "icm-v2-packet-v2", version: "3.0.0", sourceCommit: COMMIT, sourceDirty: true, hostPin: PIN }),
+    )
+    assert.equal(dirty?.sourceDirty, true)
+    assert.equal(formatVersion(dirty).split("\n")[1], `Packet built from commit ${COMMIT}, with uncommitted changes`)
+    const clean = readVersionInfo(
+        packet({ schema: "icm-v2-packet-v2", version: "3.0.0", sourceCommit: COMMIT, sourceDirty: false, hostPin: PIN }),
+    )
+    assert.equal(clean?.sourceDirty, undefined)
+    assert.equal(formatVersion(clean).split("\n")[1], `Packet built from commit ${COMMIT}`)
 })
 
 test("version: a packet built before the version field says so rather than guessing", () => {

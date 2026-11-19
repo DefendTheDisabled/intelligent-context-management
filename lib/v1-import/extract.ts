@@ -1,5 +1,5 @@
 // Author: Partner-Opus 2026-11-08T19:08-06:00
-// Edited by: Associate-Opus (ses_e4058fb7fffeeU7gba4KIKLJ0K) 2026-11-09T04:05-06:00 - historical v6 exact records convert to the current exact form instead of refusing
+// Edited by: Associate-Opus 2026-11-09T04:05-06:00 - historical v6 exact records convert to the current exact form instead of refusing
 /**
  * CP-ctx-074 §2.15 (M3d): the v1-domain half of the converter. Pure apart from the caller's
  * supplied bytes: it decodes a v1 sidecar with v1's own loader chain (never publishing a

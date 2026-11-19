@@ -1,4 +1,4 @@
-// Author: Partner-Opus (ses_e4fcdacdcffeop9nbUETrGha9P) 2026-11-09T13:03-06:00
+// Author: Partner-Opus 2026-11-09T13:03-06:00
 // Edited by: Partner-Opus 2026-11-09T13:31-06:00 — factor 1.66 x the reasoning carry (director msg5664); census basis corrected; real-path HOLD test
 // Director's rulings on A2 test 2 (msg5609, msg5664): on an OpenAI route, a count-less late round also withholds 1.66 x
 // the reasoning carry ICM added to the rejected request's count. The v1 projection census's under-counted GPT tail

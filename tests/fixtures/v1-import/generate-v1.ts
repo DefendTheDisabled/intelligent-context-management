@@ -1,5 +1,5 @@
-// Author: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T19:14-06:00
-// Edited by: Associate-Opus (ses_e4058fb7fffeeU7gba4KIKLJ0K) 2026-11-09T04:05-06:00 - S14-S16: v6 sidecars from the pinned v6 writer a69608d2, upgraded by each window pin
+// Author: FX1 (Associate-Opus) 2026-11-08T19:14-06:00
+// Edited by: Associate-Opus 2026-11-09T04:05-06:00 - S14-S16: v6 sidecars from the pinned v6 writer a69608d2, upgraded by each window pin
 // M3d fixtures: synthetic v1 sessions whose ICM sidecars are written by the PINNED canonical v1
 // writers. Run (from the ICM root):
 //   node --import tsx --import ./tests/xdg-isolate.mjs tests/fixtures/v1-import/generate-v1.ts --write|--check [scenario...]

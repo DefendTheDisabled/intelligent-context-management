@@ -1,5 +1,5 @@
 // Author: Partner-Opus 2026-11-08T19:36-06:00
-// Edited by: Associate-Opus (ses_e4058fb7fffeeU7gba4KIKLJ0K) 2026-11-09T04:05-06:00 - D compared with the fixture sidecar's own records; S14-S16 v6 conversion checks
+// Edited by: Associate-Opus 2026-11-09T04:05-06:00 - D compared with the fixture sidecar's own records; S14-S16 v6 conversion checks
 // M3d (CP-ctx-074 §2.15, T-IMPORT): the supported version window. Every FX1 fixture (v1 rows and a
 // sidecar written by its pin's own v1 writer: d2d3d133, 54e39f49, 92e6c4f4, plus the v3 file) is
 // projected by the REAL host importer (FX2, committed v2 files), extracted, dry-run and applied

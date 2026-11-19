@@ -1,7 +1,7 @@
 /**
  * Q-AT (CP-ocp-097 v0.73 §17.32) with applied-call placeholders on, the shipped default
  * (lib/config.ts): a stored receipt note must not break restore selection's row/body pairing,
- * warm or cold, with or without the stored-row index. Review ses_e42339509ffekDkqOof9gnbdeP F-1
+ * warm or cold, with or without the stored-row index. Review F-1
  * reproduced `ICM raw read and view disagree` on every note arm before the fix; the no-note arms
  * are the controls. Expected outcomes are the controls' own: preparation succeeds and restores.
  */

@@ -621,7 +621,7 @@ describe("CP-ctx-047 3.6 - a row's position is the ONE coordinate, read continuo
 // that exists to help the agent FIND them rendered no `protected:` field at all - which line 679
 // defines as "currently eligible for every enabled operation that applies to its form".
 //
-// FIELD WITNESS (`ses_f5cfa4865ffeCME0Onmk7CRrWv`, canonical `54a33bc`): a row read
+// FIELD WITNESS (a field session, canonical `54a33bc`): a row read
 // `msg0083  ~5.6K, 5 parts: ...; managed ~606; pos ~73%` with no `protected:` field. Its single
 // output had been extract-distilled in the previous cycle; targeting it returned "no matching tool
 // output". Nine refs left `manageableIdMap` between two `Manageable map refs` snapshots, and they

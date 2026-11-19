@@ -80,7 +80,7 @@ for (const name of [
     await mkdir(dirname(target), { recursive: true })
     await writeFile(target, lf(await readFile(join(root, name), "utf8")))
 }
-// The external-manifest verifier travels with the packet (SAMS ships its verifier the same way); builtins only.
+// The external-manifest verifier travels with the packet; builtins only.
 await writeFile(join(packet, "external-manifest.ts"), lf(await readFile(join(root, "scripts/v2/external-manifest.ts"), "utf8")))
 await chmod(join(packet, "bin/icm-cmd"), 0o755)
 // Existing v1 build performs the full inventory, closure and license qualification.

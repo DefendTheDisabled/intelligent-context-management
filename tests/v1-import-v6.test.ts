@@ -1,4 +1,4 @@
-// Author: Associate-Opus (ses_e4058fb7fffeeU7gba4KIKLJ0K) 2026-11-09T04:05-06:00
+// Author: Associate-Opus 2026-11-09T04:05-06:00
 // Historical v6 exact records in the v1 converter (S14-S16 fixtures, real v6 tools at a69608d2,
 // upgraded and re-saved by each window pin). The window suite owns presentation equality; this
 // file owns the refusals that remain and the conversion's own invariants.

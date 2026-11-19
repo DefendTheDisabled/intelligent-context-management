@@ -13,8 +13,8 @@
  * figure at all on such a step (no ordinary count, no projection, no status figure), so the 3.x figure is never
  * below it; the test records that and would compare against any figure v1 did compute.
  *
- * Author: Associate-Opus (ses_e4053463affeDRXrIqiHftlXB1) 2026-11-09T04:03-06:00
- * Edited by: Associate-Opus (ses_e4053463affeDRXrIqiHftlXB1) 2026-11-09T06:34-06:00 — review fixes: §5.4 degradation
+ * Author: Associate-Opus 2026-11-09T04:03-06:00
+ * Edited by: Associate-Opus 2026-11-09T06:34-06:00 — review fixes: §5.4 degradation
  * provenance, the qualified whole count's estimate gate, one count past the waiting share (with its post-count fence
  * control, recheck finding 4), and the quote fallback.
  */

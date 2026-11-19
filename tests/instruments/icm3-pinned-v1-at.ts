@@ -1,4 +1,4 @@
-// Author: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T19:14-06:00
+// Author: FX1 (Associate-Opus) 2026-11-08T19:14-06:00
 // The pin-parameterized form of `icm3-pinned-v1.ts`: exact Git-loaded canonical v1 modules at
 // ANY pinned commit, several pins side by side in one process, with no checkout or source export.
 //

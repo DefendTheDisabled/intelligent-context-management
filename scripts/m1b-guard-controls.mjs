@@ -115,15 +115,8 @@ const root = mkdtempSync(join(parent, `icm3-${campaign.toLowerCase()}-guards-`))
 const receipts = join(root, "receipts")
 mkdirSync(receipts)
 const marker = {
-    owner:
-        process.env.ICM_CONTROL_OWNER ??
-        (campaign === "M2a"
-              ? "Partner-GPT@context-management:ses_e6c50bab7ffeL7sxS4kU871lwO"
-              : campaign === "M2c"
-             ? "Partner-GPT@context-management:ses_e6c4fdd14ffeRfkIHsWAqYUmvx"
-             : campaign === "M2b"
-               ? "Partner-GPT@context-management:ses_e6c504137ffeE5DeS4w3qSPQ3S"
-             : "Partner-GPT@context-management:ses_e6e34f7a8ffeOEXm47JkuIUb3u"),
+    // Who ran the controls; set ICM_CONTROL_OWNER to record a person or session.
+    owner: process.env.ICM_CONTROL_OWNER ?? `ICM ${campaign} guard-control run`,
     purpose:
         process.env.ICM_CONTROL_PURPOSE ??
         `CP-ctx-074 ${campaign} physical guard controls; retain receipts; no disposal granted`,

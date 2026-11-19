@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, writeFile, readFile, readdir, cp, rename, rm } from "no
 import { join, dirname, resolve, relative } from "node:path"
 import { tmpdir } from "node:os"
 import { pathToFileURL, fileURLToPath } from "node:url"
-import { execFileSync, spawn } from "node:child_process"
+import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { INACTIVE_REPORT } from "../../lib/host/v2/capability"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
@@ -204,6 +204,25 @@ try {
     checks.push(
         "packet's native platform shim and CLI ran against an owned loopback stub, v2 IDs forwarded, no inherited message ID or shell source",
     )
+    // `icm-cmd version` through the same shim, from the copied packet: it must report its own manifest.
+    const versionArgs =
+        process.platform === "win32" ? ["/d", "/s", "/c", `""${shim}" version"`] : ["version"]
+    const versionRun = spawnSync(command, versionArgs, {
+        cwd: scratch,
+        env,
+        encoding: "utf8",
+        windowsVerbatimArguments: process.platform === "win32",
+    })
+    assert.equal(versionRun.status, 0, versionRun.stderr)
+    const versionLines = versionRun.stdout
+        .trim()
+        .split(/\r?\n/)
+    assert.deepEqual(versionLines.slice(0, 2), [
+        `Intelligent Context Management ${manifest.version}`,
+        `Packet built from commit ${manifest.sourceCommit}${manifest.sourceDirty === true ? ", with uncommitted changes" : ""}`,
+    ])
+    assert.ok(versionLines[2]?.startsWith(`Host pin ${manifest.hostPin}: `), versionLines.join("\n"))
+    checks.push("the copied packet's icm-cmd version reports the version, source commit and host pin of its own MANIFEST.json")
     // A stock host and the packed ACF host, on the packed server.js (C-23). The host's plugin
     // package is read at the C0 pin and packed as the host's pack step does
     // (packages/script/src/pack.ts): TypeScript exports point at dist JavaScript, and null or

@@ -4111,7 +4111,7 @@ test(`PUBLIC stats epoch discriminator: ${growthHeavy ? "normalized zero credit 
     } finally { restore() }
 })
 
-// fu2 Q9 review finding 1 (Associate-GPT ses_e4eddb803ffe8KDt79G74aWAYc): restoreWork rebuilt the accumulation
+// fu2 Q9 review finding 1 (Associate-GPT): restoreWork rebuilt the accumulation
 // counter after its accounting adoption whatever the user's awareness setting. v1 with awareness off leaves a
 // pending rebuild pending until the first enabled step. Input-state plant over an established currency.
 for (const enabled of [false, true])

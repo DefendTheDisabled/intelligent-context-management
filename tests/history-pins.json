@@ -1,5 +1,5 @@
 {
-    "about": "Commits of this repository that tests and maintainer scripts read from Git (git show, diff, ls-tree, rev-parse, cat-file), and the files that name them. tests/history-pins.test.ts checks that each commit exists in this clone and that each file still names it. Commit IDs elsewhere, in comments, fixture file names and recorded provenance fields, are historical labels that nothing reads from Git; some predate this repository's published history and do not resolve in it.",
+    "about": "Commits of this repository that tests and maintainer scripts read from Git (git show, diff, ls-tree, rev-parse, cat-file), and the files that name them. tests/history-pins.test.ts checks that each commit exists in this clone and that each file still names it. The changelog's references to this repository's commits are listed too, so that re-pinning after a history rewrite updates them. Commit IDs elsewhere, in comments, fixture file names and recorded provenance fields, are historical labels that nothing reads from Git; some predate this repository's published history and do not resolve in it.",
     "labels": {
         "d2d3d133": "fixture-name key for the v1 generator's pin, not read from Git",
         "54e39f49": "fixture-name key for the v1 generator's pin, not read from Git",
@@ -104,8 +104,28 @@
         },
         {
             "commit": "9acf6b142dd4f7a7b34fdcd0b9045fa8d272e7c6",
-            "use": "CP-070 prompt-contract base",
-            "sites": { "tests/cp070-prompt-contract.test.ts": ["9acf6b1"] }
+            "use": "CP-070 prompt-contract base; also named in the changelog",
+            "sites": { "tests/cp070-prompt-contract.test.ts": ["9acf6b1"], "CHANGELOG.md": ["9acf6b1"] }
+        },
+        {
+            "commit": "26308a64412395ad1c261d46c025a14c7a6c997e",
+            "use": "changelog reference: GPT-successor overflow routing",
+            "sites": { "CHANGELOG.md": ["26308a6"] }
+        },
+        {
+            "commit": "58f85ece8ac0f932f041564640f59bff8bfc80fd",
+            "use": "changelog reference: subagent support, phase 1",
+            "sites": { "CHANGELOG.md": ["58f85ec"] }
+        },
+        {
+            "commit": "be683b27231b3b98c9229f55ae4fd37963a64283",
+            "use": "changelog reference: subagent support, validation fixes",
+            "sites": { "CHANGELOG.md": ["be683b2"] }
+        },
+        {
+            "commit": "6656526f7a823662035f30371cb8e8a949fcf632",
+            "use": "changelog reference: sunset counter change",
+            "sites": { "CHANGELOG.md": ["6656526"] }
         },
         {
             "commit": "2f53cbffa82a5df4aec7b4e117528c881393b02d",

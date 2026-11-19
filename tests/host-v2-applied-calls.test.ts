@@ -287,7 +287,7 @@ async function fixture(same = false, unsettled = false, install = true, custom?:
  * untouched pinned checkout, which predates CP-ctx-083.
  */
 
-test("T-077 quiescent records equal canonical v1 and unchanged generations write nothing", { skip: v1PresenterOracleSkip() }, async () => {
+test("T-077 quiescent records equal canonical v1", { skip: v1PresenterOracleSkip() }, async () => {
     const f = await fixture()
     await f.quiesce()
     assert.equal((await f.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
@@ -311,6 +311,14 @@ test("T-077 quiescent records equal canonical v1 and unchanged generations write
             .parts.find((p: any) => p.callID === "call_STAGE123") as any
     ).state.input
     assert.deepEqual(await f.shownInput(), expected)
+})
+
+// The v2-only half of T-077 needs no v1 checkout, so it runs whether or not the oracle is set.
+test("T-077 unchanged generations write nothing", async () => {
+    const f = await fixture()
+    await f.quiesce()
+    assert.equal((await f.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
+    const view = await f.view()
     const revision = view.revision
     f.restart()
     await f.quiesce()

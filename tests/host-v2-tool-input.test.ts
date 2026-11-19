@@ -1,5 +1,5 @@
-// Author: Partner-Opus (ses_e4fcdacdcffeop9nbUETrGha9P) 2026-11-08T20:40-06:00
-// Edited by: Partner-Opus (ses_e50a9950fffeDqxFqYm6WeLm4T) 2026-11-08T23:23-06:00 — M3f: ICM's zod (4.6.7) supplies the
+// Author: Partner-Opus 2026-11-08T20:40-06:00
+// Edited by: Partner-Opus 2026-11-08T23:23-06:00 — M3f: ICM's zod (4.6.7) supplies the
 // Standard JSON Schema itself, so the toolInput wrapper is gone; these tests now read the input as registered.
 // ICM's tool inputs on the v2 host carry their argument descriptions (lib/host/v2/tools.ts registration).
 // Found by the M3b native walk on Core a801: the real request's execute-management schema had

@@ -216,7 +216,7 @@ describe("CP-ctx-063 C1 — line endings", () => {
 
 describe("CP-ctx-063 C1 — corpus fixtures, verbatim", () => {
     it("the anchor incident's code-span prose yields ZERO directives", () => {
-        // `ses_f6dcdbfc3ffejLFt6PuyjGc3b2`, 2026-09-19T23:27:50Z, range msg1071→msg1103. Both
+        // a field session, 2026-09-19T23:27:50Z, range msg1071→msg1103. Both
         // blocks were outside the range, so it was rejected with
         // `Invalid block placeholders for selected range: (b34), (b35)` — three days after
         // CP-ctx-060 §16 recorded this class as removed.

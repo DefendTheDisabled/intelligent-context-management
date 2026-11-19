@@ -14,7 +14,9 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
     it("documents context disclosure and fail-closed sweep in the command table", () => {
         // The public README (publication cut) states these rows in plain terms; the pinned
         // properties are protection disclosure, sweep's honored holds and reported skips, and
-        // stats' per-session scope.
+        // stats' per-session scope. The commands' own output is pinned where it is produced:
+        // the complete `Protection (effective)` block in protection-operator-disclosure.test.ts,
+        // and sweep's inoperable-versus-unknown skip report in sweep-protection.test.ts.
         const source = readme()
         assert.ok(
             source.includes(
@@ -166,8 +168,10 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
         assert.ok(paragraph)
         assert.match(paragraph, /returned content.*compound ref/is)
         assert.match(paragraph, /raw region needs no promotion.*tools\.settings\.protectedTools/is)
-        // CP-ctx-067 Part A: the journal-body grant is conditional on `protectedDistilledOutputs`.
-        assert.match(paragraph, /already replaced by `extract-distill`.*needs a phase grant.*only while `protectedDistilledOutputs` is on/is)
+        // CP-ctx-067 Part A: the journal-body grant is conditional on `protectedDistilledOutputs`,
+        // a hold separate from `task`'s, which covers the region in every form (distill.ts).
+        assert.match(paragraph, /While `protectedDistilledOutputs` is on, a region already replaced by `extract-distill` also needs a phase grant/is)
+        assert.match(paragraph, /protection covers the region in every form, raw or already distilled/is)
         assert.match(paragraph, /message ref.*compress.*preserve/is)
     })
 })
