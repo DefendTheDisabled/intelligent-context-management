@@ -15,8 +15,8 @@ ICM changes what agents see and how their context is transformed. When it fails,
 
 ## Version and logs
 
-- **Version:** run `icm-cmd version`. If your build predates that command, give `sourceCommit` from `MANIFEST.json` in your installed ICM folder. [TBD: `icm-cmd version` lands in ICM's public cut.]
-- **Settings:** `$XDG_CONFIG_HOME/opencode/icm.jsonc` (by default `~/.config/opencode/icm.jsonc`), then the nearest `.opencode/icm.jsonc` in the project. ICM reads them when it activates for a project folder; restart the OpenCode service so every folder picks up a change.
+- **Version:** from a terminal, run `bun <your installed ICM folder>/cli.js version`. In a session's `!` shell, `!icm-cmd version` also works, but its output joins the conversation the model sees. It prints ICM's version, the commit the packet was built from, and its host pin: the acf-opencode commit whose context API the build was made against, not a reading of the OpenCode you are running.
+- **Settings:** ICM reads `icm.jsonc` from up to three places: global, `$OPENCODE_CONFIG_DIR`, and the project's nearest `.opencode` folder. [Where settings live](docs/configuration.md#where-settings-live) gives the order and rules. Restart the OpenCode service so every project picks up a change.
 - **Logs:** under `$XDG_CONFIG_HOME/opencode/logs/icm/` (by default `~/.config/opencode/logs/icm/`, on every platform, Windows included). They are **off by default**:
   - `"debug": true` writes `daily/<date>/<date>_<sessionID>.log`;
   - `"snapshots"` writes `context/<sessionID>/*.json`, which is the **whole conversation**.
@@ -25,26 +25,32 @@ ICM changes what agents see and how their context is transformed. When it fails,
 
 ## Checks
 
-You need Node and npm for development, Bun ≥ 1.4.2 to build the installable packet, and an acf-opencode clone for the full suite.
+You need Node and npm for development, and Bun 1.4.2 to build the installable packet and for the tests that run acf-opencode's own code. Clone with full history (not `--depth 1`): some tests read earlier versions of ICM's files.
 
 ```sh
 npm ci --ignore-scripts --legacy-peer-deps
-npm run c0:export -- <commit in c0-pin.json> <path to your acf-opencode clone>   # once, and again when c0-pin.json changes
-npm run typecheck
-npm test
+npm run test:public            # no acf-opencode clone needed; CI runs this
 npm run build
+
+# The type check and the full suite compile against an export of acf-opencode's context API,
+# taken from an acf-opencode clone that holds the commit c0-pin.json names:
+export ICM_HOST_REPO="$HOME/src/acf-opencode"
+npm run c0:export              # again when c0-pin.json changes
+npm run typecheck
+
+# Tests that run acf-opencode's own code also need Bun 1.4.2:
+export ICM_HOST_BUN="$HOME/.bun/bin/bun"
+npm test
 ```
 
-- Install with `npm ci --ignore-scripts --legacy-peer-deps`, as INSTALL and CI do. Plain `npm ci` has left a stale dependency before.
-- `npm run format:check` is not yet passing on the tree, so it is not a required check for now.
+The paths are examples. `npm run typecheck` needs only the export; `npm test` needs the export, and its files that run host code fail or skip naming whichever variable is unset. [tests/README.md](tests/README.md) gives the full setup, including the optional v1 oracles and the few tests that need maintainer-only commits.
 
-- `c0:export` copies the pinned contract sources of acf-opencode's context API, which typecheck and the full suite compile against.
-- Without that export, most single test files still run after `npm run generate:prompts`: `node --import tsx --import ./tests/xdg-isolate.mjs --test tests/<file>`.
-- A few parity suites compare against ICM's own earlier code. `tests/v1-phase-oracle.ts` names their environment variables and the pinned commit, which is in this repository's history. A suite whose variable is unset skips and says so. The presenter suite's oracle commit is not in this repository's published history, so that suite skips.
-- The suite is hermetic: no network, no provider, an isolated settings home. Keep new tests that way.
+- Install with the flags shown, as INSTALL and CI do. Plain `npm ci` has left a stale dependency before.
+- `npm run format:check` is not yet passing on the tree, so it is not a required check for now.
+- The suite makes no provider calls and gives each test file an isolated settings home. One host-import instrument, used by the full suite's v1-import tests, runs `bun install` once, so its first run needs the network. Keep new tests free of provider calls.
 - **OpenCode runs ICM under Bun, but the suite runs under Node.** If your change touches asset loading, WebAssembly, the filesystem or process behaviour, also check it under Bun. A Node-only pass has missed a Bun-only failure before.
-- **To run your branch in a real session**, build the packet (README, *Building and installing the packet*). Install it in a separate OpenCode settings home, not the one you work in.
-- CI runs the build and the public tests (`npm run test:public`) on Windows for pull requests to `main`. A maintainer approves CI for first-time contributors. The type check and the full suite need the acf-opencode export above; maintainers run them before merging.
+- **To run your branch in a real session**, build the packet ([INSTALL.md, *Get the ICM packet*](INSTALL.md#2-get-the-icm-packet)). Install it in a separate OpenCode settings home, not the one you work in.
+- CI runs the build and `npm run test:public` on Windows for pull requests to `main`. A maintainer approves CI for first-time contributors. Maintainers run the type check and the full suite before merging.
 
 ## Straight to a pull request, or an issue first
 
@@ -233,14 +239,14 @@ Beyond the shared policy's bug and behaviour reports, include:
 
 ## Vulnerabilities
 
-ICM assumes a trusted local machine. An agent's `icm-cmd` works only for its own session: commands that change ICM's state act only while the agent's own invocation is running. Someone who copies a shell's credential during that invocation could still read that session's ICM status, or start a log sweep, until the OpenCode service next restarts. Processes running as the same OS user are out of scope. Report these privately, as the shared policy says:
+ICM assumes a trusted local machine. An agent's `icm-cmd` session commands act only on the session whose shell runs them, and commands that change ICM's state first check that OpenCode still records the agent's invocation as running. Someone who copies a shell's credential during that invocation could still read that session's ICM status and enumerate it, or start a log sweep, which acts on the whole process's log folder, until the ICM listener that issued the credential closes (normally at the next service restart). Processes running as the same OS user are out of scope. Report these privately, as the shared policy says:
 
 - a caller reaching ICM's local IPC without a valid credential;
 - `icm-cmd` reaching a session other than the one whose credential it holds;
-- a command that changes ICM's state succeeding after its invocation has ended;
-- protected content removed without the agent's promotion;
+- a command that changes ICM's state passing ICM's liveness check when OpenCode had already recorded its invocation as ended;
+- protected content removed by deliberate management without the agent's promotion (overflow protection may withhold protected output to keep a request sendable; the output stays in storage, by design);
 - conversation content written to disk while diagnostics are off;
-- a folder ICM creates ending up readable beyond its owner;
+- on Linux or macOS, a folder ICM creates ending up readable beyond its owner (ICM does not enforce owner-only permissions on Windows);
 - path traversal or overwrite in the archive reader or log maintenance;
 - packet or tokenizer-asset verification accepting tampered bytes;
 - a way for untrusted content (a tool result, a file, model output) or a caller without a valid credential to corrupt stored session history or the context records, or to make ICM act on forged ICM markers.
@@ -249,7 +255,7 @@ A data-loss or corruption bug with no such actor, such as a race between your ow
 
 Not vulnerabilities:
 - an agent misusing its own session's management tools;
-- a copied credential reading its session's status or starting a log sweep before the service restarts, as described above;
+- a copied credential reading or enumerating its session, or starting a log sweep, while the listener that issued it is running, as described above;
 - anything that needs the attacker already running code as the same OS user, or able to edit the user's settings.
 
 ## How your pull request lands

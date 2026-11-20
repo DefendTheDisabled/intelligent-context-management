@@ -28,7 +28,7 @@ body:
     id: versions
     attributes:
       label: Versions
-      description: Output of `icm-cmd version` (or `sourceCommit` from MANIFEST.json in your installed ICM folder), the acf-opencode release or commit, OS, and `bun --version`.
+      description: Output of `bun <your installed ICM folder>/cli.js version`, the acf-opencode release or commit, OS, and `bun --version`.
       placeholder: "ICM 3.0.0 <commit>; acf-opencode v2.2.5-acf.1; Windows 10 22H2; Bun 1.4.2"
     validations:
       required: true
