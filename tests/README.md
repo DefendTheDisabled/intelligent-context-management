@@ -62,7 +62,7 @@ environment (`tests/local-checkouts.ts`), and fail naming the variable when it i
 | Variable | What it names |
 |---|---|
 | `ICM_HOST_REPO` | The acf-opencode clone, as for the C0 export. It must hold the acf-opencode commits these tests read, not only `c0-pin.json`'s. |
-| `ICM_HOST_BUN` | The Bun 1.4.2 executable. |
+| `ICM_HOST_BUN` | A Bun executable, 1.4.2 or later. |
 
 **Public and maintainer-only host commits.** `tests/host-pins.json` lists every acf-opencode commit the
 tests, instruments and scripts name. The public ones are in acf-opencode's published history, so a clone

@@ -49,6 +49,6 @@ export function maintainerHostCommitSkip(commit: string): string | false {
 /** The Bun executable acf-opencode's build runs on (1.4.2), for instruments that start host code. */
 export function hostBun(): string {
     const bun = process.env.ICM_HOST_BUN
-    if (!bun) throw new Error("Set ICM_HOST_BUN to the Bun 1.4.2 executable (see tests/README.md).")
+    if (!bun) throw new Error("Set ICM_HOST_BUN to a Bun executable, 1.4.2 or later (see tests/README.md).")
     return bun
 }

@@ -25,7 +25,7 @@ ICM changes what agents see and how their context is transformed. When it fails,
 
 ## Checks
 
-You need Node and npm for development, and Bun 1.4.2 to build the installable packet and for the tests that run acf-opencode's own code. Clone with full history (not `--depth 1`): some tests read earlier versions of ICM's files.
+You need Node and npm for development, and Bun 1.4.2 or later to build the installable packet and for the tests that run acf-opencode's own code. Clone with full history (not `--depth 1`): some tests read earlier versions of ICM's files.
 
 ```sh
 npm ci --ignore-scripts --legacy-peer-deps
@@ -38,7 +38,7 @@ export ICM_HOST_REPO="$HOME/src/acf-opencode"
 npm run c0:export              # again when c0-pin.json changes
 npm run typecheck
 
-# Tests that run acf-opencode's own code also need Bun 1.4.2:
+# Tests that run acf-opencode's own code also need Bun 1.4.2 or later:
 export ICM_HOST_BUN="$HOME/.bun/bin/bun"
 npm test
 ```
