@@ -3,6 +3,7 @@ import { CorePreInstallRefusal } from "../host/v2/records/errors"
 import { guardQueueApplication, prepareApplicationBaseline } from "./guarded-queue-accounting"
 import { REMOVAL_GUARD_QUALIFIER, type RemovalAdjustment } from "../accounting/removal-guard"
 import type { ManageToolContext } from "./types"
+import { PHASE_GATE_REFUSAL } from "./manage-rejects"
 import type { AppliedEffectsRecord, ApplyStagedQueueResult, SessionState, WithParts } from "../state"
 import type { CommitReadyQueueApplication, RealSummaryValuation } from "../state/staged-queue"
 import { createCertifiedSiblingValuer } from "../messages/certified-closure-valuation"
@@ -110,7 +111,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 requested ? `${result}\n\n${INSTRUCTION_REFRESH_LINES[await refresh!(sessionId)]}` : result
 
             if (!state.contextAwareness.managementPhaseActive) {
-                throw new Error("Invalid ICM tool use; respect phase boundaries.")
+                throw new Error(PHASE_GATE_REFUSAL)
             }
 
             if (state.stagedOps.length === 0) {

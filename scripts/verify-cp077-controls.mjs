@@ -46,8 +46,12 @@ const controls = [
     { id: "T18-no-guard", file: "lib/tools/compress-utils.ts", test: application, pattern: "T-18 guards", failures: 1,
         changes: [["if (isAppliedCallPlaceholder(args.content.summary))", "if (false)"]] },
     // CP-ctx-083: the guard must recognize both generations of stub, each on its own.
+    // CP-ctx-087 C11: the edited-placeholder grammar also matches the new exact forms, so removing
+    // the forms alone is an equivalent mutant; the grammar is neutralized with them, which again
+    // removes all recognition of the new form.
     { id: "T18-new-form-unrecognized", file: "lib/tools/compress-utils.ts", test: application, pattern: "T-18 guards", failures: 1,
-        changes: [["    /^\\[this text is a placeholder stub; this call's summary was applied as block b\\d+\\]$/,\n    /^\\[this text is a placeholder stub; the distillation was applied to this target\\]$/,\n", ""]] },
+        changes: [["    /^\\[this text is a placeholder stub; this call's summary was applied as block b\\d+\\]$/,\n    /^\\[this text is a placeholder stub; the distillation was applied to this target\\]$/,\n", ""],
+            ["    return APPLIED_CALL_MARKER_GRAMMAR.test(value.replace(/\\s+/g, \" \"))", "    return false // DELIBERATE MUTANT: no edited-placeholder grammar"]] },
     { id: "T18-old-form-unrecognized", file: "lib/tools/compress-utils.ts", test: application, pattern: "T-18 guards", failures: 1,
         changes: [["    /^\\[Applied as block b\\d+; summary text omitted\\]$/,\n    /^\\[Applied to this target; distillation text omitted\\]$/,\n", ""]] },
     { id: "T13-character-only", file: active, test: application, pattern: "T-13 token gate", failures: 4,

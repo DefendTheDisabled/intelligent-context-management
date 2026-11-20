@@ -541,7 +541,7 @@ describe("CP-033 §4.4 — every in-range block gets an explicit disposition", (
             (error: Error) => {
                 assert.equal(
                     error.message,
-                    "Compress failed: blocks in the range are neither carried nor replaced: b1. Carry each by ending a line with (bN) where its text belongs, or name it in replace. No changes applied.",
+                    "Compress failed: blocks in the range are neither carried nor replaced: b1. Carry each by ending a line with (bN) where its text belongs, or name it in replace. This call staged nothing and did not change your queue.",
                 )
                 return true
             },

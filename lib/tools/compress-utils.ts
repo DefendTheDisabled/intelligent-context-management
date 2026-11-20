@@ -156,17 +156,17 @@ export function validateCompressArgs(args: CompressToolArgs): void {
 
         if (misplaced.length === 2) {
             throw new Error(
-                "Compress failed: `content.replace` and `content.preserve` are misplaced; both are top-level arguments. Move them outside `content` and retry. No changes applied.",
+                "Compress failed: `content.replace` and `content.preserve` are misplaced; both are top-level arguments. Move them outside `content` and retry. This call staged nothing and did not change your queue.",
             )
         }
         if (misplaced[0] === "replace") {
             throw new Error(
-                "Compress failed: `content.replace` is misplaced; `replace` is a top-level argument. Move it outside `content` and retry. No changes applied.",
+                "Compress failed: `content.replace` is misplaced; `replace` is a top-level argument. Move it outside `content` and retry. This call staged nothing and did not change your queue.",
             )
         }
         if (misplaced[0] === "preserve") {
             throw new Error(
-                "Compress failed: `content.preserve` is misplaced; `preserve` is a top-level argument. Move it outside `content` and retry. No changes applied.",
+                "Compress failed: `content.preserve` is misplaced; `preserve` is a top-level argument. Move it outside `content` and retry. This call staged nothing and did not change your queue.",
             )
         }
     }
@@ -192,16 +192,18 @@ export function validateCompressArgs(args: CompressToolArgs): void {
 }
 
 /**
- * CP-ctx-082 C2 — compress's refusal for a summary that is wholly an applied-call placeholder,
- * either form. It states what today's text leaves unsaid: the bracketed form is how ICM DISPLAYS
- * an already-applied call, not input for a new one, and ICM assigns the block ID at application.
- * Copied numbers mostly name a block not yet allocated (CP §6.2), which fits treating the display
- * as input; whether this text changes behaviour is unmeasured. It quotes no placeholder, so it
- * offers no copyable example. One string for both forms; extract-distill's
- * `DISTILL_PLACEHOLDER_COPY_REFUSAL` carries the same distinction (DD-7).
+ * Compress's refusal for a summary that is wholly an applied-call placeholder (CP-ctx-082 C2;
+ * text revised by CP-ctx-087 C12). The opening sentence is CP-ctx-082's, byte for byte: the
+ * copy-mechanism collector classifies refusals by it. The rest describes the FIELD (it stages this
+ * call's synthesis) and what a placeholder MARKS (an earlier call whose text was applied), never
+ * how ICM displays applied calls, so it stays true whatever a later cut does to that display; it
+ * is frozen across that cut's experiment. ICM assigns block IDs at application: copies mostly name
+ * the next unallocated block. It quotes no placeholder, so it offers no copyable example. The
+ * suffix is C12b's, shared by every compress refusal. Extract-distill's
+ * `DISTILL_PLACEHOLDER_COPY_REFUSAL` carries the same facts.
  */
 export const COMPRESS_PLACEHOLDER_COPY_REFUSAL =
-    "Compress failed: `content.summary` holds an applied-call placeholder. That bracketed form is how ICM displays an already-applied call's text; it is not input for a new call, and ICM assigns block IDs when the queue is applied. Write this range's full summary in `content.summary`, including on retries. No changes applied."
+    "Compress failed: `content.summary` holds an applied-call placeholder. A placeholder marks an earlier call whose text was applied; it is not a synthesis. `content.summary` stages this call's synthesis of the range, and ICM assigns block IDs when the queue is applied. Write that synthesis in full, including on retries. This call staged nothing and did not change your queue."
 
 /**
  * Every applied-call stub ICM has shown, both kinds: CP-ctx-083's self-describing forms, which
@@ -215,10 +217,24 @@ const APPLIED_CALL_PLACEHOLDER_FORMS: readonly RegExp[] = [
     /^\[Applied to this target; distillation text omitted\]$/,
 ]
 
+/**
+ * CP-ctx-087 C11 — an edited applied-call placeholder standing alone. Field calls submitted the
+ * placeholder with small edits (another block number, "the summary", "to this range", a trailing
+ * `(bN)`); the exact forms let them through and they were applied, so a real range became a
+ * placeholder-like block. The clause after the preamble is closed to the phrasings ICM has
+ * displayed (CP-ctx-083) and the edits observed; only `(bN)` tokens may follow the bracket. It is
+ * tested on the value with whitespace runs collapsed, ignoring case. Quoting a placeholder inside a
+ * synthesis, a bracket holding substantive text, and a summary of nothing but `(bN)` carries all
+ * stay accepted (CP-ctx-077 T-18). Mechanical marker validation, not a judgment of substance.
+ */
+const APPLIED_CALL_MARKER_GRAMMAR =
+    /^\[this text is a placeholder stub; (?:this call's|the) (?:summary|distillation) was applied(?: as block b\d+| to this (?:range|target))?\](?: \(b\d+\))*$/i
+
 /** Whole-value only: quoting a placeholder inside substantive text is legitimate. */
 export function isAppliedCallPlaceholder(text: string): boolean {
     const value = text.trim()
-    return APPLIED_CALL_PLACEHOLDER_FORMS.some((form) => form.test(value))
+    if (APPLIED_CALL_PLACEHOLDER_FORMS.some((form) => form.test(value))) return true
+    return APPLIED_CALL_MARKER_GRAMMAR.test(value.replace(/\s+/g, " "))
 }
 
 export function buildSearchContext(
@@ -264,7 +280,7 @@ export interface ResolvedBoundaries {
  * rows between them. `startRef` and `endRef` are the agent's refs.
  */
 export const HIDDEN_ONLY_INTERVAL_REFUSAL = (startRef: string, endRef: string): string =>
-    `Compress failed: none of the messages from ${startRef} to ${endRef} is shown to you (they are hidden records, such as ICM receipts), so the range holds nothing to compress. No changes applied. Choose injected IDs visible in context.`
+    `Compress failed: none of the messages from ${startRef} to ${endRef} is shown to you (they are hidden records, such as ICM receipts), so the range holds nothing to compress. This call staged nothing and did not change your queue. Choose injected IDs visible in context.`
 
 /**
  * Thrown with `HIDDEN_ONLY_INTERVAL_REFUSAL`'s text, so the compress tool can log the refusal. Its
@@ -817,7 +833,7 @@ export function validateSummaryPlaceholders(
     }
 
     if (issues.length > 0) {
-        throwCombinedIssues(issues, { prefix: "Compress failed:", suffix: "No changes applied." })
+        throwCombinedIssues(issues, { prefix: "Compress failed:", suffix: "This call staged nothing and did not change your queue." })
     }
 }
 
@@ -1006,7 +1022,7 @@ function restoreStoredCompressedSummary(summary: string): string {
 // was closed structurally rather than textually.
 
 /**
- * CP-ctx-063 C3 — the `Compress failed: … No changes applied.` frame lives HERE, not in each arm.
+ * CP-ctx-063 C3 — the `Compress failed: … This call staged nothing and did not change your queue.` frame lives HERE, not in each arm.
  *
  * Compress's other refusals all carry that frame (`compress.ts:654`, `:685`, `:690`, `:747`,
  * `:798` — every occurrence of it). The placeholder arms emitted a bare fragment, so an agent

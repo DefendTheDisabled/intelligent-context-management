@@ -359,49 +359,49 @@ describe("CP-ctx-063 C3 — each arm's exact framed text", () => {
     framed(
         "arm a — replace names a block twice (bare ref)",
         () => validateSummaryPlaceholders(parseBlockPlaceholders(""), [1], blockMap(1), [1, 1]),
-        "Compress failed: replace names blocks more than once: b1. Name each block once. No changes applied.",
+        "Compress failed: replace names blocks more than once: b1. Name each block once. This call staged nothing and did not change your queue.",
     )
 
     framed(
         "arm b — replace names a nonexistent block (bare ref)",
         () => validateSummaryPlaceholders(parseBlockPlaceholders(""), [], blockMap(1), [42]),
-        "Compress failed: replace names blocks that do not exist in this conversation: b42. Use block IDs visible in context. No changes applied.",
+        "Compress failed: replace names blocks that do not exist in this conversation: b42. Use block IDs visible in context. This call staged nothing and did not change your queue.",
     )
 
     framed(
         "arm c — replace names a block outside the range (bare ref)",
         () => validateSummaryPlaceholders(parseBlockPlaceholders(""), [], blockMap(7), [7]),
-        "Compress failed: replace names blocks outside the selected range: b7. Replace only blocks the range contains, or widen the range to include them. No changes applied.",
+        "Compress failed: replace names blocks outside the selected range: b7. Replace only blocks the range contains, or widen the range to include them. This call staged nothing and did not change your queue.",
     )
 
     framed(
         "arm d — both dispositions on one block (marker ref: the agent DID write it)",
         () => validateSummaryPlaceholders(parseBlockPlaceholders("(b1)"), [1], blockMap(1), [1]),
-        "Compress failed: blocks are both carried and replaced: (b1). Choose one disposition for each. No changes applied.",
+        "Compress failed: blocks are both carried and replaced: (b1). Choose one disposition for each. This call staged nothing and did not change your queue.",
     )
 
     framed(
         "arm e — an in-range block with no disposition (bare ref, and the rule's token)",
         () => validateSummaryPlaceholders(parseBlockPlaceholders("no marker"), [4], blockMap(4), []),
-        "Compress failed: blocks in the range are neither carried nor replaced: b4. Carry each by ending a line with (bN) where its text belongs, or name it in replace. No changes applied.",
+        "Compress failed: blocks in the range are neither carried nor replaced: b4. Carry each by ending a line with (bN) where its text belongs, or name it in replace. This call staged nothing and did not change your queue.",
     )
 
     framed(
         "arm f — the summary carries a nonexistent block (marker ref)",
         () => validateSummaryPlaceholders(parseBlockPlaceholders("(b42)"), [42], blockMap(), []),
-        "Compress failed: your summary carries blocks that do not exist in this conversation: (b42). Use block IDs visible in context. No changes applied.",
+        "Compress failed: your summary carries blocks that do not exist in this conversation: (b42). Use block IDs visible in context. This call staged nothing and did not change your queue.",
     )
 
     framed(
         "arm g — the summary carries out-of-range blocks (marker ref; the anchor incident)",
         () => validateSummaryPlaceholders(parseBlockPlaceholders("(b34)\n(b35)"), [], blockMap(34, 35), []),
-        "Compress failed: your summary carries blocks outside the selected range: (b34), (b35). Carry only blocks the range contains, or widen the range to include them. No changes applied.",
+        "Compress failed: your summary carries blocks outside the selected range: (b34), (b35). Carry only blocks the range contains, or widen the range to include them. This call staged nothing and did not change your queue.",
     )
 
     framed(
         "arm h — the summary carries one block twice (marker ref)",
         () => validateSummaryPlaceholders(parseBlockPlaceholders("(b3)\n(b3)"), [3], blockMap(3), []),
-        "Compress failed: your summary carries blocks more than once: (b3). Carry each once, where its text belongs. No changes applied.",
+        "Compress failed: your summary carries blocks more than once: (b3). Carry each once, where its text belongs. This call staged nothing and did not change your queue.",
     )
 })
 
@@ -420,7 +420,7 @@ describe("CP-ctx-063 C3 — the assembled renderings, at both cardinalities", ()
                 "Compress failed:\n" +
                     "- your summary carries blocks outside the selected range: (b2). Carry only blocks the range contains, or widen the range to include them.\n" +
                     "- your summary carries blocks more than once: (b2). Carry each once, where its text belongs.\n" +
-                    "No changes applied.",
+                    "This call staged nothing and did not change your queue.",
             )
             return true
         })
@@ -429,7 +429,7 @@ describe("CP-ctx-063 C3 — the assembled renderings, at both cardinalities", ()
     it("the frame appears EXACTLY ONCE in a two-arm refusal — the defect the relocation prevents", () => {
         assert.throws(twoIssues, (error: Error) => {
             const prefixes = error.message.split("Compress failed:").length - 1
-            const suffixes = error.message.split("No changes applied.").length - 1
+            const suffixes = error.message.split("This call staged nothing and did not change your queue.").length - 1
             assert.equal(prefixes, 1, "one prefix, not one per clause")
             assert.equal(suffixes, 1, "one suffix, not one per clause")
             // FIXTURE GUARD: two clauses genuinely rendered, or "exactly once" is vacuous.

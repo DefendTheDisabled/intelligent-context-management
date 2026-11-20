@@ -98,6 +98,9 @@ const COUNTING_VALUATION = [
     "lib/host/v2/canonical-counting.ts#canonicalCountingView",
     // Cost fix S1: render builds its counting form copy-on-write; it no longer writes a part.
     "lib/host/v2/application-accounting.ts#applicationCountingView",
+    // CP-ctx-087 C13: applicationCountingView's helper places a dropped carrier's row label on its own
+    // structuredClone of the frame's messages (the counterfactual), never on a request or a stored part.
+    "lib/host/v2/application-accounting.ts#placeRowLabel",
     // R5 (necessity): project's floor-only correlation clone, built lazily on first use; it strips
     // floor suffixes from its own structuredClone of the view's messages only.
     "lib/host/v2/accounting.ts#correlated",
@@ -288,6 +291,7 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
             "lib/host/v2/accounting.ts#revalue×1",
             "lib/host/v2/accounting.ts#value×1",
             "lib/host/v2/application-accounting.ts#applicationCountingView×1",
+            "lib/host/v2/application-accounting.ts#placeRowLabel×2",
             "lib/host/v2/canonical-counting.ts#canonicalCountingView×8",
             "lib/host/v2/evidence.ts#mapRows×2",
             // Cost fix S2: a skeleton text/reasoning part is pushed by its own arm (lazy leaves).

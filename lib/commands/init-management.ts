@@ -58,13 +58,13 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
 
     // === VALIDATION ===
 
-    // Already in management phase
+    // Already in management phase. CP-ctx-087 C8: the goal state already holds, so this is a
+    // successful no-op (exit 0), not a refusal. Nothing is persisted, and the latch, phase reason
+    // and control record are untouched, as before.
     if (state.contextAwareness.managementPhaseActive) {
-        const message = appendContextReadout(
-            "init-management unavailable: already in management phase.",
-        )
-        logger.info("init-management rejected — already in management phase")
-        return { success: false, message }
+        const message = appendContextReadout("Management phase already open.")
+        logger.info("init-management no-op — management phase already open")
+        return { success: true, message }
     }
 
     // B2 (§8.3 step 1, Addendum A.1): activation precondition. ICM must have activated via a
@@ -116,7 +116,7 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
             return {
                 success: false,
                 message: appendContextReadout(
-                    `No accumulation checkpoint is scheduled for the effective ${effectiveMode} mode.`,
+                    `init-management unavailable: the management opportunity has been used, and the effective ${effectiveMode} mode schedules no assessment checkpoint.`,
                 ),
             }
         }

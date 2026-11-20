@@ -1,0 +1,222 @@
+[
+  {
+    "id": "ERRLABELS-F1-walk-ignores-error",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                        typeof part.state.error === \"string\" ? part.state.error",
+    "to": "                        false ? part.state.error",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 T1 \\(F1\\)|C13 mixed",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-F1-hosted-guard-dropped",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                    : part.type === \"tool\" && part.state.status === \"error\" && (part as any).metadata?.providerExecuted !== true",
+    "to": "                    : part.type === \"tool\" && part.state.status === \"error\"",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 mixed",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-F2-no-error-suffix",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "                    else if (mapped.state.status === \"error\" && value.providerExecuted !== true && typeof mapped.state.error === \"string\") mapped.state.metadata = {",
+    "to": "                    else if (false) mapped.state.metadata = {",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 T2 \\(F2\\)|C13 T3 \\(F3\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-F2-hosted-suffix",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "                    else if (mapped.state.status === \"error\" && value.providerExecuted !== true && typeof mapped.state.error === \"string\") mapped.state.metadata = {",
+    "to": "                    else if (mapped.state.status === \"error\" && typeof mapped.state.error === \"string\") mapped.state.metadata = {",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 T2 \\(F2\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-R35-errors-addressable",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "                            value.resultType !== \"error\" && mapped.state.status === \"completed\" &&",
+    "to": "                            (mapped.state.status === \"completed\" || mapped.state.status === \"error\") &&",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 T2 \\(F2\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-F3-no-error-readd",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "                    result.state.error += suffix",
+    "to": "                    result.state.error += \"\"",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 T3 \\(F3\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-F4-app-no-error-strip",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "                    const error = stripIcmMessageIdTags(part.state.error)",
+    "to": "                    const error = part.state.error",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "application valuation strips",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-F4-policy-no-error-strip",
+    "file": "lib/host/v2/policy-view.ts",
+    "from": "                const error = stripIcmMessageIdTags(part.state.error)",
+    "to": "                const error = part.state.error",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "echo stripping mirrors Core",
+    "expect": "killed"
+  },
+  {
+    "id": "ERRLABELS-F4-policy-hosted-error-stripped",
+    "file": "lib/host/v2/policy-view.ts",
+    "from": "            } else if (part.type === \"tool\" && part.metadata?.providerExecuted !== true && part.state.status === \"error\" && typeof part.state.error === \"string\") {",
+    "to": "            } else if (part.type === \"tool\" && part.state.status === \"error\" && typeof part.state.error === \"string\") {",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "echo stripping mirrors Core",
+    "expect": "killed"
+  },
+  {
+    "id": "REVIEW1-moved-label-not-placed",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "        if (carried) placeRowLabel(message, carried)",
+    "to": "        if (false) placeRowLabel(message, carried)",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 review 1",
+    "expect": "killed"
+  },
+  {
+    "id": "REVIEW1-dropped-carrier-not-captured",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "                if (typeof suffix === \"string\" && suffix) carried = suffix",
+    "to": "                if (false) carried = suffix",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 review 1",
+    "expect": "killed"
+  },
+  {
+    "id": "REVIEW1-hosted-final-taken-as-carrier",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "    const local = !last ? undefined : hosted(last)",
+    "to": "    const local = !last ? undefined : false",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 review 1",
+    "expect": "killed"
+  },
+  {
+    "id": "REVIEW1-trailing-label-not-placed",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "    message.parts.push({ id: `${message.info.id}#icm-row-label`, sessionID: message.info.sessionID, messageID: message.info.id,",
+    "to": "    if (false) message.parts.push({ id: `${message.info.id}#icm-row-label`, sessionID: message.info.sessionID, messageID: message.info.id,",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 review 1",
+    "expect": "killed"
+  },
+  {
+    "id": "REVIEW2-f2-string-guard-dropped",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "                    else if (mapped.state.status === \"error\" && value.providerExecuted !== true && typeof mapped.state.error === \"string\") mapped.state.metadata = {",
+    "to": "                    else if (mapped.state.status === \"error\" && value.providerExecuted !== true) mapped.state.metadata = {",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 review 2",
+    "expect": "killed"
+  },
+  {
+    "id": "REVIEW2-suffix-reader-not-total",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "    if (typeof text !== \"string\" || !template || (!template.emit && !previous) || !text.endsWith(template.close)) return \"\"",
+    "to": "    if (!template || (!template.emit && !previous) || !(text as string).endsWith(template.close)) return \"\"",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 review 2",
+    "expect": "killed"
+  },
+  {
+    "id": "REVIEW3-hosted-completed-output-stripped",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "                } else if (strip && part.type === \"tool\" && (part as any).metadata?.providerExecuted !== true && part.state.status === \"completed\") {",
+    "to": "                } else if (strip && part.type === \"tool\" && part.state.status === \"completed\") {",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 review 3",
+    "expect": "killed"
+  },
+  {
+    "id": "RECHECK-receiver-suffix-not-recorded",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "            local.state.metadata = { ...local.state.metadata, icmFloorSuffix: suffix } // a withholding in the same batch keeps it",
+    "to": "            // receiver suffix not recorded",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 recheck",
+    "expect": "killed"
+  },
+  {
+    "id": "RECHECK-join-ignored",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "            if (!local.state.output.endsWith(suffix)) local.state.output += join + suffix",
+    "to": "            if (!local.state.output.endsWith(suffix)) local.state.output += suffix",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 recheck",
+    "expect": "killed"
+  },
+  {
+    "id": "RECHECK-replaced-output-join-kept",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "                    result.state.metadata.icmLabelJoin = result.state.attachments?.length ? \"\\n\\n\" : \"\"",
+    "to": "                    void 0",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 recheck",
+    "expect": "killed"
+  },
+  {
+    "id": "RECHECK-content-join-missing",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "            metadata: { icmLabelJoin: texts.length ? \"\\n\\n\" : \"\" },",
+    "to": "            metadata: { icmLabelJoin: \"\" },",
+    "tests": [
+      "tests/host-v2-errored-labels.test.ts"
+    ],
+    "pattern": "C13 recheck",
+    "expect": "killed"
+  }
+]

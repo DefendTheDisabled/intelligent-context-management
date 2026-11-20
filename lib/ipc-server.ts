@@ -405,8 +405,9 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     // before the transition), so it is a mutator by any reading, and `bind.ts`'s F-8
                     // justification rests on "every mutator routes through the lane" — a premise
                     // that would still have been false with init outside. Today it cannot in
-                    // fact collide with a bind, because it refuses when `managementPhaseActive`
-                    // is true and `execute-management` requires that flag; but that is an
+                    // fact collide with a bind, because it changes nothing when `managementPhaseActive`
+                    // is true (a no-op success since CP-ctx-087 C8) and `execute-management`
+                    // requires that flag; but that is an
                     // EMERGENT guarantee resting on two unrelated checks agreeing, which is the
                     // class of unstated premise this wave has repeatedly had to go back and fix.
                     // One lane call makes it structural.

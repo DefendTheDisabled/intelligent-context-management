@@ -7,7 +7,10 @@ import ts from "typescript"
 import { hostRepo } from "./local-checkouts"
 
 export const A3_V1_PIN = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
-export const A3_HOST_PIN = "fe23ae1491"
+/** The Core commit whose conversion/identity sources the A3 host executes: ICM's minimum Core.
+ * CP-ctx-087 C13: acf-main-v2's errored-label landing (CP-ocp-097 17.44), the merge of 69f13f2435 onto
+ * 2ec7a83d48; its product source equals the qualified 29a271cf562a. Bump here when the minimum Core moves. */
+export const A3_HOST_PIN = "07c901eb815620740f5316ce21cf87d51d9a69a6"
 export const hostSource = (path: string) =>
     execFileSync("git", ["show", `${A3_HOST_PIN}:${path}`], { cwd: hostRepo(), encoding: "utf8" })
 

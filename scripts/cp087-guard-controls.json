@@ -1,0 +1,277 @@
+[
+    {
+        "id": "CP087-M1-range-reads-not-found",
+        "file": "lib/tools/compress.ts",
+        "from": "                        return \"outside-range\"\n",
+        "to": "                        return \"not-found\"\n",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-1a: ",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M2-range-before-view",
+        "file": "lib/tools/compress.ts",
+        "from": "                    if (isMessageOutsideModelView(state, parentMessage, compressionOmittedMessageIds)) {\n                        return \"outside-view\"\n                    }\n                    const index = rawIndexForStageGuards.messageIndexById.get(rawId)!\n                    if (index < startReference.rawIndex || index > endReference.rawIndex) {\n                        return \"outside-range\"\n                    }",
+        "to": "                    const index = rawIndexForStageGuards.messageIndexById.get(rawId)!\n                    if (index < startReference.rawIndex || index > endReference.rawIndex) {\n                        return \"outside-range\"\n                    }\n                    if (isMessageOutsideModelView(state, parentMessage, compressionOmittedMessageIds)) {\n                        return \"outside-view\"\n                    }",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-1a \\(block bound\\)",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M3-range-by-membership",
+        "file": "lib/tools/compress.ts",
+        "from": "                    if (index < startReference.rawIndex || index > endReference.rawIndex) {",
+        "to": "                    if (!rangeMessageIdSet.has(rawId)) {",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-1e",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M12-raw-arguments",
+        "file": "lib/tools/compress.ts",
+        "from": "normalized.find((n) => n.side === side)?.used ?? boundaryRefForLog(arg)",
+        "to": "normalized.find((n) => n.side === side)?.used ?? arg",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-1a: ",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M12-named-on-normalized-side",
+        "file": "lib/tools/compress.ts",
+        "from": "normalized.find((n) => n.side === side)?.used ?? boundaryRefForLog(arg)",
+        "to": "boundaryRefForLog(arg)",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-1g",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M4-to-miss-names-from",
+        "file": "lib/commands/enumerate.ts",
+        "from": "error: unresolvedMessageRef(member.to)",
+        "to": "error: unresolvedMessageRef(member.from)",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-2b",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M5-guidance-on-recorded-cause",
+        "file": "lib/commands/enumerate.ts",
+        "from": "message: spine ? `enumerate unavailable (${cause})` :",
+        "to": "message: false ? \"\" :",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-3b",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M6-c4-old-claim",
+        "file": "lib/commands/promote.ts",
+        "from": "nothing in this message has protection that promotion lifts.",
+        "to": "no promotable tool parts in this message.",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-4a",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M7-old-literal-one-site",
+        "file": "lib/tools/prune.ts",
+        "from": "throw new Error(PHASE_GATE_REFUSAL)",
+        "to": "throw new Error(\"Invalid ICM tool use; respect phase boundaries.\")",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-6",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M10-noop-spends-latch",
+        "file": "lib/commands/init-management.ts",
+        "from": "        logger.info(\"init-management no-op — management phase already open\")\n        return { success: true, message }",
+        "to": "        logger.info(\"init-management no-op — management phase already open\")\n        state.initManagementUsedThisEpoch = true\n        return { success: true, message }",
+        "tests": [
+            "tests/cli-gating.test.ts"
+        ],
+        "pattern": "CP-ctx-087 C8",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M10b-noop-persists",
+        "file": "lib/commands/init-management.ts",
+        "from": "        logger.info(\"init-management no-op — management phase already open\")\n        return { success: true, message }",
+        "to": "        logger.info(\"init-management no-op — management phase already open\")\n        await ctx.persistCandidate(snapshotPersistedSessionState(state))\n        return { success: true, message }",
+        "tests": [
+            "tests/cli-gating.test.ts"
+        ],
+        "pattern": "CP-ctx-087 C8",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M11-noop-fails",
+        "file": "lib/commands/init-management.ts",
+        "from": "        logger.info(\"init-management no-op — management phase already open\")\n        return { success: true, message }",
+        "to": "        logger.info(\"init-management no-op — management phase already open\")\n        return { success: false, message }",
+        "tests": [
+            "tests/cli-gating.test.ts"
+        ],
+        "pattern": "CP-ctx-087 C8",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M11-noop-fails-real-cli",
+        "file": "lib/commands/init-management.ts",
+        "from": "        logger.info(\"init-management no-op — management phase already open\")\n        return { success: true, message }",
+        "to": "        logger.info(\"init-management no-op — management phase already open\")\n        return { success: false, message }",
+        "tests": [
+            "tests/ipc-session-binding.test.ts"
+        ],
+        "pattern": "T-8b",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M13-region-form-unchanged",
+        "file": "lib/commands/promote.ts",
+        "from": "Step protection clears on its own, and promotion does not lift it.`",
+        "to": "Step protection clears on its own — no action needed.`",
+        "tests": [
+            "tests/async-callback-promotion.test.ts"
+        ],
+        "pattern": "the refusal is a HOLD",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M13-region-form-structural",
+        "file": "lib/commands/promote.ts",
+        "from": "Step protection clears on its own, and promotion does not lift it.`",
+        "to": "Step protection clears on its own — no action needed.`",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-10a",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M13-compress-range-form-unchanged",
+        "file": "lib/tools/compress.ts",
+        "from": "step protection clears on its own, and promotion does not lift it.${refusal.slice(causesEnd)}",
+        "to": "step protection clears on its own.${refusal.slice(causesEnd)}",
+        "tests": [
+            "tests/compress-protection-holds.test.ts"
+        ],
+        "pattern": "names where the hold starts",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M13-shared-step-text-old",
+        "file": "lib/tools/manage-rejects.ts",
+        "from": "delivered too recently to manage; step protection clears on its own, and promotion does not lift it.`",
+        "to": "delivered too recently to manage — step protection clears on its own; no action needed.`",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-10a",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M23-one-site-old-suffix",
+        "file": "lib/tools/compress.ts",
+        "from": "and re-queue. This call staged nothing and did not change your queue.`",
+        "to": "and re-queue. No changes applied.`",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-12b",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M23b-suffix-moved-out",
+        "file": "lib/tools/compress.ts",
+        "from": "Use the canonical form, e.g. b3. This call staged nothing and did not change your queue.`,",
+        "to": "Use the canonical form, e.g. b3.`, // This call staged nothing and did not change your queue.",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-12b",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M14-grammar-removed",
+        "file": "lib/tools/compress-utils.ts",
+        "from": "    return APPLIED_CALL_MARKER_GRAMMAR.test(value.replace(/\\s+/g, \" \"))",
+        "to": "    return false",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-11a: observed",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M15-unanchored-end",
+        "file": "lib/tools/compress-utils.ts",
+        "from": "/^\\[this text is a placeholder stub; (?:this call's|the) (?:summary|distillation) was applied(?: as block b\\d+| to this (?:range|target))?\\](?: \\(b\\d+\\))*$/i",
+        "to": "/^\\[this text is a placeholder stub; (?:this call's|the) (?:summary|distillation) was applied(?: as block b\\d+| to this (?:range|target))?\\](?: \\(b\\d+\\))*/i",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-11b: confusables",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M15-open-clause",
+        "file": "lib/tools/compress-utils.ts",
+        "from": "/^\\[this text is a placeholder stub; (?:this call's|the) (?:summary|distillation) was applied(?: as block b\\d+| to this (?:range|target))?\\](?: \\(b\\d+\\))*$/i",
+        "to": "/^\\[this text is a placeholder stub; [^\\]]*\\](?: \\(b\\d+\\))*$/i",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-11b: confusables",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M16-no-whitespace-collapse",
+        "file": "lib/tools/compress-utils.ts",
+        "from": "    return APPLIED_CALL_MARKER_GRAMMAR.test(value.replace(/\\s+/g, \" \"))",
+        "to": "    return APPLIED_CALL_MARKER_GRAMMAR.test(value)",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-11a: observed",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M16-no-case-folding",
+        "file": "lib/tools/compress-utils.ts",
+        "from": "/^\\[this text is a placeholder stub; (?:this call's|the) (?:summary|distillation) was applied(?: as block b\\d+| to this (?:range|target))?\\](?: \\(b\\d+\\))*$/i",
+        "to": "/^\\[this text is a placeholder stub; (?:this call's|the) (?:summary|distillation) was applied(?: as block b\\d+| to this (?:range|target))?\\](?: \\(b\\d+\\))*$/",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-11a: observed",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M17-compress-only",
+        "file": "lib/tools/distill.ts",
+        "from": "if (typeof target.distillation === \"string\" && isAppliedCallPlaceholder(target.distillation)) {",
+        "to": "if (typeof target.distillation === \"string\" && false) {",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-11a: the extract-distill arm",
+        "expect": "killed"
+    }
+]

@@ -123,7 +123,7 @@ describe("CP-ctx-058 L9-R R1 - the anchor message's own tool parts, by the step 
         assert.equal(late.admitted, false, "the final-step output cannot be staged")
         assert.match(
             late.detail,
-            /delivered too recently to manage \u2014 step protection clears on its own; no action needed\./,
+            /delivered too recently to manage; step protection clears on its own, and promotion does not lift it\./,
             "and the refusal names the step hold (CP-ctx-066 P6(b)) rather than denying the output exists - the DECIDING site is tool-cache.ts:100-102, which never admitted it",
         )
     })

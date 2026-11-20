@@ -613,7 +613,13 @@ export function createIcmV2Accounting(options: {
                 if (atReading && part.type === "tool" && anchorPartSide(message, part) !== "pre") continue
                 const anchorText = atReading && part.type === "text"
                 if (!anchorText && (included || !template?.emit)) continue
-                const text = part.type === "text" ? part.text : part.type === "tool" && part.state.status === "completed" ? part.state.output : ""
+                // CP-ctx-087 C13 (Core CP-ocp-097 17.44): Core also labels a LOCAL errored terminal tool,
+                // appending the label to its error.message; a provider-executed error is never labelled.
+                const text = part.type === "text" ? part.text
+                    : part.type === "tool" && part.state.status === "completed" ? part.state.output
+                    : part.type === "tool" && part.state.status === "error" && (part as any).metadata?.providerExecuted !== true &&
+                        typeof part.state.error === "string" ? part.state.error
+                    : ""
                 // A late emit-off/width change cannot erase a label already in
                 // this request. R's text label was never in its measured output.
                 const current = labelSuffix(text, template, anchorText)

@@ -414,7 +414,7 @@ test("T-LAB: user visibility, file-only and empty rows; dropped/kept ordinals do
     assert.equal(plan([fileOnly], new Map(), label()).length, 0)
 })
 
-test("T-LAB: last local completed, error/running/aborted last suppress; hosted fallback and structured output", () => {
+test("T-LAB: last local completed or errored labels, running/aborted last suppress; hosted fallback and structured output", () => {
     let source = row("msg_tools")
     if (source.message.type !== "assistant") throw new Error("fixture")
     const tools = source.message.content.filter((item) => item.type === "tool")
@@ -446,17 +446,31 @@ test("T-LAB: last local completed, error/running/aborted last suppress; hosted f
             ...source,
             message: { ...source.message, content: [tools[0], last] },
         }
-        assert.equal(plan([changed], ordinals([changed]), label()).length, 0, status)
+        // CP-ocp-097 17.44 (C0 e025): an errored LOCAL terminal tool now carries the row label
+        // (inside its error.message); a running or aborted last tool still suppresses placement.
+        const expected: readonly object[] =
+            status === "error"
+                ? [{ messageID: source.message.id, kind: "tool", callID: "c2", format: "error", text: render(0, label()) }]
+                : []
+        assert.deepEqual(plan([changed], ordinals([changed]), label()), expected, status)
         const hostedLast: StoredRow = {
             ...source,
             message: { ...source.message, content: [last, ...hosted.message.content] },
         }
-        assert.equal(
-            plan([hostedLast], ordinals([hostedLast]), label()).length,
-            0,
-            `hosted/${status}`,
-        )
+        assert.deepEqual(plan([hostedLast], ordinals([hostedLast]), label()), expected, `hosted/${status}`)
     }
+    // The kept asymmetry: a last LOCAL nonterminal tool blocks earlier placement; only a
+    // provider-executed last tool scans back for the last local terminal (completed or errored) tool.
+    const failed = { ...tools[1], state: { ...tools[1].state, status: "error" } } as (typeof tools)[number]
+    const running = { ...tools[0], state: { ...tools[0].state, status: "running" } } as (typeof tools)[number]
+    const blocked: StoredRow = { ...source, message: { ...source.message, content: [failed, running] } }
+    assert.deepEqual(plan([blocked], ordinals([blocked]), label()), [], "[error, running]")
+    const scanned: StoredRow = {
+        ...source,
+        message: { ...source.message, content: [failed, running, ...hosted.message.content] },
+    }
+    assert.equal((plan([scanned], ordinals([scanned]), label())[0] as { callID?: string } | undefined)?.callID, "c2",
+        "[error, running, hosted]")
 })
 
 test("T-LAB: placement follows records; carrier keeps its frozen block label only", async () => {
